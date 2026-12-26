@@ -340,8 +340,13 @@ fn satisfied_range(range: &str, total: usize) -> Option<(usize, usize)> {
 /// The message a range that names no byte of the stream is refused with: the range as the
 /// request stated it and the length it was measured against, which are the two values a client
 /// needs to ask again.
+///
+/// Its fixed text is Athena's own wording for an unsatisfiable range, which a client matches on
+/// to classify the refusal and parses the resource size out of; the range is copied verbatim
+/// from the request's `Range` header and the size is the byte length of the stored result this
+/// range was measured against.
 fn range_not_satisfiable(range: &str, total: usize) -> String {
-    format!("The requested range '{range}' cannot be satisfied for a query result of {total} bytes.")
+    format!("Requested range {range} is not satisfiable. Resource size: {total} bytes")
 }
 
 /// The operation's own client error (HTTP 400): `InvalidRequestException` of class

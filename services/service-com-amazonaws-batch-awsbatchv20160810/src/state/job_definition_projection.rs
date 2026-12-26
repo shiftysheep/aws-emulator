@@ -11,11 +11,12 @@
 //! between `[]` and absent, and one that indexes a collection needs no null guard.
 //!
 //! The projection lives here, once, because every reader of a stored revision owes the
-//! same document: the maps the definition itself carries (`parameters`, `tags`) and every
+//! same document: the maps the definition itself carries (`parameters`, `tags`), every
 //! list member of each `ContainerProperties` object it carries — its own lists and those of
-//! the structures it nests — wherever it carries it. The rule it applies is the one the
-//! read projection beside it states for every document this service describes, and it
-//! materialises each list through that module's helper.
+//! the structures it nests — and every list of the Amazon EKS pod document it carries (the
+//! pod's own lists and each of its containers'), wherever it carries them. The rule it
+//! applies is the one the read projection beside it states for every document this service
+//! describes, and it materialises each list through that module's helper.
 //! Nothing is invented by it — an empty collection says exactly what the sparse member
 //! said — and nothing is written: it projects a CLONE of the stored record.
 //!
@@ -30,7 +31,7 @@
 
 use super::*;
 
-use crate::ops::types::FargatePlatformConfiguration;
+use crate::ops::types::{FargatePlatformConfiguration, LinuxParameters, LogConfiguration};
 
 /// The Fargate platform version a container that names none runs on.
 ///
@@ -84,7 +85,8 @@ pub fn apply_fargate_platform_defaults(
 /// register supplied neither, and so does every collection of each `ContainerProperties`
 /// object the revision carries — the top-level `containerProperties` and the `container`
 /// of each `nodeProperties.nodeRangeProperties` entry, which is the same shape and so owes
-/// the same document.
+/// the same document. The Amazon EKS pod a revision carries is materialised the same way,
+/// in both places it can sit: the top-level `eksProperties` and a node range's.
 ///
 /// Members that are not collections are untouched: a scalar nothing was supplied for stays
 /// absent, because an absent scalar is not an empty one.
@@ -95,14 +97,52 @@ pub fn described_job_definition(definition: &JobDefinition) -> JobDefinition {
     if let Some(container) = detail.container_properties.as_mut() {
         materialize_container_collections(container);
     }
+    if let Some(eks) = detail.eks_properties.as_mut() {
+        materialize_eks_pod_collections(eks);
+    }
     if let Some(node) = detail.node_properties.as_mut() {
         for range in &mut node.node_range_properties {
             if let Some(container) = range.container.as_mut() {
                 materialize_container_collections(container);
             }
+            if let Some(eks) = range.eks_properties.as_mut() {
+                materialize_eks_pod_collections(eks);
+            }
         }
     }
     detail
+}
+
+/// Materialise every collection the Amazon EKS pod document of a revision carries.
+///
+/// The pod's own members are the four lists `EksPodProperties` declares
+/// (`smithy_query(query = "shape", shape = "EksPodProperties")`): `imagePullSecrets`,
+/// `containers`, `initContainers` and `volumes`. Each container of either container list
+/// carries three more (`smithy_query(query = "shape", shape = "EksContainer")`): `args`,
+/// `env` and `volumeMounts`. A container's fourth list, `command`, is reported only where the
+/// definition stated it: what a read-back of a registered pod is recorded to materialise is
+/// the pod's own lists and those three.
+///
+/// A pod the register supplied nothing for stays ABSENT, as every structure a revision does
+/// not carry does: only the collections of a pod that is there are materialised.
+fn materialize_eks_pod_collections(properties: &mut EksProperties) {
+    let Some(pod) = properties.pod_properties.as_mut() else {
+        return;
+    };
+    materialize_list(&mut pod.image_pull_secrets);
+    materialize_list(&mut pod.containers);
+    materialize_list(&mut pod.init_containers);
+    materialize_list(&mut pod.volumes);
+    for container in pod
+        .containers
+        .iter_mut()
+        .flatten()
+        .chain(pod.init_containers.iter_mut().flatten())
+    {
+        materialize_list(&mut container.args);
+        materialize_list(&mut container.env);
+        materialize_list(&mut container.volume_mounts);
+    }
 }
 
 /// Materialise every collection ONE container-properties object carries.
@@ -125,13 +165,31 @@ fn materialize_container_collections(container: &mut ContainerProperties) {
     materialize_list(&mut container.ulimits);
     materialize_list(&mut container.resource_requirements);
     materialize_list(&mut container.secrets);
-    if let Some(logging) = container.log_configuration.as_mut() {
+    materialize_nested_container_collections(
+        container.log_configuration.as_mut(),
+        container.linux_parameters.as_mut(),
+    );
+}
+
+/// Materialise the collections of the two structures a container NESTS, wherever that
+/// container arrived: a log configuration reports its `options` map and its `secretOptions`
+/// list, and Linux parameters report their `devices` and `tmpfs` lists (each device its
+/// `permissions`, each tmpfs its `mountOptions`).
+///
+/// Both shapes are shared between the container of a definition and the container of an
+/// Amazon ECS task ([`super::described_ecs_properties`]), so the rule is applied once here and
+/// read by each of their projections.
+pub(super) fn materialize_nested_container_collections(
+    log_configuration: Option<&mut LogConfiguration>,
+    linux_parameters: Option<&mut LinuxParameters>,
+) {
+    if let Some(logging) = log_configuration {
         if logging.options.is_none() {
             logging.options = Some(HashMap::new());
         }
         materialize_list(&mut logging.secret_options);
     }
-    if let Some(parameters) = container.linux_parameters.as_mut() {
+    if let Some(parameters) = linux_parameters {
         materialize_list(&mut parameters.devices);
         materialize_list(&mut parameters.tmpfs);
         for device in parameters.devices.iter_mut().flatten() {

@@ -492,6 +492,18 @@ fn an_iam_authorized_method_authenticates_the_credential_its_request_presents() 
                         expected: Expected::Refused(SIGNATURE_MISMATCH),
                     },
                     Row {
+                        case: "the right key id with another secret, carried in a presigned \
+                               URL's query",
+                        key_id: key_id.clone(),
+                        secret: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                        signing_name: INVOKE_SIGNING_NAME,
+                        region: REGION,
+                        place: Where::PresignedQuery,
+                        tamper: Tamper::None,
+                        path: IAM_PATH,
+                        expected: Expected::Refused(SIGNATURE_MISMATCH),
+                    },
+                    Row {
                         case: "the right key and secret, over another query than the one sent",
                         key_id: key_id.clone(),
                         secret: secret.clone(),

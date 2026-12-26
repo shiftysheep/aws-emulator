@@ -238,24 +238,25 @@ pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 /// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
 /// under a `promptRouterName` another router of this account and region already holds.
 ///
-/// A message built from THE REQUEST and from the STATE it collided with: the fixed text is
-/// `A router named `, ` already exists: ` and a closing `.`, the first variable part is the
-/// name the request asked for, and the second is the id of the router that already holds it
-/// — the resource half of that router's ARN ([`super::prompt_router_id_of`]), so a caller
-/// colliding with a router it already has is told which one to read, adopt or delete. No
-/// instant and no ARN of this account's own appears in it.
+/// A message built from the REQUEST and the STORE: the fixed text is `A router named `,
+/// ` already exists: ` and the closing `.`, and the two variable parts are the name the request
+/// asked for and the ID of the router that holds it — the resource half of that router's ARN
+/// (`crate::state::prompt_router_id_of`), so a caller is told which router it already has and
+/// can read, adopt or delete it without listing.
 ///
 /// RECORDED behaviour, both for the wording and for the CLASS: the name "must be unique within
 /// your Amazon Web Services account in the current region"
 /// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
 /// and Amazon Bedrock reports a create under a name that is taken as the resource-state
-/// conflict with the router holding it — `ConflictException` (HTTP 400,
-/// `smithy_query(query="operation",operation="CreatePromptRouter")`), documented "Error
-/// occurred because of a conflict while performing an operation" — rather than as a fault of
-/// the submitted name, whatever the rest of the request asks for.
+/// conflict it is — `ConflictException` (HTTP 400,
+/// `smithy_query(query="operation",operation="CreatePromptRouter")`) — rather than as a fault
+/// of the submitted name, whatever the rest of the request asks for.
 #[must_use]
-pub fn prompt_router_already_exists_message(prompt_router_name: &str, held_by_id: &str) -> String {
-    format!("A router named {prompt_router_name} already exists: {held_by_id}.")
+pub fn prompt_router_already_exists_message(
+    prompt_router_name: &str,
+    held_by_prompt_router_id: &str,
+) -> String {
+    format!("A router named {prompt_router_name} already exists: {held_by_prompt_router_id}.")
 }
 
 /// What this service answers as its `ValidationException` message for a delete addressing a
@@ -508,13 +509,13 @@ pub const MAX_MODEL_COPY_JOBS_PER_ACCOUNT: usize = 100;
 /// runs asynchronously, so this is the status it carries from the call that starts it.
 ///
 /// It is a NON-TERMINAL status: the run it names ends, and the job leaves it for the status
-/// that run ended in — at once for a run this emulator performed inside the call that
-/// accepted the job ([`crate::state::EvaluationJobRecord::record_run`]), and after
-/// [`EVALUATION_JOB_COMPLETE_AFTER`] for a job whose run nothing performed, the way an
-/// accepted model import job is owed [`IMPORT_JOB_STATUS_COMPLETED`]. `Failed` names a
-/// run that ended without its results. `Stopping` and `Stopped` are reached by a caller's own
-/// `StopEvaluationJob` (see [`EVALUATION_JOB_STATUS_STOPPING`]) and `Deleting` by
-/// `BatchDeleteEvaluationJob`.
+/// that run was headed for after [`EVALUATION_JOB_COMPLETE_AFTER`], the way an accepted model
+/// import job is owed [`IMPORT_JOB_STATUS_COMPLETED`] — whether this emulator performed that
+/// run inside the call that accepted the job
+/// ([`crate::state::EvaluationJobRecord::record_run`] writes WHICH status it ended in) or
+/// performs none of it at all. `Failed` names a run that ended without its results.
+/// `Stopping` and `Stopped` are reached by a caller's own `StopEvaluationJob` (see
+/// [`EVALUATION_JOB_STATUS_STOPPING`]) and `Deleting` by `BatchDeleteEvaluationJob`.
 pub const EVALUATION_JOB_STATUS_IN_PROGRESS: &str = "InProgress";
 
 /// `EvaluationJobStatus` — the job is winding down because a caller stopped it.
@@ -545,17 +546,15 @@ pub const EVALUATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 /// was performed reports, and one of the statuses a batch delete accepts a job in.
 pub const EVALUATION_JOB_STATUS_COMPLETED: &str = "Completed";
 
-/// How long after `CreateEvaluationJob` an accepted job whose run NOTHING PERFORMED is owed
-/// its move out of [`EVALUATION_JOB_STATUS_IN_PROGRESS`].
+/// How long after `CreateEvaluationJob` an accepted job is owed its move out of
+/// [`EVALUATION_JOB_STATUS_IN_PROGRESS`].
 ///
-/// The span belongs to the work that is still owed, not to the clock alone: a job whose run
-/// this emulator performed inside the call that accepted it
-/// ([`crate::state::evaluation_run::run_evaluation`]) has nothing left to wait for and is
-/// reported in the status that run ended in from the moment the run was recorded
-/// ([`crate::state::EvaluationJobRecord::record_run`]). What this span covers is the job
-/// whose configuration names work this emulator performs none of — a `human` evaluation,
-/// whose records its own workers rate — where no run decides the status and the move is the
-/// clock's alone.
+/// Owed from the create, whatever the job's configuration names: a run this emulator
+/// performed inside the call that accepted the job
+/// ([`crate::state::evaluation_run::run_evaluation`]) decides WHICH status that move leads to
+/// ([`crate::state::EvaluationJobRecord::record_run`]) while this span decides WHEN it is
+/// made, and a job whose configuration names work this emulator performs none of — a `human`
+/// evaluation, whose records its own workers rate — is moved by the clock alone.
 ///
 /// CHOSEN, not documented: AWS publishes no duration for running an evaluation (the real
 /// run depends on the dataset, the metrics and the models being evaluated), so this is the
@@ -1038,46 +1037,15 @@ pub const MAX_CUSTOM_MODELS_PER_ACCOUNT: usize = 100;
 pub const CUSTOM_MODEL_NOT_FOUND_MESSAGE: &str = "Custom model not found.";
 
 /// The sentence Amazon Bedrock states for a model identifier it cannot resolve to a
-/// model at all, where the API that read it is not recorded NAMING that identifier
-/// ([`MODEL_IDENTIFIER_NAMING_OPERATIONS`]): RECORDED behaviour, and FIXED text — it quotes
-/// no part of the request, so there is nothing of the caller's value in it.
+/// model at all: RECORDED behaviour, and FIXED text — it quotes no part of the request,
+/// not the identifier, not the account and not the region, so the sentence has no variable
+/// part to fill in.
 ///
 /// Taken from the Bedrock Runtime emulator, which states the same refusal for the same
 /// class on the inference surface, rather than spelled a second time here: one wording for
-/// one sentence.
+/// one sentence, on every API of this service that reads such a member.
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str =
     ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::INVALID_MODEL_IDENTIFIER_MESSAGE;
-
-/// The OPERATIONS whose refusal of a model identifier this service cannot read NAMES that
-/// identifier, keyed by the operation's own name.
-///
-/// Amazon Bedrock states this refusal PER API, exactly as it states a rejected pagination
-/// token per API ([`super::pagination_tokens`]): the surface that reads the member decides
-/// whether the sentence carries the value the caller sent, so the wording cannot be
-/// normalised across them and an operation whose own API is not recorded naming the
-/// identifier states the fixed sentence. Keyed by `Operation::NAME`, so an entry reaches
-/// exactly the surface it was recorded from.
-const MODEL_IDENTIFIER_NAMING_OPERATIONS: &[&str] = &["CreateEvaluationJob"];
-
-/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] with the identifier the request carried NAMED in it:
-/// the same sentence, with the value standing between the member the refusal is about and
-/// what it says about it.
-#[must_use]
-pub fn named_invalid_model_identifier_message(identifier: &str) -> String {
-    format!("The provided model identifier {identifier} is invalid.")
-}
-
-/// The sentence `operation` states for a value it could not read as a model: the one naming
-/// the identifier for an API recorded naming it
-/// ([`MODEL_IDENTIFIER_NAMING_OPERATIONS`]), and the fixed
-/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] for every other.
-#[must_use]
-pub fn invalid_model_identifier_message(operation: &str, identifier: &str) -> String {
-    if MODEL_IDENTIFIER_NAMING_OPERATIONS.contains(&operation) {
-        return named_invalid_model_identifier_message(identifier);
-    }
-    INVALID_MODEL_IDENTIFIER_MESSAGE.to_string()
-}
 
 /// How a value submitted to a member that IDENTIFIES a model — a `ModelIdentifier`, an
 /// `ImportedModelIdentifier`, a `baseModelIdentifier`, a `modelId` — and which this
@@ -1095,8 +1063,7 @@ pub fn invalid_model_identifier_message(operation: &str, identifier: &str) -> St
 ///   that resource type's own not-found sentence;
 /// * every other spelling the member admits is a value this service cannot read as the
 ///   model the operation addresses, which is an INPUT fault: `ValidationException` (400)
-///   carrying [`INVALID_MODEL_IDENTIFIER_MESSAGE`], or the sentence NAMING the identifier on
-///   the surfaces recorded naming it ([`invalid_model_identifier_message`]).
+///   carrying [`INVALID_MODEL_IDENTIFIER_MESSAGE`].
 ///
 /// Keeping them apart is what lets a caller act on the answer: 400 says "fix the request",
 /// where 404 is routinely retried as eventual consistency. It is the same split the
@@ -1146,18 +1113,6 @@ impl UnresolvedModel {
             ) => prompt_router_not_found_message(identifier),
             Self::MissingResource(resource_type) => resource_type_not_found_message(resource_type),
             Self::UnreadableIdentifier => INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
-        }
-    }
-
-    /// [`Self::message`], as the API `operation` answers states it: an unreadable identifier
-    /// is reported by a sentence NAMING that identifier on the surfaces recorded naming it
-    /// ([`invalid_model_identifier_message`]), and the resource a missing ARN reports absent
-    /// is the same resource whichever surface read it.
-    #[must_use]
-    pub fn message_stated_by(self, operation: &str, identifier: &str) -> String {
-        match self {
-            Self::UnreadableIdentifier => invalid_model_identifier_message(operation, identifier),
-            missing => missing.message(identifier),
         }
     }
 }

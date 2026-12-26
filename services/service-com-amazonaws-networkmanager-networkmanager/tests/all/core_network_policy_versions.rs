@@ -711,7 +711,7 @@ async fn a_policy_version_delete_is_refused_where_the_version_is_not_deletable()
         "ValidationException",
         "an unmodelled alias must be a validation failure, got {body}"
     );
-    let message = body["message"].as_str().unwrap_or_default();
+    let message = body["Message"].as_str().unwrap_or_default();
     assert!(
         message.contains("alias"),
         "the refusal must name the member at fault, got {body}"
@@ -1778,15 +1778,28 @@ struct AsnRangeCase {
     name: &'static str,
     /// The `asn-ranges` entries the document carries, in order.
     ranges: Vec<&'static str>,
-    /// The `(index, first ASN, last ASN)` triples the refusal must report, in document
-    /// order; empty for a document whose ranges all hold at least one ASN.
-    empty: Vec<(usize, i64, i64)>,
+    /// The indices of the entries the refusal must report, in document order; empty for a
+    /// document whose ranges all hold at least one ASN.
+    empty: Vec<usize>,
 }
+
+/// The whole requirement the policy validator states about an `asn-ranges` entry it cannot
+/// assign from, after that entry's JSON path: fixed text, naming the order the endpoints must
+/// be written in and the two AS number ranges Cloud WAN draws core network ASNs from — and
+/// none of the numbers the refused entry carried.
+const INVALID_ASN_RANGE_REQUIREMENT: &str = "the left endpoint of ASN ranges must be less than \
+     or equal to the right endpoint and the left/right end points must in 16 bit range \
+     [64512,65534}] or 32-bit range [4200000000,4294967294]";
 
 /// An `asn-ranges` entry is the range of AS numbers a core network's edges are assigned from,
 /// written `"<first>-<last>"`, so an entry whose first number is past its last holds no AS
 /// number at all: the document is refused with `CoreNetworkPolicyException` naming that entry,
 /// and stores no policy version.
+///
+/// RULE: what such an entry is refused with is the REQUIREMENT it failed — one fixed sentence,
+/// the same for every entry — prefixed by the JSON path of the entry that failed it, which is
+/// the only part of the message the submitted document decides. The numbers the entry carried
+/// appear nowhere in it.
 ///
 /// The rows span what the rule generalises over: where in the list the empty range falls, how
 /// many entries are empty, and how wide the range is — including a range of exactly one ASN
@@ -1799,22 +1812,22 @@ async fn an_asn_range_of_a_policy_document_may_not_start_past_its_end() {
         AsnRangeCase {
             name: "a range that starts past its end",
             ranges: vec!["64705-64700"],
-            empty: vec![(0, 64705, 64700)],
+            empty: vec![0],
         },
         AsnRangeCase {
             name: "an empty range after a usable one",
             ranges: vec!["64512-64555", "64600-64590"],
-            empty: vec![(1, 64600, 64590)],
+            empty: vec![1],
         },
         AsnRangeCase {
             name: "two empty ranges",
             ranges: vec!["64520-64515", "64530-64525"],
-            empty: vec![(0, 64520, 64515), (1, 64530, 64525)],
+            empty: vec![0, 1],
         },
         AsnRangeCase {
             name: "a range inverted across the whole AS number domain",
             ranges: vec!["4294967295-1"],
-            empty: vec![(0, 4_294_967_295, 1)],
+            empty: vec![0],
         },
         AsnRangeCase {
             name: "a range of exactly one ASN",
@@ -1842,11 +1855,12 @@ async fn an_asn_range_of_a_policy_document_may_not_start_past_its_end() {
         let document = document_with(&ranges, &["stores"], &[]);
         let expected: Vec<Value> = empty
             .iter()
-            .map(|(index, first, last)| {
+            .map(|index| {
                 json!({
                     "ErrorCode": INVALID_ASN_RANGE,
                     "Message": format!(
-                        "$.core-network-configuration.asn-ranges[{index}]: start ASN {first} is greater than end ASN {last}"
+                        "$.core-network-configuration.asn-ranges[{index}]: \
+                         {INVALID_ASN_RANGE_REQUIREMENT}"
                     ),
                     "Path": format!("$.core-network-configuration.asn-ranges[{index}]"),
                 })

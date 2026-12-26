@@ -167,6 +167,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::data_catalog_name_error(&input.name, &catalog_type) {
             return Err(invalid_request(message));
         }
+        // The constraints the key shape of that mapping declares, which no walk ahead of this
+        // handler measures (`crate::state::map_key_refusal`).
+        if let Some(message) =
+            crate::state::optional_map_key_refusal(PARAMETERS_MEMBER, input.parameters.as_ref())
+        {
+            return Err(invalid_request(message));
+        }
         if let Some(parameters) = input.parameters.as_ref() {
             if let Some(message) = crate::state::data_catalog_parameters_size_error(
                 crate::state::parameters_bytes(parameters),
@@ -259,6 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// member, which is how a violation's path spells it
 /// (`aws_smithy_schema_server::constraints::path::member`).
 const NAME_MEMBER: &str = "name";
+
+/// The member path a clause about this operation's `Parameters` names, spelled the same way.
+const PARAMETERS_MEMBER: &str = "parameters";
 
 /// The operation's own client error (HTTP 400), carrying `message`.
 ///

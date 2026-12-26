@@ -289,9 +289,56 @@ fn folded_function_name(function: &Function) -> Option<String> {
     )
 }
 
+/// The types whose name carries a FRACTIONAL-SECOND PRECISION, by the word their name starts
+/// with: the time of day and the timestamp, each written with or without a zone.
+///
+/// Source: Athena's "Data types in Amazon Athena" reference, which gives the two as
+/// `time(precision)` and `timestamp(precision)` (also with a time zone) and states that
+/// precision as optional — the engine's own parameter, which a name that does not write it
+/// still has ([`DEFAULT_FRACTIONAL_PRECISION`]).
+const FRACTIONAL_SECOND_TYPES: &[&str] = &["time", "timestamp"];
+
+/// The fractional-second precision a type of [`FRACTIONAL_SECOND_TYPES`] HAS where no name
+/// writes one: milliseconds, which is the precision that reference states the engine's
+/// `timestamp` and `time` default to.
+const DEFAULT_FRACTIONAL_PRECISION: u32 = 3;
+
+/// `reported` as the engine's SQL WRITES that type's name.
+///
+/// A type that carries a parameter has it in its name wherever that name is written out, so a
+/// name the catalog or the statement wrote WITHOUT one still carries the parameter the type
+/// has: the two fractional-second types above are named with their precision — the one written
+/// where one is written, and the default where none is
+/// ([`DEFAULT_FRACTIONAL_PRECISION`]) — while the name a RESULT COLUMN reports keeps the
+/// unparameterised form `ColumnInfo$Type` carries, which is the other vocabulary the same type
+/// is named in (see [`ColumnTypes::with_written_relations`]).
+///
+/// The parameter goes where the name writes it: after the type's first word, so a name that
+/// carries words after it reads back as one name again (`timestamp(3) with time zone`). A name
+/// that already writes its parameter carries it in that first word and is answered as it
+/// stands, which makes this idempotent over a name built out of other names.
+fn sql_type_name(reported: &str) -> String {
+    let (head, tail) = reported.split_once(' ').unwrap_or((reported, ""));
+    if !FRACTIONAL_SECOND_TYPES.contains(&head) {
+        return reported.to_string();
+    }
+    let precision = DEFAULT_FRACTIONAL_PRECISION;
+    if tail.is_empty() {
+        format!("{head}({precision})")
+    } else {
+        format!("{head}({precision}) {tail}")
+    }
+}
+
 /// The type `expression` has by what the catalog declared or the statement wrote, or `None`
-/// where neither fixes one.
+/// where neither fixes one — named as the engine's SQL writes that type ([`sql_type_name`]).
 fn type_of(expression: &Expr, types: &ColumnTypes) -> Option<String> {
+    named_type(expression, types).map(|named| sql_type_name(&named))
+}
+
+/// The type `expression` has, as the catalog reports it and the statement's own text names
+/// it — the reading [`type_of`] names the answer of.
+fn named_type(expression: &Expr, types: &ColumnTypes) -> Option<String> {
     match expression {
         // A parenthesised expression is the expression inside it.
         Expr::Nested(inner) => type_of(inner, types),
@@ -653,11 +700,15 @@ mod tests {
     /// resolution could not answer it — in which case the call is still standing there.
     fn answered(sql: &str) -> Option<String> {
         let columns = declared();
-        let types = ColumnTypes::of(columns.iter());
+        answered_against(sql, &ColumnTypes::of(columns.iter()))
+    }
+
+    /// The same, against the columns `types` carries rather than the table above.
+    fn answered_against(sql: &str, types: &ColumnTypes) -> Option<String> {
         let mut statement = parse_statements(sql)
             .and_then(|mut statements| (statements.len() == 1).then(|| statements.remove(0)))
             .expect("the case parses as one statement");
-        resolve(&mut statement, &types);
+        resolve(&mut statement, types);
         let SqlStatement::Query(query) = &statement else {
             return None;
         };
@@ -886,5 +937,109 @@ mod tests {
             "case \"one declaration twice\": expected bigint, got {:?}",
             types.reported("agreed")
         );
+    }
+
+    /// RULE: `typeof` answers the type name as the engine's SQL WRITES it, so a type that
+    /// carries a fractional-second precision is named WITH that precision — the one the name
+    /// writes where one is written, and the default of 3 where none is — while a type that
+    /// carries no such parameter is named as it stands.
+    ///
+    /// The rows span what the rule generalises over: which fractional-second type it is (the
+    /// timestamp and the time of day, neither of which the issue's own case covers for the
+    /// time), whether a zone is part of the name, where the type comes from (a declared
+    /// column, a column a VIEW reports, a conversion the statement writes, a reading whose
+    /// signature fixes it), whether a precision is written out, the precision written, the
+    /// container a value of the type sits in, and the types that carry no precision at all.
+    #[test]
+    fn a_typeof_over_a_fractional_second_type_carries_its_precision() {
+        // The columns the cases read, as a catalog table declares them: the type text is
+        // Hive's, which is the vocabulary a catalog column's type is held in.
+        let declared: &[(&str, &str)] = &[
+            ("ts", "timestamp"),
+            ("micros", "timestamp(6)"),
+            ("zoned", "timestamp with local time zone"),
+            ("day", "date"),
+            ("label", "string"),
+        ];
+        let mut types = ColumnTypes::default();
+        for (name, data_type) in declared {
+            types.declare(name, data_type);
+        }
+        // And the column a VIEW reports, which no catalog entry declares: its type is the one
+        // the view's own query gives it, reported in Athena's SQL names.
+        types.report("view_ts", "timestamp");
+
+        // (case, the statement, the type name its first projected call answers)
+        let cases: Vec<(&str, &str, Option<&str>)> = vec![
+            (
+                "a declared column of timestamps",
+                "SELECT typeof(ts) FROM logs",
+                Some("timestamp(3)"),
+            ),
+            (
+                "a column a view reports as a timestamp",
+                "SELECT typeof(view_ts) FROM trunc_view",
+                Some("timestamp(3)"),
+            ),
+            (
+                "a declared column whose precision is written out",
+                "SELECT typeof(micros) FROM logs",
+                Some("timestamp(6)"),
+            ),
+            (
+                "a declared column of zoned timestamps",
+                "SELECT typeof(zoned) FROM logs",
+                Some("timestamp(3) with time zone"),
+            ),
+            (
+                "a conversion to a timestamp",
+                "SELECT typeof(CAST(label AS timestamp)) FROM logs",
+                Some("timestamp(3)"),
+            ),
+            (
+                "a conversion to a timestamp of a written precision",
+                "SELECT typeof(CAST(label AS timestamp(1))) FROM logs",
+                Some("timestamp(1)"),
+            ),
+            (
+                "a conversion to a time of day",
+                "SELECT typeof(CAST(label AS time)) FROM logs",
+                Some("time(3)"),
+            ),
+            (
+                "a reading whose signature answers a zoned timestamp",
+                "SELECT typeof(from_iso8601_timestamp(label)) FROM logs",
+                Some("timestamp(3) with time zone"),
+            ),
+            (
+                "a reading whose signature answers a timestamp",
+                "SELECT typeof(from_unixtime(sc_bytes)) FROM logs",
+                Some("timestamp(3)"),
+            ),
+            (
+                "an array of timestamps a fold built",
+                "SELECT typeof(array_agg(ts)) FROM logs",
+                Some("array(timestamp(3))"),
+            ),
+            (
+                "a declared column of calendar days, which carries no precision",
+                "SELECT typeof(day) FROM logs",
+                Some("date"),
+            ),
+            (
+                "a declared column of character data, which carries none either",
+                "SELECT typeof(label) FROM logs",
+                Some("varchar"),
+            ),
+        ];
+
+        for (case, sql, expected) in &cases {
+            let actual = answered_against(sql, &types);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected the resolved type {expected:?}, got {actual:?}"
+            );
+        }
     }
 }

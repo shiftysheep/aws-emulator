@@ -556,6 +556,31 @@ impl ScheduleCursor {
         }
     }
 
+    /// The cursor of the first execution of ANY window scheduled at `at` or later.
+    ///
+    /// A page is resumed at the entry its token names and the window id is what breaks a tie
+    /// between two windows scheduled at the one instant ([`Self::page_token`]), so a cursor
+    /// naming NO window stands before every entry of that instant: it names a position in the
+    /// series rather than an entry of it, which is what a page that served everything the walk
+    /// found resumes at — there is no entry past it to name.
+    #[must_use]
+    pub fn beyond(at: SystemTime) -> Self {
+        Self::of(at, "")
+    }
+
+    /// The position immediately past the entry this cursor names: the first instant no
+    /// execution of this entry's instant stands at, whichever window it belongs to.
+    ///
+    /// What a page that served its last known execution resumes at, so the next page continues
+    /// after it rather than repeating it ([`Self::beyond`]).
+    #[must_use]
+    pub fn beyond_entry(&self) -> Self {
+        Self {
+            at: self.at.saturating_add(1),
+            window_id: String::new(),
+        }
+    }
+
     /// The `NextToken` a page hands out to resume here.
     #[must_use]
     pub fn page_token(&self) -> String {
@@ -563,13 +588,15 @@ impl ScheduleCursor {
     }
 
     /// The cursor a `NextToken` names, or `None` for a value this service did not hand out —
-    /// one that does not split into a count of milliseconds and a window id of the modelled
-    /// form ([`is_maintenance_window_id`]) — which is what `InvalidNextToken` reports.
+    /// one that does not split into a count of milliseconds and either a window id of the
+    /// modelled form ([`is_maintenance_window_id`]) or no window at all ([`Self::beyond`]) —
+    /// which is what `InvalidNextToken` reports.
     #[must_use]
     pub fn of_token(token: &str) -> Option<Self> {
         let (at, window_id) = token.split_once(SCHEDULE_CURSOR_SEPARATOR)?;
         let at: u64 = at.parse().ok()?;
-        is_maintenance_window_id(window_id).then(|| Self {
+        let names_a_position = window_id.is_empty() || is_maintenance_window_id(window_id);
+        names_a_position.then(|| Self {
             at,
             window_id: window_id.to_string(),
         })

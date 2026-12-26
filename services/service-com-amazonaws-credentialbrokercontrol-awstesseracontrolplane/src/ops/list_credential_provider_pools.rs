@@ -173,10 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(next_token) => match crate::state::decode_page_token(next_token) {
-                Some(pool_id) => Some((next_token.to_string(), pool_id)),
+                Some(pool_id) => Some(pool_id),
                 None => {
                     return Err(ListCredentialProviderPoolsErrorModeled::ValidationException(
-                        crate::state::invalid_next_token(next_token),
+                        crate::state::invalid_next_token(),
                     )
                     .into())
                 }
@@ -190,10 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(::std::time::SystemTime::now());
         // A token this service issued for a pool the account no longer holds is no
         // longer current, which is the same refusal as a token it never issued.
-        if let Some((next_token, pool_id)) = resume_after.as_ref() {
+        if let Some(pool_id) = resume_after.as_ref() {
             if store.pool(pool_id).is_none() {
                 return Err(ListCredentialProviderPoolsErrorModeled::ValidationException(
-                    crate::state::invalid_next_token(next_token),
+                    crate::state::invalid_next_token(),
                 )
                 .into());
             }
@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (items, next_token) = store.pool_page(
             input.name_contains.as_deref(),
             page_size,
-            resume_after.as_ref().map(|(_, pool_id)| pool_id.as_str()),
+            resume_after.as_deref(),
         );
         Ok(ListCredentialProviderPoolsOutput { items, next_token })
     }

@@ -59,13 +59,25 @@ const MANIFEST_INVALID_MESSAGE: &str = "manifest invalid";
 /// The body of a refusal of a manifest naming a blob the repository does not hold.
 const MANIFEST_BLOB_UNKNOWN_MESSAGE: &str = "blob unknown to registry";
 
-/// The body of a refusal whose reference addresses content the submitted body is not.
-const MANIFEST_DIGEST_INVALID_MESSAGE: &str = "provided digest did not match uploaded content";
+/// The refusal of a push whose by-digest reference addresses content the submitted body is
+/// not: the document the registry received is not the manifest that reference names, which
+/// the message states by naming both — the digest the request addressed and the one the
+/// registry computed over what it was sent.
+fn manifest_digest_mismatch(reference: &str, digest: &str) -> String {
+    format!("The provided digest '{reference}' does not match the image digest '{digest}'")
+}
 
 /// The body of a refusal of a push that would move a tag this repository does not allow to be
 /// moved.
 const TAG_IMMUTABLE_MESSAGE: &str =
     "the image tag already exists and cannot be overwritten because the tag is immutable";
+
+/// The code such a refusal carries.
+///
+/// RECORDED: a re-push of an immutable tag is refused `400` with `TAG_INVALID` — the tag the
+/// reference names is not one this push may be addressed to — rather than the distribution
+/// spec's `DENIED`.
+const TAG_IMMUTABLE_CODE: &str = "TAG_INVALID";
 
 /// Serve one `PUT` of the manifest `reference` addresses in `repository`.
 ///
@@ -102,7 +114,11 @@ pub(super) fn put_manifest<Eng: Send + Sync + 'static>(
     // reference is the tag the stored image answers to.
     let tag = if crate::state::is_layer_digest(reference) {
         if reference != digest {
-            return registry_error(400, "DIGEST_INVALID", MANIFEST_DIGEST_INVALID_MESSAGE);
+            return registry_error(
+                400,
+                "MANIFEST_INVALID",
+                &manifest_digest_mismatch(reference, &digest),
+            );
         }
         None
     } else {
@@ -143,7 +159,10 @@ pub(super) fn put_manifest<Eng: Send + Sync + 'static>(
     set_header(
         &mut response,
         "location",
-        format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/manifests/{digest}"),
+        registry_url(
+            req,
+            &format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/manifests/{digest}"),
+        ),
     );
     set_header(&mut response, CONTENT_DIGEST_HEADER, digest.clone());
     response
@@ -194,7 +213,7 @@ fn store_pushed_manifest(
     let manifest_bytes = match store.repository(repository.region, repository.name) {
         Ok(repo) if repo.images.contains_key(pushed.digest) => 0,
         Ok(_) => pushed.manifest.len(),
-        Err(_) => return Some(registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE)),
+        Err(_) => return Some(name_unknown(repository.name)),
     };
     if !store.has_byte_budget_for(manifest_bytes) {
         return Some(registry_error(
@@ -208,7 +227,7 @@ fn store_pushed_manifest(
     // for writing.
     let planned_replications = store.planned_replications(repository.name, pushed.now);
     let Ok(repo) = store.repository_mut(repository.region, repository.name) else {
-        return Some(registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE));
+        return Some(name_unknown(repository.name));
     };
 
     // A manifest is only storable once every blob it references is in the repository, so a
@@ -232,7 +251,11 @@ fn store_pushed_manifest(
             .digest_of_tag(tag)
             .is_some_and(|held| held != pushed.digest);
         if moves_the_tag && !repo.tag_accepts_another_manifest(tag) {
-            return Some(registry_error(400, "DENIED", TAG_IMMUTABLE_MESSAGE));
+            return Some(registry_error(
+                400,
+                TAG_IMMUTABLE_CODE,
+                TAG_IMMUTABLE_MESSAGE,
+            ));
         }
     }
     // The store is bounded: past its caps a push stores no further manifest and no further

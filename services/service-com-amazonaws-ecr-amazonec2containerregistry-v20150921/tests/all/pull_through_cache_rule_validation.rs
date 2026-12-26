@@ -9,8 +9,9 @@
 //! from that stored record and the state of what it points at. A rule validates — HTTP 200
 //! with `isValid: true` and an empty `failure` — when its stored configuration can
 //! authenticate to its upstream: the upstream is one ECR documents as serving
-//! anonymously, or it is an upstream whose own identities are this account's — Amazon ECR,
-//! reached by assuming the `customRoleArn` the rule names. It is invalid — `isValid: false`
+//! anonymously, or it is an upstream ECR authenticates to with an Amazon Web Services
+//! identity — Amazon ECR, whose registries authenticate the identities of this partition. It
+//! is invalid — `isValid: false`
 //! — with a `failure` document naming the defect: a missing credential an authenticating
 //! upstream needs, a credential that is not the ARN it has to be, a rule naming no
 //! upstream at all, a credential secret whose contents cannot be retrieved, or a
@@ -356,15 +357,19 @@ struct Upstream<'a> {
 }
 
 /// Whether a rule needs a credential at all is a property of the UPSTREAM it caches from:
-/// the registries ECR caches from without authenticating need none, and every other
-/// upstream is reached with the credential the rule carries.
+/// an upstream ECR reaches without presenting a credential OF THE RULE needs none — the
+/// registries cached from anonymously, and the ones ECR authenticates to with an identity of
+/// its own — and every other upstream is reached with the credential the rule carries.
 ///
 /// The rows span the model's `UpstreamRegistry` values (smithy_query shape=UpstreamRegistry)
 /// with the URL the `upstreamRegistryUrl` member documents for each, every one of them
 /// storing no credential — including upstreams the issue never cited. Which of them ECR
 /// caches from anonymously is the ECR user guide's supported-upstream table: Amazon ECR
 /// Public, Kubernetes and Quay, the public registries whose images are pulled without
-/// credentials; the rest authenticate their callers.
+/// credentials. Amazon ECR and Amazon ECR Public Premium are reached with an Amazon Web
+/// Services identity instead — the role a rule may name, or the service's own when it names
+/// none — so they need no credential on the rule either; the rest authenticate their callers
+/// with a credential of theirs.
 ///
 /// The rules are seeded: `CreatePullThroughCacheRule` refuses a rule for an upstream that
 /// authenticates its callers when the request carries no credential, so a STORED record
@@ -422,11 +427,22 @@ async fn whether_a_rule_needs_a_credential_follows_from_its_upstream() {
             valid: false,
         },
         Upstream {
-            case: "an Amazon ECR upstream is reached with a role of this account",
+            // Amazon ECR authenticates the identities of this partition, so a rule caching
+            // from another of this account's registries carries no credential of its own.
+            case: "an Amazon ECR upstream is authenticated by an identity of this partition",
             prefix: "auth-ecr",
             upstream_registry: Some("ecr"),
             upstream_registry_url: "000000000000.dkr.ecr.us-east-2.amazonaws.com",
-            valid: false,
+            valid: true,
+        },
+        Upstream {
+            // Amazon ECR Public Premium is reached with ECR's own service-linked role when
+            // the rule names neither customRoleArn nor upstreamRoleArn.
+            case: "Amazon ECR Public Premium is reached with a role of the service itself",
+            prefix: "auth-ecr-premium",
+            upstream_registry: Some("ecr-public-premium"),
+            upstream_registry_url: "ecr-premium.aws.com",
+            valid: true,
         },
     ];
 

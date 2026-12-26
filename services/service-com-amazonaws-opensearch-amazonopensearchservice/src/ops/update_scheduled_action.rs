@@ -2,10 +2,14 @@
 
 //! @op UpdateScheduledAction
 //!
-//! Re-times one scheduled change of a domain: the [`crate::state::ScheduledChange`]
-//! the request's `ActionID` names moves to the instant its `ScheduleAt` names, and
-//! the call answers with the stored record through the same `ScheduledAction`
-//! projection `ListScheduledActions` reports it with.
+//! Re-times one scheduled change of a domain: the change the request's `ActionID` names
+//! moves to the instant its `ScheduleAt` names, and the call answers with the record
+//! through the same `ScheduledAction` projection `ListScheduledActions` reports it with.
+//! A stored Auto-Tune enhancement ([`crate::state::ScheduledChange`]) carries that
+//! instant itself; a `SERVICE_SOFTWARE_UPDATE` is the domain's own service software
+//! record read as a scheduled change
+//! ([`crate::state::Domain::service_software_action`]), so re-timing it moves that
+//! record ([`crate::state::ServiceSoftware::reschedule_update`]).
 //!
 //! The request is judged before anything is resolved — `DesiredStartTime` belongs
 //! with exactly one `ScheduleAt` value — then the domain, then the change itself, so
@@ -210,14 +214,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         );
 
-        let action = domain
-            .scheduled_actions
-            .get_mut(&input.action_id)
-            .ok_or_else(|| {
-                UpdateScheduledActionErrorModeled::ResourceNotFoundException(
-                    scheduled_action_not_found(),
-                )
-            })?;
+        let action = match domain.scheduled_actions.get(&input.action_id) {
+            Some(stored) => stored.clone(),
+            // A domain's service software update is not a stored record but its own
+            // `ServiceSoftware` record read as a scheduled change, so an `ActionID`
+            // naming the release that update carries names a change this domain really
+            // has ([`crate::state::Domain::service_software_action`]).
+            None => domain
+                .service_software_action(now)
+                .filter(|derived| derived.id == input.action_id)
+                .ok_or_else(|| {
+                    UpdateScheduledActionErrorModeled::ResourceNotFoundException(
+                        scheduled_action_not_found(),
+                    )
+                })?,
+        };
 
         // `ActionID` and `ActionType` are both "retrieve[d] … [by] a
         // `ListScheduledActions` request", so they must name ONE change: a type that is
@@ -242,13 +253,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        action.reschedule(at);
+        // Re-timing the change means re-timing the record it IS: a stored Auto-Tune
+        // enhancement carries the instant itself, while a service software update is
+        // moved on the `ServiceSoftware` record the whole service-software surface
+        // reads, so the listing, `ServiceSoftwareOptions` and the deployment the clock
+        // then begins cannot disagree about when the update happens.
+        let moved = match domain.scheduled_actions.get_mut(&input.action_id) {
+            Some(stored) => {
+                stored.reschedule(at);
+                Some(stored.to_action())
+            }
+            None => domain
+                .service_software
+                .reschedule_update(now, at)
+                .and_then(|()| domain.service_software_action(now))
+                .map(|derived| derived.to_action()),
+        };
+        let Some(scheduled_action) = moved else {
+            return Err(UpdateScheduledActionErrorModeled::ResourceNotFoundException(
+                scheduled_action_not_found(),
+            )
+            .into());
+        };
 
         // Answered from the STORED record, through the one projection every operation
         // that reports a scheduled change answers with, so this call and a later
         // listing cannot disagree about when the change happens.
         Ok(UpdateScheduledActionOutput {
-            scheduled_action: Some(action.to_action()),
+            scheduled_action: Some(scheduled_action),
         })
     }
 }

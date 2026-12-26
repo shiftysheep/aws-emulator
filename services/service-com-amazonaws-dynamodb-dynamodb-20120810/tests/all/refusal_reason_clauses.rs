@@ -151,19 +151,19 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
             "an attribute the base-table schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a declared key element left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a key element carrying the other key's type",
@@ -188,7 +188,7 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
             Some(INDEX),
             json!({"tenant": {"S": "OPEN"}, "pk": {"S": "p"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
     ];
 

@@ -144,6 +144,7 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
         "com-amazonaws-fsx-awssimbaapiservice-v20180301",
     ),
     ("LAMBDA_MODEL", "com-amazonaws-lambda-awsgirapiservice"),
+    ("ATHENA_MODEL", "com-amazonaws-athena-amazonathena"),
 ];
 
 /// Put the WIRE FACTS of every model `state::execution::aws_api` reads into this crate, each

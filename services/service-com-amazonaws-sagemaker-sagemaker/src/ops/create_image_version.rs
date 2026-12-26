@@ -180,16 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The reference the version RUNS: the base image resolved to the content digest the
         // registry holding it reports, in the `registry/repository[@digest]` form a resolved
-        // image path takes — the registry and repository the caller named, byte for byte, with
-        // only what qualified the image inside that repository replaced by the digest it
-        // resolved to, so a client that pins or audits the version can compare the value
-        // against the base image it supplied (`tests/all/image_version_container_image.rs`).
+        // image path takes — carrying the repository the caller named and, where the base
+        // image addresses a registry THIS emulator serves, the address that registry is
+        // reached at rather than a host AWS publishes its own registries under, because the
+        // value is a path a client DIALS to pull the image
+        // (`crate::state::served_image_path`, `tests/all/image_version_container_image.rs`).
         // Resolved HERE, before the store is locked and once per version, so every later read
         // replays one resolution.
-        let container_image = crate::state::image_at_digest(
-            &input.base_image,
-            &crate::state::resolved_image_digest(&*self.engine, ctx, &input.base_image),
-        );
+        let digest = crate::state::resolved_image_digest(&*self.engine, ctx, &input.base_image);
+        let container_image =
+            crate::state::served_image_path(&*self.engine, ctx, &input.base_image, &digest).await;
 
         let mut store = state.lock();
 

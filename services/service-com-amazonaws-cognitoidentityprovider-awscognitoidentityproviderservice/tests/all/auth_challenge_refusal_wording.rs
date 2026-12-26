@@ -55,6 +55,11 @@ const USERNAME: &str = "ada";
 /// An address the email factor is delivered to.
 const EMAIL_ADDRESS: &str = "ada@example.com";
 
+/// The IAM role a pool publishes its text messages as
+/// (`SmsConfigurationType.SnsCallerArn`), which a pool allowing the text-message
+/// one-time password as a first factor has to name.
+const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
+
 /// The sentence a `PREFERRED_CHALLENGE` naming no challenge of the service's own
 /// catalog earns: that catalog, listed, which no pool narrows.
 const PREFERRED_UNSUPPORTED: &str =
@@ -129,15 +134,17 @@ struct Choice {
 /// Build [`Choice`] in a pool named `name` admitting `factors` as its first
 /// authentication factors.
 async fn choice_fixture(emulator: &Emulator, name: &str, factors: &[&str]) -> Choice {
-    let user_pool_id = pool(
-        emulator,
-        name,
-        json!({
-            "UserPoolTier": "ESSENTIALS",
-            "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": factors } },
-        }),
-    )
-    .await;
+    let mut configuration = json!({
+        "UserPoolTier": "ESSENTIALS",
+        "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": factors } },
+    });
+    // A pool may allow the text-message one-time password as a first factor only
+    // where it names the Amazon SNS caller that would send the code, so a pool
+    // listing that factor is created with one.
+    if factors.contains(&"SMS_OTP") {
+        configuration["SmsConfiguration"] = json!({ "SnsCallerArn": SNS_CALLER_ARN });
+    }
+    let user_pool_id = pool(emulator, name, configuration).await;
     let client_id = app_client(
         emulator,
         &user_pool_id,
@@ -309,9 +316,9 @@ async fn a_selection_is_judged_against_the_catalog_before_the_pools_own_factors(
     let emulator = emulator();
     // Three pools, so the sentence is shown to carry the SERVICE's own catalog
     // rather than anything read off the pool: one admits the password factor
-    // alone, one admits three, and one lists the text-message factor the emulator
-    // cannot DELIVER for — and every one of them is refused with the same
-    // sentence.
+    // alone, one admits three, and one lists the text-message factor beside the
+    // caller its codes would be sent through — and every one of them is refused
+    // with the same sentence.
     let pools: [(&str, &[&str]); 3] = [
         ("selection-wording-pool", &["PASSWORD"]),
         (
@@ -319,7 +326,7 @@ async fn a_selection_is_judged_against_the_catalog_before_the_pools_own_factors(
             &["PASSWORD", "EMAIL_OTP", "WEB_AUTHN"],
         ),
         (
-            "selection-wording-undeliverable-pool",
+            "selection-wording-text-message-pool",
             &["PASSWORD", "SMS_OTP"],
         ),
     ];

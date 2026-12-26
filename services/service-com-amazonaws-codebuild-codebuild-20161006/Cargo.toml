@@ -153,6 +153,10 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # build's upload writes, so what the suite reads back is what really arrived. Test-only: the
 # service code reaches the object store through the AWS SDK over the in-process callback.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The suite that drives what a build's artifact objects are SEALED with mounts the service that
+# owns the key a reference names: KMS holds the key and the alias that points at it, and the
+# object store resolves the reference through it. Test-only: the service code never reaches KMS.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # The suite that reads a build's own state-change events back mounts the two services that
 # carry them: EventBridge holds the bus and the rules the events are routed by, and Amazon
 # SQS holds the queue a rule's target delivers to. Test-only: the service code publishes

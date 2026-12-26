@@ -374,6 +374,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored — never one computed from the request. The subject and the body are the
         // template's, because the message this call sends is that template.
         let message_id = store.next_message_id(now);
+        // Whether the recipient's opens and clicks of this message are tracked: this operation
+        // takes no per-request override, so the setting that applies is the configuration set's
+        // own, else the account's ([`crate::state::request_engagement_tracking`]).
+        let engagement_tracking = crate::state::request_engagement_tracking(
+            &store,
+            input.configuration_set_name.as_deref(),
+            None,
+        );
         store.record_sent(crate::state::SentMessage {
             message_id: message_id.clone(),
             from: Some(from_email_address),
@@ -393,6 +401,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             feedback_forwarding: None,
             email_tags: Vec::new(),
             headers: Vec::new(),
+            engagement_tracking,
             sent_at: now,
         });
         // The recipient of this message counts against the account's sending quota. The

@@ -407,6 +407,48 @@ pub struct SpotInstanceRequestRecord {
     /// association over the instance it launches, through the one writer of one
     /// ([`ComAmazonawsEc2Amazonec2State::insert_iam_instance_profile_association`]).
     pub iam_instance_profile: Option<IamInstanceProfile>,
+    /// The tags the fulfilment of this request applies to the resources it creates
+    /// ([`LaunchTags`]) — the instance, its volumes and its interfaces.
+    ///
+    /// Read by the CALL that placed the request, out of the launch source it was placed from:
+    /// a request a FLEET placed from a launch-template version carries that version's
+    /// `TagSpecifications`, with the fleet's own `instance` specifications over them, because
+    /// the launch the fulfilment makes is a launch from that source. A request a CALLER placed
+    /// carries none — "the key-value pair for tagging the Spot Instance request on creation"
+    /// (`RequestSpotInstancesRequest$TagSpecifications`) tags the REQUEST, not the instance it
+    /// launches — which is what the default stands for.
+    pub launch_tags: LaunchTags,
+}
+
+/// What a writer must say to store one Spot Instance request
+/// ([`ComAmazonawsEc2Amazonec2State::insert_spot_instance_request`]); everything else about the
+/// record — its id and the bytes it charges — is derived there.
+///
+/// One value rather than a parameter list, so a caller cannot say the parts of one placement in
+/// the wrong order.
+#[derive(Debug)]
+pub struct SpotRequestPlacement<'a> {
+    /// The request as the model shapes it, carrying the state it is placed in. Its
+    /// `SpotInstanceRequestId` is set by the writer, from the store's own mint.
+    pub view: SpotInstanceRequest,
+    /// The fulfillment the clock owes it, or `None` for a request nothing is owed on.
+    pub fulfillment: Option<SpotTransition>,
+    /// The instant it stops being valid, on the monotonic clock
+    /// ([`SpotInstanceRequestRecord::valid_until_at`]).
+    pub valid_until_at: Instant,
+    /// The Region it was placed in.
+    pub region: &'a str,
+    /// The `ClientToken` the call carried, whose bytes the record is charged for; `None` for a
+    /// placement no caller named a token for.
+    pub client_token: Option<&'a str>,
+    /// The IAM instance profile the instance a fulfillment launches runs as, already resolved
+    /// against the account's IAM records by the caller — `None` for a launch specification that
+    /// named none ([`SpotInstanceRequestRecord::iam_instance_profile`]).
+    pub iam_instance_profile: Option<IamInstanceProfile>,
+    /// The tags that fulfillment applies to the resources it creates, read by the caller out of
+    /// the launch source the request was placed from
+    /// ([`SpotInstanceRequestRecord::launch_tags`]).
+    pub launch_tags: LaunchTags,
 }
 
 /// The caller-chosen bytes one stored Spot Instance request holds: the launch
@@ -584,22 +626,25 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the view's own `SpotInstanceRequestId` is set from it, and the record's bytes are
     /// charged against [`MAX_STORED_BYTES`] by the one definition of that charge, so no
     /// caller can store a request the byte budget has not been told about.
-    ///
-    /// `iam_instance_profile` is the profile the instance a fulfillment launches runs as,
-    /// already resolved against the account's IAM records by the caller — `None` for a launch
-    /// specification that named none, which is every launch a fleet places.
-    pub fn insert_spot_instance_request(
-        &mut self,
-        mut view: SpotInstanceRequest,
-        fulfillment: Option<SpotTransition>,
-        valid_until_at: Instant,
-        region: &str,
-        client_token: Option<&str>,
-        iam_instance_profile: Option<IamInstanceProfile>,
-    ) -> String {
+    pub fn insert_spot_instance_request(&mut self, placement: SpotRequestPlacement<'_>) -> String {
+        let SpotRequestPlacement {
+            mut view,
+            fulfillment,
+            valid_until_at,
+            region,
+            client_token,
+            iam_instance_profile,
+            launch_tags,
+        } = placement;
         let request_id = self.next_id(SPOT_INSTANCE_REQUEST_ID_PREFIX);
         view.spot_instance_request_id = Some(request_id.clone());
-        self.add_stored_bytes(spot_instance_request_payload_bytes(&view, client_token));
+        self.add_stored_bytes(
+            spot_instance_request_payload_bytes(&view, client_token)
+                // The record RETAINS the launch source's tags, so its copy of them is charged
+                // here through the one definition of that charge — the same bytes the create
+                // that placed the request asked for before the write.
+                .saturating_add(launch_tags.payload_bytes()),
+        );
         self.spot_instance_requests.insert(
             request_id.clone(),
             SpotInstanceRequestRecord {
@@ -608,6 +653,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 valid_until_at,
                 region: region.to_string(),
                 iam_instance_profile,
+                launch_tags,
             },
         );
         request_id
@@ -670,9 +716,7 @@ impl ComAmazonawsEc2Amazonec2State {
             .map(|(request_id, _)| request_id.clone())
             .collect();
         for request_id in due {
-            // A request a CALLER placed tags the request, not the instance it launches, so
-            // the instance this fulfilment mints carries no tags of its own.
-            self.fulfill_spot_instance_request(&request_id, BTreeMap::new());
+            self.fulfill_spot_instance_request(&request_id);
         }
     }
 
@@ -683,11 +727,14 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the instance is the one the request described, and the launch itself is the one every
     /// placement from a launch specification goes through
     /// ([`Self::launch_specified_instance`]) — so an instance a request launches and one an
-    /// EC2 Fleet places are the same kind of instance. `tags` are the tags the instance
-    /// itself carries: a request a CALLER placed tags the request ("the Spot Instance
-    /// request on creation", `RequestSpotInstancesRequest$TagSpecifications`) and so gives
-    /// the instance none, while a fleet's `instance` tag specifications tag "the instances
-    /// at launch" (`CreateFleetRequest$TagSpecifications`).
+    /// EC2 Fleet places are the same kind of instance. The tags it applies to the resources
+    /// it creates are the request's own ([`SpotInstanceRequestRecord::launch_tags`]): a
+    /// request a CALLER placed tags the request ("the Spot Instance request on creation",
+    /// `RequestSpotInstancesRequest$TagSpecifications`) and so gives the instance none, while
+    /// a fleet's `instance` tag specifications tag "the instances at launch"
+    /// (`CreateFleetRequest$TagSpecifications`) and the launch-template version a fleet's pool
+    /// was resolved from tags "the resources that are created during instance launch"
+    /// (`RequestLaunchTemplateData$TagSpecifications`).
     ///
     /// A request this store has no room to launch for — no instance slot, or no private
     /// address left — stays `open` carrying [`SPOT_STATUS_CAPACITY_NOT_AVAILABLE`], which
@@ -698,17 +745,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// for again here, because `RequestSpotInstances` already asked for it: every
     /// caller-chosen string the instance holds is one
     /// [`spot_instance_request_payload_bytes`] charged for the request that launched it, so
-    /// the store's byte ceiling was cleared before this move was ever owed.
-    pub(super) fn fulfill_spot_instance_request(
-        &mut self,
-        request_id: &str,
-        tags: BTreeMap<String, String>,
-    ) {
+    /// the store's byte ceiling was cleared before this move was ever owed. The tags a launch
+    /// SOURCE applies are charged where that source was stored — a launch template version's
+    /// `TagSpecifications` by the write that created the version, a fleet's by the call that
+    /// created the fleet — so nothing the instance carries is stored uncharged.
+    pub(super) fn fulfill_spot_instance_request(&mut self, request_id: &str) {
         let Some(record) = self.spot_instance_requests.get(request_id) else {
             return;
         };
         let launch = record.view.launch_specification.clone().unwrap_or_default();
         let region = record.region.clone();
+        let tags = record.launch_tags.clone();
         let at = record
             .fulfillment
             .as_ref()

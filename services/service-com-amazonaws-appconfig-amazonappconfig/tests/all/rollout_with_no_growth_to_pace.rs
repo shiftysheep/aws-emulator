@@ -153,13 +153,12 @@ impl Paced {
         }
     }
 
-    /// How long after it started this row's rollout delivers the share that reaches every
-    /// target: one delivery into the LAST interval of its growth
-    /// (`state::growth_delivery`), which for a rollout that reaches them all in its first
-    /// step is its one owed transition.
+    /// How long after it started this row's rollout reaches every target: the END of the LAST
+    /// interval of its growth, which for a rollout that reaches them all in its first step is
+    /// its one owed transition.
     fn every_target_reached_in(&self) -> Duration {
         let interval = self.rollout() / self.steps;
-        interval * (self.steps - 1) + state::growth_delivery::delivery_span(interval)
+        interval * self.steps
     }
 
     /// The state the deployment is in once the stage that follows the rollout has begun: the

@@ -473,8 +473,13 @@ async fn a_designation_is_independent_of_the_regions_detectors() {
     let router = new_router();
 
     for (case, region, admin, detector_first) in DETECTOR_ROWS {
-        // The detector store starts empty, and holds the row's detector when the
-        // row asks for one.
+        // A Region's endpoint serves a detector only once a create enabled GuardDuty
+        // there, so a row starts with none and a row that asks for one creates it.
+        let discovered = detector_ids(&router, region, case).await;
+        assert!(
+            discovered.is_empty(),
+            "case {case:?}: expected no detector before the row begins, got {discovered:?}"
+        );
         let before = if detector_first {
             vec![create_detector_in(&router, region, case).await]
         } else {

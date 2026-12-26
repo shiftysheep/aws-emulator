@@ -12,11 +12,14 @@
 //! cluster that has been deleted — does NOT exist there, which is what a client reads once the
 //! node it named is gone.
 //!
-//! A cluster publishes the pair its own socket answers at, whichever wire its clients speak:
-//! a published endpoint is an address a connection to it is accepted at, and no resolver a client
-//! of this emulator has answers a name this service composed. Its nodes are NAMED in the VPC all
-//! the same, and those names answer the same plane, so this suite reads both: what was published,
-//! and what the VPC resolves.
+//! A cluster whose nodes are each reached at an endpoint of their OWN — a Memcached cluster's,
+//! which replicate nothing — PUBLISHES those very names when it was placed in a VPC: a published
+//! endpoint is a value a connection to it is accepted at, and inside that VPC the name is both
+//! resolved and served. So this suite reads the two together: the value the control plane
+//! published, and what the VPC resolves it to. A Valkey or Redis OSS cluster is served at ONE
+//! socket whose pair every client of the cache is handed, and a cluster in NO VPC of the account is
+//! answered by no resolver a client of it has, so both publish an address of this emulator's own —
+//! their nodes are NAMED in the VPC all the same, and those names answer the same plane.
 //!
 //! The rows span what the rule generalises over: how many nodes a cluster holds, whether they sit
 //! in one Availability Zone or across two, which engine the cluster runs, and
@@ -95,6 +98,17 @@ const ROWS: &[Row] = &[
         nodes: 2,
     },
 ];
+
+/// Whether the cluster `row` stands up publishes a NAME per node: its nodes are each reached at an
+/// endpoint of their own, which is what a Memcached cluster's nodes are (they replicate nothing),
+/// and it was placed in a VPC of the account where this emulator answers those names.
+fn names_its_nodes(row: &Row) -> bool {
+    row.placed
+        && row
+            .extra
+            .iter()
+            .any(|(member, value)| *member == "Engine" && *value == "memcached")
+}
 
 /// What one node of a cluster reports, as this suite reads it off the control plane's answer.
 #[derive(Debug, Clone)]
@@ -371,21 +385,34 @@ async fn a_clusters_node_endpoints_are_named_by_the_resolver_of_the_vpc_it_sits_
                         row.case, node.cache_node_id
                     )
                 });
-            // What the control plane PUBLISHED: the pair this node's own socket accepts
-            // connections at, whichever wire its clients speak.
-            let parsed: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
-                panic!(
-                    "case {:?}: a cluster this emulator serves publishes an address, got {:?}",
+            // What the control plane PUBLISHED: for a cluster whose nodes are each reached at an
+            // endpoint of their own — a Memcached cluster's — the node's own NAME inside this
+            // VPC, which is the value the resolver below is asked about; a Valkey or Redis OSS
+            // cluster is one socket whose pair every client of the cache is handed.
+            match names_its_nodes(row) {
+                true => assert_eq!(
+                    node.published, name,
+                    "case {:?}: a cluster whose nodes have endpoints of their own publishes the \
+                     name its VPC resolves for each, got {:?}",
                     row.case, node.published
-                )
-            });
-            assert!(
-                parsed.is_loopback(),
-                "case {:?}: a served cluster publishes an address of the interface this \
-                 emulator's listeners are bound on, got {:?}",
-                row.case,
-                node.published
-            );
+                ),
+                false => {
+                    let parsed: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
+                        panic!(
+                            "case {:?}: a cluster served at one socket publishes the pair that \
+                             socket answers at, got the name {:?}",
+                            row.case, node.published
+                        )
+                    });
+                    assert!(
+                        parsed.is_loopback(),
+                        "case {:?}: that pair is on the interface this emulator's listeners are \
+                         bound on, got {:?}",
+                        row.case,
+                        node.published
+                    );
+                }
+            }
 
             // The node's NAME answers with exactly ONE address: the one this node's own
             // interface holds, inside the subnet of the zone the node sits in.

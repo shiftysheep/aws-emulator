@@ -15,17 +15,17 @@
 //! `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
 //! `@httpError` 400) naming the parameter as the API addresses it and the requirement its value
-//! had to satisfy, with the value itself withheld — and WHICH rendering carries them follows the
-//! CLASS that established the refusal: a requirement of the REQUEST (a modelled constraint, a
+//! had to satisfy, with the value itself withheld — in ONE rendering, the sentence `The value
+//! supplied for parameter '<member>' is not valid. <requirement>`, whichever CLASS established the
+//! refusal: a requirement of the REQUEST (a modelled constraint, a
 //! document the request carried, an opaque page token, the Amazon SNS topic a configuration names)
-//! is stated in the sentence `The value supplied for parameter '<member>' is not valid.
-//! <requirement>`, while a requirement about the ACCOUNT — the instance profile it has to already
-//! hold — is stated as `Invalid parameter value for <member>: <requirement>`.
+//! and a requirement about the ACCOUNT — the instance profile it has to already
+//! hold — are stated alike.
 //!
-//! What the class contributes is therefore both the REQUIREMENT and the rendering it is stated in:
-//! the SAME
-//! member, `instanceProfileName`, reports the lookup's requirement in the lookup's rendering when
-//! the lookup places it, and its own expression in the sentence when its modelled `@pattern` does,
+//! What the class contributes is therefore the REQUIREMENT, the one part of the sentence that is
+//! neither fixed text nor the member: the SAME
+//! member, `instanceProfileName`, reports the lookup's requirement when the lookup places it, and
+//! its own expression when its modelled `@pattern` does,
 //! so neither follows the member or the operation.
 //!
 //! The rows span what the rule generalises over: which class established the refusal (an IAM
@@ -97,10 +97,10 @@ fn sentence_rendering(member: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{member}' is not valid. {requirement}")
 }
 
-/// The rendering a requirement about the ACCOUNT is recorded in: the member the value arrived in,
-/// then the requirement that value had to satisfy. Spelled out here for the same reason.
+/// The rendering every refused parameter value of this service is stated in, whichever class
+/// established it. Spelled out here for the same reason.
 fn member_rendering(member: &str, requirement: &str) -> String {
-    format!("Invalid parameter value for {member}: {requirement}")
+    sentence_rendering(member, requirement)
 }
 
 /// One emulator: imagebuilder, IAM and Amazon SNS on a single shared engine behind the
@@ -538,8 +538,8 @@ async fn a_client_recovers_the_refused_member_from_the_refusal_sentence() {
             "the instance profile the account has to already hold",
             create_body("reading-row-0", ABSENT_PROFILE, None, "rdtok-0"),
             PROFILE_MEMBER,
-            "Invalid parameter value for ",
-            ": ",
+            "The value supplied for parameter '",
+            "' is not valid. ",
         ),
         (
             "a value the member's own pattern does not admit",

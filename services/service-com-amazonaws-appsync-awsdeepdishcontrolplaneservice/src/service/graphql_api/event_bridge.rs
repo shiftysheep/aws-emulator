@@ -25,21 +25,29 @@
 //!   one that did not resolve with the sentence AWS refuses an unauthorized call with
 //!   (`service_common::iam_authorization`).
 //!
-//! The three members an event is published by — `source`, `detailType` and `detail` — are
-//! EventBridge's OWN to judge, and it judges them one entry at a time: "If you include event
-//! entries in a request that do not include each of those properties, EventBridge fails that
-//! entry". So they are carried to the hop exactly as the request states them, absent, blank or
-//! of another form included, and the answer this step is handed is that service's verbatim —
-//! one row per request entry in the request's order, each carrying either the `EventId` of the
-//! event that was published or the `ErrorCode` and `ErrorMessage` of the entry that failed,
-//! with `FailedEntryCount` counting the failed rows. A batch whose middle entry EventBridge
-//! fails still publishes the rest, and the step reports no error for it: the per-entry channel
-//! IS the report.
+//! WHETHER an event states `source`, `detailType` and `detail` is EventBridge's OWN to judge,
+//! and it judges that one entry at a time: "If you include event entries in a request that do
+//! not include each of those properties, EventBridge fails that entry". So an event stating
+//! none of one of them, or stating it blank, is carried to the hop as the request states it, and
+//! the answer this step is handed is that service's verbatim — one row per request entry in the
+//! request's order, each carrying either the `EventId` of the event that was published or the
+//! `ErrorCode` and `ErrorMessage` of the entry that failed, with `FailedEntryCount` counting the
+//! failed rows. A batch whose middle entry EventBridge fails still publishes the rest, and the
+//! step reports no error for it: the per-entry channel IS the report.
 //!
-//! What is refused before the hop is only a request no publication can be built from at all: a
-//! data source configured with no bus, an `operation` this data source does not serve, a
-//! request stating no `events` list, more events than one publication carries, an event that is
-//! not a JSON object, and `resources` or `time` of a form no entry can carry them in.
+//! What is refused before the hop is a request no publication can be built from at all: a data
+//! source configured with no bus, an `operation` this data source does not serve, a request
+//! stating no `events` list, more events than one publication carries, an event that is not a
+//! JSON object, and a `detail`, `resources` or `time` member of a JSON FORM no entry can carry
+//! it in. A request so refused publishes NOTHING — not even the events of the batch that are
+//! well formed — because the refusal happens before the one hop the whole batch is published
+//! by, so a client never sees half of a request the field reported as failed.
+//!
+//! An event's `detail` is read as the "valid JSON object" an entry's `Detail` carries, which is
+//! the only JSON form a detail takes: an event whose `detail` is text, a list, a number or a
+//! boolean refuses the whole request, locating that member in the request the step's definition
+//! produced ([`member_path`]). An event stating no `detail` at all states no form to judge, so
+//! that one is carried for EventBridge to fail on its own row.
 //!
 //! An event's `time` is read as the RFC 3339 timestamp it is — EVERY form RFC 3339 admits, `Z`
 //! and a numeric UTC offset alike (`2031-01-02T03:04:05+02:00`, which is what a date library
@@ -202,8 +210,8 @@ fn answered_error_type(code: &str) -> String {
 struct Entry {
     source: Option<String>,
     detail_type: Option<String>,
-    /// The event's `detail`, as the JSON TEXT of whatever the event carries: an object is the
-    /// detail of an event, and anything else is text the owning service fails that entry for.
+    /// The event's `detail`, as the JSON TEXT of the object the event carries — the only form a
+    /// detail is read in ([`read_entry`]) — or `None` for an event stating none at all.
     detail: Option<String>,
     resources: Vec<String>,
     time: Option<::aws_smithy_types::DateTime>,
@@ -228,8 +236,8 @@ impl Entry {
 /// The events `requested` publishes, in the order it states them, or the sentence the whole
 /// request is refused with.
 ///
-/// Only a request no publication can be built from is refused here; what one ENTRY states about
-/// itself is EventBridge's to judge, on that entry's own row of the answer.
+/// Only a request no publication can be built from is refused here; whether one ENTRY states the
+/// members it is published by is EventBridge's to judge, on that entry's own row of the answer.
 fn read_entries(requested: &Json) -> Result<Vec<Entry>, String> {
     let Some(events) = requested.get(EVENTS_MEMBER) else {
         return Err(format!("{NO_EVENTS} {EVENTS_MEMBER}."));
@@ -255,8 +263,9 @@ fn read_entries(requested: &Json) -> Result<Vec<Entry>, String> {
 /// produced ([`member_path`]), because a request carries several events and the value that
 /// cannot be published is the one a client has to correct.
 ///
-/// Only what this data source cannot build an entry from is refused; `source`, `detailType` and
-/// `detail` are carried as the event states them, for EventBridge to judge per entry.
+/// Only what this data source cannot build an entry from is refused — a member of a JSON form no
+/// entry carries it in included; WHETHER an event states `source`, `detailType` and `detail` is
+/// carried as the event states it, for EventBridge to judge per entry.
 fn read_entry(index: usize, event: &Json) -> Result<Entry, String> {
     let Some(members) = event.as_object() else {
         return Err(format!(
@@ -275,13 +284,19 @@ fn read_entry(index: usize, event: &Json) -> Result<Entry, String> {
     };
     let source = text(SOURCE_MEMBER);
     let detail_type = text(DETAIL_TYPE_MEMBER);
-    // `Detail` travels as JSON TEXT, so whatever the event carries is rendered as the text of
-    // what it is — "a valid JSON object. There is no other schema imposed" for an object, and
-    // for anything else the text the owning service fails that entry's own row for. An event
-    // stating no detail at all carries none.
+    // `Detail` travels as JSON TEXT, and the one form it is read in is the object it is — "a
+    // valid JSON object. There is no other schema imposed" — so an event carrying any other
+    // JSON form there refuses the whole request before anything is published, while an event
+    // stating no detail at all carries none, for the owning service to fail on its own row.
     let detail = match members.get(DETAIL_MEMBER) {
         None | Some(Json::Null) => None,
-        Some(detail) => Some(detail.to_string()),
+        Some(detail @ Json::Object(_)) => Some(detail.to_string()),
+        Some(_) => {
+            return Err(format!(
+                "{A_DETAIL_IS_AN_OBJECT} {}.",
+                member_path(index, DETAIL_MEMBER)
+            ))
+        }
     };
     let resources = match members.get(RESOURCES_MEMBER) {
         None | Some(Json::Null) => Vec::new(),
@@ -420,6 +435,8 @@ const EVENTS_PER_REQUEST: &str = "One publication carries between 1 and";
 const AN_EVENT_IS_AN_OBJECT: &str =
     "An event of an AMAZON_EVENTBRIDGE request is a JSON object, which is not what is carried \
      at";
+const A_DETAIL_IS_AN_OBJECT: &str =
+    "The detail of an event is a JSON object, which is not what is carried at";
 const A_RESOURCE_IS_AN_ARN: &str =
     "A resource of an event is named by its ARN, which is not what is carried at";
 const RESOURCES_ARE_A_LIST: &str =
@@ -435,11 +452,12 @@ const UNKNOWN_ERROR_CODE: &str = "Unknown";
 mod tests {
     use super::*;
 
-    /// RULE: the members the OWNING service judges per entry — `source`, `detailType` and
-    /// `detail` — are carried to the hop as the request states them, blank, absent or of
-    /// another JSON form included, so that service decides each entry on its own row. Source:
-    /// `PutEventsRequestEntry$Detail`, "If you include event entries in a request that do not
-    /// include each of those properties, EventBridge fails that entry".
+    /// RULE: WHETHER an event states the members it is published by — `source`, `detailType`
+    /// and `detail` — is the OWNING service's to judge, so an event stating one of them blank or
+    /// stating none at all is carried to the hop as the request states it and that service
+    /// decides the entry on its own row. Source: `PutEventsRequestEntry$Detail`, "If you include
+    /// event entries in a request that do not include each of those properties, EventBridge
+    /// fails that entry".
     #[test]
     fn the_members_the_owning_service_judges_are_carried_as_the_request_states_them() {
         /// What the entry one event is published as must carry: its `Source`, `DetailType` and
@@ -482,14 +500,14 @@ mod tests {
                 (Some("com.demo"), Some("Ok"), None),
             ),
             (
-                "an event whose detail is text rather than an object",
-                json!({"source": "com.demo", "detailType": "Ok", "detail": "A-1"}),
-                (Some("com.demo"), Some("Ok"), Some("\"A-1\"")),
+                "an event whose detail is an object of several members",
+                json!({"source": "com.demo", "detailType": "Ok", "detail": {"n": 1, "m": "two"}}),
+                (Some("com.demo"), Some("Ok"), Some(r#"{"n":1,"m":"two"}"#)),
             ),
             (
-                "an event whose detail is a list",
-                json!({"source": "com.demo", "detailType": "Ok", "detail": [1, 2]}),
-                (Some("com.demo"), Some("Ok"), Some("[1,2]")),
+                "an event whose detail is the empty object",
+                json!({"source": "com.demo", "detailType": "Ok", "detail": {}}),
+                (Some("com.demo"), Some("Ok"), Some("{}")),
             ),
         ];
         for (case, event, carried) in &rows {
@@ -630,6 +648,19 @@ mod tests {
                 json!(["not-an-event"]),
                 "[events][0]",
             ),
+            (
+                "a detail that is not an object",
+                json!([{"source": "com.demo", "detailType": "Ok", "detail": "not-an-object"}]),
+                "[events][0][detail]",
+            ),
+            (
+                "the second event's detail",
+                json!([
+                    {"source": "com.demo", "detailType": "Ok", "detail": {"n": 1}},
+                    {"source": "com.demo", "detailType": "Ok", "detail": [1, 2]},
+                ]),
+                "[events][1][detail]",
+            ),
         ] {
             let refused = read_entries(&json!({"operation": PUT_EVENTS_OPERATION, "events": events}))
                 .expect_err("a request this data source cannot act on is refused");
@@ -637,6 +668,126 @@ mod tests {
                 refused.contains(located),
                 "case {case:?}: expected the refusal to locate {located}, got {refused:?}"
             );
+        }
+    }
+
+    /// One well-formed event, which the row below states `detail` as `detail` on, or states
+    /// none at all on where that is `None`.
+    fn detailed(detail: Option<Json>) -> Json {
+        let mut event = json!({"source": "com.demo", "detailType": "Ok"});
+        if let (Some(members), Some(detail)) = (event.as_object_mut(), detail) {
+            members.insert(DETAIL_MEMBER.to_string(), detail);
+        }
+        event
+    }
+
+    /// RULE: an event's `detail` is the JSON OBJECT an entry's `Detail` carries, so a `detail`
+    /// of any other JSON form refuses the WHOLE request before anything is published, locating
+    /// that member of that event in the request the step's definition produced; an event stating
+    /// no `detail` at all states no form to judge, so it is carried for the owning service to
+    /// fail on its own row.
+    ///
+    /// The rows differ along what the rule generalises over: the JSON form the member carries
+    /// (text, text that is itself the rendering of an object, a list, the empty list, a number,
+    /// a boolean, an object, the empty object, none at all), how many members an object that IS
+    /// one holds, and which event of the request carries the offending one.
+    #[test]
+    fn a_detail_of_any_form_but_an_object_refuses_the_whole_request() {
+        let good = json!({"source": "com.demo", "detailType": "Ok", "detail": {"n": 1}});
+        // (case, the events of the request, the index the refusal locates, or `None` where the
+        // request is carried to the hop)
+        let rows: Vec<(&str, Vec<Json>, Option<usize>)> = vec![
+            (
+                "a detail that is text",
+                vec![detailed(Some(json!("not-an-object")))],
+                Some(0),
+            ),
+            (
+                "a detail that is the empty string",
+                vec![detailed(Some(json!("")))],
+                Some(0),
+            ),
+            (
+                "a detail that is text rendering an object",
+                vec![detailed(Some(json!(r#"{"n":1}"#)))],
+                Some(0),
+            ),
+            (
+                "a detail that is a list of objects",
+                vec![detailed(Some(json!([{"n": 1}])))],
+                Some(0),
+            ),
+            (
+                "a detail that is the empty list",
+                vec![detailed(Some(json!([])))],
+                Some(0),
+            ),
+            (
+                "a detail that is a number",
+                vec![detailed(Some(json!(7)))],
+                Some(0),
+            ),
+            (
+                "a detail that is a boolean",
+                vec![detailed(Some(json!(true)))],
+                Some(0),
+            ),
+            (
+                "the detail of the second event of the request",
+                vec![good.clone(), detailed(Some(json!("not-an-object")))],
+                Some(1),
+            ),
+            (
+                "the detail of the third event of the request",
+                vec![
+                    good.clone(),
+                    good.clone(),
+                    detailed(Some(json!([1, 2]))),
+                    good.clone(),
+                ],
+                Some(2),
+            ),
+            (
+                "a detail that is an object of several members",
+                vec![detailed(Some(json!({"n": 1, "m": {"deep": true}})))],
+                None,
+            ),
+            (
+                "a detail that is the empty object",
+                vec![detailed(Some(json!({})))],
+                None,
+            ),
+            ("no detail at all", vec![detailed(None)], None),
+            (
+                "a detail that carries null",
+                vec![detailed(Some(Json::Null))],
+                None,
+            ),
+        ];
+        for (case, events, located) in rows {
+            let read = read_entries(&json!({
+                "operation": PUT_EVENTS_OPERATION,
+                "events": events,
+            }));
+            match (located, read) {
+                (Some(index), Err(refused)) => {
+                    let expected =
+                        format!("{A_DETAIL_IS_AN_OBJECT} $[{EVENTS_MEMBER}][{index}][detail].");
+                    assert_eq!(
+                        refused, expected,
+                        "case {case:?}: expected {expected:?}, got {refused:?}"
+                    );
+                }
+                (Some(index), Ok(entries)) => panic!(
+                    "case {case:?}: expected the request refused at index {index}, got {entries:?}"
+                ),
+                (None, read) => {
+                    assert!(
+                        read.is_ok(),
+                        "case {case:?}: expected the request carried, got {read:?}"
+                    );
+                }
+            }
         }
     }
 

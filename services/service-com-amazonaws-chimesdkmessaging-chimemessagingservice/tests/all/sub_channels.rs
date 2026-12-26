@@ -18,6 +18,8 @@
 //! listing differently, both `ChannelMode` and both `ChannelPrivacy` values, and every
 //! role a caller can hold — so a hardcoded answer cannot pass.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use crate::channel_membership::{Emulator, Reply, APP_INSTANCE, CREATOR, MEMBER, OUTSIDER};
@@ -29,16 +31,30 @@ use crate::sub_channel_refusals::NOT_AN_ELASTIC_CHANNEL;
 /// One `ElasticChannelConfiguration`, as the model's own bounds admit it
 /// (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`: `MaximumSubChannels`
 /// min 2, `TargetMembershipsPerSubChannel` min 2, `MinimumMembershipPercentage` range
-/// 1..40).
+/// 1..40), carrying `minimum_membership_percentage` as its percentage.
+///
+/// `pub(crate)` so the suites beside this one build their elastic channels from the same
+/// statement of the model's bounds — [`configuration`] for the cases the percentage does not
+/// decide, this one for the cases it does.
+pub(crate) fn configuration_at(
+    maximum_sub_channels: usize,
+    target: usize,
+    minimum_membership_percentage: usize,
+) -> Value {
+    json!({
+        "MaximumSubChannels": maximum_sub_channels,
+        "TargetMembershipsPerSubChannel": target,
+        "MinimumMembershipPercentage": minimum_membership_percentage,
+    })
+}
+
+/// One `ElasticChannelConfiguration` at the modelled MAXIMUM `MinimumMembershipPercentage`
+/// (40), for the cases whose rule the percentage does not decide.
 ///
 /// `pub(crate)` so the refusal suite beside this one builds its elastic channels from the
 /// same statement of the model's bounds.
 pub(crate) fn configuration(maximum_sub_channels: usize, target: usize) -> Value {
-    json!({
-        "MaximumSubChannels": maximum_sub_channels,
-        "TargetMembershipsPerSubChannel": target,
-        "MinimumMembershipPercentage": 40,
-    })
+    configuration_at(maximum_sub_channels, target, 40)
 }
 
 /// The ARN of the `AppInstanceUser` numbered `index`, so a case can name as many distinct
@@ -356,6 +372,192 @@ async fn members_of_an_elastic_channel_are_placed_across_its_sub_channels() {
                  later caller sees"
             );
         }
+    }
+}
+
+/// RULE: an `ElasticChannelConfiguration` bounds a sub-channel's membership from BOTH ends —
+/// at most `TargetMembershipsPerSubChannel` members, and at least the ceiling of
+/// `MinimumMembershipPercentage` percent of that same target, the value the model says "is
+/// used in balancing members among SubChannels of the elastic channel"
+/// (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`) — so a sub-channel the
+/// channel creates is balanced up to that floor out of the members of its fuller sub-channels,
+/// and no sub-channel of a channel that has more than one is left under it.
+///
+/// The rows span the percentage's whole modelled range — both published bounds and a value
+/// between them whose percentage of the target does not divide, so the floor follows the
+/// CEILING rather than a truncation — across four targets, and each row states the floor its
+/// own numbers compute. Two rows differ in nothing but the percentage, so a placement that
+/// ignored it could not satisfy both.
+#[tokio::test]
+async fn the_minimum_membership_percentage_sets_the_floor_a_new_sub_channel_is_balanced_to() {
+    struct Case {
+        label: &'static str,
+        maximum_sub_channels: usize,
+        target: usize,
+        /// `MinimumMembershipPercentage`, inside the modelled `range 1..40`.
+        percentage: usize,
+        /// `ceil(percentage% × target)`, written out rather than recomputed, so the case
+        /// pins the arithmetic instead of restating it.
+        floor: usize,
+        members: usize,
+    }
+    let cases = [
+        Case {
+            label: "the percentage at its modelled minimum",
+            maximum_sub_channels: 4,
+            target: 10,
+            percentage: 1,
+            floor: 1,
+            members: 12,
+        },
+        Case {
+            // The same channel as the row above in every member but the percentage.
+            label: "the percentage at its modelled maximum",
+            maximum_sub_channels: 4,
+            target: 10,
+            percentage: 40,
+            floor: 4,
+            members: 12,
+        },
+        Case {
+            label: "a percentage of the target that does not divide",
+            maximum_sub_channels: 4,
+            target: 10,
+            percentage: 25,
+            floor: 3,
+            members: 12,
+        },
+        Case {
+            label: "a target of three, filled past two sub-channels",
+            maximum_sub_channels: 3,
+            target: 3,
+            percentage: 40,
+            floor: 2,
+            members: 7,
+        },
+        Case {
+            label: "the smallest channel the model admits",
+            maximum_sub_channels: 2,
+            target: 2,
+            percentage: 40,
+            floor: 1,
+            members: 4,
+        },
+        Case {
+            label: "a quarter of a target of five",
+            maximum_sub_channels: 2,
+            target: 5,
+            percentage: 25,
+            floor: 2,
+            members: 7,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    for (index, case) in cases.iter().enumerate() {
+        let label = case.label;
+        let channel_arn = channel(
+            &emulator,
+            label,
+            &format!("floor-{index}"),
+            "RESTRICTED",
+            "PUBLIC",
+            Some(configuration_at(
+                case.maximum_sub_channels,
+                case.target,
+                case.percentage,
+            )),
+        )
+        .await;
+
+        let mut joined_members: Vec<String> = Vec::new();
+        for joined in 1..=case.members {
+            // The members the harness publishes, reused per case: each case drives its own
+            // channel, so a member's placement in one is no placement in another.
+            let who = member(joined);
+            let added = add_member(&emulator, CREATOR, &channel_arn, &who).await;
+            assert_eq!(
+                added.status, 201,
+                "case {label} / member {joined}: CreateChannelMembership must answer 201, got {} \
+                 {:?}",
+                added.status, added.body
+            );
+            joined_members.push(who);
+
+            let listed = rows(
+                &list_sub_channels(&emulator, CREATOR, &channel_arn, "").await,
+                label,
+            );
+            let counts: Vec<i64> = listed.iter().map(|(_, count)| *count).collect();
+            let total: i64 = counts.iter().sum();
+            assert_eq!(
+                total,
+                i64::try_from(joined).expect("the member count fits an i64"),
+                "case {label} / member {joined}: the counts must total the members placed, got \
+                 {listed:?}"
+            );
+            let floor = i64::try_from(case.floor).expect("the floor fits an i64");
+            let target = i64::try_from(case.target).expect("the target fits an i64");
+            for (id, count) in &listed {
+                assert!(
+                    *count <= target,
+                    "case {label} / member {joined}: sub-channel {id:?} holds {count} members, \
+                     past the target of {target}"
+                );
+                // A channel holding its members in a single sub-channel has nowhere to
+                // balance them from, so the floor binds only once it has more than one.
+                if listed.len() > 1 {
+                    assert!(
+                        *count >= floor,
+                        "case {label} / member {joined}: sub-channel {id:?} holds {count} \
+                         members, under the floor of {floor} that {}% of a target of {target} \
+                         sets, got {listed:?}",
+                        case.percentage
+                    );
+                }
+            }
+
+            // The member whose arrival created the channel's SECOND sub-channel: the one the
+            // channel has just created holds exactly the floor, counting that member, and the
+            // one it was balanced out of keeps the rest.
+            if joined == case.target + 1 {
+                let expected = vec![
+                    i64::try_from(case.target + 1 - case.floor)
+                        .expect("the remainder fits an i64"),
+                    floor,
+                ];
+                assert_eq!(
+                    counts, expected,
+                    "case {label}: the {}th member fills the target, so the sub-channel created \
+                     for it must be balanced up to the floor of {floor} out of the first one, \
+                     expected {expected:?}, got {listed:?}",
+                    case.target + 1
+                );
+            }
+        }
+
+        // Every count the listing reports is the set of memberships the store holds: the
+        // sub-channel each member's own membership reports tallies to exactly those counts, so
+        // a member moved by the balancing is reported in the sub-channel it was moved to.
+        let listed = rows(
+            &list_sub_channels(&emulator, CREATOR, &channel_arn, "").await,
+            label,
+        );
+        let mut tallied: BTreeMap<String, i64> = BTreeMap::new();
+        for who in &joined_members {
+            let placed = described_sub_channel(&emulator, &channel_arn, who, label)
+                .await
+                .unwrap_or_else(|| {
+                    panic!("case {label}: {who} must be placed in a sub-channel of the channel")
+                });
+            *tallied.entry(placed).or_default() += 1;
+        }
+        let reported: BTreeMap<String, i64> = listed.iter().cloned().collect();
+        assert_eq!(
+            tallied, reported,
+            "case {label}: the counts the listing reports must be the placements the \
+             memberships hold, got {listed:?}"
+        );
     }
 }
 

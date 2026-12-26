@@ -111,7 +111,7 @@ fn element(body: &str, name: &str) -> String {
 
 /// One ec2Query action, answered with its HTTP status and its XML body — a refusal included,
 /// which is what the rows reading Amazon EC2's own wording off its answer ask for.
-async fn ec2_answered(
+pub(crate) async fn ec2_answered(
     router: &MultiServiceRouter,
     action: &str,
     params: &[(&str, &str)],
@@ -199,7 +199,7 @@ const LAUNCHABLE_ARCHITECTURES: [(&str, &str); 2] =
 /// that owns the account's images, so the ids the parameters below hold are ones Amazon EC2
 /// handed out rather than ones this suite made up — and two of them, so a reference that PINS
 /// a version names a different AMI than the one the parameter's latest version holds.
-async fn two_images_of_one_architecture(
+pub(crate) async fn two_images_of_one_architecture(
     router: &MultiServiceRouter,
 ) -> (String, String, &'static str) {
     for (architecture, instance_type) in LAUNCHABLE_ARCHITECTURES {

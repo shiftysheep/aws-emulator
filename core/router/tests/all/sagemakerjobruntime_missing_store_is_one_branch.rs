@@ -92,18 +92,18 @@ fn authorization() -> String {
     )
 }
 
-/// The AgenticRFT job runtime mounted on an engine that holds no state, beside the
-/// SageMaker control plane on the same engine — so the mounting differs from the served one
-/// in nothing but the engine's ability to hold a store.
+/// The AgenticRFT job runtime mounted on an engine that holds no state.
+///
+/// Only the runtime is mounted: every row below drives one of its four modelled paths, so the
+/// SageMaker control plane that `store_backed_router` mounts beside it has nothing to answer
+/// here — and mounting it over this engine type too would put a SECOND copy of that model's
+/// whole operation set in this target's binary, which has a linker ceiling to stay under.
 fn storeless_router() -> MultiServiceRouter {
     let engine = Arc::new(StorelessEngine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_sagemaker_sagemaker::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
     router.register_service(
-        service_com_amazonaws_sagemakerjobruntime_agenticrftruntimeservice::EmulatedService::new(
+        service_com_amazonaws_sagemakerjobruntime_agenticrftruntimeservice::EmulatedService::with_engine(
             engine,
         ),
     );

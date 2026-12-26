@@ -32,6 +32,10 @@
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire behaviour, and every refused row is also pinned to have left the bucket's standing
 //! policy exactly as it was.
+//!
+//! Beside that clause, the one about the PAIRS the policy language defines: each element it
+//! admits a complement spelling of is a CHOICE, so a statement naming both spellings of one pair
+//! is refused under the same code while either on its own is stored.
 
 use service_com_amazonaws_s3_amazons3::state::MALFORMED_POLICY_CODE;
 use smithy_server_runtime::MultiServiceRouter;
@@ -330,5 +334,129 @@ async fn a_statement_naming_resources_is_stored() {
             read.status,
             String::from_utf8_lossy(&read.body)
         );
+    }
+}
+
+/// The statement the row below submits: `members` are the elements it carries beyond the
+/// `Effect` every statement states, as the document spells them.
+fn statement_carrying(members: serde_json::Value) -> String {
+    let mut statement = serde_json::json!({ "Sid": "Pairing", "Effect": "Allow" });
+    let object = statement
+        .as_object_mut()
+        .expect("the statement is a JSON object");
+    for (element, value) in members
+        .as_object()
+        .expect("the members are a JSON object")
+        .clone()
+    {
+        object.insert(element, value);
+    }
+    serde_json::json!({ "Statement": [statement] }).to_string()
+}
+
+/// RULE: each element of a statement the policy language defines a COMPLEMENT spelling of is a
+/// CHOICE — the element names what the statement is about and the complement everything it is
+/// not — so a statement naming BOTH spellings of one pair states two scopes at once and is
+/// refused `MalformedPolicy` (HTTP 400) naming the element it already held, while either spelling
+/// on its own is stored.
+///
+/// The rows span what the rule generalises over: each of the three pairs the language defines
+/// (`Principal`/`NotPrincipal`, `Action`/`NotAction`, `Resource`/`NotResource`), with the
+/// element alone and the complement alone beside each conflict as the controls that are stored.
+#[tokio::test]
+async fn a_statement_naming_both_spellings_of_one_element_is_refused() {
+    let router = bucket_with_baseline().await;
+    let objects = object_arn();
+
+    // (case, the elements the statement carries beyond its Effect, the element of the pair the
+    // refusal names — none for a row that is stored).
+    let rows: Vec<(&str, String, Option<&str>)> = vec![
+        (
+            "a statement naming both Action and NotAction",
+            statement_carrying(serde_json::json!({
+                "Principal": "*",
+                "Action": "s3:GetObject",
+                "NotAction": "s3:PutObject",
+                "Resource": objects.clone(),
+            })),
+            Some("Action"),
+        ),
+        (
+            "a statement naming NotAction alone",
+            statement_carrying(serde_json::json!({
+                "Principal": "*",
+                "NotAction": "s3:PutObject",
+                "Resource": objects.clone(),
+            })),
+            None,
+        ),
+        (
+            "a statement naming Action alone",
+            statement_carrying(serde_json::json!({
+                "Principal": "*",
+                "Action": "s3:GetObject",
+                "Resource": objects.clone(),
+            })),
+            None,
+        ),
+        (
+            "a statement naming both Principal and NotPrincipal",
+            statement_carrying(serde_json::json!({
+                "Principal": "*",
+                "NotPrincipal": { "AWS": "*" },
+                "Action": "s3:GetObject",
+                "Resource": objects.clone(),
+            })),
+            Some("Principal"),
+        ),
+        (
+            "a statement naming both Resource and NotResource",
+            statement_carrying(serde_json::json!({
+                "Principal": "*",
+                "Action": "s3:GetObject",
+                "Resource": objects.clone(),
+                "NotResource": objects,
+            })),
+            Some("Resource"),
+        ),
+    ];
+
+    for (case, document, conflict) in rows {
+        let answer = put_bucket_policy(&router, BUCKET, &document).await;
+        let Some(element) = conflict else {
+            assert_eq!(
+                answer.status,
+                204,
+                "case {case:?}: one spelling of a pair is a policy S3 stores, got {} with body \
+                 {:?}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            // The stored policy is now that row's, so the baseline goes back on before the next
+            // refused row asserts what a refusal leaves behind.
+            let restored = put_bucket_policy(&router, BUCKET, &baseline()).await;
+            assert_eq!(
+                restored.status,
+                204,
+                "case {case:?}: the baseline must go back on, got {} with body {:?}",
+                restored.status,
+                String::from_utf8_lossy(&restored.body)
+            );
+            continue;
+        };
+        let expected = format!("Statement/policy already has instance of {element}");
+        assert_eq!(
+            (answer.status, answer.error_code(), answer.error_message()),
+            (
+                400,
+                MALFORMED_POLICY_CODE.to_string(),
+                expected.clone()
+            ),
+            "case {case:?}: expected HTTP 400 {MALFORMED_POLICY_CODE} {expected:?}, got {} with \
+             body {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        the_baseline_is_still_stored(&router, case).await;
     }
 }

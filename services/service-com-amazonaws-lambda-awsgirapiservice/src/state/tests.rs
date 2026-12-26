@@ -274,3 +274,91 @@ fn a_value_that_is_no_documented_form_does_not_resolve() {
         );
     }
 }
+
+/// RULE: the id a durable execution's handle ends in is a FUNCTION of the function version the
+/// execution runs on and the name it was started under — so one pair is one id however often it
+/// is asked for, any other pair is another id, and the value is written in the hyphenated form
+/// the member's own pattern admits.
+///
+/// The rows differ along what the rule generalises over: which part of the pair differs (the
+/// function, its Region, its account, the version it is qualified by, the execution's name), how
+/// far it differs (one character, a different form) and how wide the name is (one character, and
+/// the maximum `DurableExecutionName` declares).
+#[test]
+fn a_durable_execution_id_is_derived_from_the_function_version_and_the_name() {
+    const FUNCTION: &str = "arn:aws:lambda:us-east-1:000000000000:function:orders";
+    let qualified = format!("{FUNCTION}:{VERSION_LATEST}");
+    // (case, the function version, the execution name)
+    let pairs: &[(&str, &str, &str)] = &[
+        ("the unpublished version", qualified.as_str(), "alpha"),
+        ("another name of that version", qualified.as_str(), "beta"),
+        (
+            "a name differing in one character",
+            qualified.as_str(),
+            "alpha-1",
+        ),
+        ("a name of one character", qualified.as_str(), "a"),
+        (
+            "a name at the maximum its own member declares",
+            qualified.as_str(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("a published version", "arn:aws:lambda:us-east-1:000000000000:function:orders:1", "alpha"),
+        (
+            "the published reading of the unpublished one",
+            "arn:aws:lambda:us-east-1:000000000000:function:orders:$LATEST.PUBLISHED",
+            "alpha",
+        ),
+        (
+            "another function of the account",
+            "arn:aws:lambda:us-east-1:000000000000:function:invoices:$LATEST",
+            "alpha",
+        ),
+        (
+            "the same function in another Region",
+            "arn:aws:lambda:us-west-2:000000000000:function:orders:$LATEST",
+            "alpha",
+        ),
+        (
+            "the same function in another account",
+            "arn:aws:lambda:us-east-1:210987654321:function:orders:$LATEST",
+            "alpha",
+        ),
+    ];
+
+    for (case, function, name) in pairs {
+        let derived = durable_execution_id(function, name);
+        // Asked for again, one pair answers the id it answered before: the id is the pair's and
+        // not the call's.
+        assert_eq!(
+            derived,
+            durable_execution_id(function, name),
+            "case {case:?}: expected one pair to answer one id, got {derived:?} and {:?}",
+            durable_execution_id(function, name)
+        );
+        // …written the way the handle's own pattern admits: the canonical hyphenated form,
+        // whose alphabet `([a-zA-Z0-9_-]+)` carries.
+        let groups: Vec<usize> = derived.split('-').map(str::len).collect();
+        assert!(
+            groups == vec![8, 4, 4, 4, 12]
+                && derived
+                    .chars()
+                    .all(|glyph| glyph == '-' || glyph.is_ascii_hexdigit()),
+            "case {case:?}: expected the hyphenated form the handle carries, got {derived:?}"
+        );
+    }
+
+    // …and every other pair is another id, so no two named executions of this endpoint share a
+    // handle.
+    for (index, (case, function, name)) in pairs.iter().enumerate() {
+        for (other_case, other_function, other_name) in pairs.iter().skip(index + 1) {
+            assert_ne!(
+                durable_execution_id(function, name),
+                durable_execution_id(other_function, other_name),
+                "case {case:?} and case {other_case:?}: two different pairs must not answer one \
+                 id, both answered {:?}",
+                durable_execution_id(function, name)
+            );
+        }
+    }
+}

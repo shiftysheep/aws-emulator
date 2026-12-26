@@ -11,19 +11,20 @@
 //! service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/\
 //! com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status cover two
 //! condition and the MESSAGE is what tells them apart. Which sentence that code carries is
-//! settled by the FORM the SUBMITTED VALUE is written in and by the LETTER-MINT record it names:
+//! settled by the FORM the SUBMITTED VALUE is written in and by the RECORD it names:
 //! the identifier the route
 //! reports it cannot READ is the answer to a value written exactly as another kind of this service
 //! has an ENTITY identifier ISSUED — that kind's namespace letter over a body of the issued width
-//! — and to a value this account really HOLDS another ENTITY-mint record under, because
-//! an identifier of that mint names exactly one resource and no public key was ever issued one
-//! of those. EVERY other value is resolved against the public key store, where the key the account
+//! — and to a value this account really HOLDS another kind's record under, whichever mint that
+//! kind's identifiers are drawn from, because
+//! an identifier this service issued names exactly one resource and no public key was ever issued
+//! one of those. EVERY other value is resolved against the public key store, where the key the
+//! account
 //! holds none under is the key reported ABSENT — a value written in the UUID form the kinds keyed
-//! OUTSIDE that mint have their identifiers issued in among them, since it claims no namespace of
-//! the entity mint for these routes to read. A value of the UUID form earns the absent-key
-//! sentence whether or not this account really holds a record of one of those kinds under it: what
-//! the store settles for these routes is whether a KEY answers to the value, never which resource
-//! of another mint does.
+//! OUTSIDE that mint have their identifiers issued in while this account holds no record under it
+//! among them, since it claims no namespace of
+//! the entity mint for these routes to read, and the id of a policy AWS PUBLISHES, which is a
+//! record no account holds.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -126,12 +127,13 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 /// RULE: an identifier of a kind keyed OUTSIDE this service's entity mint is written in the UUID
 /// form those kinds have their identifiers issued in, and a public key is issued its own
 /// identifier under a namespace letter of the ENTITY mint — so a value of that other form claims
-/// no namespace of the mint a key is issued from, nothing about it says a key could not have
-/// answered to it, and it is the KEY STORE's to answer for: the key the account holds none under
-/// is the key that is ABSENT, for an
-/// identifier this account's own create minted, for one AWS publishes to every account, and for
-/// one nobody was ever issued alike — while a value written as another kind of the ENTITY mint has
-/// its identifier issued is the identifier the route reports it cannot READ.
+/// no namespace of the mint a key is issued from, and what settles the sentence is the RECORD this
+/// account holds under it: a value that really names a key group or a policy of this account was
+/// issued for that record, so no public key ever was and the route reports the identifier it
+/// cannot READ, while an identifier of that form naming no record of this account — one AWS
+/// publishes to every account among them — is the KEY STORE's to answer for and is the key that is
+/// ABSENT. A value written as another kind of the ENTITY mint has its identifier issued is the
+/// identifier the route reports it cannot read on its own characters.
 #[tokio::test]
 async fn an_identifier_keyed_outside_the_entity_mint_is_the_key_stores_to_answer_for() {
     let router = emulator();
@@ -240,12 +242,12 @@ async fn an_identifier_keyed_outside_the_entity_mint_is_the_key_stores_to_answer
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the id of a cache policy AWS publishes to every account".to_string(),

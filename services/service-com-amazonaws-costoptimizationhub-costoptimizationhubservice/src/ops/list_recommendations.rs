@@ -406,12 +406,19 @@ fn stated_refusal(statement: String, field_message: String) -> ListRecommendatio
 /// Refuse a caller that is not the organization's management account the
 /// recommendations of the organization's member accounts: the modelled
 /// `AccessDeniedException` (403), because what is missing is the caller's
-/// permission and not anything about the values it sent. The sentence is the
+/// permission and not anything about the values it sent. The sentence is this
 /// service's one wording of this refusal class
-/// (`crate::service::organization_view_denied`), not an operation-specific one.
+/// (`crate::service::organization_view_denied`), filled with the data THIS
+/// operation serves — [`REFUSED_DATA`], the recommendations it was asked for —
+/// so the body names the data the caller asked for and not another operation's.
 fn not_an_organization_view() -> ListRecommendationsError {
     ListRecommendationsErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: crate::service::organization_view_denied(),
+        message: crate::service::organization_view_denied(REFUSED_DATA),
     })
     .into()
 }
+
+/// The data this operation serves, as the model names it
+/// (`smithy_query(query="doc", shape="ListRecommendations")`: "Returns a list of
+/// recommendations"), for the refusal above to name.
+const REFUSED_DATA: &str = "recommendations";

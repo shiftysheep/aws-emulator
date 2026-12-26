@@ -108,7 +108,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     reported: RequestIdReportedOperation,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -122,7 +122,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// nothing was ever created at as a live, untagged one — while this service's own endpoint
     /// refuses the very same ARN. Which ARNs of those kinds are LIVE is the other half, and it
     /// is the creates and deletes that state it (`crate::state::tagging_arn`).
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         if let Some(directory) = crate::state::chime_tags(&*engine) {
             crate::state::publish_owned_resource_kinds(&directory);
         }

@@ -283,7 +283,9 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// (`Datapath.io GmbH`, `EdgeConneX`) neither of them does, a third names the operator
 /// of its own metro site (`TierPoint`), a fourth the operator of the building it stands
 /// in (`CoreSite`), a fifth names ONE delivery partner and nothing else
-/// (`Telecom Italia Sparkle`), and the roster has to admit them for those
+/// (`Telecom Italia Sparkle`), a sixth names two and nothing else
+/// (`Hawaii Telecom`, `Lumen`), neither of which any other element prints, and the
+/// roster has to admit them for those
 /// locations to publish them.
 /// `Location$availableProviders` ("the name of the service provider for the
 /// location", `ProviderList`, via `smithy_query(query="shape",shape="Location")`)
@@ -304,8 +306,11 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// spellings: `TDS` and `Cogent` come ahead of `Verizon` on the element that
 /// publishes them, so they stand immediately ahead of it, and `zayo`, `Fusion`,
 /// `COX` and `CenturyLink / Lumen` are printed after `Verizon` with no recorded
-/// name after them, so they stand at the end in the order that element prints them.
-pub const DIRECT_CONNECT_PROVIDERS: [&str; 43] = [
+/// name after them, so they stand at the end in the order that element prints them,
+/// and `Hawaii Telecom` and `Lumen` are the two names of a recorded element that
+/// prints nothing else, so they stand after those in the order that element prints
+/// them.
+pub const DIRECT_CONNECT_PROVIDERS: [&str; 45] = [
     "Pureport",
     "Beanfield Metroconnect",
     "ePLDT",
@@ -349,6 +354,8 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 43] = [
     "Fusion",
     "COX",
     "CenturyLink / Lumen",
+    "Hawaii Telecom",
+    "Lumen",
 ];
 
 /// A location's `availableProviders`: [`DIRECT_CONNECT_PROVIDERS`] narrowed to the

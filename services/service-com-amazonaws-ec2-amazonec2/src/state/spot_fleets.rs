@@ -611,6 +611,11 @@ pub struct SpotFleetPoolPlacement {
     /// own launch specification or from the launch template it names, so the store holds one
     /// shape however the fleet described the launch.
     pub launch: LaunchSpecification,
+    /// The tags every launch of this pool applies to the resources it creates
+    /// ([`LaunchTags`]): those its launch source named — the launch-template version the pool
+    /// was resolved from, or the fleet's own launch specification, whose one taggable resource
+    /// is the instance (`SpotFleetTagSpecification$ResourceType`).
+    pub launch_tags: LaunchTags,
     /// "The number of units provided by the specified instance type"
     /// (`SpotFleetLaunchSpecification$WeightedCapacity`), defaulted to
     /// [`DEFAULT_FLEET_INSTANCE_WEIGHT`].
@@ -924,16 +929,23 @@ impl ComAmazonawsEc2Amazonec2State {
                     actual_block_hourly_price: None,
                     fault: None,
                 };
-                let spot_instance_request_id = self.insert_spot_instance_request(
-                    view,
-                    Some(SpotTransition::due_in(until_fulfilled)),
-                    valid_until_at,
-                    &spec.region,
-                    None,
-                    // A Spot Fleet's pools are read out of launch specifications this path
-                    // takes no instance profile from, so the instances they place run as none.
-                    None,
-                );
+                let spot_instance_request_id =
+                    self.insert_spot_instance_request(SpotRequestPlacement {
+                        view,
+                        fulfillment: Some(SpotTransition::due_in(until_fulfilled)),
+                        valid_until_at,
+                        region: &spec.region,
+                        client_token: None,
+                        // A Spot Fleet's pools are read out of launch specifications this path
+                        // takes no instance profile from, so the instances they place run as
+                        // none.
+                        iam_instance_profile: None,
+                        // The tags this pool's launch source applies to the resources one
+                        // launch creates, carried onto the request so the fulfilment that
+                        // launches them applies them — the one place a fleet's launch tags
+                        // reach the instance.
+                        launch_tags: pool.launch_tags.clone(),
+                    });
                 placements.push(SpotFleetPlacement {
                     spot_instance_request_id,
                     weighted_capacity: pool.weighted_capacity,

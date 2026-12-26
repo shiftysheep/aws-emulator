@@ -113,6 +113,9 @@ pub struct CallbackRecord {
     pub parent_id: Option<String>,
     /// The operation's customer-provided name, where the handler named one.
     pub name: Option<String>,
+    /// The operation's further categorization, which `Event$SubType` reports on every event
+    /// of this callback: the subtype the update that opened it carried, where it carried one.
+    pub sub_type: Option<String>,
     /// When the callback was minted, which `Operation$StartTimestamp` reports for it.
     pub started: SystemTime,
     /// When it closed, which `Operation$EndTimestamp` reports; absent while it is open.
@@ -262,11 +265,13 @@ impl DurableExecutionRecord {
             callback.error = Some(error.clone());
             let operation = callback.operation_id.clone();
             let name = callback.name.clone();
+            let sub_type = callback.sub_type.clone();
             let checkpoint = durable_steps::Checkpoint {
                 operation: CALLBACK_TYPE.to_string(),
                 action: durable_steps::CANCEL_ACTION.to_string(),
                 id: Some(operation),
                 name,
+                sub_type,
                 attempt: 1,
                 error: Some(error),
                 ..durable_steps::Checkpoint::default()
@@ -384,6 +389,10 @@ fn started_for_run(
         operation_id: operation,
         parent_id,
         name,
+        // The run's own durable SDK names no subtype for a callback it mints; a checkpoint
+        // that names one carries it through the same opening
+        // ([`crate::ops::checkpoint_durable_execution`]).
+        sub_type: None,
         timeout_seconds: seconds("timeoutSeconds"),
         heartbeat_timeout_seconds: seconds("heartbeatTimeoutSeconds"),
     };
@@ -416,6 +425,8 @@ pub struct CallbackOpening {
     pub parent_id: Option<String>,
     /// The operation's customer-provided name, where one was named.
     pub name: Option<String>,
+    /// Its further categorization (`OperationUpdate$SubType`), where one was named.
+    pub sub_type: Option<String>,
     /// The `CallbackOptions$TimeoutSeconds` it is configured with, and `None` for no timeout.
     pub timeout_seconds: Option<i32>,
     /// Its `CallbackOptions$HeartbeatTimeoutSeconds`, and `None` where heartbeats are disabled.
@@ -465,6 +476,7 @@ pub fn open_callback(
             operation_id: opening.operation_id.clone(),
             parent_id: opening.parent_id.clone(),
             name: opening.name.clone(),
+            sub_type: opening.sub_type.clone(),
             started: now,
             ended: None,
             reported: false,
@@ -488,6 +500,7 @@ pub fn open_callback(
         id: Some(opening.operation_id.clone()),
         parent_id: opening.parent_id.clone(),
         name: opening.name.clone(),
+        sub_type: opening.sub_type.clone(),
         attempt: 1,
         callback_id: Some(callback_id.clone()),
         callback_timeout_seconds: opening.timeout_seconds,
@@ -663,7 +676,7 @@ fn reported_operation(callback_id: String, callback: &CallbackRecord) -> crate::
         parent_id: callback.parent_id.clone(),
         name: callback.name.clone(),
         r#type: CALLBACK_TYPE.to_string(),
-        sub_type: None,
+        sub_type: callback.sub_type.clone(),
         start_timestamp: ::aws_smithy_types::DateTime::from(callback.started),
         end_timestamp: callback.ended.map(::aws_smithy_types::DateTime::from),
         status: match callback.state.as_str() {
@@ -773,6 +786,7 @@ pub fn signal_callback(
     }
     let operation = callback.operation_id.clone();
     let name = callback.name.clone();
+    let sub_type = callback.sub_type.clone();
     let checkpoint = match signal {
         CallbackSignal::Heartbeat => {
             // "Sends a heartbeat … to indicate that the external system is still processing":
@@ -802,6 +816,7 @@ pub fn signal_callback(
                 action: durable_steps::SUCCEED_ACTION.to_string(),
                 id: Some(operation),
                 name,
+                sub_type,
                 attempt: 1,
                 payload: result.clone(),
                 ..durable_steps::Checkpoint::default()
@@ -818,6 +833,7 @@ pub fn signal_callback(
                 action: durable_steps::FAIL_ACTION.to_string(),
                 id: Some(operation),
                 name,
+                sub_type,
                 attempt: 1,
                 // `CallbackFailedDetails$Error` is REQUIRED, so a failure that carried no
                 // error object reports the envelope with none inside it.

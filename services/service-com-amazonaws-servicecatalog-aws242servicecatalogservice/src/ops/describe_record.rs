@@ -180,15 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Information about the product created as the result of a request": the
             // outputs reported belong to the DEPLOYMENT the launch stood up — one stack,
             // or the stack set a `STACKSET` constraint rolled the product out through.
-            // So the records that report them are the one whose request PROVISIONED the
-            // product, once that provisioning has succeeded, since until then nothing has
-            // been produced, and the one whose request was performed ON what the launch
-            // stood up — an EXECUTION of a self-service action, which reports the resources
-            // it affected beside the action it ran
-            // (`crate::state::service_action_record_outputs`). The record of a request that
-            // changed or terminated the provisioned product, and one whose provisioned
-            // product no longer exists, report none.
-            let reports_the_deployment = (record.provisions_the_product()
+            // So the records that report them are the one whose request left that
+            // deployment standing — a provisioning, an import or a CHANGE to what was
+            // provisioned ([`crate::state::Record::leaves_the_deployment_standing`]) —
+            // once that request has succeeded, since until then nothing has been produced,
+            // and the one whose request was performed ON what the launch stood up — an
+            // EXECUTION of a self-service action, which reports the resources it affected
+            // beside the action it ran (`crate::state::service_action_record_outputs`). The
+            // record of a request that TERMINATED the provisioned product, and one whose
+            // provisioned product no longer exists, report none.
+            let reports_the_deployment = (record.leaves_the_deployment_standing()
                 && record.status(now) == crate::state::RECORD_STATUS_SUCCEEDED)
                 || record.service_action.is_some();
             let launch = reports_the_deployment

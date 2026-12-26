@@ -7,6 +7,15 @@
 
 use super::*;
 
+/// What TERMINATES the default body of the one gateway response type whose body carries a
+/// terminator — the class a request carrying no placeable credential or route is answered
+/// through — written out here rather than read off the serializer, so these rows state the
+/// bytes rather than restate the code. Recorded behaviour of the `execute-api` data plane,
+/// which no Smithy model covers (`smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#GatewayResponseType")` carries the types and nothing of any
+/// body).
+const TERMINATED_DEFAULT_BODY: &str = "\n";
+
 #[test]
 fn an_execute_api_host_is_recognised_by_its_second_label() {
     // Rows differ along the api id, the region, the port, the scheme-level userinfo
@@ -402,62 +411,76 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
     }
 }
 
-/// RULE: the body of a refusal the endpoint renders ITSELF ends at the rendered document —
-/// nothing follows it, whichever serialization it carries (a response type's own compact
-/// default template, the envelope the service writes itself, or the sentence it states as text)
-/// — so a client that compares, hashes or reads `Content-Length` off a refusal sees exactly the
-/// document the endpoint rendered.
+/// RULE: the body of a refusal the endpoint renders ITSELF is the rendered document followed
+/// by the terminator that response type's own default body carries — a single line feed for
+/// the class a request carrying no placeable credential or route earns, and nothing at all for
+/// every other class, whichever serialization it carries (a response type's own compact default
+/// template, the envelope the service writes itself, or the sentence it states as text) — so a
+/// client that compares, hashes or reads `Content-Length` off a refusal sees exactly the bytes
+/// the endpoint sends.
 ///
 /// Rows span every dimension the rule generalises over: the compact rendering of a response
 /// type's own default template and the envelope the service serializes itself
 /// (`SERVICE_SERIALIZED_RESPONSE_TYPES`), a class the gateway sets a sentence for and one it
 /// sets none for (JSON `null`), both members a refusal carries its sentence under, a sentence
-/// whose text is read off the request, and the one refusal the endpoint states with a text
-/// media type, whose body is the sentence itself.
+/// whose text is read off the request, the one refusal the endpoint states with a text media
+/// type, whose body is the sentence itself, and the one class whose own default body is
+/// terminated by a line feed past its document.
 #[test]
 fn a_default_gateway_response_body_ends_at_the_document_it_renders() {
-    /// One row: what the refusal is, the refusal itself and the document it renders, which is
-    /// the whole body — the endpoint appends nothing to it.
+    /// One row: what the refusal is, the refusal itself, the document it renders and what
+    /// terminates that document on the wire — a line feed for the one response type whose own
+    /// default body carries one, and nothing for every other.
     struct Body {
         case: &'static str,
         refusal: GatewayRefusal,
         document: String,
+        terminator: &'static str,
     }
     let cases = vec![
         Body {
             case: "an api, stage or endpoint that serves nothing",
             refusal: FORBIDDEN,
             document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminator: "",
         },
         Body {
+            // The ONE class whose own default body is terminated: the document and one line
+            // feed are what the endpoint sends for it.
             case: "a route the deployment holds no method for",
             refusal: MISSING_AUTHENTICATION_TOKEN,
             document: r#"{"message":"Missing Authentication Token"}"#.to_string(),
+            terminator: TERMINATED_DEFAULT_BODY,
         },
         Body {
             case: "a key-required method reached with no key",
             refusal: INVALID_API_KEY,
             document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a call that authenticated nobody",
             refusal: UNAUTHORIZED,
             document: r#"{"message":"Unauthorized"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "an identity token whose own expiry has passed",
             refusal: EXPIRED_IDENTITY_TOKEN,
             document: r#"{"message":"The incoming token has expired"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a request the usage plan's rate admits no more of",
             refusal: THROTTLED,
             document: r#"{"message":"Too Many Requests"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a request the usage plan's quota admits no more of",
             refusal: QUOTA_EXCEEDED,
             document: r#"{"message":"Limit Exceeded"}"#.to_string(),
+            terminator: "",
         },
         Body {
             // One of the three classes the service serializes ITSELF, whose envelope carries
@@ -465,42 +488,50 @@ fn a_default_gateway_response_body_ends_at_the_document_it_renders() {
             case: "a content type the integration maps nothing for",
             refusal: UNSUPPORTED_MEDIA_TYPE,
             document: r#"{"message": "Unsupported Media Type"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a request the stage's web ACL blocked",
             refusal: WAF_FILTERED,
             document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "an authorizer whose decision could not be obtained",
             refusal: AUTHORIZER_CONFIGURATION_ERROR,
             document: r#"{"message":null}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "an authorizer that ran and decided nothing",
             refusal: AUTHORIZER_FAILURE,
             document: r#"{"message":null}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a call the api's own resource policy denied",
             refusal: access_denied("User is not authorized to access this resource".to_string()),
             document: r#"{"Message":"User is not authorized to access this resource"}"#
                 .to_string(),
+            terminator: "",
         },
         Body {
             case: "a call the api's configuration cannot serve",
             refusal: API_CONFIGURATION_ERROR,
             document: r#"{"message": "Internal server error"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "an integration that did not answer in time",
             refusal: INTEGRATION_TIMEOUT,
             document: r#"{"message": "Endpoint request timed out"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a payload the method's model does not admit",
             refusal: bad_request_body("object has missing required properties".to_string()),
             document: r#"{"message": "Invalid request body"}"#.to_string(),
+            terminator: "",
         },
         Body {
             case: "a request missing the parameters the method requires",
@@ -510,6 +541,7 @@ fn a_default_gateway_response_body_ends_at_the_document_it_renders() {
             ]),
             document: r#"{"message": "Missing required request parameters: [X-Required, tenant]"}"#
                 .to_string(),
+            terminator: "",
         },
         Body {
             // The one refusal the endpoint states with a text media type: its body is the
@@ -519,6 +551,7 @@ fn a_default_gateway_response_body_ends_at_the_document_it_renders() {
             document: ::service_common::front_door::content_length_exceeded_message(
                 MAX_REQUEST_PAYLOAD_BYTES,
             ),
+            terminator: "",
         },
     ];
     for row in &cases {
@@ -526,19 +559,20 @@ fn a_default_gateway_response_body_ends_at_the_document_it_renders() {
         let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
             panic!("case {:?}: the body must be UTF-8, got {body:?}", row.case)
         });
-        let expected = row.document.clone();
+        let expected = format!("{}{}", row.document, row.terminator);
         assert_eq!(
             text, expected,
             "case {:?}: expected {expected:?}, got {text:?}",
             row.case
         );
-        // Nothing follows the document: a line feed, a space or a carriage return would be
-        // whitespace this endpoint never sends.
+        // Nothing but that terminator follows the document: another line feed, a space or a
+        // carriage return would be whitespace this endpoint never sends.
         assert_eq!(
             &text[text.trim_end().len()..],
-            "",
-            "case {:?}: expected the body to end at the document, got {text:?}",
-            row.case
+            row.terminator,
+            "case {:?}: expected the body to end at the document and {:?}, got {text:?}",
+            row.case,
+            row.terminator
         );
     }
 }
@@ -659,7 +693,10 @@ fn customization(
 /// and nothing else — a body the response type's own default template rendered, the envelope
 /// the service serializes itself, the refusal it states as text and a developer's own template
 /// all end at the document, with none of the template's own line terminator taken off it — and
-/// the `Content-Length` the answer announces is that body's own byte length.
+/// the `Content-Length` the answer announces is that body's own byte length. The one response
+/// type whose own default body is TERMINATED is the sibling tables' subject
+/// ([`every_refusal_class_is_served_under_the_ending_its_serialization_states`]); no row here
+/// is answered through it.
 ///
 /// Rows span what the rule generalises over: the refusal CLASS (4xx and 5xx, a class the
 /// gateway sets a sentence for and one it sets none for), both serializations of the default
@@ -861,14 +898,17 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
         .unwrap_or_else(|_| panic!("case {case:?}: the body must be UTF-8, got {body:?}"))
 }
 
-/// RULE: the body a gateway-response refusal is served with is the rendered document and no
-/// byte more — the DEFAULT body a response type's own template renders, the envelopes the
-/// service serializes itself and the refusal it states as text all end at the document, and a
-/// developer's own template reaches the caller exactly as written whatever class it customizes
-/// — and the `Content-Length` the answer announces is that body's own byte length.
+/// RULE: the body a gateway-response refusal is served with is the rendered document plus the
+/// terminator that response type's own default body carries — one line feed for the class a
+/// request carrying no placeable credential or route earns, nothing for every other class, so
+/// the envelopes the service serializes itself and the refusal it states as text end at their
+/// document — and a developer's own template reaches the caller exactly as written whatever
+/// class it customizes, that one type's included — and the `Content-Length` the answer
+/// announces is that body's own byte length.
 ///
 /// The tables above span the classes a refusal has been observed in; these rows span the WHOLE
-/// set a stage answers a refusal through, so no other class can take an ending of its own.
+/// set a stage answers a refusal through, so no class can take an ending other than the one its
+/// own default body is recorded with.
 /// They are every value of the modelled gateway response type
 /// (`smithy_query(query="shape", shape="com.amazonaws.apigateway#GatewayResponseType")`, read
 /// off [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`] rather than written out here) plus
@@ -905,11 +945,17 @@ fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
             let case = format!("{response_type}, {form}");
             let sent = refusal_response(None, refusal.clone());
             let served = served_body(&case, &sent);
-            // Every class ends at the document it rendered, whichever serialization carries it.
+            // Every class ends at the document it rendered, whichever serialization carries
+            // it, but for the one whose own default body is terminated.
+            let terminator = match response_type == MISSING_AUTHENTICATION_TOKEN_TYPE {
+                true => TERMINATED_DEFAULT_BODY,
+                false => "",
+            };
             assert_eq!(
                 &served[served.trim_end().len()..],
-                "",
-                "case {case:?}: expected the body to end at the document, got {served:?}"
+                terminator,
+                "case {case:?}: expected the body to end at the document and {terminator:?}, \
+                 got {served:?}"
             );
             // The same class under the developer's own customization of it: the body is that
             // template's rendering exactly, with nothing appended to it either.
@@ -928,15 +974,17 @@ fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
     }
 }
 
-/// RULE: the body of a refusal the endpoint renders ITSELF is exactly the document it rendered
-/// — its last byte is the document's own last byte, so the body's length is the document's
-/// length and a client that compares, hashes or length-checks it reads the document and nothing
-/// else.
+/// RULE: the body of a refusal the endpoint renders ITSELF is exactly the document it rendered,
+/// followed only by the terminator that response type's own default body carries — so its last
+/// byte is the document's own last byte for every class but the one a request carrying no
+/// placeable credential or route is answered through, whose document is followed by a single
+/// line feed, and a client that compares, hashes or length-checks the body reads the document
+/// and that terminator and nothing else.
 ///
 /// Where the tables above weigh each class against a written-out expectation, these rows weigh
 /// it against the DOCUMENT the body itself carries: a JSON refusal is read back through the
-/// parser and re-serialized, and the body has to end where that document ends, so a byte
-/// appended after it fails whatever the wording is. The rows are every value of the modelled
+/// parser, and past the document the body may carry only its own class's terminator, so any
+/// other byte appended after it fails whatever the wording is. The rows are every value of the modelled
 /// gateway response type (`smithy_query(query="shape",
 /// shape="com.amazonaws.apigateway#GatewayResponseType")`, read off
 /// [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`]) plus the class the EDGE answers through
@@ -977,6 +1025,19 @@ fn a_rendered_refusal_body_carries_no_byte_past_its_document() {
                 let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
                     panic!("case {case:?}: the body must be UTF-8, got {body:?}")
                 });
+                // The one response type whose own default body is TERMINATED carries that one
+                // byte past its document; the document itself is what precedes it, and is
+                // what every assertion below is about.
+                let terminator = match response_type == MISSING_AUTHENTICATION_TOKEN_TYPE {
+                    true => TERMINATED_DEFAULT_BODY,
+                    false => "",
+                };
+                let text = match text.strip_suffix(terminator) {
+                    Some(document) => document.to_string(),
+                    None => panic!(
+                        "case {case:?}: expected the body to end in {terminator:?}, got {text:?}"
+                    ),
+                };
                 if refusal.content_type() == JSON_CONTENT_TYPE {
                     // The body is ONE JSON document: it parses, and what it parses to is the
                     // whole of it — a byte appended past the document would be read as

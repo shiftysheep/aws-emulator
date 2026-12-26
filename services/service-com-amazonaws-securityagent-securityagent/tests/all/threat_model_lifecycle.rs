@@ -38,7 +38,8 @@ use service_com_amazonaws_securityagent_securityagent::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
-    assert_uuid_body, call, documents_with_locations, emulator, member, ok, threat_model_title,
+    assert_uuid_body, assets_as_reported, call, emulator, member, ok, scope_documents_as_reported,
+    threat_model_title,
 };
 
 /// The sentence a refusal of an agent space the account does not hold states: wholly FIXED
@@ -276,12 +277,15 @@ async fn a_created_threat_model_reads_back_member_for_member() {
              createdAt {created_at:?} and updatedAt {updated_at:?}"
         );
 
-        // Every member the create carried is reported as stored. A document list is
+        // Every member the create carried is reported as stored. A scoped document is
         // reported RESOLVED: each entry carries, beside what the request supplied, the
-        // location of the S3 object it names.
+        // location of the S3 object it names and what the document is there for. The asset
+        // bag is reported with every one of its lists present, empty where the request named
+        // no entry of it.
         for (name, supplied) in extras.as_object().expect("the extras are an object") {
             let expected = match name.as_str() {
-                "scopeDocs" => documents_with_locations(supplied),
+                "scopeDocs" => scope_documents_as_reported(supplied),
+                "assets" => assets_as_reported(Some(supplied)),
                 _ => supplied.clone(),
             };
             assert_eq!(

@@ -45,35 +45,38 @@
 //! which a client dialling exactly what it was told is refused at. Which pair that is follows how
 //! many endpoints the cache has to tell apart:
 //!
-//! * a CACHE CLUSTER is served by ONE socket per node it holds, and a SERVERLESS CACHE by one
+//! * a VALKEY or REDIS OSS CACHE CLUSTER is served by ONE socket, and a SERVERLESS CACHE by one
 //!   per published role, so each of those endpoints carries the pair ITS OWN SOCKET answers at: the
 //!   port the core assigned it — which is the port this cache's engine really listens on, as
 //!   `Endpoint$Port` ("the port number that the cache engine is listening on") names — at the
 //!   address the core says that socket is dialable at. Nothing of the cache collides there, so that
-//!   pair is published rather than an address of the endpoint's own, and it is one an ORDINARY
-//!   socket of this machine opens a connection to: a client reaches the cache whether it runs beside
-//!   this emulator or inside the cache's VPC. Under a bind that took every local address of the
-//!   interface such an endpoint is published at an address of its own in the loopback block, which
-//!   accepts a connection there too ([`publishes_an_address_of_its_own`]).
-//! * a REPLICATION GROUP's members are several nodes over several sockets, and AWS gives each node
-//!   an endpoint NAME of its own, so a client that keys a topology by address — a cluster-aware
-//!   client reading `CLUSTER SLOTS`, following `-MOVED` — needs as many endpoints as there are
-//!   nodes. Every member carries the PORT the group's `Port` configured for its engine, which is no
-//!   port of this process's own sockets, so such an endpoint is reachable from INSIDE the cache's
-//!   VPC and from nowhere else — as on AWS — and what it publishes there is the DNS hostname that
-//!   VPC's own resolver answers for it ([`super::vpc_cache_node_names`]): a node's own name for a
-//!   member's endpoint, and the role's own name for an endpoint of the GROUP's rather than of a
-//!   node's, its writer and its reader. A client inside the VPC resolves the name to the address the
-//!   node's interface holds and opens its connection through the register of the planes this
-//!   emulator serves ([`::service_common::dialable_data_planes`]), where each of those names is
-//!   recorded beside the pair the member's own socket answers at ([`own_node_address`], derived from
-//!   that socket's own port, so N members are N addresses of this emulator's own too).
+//!   pair is published rather than an address of the endpoint's own, and it is the one value every
+//!   client of the cache is handed — the one running beside this emulator as much as the one inside
+//!   the cache's VPC. Under a bind that took every local address of the interface such an endpoint
+//!   is published at an address of its own in the loopback block, which accepts a connection there
+//!   too ([`publishes_an_address_of_its_own`]).
+//! * a MEMCACHED CACHE CLUSTER is served by one socket per NODE and one more for its configuration
+//!   endpoint, and a REPLICATION GROUP's members are several nodes over several sockets. AWS gives
+//!   each of those endpoints a NAME of its own, so a client that keys a topology by address — a
+//!   cluster-aware client reading `CLUSTER SLOTS`, following `-MOVED`, an auto-discovery client
+//!   reading `config get cluster` — needs as many endpoints as there are nodes. Every one of them
+//!   carries the PORT the create configured for the cache's engine, which is no port of this
+//!   process's own sockets, so such an endpoint is reachable from INSIDE the cache's VPC and from
+//!   nowhere else — as on AWS — and what it publishes there is the DNS hostname that VPC's own
+//!   resolver answers for it ([`super::vpc_cache_node_names`]): a node's own name for a node's
+//!   endpoint, the `.cfg` name for a cluster's configuration endpoint, and the role's own name for
+//!   an endpoint of a GROUP's rather than of a node's, its writer and its reader. A client inside
+//!   the VPC either dials that name or resolves it first to the address the node's interface holds
+//!   there and dials that, and opens its connection through the register of the planes this
+//!   emulator serves ([`::service_common::dialable_data_planes`]), where the name, that address and
+//!   the pair the node's own socket answers at ([`own_node_address`], derived from that socket's
+//!   own port) are all recorded as addresses this one node answers at.
 //!
 //! Never a hostname nothing answers for: a name this service publishes is one its own records
 //! resolve inside the cache's VPC AND one this emulator serves the cache at, and a cache whose
-//! endpoint a client of this MACHINE dials — a standalone cluster's, a serverless cache's — carries
-//! the pair its socket accepts connections at instead, because a client dials exactly what it was
-//! handed.
+//! endpoint a client of this MACHINE dials — a Valkey or Redis OSS cluster's, a serverless cache's
+//! — carries the pair its socket accepts connections at instead, because a client dials exactly
+//! what it was handed and no resolver of that machine answers a name this service composed.
 //!
 //! The port a request configured is also what it is a property of the ENGINE for, wherever the pair
 //! published carries the socket's own: the port a client's SECURITY GROUP rule guarding the cache
@@ -1293,12 +1296,19 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
 /// The addresses ONE node of a cache placed in a VPC of the account answers at BESIDE the pair
 /// its own socket does: the DNS names that VPC's resolver answers for it, each at this node's own
 /// port ([`super::vpc_cache_node_names::member_authorities`] for a member of a replication group,
-/// [`super::vpc_cache_node_names::cluster_authorities`] for a standalone cluster).
+/// [`super::vpc_cache_node_names::cluster_authorities`] for a standalone cluster) — and the
+/// ADDRESS the node's own interface holds inside that VPC, which is what those names resolve to
+/// there ([`super::vpc_cache_node_names::node_address_authorities`]).
 ///
 /// Those names are what the control plane PUBLISHES for such a cache
 /// ([`super::CacheClusterRecord::node_endpoint_address`]), and a client inside the cache's VPC —
-/// the only vantage point they are reachable from — resolves one and opens its connection
-/// through the register they are recorded in, so the name it was handed leads to this node.
+/// the only vantage point they are reachable from — either dials the name it was handed or
+/// RESOLVES it first and dials the address that VPC answered with. Both lead to this node: each
+/// is recorded here as an address this node's own plane answers at
+/// ([`::service_common::dialable_data_planes`], the register such a client opens its connection
+/// through), so the endpoint the control plane published is one a connection is ACCEPTED at
+/// however the client reached it.
+///
 /// Empty for a cache in no VPC of the account, which publishes the pair its socket answers at.
 fn in_vpc_authorities(
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
@@ -1306,7 +1316,7 @@ fn in_vpc_authorities(
     port: i32,
 ) -> Vec<String> {
     let store = state.lock();
-    match identity {
+    let named = match identity {
         CacheIdentity::ReplicationGroupMember {
             replication_group_id,
             cache_cluster_id,
@@ -1336,7 +1346,13 @@ fn in_vpc_authorities(
             )
         }
         _ => Vec::new(),
-    }
+    };
+    named
+        .into_iter()
+        .chain(super::vpc_cache_node_names::node_address_authorities(
+            &store, identity, port,
+        ))
+        .collect()
 }
 
 /// The cluster the Memcached node `identity` names belongs to, as it is NOW: the facts every
@@ -1383,7 +1399,15 @@ pub fn memcached_facts(
                     ),
                     false => node.endpoint_address.clone(),
                 },
-                address: node.endpoint_address.clone(),
+                // The ADDRESS beside that host: the one the node's own interface holds inside
+                // the cluster's VPC, which is what the host resolves to there
+                // ([`super::CacheNodeRecord::private_address`]) — and, for a cluster in no VPC
+                // of the account, the address its endpoint is published at, which is the only
+                // address such a node has.
+                address: node
+                    .private_address
+                    .clone()
+                    .unwrap_or_else(|| node.endpoint_address.clone()),
                 port: node.endpoint_port,
             })
             .collect(),

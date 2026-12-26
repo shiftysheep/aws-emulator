@@ -9,7 +9,10 @@
 //!
 //! * `issuers[].issuer` — "the OpenID Connect (OIDC) issuer URL …. It must exactly match the
 //!   `iss` claim of the token" (`JwtIssuerInput$issuer`), so the trusted issuer a presented
-//!   token is judged under is the one its own `iss` names, matched as the base URI it is;
+//!   token is judged under is the one its own `iss` names, matched as the base URI it is — and,
+//!   for a provider THIS EMULATOR itself serves, under any of the names that provider publishes
+//!   its documents by, because such a provider answers at every address this emulator is reached
+//!   at while minting its tokens under one `iss` ([`trusted_issuer`]);
 //! * `defaultAlgorithms` — "the signing algorithms that the authorizer accepts, applied to
 //!   every issuer" (`JwtConfigurationInput$defaultAlgorithms`), which is the `alg` the token
 //!   was signed under;
@@ -130,7 +133,7 @@ pub(super) fn evaluate<Eng: Send + Sync + 'static>(
             "the presented token names no issuer".to_string(),
         );
     };
-    let Some(trusted) = trusted_issuer(configuration, claimed) else {
+    let Some(trusted) = trusted_issuer(engine, configuration, claimed) else {
         return refused(
             Refusal::Unauthorized,
             "the presented token's issuer is none this authorizer trusts".to_string(),
@@ -209,15 +212,49 @@ fn refused(class: Refusal, reason: String) -> Decision {
 /// surrounding whitespace of a presented claim set aside. Nothing else about either is
 /// normalised, because the declaration is the very string the issuer's own discovery document
 /// has to name itself by.
-fn trusted_issuer<'c>(
+///
+/// A declaration names an identity PROVIDER, though, and not a string — and a provider THIS
+/// EMULATOR serves answers at every address this emulator is reached at, so one provider has
+/// more than one name: the form AWS documents, which a relying party composes from the Region
+/// and the provider's id; the emulator address a client dialled it at; and the one `iss` it
+/// mints its tokens under, which is the discovery root a verifier reads its key set from. Each
+/// names ONE provider, and only the service that owns it can say so, so that is where the
+/// question is asked ([`same_served_provider`]) rather than from a second reading of an issuer
+/// URL written here. A provider this emulator serves nothing for has no other name to learn,
+/// and the clause stays the comparison of the one value the declaration holds.
+fn trusted_issuer<'c, Eng: Send + Sync + 'static>(
+    engine: &Eng,
     configuration: &'c JwtConfigurationEntry,
     claimed: &str,
 ) -> Option<&'c JwtIssuerEntry> {
-    let claimed = claimed.trim().trim_end_matches('/');
-    configuration
-        .issuers
-        .iter()
-        .find(|issuer| issuer.issuer.trim_end_matches('/') == claimed)
+    let presented = claimed.trim().trim_end_matches('/');
+    configuration.issuers.iter().find(|issuer| {
+        issuer.issuer.trim_end_matches('/') == presented
+            || same_served_provider(engine, claimed, &issuer.issuer)
+    })
+}
+
+/// Whether `claimed` and `declared` are two names of ONE identity provider this emulator itself
+/// serves.
+///
+/// The providers it serves are the user pools of the emulated user-pool service, and only a
+/// pool can say which spellings of its issuer name it: it answers for the `iss` it mints under,
+/// for the provider name AWS's documentation gives it and for an address of this emulator it is
+/// reached at. The question is asked of that service, in this same engine, exactly as the
+/// declaration's key set is read from it
+/// ([`crate::state::jwt_issuer_keys::published_key_set`]).
+///
+/// Nothing is written: the pool is READ for the issuers it publishes.
+///
+/// LOCK ORDER: this takes the user-pool service's state lock and nothing else, the order the
+/// rest of this evaluation takes.
+fn same_served_provider<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    claimed: &str,
+    declared: &str,
+) -> bool {
+    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::
+        same_pool_issuer(engine, claimed, declared)
 }
 
 /// The refusal a token outside its own validity window earns.
@@ -318,8 +355,14 @@ mod tests {
 
     /// RULE: a trusted issuer is the declared one whose URL the token's `iss` names, compared
     /// as the base URI it is.
+    ///
+    /// None of these issuers is a provider this emulator serves, so none of them has a second
+    /// name to learn and the clause is the comparison of the two values; that a declaration
+    /// naming a provider this emulator DOES serve admits every name of it is pinned end to end
+    /// in `tests/all/stage_jwt_authorizer_trusts_a_served_issuer_by_either_name.rs`.
     #[test]
     fn the_trusted_issuer_is_the_one_the_token_names() {
+        let engine = ::engine::InMemoryEngine::new();
         let configuration = JwtConfigurationEntry {
             issuers: vec![
                 JwtIssuerEntry {
@@ -372,7 +415,7 @@ mod tests {
             ("no URL at all", "two.example.com", None),
         ];
         for (case, claimed, expected) in rows {
-            let found = trusted_issuer(&configuration, claimed);
+            let found = trusted_issuer(&engine, &configuration, claimed);
             let reported = found.map(|issuer| issuer.issuer.as_str());
             assert_eq!(
                 reported, *expected,

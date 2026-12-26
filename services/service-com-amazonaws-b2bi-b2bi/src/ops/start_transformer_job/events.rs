@@ -2,7 +2,7 @@
 
 //! The lifecycle events a transformer job PUBLISHES onto the account's default event bus.
 //!
-//! A job is not only a record `GetTransformerJob` reports: each document it transforms, each
+//! A job is not only a record `GetTransformerJob` reports: each document it transformed, each
 //! transformation it could not perform and each acknowledgment it generated is announced on
 //! the account's default event bus, with no opt-in and no subscription, under the `source`
 //! this service owns ([`EVENT_SOURCE`]) and the `detail-type` of what happened — so a rule
@@ -10,19 +10,31 @@
 //! EDI processing (picking the transformed output up, routing a failure, collecting the
 //! acknowledgments) fires without polling the control plane.
 //!
+//! The `resources` of an announcement are the resources it is ABOUT — the transformer that
+//! ran the job, and the partnership the file was traded under when a partnership is what
+//! drove the run — so a rule narrowed to one transformer or one partner receives only that
+//! one's announcements.
+//!
+//! The members of a `detail` are named as this service's own EventBridge documentation names
+//! them (<https://docs.aws.amazon.com/b2bi/latest/userguide/eventbridge.html>): the
+//! hyphenated attribute names [`DETAIL_JOB_ID`], [`DETAIL_INPUT_FILE`] and the rest below,
+//! each file given as its bucket, its object key and the number of bytes it holds
+//! ([`FileAttributes`]) — not as the API model spells its own members, which an event does
+//! not reuse. A consumer's rule matches on those names, so they are part of the contract.
+//!
 //! One envelope per OUTCOME, not per call: a transformer that splits its input by
 //! transaction set writes one output document per transaction set, so it announces one
-//! completion per transaction set, each naming the file it wrote; a job that could not
-//! transform its input announces the FAILURE and no completion at all; and a job that
-//! generated an acknowledgment announces that file too. Every value an envelope carries is
-//! read off the job record this service persisted and the files it really wrote, so an
-//! announcement cannot describe work that did not happen.
+//! completion per transaction set, each naming the file it wrote and WHICH split it is
+//! ([`Split`]); a job that could not transform its input announces the FAILURE and no
+//! completion at all; and a job that generated an acknowledgment announces that file too.
+//! Every value an envelope carries is read off the job record this service persisted and the
+//! files it really wrote, so an announcement cannot describe work that did not happen.
 //!
-//! The publication is made by the call that ran the job, with NO store guard held: it
-//! reaches EventBridge's own handler, which matches the event against the account's rules
-//! and delivers it to each of their targets, and a target may call back into this service.
-//! EventBridge is reached the way every emulated service reaches another — the AWS SDK over
-//! the framework's in-process callback, through the ONE client construction
+//! The publication is made by the call (or the ingestion) that ran the job, with NO store
+//! guard held: it reaches EventBridge's own handler, which matches the event against the
+//! account's rules and delivers it to each of their targets, and a target may call back into
+//! this service. EventBridge is reached the way every emulated service reaches another — the
+//! AWS SDK over the framework's in-process callback, through the ONE client construction
 //! [`service_common::eventbridge_client`] — so nothing here opens a socket, and the only
 //! thing the address is built from is the Region the job ran in, so no part of a caller's
 //! request is a destination.
@@ -30,7 +42,7 @@
 //! Publication is BEST EFFORT: an emulator with no EventBridge mounted has nowhere to
 //! publish, so a failure is traced and the job's own answer stands.
 
-use crate::ops::types::S3Location;
+use crate::ops::types::{EdiType, FormatOptions, S3Location};
 
 /// The `source` of every event Amazon Web Services B2B Data Interchange publishes.
 ///
@@ -63,10 +75,80 @@ pub(crate) const TRANSFORMATION_FAILED: &str = "Transformation Failed";
 /// "Acknowledgement" where the API model spells the member "acknowledgment".
 pub(crate) const ACKNOWLEDGEMENT_COMPLETED: &str = "Acknowledgement Completed";
 
-/// The `detail.validationStatus` of a document that was transformed with no validation
-/// finding against it, and of one the configured validation rules reported a finding for.
+/// The `detail` member naming the job an announcement is about.
+pub(crate) const DETAIL_JOB_ID: &str = "transformer-job-id";
+
+/// The `detail` members naming the file a job READ and the file the announcement is about —
+/// the document it transformed ([`DETAIL_OUTPUT_FILE`]), or the acknowledgment it generated
+/// ([`DETAIL_ACK_FILE`]), which an announcement names as the acknowledgment file it is. A
+/// failure names no written file at all, because it wrote none.
+pub(crate) const DETAIL_INPUT_FILE: &str = "input-file-s3-attributes";
+pub(crate) const DETAIL_OUTPUT_FILE: &str = "output-file-s3-attributes";
+pub(crate) const DETAIL_ACK_FILE: &str = "ack-file-s3-attributes";
+
+/// The `detail` members reporting what the transformer's configured validation rules found
+/// about the input: the verdict, and the findings themselves for an input that has any.
+pub(crate) const DETAIL_VALIDATION_STATUS: &str = "validation-status";
+pub(crate) const DETAIL_VALIDATION_MESSAGES: &str = "validation-messages";
+
+/// The `detail` member describing WHICH split of the input file a completion is about, for a
+/// run that split its input by transaction set ([`Split`]).
+pub(crate) const DETAIL_SPLIT: &str = "split-attributes";
+
+/// The `detail` member reporting that the acknowledgments the input file is answered with
+/// were generated, the member naming WHICH acknowledgment document one announcement is about,
+/// and the member reporting whether that document acknowledges an error in what it answers.
+pub(crate) const DETAIL_ACK_GENERATION_STATUS: &str = "ack-generation-status";
+pub(crate) const DETAIL_ACK_X12_TYPE: &str = "ack-x12-type";
+pub(crate) const DETAIL_ACK_ERROR_DETECTED: &str = "ack-error-code-detected";
+
+/// The `detail` members a failure reports itself with: the class of failure, and the reason
+/// the job record itself carries (`GetTransformerJob$message`).
+pub(crate) const DETAIL_FAILURE_CODE: &str = "failure-code";
+pub(crate) const DETAIL_FAILURE_MESSAGE: &str = "failure-message";
+
+/// The `detail` members a completion names the X12 type of the document it transformed by,
+/// and the members an acknowledgment names the X12 type of the file it ANSWERS by — the
+/// acknowledgment's own type being [`DETAIL_ACK_X12_TYPE`], so the file's is qualified as the
+/// input's.
+pub(crate) const DETAIL_X12_TRANSACTION_SET: &str = "x12-transaction-set";
+pub(crate) const DETAIL_X12_VERSION: &str = "x12-version";
+pub(crate) const DETAIL_INPUT_X12_TRANSACTION_SET: &str = "input-x12-transaction-set";
+pub(crate) const DETAIL_INPUT_X12_VERSION: &str = "input-x12-version";
+
+/// The members an event names one Amazon S3 file by.
+pub(crate) const FILE_BUCKET: &str = "bucket";
+pub(crate) const FILE_OBJECT_KEY: &str = "object-key";
+pub(crate) const FILE_OBJECT_SIZE: &str = "object-size-bytes";
+
+/// The members a completion describes one split of a split input file by.
+pub(crate) const SPLIT_NUMBER: &str = "split-number";
+pub(crate) const SPLIT_TOTAL_COUNT: &str = "total-split-count";
+pub(crate) const SPLIT_IS_VALID: &str = "split-is-valid";
+
+/// The `validation-status` of a document that was transformed with no validation finding
+/// against it, and of a file nothing validated — one the configured validation rules reported
+/// a finding for, and one that is no interchange this service could read at all.
 pub(crate) const VALIDATION_SUCCEEDED: &str = "SUCCEEDED";
 pub(crate) const VALIDATION_FAILED: &str = "FAILED";
+
+/// The status of a step whose outcome a run never reached: a file that did not validate as
+/// the interchange it was read as is a file nothing could be generated from either, so the
+/// acknowledgment generation reports the same failure the validation does. The one value this
+/// event family states for a step that did not produce what it owed, rather than a vocabulary
+/// of this emulator's own.
+pub(crate) const ACK_GENERATION_FAILED: &str = "FAILED";
+
+/// The `ack-generation-status` of a run whose acknowledgment documents were generated.
+pub(crate) const ACK_GENERATION_COMPLETED: &str = "COMPLETED";
+
+/// The `ack-x12-type` of each acknowledgment document: the functional one, named for the X12
+/// transaction set it is (997), and the technical one, named for its own segment (TA1).
+pub(crate) const ACK_TYPE_FUNCTIONAL: &str = "X12_997";
+pub(crate) const ACK_TYPE_TECHNICAL: &str = "TA1";
+
+/// The `failure-code` of a run that could not transform the file it read.
+pub(crate) const FILE_TRANSFORM_FAILED: &str = "FILE_TRANSFORM_FAILED";
 
 /// How many entries one `PutEvents` request carries.
 ///
@@ -75,6 +157,148 @@ pub(crate) const VALIDATION_FAILED: &str = "FAILED";
 /// announcing one completion per transaction set — is published in several requests rather
 /// than in one the bus would refuse whole.
 const MAX_PUT_EVENTS_ENTRIES: usize = 10;
+
+/// One Amazon S3 file as an event names it: where it is stored and how many bytes it holds.
+#[derive(Debug, Clone)]
+pub(crate) struct FileAttributes {
+    bucket: String,
+    object_key: String,
+    /// `None` for a file this service did not read or write, whose size it therefore does
+    /// not know: the member is left out rather than reported as a count nothing measured.
+    bytes: Option<usize>,
+}
+
+impl FileAttributes {
+    /// The file stored at `location`, holding `bytes` bytes — the length of the very content
+    /// this service read or wrote there, never a number taken from anywhere else.
+    pub(crate) fn of(location: &S3Location, bytes: usize) -> Self {
+        Self {
+            bucket: location.bucket_name.clone().unwrap_or_default(),
+            object_key: location.key.clone().unwrap_or_default(),
+            bytes: Some(bytes),
+        }
+    }
+
+    /// The file at `location`, whose content this service never read, so its size is not
+    /// one this service can state.
+    pub(crate) fn unmeasured(location: &S3Location) -> Self {
+        Self {
+            bucket: location.bucket_name.clone().unwrap_or_default(),
+            object_key: location.key.clone().unwrap_or_default(),
+            bytes: None,
+        }
+    }
+
+    /// The rendered members.
+    fn rendered(&self) -> ::serde_json::Value {
+        let mut rendered = ::serde_json::json!({
+            FILE_BUCKET: self.bucket,
+            FILE_OBJECT_KEY: self.object_key,
+        });
+        if let Some(bytes) = self.bytes {
+            rendered[FILE_OBJECT_SIZE] = ::serde_json::json!(bytes);
+        }
+        rendered
+    }
+}
+
+/// The `ack-x12-type` of the acknowledgment document `document`, as the acknowledgment
+/// writer names it ([`super::acknowledgements::FUNCTIONAL_ACKNOWLEDGMENT`],
+/// [`super::acknowledgements::TECHNICAL_ACKNOWLEDGMENT`]).
+pub(crate) fn ack_x12_type(document: &str) -> &'static str {
+    if document == super::acknowledgements::TECHNICAL_ACKNOWLEDGMENT {
+        ACK_TYPE_TECHNICAL
+    } else {
+        ACK_TYPE_FUNCTIONAL
+    }
+}
+
+/// The X12 type the transformer that ran a job reads its input files as: the transaction set
+/// and the version its `inputConversion` declares, as the model's own enumerations spell them
+/// (`smithy_query(query="shape",shape="X12Details")` -> `transactionSet` `X12TransactionSet`,
+/// `version` `X12Version`).
+///
+/// "If an EDI input file contains more than one transaction, each transaction must have the
+/// same transaction set and version" (`X12Details`), so one type describes every document one
+/// run transformed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct X12Type {
+    transaction_set: Option<String>,
+    version: Option<String>,
+}
+
+impl X12Type {
+    /// The type `transformer` reads its input files as, in whichever style it carries it: the
+    /// `inputConversion`'s own format options, or the `ediType` of a transformer configured
+    /// the deprecated way.
+    pub(crate) fn of(transformer: &crate::state::Transformer) -> Self {
+        let details = transformer
+            .input_conversion
+            .as_ref()
+            .and_then(|conversion| conversion.format_options.as_ref())
+            .map(|FormatOptions::X12(details)| details)
+            .or_else(|| {
+                transformer
+                    .edi_type
+                    .as_ref()
+                    .map(|EdiType::x12Details(details)| details)
+            });
+        Self {
+            transaction_set: details.and_then(|details| details.transaction_set.clone()),
+            version: details.and_then(|details| details.version.clone()),
+        }
+    }
+
+    /// Write this type into `detail` under the members `transaction_set` and `version`. A
+    /// part the transformer does not declare is left out rather than reported as a type
+    /// nothing named.
+    fn written_into(&self, detail: &mut ::serde_json::Value, transaction_set: &str, version: &str) {
+        if let Some(declared) = &self.transaction_set {
+            detail[transaction_set] = ::serde_json::json!(declared);
+        }
+        if let Some(declared) = &self.version {
+            detail[version] = ::serde_json::json!(declared);
+        }
+    }
+}
+
+/// WHICH split of a split input file one completion is about: its position, how many splits
+/// the file was transformed into, and whether this one carries a valid document.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Split {
+    pub(crate) number: usize,
+    pub(crate) total: usize,
+    pub(crate) valid: bool,
+}
+
+impl Split {
+    /// The rendered members.
+    fn rendered(self) -> ::serde_json::Value {
+        ::serde_json::json!({
+            SPLIT_NUMBER: self.number,
+            SPLIT_TOTAL_COUNT: self.total,
+            SPLIT_IS_VALID: self.valid,
+        })
+    }
+}
+
+/// One document a job TRANSFORMED, as the completion announcing it is built from.
+pub(crate) struct Completion<'a> {
+    /// The job the announcement is about.
+    pub(crate) job_id: &'a str,
+    /// The file the job read, and the document it wrote out of it.
+    pub(crate) input: &'a FileAttributes,
+    pub(crate) output: &'a FileAttributes,
+    /// What the transformer's configured validation rules reported about the input.
+    pub(crate) validation_messages: &'a [String],
+    /// WHICH split this document is, for a run that split its input by transaction set.
+    pub(crate) split: Option<Split>,
+    /// The X12 type the transformer read the input file as.
+    pub(crate) x12: &'a X12Type,
+    /// Whether the run generated the acknowledgment documents the input file is answered
+    /// with: a run that generated none has no generation to report.
+    pub(crate) acknowledged: bool,
+}
 
 /// One announcement a job owes: what happened, and the `detail` describing it.
 #[derive(Debug, Clone)]
@@ -85,24 +309,35 @@ pub(crate) struct JobEvent {
 }
 
 impl JobEvent {
-    /// One document the job TRANSFORMED: the file it read, the file it wrote, and what the
-    /// configured validation rules reported about the input.
-    pub(crate) fn completed(
-        job_id: &str,
-        transformer_id: &str,
-        input_file: &S3Location,
-        output_file: &S3Location,
-        validation_messages: &[String],
-    ) -> Self {
-        let mut detail = identity(job_id, transformer_id, input_file);
-        detail["outputFile"] = located(output_file);
-        detail["validationStatus"] = ::serde_json::json!(if validation_messages.is_empty() {
+    /// One document the job TRANSFORMED: the file it read, the file it wrote, what the
+    /// configured validation rules reported about the input, and which split of the input it
+    /// holds.
+    pub(crate) fn completed(completion: Completion<'_>) -> Self {
+        let Completion {
+            job_id,
+            input,
+            output,
+            validation_messages,
+            split,
+            x12,
+            acknowledged,
+        } = completion;
+        let mut detail = identity(job_id, input);
+        detail[DETAIL_OUTPUT_FILE] = output.rendered();
+        x12.written_into(&mut detail, DETAIL_X12_TRANSACTION_SET, DETAIL_X12_VERSION);
+        detail[DETAIL_VALIDATION_STATUS] = ::serde_json::json!(if validation_messages.is_empty() {
             VALIDATION_SUCCEEDED
         } else {
             VALIDATION_FAILED
         });
         if !validation_messages.is_empty() {
-            detail["validationMessages"] = ::serde_json::json!(validation_messages);
+            detail[DETAIL_VALIDATION_MESSAGES] = ::serde_json::json!(validation_messages);
+        }
+        if let Some(split) = split {
+            detail[DETAIL_SPLIT] = split.rendered();
+        }
+        if acknowledged {
+            detail[DETAIL_ACK_GENERATION_STATUS] = ::serde_json::json!(ACK_GENERATION_COMPLETED);
         }
         Self {
             detail_type: TRANSFORMATION_COMPLETED,
@@ -111,33 +346,47 @@ impl JobEvent {
     }
 
     /// A transformation the job could not perform, carrying the reason the job record itself
-    /// reports (`GetTransformerJob$message`).
-    pub(crate) fn failed(
-        job_id: &str,
-        transformer_id: &str,
-        input_file: &S3Location,
-        message: &str,
-    ) -> Self {
-        let mut detail = identity(job_id, transformer_id, input_file);
-        detail["errorMessage"] = ::serde_json::json!(message);
+    /// reports (`GetTransformerJob$message`) and naming no written file, because none was
+    /// written.
+    ///
+    /// Nothing about such a file was established and nothing was generated for it: it did not
+    /// validate as the interchange it was read as, and no acknowledgment of it was written,
+    /// so both steps report the failure rather than a verdict neither reached.
+    pub(crate) fn failed(job_id: &str, input: &FileAttributes, message: &str) -> Self {
+        let mut detail = identity(job_id, input);
+        detail[DETAIL_FAILURE_CODE] = ::serde_json::json!(FILE_TRANSFORM_FAILED);
+        detail[DETAIL_FAILURE_MESSAGE] = ::serde_json::json!(message);
+        detail[DETAIL_VALIDATION_STATUS] = ::serde_json::json!(VALIDATION_FAILED);
+        detail[DETAIL_ACK_GENERATION_STATUS] = ::serde_json::json!(ACK_GENERATION_FAILED);
         Self {
             detail_type: TRANSFORMATION_FAILED,
             detail,
         }
     }
 
-    /// One acknowledgment the job GENERATED for the file it read: `acknowledgment_type` is
-    /// the document it is (`997`, `TA1`) and `output_file` the file it was written to.
+    /// One acknowledgment the job GENERATED for the file it read: `ack_x12_type` is the
+    /// document it is ([`ACK_TYPE_FUNCTIONAL`], [`ACK_TYPE_TECHNICAL`]), `output` the file it
+    /// was written to and `error_detected` whether the document acknowledges an error in what
+    /// it answers ([`super::acknowledgements::error_code_detected`]). The input file it names
+    /// is the file the acknowledgment ANSWERS — the whole interchange, never one of the
+    /// documents it was split into.
     pub(crate) fn acknowledged(
         job_id: &str,
-        transformer_id: &str,
-        input_file: &S3Location,
-        acknowledgment_type: &str,
-        output_file: &S3Location,
+        input: &FileAttributes,
+        ack_x12_type: &str,
+        output: &FileAttributes,
+        error_detected: bool,
+        x12: &X12Type,
     ) -> Self {
-        let mut detail = identity(job_id, transformer_id, input_file);
-        detail["acknowledgmentType"] = ::serde_json::json!(acknowledgment_type);
-        detail["outputFile"] = located(output_file);
+        let mut detail = identity(job_id, input);
+        detail[DETAIL_ACK_X12_TYPE] = ::serde_json::json!(ack_x12_type);
+        detail[DETAIL_ACK_FILE] = output.rendered();
+        detail[DETAIL_ACK_ERROR_DETECTED] = ::serde_json::json!(error_detected);
+        x12.written_into(
+            &mut detail,
+            DETAIL_INPUT_X12_TRANSACTION_SET,
+            DETAIL_INPUT_X12_VERSION,
+        );
         Self {
             detail_type: ACKNOWLEDGEMENT_COMPLETED,
             detail,
@@ -156,68 +405,56 @@ impl JobEvent {
 }
 
 /// The members every one of this service's job events carries: the job the announcement is
-/// about, the transformer that ran it and the file it read.
-fn identity(job_id: &str, transformer_id: &str, input_file: &S3Location) -> ::serde_json::Value {
+/// about and the file the job read.
+fn identity(job_id: &str, input: &FileAttributes) -> ::serde_json::Value {
     ::serde_json::json!({
-        "jobId": job_id,
-        "transformerId": transformer_id,
-        "inputFile": located(input_file),
+        DETAIL_JOB_ID: job_id,
+        DETAIL_INPUT_FILE: input.rendered(),
     })
 }
 
-/// One Amazon S3 location, as an event names a file: the members
-/// `smithy_query(query="shape",shape="S3Location")` declares.
-fn located(location: &S3Location) -> ::serde_json::Value {
-    ::serde_json::json!({
-        "bucketName": location.bucket_name.clone().unwrap_or_default(),
-        "key": location.key.clone().unwrap_or_default(),
-    })
-}
-
-/// Publish `events` onto the account's default event bus in `region`, naming
-/// `transformer_arn` as the resource each of them is about.
+/// Publish `events` onto the account's default event bus in `region`, naming `resources` as
+/// the resources each of them is about.
 ///
 /// Call it with NO store guard held, for the reason the module docs give. Nothing about the
 /// outcome changes what the caller of the job that reached these outcomes is told.
 pub(crate) async fn publish(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
-    transformer_arn: &str,
+    resources: &[String],
     events: &[JobEvent],
 ) {
     if events.is_empty() {
         return;
     }
-    let client = ::service_common::eventbridge_client::eventbridge_client(ctx.callback(), region);
+    let client = ::service_common::eventbridge_client::eventbridge_client(callback, region);
     // The instant the job reached these outcomes, which is this call:
     // `PutEventsRequestEntry$Time` is "the time stamp of the event, per RFC3339. If no time
     // stamp is provided, the time stamp of the PutEvents call is used."
     for batch in events.chunks(MAX_PUT_EVENTS_ENTRIES) {
         let mut request = client.put_events();
         for event in batch {
-            request = request.entries(
-                ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
-                    .event_bus_name(DEFAULT_EVENT_BUS)
-                    .source(EVENT_SOURCE)
-                    .detail_type(event.detail_type())
-                    // The one resource the event is about, which is what a rule filtering on
-                    // `resources` reads.
-                    .resources(transformer_arn)
-                    .detail(event.detail().to_string())
-                    .build(),
-            );
+            let mut entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
+                .event_bus_name(DEFAULT_EVENT_BUS)
+                .source(EVENT_SOURCE)
+                .detail_type(event.detail_type())
+                .detail(event.detail().to_string());
+            // The resources the event is about, which is what a rule filtering on
+            // `resources` reads.
+            for resource in resources {
+                entry = entry.resources(resource);
+            }
+            request = request.entries(entry.build());
         }
         match request.send().await {
             Ok(answer) if answer.failed_entry_count() > 0 => {
                 ::tracing::warn!(
-                    transformer = %transformer_arn,
                     "a transformer job event was not accepted by the default event bus"
                 );
             }
             Ok(_) => {}
             Err(error) => {
                 ::tracing::warn!(
-                    transformer = %transformer_arn,
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "a transformer job event could not be published to the default event bus"
                 );
@@ -231,53 +468,76 @@ mod tests {
     use super::*;
 
     /// The locations every row below names.
-    fn location(bucket: &str, key: &str) -> S3Location {
-        S3Location {
-            bucket_name: Some(bucket.to_string()),
-            key: Some(key.to_string()),
+    fn file(bucket: &str, key: &str, bytes: usize) -> FileAttributes {
+        FileAttributes::of(
+            &S3Location {
+                bucket_name: Some(bucket.to_string()),
+                key: Some(key.to_string()),
+            },
+            bytes,
+        )
+    }
+
+    /// The X12 type a transformer reading 850s at version 4010 declares, as the model's own
+    /// enumerations spell them.
+    fn x12_850() -> X12Type {
+        X12Type {
+            transaction_set: Some("X12_850".to_string()),
+            version: Some("VERSION_4010".to_string()),
         }
     }
 
-    /// RULE: every job event names the job, the transformer and the file the job read, and
-    /// the `detail-type` says WHICH outcome it announces.
+    /// RULE: every job event names the job and the file the job read, and the `detail-type`
+    /// says WHICH outcome it announces.
     ///
     /// The rows span the outcomes a job reaches: a document it transformed with no finding
     /// against it, one a configured validation rule reported a finding for, a transformation
     /// it could not perform, and each of the two acknowledgments it can generate.
     #[test]
-    fn every_job_event_names_its_job_its_transformer_and_the_file_it_read() {
-        let input = location("edi-in", "in/850.edi");
-        let output = location("edi-out", "out/job.json");
+    fn every_job_event_names_its_job_and_the_file_it_read() {
+        let input = file("edi-in", "in/850.edi", 320);
+        let output = file("edi-out", "out/job.json", 96);
+        let x12 = x12_850();
         let rows: [(&str, JobEvent, &str); 5] = [
             (
                 "a transformed document",
-                JobEvent::completed("job-1", "tr-1", &input, &output, &[]),
+                JobEvent::completed(Completion {
+                    job_id: "job-1",
+                    input: &input,
+                    output: &output,
+                    validation_messages: &[],
+                    split: None,
+                    x12: &x12,
+                    acknowledged: true,
+                }),
                 TRANSFORMATION_COMPLETED,
             ),
             (
                 "a document a validation rule reported on",
-                JobEvent::completed(
-                    "job-2",
-                    "tr-1",
-                    &input,
-                    &output,
-                    &["BEG-02 is required".to_string()],
-                ),
+                JobEvent::completed(Completion {
+                    job_id: "job-2",
+                    input: &input,
+                    output: &output,
+                    validation_messages: &["BEG-02 is required".to_string()],
+                    split: None,
+                    x12: &x12,
+                    acknowledged: false,
+                }),
                 TRANSFORMATION_COMPLETED,
             ),
             (
                 "a transformation that could not be performed",
-                JobEvent::failed("job-3", "tr-1", &input, "the input file could not be parsed"),
+                JobEvent::failed("job-3", &input, "the input file could not be parsed"),
                 TRANSFORMATION_FAILED,
             ),
             (
                 "a generated functional acknowledgment",
-                JobEvent::acknowledged("job-4", "tr-1", &input, "997", &output),
+                JobEvent::acknowledged("job-4", &input, ACK_TYPE_FUNCTIONAL, &output, false, &x12),
                 ACKNOWLEDGEMENT_COMPLETED,
             ),
             (
                 "a generated technical acknowledgment",
-                JobEvent::acknowledged("job-5", "tr-1", &input, "TA1", &output),
+                JobEvent::acknowledged("job-5", &input, ACK_TYPE_TECHNICAL, &output, true, &x12),
                 ACKNOWLEDGEMENT_COMPLETED,
             ),
         ];
@@ -290,77 +550,251 @@ mod tests {
             );
             let detail = event.detail();
             assert_eq!(
-                detail["transformerId"],
-                ::serde_json::json!("tr-1"),
-                "case {case:?}: expected the transformer that ran the job, got {detail}"
-            );
-            assert_eq!(
-                detail["inputFile"],
-                ::serde_json::json!({"bucketName": "edi-in", "key": "in/850.edi"}),
+                detail[DETAIL_INPUT_FILE],
+                ::serde_json::json!({
+                    "bucket": "edi-in",
+                    "object-key": "in/850.edi",
+                    "object-size-bytes": 320,
+                }),
                 "case {case:?}: expected the file the job read, got {detail}"
             );
             assert!(
-                detail["jobId"].as_str().is_some_and(|id| !id.is_empty()),
+                detail[DETAIL_JOB_ID].as_str().is_some_and(|id| !id.is_empty()),
                 "case {case:?}: expected the job the event is about, got {detail}"
             );
         }
     }
 
+    /// One row of [`the_x12_type_travels_with_the_announcement`]: the case, the type the
+    /// transformer declares and the members a completion must then name it under.
+    struct X12Row {
+        case: &'static str,
+        declared: X12Type,
+        named: Vec<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a completion names the X12 type the transformer read the file as, and an
+    /// acknowledgment names that same type as the type of the file it ANSWERS — each only as
+    /// far as the transformer declares it.
+    #[test]
+    fn the_x12_type_travels_with_the_announcement() {
+        let input = file("edi-in", "in/850.edi", 320);
+        let output = file("edi-out", "out/job.json", 96);
+        let rows = [
+            X12Row {
+                case: "a transformer declaring both",
+                declared: x12_850(),
+                named: vec![
+                    (DETAIL_X12_TRANSACTION_SET, "X12_850"),
+                    (DETAIL_X12_VERSION, "VERSION_4010"),
+                ],
+            },
+            X12Row {
+                case: "a transformer declaring the transaction set alone",
+                declared: X12Type {
+                    transaction_set: Some("X12_997".to_string()),
+                    version: None,
+                },
+                named: vec![(DETAIL_X12_TRANSACTION_SET, "X12_997")],
+            },
+            X12Row {
+                case: "a transformer declaring neither",
+                declared: X12Type::default(),
+                named: vec![],
+            },
+        ];
+        for X12Row {
+            case,
+            declared: x12,
+            named: expected,
+        } in rows
+        {
+            let completed = JobEvent::completed(Completion {
+                job_id: "job-1",
+                input: &input,
+                output: &output,
+                validation_messages: &[],
+                split: None,
+                x12: &x12,
+                acknowledged: true,
+            });
+            let acknowledged =
+                JobEvent::acknowledged("job-1", &input, ACK_TYPE_FUNCTIONAL, &output, false, &x12);
+            for (member, declared) in &expected {
+                assert_eq!(
+                    completed.detail()[*member],
+                    ::serde_json::json!(declared),
+                    "case {case:?}: expected {member} to be {declared}, got {}",
+                    completed.detail()
+                );
+            }
+            // The acknowledgment names the same type, under the input's own members.
+            for (member, declared) in [
+                (
+                    DETAIL_INPUT_X12_TRANSACTION_SET,
+                    x12.transaction_set.as_deref(),
+                ),
+                (DETAIL_INPUT_X12_VERSION, x12.version.as_deref()),
+            ] {
+                assert_eq!(
+                    acknowledged.detail().get(member).and_then(|held| held.as_str()),
+                    declared,
+                    "case {case:?}: expected {member} to be {declared:?}, got {}",
+                    acknowledged.detail()
+                );
+            }
+            assert_eq!(
+                completed.detail().as_object().map_or(0, |detail| detail
+                    .keys()
+                    .filter(|member| member.contains("x12"))
+                    .count()),
+                expected.len(),
+                "case {case:?}: a type part the transformer does not declare is left out, got {}",
+                completed.detail()
+            );
+        }
+    }
+
     /// RULE: a completion reports the file it wrote and the validation verdict on the input;
-    /// a failure reports the reason and names no output file at all.
+    /// a failure reports the class of failure and the reason, and names no output file at
+    /// all.
     #[test]
     fn a_completion_names_its_output_file_and_a_failure_names_the_reason() {
-        let input = location("edi-in", "in/850.edi");
-        let output = location("edi-out", "out/job.json");
+        let input = file("edi-in", "in/850.edi", 320);
+        let output = file("edi-out", "out/job.json", 96);
+        let x12 = x12_850();
 
-        let clean = JobEvent::completed("job-1", "tr-1", &input, &output, &[]);
+        let clean = JobEvent::completed(Completion {
+            job_id: "job-1",
+            input: &input,
+            output: &output,
+            validation_messages: &[],
+            split: None,
+            x12: &x12,
+            acknowledged: true,
+        });
         assert_eq!(
-            clean.detail()["outputFile"],
-            ::serde_json::json!({"bucketName": "edi-out", "key": "out/job.json"}),
+            clean.detail()[DETAIL_OUTPUT_FILE],
+            ::serde_json::json!({
+                "bucket": "edi-out",
+                "object-key": "out/job.json",
+                "object-size-bytes": 96,
+            }),
             "a completion names the file it wrote, got {}",
             clean.detail()
         );
+        let acknowledged =
+            JobEvent::acknowledged("job-1", &input, ACK_TYPE_FUNCTIONAL, &output, false, &x12);
         assert_eq!(
-            clean.detail()["validationStatus"],
+            acknowledged.detail()[DETAIL_ACK_FILE],
+            ::serde_json::json!({
+                "bucket": "edi-out",
+                "object-key": "out/job.json",
+                "object-size-bytes": 96,
+            }),
+            "an acknowledgment names the acknowledgment file it wrote, got {}",
+            acknowledged.detail()
+        );
+        // Whether the acknowledgment reports an error in what it answers travels with it.
+        for (case, error_detected) in [("a clean acknowledgment", false), ("a rejection", true)] {
+            let announced =
+                JobEvent::acknowledged("job-1", &input, ACK_TYPE_TECHNICAL, &output, error_detected, &x12);
+            assert_eq!(
+                announced.detail()[DETAIL_ACK_ERROR_DETECTED],
+                ::serde_json::json!(error_detected),
+                "case {case:?}: expected ack-error-code-detected {error_detected}, got {}",
+                announced.detail()
+            );
+        }
+        assert_eq!(
+            clean.detail()[DETAIL_VALIDATION_STATUS],
             ::serde_json::json!(VALIDATION_SUCCEEDED),
             "a document with no finding against it validates, got {}",
             clean.detail()
         );
+        assert_eq!(
+            clean.detail()[DETAIL_ACK_GENERATION_STATUS],
+            ::serde_json::json!(ACK_GENERATION_COMPLETED),
+            "a run that generated its acknowledgments reports it, got {}",
+            clean.detail()
+        );
         assert!(
-            clean.detail().get("validationMessages").is_none(),
-            "a document with no finding carries no messages, got {}",
+            clean.detail().get(DETAIL_VALIDATION_MESSAGES).is_none()
+                && clean.detail().get(DETAIL_SPLIT).is_none(),
+            "a clean unsplit document carries neither findings nor split attributes, got {}",
             clean.detail()
         );
 
-        let reported = JobEvent::completed(
-            "job-2",
-            "tr-1",
-            &input,
-            &output,
-            &["BEG-02 is required".to_string()],
-        );
+        let reported = JobEvent::completed(Completion {
+            job_id: "job-2",
+            input: &input,
+            output: &output,
+            validation_messages: &["BEG-02 is required".to_string()],
+            split: Some(Split {
+                number: 2,
+                total: 3,
+                valid: false,
+            }),
+            x12: &x12,
+            acknowledged: false,
+        });
         assert_eq!(
-            reported.detail()["validationStatus"],
+            reported.detail()[DETAIL_VALIDATION_STATUS],
             ::serde_json::json!(VALIDATION_FAILED),
             "a reported finding fails validation, got {}",
             reported.detail()
         );
         assert_eq!(
-            reported.detail()["validationMessages"],
+            reported.detail()[DETAIL_VALIDATION_MESSAGES],
             ::serde_json::json!(["BEG-02 is required"]),
             "the findings travel with the event, got {}",
             reported.detail()
         );
-
-        let failed = JobEvent::failed("job-3", "tr-1", &input, "no output file was written");
         assert_eq!(
-            failed.detail()["errorMessage"],
+            reported.detail()[DETAIL_SPLIT],
+            ::serde_json::json!({
+                "split-number": 2,
+                "total-split-count": 3,
+                "split-is-valid": false,
+            }),
+            "a split document says which split it is, got {}",
+            reported.detail()
+        );
+        assert!(
+            reported.detail().get(DETAIL_ACK_GENERATION_STATUS).is_none(),
+            "a run that generated no acknowledgment reports no generation, got {}",
+            reported.detail()
+        );
+
+        let failed = JobEvent::failed("job-3", &input, "no output file was written");
+        assert_eq!(
+            failed.detail()[DETAIL_FAILURE_CODE],
+            ::serde_json::json!(FILE_TRANSFORM_FAILED),
+            "a failure says which class of failure it is, got {}",
+            failed.detail()
+        );
+        assert_eq!(
+            failed.detail()[DETAIL_FAILURE_MESSAGE],
             ::serde_json::json!("no output file was written"),
-            "a failure names why, got {}",
+            "a failure says why, got {}",
+            failed.detail()
+        );
+        assert_eq!(
+            (
+                failed.detail()[DETAIL_VALIDATION_STATUS].clone(),
+                failed.detail()[DETAIL_ACK_GENERATION_STATUS].clone(),
+            ),
+            (
+                ::serde_json::json!(VALIDATION_FAILED),
+                ::serde_json::json!(ACK_GENERATION_FAILED),
+            ),
+            "a transformation that did not happen validated nothing and generated nothing, \
+             got {}",
             failed.detail()
         );
         assert!(
-            failed.detail().get("outputFile").is_none(),
+            failed.detail().get(DETAIL_OUTPUT_FILE).is_none()
+                && failed.detail().get(DETAIL_ACK_FILE).is_none(),
             "a failure wrote no file to name, got {}",
             failed.detail()
         );

@@ -117,7 +117,12 @@ const MAX_CERTIFICATES_RESOLVED: usize =
 /// the one place this tree states that grammar) instead of being interpolated as given:
 /// `None` for a value that would name an authority the caller chose rather than the peer
 /// service this emulator asks.
-fn acm(
+///
+/// `pub(super)` for the sibling [`super::stage_client_certificate`], which asks the same
+/// service about the certificate a STAGE would present: one client for the one hop this
+/// service makes to the holder of certificates, rather than a second copy of its
+/// configuration.
+pub(super) fn acm(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_acm::Client> {
@@ -224,7 +229,10 @@ async fn certificate_is_issued(
 /// transport's OWN refusal of a call that reached no service at all — an emulator assembled
 /// with no Certificate Manager beside this one answers that refusal, which establishes
 /// nothing about any certificate (`::service_common::in_process_refusal`).
-fn holds_no_record<E>(
+///
+/// `pub(super)` for the sibling [`super::stage_client_certificate`], which reads the same
+/// answer about the certificate a STAGE would present.
+pub(super) fn holds_no_record<E>(
     error: &::aws_sdk_acm::error::SdkError<
         E,
         ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,

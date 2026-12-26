@@ -241,16 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             };
 
-            // "A parameter value is not valid for the current state of the resource.
-            // Possible causes: The secret is scheduled for deletion."
-            if secret.scheduled_for_deletion() {
-                return Err(ReplicateSecretToRegionsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(crate::state::MARKED_FOR_DELETION_MESSAGE.to_string()),
-                    },
-                )
-                .into());
-            }
+            // A secret scheduled for deletion is NOT refused here: "you can
+            // recover the secret" until the recovery window elapses
+            // (`DeleteSecret`, this service's Smithy model), so until then the
+            // secret still exists, and which Regions hold a copy of it is
+            // managed the same way as for any other secret. The deletion state
+            // refuses the calls that write the secret's content — a value, a
+            // description, a tag, a policy, a rotation — because such a write
+            // would be lost with the secret; adding a Region changes no content.
+
             // A replica has no replicas of its own: the replication of a secret
             // is governed by its primary, which is where this call belongs.
             if secret.is_replica() {
@@ -285,30 +284,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 };
-                // A replica lives in an AWS Region, so the Region code has to name
-                // one: `RegionType`'s pattern admits endless values that name no
-                // Region at all, and a replica cannot be created in one of those
-                // ([`crate::state::unknown_replica_region`]).
-                if let Some(message) = crate::state::unknown_replica_region([replica_region]) {
+                // A replica lives in an AWS Region OTHER than the one the secret
+                // is in: `RegionType`'s pattern admits endless values that name
+                // no Region at all, and the secret's own Region takes no replica
+                // of the secret it already holds
+                // ([`crate::state::unusable_replica_region`]).
+                if let Some(message) =
+                    crate::state::unusable_replica_region(&secret.region, [replica_region])
+                {
                     return Err(
                         ReplicateSecretToRegionsErrorModeled::InvalidParameterException(
                             InvalidParameterException {
                                 message: Some(message.to_string()),
-                            },
-                        )
-                        .into(),
-                    );
-                }
-                // A replica lives in a Region OTHER than the one the secret is in:
-                // the primary is not a replica of itself.
-                if replica_region == secret.region {
-                    return Err(
-                        ReplicateSecretToRegionsErrorModeled::InvalidParameterException(
-                            InvalidParameterException {
-                                message: Some(format!(
-                                    "Invalid AddReplicaRegions. The secret is already in \
-                                     {replica_region}, so it can't be replicated there."
-                                )),
                             },
                         )
                         .into(),

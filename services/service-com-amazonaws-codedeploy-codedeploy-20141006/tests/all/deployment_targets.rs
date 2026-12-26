@@ -51,7 +51,16 @@ pub(crate) fn deployable() -> Value {
 }
 
 /// The `deploymentTargets` of a successful `BatchGetDeploymentTargets` answer.
-async fn batch(emulator: &Emulator, deployment_id: &str, target_ids: &[&str]) -> Vec<Value> {
+///
+/// `pub(crate)` because the suite that asserts WHICH target each requested id
+/// answers ([`crate::deployment_target_requested_id_correspondence`]) reads the
+/// same list; there is one batch-read helper for the target suites, not one per
+/// suite.
+pub(crate) async fn batch(
+    emulator: &Emulator,
+    deployment_id: &str,
+    target_ids: &[&str],
+) -> Vec<Value> {
     emulator
         .ok(
             "BatchGetDeploymentTargets",
@@ -64,7 +73,9 @@ async fn batch(emulator: &Emulator, deployment_id: &str, target_ids: &[&str]) ->
 }
 
 /// The `deploymentTarget` of a successful `GetDeploymentTarget` answer.
-async fn get_one(emulator: &Emulator, deployment_id: &str, target_id: &str) -> Value {
+///
+/// `pub(crate)` for the same reason [`batch`] is.
+pub(crate) async fn get_one(emulator: &Emulator, deployment_id: &str, target_id: &str) -> Value {
     emulator
         .ok(
             "GetDeploymentTarget",

@@ -390,6 +390,40 @@ fn in_flight_service_principal_calls<Eng: Send + Sync + 'static>(
         )
 }
 
+/// What this request answers the VPC-PATH condition keys with: the pairs the shared directory
+/// holds for the access key id it presents, and NONE for every other request.
+///
+/// A request made by code an emulated service placed inside a VPC leaves the account's network
+/// through an elastic network interface in one of its subnets, and the service that placed it
+/// records that under the credential the run's calls are signed with
+/// ([`::service_common::vpc_attributed_calls`]) — so this gate answers
+/// `aws:SourceVpc`/`aws:VpcSourceIp` for such a call and reports them absent for every direct
+/// client, which is the difference a policy confining a resource to one VPC is written over.
+///
+/// LOCKING: this takes the directory's lock and no other.
+fn source_vpc_conditions<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<(String, String)> {
+    let Some(directory) = (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(
+            ::engine::InMemoryEngine::state::<
+                ::service_common::vpc_attributed_calls::VpcAttributedCalls,
+            >,
+        )
+    else {
+        return Vec::new();
+    };
+    let access_key_id = ::service_common::request_access_key_id(ctx.parts());
+    let held = directory.lock();
+    ::service_common::vpc_attributed_calls::source_vpc_conditions(
+        Some(&held),
+        &access_key_id,
+        SystemTime::now(),
+    )
+}
+
 /// The principal a request speaks for, and everything the decision is made from.
 ///
 /// Resolved once per request and BEFORE this service's own store is locked, so the STS and
@@ -475,6 +509,15 @@ pub struct Caller {
     /// carry be decided rather than left undecided. A long-term credential's tags live in
     /// IAM and are not read here, so such a caller declares nothing about them.
     pub tags_known: bool,
+    /// WHERE this request was made from inside the account's network, when it was made from
+    /// inside it at all: the VPC the call came through and the private address it left on, as
+    /// the service that PLACED the run making it recorded them
+    /// ([`::service_common::vpc_attributed_calls`]).
+    ///
+    /// Empty for every other request — a request this emulator has no record of a VPC placement
+    /// for — which is what makes the keys it answers ABSENT for one that travelled no VPC path,
+    /// the answer a `Deny` of every caller outside a VPC is decided by.
+    pub source_vpc: Vec<(String, String)>,
 }
 
 impl Caller {
@@ -537,6 +580,12 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
     // Which endpoint this request addressed, which every caller answers `aws:RequestedRegion`
     // with: a property of the request alone, so it is read before the credential is resolved.
     let requested_region = crate::state::request_region(ctx.parts());
+    // WHERE the request was made from inside the account's network, read for the access key id
+    // it PRESENTS — the one thing about a request a client cannot choose for itself — out of the
+    // shared directory the service that placed the run in a VPC writes
+    // ([`::service_common::vpc_attributed_calls`]). Resolved before this service's store is
+    // locked, like everything else about the caller.
+    let source_vpc = source_vpc_conditions(engine, ctx);
     if let Some(call) = service_principal_call(engine, ctx) {
         ::tracing::debug!(
             principal = %call.principal,
@@ -546,6 +595,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         );
         return Caller {
             requested_region,
+            source_vpc,
             ..Caller::of_service_principal(call)
         };
     }
@@ -629,6 +679,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         return Caller {
             arn: EXPIRED_CREDENTIAL_PRINCIPAL.to_string(),
             requested_region,
+            source_vpc,
             ..Caller::default()
         };
     };
@@ -655,6 +706,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         principal_type,
         tags,
         tags_known,
+        source_vpc,
         ..Caller::default()
     };
     // An assumed-role session is also named by the ARN of the ROLE it is a session of, which
@@ -1230,6 +1282,11 @@ fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(S
             value.clone(),
         ));
     }
+    // WHERE the request was made from inside the account's network, for a request made by code
+    // an emulated service placed in a VPC: the VPC it came through and the address it left on.
+    // Every other request carries neither, which is what a clause over them is DECIDED by — the
+    // keys being published below.
+    context.extend(caller.source_vpc.iter().cloned());
     context
 }
 
@@ -1241,12 +1298,28 @@ fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(S
 /// not carry is decided as absent there and stays undecided for a credential whose tags this
 /// gate cannot read. Borrowed rather than copied where nothing is added, since that is the
 /// common case.
+/// The condition keys a decision about `caller` DECLARES it answers: the list this service
+/// publishes for every request, plus the session-tag FAMILY for a caller whose tags are known
+/// in full, plus the VPC-ENDPOINT key for a request this gate knows travelled no VPC path.
+///
+/// The family is declared only for such a caller, so a clause over a tag the principal does not
+/// carry is decided as absent there and stays undecided for a credential whose tags this gate
+/// cannot read. The endpoint key is declared only where the request carries NO VPC attribution:
+/// such a request came through no VPC endpoint at all, which this gate can say, while for a run
+/// placed in a VPC it knows the VPC and not the endpoint a given call traversed
+/// ([`authorization::SOURCE_VPC_ENDPOINT_KEY`]). Borrowed rather than copied where nothing is
+/// added, since that is the common case.
 fn published_keys(caller: &Caller) -> ::std::borrow::Cow<'static, [&'static str]> {
-    if !caller.tags_known {
+    if !caller.tags_known && !caller.source_vpc.is_empty() {
         return ::std::borrow::Cow::Borrowed(PUBLISHED_CONDITION_KEYS);
     }
     let mut published = PUBLISHED_CONDITION_KEYS.to_vec();
-    published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
+    if caller.tags_known {
+        published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
+    }
+    if caller.source_vpc.is_empty() {
+        published.push(authorization::SOURCE_VPC_ENDPOINT_KEY);
+    }
     ::std::borrow::Cow::Owned(published)
 }
 

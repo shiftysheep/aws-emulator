@@ -55,7 +55,7 @@ async fn a_published_connection_is_stored_active_and_read_back() {
                 "CreateConnection",
                 CREATE_CONNECTION_INPUT_SCHEMA,
                 &connection_input(connection_type),
-                201,
+                200,
             )
             .await;
 
@@ -214,7 +214,7 @@ async fn publishing_refuses_a_schedule_catalog_synchronization_cannot_run() {
                         "CreateConnection",
                         CREATE_CONNECTION_INPUT_SCHEMA,
                         &publishing,
-                        201,
+                        200,
                     )
                     .await;
                 assert_eq!(
@@ -249,7 +249,7 @@ async fn publishing_refuses_a_schedule_catalog_synchronization_cannot_run() {
                             publish: Some(false),
                             ..publishing.clone()
                         },
-                        201,
+                        200,
                     )
                     .await;
                 assert_eq!(
@@ -313,7 +313,7 @@ async fn an_unknown_acknowledgement_is_refused() {
                 acknowledgements: Some(vec!["CUSTOMER_MANAGED_KEY".to_string()]),
                 ..connection_input("BEDROCK_KNOWLEDGE_BASE")
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(

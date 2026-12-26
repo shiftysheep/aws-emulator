@@ -910,8 +910,10 @@ async fn association_counts_come_from_the_inputs_and_outputs_that_name_the_inter
     let (status, _, deleted) = emulator
         .send("DELETE", &format!("/v1/routerInput/{standard_input}"), None)
         .await;
-    assert_eq!(status, 200, "DeleteRouterInput expected 200, got {deleted}");
-    tokio::time::sleep(mc::TRANSITION_SPAN * 2).await;
+    assert_eq!(status, 202, "DeleteRouterInput expected 202, got {deleted}");
+    // The removal the delete owes is made due by rewriting the instant it falls due at rather
+    // than by waiting it out (see `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     assert_eq!(
         association_counts(&emulator, &first).await,
         (1, 2),

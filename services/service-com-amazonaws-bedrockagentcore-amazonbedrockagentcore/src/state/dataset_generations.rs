@@ -6,8 +6,10 @@
 //! A generation is MINTED by `StartDatasetGeneration` — the call that starts it names the
 //! dataset the examples are added to and where the sessions are read from, and this emulator
 //! mints the `generationId` ([`mint_dataset_generation_id`]). `GetDatasetGeneration` reports
-//! one of them back, so a `generationId` this plane holds none for is refused with the shared
-//! not-found sentence ([`super::resource_not_found_message`]).
+//! one of them back, so a `generationId` the dataset the path names holds none for is refused
+//! with the sentence naming the generation as the missing resource
+//! ([`DATASET_GENERATION_NOT_FOUND_MESSAGE`]), and a `datasetId` the account holds no dataset
+//! under with the one naming the dataset ([`GENERATION_DATASET_NOT_FOUND_MESSAGE`]).
 //!
 //! THE WINDOW the sessions come from is settled by the START, not by the read: both trace
 //! sources that state one leave `startTime` and `endTime` optional and the model documents what
@@ -41,15 +43,13 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control_plane;
 
 use crate::ops::types::{
-    GenerationErrorDetail, GenerationIdentifierCounts, GenerationResults, GenerationSelection,
-    GenerationSelectionRecord, GenerationSource, GenerationSourceRecord,
-    StartDatasetGenerationInput, TraceGenerationRecord, TraceSourceConfig,
+    CloudWatchLogsSourceConfig, DatasetGenerationSummary, GenerationErrorDetail, GenerationFilters,
+    GenerationIdentifierCounts, GenerationResults, GenerationSelection, GenerationSelectionRecord,
+    GenerationSource, GenerationSourceRecord, OnlineEvaluationSourceConfig,
+    StartDatasetGenerationInput, TraceGenerationRecord, TraceSourceConfig, TurnCountRange,
 };
 
-use super::{
-    resource_not_found_message, ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState,
-    NotFoundResource,
-};
+use super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState;
 
 /// The most dataset generations this emulator retains; the least recently started one is
 /// evicted once the store passes it.
@@ -78,6 +78,11 @@ pub const DATASET_GENERATION_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
 
 /// `DatasetGenerationStatus` for a generation that has run to its end, from the same enum.
 pub const DATASET_GENERATION_STATUS_COMPLETED: &str = "COMPLETED";
+
+/// `DatasetGenerationStatus` for a generation whose record is on its way out: "the generation
+/// record is being deleted", which is what `DeleteDatasetGeneration` answers for the deletion it
+/// accepted.
+pub const DATASET_GENERATION_STATUS_DELETING: &str = "DELETING";
 
 /// `ScenarioType` for a generation that produces dynamic scenarios, which is what a request
 /// naming no type produces: "If you don't specify a value, the generation produces `DYNAMIC`
@@ -119,7 +124,7 @@ pub fn dataset_generation_in_progress(dataset_id: &str) -> String {
 /// models `ConflictException` (HTTP 409), and the sentence has no variable part — it states
 /// what is wrong with the pair, not what either side of it carried.
 pub const DATASET_GENERATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE: &str =
-    "Client token exists but request payload differs";
+    "A different request was already submitted with this clientToken";
 
 /// The window a generation reads sessions from, as the START settled it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +195,41 @@ fn instant_of(at: ::aws_smithy_types::DateTime) -> SystemTime {
 /// names the member to verify; the two planes are recorded wording the refusal differently, so
 /// the generation surface states its own.)
 pub const GENERATION_DATASET_NOT_FOUND_MESSAGE: &str = "Dataset not found";
+
+/// The sentence a call on ONE generation of a dataset is refused with when the dataset is there
+/// and holds no generation under the id the path named.
+///
+/// Entirely FIXED text, for the same reason [`GENERATION_DATASET_NOT_FOUND_MESSAGE`] is: the
+/// surface names the resource that did not resolve and quotes no value of the request back. The
+/// DATASET is resolved first, so a call addressed to a dataset the account does not hold is
+/// refused about the dataset rather than about the generation — the two conditions have
+/// different remedies, and a client telling them apart reads which resource is gone off the
+/// sentence.
+pub const DATASET_GENERATION_NOT_FOUND_MESSAGE: &str = "Dataset generation not found";
+
+/// Whether the account holds a dataset under `dataset_id` at `now`, read off the component that
+/// OWNS datasets.
+///
+/// A READ of that store, materialising the dataset removals the clock already made due — which
+/// were owed at this instant whether or not anybody called — and changing nothing else.
+///
+/// `true` where that component cannot be reached at all: a refusal naming the dataset as the
+/// missing resource has to be grounded in what the owning service said, so an emulator with no
+/// control plane mounted refuses nothing on its behalf. Call it with NO guard on this service's
+/// own state held.
+#[must_use]
+pub fn generation_dataset_is_held<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    dataset_id: &str,
+    now: SystemTime,
+) -> bool {
+    let Some(control) = control_plane::state::service_state(engine) else {
+        return true;
+    };
+    let mut store = control.lock();
+    store.expire_deleted_datasets(now);
+    store.datasets.contains_key(dataset_id)
+}
 
 /// Why the dataset a `StartDatasetGeneration` addressed cannot have a generation started on
 /// it, with the sentence it is refused with. Which modelled error carries the sentence is the
@@ -266,6 +306,10 @@ pub struct DatasetGenerationRecord {
     /// The window the sessions are read from, defaulted at the instant the generation started
     /// ([`generation_window`]); `None` for a source that states no window.
     pub window: Option<GenerationWindow>,
+    /// What the generation made of the sessions its source held inside that window, counted
+    /// when the generation was started ([`super::generation_results_of`]) and reported by every
+    /// read of it, so two reads of one generation cannot report different counts.
+    pub results: GenerationResults,
     pub created_at: SystemTime,
     /// The value [`ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::next_seq`] handed
     /// this generation: its eviction order, and what keeps two generations started in the same
@@ -275,7 +319,9 @@ pub struct DatasetGenerationRecord {
 
 impl DatasetGenerationRecord {
     /// A generation as the call that starts it leaves it: what `requested` asked for, with the
-    /// window settled at `created_at`.
+    /// window settled at `created_at` and nothing yet counted — the start fills
+    /// [`Self::results`] in as soon as it has read the source
+    /// ([`super::generation_results_of`]).
     pub fn started(
         seq: u64,
         requested: &StartDatasetGenerationInput,
@@ -293,6 +339,7 @@ impl DatasetGenerationRecord {
                 .unwrap_or_else(|| SCENARIO_TYPE_DYNAMIC.to_string()),
             source: requested.source.clone(),
             window,
+            results: GenerationResults::default(),
             created_at,
             seq,
         }
@@ -360,12 +407,50 @@ impl DatasetGenerationRecord {
     pub fn reported_source(&self) -> GenerationSourceRecord {
         let GenerationSource::traceGeneration(trace) = &self.source;
         GenerationSourceRecord::traceGeneration(TraceGenerationRecord {
-            source_config: Some(trace.source_config.clone()),
+            source_config: Some(self.reported_source_config()),
             selection: trace.selection.as_ref().map(reported_selection),
             sampling: trace.sampling.clone(),
             ground_truth: trace.ground_truth.clone(),
             redaction_configuration: trace.redaction_configuration.clone(),
         })
+    }
+
+    /// The source configuration as a read reports it: the one the start was given, carrying the
+    /// window the START SETTLED rather than the sides the request happened to spell.
+    ///
+    /// `$source` is "the source the generation was started with, including the resolved time
+    /// window" and `TraceGenerationRecord$sourceConfig` is "where the generation reads sessions
+    /// from, including the resolved time window" (source: `smithy_query(query="shape",
+    /// shape="TraceGenerationRecord")`), so a request that left either side open reads back the
+    /// instant the service filled in for it — which is the one piece of information a client
+    /// needs to tell which span was actually read. A source that settles no window of its own is
+    /// reported exactly as it arrived.
+    fn reported_source_config(&self) -> TraceSourceConfig {
+        let GenerationSource::traceGeneration(trace) = &self.source;
+        let Some(window) = self.window else {
+            return trace.source_config.clone();
+        };
+        let start = Some(super::reported_instant(window.start));
+        let end = Some(super::reported_instant(window.end));
+        match &trace.source_config {
+            TraceSourceConfig::cloudWatchLogs(logs) => {
+                TraceSourceConfig::cloudWatchLogs(CloudWatchLogsSourceConfig {
+                    start_time: start,
+                    end_time: end,
+                    ..logs.clone()
+                })
+            }
+            TraceSourceConfig::onlineEvaluation(online) => {
+                TraceSourceConfig::onlineEvaluation(OnlineEvaluationSourceConfig {
+                    start_time: start,
+                    end_time: end,
+                    ..online.clone()
+                })
+            }
+            TraceSourceConfig::batchEvaluation(job) => {
+                TraceSourceConfig::batchEvaluation(job.clone())
+            }
+        }
     }
 
     /// The total order dataset generations are reported in: newest first, with the start
@@ -374,52 +459,35 @@ impl DatasetGenerationRecord {
         (self.created_at, self.seq)
     }
 
-    /// What this generation has produced, as a read of it reports
-    /// (`GetDatasetGenerationResponse$generationResults`): one count per stage of the
-    /// generation, each over the sessions the window selected.
-    ///
-    /// A generation reads its sessions from the trace source the request named — a set of
-    /// CloudWatch log groups, an online evaluation configuration or a batch evaluation — and
-    /// this emulator holds the agent traces of none of them ([`Self::selected_sessions`]), so
-    /// every stage behind that one is reached with nothing to do: nothing was scored, nothing
-    /// was generated and nothing was written. Each count is derived from the stage BEFORE it
-    /// rather than from one shared figure, so a source this plane does come to hold moves the
-    /// counts that follow from it rather than all eight at once. They are reported from the
-    /// start, while the generation is still running, because a count of what has been produced
-    /// so far is what a caller tracking progress reads.
-    pub fn generation_results(&self) -> GenerationResults {
-        // What the window matched, and what the sampling then selected out of it.
-        let matched = self.selected_sessions();
-        let selected = matched;
-        // Of the selected sessions: the ones no evaluator scored, and the ones that failed.
-        let unscored = 0;
-        let failed = 0;
-        // One scenario per selected session that yielded one, less the duplicates.
-        let generated = selected.saturating_sub(unscored).saturating_sub(failed);
-        let deduplicated = 0;
-        // One example written per scenario that survived deduplication, and of those the ones
-        // a ground truth was derived for.
-        let written = generated.saturating_sub(deduplicated);
-        let with_ground_truth = written;
-        GenerationResults {
-            sessions_matched: Some(matched),
-            sessions_selected: Some(selected),
-            sessions_unscored: Some(unscored),
-            sessions_failed: Some(failed),
-            scenarios_generated: Some(generated),
-            scenarios_deduplicated: Some(deduplicated),
-            examples_written: Some(written),
-            examples_with_ground_truth: Some(with_ground_truth),
+    /// This generation as a LISTING reports it (`DatasetGenerationSummary`): its identity, the
+    /// dataset it belongs to and what the start was given, with the status and the completion
+    /// instant the clock has carried it to by `now` — the same readings a full read of it
+    /// reports, so the two surfaces cannot disagree. "To get a generation's counts and the
+    /// request it was started with, call `GetDatasetGeneration`": a summary carries neither.
+    pub fn summary(&self, now: SystemTime) -> DatasetGenerationSummary {
+        DatasetGenerationSummary {
+            generation_id: self.generation_id.clone(),
+            dataset_id: self.dataset_id.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            scenario_type: self.scenario_type.clone(),
+            status: self.status_as_of(now).to_string(),
+            created_at: super::reported_instant(self.created_at),
+            completed_at: self.completed_at_as_of(now).map(super::reported_instant),
         }
     }
 
-    /// How many sessions of the trace source the generation's window selected.
+    /// What this generation has produced, as a read of it reports
+    /// (`GetDatasetGenerationResponse$generationResults`): one count per stage of the
+    /// generation, each over the sessions its trace source held inside the settled window.
     ///
-    /// The sources a generation reads from are other components' — CloudWatch log groups, an
-    /// online evaluation configuration, a batch evaluation's sessions — and this plane holds
-    /// the agent traces of none of them, so a window of any width selects none.
-    fn selected_sessions(&self) -> i32 {
-        0
+    /// Counted ONCE, when the generation was started ([`super::generation_results_of`]): the
+    /// window the start settled is what the sessions were read for, so every read of the
+    /// generation reports the same counts and no read of it goes back to the source. They are
+    /// reported from the start, while the generation is still running, because a count of what
+    /// has been produced so far is what a caller tracking progress reads.
+    pub fn generation_results(&self) -> GenerationResults {
+        self.results.clone()
     }
 
     /// What went wrong while this generation ran, as a read of it reports
@@ -433,10 +501,22 @@ impl DatasetGenerationRecord {
 
 /// One selection as a read of the generation reports it; see
 /// [`DatasetGenerationRecord::reported_source`].
+///
+/// "Filters are returned as submitted, with the resolved maximum turn count" (source:
+/// `smithy_query(query="shape", shape="GenerationSelectionRecord")`), so a turn-count condition
+/// that left its upper bound open reads back with the bound the service applies to it
+/// ([`super::MAX_SESSION_TURNS`], "the default is 100"); a selection that stated no turn count
+/// at all stated no bound to resolve.
 fn reported_selection(selection: &GenerationSelection) -> GenerationSelectionRecord {
     match selection {
         GenerationSelection::Filters(filters) => {
-            GenerationSelectionRecord::Filters(filters.clone())
+            GenerationSelectionRecord::Filters(GenerationFilters {
+                turn_count: filters.turn_count.as_ref().map(|turns| TurnCountRange {
+                    min: turns.min,
+                    max: Some(turns.max.unwrap_or(super::MAX_SESSION_TURNS)),
+                }),
+                ..filters.clone()
+            })
         }
         GenerationSelection::Identifiers(identifiers) => {
             GenerationSelectionRecord::Identifiers(GenerationIdentifierCounts {
@@ -544,12 +624,31 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         }
     }
 
-    /// The dataset generation a read addressed, or the sentence naming it as the missing
-    /// resource — the SHARED not-found wording this service words every missed lookup with.
+    /// The generations of ONE dataset, newest first ([`DatasetGenerationRecord::order_key`]),
+    /// which is the order `ListDatasetGenerations` pages over: "AgentCore keeps a generation
+    /// until you delete it with `DeleteDatasetGeneration` or delete the dataset", so a listing
+    /// reports every generation this plane still holds for that dataset.
+    pub fn dataset_generations_newest_first(
+        &self,
+        dataset_id: &str,
+    ) -> Vec<&DatasetGenerationRecord> {
+        let mut held: Vec<&DatasetGenerationRecord> = self
+            .dataset_generations
+            .values()
+            .filter(|generation| generation.dataset_id == dataset_id)
+            .collect();
+        held.sort_by_key(|generation| ::std::cmp::Reverse(generation.order_key()));
+        held
+    }
+
+    /// The dataset generation a call addressed, or the sentence naming the GENERATION as the
+    /// missing resource ([`DATASET_GENERATION_NOT_FOUND_MESSAGE`]).
     ///
     /// Addressed BY its dataset: a `generationId` of another dataset resolves nothing here, for
     /// the same reason it resolves nothing at AWS — the generation is a resource OF the dataset
-    /// the path names.
+    /// the path names. Whether that DATASET is there at all is resolved first, by the component
+    /// that owns it ([`generation_dataset_is_held`]), so this answers only for a dataset that
+    /// holds no such generation.
     pub fn resolve_dataset_generation(
         &self,
         dataset_id: &str,
@@ -558,9 +657,30 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.dataset_generations
             .get(generation_id)
             .filter(|held| held.dataset_id == dataset_id)
-            .ok_or_else(|| {
-                resource_not_found_message(NotFoundResource::DatasetGeneration, generation_id)
-            })
+            .ok_or_else(|| DATASET_GENERATION_NOT_FOUND_MESSAGE.to_string())
+    }
+
+    /// Remove the dataset generation `DeleteDatasetGeneration` accepted a deletion of, or the
+    /// sentence naming the generation as the missing resource.
+    ///
+    /// "Deletes the record of a dataset generation" — the RECORD is what goes, so the generation
+    /// stops resolving and a later read of it is the modelled 404, while the examples it added
+    /// stay in the dataset's draft. The tokens that pointed at it go with it, for the same
+    /// reason an evicted generation's do: a token whose generation is gone would otherwise let a
+    /// replayed start mint a second generation instead of answering with the one it started.
+    pub fn remove_dataset_generation(
+        &mut self,
+        dataset_id: &str,
+        generation_id: &str,
+    ) -> Result<DatasetGenerationRecord, String> {
+        self.resolve_dataset_generation(dataset_id, generation_id)?;
+        let removed = self
+            .dataset_generations
+            .remove(generation_id)
+            .ok_or_else(|| DATASET_GENERATION_NOT_FOUND_MESSAGE.to_string())?;
+        self.dataset_generation_idempotency
+            .retain(|_, held| held != generation_id);
+        Ok(removed)
     }
 }
 

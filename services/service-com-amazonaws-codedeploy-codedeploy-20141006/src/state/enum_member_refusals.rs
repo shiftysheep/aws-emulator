@@ -107,6 +107,9 @@ const INVALID_ZONAL_DEPLOYMENT_CONFIGURATION: &str =
 /// function reports for a deployment's lifecycle event hook.
 const INVALID_LIFECYCLE_EVENT_HOOK_EXECUTION_STATUS: &str =
     "InvalidLifecycleEventHookExecutionStatusException";
+/// `InvalidFileExistsBehaviorException`: what a deployment does with a file that is
+/// already in its target location but was not part of the deployment before it.
+const INVALID_FILE_EXISTS_BEHAVIOR: &str = "InvalidFileExistsBehaviorException";
 
 /// The compute platforms the `InvalidComputePlatformException` sentence names, in
 /// the order the service names them.
@@ -136,6 +139,41 @@ const RESERVED_MINIMUM_HEALTHY_HOSTS_TYPES: &[&str] = &["MOST_CONCURRENCY"];
 /// is not the order the generated value set holds them in — that one is sorted,
 /// while the sentence states the service's own.
 const DEPLOYMENT_MODES: &[&str] = &["STANDARD", "RESTART"];
+
+/// The options a deployment handles an already-present file by, in the order the
+/// service names them in its sentence: `FileExistsBehavior`'s members
+/// (`crate::ops::types::FILE_EXISTS_BEHAVIOR_VALUES`, from
+/// `smithy_query(query="shape",shape="FileExistsBehavior")`: DISALLOW | OVERWRITE |
+/// RETAIN), which the generated value set holds sorted while the sentence states the
+/// service's own order. The membership is asserted against that modelled set by this
+/// module's tests, so the sentence cannot name an option the model does not.
+const FILE_EXISTS_BEHAVIORS: &[&str] = &["OVERWRITE", "RETAIN", "DISALLOW"];
+
+/// A set of values as a sentence states it: the values separated by commas, with
+/// "and" in front of the last of them.
+fn and_list(values: &[&str]) -> String {
+    match values.split_last() {
+        Some((last, [])) => (*last).to_string(),
+        Some((last, leading)) => format!("{}, and {last}", leading.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// `InvalidFileExistsBehaviorException`: the sentence a deployment earns for asking
+/// for a way of handling an already-present file that CodeDeploy does not have.
+///
+/// The value the request stated LEADS the sentence; the rest is fixed text, naming
+/// the member's own type as the service spells it and then the options it accepts
+/// ([`FILE_EXISTS_BEHAVIORS`]), and nothing of the member path or of the constraint
+/// the value failed stands in it.
+#[must_use]
+pub fn file_exists_behavior_message(file_exists_behavior: &str) -> String {
+    format!(
+        "{file_exists_behavior} is not a valid FileExistsBehavior option. Valid options include \
+         {}.",
+        and_list(FILE_EXISTS_BEHAVIORS)
+    )
+}
 
 /// `InvalidAutoRollbackConfigException`: the sentence an automatic rollback
 /// configuration earns for naming an event that triggers no rollback.
@@ -337,6 +375,12 @@ pub fn enum_member_refusal(path: &str, value: Option<&str>) -> Option<EnumRefusa
         ["deploymentMode"] => {
             EnumRefusal::worded(INVALID_INPUT, value.map(deployment_mode_message))
         }
+        // What a deployment does with a file already in its target location that was
+        // not part of the deployment before it.
+        ["fileExistsBehavior"] => EnumRefusal::worded(
+            INVALID_FILE_EXISTS_BEHAVIOR,
+            value.map(file_exists_behavior_message),
+        ),
         // The result a validation function reports for a lifecycle event hook. A
         // value the enum does not hold is a status the hook execution cannot be
         // completed with, exactly as a member of the enum that is no validation
@@ -430,7 +474,10 @@ mod tests {
     //! calls, in `tests/all/enum_member_refusals.rs`.
 
     use super::*;
-    use crate::ops::types::{BUNDLE_TYPE_VALUES, COMPUTE_PLATFORM_VALUES, DEPLOYMENT_MODE_VALUES};
+    use crate::ops::types::{
+        BUNDLE_TYPE_VALUES, COMPUTE_PLATFORM_VALUES, DEPLOYMENT_MODE_VALUES,
+        FILE_EXISTS_BEHAVIOR_VALUES,
+    };
 
     /// RULE: the member a value was refused at decides the error, whatever
     /// collections it was nested in and whichever operation carried it.
@@ -479,6 +526,11 @@ mod tests {
                 "the mode a deployment runs in",
                 "deploymentMode",
                 Some(INVALID_INPUT),
+            ),
+            (
+                "what a deployment does with an already-present file",
+                "fileExistsBehavior",
+                Some(INVALID_FILE_EXISTS_BEHAVIOR),
             ),
             (
                 "the traffic routing type",
@@ -613,6 +665,20 @@ mod tests {
                 "deploymentMode",
                 "restart",
                 "restart is not a valid deploymentMode. Valid values are STANDARD and RESTART.",
+            ),
+            (
+                "a way of handling an already-present file the service has not",
+                "fileExistsBehavior",
+                "REPLACE",
+                "REPLACE is not a valid FileExistsBehavior option. Valid options include \
+                 OVERWRITE, RETAIN, and DISALLOW.",
+            ),
+            (
+                "an option the service does have, in the wrong case",
+                "fileExistsBehavior",
+                "overwrite",
+                "overwrite is not a valid FileExistsBehavior option. Valid options include \
+                 OVERWRITE, RETAIN, and DISALLOW.",
             ),
             (
                 "a tag part the service does not filter instances on",
@@ -751,6 +817,14 @@ mod tests {
                  got {COMPUTE_PLATFORMS:?}"
             );
         }
+        let mut behaviors = FILE_EXISTS_BEHAVIORS.to_vec();
+        behaviors.sort_unstable();
+        assert_eq!(
+            behaviors.as_slice(),
+            FILE_EXISTS_BEHAVIOR_VALUES,
+            "case the file-exists behaviors: expected the modelled set, got \
+             {FILE_EXISTS_BEHAVIORS:?}"
+        );
     }
 
     /// RULE: the blue/green termination sentence names both actions a successful

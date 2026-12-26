@@ -393,6 +393,14 @@ impl<D: ErasedServiceDefinition> NegotiatedJsonDefinition<D> {
     pub fn new(inner: D) -> Self {
         Self { inner }
     }
+
+    /// The definition this wraps, for a service that asks it a question of its OWN rather than
+    /// one of the definition seam — whether the generated routing table can serve a request
+    /// ([`crate::query_error_envelope::RequestIdEnvelopeDefinition::routes`]), which is what
+    /// decides whether such a service claims it for its operation wrapper.
+    pub fn inner(&self) -> &D {
+        &self.inner
+    }
 }
 
 impl<D: ErasedServiceDefinition> ErasedServiceDefinition for NegotiatedJsonDefinition<D> {

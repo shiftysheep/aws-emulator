@@ -3662,6 +3662,37 @@ pub fn decode_page_token(token: &str, operation: &str, fingerprint: &str) -> Opt
     offset.parse().ok()
 }
 
+/// Where a paginated request resumes: the offset the `NextToken` it carries names,
+/// or the start of the sequence when it carries none.
+///
+/// This is the service's ONE statement of how a cursor is read back — which member
+/// is read, that an absent member means the first page, which dimensions of the
+/// query take part in deciding whether the cursor belongs to this request
+/// ([`decode_page_token`]), and the reason, field and wording a cursor this service
+/// cannot resume earns ([`must_be_valid_token`]). Every paginated operation reads
+/// its cursor through here, so a change to how a page is resumed, or to how a bad
+/// cursor is refused, is made once for the whole service rather than per operation.
+///
+/// The refusal is handed back as the modeled `ValidationException` itself, which
+/// each operation lifts into its own error enum: the enum is the only part of the
+/// rule an operation still spells out.
+pub fn resume_offset(
+    token: Option<&str>,
+    operation: &str,
+    fingerprint: &str,
+) -> Result<usize, ValidationException> {
+    match token {
+        None => Ok(0),
+        Some(token) => decode_page_token(token, operation, fingerprint).ok_or_else(|| {
+            validation_exception(
+                REASON_CANNOT_PARSE,
+                "NextToken",
+                must_be_valid_token("NextToken"),
+            )
+        }),
+    }
+}
+
 /// One page of candidates, and the token that resumes after it.
 #[derive(Debug)]
 pub struct Page {

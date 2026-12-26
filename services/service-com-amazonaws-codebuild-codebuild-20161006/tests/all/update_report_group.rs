@@ -374,13 +374,15 @@ async fn the_merged_export_config_is_what_the_export_rule_is_applied_to() {
     let router = emulator();
 
     // (case, the export config the group was created with, the members the request
-    // carries, whether the call is accepted)
-    let cases: Vec<(&str, Value, Value, bool)> = vec![
+    // carries, and the message the refusal must carry — `None` for a request that is accepted)
+    let required = service_com_amazonaws_codebuild_codebuild_20161006::state::
+        s3_export_config_required_message();
+    let cases: Vec<(&str, Value, Value, Option<String>)> = vec![
         (
             "an S3 export naming no destination at all",
             stored_export_config(),
             json!({"exportConfig": {"exportConfigType": "S3"}}),
-            false,
+            Some(required.clone()),
         ),
         (
             "an S3 export whose destination names no bucket",
@@ -389,16 +391,23 @@ async fn the_merged_export_config_is_what_the_export_rule_is_applied_to() {
                 "exportConfigType": "S3",
                 "s3Destination": {"path": "junit/"},
             }}),
-            false,
+            Some(required.clone()),
         ),
         (
+            // The empty bucket breaks that member's OWN `@length(min: 1)`, so the boundary
+            // walk refuses it with the constraint it failed rather than this rule's sentence.
             "an S3 export whose bucket name is empty",
             stored_export_config(),
             json!({"exportConfig": {
                 "exportConfigType": "S3",
                 "s3Destination": {"bucket": ""},
             }}),
-            false,
+            Some(
+                "1 validation error detected: Value '' at 'exportConfig.s3Destination.bucket' \
+                 failed to satisfy constraint: Member must have length greater than or equal \
+                 to 1"
+                    .to_string(),
+            ),
         ),
         (
             "an S3 export naming a bucket",
@@ -407,13 +416,13 @@ async fn the_merged_export_config_is_what_the_export_rule_is_applied_to() {
                 "exportConfigType": "S3",
                 "s3Destination": {"bucket": "accepted-bucket"},
             }}),
-            true,
+            None,
         ),
         (
             "no export at all",
             stored_export_config(),
             json!({"exportConfig": {"exportConfigType": "NO_EXPORT"}}),
-            true,
+            None,
         ),
         // The STORED side of the merge is what carries the destination here: a request
         // that touches only the tags leaves a valid `S3` export in place.
@@ -421,18 +430,18 @@ async fn the_merged_export_config_is_what_the_export_rule_is_applied_to() {
             "tags alone, over a stored S3 export",
             stored_export_config(),
             json!({"tags": []}),
-            true,
+            None,
         ),
         // ...and the same request over a stored `NO_EXPORT` group is equally fine.
         (
             "tags alone, over a stored NO_EXPORT config",
             json!({"exportConfigType": "NO_EXPORT"}),
             json!({"tags": []}),
-            true,
+            None,
         ),
     ];
 
-    for (index, (case, export_config, request, accepted)) in cases.into_iter().enumerate() {
+    for (index, (case, export_config, request, refusal)) in cases.into_iter().enumerate() {
         let name = format!("merged-{index:02}");
         let (status, body) = call(
             &router,
@@ -448,13 +457,13 @@ async fn the_merged_export_config_is_what_the_export_rule_is_applied_to() {
         let arn = created["arn"].as_str().unwrap_or_default().to_string();
 
         let (status, body) = update_report_group(&router, &arn, request).await;
-        if accepted {
+        let Some(refusal) = refusal else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected 200, got {status} with {body}"
             );
             continue;
-        }
+        };
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400, got {status} with {body}"
@@ -464,10 +473,11 @@ async fn the_merged_export_config_is_what_the_export_rule_is_applied_to() {
             "InvalidInputException",
             "case {case:?}: expected InvalidInputException, got {body}"
         );
-        let message = body["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("exportConfig.s3Destination.bucket"),
-            "case {case:?}: the refusal must name the member at fault, got {message:?}"
+        assert_eq!(
+            body["message"].as_str(),
+            Some(refusal.as_str()),
+            "case {case:?}: expected the sentence of the rule that was broken {refusal:?}, got \
+             {body}"
         );
 
         // A refused update leaves the report group exactly as it was.

@@ -112,6 +112,36 @@ const PUBLISHED_TYPES: &[PublishedType] = &[
         resource_type: "acm-pca:CertificateAuthority",
         region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
     },
+    PublishedType {
+        case: "a type published for an encryption key",
+        resource_type: "kms:Key",
+        region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+    },
+    PublishedType {
+        case: "a type published for a managed permission of this service itself",
+        resource_type: "ram:Permission",
+        region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+    },
+    PublishedType {
+        case: "a rule-group type whose resource code another service publishes too",
+        resource_type: "network-firewall:FirewallRulegroup",
+        region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+    },
+    PublishedType {
+        case: "the first of two endpoint types one service publishes",
+        resource_type: "mediaconnect:SourceEndpoint",
+        region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+    },
+    PublishedType {
+        case: "the second of two endpoint types one service publishes",
+        resource_type: "mediaconnect:DestinationEndpoint",
+        region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+    },
+    PublishedType {
+        case: "a type published by a service whose own code names no resource family",
+        resource_type: "apiportal:Products",
+        region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+    },
 ];
 
 async fn list_resource_types(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
@@ -364,6 +394,15 @@ async fn a_customer_managed_permission_is_created_for_a_type_the_read_publishes(
         "s3:AccessGrants",
         "servicecatalog:Applications",
         "servicecatalog:AttributeGroups",
+        // A published type takes a customer managed permission exactly where the catalog
+        // row says it does, whatever service it belongs to: an address-manager pool takes
+        // one while a subnet of the same service does not.
+        "ec2:IpamPool",
+        "kms:Key",
+        "ram:Permission",
+        "network-firewall:FirewallRulegroup",
+        "mediaconnect:SourceEndpoint",
+        "apiportal:Products",
     ]
     .into_iter()
     .enumerate()

@@ -123,6 +123,28 @@ pub const MAX_RECOVERY_PREVIEWS_PER_MONTH: usize = 10;
 /// The 30-day period [`MAX_RECOVERY_PREVIEWS_PER_MONTH`] counts over.
 pub const RECOVERY_PREVIEW_MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// How many recoveries one ACCOUNT holds active at a time, across every user
+/// pool it holds: "An Amazon Web Services account can have up to five active
+/// recoveries at a time across all of its user pools"
+/// (`InitiatePointInTimeRecovery`).
+///
+/// The same requirement publishes a limit for "an organization in Amazon Web
+/// Services Organizations", which bounds a membership this emulator holds
+/// nothing of — it serves one account — so the account's own limit is the wider
+/// scope every initiation is counted against
+/// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::account_active_restorations`]).
+pub const MAX_ACTIVE_RECOVERIES_PER_ACCOUNT: usize = 5;
+
+/// How many recovery previews one ACCOUNT may create in
+/// [`RECOVERY_PREVIEW_EXPIRY_SPAN`], across every user pool it holds: "You can
+/// create up to three recovery previews of a user pool, ten recovery previews
+/// in an Amazon Web Services account, and 15 recovery previews in an
+/// organization in Amazon Web Services Organizations in a 24-hour period"
+/// (`InitiatePointInTimeRecovery`), of which the account's is the wider scope
+/// this emulator counts, for the reason
+/// [`MAX_ACTIVE_RECOVERIES_PER_ACCOUNT`] states.
+pub const MAX_RECOVERY_PREVIEWS_PER_ACCOUNT_DAY: usize = 10;
+
 /// The entity a recovery preview reports a pool's user profiles under: "Users —
 /// User profiles, including their attributes"
 /// (`RestorePreviewType.Entity`).
@@ -611,6 +633,40 @@ impl UserPool {
                 .retain(|credential| credential.created_at <= point);
         }
         removed
+    }
+}
+
+impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
+    /// How many recoveries this ACCOUNT holds active as of `now`, counted across
+    /// every user pool it holds ([`Restoration::is_active`]) — the scope
+    /// [`MAX_ACTIVE_RECOVERIES_PER_ACCOUNT`] is published for. A pure read.
+    #[must_use]
+    pub fn account_active_restorations(&self, now: SystemTime) -> usize {
+        self.user_pools
+            .values()
+            .flat_map(|pool| pool.restorations.values())
+            .filter(|restoration| restoration.is_active(now))
+            .count()
+    }
+
+    /// How many recoveries this ACCOUNT initiated in the `window` ending at
+    /// `now`, counted across every user pool it holds — the scope
+    /// [`MAX_RECOVERY_PREVIEWS_PER_ACCOUNT_DAY`] is published for. A pure read.
+    ///
+    /// The window itself is ONE pool's own reader summed over the pools
+    /// ([`UserPool::restorations_initiated_within`]), so "initiated within the
+    /// window" has one definition and the pool and account scopes cannot drift
+    /// apart.
+    #[must_use]
+    pub fn account_restorations_initiated_within(
+        &self,
+        window: Duration,
+        now: SystemTime,
+    ) -> usize {
+        self.user_pools
+            .values()
+            .map(|pool| pool.restorations_initiated_within(window, now))
+            .sum()
     }
 }
 

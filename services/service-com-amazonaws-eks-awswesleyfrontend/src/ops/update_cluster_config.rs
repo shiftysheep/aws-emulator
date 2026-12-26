@@ -377,6 +377,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The role the instances of the compute capability's node pools would run as is
+        // resolved against IAM, which owns it — "The ARN of the IAM Role EKS will assign
+        // to EC2 Managed Instances in your EKS Auto Mode cluster"
+        // (`ComputeConfigRequest$nodeRoleArn`), so a value naming a role the account does
+        // not have names nothing any Managed Instance could be launched as, and the
+        // capability it configures could never run ([`state::AUTO_MODE_NODE_ROLE_ABSENT`],
+        // the same refusal `CreateCluster` answers for the same member). It is asked here
+        // for the reason the two readings above are: it is a call out to another service,
+        // so it runs with no lock held, and it refuses nothing where there is no IAM to
+        // ask. It is asked only of a cluster this region HOLDS, so a call addressed to one
+        // it does not hold is still the 404 below.
+        if let Some(node_role_arn) = input
+            .compute_config
+            .as_ref()
+            .and_then(|compute| compute.node_role_arn.as_deref())
+            .filter(|_| store.lock().clusters.contains_key(&key))
+        {
+            if state::iam_holds_no_such_role(ctx, &region, node_role_arn).await {
+                return Err(invalid_parameter(
+                    &cluster_name,
+                    state::AUTO_MODE_NODE_ROLE_ABSENT.to_string(),
+                ));
+            }
+        }
+
         // Every refusal this operation reads off the store, and the write that starts the
         // update, under ONE lock — which is given up before the control plane logs are
         // exported, because that is a call out to another service.

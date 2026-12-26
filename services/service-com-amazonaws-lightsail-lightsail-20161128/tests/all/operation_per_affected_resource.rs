@@ -503,9 +503,8 @@ async fn put_alarm(emulator: &Emulator) -> Value {
 }
 
 /// Create this suite's bucket in [`REGION`], answering the store the
-/// object-storage plane serves it from — the field after the account its
-/// support code opens with, which is what the entries of that plane's calls
-/// detail.
+/// object-storage plane serves it from — the handle it minted for the bucket's
+/// record, which is what the entries of that plane's calls detail.
 async fn create_bucket(emulator: &Emulator) -> String {
     let created = emulator
         .ok_at(
@@ -515,12 +514,9 @@ async fn create_bucket(emulator: &Emulator) -> String {
             json!({"bucketName": BUCKET, "bundleId": BUCKET_BUNDLE}),
         )
         .await;
-    created["bucket"]["supportCode"]
-        .as_str()
-        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
-        .unwrap_or_else(|| {
-            panic!("expected an <account>/<store> support code on the bucket, got {created:?}")
-        })
+    crate::bucket_store_identity::bucket_store_handle(&created["bucket"]).unwrap_or_else(|| {
+        panic!("expected a bucket record to read the store handle off, got {created:?}")
+    })
 }
 
 /// Set this suite's instance's access to its bucket to `access`.

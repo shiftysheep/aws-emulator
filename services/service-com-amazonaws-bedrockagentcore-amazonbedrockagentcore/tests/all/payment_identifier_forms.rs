@@ -22,8 +22,10 @@
 //! character under the minimum, one past the maximum, or outside the character class.
 //! `GetPaymentInstrument`
 //! is the call every row drives because it carries both identifiers and no state of its own:
-//! an admitted request reaches the operation, which is still a scaffold and answers HTTP 501
-//! `NotImplemented`, so what each row asserts is the BOUNDARY's reading of the identifier and
+//! an admitted request reaches the operation, whose FIRST act is to resolve the payment
+//! manager it names against the plane that owns managers — and no row creates one, so an
+//! admitted request is answered with that plane's denial (HTTP 403) instead of a boundary
+//! refusal. What each row asserts is therefore the BOUNDARY's reading of the identifier and
 //! nothing about an instrument.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
@@ -41,8 +43,10 @@ const REGION: &str = "us-east-1";
 /// The modelled error code a value outside what its shape declares is refused with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The error code the scaffold's 501 carries, which is what an admitted request reaches.
-const NOT_IMPLEMENTED: &str = "NotImplemented";
+/// The modelled error code an admitted request reaches: the payments plane's denial for a
+/// payment manager the account does not hold, which every call of that plane takes before it
+/// reads anything of its own.
+const ACCESS_DENIED: &str = "AccessDeniedException";
 
 /// A `paymentManagerArn` of the modelled form (`length 66..2048`, pattern
 /// `^arn:(aws|aws-[a-z0-9-]+):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:payment-manager/[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?-[a-z0-9]{10}$`)
@@ -175,15 +179,15 @@ async fn every_identifier_the_shapes_admit_reaches_the_operation() {
         let body = answered.json();
 
         assert_eq!(
-            answered.status, 501,
-            "case {case:?}: expected the scaffold's HTTP 501 for an admitted request, got {} \
-             with {body:?}",
+            answered.status, 403,
+            "case {case:?}: expected an admitted request to reach the operation and be denied \
+             the manager it named, got {} with {body:?}",
             answered.status
         );
         assert_eq!(
             answered.error_code(),
-            NOT_IMPLEMENTED,
-            "case {case:?}: expected {NOT_IMPLEMENTED}, got {:?} with {body:?}",
+            ACCESS_DENIED,
+            "case {case:?}: expected {ACCESS_DENIED}, got {:?} with {body:?}",
             answered.error_code()
         );
     }

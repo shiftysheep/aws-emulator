@@ -23,7 +23,10 @@
 //!    paged: an element stated in a type the index cannot hold is that invalid parameter
 //!    value whatever else the token carries, so a cursor that is also incomplete, or that
 //!    carries a spare attribute, still names the element and the two types. A token whose
-//!    every index key element carries its declared type is held to the shape as before.
+//!    every index key element carries its declared type is held to the shape instead: SHORT of
+//!    an element either schema declares it is the invalid token on either read, and naming an
+//!    attribute neither schema declares it states a key element the order does not match,
+//!    which the read that details a mismatch tells behind that sentence.
 //!
 //! The rows span what the rules generalise over: WHICH element of the index key schema is
 //! mistyped (the partition key and the sort key), WHICH type it carries instead of the
@@ -361,26 +364,36 @@ async fn the_mistyped_element_outranks_everything_else_wrong_with_the_token() {
     }
 
     // The other side of RULE 2: a token whose every INDEX key element carries its declared
-    // type is held to the shape of the schema being paged, so it earns the fixed sentence on
-    // either read however it is malformed.
-    let shaped: Vec<(&str, Value)> = vec![
+    // type is held to the shape of the schema being paged — a token SHORT of an element either
+    // schema declares earns the fixed sentence on either read, while one NAMING an attribute
+    // neither schema declares states a key element that order does not match, which the read
+    // that details a mismatch tells behind the sentence.
+    let detailed = format!("{INVALID}: The provided key element does not match the schema");
+    let shaped: Vec<(&str, Value, &str)> = vec![
         (
             "the index key alone, both table keys left out",
             json!({"gpk": {"S": "OPEN"}, "gsk": {"N": "2"}}),
+            INVALID,
         ),
         (
             "a spare attribute beside the whole cursor",
             json!({"gpk": {"S": "OPEN"}, "gsk": {"N": "2"}, "pk": {"S": "one"},
                    "sk": {"N": "1"}, "spare": {"S": "x"}}),
+            detailed.as_str(),
         ),
         (
             "the index sort key left out",
             json!({"gpk": {"S": "OPEN"}, "pk": {"S": "one"}, "sk": {"N": "1"}}),
+            INVALID,
         ),
-        ("no attribute at all", json!({})),
+        ("no attribute at all", json!({}), INVALID),
     ];
-    for (case, token) in shaped {
+    for (case, token, by_scan) in shaped {
         for operation in ["Query", "Scan"] {
+            let expected = match operation {
+                "Query" => INVALID,
+                _ => by_scan,
+            };
             let case = format!("{case} on {operation}");
             let stated = refusal(
                 &router,
@@ -390,8 +403,8 @@ async fn the_mistyped_element_outranks_everything_else_wrong_with_the_token() {
             )
             .await;
             assert_eq!(
-                stated, INVALID,
-                "case {case:?}: expected exactly {INVALID:?}, got {stated:?}"
+                stated, expected,
+                "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
         }
     }

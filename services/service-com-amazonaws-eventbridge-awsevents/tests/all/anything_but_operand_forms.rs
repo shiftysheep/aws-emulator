@@ -25,9 +25,16 @@
 //!    <the nested match type>`.
 //! 3. The LIST of values `anything-but` negates states the values ONE comparison
 //!    excludes, and that comparison is of one kind: a member of any other kind is
-//!    refused for the kinds of token the list may not hold, and a list mixing
+//!    refused for the kinds of token the list may not hold, at the position that
+//!    member left the reader at and stated by both readers, and a list mixing
 //!    numbers with strings — or holding no value at all, which is of no kind — for
-//!    the one kind the whole list must be of.
+//!    the one kind the whole list must be of, which is a verdict about the LIST
+//!    and so is stated ONCE, past the list's closing bracket.
+//! 4. A comparison `anything-but` negates has to be one that can EXCLUDE a leaf:
+//!    the affix pair compares one end of a leaf against text, every string ends
+//!    with the empty text, so an affix comparison made with it excludes every
+//!    string and is refused — `Null prefix/suffix not allowed` — while the same
+//!    comparison written on its own, where nothing negates it, is admitted.
 //!
 //! The refusal itself is `InvalidEventPatternException` (HTTP 400), which
 //! `TestEventPattern` and `PutRule` both model
@@ -157,6 +164,10 @@ const LIST_ONE_KIND: &str = "Inside anything but list, either all values are num
 const ANYTHING_BUT_VALUE: &str =
     "Value of anything-but must be an array or single string/number value.";
 
+/// What the refusal of an affix comparison `anything-but` negates, made with the
+/// empty text, states — worded for the PAIR of forms one reader reads there.
+const NO_AFFIX_TEXT: &str = "Null prefix/suffix not allowed";
+
 /// Every row the rule is asserted on.
 fn rows() -> Vec<Row> {
     vec![
@@ -249,6 +260,25 @@ fn rows() -> Vec<Row> {
         },
         // READING 3: the list of values `anything-but` negates.
         Row {
+            // The recorded shape: the kind is established by the first value and
+            // the second disagrees with it.
+            case: "a number after a string in the list anything-but negates",
+            pattern: r#"{"detail": {"state": [{"anything-but": ["initializing", 1]}]}}"#,
+            reason: LIST_ONE_KIND,
+            read: r#"{"detail": {"state": [{"anything-but": ["initializing", 1]"#,
+            stated: 1,
+        },
+        Row {
+            // The member that disagrees sits in the MIDDLE of the list, so the
+            // position is not the one that member left the reader at: the verdict
+            // is about the list, read to its closing bracket.
+            case: "a string between the numbers of the list anything-but negates",
+            pattern: r#"{"detail": {"inner": {"leaf": [{"anything-but": [2.5, "x", 3]}]}}}"#,
+            reason: LIST_ONE_KIND,
+            read: r#"{"detail": {"inner": {"leaf": [{"anything-but": [2.5, "x", 3]"#,
+            stated: 1,
+        },
+        Row {
             case: "the list anything-but negates holding no value at all",
             pattern: r#"{"detail": {"state": [{"anything-but": []}]}}"#,
             reason: LIST_ONE_KIND,
@@ -287,14 +317,40 @@ fn rows() -> Vec<Row> {
             case: "a number after the strings in the list anything-but negates",
             pattern: r#"{"detail": {"state": [{"anything-but": ["a", "b", 7]}]}}"#,
             reason: LIST_ONE_KIND,
-            read: r#"{"detail": {"state": [{"anything-but": ["a", "b", 7"#,
-            stated: 2,
+            read: r#"{"detail": {"state": [{"anything-but": ["a", "b", 7]"#,
+            stated: 1,
         },
         Row {
             case: "a string after the numbers in the list anything-but negates",
             pattern: r#"{"detail": {"state": [{"anything-but": [1, "b"]}]}}"#,
             reason: LIST_ONE_KIND,
-            read: r##"{"detail": {"state": [{"anything-but": [1, ""##,
+            read: r#"{"detail": {"state": [{"anything-but": [1, "b"]"#,
+            stated: 1,
+        },
+        // READING 4: the affix comparison `anything-but` negates, made with the
+        // empty text, which excludes every string.
+        Row {
+            case: "a prefix nested under anything-but given the empty text",
+            pattern: r##"{"detail": {"state": [{"anything-but": {"prefix": ""}}]}}"##,
+            reason: NO_AFFIX_TEXT,
+            read: r##"{"detail": {"state": [{"anything-but": {"prefix": """##,
+            stated: 1,
+        },
+        Row {
+            case: "a suffix nested under anything-but given the empty text",
+            pattern: r##"{"detail": {"inner": {"leaf": [{"anything-but": {"suffix": ""}}]}}}"##,
+            reason: NO_AFFIX_TEXT,
+            read: r##"{"detail": {"inner": {"leaf": [{"anything-but": {"suffix": """##,
+            stated: 1,
+        },
+        Row {
+            // One member of the LIST of texts the negated comparison may be made
+            // with: refused where that member left the reader, and stated by the
+            // reader that handed the list over as well.
+            case: "the empty text among the texts a negated prefix is made with",
+            pattern: r##"{"detail": {"state": [{"anything-but": {"prefix": ["a", ""]}}]}}"##,
+            reason: NO_AFFIX_TEXT,
+            read: r##"{"detail": {"state": [{"anything-but": {"prefix": ["a", """##,
             stated: 2,
         },
     ]
@@ -385,7 +441,7 @@ async fn the_forms_each_construct_takes_are_admitted() {
     let event = envelope();
 
     // (case, the pattern, whether it matches the envelope above)
-    let accepted: [(&str, Value, bool); 10] = [
+    let accepted: [(&str, Value, bool); 12] = [
         (
             "prefix given its nested case-folding expression",
             json!({ "detail": { "group": [{ "prefix": { "equals-ignore-case": "RE" } }] } }),
@@ -438,6 +494,19 @@ async fn the_forms_each_construct_takes_are_admitted() {
             // with: the refusals above are about the forms it is not negated in.
             "anything-but negating a wildcard given a string",
             json!({ "detail": { "group": [{ "anything-but": { "wildcard": "whole*" } }] } }),
+            true,
+        ),
+        (
+            // The empty text is refused only for a comparison `anything-but`
+            // NEGATES: an affix comparison nothing negates still compares one end
+            // of the leaf against it, and every string starts and ends with it.
+            "a prefix written on its own given the empty text",
+            json!({ "detail": { "group": [{ "prefix": "" }] } }),
+            true,
+        ),
+        (
+            "a suffix written on its own given the empty text",
+            json!({ "detail": { "group": [{ "suffix": "" }] } }),
             true,
         ),
     ];

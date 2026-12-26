@@ -51,39 +51,13 @@ use ::serde_json::Value;
 
 use crate::ops::types::{EvaluationContent, EvaluationMetadata, GroundTruthSource};
 
-use super::span_attribute;
+use super::recorded_span_content;
 
 /// The label a session every measured expectation held for is rated under.
 pub const SCORE_LABEL_PASS: &str = "pass";
 
 /// The label a session some measured expectation did not hold for is rated under.
 pub const SCORE_LABEL_FAIL: &str = "fail";
-
-/// The attributes carrying the name of the tool a span invoked: `gen_ai.tool.name` from the
-/// OpenTelemetry GenAI conventions and `tool.name` from the OpenInference ones — the same two
-/// `crate::ops::evaluate` reads a tool call by. A span carrying one records a tool call.
-const TOOL_NAME_ATTRIBUTES: [&str; 2] = ["gen_ai.tool.name", "tool.name"];
-
-/// The attributes carrying the text a span ANSWERED with, in the spellings of the same two
-/// conventions.
-const RESPONSE_ATTRIBUTES: [&str; 6] = [
-    "gen_ai.completion",
-    "gen_ai.output.messages",
-    "gen_ai.content.completion",
-    "output.value",
-    "llm.output_messages",
-    "llm.completions",
-];
-
-/// The attributes carrying what a span was GIVEN, in the spellings of the same two conventions.
-const REQUEST_ATTRIBUTES: [&str; 6] = [
-    "gen_ai.prompt",
-    "gen_ai.input.messages",
-    "gen_ai.content.prompt",
-    "input.value",
-    "llm.input_messages",
-    "llm.prompts",
-];
 
 /// What one evaluator made of one session.
 #[derive(Debug, Clone, PartialEq)]
@@ -206,7 +180,7 @@ pub fn label_for(value: f64) -> &'static str {
 pub fn recorded_tool_calls(spans: &[Value]) -> Vec<String> {
     spans
         .iter()
-        .filter_map(|span| span_attribute(span, &TOOL_NAME_ATTRIBUTES))
+        .filter_map(|span| recorded_span_content(span).tool)
         .collect()
 }
 
@@ -216,7 +190,7 @@ pub fn recorded_tool_calls(spans: &[Value]) -> Vec<String> {
 pub fn recorded_answer(spans: &[Value]) -> String {
     spans
         .iter()
-        .filter_map(|span| span_attribute(span, &RESPONSE_ATTRIBUTES))
+        .filter_map(|span| recorded_span_content(span).response)
         .collect::<Vec<String>>()
         .join(" ")
 }
@@ -303,15 +277,9 @@ fn span_data_measure(spans: &[Value]) -> (f64, String) {
 }
 
 /// Whether one span records what happened inside it: the input it was given, the answer it
-/// produced or the tool it called.
+/// produced or the tool it called ([`recorded_span_content`]).
 fn records_content(span: &Value) -> bool {
-    [
-        &REQUEST_ATTRIBUTES[..],
-        &RESPONSE_ATTRIBUTES[..],
-        &TOOL_NAME_ATTRIBUTES[..],
-    ]
-    .iter()
-    .any(|names| span_attribute(span, names).is_some())
+    recorded_span_content(span).records_anything()
 }
 
 /// The distinct terms a session's recorded answer carries.

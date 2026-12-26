@@ -31,10 +31,10 @@
 //! The object written is the savepoint's metadata object
 //! ([`super::SAVEPOINT_METADATA_OBJECT`]) at the key the operation reports its data under
 //! ([`super::exported_savepoint_metadata_key`]), so what a later `ImportSnapshot` of that
-//! prefix reads is what this export wrote. Its CONTENT is the state data of an Apache Flink
-//! job, which this emulator runs none of, so the object carries no bytes: the key is what the
-//! export really produced, and bytes invented for a job that never ran would be a savepoint
-//! nothing could restore.
+//! prefix reads is what this export wrote. Its CONTENT is this service's record of the
+//! snapshot whose data was exported, derived from the stored snapshot itself; the running
+//! state of an Apache Flink job is not part of it, since this emulator runs none and bytes
+//! invented for a job that never ran would be a savepoint nothing could restore.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -99,16 +99,28 @@ impl<Eng: Send + Sync + 'static> ::service_common::due_object_deliveries::OwedOb
 /// opened, no name is resolved and nothing outside this process is reachable from it. A write
 /// the object store refuses is logged rather than retried: the export it belongs to has
 /// already been reported, and there is no caller here to answer.
+///
+/// The object is written UNDER THE KEY the export asked its destination data to be encrypted
+/// with, when that is a key of the caller's own, so a consumer that reads the exported objects
+/// back is told the key each one is encrypted under; data the service encrypts under the key
+/// AWS owns names no key, leaving the destination to apply its own default.
 async fn write_exported_savepoint(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     object: &OwedSavepointObject,
 ) {
-    let answered = ::service_common::s3_client::s3_client(callback, &object.region)
+    let mut write = ::service_common::s3_client::s3_client(callback, &object.region)
         .put_object()
         .bucket(&object.bucket)
         .key(&object.key)
-        .send()
-        .await;
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            object.document.clone().into_bytes(),
+        ));
+    if let Some(key_id) = object.key_id.as_deref() {
+        write = write
+            .server_side_encryption(::aws_sdk_s3::types::ServerSideEncryption::AwsKms)
+            .ssekms_key_id(key_id);
+    }
+    let answered = write.send().await;
     if let Err(error) = answered {
         ::tracing::warn!(
             bucket = %object.bucket,

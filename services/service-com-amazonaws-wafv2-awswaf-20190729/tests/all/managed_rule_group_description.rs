@@ -12,8 +12,8 @@
 //! (`service_…::state::MANAGED_RULE_GROUP_CATALOGUE`), the same catalogue that
 //! prices a `ManagedRuleGroupStatement` and that
 //! `ListAvailableManagedRuleGroupVersions` lists the versions from. A pair the
-//! catalogue does not list names nothing that exists, and a version its vendor does
-//! not offer is nothing WAF can describe.
+//! catalogue does not list names nothing that exists, and neither does a version its
+//! vendor never published.
 //!
 //! Every expectation below is composed FROM that catalogue rather than written as a
 //! literal, and the tables span every group in it, both declared scopes and every
@@ -30,10 +30,17 @@ use service_com_amazonaws_wafv2_awswaf_20190729::state::{
 };
 
 use crate::managed_rule_groups::managed_statement;
+use crate::parameter_validation::error_message;
 use crate::rule_group_lifecycle::{
     byte_match_statement, create_rule_group, label_namespace, label_summaries, labelled_rule,
 };
 use crate::web_acl_lifecycle::{visibility, Waf};
+
+/// `WAFNonexistentItemException`'s own sentence, as recorded from WAF: spelled out here
+/// rather than imported so this suite pins the wording and not merely its reuse — the
+/// curly apostrophe included.
+const NONEXISTENT_ITEM_MESSAGE: &str =
+    "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
 
 /// A `DescribeManagedRuleGroup` request body for `(vendor, name)` in `scope`.
 fn request(scope: &str, vendor: &str, name: &str) -> Value {
@@ -440,11 +447,11 @@ async fn every_offered_version_can_be_described_and_a_request_naming_none_gets_t
     );
 }
 
-/// A version its vendor does not publish at all is nothing WAF can describe, so the
-/// call is refused with the modelled `WAFInvalidParameterException` naming the
-/// managed rule group and carrying the rejected version — and the refusal describes
-/// nothing. A version the vendor published and has since RETIRED is a different
-/// class, answered by `WAFExpiredManagedRuleGroupVersionException` (see
+/// A version its vendor does not publish at all names a version of the group that does
+/// not exist, so the call is refused with the modelled `WAFNonexistentItemException`
+/// carrying that exception's own sentence — and the refusal describes nothing. A version
+/// the vendor published and has since RETIRED is a different class, answered by
+/// `WAFExpiredManagedRuleGroupVersionException` (see
 /// [`crate::managed_rule_group_version_expiry`]), so no row here names one.
 ///
 /// The rows differ in HOW the version is wrong: a name no vendor publishes, an
@@ -491,19 +498,22 @@ async fn a_version_the_vendor_does_not_offer_cannot_be_described() {
             .refused(
                 "DescribeManagedRuleGroup",
                 body,
-                "WAFInvalidParameterException",
+                "WAFNonexistentItemException",
                 case,
             )
             .await;
         assert_eq!(
-            response["Field"],
-            json!("MANAGED_RULE_SET"),
-            "case {case:?}: the refusal must name the managed rule group, got {response}"
+            error_message(&response),
+            NONEXISTENT_ITEM_MESSAGE,
+            "case {case:?}: the refusal must carry WAF's not-found sentence, got {response}"
         );
-        assert_eq!(
-            response["Parameter"],
-            json!(&version),
-            "case {case:?}: the refusal must carry the rejected version, got {response}"
+        // A refusal about a resource that does not exist describes neither the request
+        // nor the group: it names no field, no parameter and no reason.
+        assert!(
+            response["Field"].is_null()
+                && response["Parameter"].is_null()
+                && response["Reason"].is_null(),
+            "case {case:?}: the refusal must disclose no parameter detail, got {response}"
         );
         assert!(
             response["Capacity"].is_null() && response["Rules"].is_null(),

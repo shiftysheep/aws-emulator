@@ -218,4 +218,20 @@ impl State {
         self.resource_metrics_configurations
             .insert(configuration.resource_arn.clone(), configuration);
     }
+
+    /// Stop holding the configuration of `resource_arn`, answering the configuration that was
+    /// held, or `None` when the store held none — which is what a removal answers
+    /// `ResourceNotFoundException` for.
+    ///
+    /// Keyed exactly as [`Self::resource_metrics_configuration`] looks one up, so a removal cannot
+    /// leave behind a configuration a reader would still report. Only the configuration goes: the
+    /// metric data this service already holds for the resource is a separate store, because
+    /// "Metric data that Amazon CloudWatch already collected for the resource is not deleted."
+    /// (`smithy_query(query="doc",shape="DeleteResourceMetricsConfiguration")`).
+    pub fn remove_resource_metrics_configuration(
+        &mut self,
+        resource_arn: &str,
+    ) -> Option<ResourceMetricsConfiguration> {
+        self.resource_metrics_configurations.remove(resource_arn)
+    }
 }

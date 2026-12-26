@@ -93,7 +93,8 @@ const PUBLISHED: &[Published] = &[
     // codecatalyst — two codes that answered no row at all: two counted planes whose
     // sentence this service closes with a stop, beside a third that answers one with the
     // sentence stated under its code and which this service publishes as adjustable, and a
-    // MEASURED plane whose own published sentence no source available here states.
+    // MEASURED plane whose sentence names the unit the size is reported in rather than
+    // counting a plane.
     plane(
         "codecatalyst",
         "L-13707A17",
@@ -110,7 +111,19 @@ const PUBLISHED: &[Published] = &[
         256.0,
         "Kilobits",
         false,
-        None,
+        Some("The maximum size (in KiB) of a workflow definition file."),
+    ),
+    // The REFERENCES one push may carry: a code that answered no row either, published with
+    // the sentence stated under it, whose counted phrase names the three kinds of reference
+    // change a push covers.
+    plane(
+        "codecatalyst",
+        "L-079FC7E0",
+        "References per push",
+        4000.0,
+        "None",
+        false,
+        Some("The maximum number of references per push, including create, delete, and update."),
     ),
     plane(
         "codecatalyst",
@@ -129,6 +142,18 @@ const PUBLISHED: &[Published] = &[
         "None",
         false,
         Some("The maximum number of input artifacts per action in a workflow."),
+    ),
+    // The OUTPUT artifacts of the same action: the one row of this table whose own published
+    // sentence no source available here states, so it carries none — pinned beside the INPUT
+    // plane above, whose sentence IS stated, so neither row can take the other's text.
+    plane(
+        "codecatalyst",
+        "L-F1F2445C",
+        "Workflows output artifacts per action",
+        10.0,
+        "None",
+        false,
+        None,
     ),
     // codecatalyst — a code that answered a row with no sentence, whose own sentence this
     // service publishes WITHOUT a closing stop.

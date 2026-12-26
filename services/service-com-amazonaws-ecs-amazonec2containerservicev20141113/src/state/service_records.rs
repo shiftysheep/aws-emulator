@@ -118,8 +118,7 @@ pub struct ServiceRecord {
     /// The member's doc: "For create service requests, when no value is specified for
     /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
     /// service requests, when no value is specified ... Amazon ECS defaults to the existing
-    /// service's AvailabilityZoneRebalancing value. If the service never had an
-    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
+    /// service's AvailabilityZoneRebalancing value."
     ///
     /// The create resolves the value every report of the service renders, and an update that
     /// names none leaves it standing ([`az_rebalancing_after_update`]).

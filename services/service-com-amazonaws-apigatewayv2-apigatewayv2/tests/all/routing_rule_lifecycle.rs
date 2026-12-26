@@ -24,8 +24,10 @@
 //!   and the list carries at most two `MatchHeaders` and one `MatchBasePaths` condition;
 //!   anything else is incomplete-or-incorrect input (400) and persists nothing.
 //! * An action's `InvokeApi` is a reference the rule carries: it is stored as the request
-//!   wrote it and reported back that way, not resolved against the apis the account holds
-//!   when the rule is written.
+//!   wrote it and reported back that way, rather than being resolved into the stage it names
+//!   when the rule is written. What IS weighed against the store is the PROTOCOL of an api the
+//!   account holds — a matched request is routed to a REST api alone, so the rows here name
+//!   REST apis of the other control plane.
 //! * An operation whose path names a domain name the account does not hold — or whose
 //!   `DomainNameId` is not that domain name's own — is refused with the modelled
 //!   `NotFoundException` (404).
@@ -65,8 +67,9 @@ const DOMAIN: &str = "ruled.example.com";
 const NEIGHBOUR_DOMAIN: &str = "neighbour.example.com";
 
 /// The stage every seeded api holds, and a second one so an action's target can move
-/// without inventing a stage.
-const STAGE: &str = "$default";
+/// without inventing a stage. Both are names the control plane that owns REST APIs admits
+/// for a stage of its own (`a-zA-Z0-9_`), since the api a rule invokes is one of those.
+const STAGE: &str = "live";
 const OTHER_STAGE: &str = "prod";
 
 /// The published bounds of `RoutingRulePriority` (`range` 1..1000000), from
@@ -142,34 +145,11 @@ async fn seed_domain_name(emulator: &MultiServiceRouter, domain: &str) {
     );
 }
 
-/// Create one HTTP api with the stages `stage_names` names, and answer its `ApiId`.
+/// Create one REST api of API Gateway's other control plane holding the stages `stage_names`
+/// names, and answer its `RestApiId` — the api a rule's `invokeApi` action may name, since a
+/// matched request is routed to a REST api alone.
 async fn seed_api(emulator: &MultiServiceRouter, name: &str, stage_names: &[&str]) -> String {
-    let (status, body) = call(
-        emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": name, "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding api {name:?}: expected 201 from CreateApi, got {status} {body}"
-    );
-    let api_id = as_str(&body, "apiId");
-    for stage_name in stage_names {
-        let (status, stage) = call(
-            emulator,
-            "POST",
-            &format!("/v2/apis/{api_id}/stages"),
-            Some(json!({ "stageName": stage_name })),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "seeding stage {stage_name:?} of api {name:?}: expected 201, got {status} {stage}"
-        );
-    }
-    api_id
+    crate::api_lifecycle::routing_rule_target_api(emulator, name, stage_names).await
 }
 
 /// A fresh emulator holding [`DOMAIN`], [`NEIGHBOUR_DOMAIN`] and one api with the stages
@@ -184,7 +164,7 @@ async fn seeded() -> (MultiServiceRouter, String) {
 /// ([`minted_domain_name_id`]).
 async fn seeded_with_engine(
 ) -> (MultiServiceRouter, String, ::std::sync::Arc<engine::InMemoryEngine>) {
-    let (emulator, engine) = crate::api_lifecycle::emulator_with_engine();
+    let (emulator, engine) = crate::api_lifecycle::emulator_with_rest_apis_and_engine();
     seed_domain_name(&emulator, DOMAIN).await;
     seed_domain_name(&emulator, NEIGHBOUR_DOMAIN).await;
     let api_id = seed_api(&emulator, "ruled-api", &[STAGE, OTHER_STAGE]).await;

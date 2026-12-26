@@ -1,0 +1,55 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: application-autoscaling__ecs.target-tracking-converges-to-the-target-and-stops application-autoscaling__ecs.two-policies-triggered-together-scale-by-the-largest-not-the-sum
+Issue-Key: application-autoscaling__ecs.target-tracking-converges-to-the-target-and-stops|run#45|AssertionError|assert 1 <= len(scaled) <= 6, (
+Issue-Key: application-autoscaling__ecs.two-policies-triggered-together-scale-by-the-largest-not-the-sum|_arbitrate#22|AssertionError|assert successful, (
+Issue-Finder-Service: com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113
+Issue-Trace-Services: com.amazonaws.applicationautoscaling#AnyScaleFrontendService com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113
+Issue-Commit: c1deafd518e1718bb4def698d22ab34c3bf670c2
+
+# application-autoscaling__ecs: a capacity movement that ECS already holds never reaches a terminal StatusCode — DescribeScalingActivities reports zero 'Successful' activities (1 cause)
+
+> _Note: this issue was identified against the code base at commit `c1deafd518e1718bb4def698d22ab34c3bf670c2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeScalingActivities
+
+## Description
+One net-new root cause, grounded in the 2 failing behavioral checks the suite lists under '### application-autoscaling__ecs' and marks neither ALREADY FILED nor OWNED.
+
+Cause 1 of 1: for an `ecs:service:DesiredCount` scalable target whose capacity this service HAS moved — ECS's own DescribeServices independently reports the new desiredCount, steadily, through a settle window — DescribeScalingActivities never returns a single activity with StatusCode 'Successful'. Every record of the target stays non-terminal (no EndTime) for as long as the ledger is read, so a client polling Application Auto Scaling can never observe that the change it asked for completed. Failing check ids for this cause: application-autoscaling__ecs.target-tracking-converges-to-the-target-and-stops, application-autoscaling__ecs.two-policies-triggered-together-scale-by-the-largest-not-the-sum.
+
+AWS:      Smithy (com.amazonaws.applicationautoscaling#ScalingActivity): `StatusCode` is @required, targeting ScalingActivityStatusCode with values Pending | InProgress | Successful | Overridden | Unfulfilled | Failed, documented "Indicates the status of the scaling activity"; `EndTime` is "The Unix timestamp for when the scaling activity ended"; `Description` is "A simple description of what action the scaling activity intends to accomplish" and `Cause` "A simple description of what caused the scaling activity to happen". The model states the value set but no rule for WHEN a movement becomes terminal, so for that the authority is recorded behavior only: a policy execution that moves an ECS target's capacity leaves the target with at least one activity that is already terminal at describe time — the movement record whose Description is the fixed text 'Setting desired count to ' + <the desiredCount the policy set> + '.' reads StatusCode 'Successful' with an EndTime strictly after its StartTime and the StatusMessage template 'Successfully set desired count to <N>. Change successfully fulfilled by ecs.' once the owning ECS service HOLDS that count. Application Auto Scaling scales the scaling property named by the dimension (`RegisterScalableTarget$ScalableDimension`: "ecs:service:DesiredCount - The task count of an ECS service"), i.e. Service$desiredCount; it does not track task placement, so an ECS service that holds the count but cannot place the tasks for it (a cluster with no container instance) still ends the movement — the shortfall is reported by ECS's own runningCount and service event stream, not by Application Auto Scaling holding its activity open forever. <N>, the policy and metric names and the resource id are values from the request and the emulator's state filling that template; the requirement is that some activity of a target whose capacity moved is terminal.
+
+Emulator: the capacity movement is recorded with awaiting_owner=true and its fulfilment is gated on the owning ECS service both holding the count AND not being short of the tasks for it — services/service-com-amazonaws-applicationautoscaling-anyscalefrontendservice/src/state/capacity_fulfilment.rs, ecs_has_fulfilled(): `if service.desired_count != capacity { return false }` followed by `tally.running + tally.pending == capacity`. On the estate both checks use (a cluster with no container instance, so the scheduler places nothing) that second half can never become true, so the activity is reported non-terminal with no EndTime forever and no companion terminal record is published either. The target-tracking check read the complete activity list for the resource and got exactly ['Setting desired count to 8.'] with 0 records at StatusCode 'Successful'; the arbitration check read the list after desiredCount had moved to 14 and found no activity with StatusCode 'Successful'.
+
+Why:      a client cannot tell from Application Auto Scaling whether the capacity change it requested completed. Every runbook, waiter or test that polls DescribeScalingActivities for a terminal activity — the documented way to confirm a scaling event, and the only place EndTime, which starts a step policy's cooldown window, comes from — blocks forever against a target whose capacity has in fact already moved, and a delivered scale-out is indistinguishable from a scaling engine that never ran.
+
+Fix:      the activity ledger's fulfilment logic in this service's state (not the reporting handler): the ECS arm of the fulfilment confirmation must end the movement once the owning ECS service HOLDS the capacity the movement set, stamping the terminal StatusCode, an EndTime strictly after StartTime and the 'Successfully set desired count to <N>. Change successfully fulfilled by ecs.' StatusMessage, instead of additionally requiring that the tasks for that count be placed. This exact behavior was claimed fixed by the resolved issue 20261218T062951Z-application-autoscaling-ecs-no-scaling-activity-of-an.md (same two check ids); that fix did not land — the task-placement half of the gate is still present in this checkout — and a resolved issue never covers a failure, so it is reported again here. A fixer must not resolve it by re-adding a terminal 'Attempting to scale due to alarm triggered' placeholder record: the resolved issues 20261214T090036Z-application-autoscaling-ecs-2-net-new-causes-an--r3.md and 20261217T070027Z-application-autoscaling-cloudwatch-ecs-one-alarm-breach-logs.md require that record to be ABSENT. Ending the movement itself on the owning service's hold satisfies both. It is also distinct from 20261222T141739Z-application-autoscaling-ecs-a-scaling-activity-whose-ecs.md, which pushed the other way (marking a movement terminal before the owning service held the count at all).
+
+Traces:   application-autoscaling__ecs.target-tracking-converges-to-the-target-and-stops and application-autoscaling__ecs.two-policies-triggered-together-scale-by-the-largest-not-the-sum. Component: services/service-com-amazonaws-applicationautoscaling-anyscalefrontendservice/src/state/capacity_fulfilment.rs lines 189-260 (owner_has_fulfilled / ecs_has_fulfilled) and the pending-vs-terminal projection into ScalingActivity in src/state.rs.
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against the emulator booted from this checkout: 902/1109 passed, bootstrap_signal false. Service heading '### application-autoscaling__ecs': 17/19, 2 failed — both are below, neither marked ALREADY FILED nor OWNED.
+
+[mismatch] application-autoscaling__ecs.target-tracking-converges-to-the-target-and-stops
+  Expected (AWS): a target whose desiredCount moved from 2 to 8 under a TargetTrackingScaling policy has between 1 and 6 activities with StatusCode 'Successful' (at least one, because something moved capacity).
+  Actual (emulator), detail verbatim: "AssertionError: DescribeScalingActivities reports 0 successful activities reaching desiredCount 8 from 2: ['Setting desired count to 8.']. At least one is required (something must have moved capacity) and more than six from 2 to 8 is thrashing, not proportional control"
+  The control itself passed: ECS reported desiredCount 8 through the settle window, and the single activity's Description is the correct 'Setting desired count to <N>.' template. Only its status is wrong — non-terminal, with no EndTime. 2 and 8 are this run's values filling the template.
+
+[mismatch] application-autoscaling__ecs.two-policies-triggered-together-scale-by-the-largest-not-the-sum
+  Expected (AWS): after two scale-out policies are triggered together on a target at desiredCount 5, at least one activity of the target reads StatusCode 'Successful'.
+  Actual (emulator), detail verbatim: "AssertionError: leg 1: DescribeScalingActivities has no successful activity even though desiredCount moved to 14"
+  The arbitration itself passed up to that assertion: desiredCount moved to 14 (the largest resulting capacity, not the sum and not the loser's), was stable across the settle window, and an activity attributable to the WINNING policy's Cause does exist — it is only never terminal. 5 and 14 are this run's values.
+
+No HTTP status or error code diverges here: both calls answer 200; the divergence is in the body, in ScalingActivity$StatusCode (and the absent ScalingActivity$EndTime / StatusMessage that go with a terminal record).
+
+## Steps to Reproduce
+1. git_clone this checkout and boot the emulator.
+2. ecs.CreateCluster, ecs.RegisterTaskDefinition (EC2/bridge) and ecs.CreateService with a starting desiredCount, in a cluster with NO container instances (the estate both checks use — ECS holds the count but can never place the tasks).
+3. application-autoscaling.RegisterScalableTarget ServiceNamespace='ecs', ResourceId='service/<cluster>/<service>', ScalableDimension='ecs:service:DesiredCount', Min/MaxCapacity bracketing the moves.
+4. PutScalingPolicy — either PolicyType='TargetTrackingScaling' with a CustomizedMetricSpecification and ScaleOut/ScaleInCooldown 0, or two PolicyType='StepScaling' policies with different ChangeInCapacity adjustments wired to CloudWatch alarms.
+5. cloudwatch.PutMetricData so the policy fires, then poll ecs.DescribeServices until desiredCount reaches the new value (it does — the capacity movement itself is correct).
+6. Call application-autoscaling.DescribeScalingActivities for the target and inspect StatusCode/EndTime on every record. Observed: no record ever reads StatusCode='Successful' and none carries an EndTime, indefinitely. Expected: at least one activity of the target is terminal ('Successful') once ECS holds the capacity the movement set, with EndTime > StartTime and StatusMessage 'Successfully set desired count to <N>. Change successfully fulfilled by ecs.'
+7. Re-replay the two check ids in trace_ids.

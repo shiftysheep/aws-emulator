@@ -4,13 +4,14 @@
 //! one map input whose values carry one: a batched write's `RequestItems`.
 //!
 //! ONE RULE, driven over a table of inputs rather than one recorded request. A value the map
-//! holds under one key that is outside the bound declared for it — at EITHER end — is refused
-//! with HTTP 400 `ValidationException` and ONE clause about the MAP member: the lowerCamel
+//! holds under one key that is outside the bound declared for it is refused
+//! with HTTP 400 `ValidationException` and ONE clause about the MAP MEMBER, whichever end of
+//! the bound the value broke: the lowerCamel
 //! path the request validator builds for it, the map the request carried quoted in the object
 //! rendering a refused request map is quoted in, and the value shape's WHOLE declared
 //! requirement set inside AWS's `Map value must satisfy constraint: [ … ]` sentence, maximum
-//! first. The clause names no key: the member it is about is violated once, however many of
-//! the map's entries broke it.
+//! first. The clause is not stated twice: the member it is about is violated once, however many
+//! of the map's entries broke it and whichever end they broke.
 //!
 //! An entry outside the bound is refused whatever the map's other entries carry.
 //!
@@ -21,6 +22,7 @@
 //! `tests/all/collection_cap_constraint_reports.rs` pins that one).
 //!
 //! The rows differ along what the rule generalises over: which end of the bound was broken,
+//! (both ends earn the one clause),
 //! how far past the maximum the list went (one past it and half again as many), the shape of
 //! the write requests the list carries (puts, deletes and both together), how many entries
 //! the map has (one and two), whether the map's other entry is itself inside the bound, how
@@ -134,8 +136,8 @@ fn rendered_request_items(entries: &[(&str, Vec<Write>)]) -> String {
     format!("{{{}}}", rendered.join(", "))
 }
 
-/// The WHOLE message a map holding a value OUTSIDE the bound earns: the clause at the map
-/// member, quoting the map and stating the value shape's whole set.
+/// The WHOLE message a map holding a value OUTSIDE the bound earns, at either end of it: the
+/// clause at the map member, quoting the map and stating the value shape's whole set.
 fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
     format!(
         "1 validation error detected: Value '{}' at '{MEMBER}' failed to satisfy constraint: \
@@ -340,4 +342,78 @@ async fn a_map_whose_values_are_inside_the_bound_is_not_refused_at_that_member()
         "case the call's own quota: expected the fixed aggregate sentence, got {status} {code} \
          with {stated:?}"
     );
+}
+
+/// The item the parity rows' deletes address and their puts would overwrite, so a batch that
+/// was applied at all would show in the table whichever way it was applied.
+const SEEDED: &str = "seeded-0";
+
+#[tokio::test]
+async fn either_end_of_the_bound_states_one_clause_and_applies_nothing() {
+    let router = emulator();
+    create_active_table(&router, FIRST, &[("pk", "HASH", "S")]).await;
+    ok(
+        &router,
+        "PutItem",
+        json!({"TableName": FIRST, "Item": {"pk": {"S": SEEDED}}}),
+    )
+    .await;
+
+    // Each row: the case and the map it sends. The rows span the END of the bound the value
+    // left, how far past the maximum it went, and whether the writes are puts, deletes of an
+    // item the table holds, or both — one clause, in one form, for every one of them.
+    let rows: Vec<(&str, Entries<'_>)> = vec![
+        ("a table given no write at all", vec![(FIRST, Vec::new())]),
+        (
+            "one put past the maximum",
+            vec![(FIRST, puts("parity-", MOST + 1))],
+        ),
+        (
+            "deletes past the maximum, the first of them an item the table holds",
+            vec![(FIRST, {
+                let mut writes = vec![Write::Delete(SEEDED.to_string())];
+                writes.extend(deletes("parity-gone-", MOST));
+                writes
+            })],
+        ),
+        (
+            "twice the maximum, puts and deletes together",
+            vec![(FIRST, {
+                let mut writes = puts("parity-far-", MOST);
+                writes.extend(deletes("parity-far-gone-", MOST));
+                writes
+            })],
+        ),
+    ];
+
+    for (case, entries) in rows {
+        let (status, body) = call(
+            &router,
+            "BatchWriteItem",
+            json!({"RequestItems": request_items(&entries)}),
+        )
+        .await;
+        let (code, stated) = (error_code(&body), message(&body));
+        let expected = map_value_refusal(&entries);
+        assert_eq!(
+            (status, code.as_str(), stated.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?}: expected 400 ValidationException with {expected:?}, got {status} \
+             {code} with {stated:?}"
+        );
+
+        // A refused batch applies nothing: the table still holds the one item it was seeded
+        // with, so neither a put nor a delete of the refused map reached it.
+        let scanned = ok(
+            &router,
+            "Scan",
+            json!({"TableName": FIRST, "ConsistentRead": true}),
+        )
+        .await;
+        assert_eq!(
+            scanned["Items"],
+            json!([{"pk": {"S": SEEDED}}]),
+            "case {case:?}: expected the refused batch to apply nothing, got {scanned}"
+        );
+    }
 }

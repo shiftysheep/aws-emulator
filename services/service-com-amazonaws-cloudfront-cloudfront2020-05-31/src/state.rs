@@ -4798,3 +4798,9 @@ pub use continuous_deployment_policy_versions::*;
 mod domain_status;
 pub use domain_status::*;
 
+/// The sentence a request PARAMETER the service will not act on is refused with, naming the
+/// member it travelled in. A SUBMODULE for the same reason [`functions`] is one; `pub use`
+/// keeps every name reachable as `crate::state::<name>`.
+mod invalid_parameter;
+pub use invalid_parameter::*;
+

@@ -1125,6 +1125,120 @@ async fn the_page_controls_of_the_association_listing_follow_their_published_bou
 }
 
 #[tokio::test]
+async fn a_delete_is_refused_while_the_integration_still_has_associations() {
+    let long_name = "n".repeat(255);
+    let long_client_id = "c".repeat(CLIENT_ID_MAX);
+    // Rows differ in how many associations the integration holds, which members each
+    // one carries, and the form of the integration's name — both published bounds of
+    // `Name` (len 1..255) included. Every row is refused, because what the rule looks at
+    // is whether ANY association of the named integration is stored.
+    let rows: Vec<(&str, &str, Vec<SeededEventIntegrationAssociation>)> = vec![
+        (
+            "one association",
+            "assoc-target",
+            vec![association(
+                Some("connect-instance-1"),
+                Some("AmazonConnect-event-rule"),
+                &[],
+            )],
+        ),
+        (
+            "an association carrying neither optional member, shortest legal name",
+            "a",
+            vec![association(None, None, &[])],
+        ),
+        (
+            "several associations, longest legal name",
+            &long_name,
+            vec![
+                association(Some("c"), Some("rule.one_1-x"), &[("k", "v")]),
+                association(Some(&long_client_id), None, &[("owner", "team-a")]),
+                association(None, Some("AmazonConnect-other-rule"), &[]),
+            ],
+        ),
+    ];
+
+    for (label, name, seeds) in rows {
+        let emulator = Emulator::new();
+        create_integration(&emulator, name).await;
+        // A neighbour nothing has associated: the rule is scoped to the integration the
+        // request names, so deleting the neighbour is still allowed.
+        create_integration(&emulator, "neighbour").await;
+        let stored = emulator.seed_event_integration_associations(name, &seeds);
+        let expected: Vec<Value> = stored.iter().map(expected_association).collect();
+
+        let refused = emulator.delete(REGION, name).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {label:?}: expected HTTP 400 for a delete of an associated integration, \
+             got {} / {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_type, "InvalidRequestException",
+            "case {label:?}: expected InvalidRequestException, got {:?}",
+            refused.error_type
+        );
+        let message = refused.message().unwrap_or_default();
+        assert!(
+            message.contains(name),
+            "case {label:?}: expected the message to name the integration, got {message:?}"
+        );
+
+        // The refused delete removed nothing: the integration still reads back, and so do
+        // its associations, so no record is left pointing at a resource no read resolves.
+        let fetched = emulator.get(REGION, name).await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {label:?}: expected the integration to survive the refusal, got {} / {}",
+            fetched.status, fetched.body
+        );
+        assert_eq!(
+            fetched.string("EventIntegrationArn"),
+            Some(expected_arn(REGION, name)),
+            "case {label:?}: expected the stored ARN after the refusal, got {:?}",
+            fetched.string("EventIntegrationArn")
+        );
+        assert_eq!(
+            associations_page(&list_associations(&emulator, name, "").await),
+            expected,
+            "case {label:?}: expected the associations to survive the refusal, got {:?}",
+            associations_page(&list_associations(&emulator, name, "").await)
+        );
+
+        // The neighbour has no association of its own, so its delete is not refused.
+        let neighbour = emulator.delete(REGION, "neighbour").await;
+        assert_eq!(
+            neighbour.status, 200,
+            "case {label:?}: expected an unassociated integration to delete, got {} / {}",
+            neighbour.status, neighbour.body
+        );
+
+        // What is refused is the delete of an ASSOCIATED integration: once the last
+        // association is gone the same delete succeeds, and the integration is gone.
+        {
+            let state = emulator.appintegrations_state();
+            let mut guard = state.lock();
+            guard
+                .event_integration_associations
+                .retain(|_, record| record.event_integration_name != name);
+        }
+        let deleted = emulator.delete(REGION, name).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {label:?}: expected HTTP 200 once the associations are gone, got {} / {}",
+            deleted.status, deleted.body
+        );
+        let gone = emulator.get(REGION, name).await;
+        assert_eq!(
+            gone.status, 404,
+            "case {label:?}: expected HTTP 404 after the delete, got {} / {}",
+            gone.status, gone.body
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_operation_on_an_absent_name_answers_resource_not_found() {
     let emulator = Emulator::new();
     // A stored neighbour, so the 404 is about the named resource and not an empty store.

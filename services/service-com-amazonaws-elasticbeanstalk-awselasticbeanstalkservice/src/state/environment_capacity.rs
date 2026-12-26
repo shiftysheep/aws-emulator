@@ -963,7 +963,7 @@ fn platform_image_id<Eng: Send + Sync + 'static>(
 /// interpolated as given: a value carrying a host or path delimiter would name
 /// an authority the caller chose rather than the peer service this emulator
 /// asks. `None` means there is no peer to ask, and nothing is provisioned.
-fn peer_endpoint(service: &str, region: &str) -> Option<String> {
+pub(super) fn peer_endpoint(service: &str, region: &str) -> Option<String> {
     let region = ::service_common::arn::region_label(region)?;
     Some(format!("https://{service}.{region}.amazonaws.com"))
 }
@@ -975,7 +975,7 @@ use super::callback_client::callback_client;
 
 /// The Amazon EC2 Auto Scaling client this service creates the environment's
 /// group with. See [`callback_client`].
-fn autoscaling_client(
+pub(super) fn autoscaling_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     endpoint: &str,
     region: &str,

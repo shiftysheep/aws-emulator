@@ -14,10 +14,12 @@
 //! value) as well as the floor, so both are stated and counted.
 //!
 //! The rows differ along what the rule generalises over: the operation, the member and its
-//! depth in the input (a top-level member, a member of a nested structure), which
-//! constraints the value breaks (the expression alone, a bound alone, both, or none), how
-//! the member fails (a value the constraints refuse, a required member nothing was carried
-//! for) and how MANY members one request gets wrong.
+//! depth in the input (a top-level member, a member of a nested structure, a member reached
+//! through one list of structures and through two of them), which constraints the value
+//! breaks (the expression alone, a bound alone, both, or none) and which its target declares
+//! at all (one row's target declares an expression and no bound), how the member fails (a
+//! value the constraints refuse, a required member nothing was carried for) and how MANY
+//! members one request gets wrong.
 //!
 //! The harness comes from `tests/all/pipeline_lifecycle.rs`, so every assertion goes
 //! through the same router the production emulator builds.
@@ -44,6 +46,19 @@ const VERSION_PATTERN: &str = r"[0-9A-Za-z_-]+";
 /// The longest `PipelineName` the model takes
 /// (`smithy_query(query="shape", shape="PipelineName")`).
 const NAME_MAX_LENGTH: usize = 100;
+
+/// The `@pattern` `ActionTypeOwner` declares, quoted the same way
+/// (`smithy_query(query="shape", shape="ActionTypeOwner")`: pattern `^AWS|ThirdParty$` and
+/// no `@length` at all, so a value this expression refuses earns that one clause).
+const OWNER_PATTERN: &str = r"AWS|ThirdParty";
+
+/// The longest `Version` the model takes
+/// (`smithy_query(query="shape", shape="Version")`: `length 1..9`).
+const VERSION_MAX_LENGTH: usize = 9;
+
+/// The longest `ActionProvider` the model takes
+/// (`smithy_query(query="shape", shape="ActionProvider")`: `length 1..35`).
+const PROVIDER_MAX_LENGTH: usize = 35;
 
 /// A `PipelineExecutionId` the modelled pattern admits, so a row about ANOTHER member of
 /// the retry input is not also reported against this one.
@@ -107,6 +122,15 @@ fn action_revision() -> Value {
         "revisionChangeId": "change-1",
         "created": 1_700_000_000,
     })
+}
+
+/// The fixture declaration with `mutate` applied, wrapped as a whole `CreatePipeline`
+/// request: how a row reaches a member through the stage and action LISTS a declaration
+/// carries, rather than through the input's own members.
+fn declaration_with(mutate: impl FnOnce(&mut Value)) -> Value {
+    let mut pipeline = declaration(FIXTURE);
+    mutate(&mut pipeline);
+    json!({ "pipeline": pipeline })
 }
 
 /// An emulator holding the fixture pipeline.
@@ -192,6 +216,49 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
             ],
         ),
         (
+            "an empty stage name reached through a list of structures",
+            "CreatePipeline",
+            declaration_with(|pipeline| pipeline["stages"][1]["name"] = json!("")),
+            empty_value_clauses("pipeline.stages.2.member.name"),
+        ),
+        (
+            "an empty action name reached through two nested lists",
+            "CreatePipeline",
+            declaration_with(|pipeline| {
+                pipeline["stages"][1]["actions"][0]["name"] = json!("")
+            }),
+            empty_value_clauses("pipeline.stages.2.member.actions.1.member.name"),
+        ),
+        (
+            "an empty owner, whose target declares an expression and no bound at all",
+            "GetActionType",
+            json!({"category": "Source", "owner": "", "provider": "S3", "version": "1"}),
+            vec![clause("owner", &pattern_requirement(OWNER_PATTERN))],
+        ),
+        (
+            "an owner outside that expression",
+            "GetActionType",
+            json!({"category": "Source", "owner": "Nobody", "provider": "S3", "version": "1"}),
+            vec![clause("owner", &pattern_requirement(OWNER_PATTERN))],
+        ),
+        (
+            "a version one character past its ceiling",
+            "GetActionType",
+            json!({"category": "Source", "owner": "AWS", "provider": "S3",
+                   "version": "v".repeat(VERSION_MAX_LENGTH + 1)}),
+            vec![clause("version", &max_length_requirement(VERSION_MAX_LENGTH))],
+        ),
+        (
+            "two empty members of one request, each breaking both its constraints",
+            "GetActionType",
+            json!({"category": "Source", "owner": "AWS", "provider": "", "version": ""}),
+            [
+                empty_version_clauses("provider"),
+                empty_version_clauses("version"),
+            ]
+            .concat(),
+        ),
+        (
             "a required member the request carried no value for",
             "RetryStageExecution",
             json!({
@@ -239,6 +306,42 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
              {message:?}"
         );
     }
+
+    // The BOUNDARY of the bounds the rows above state: a value AT its member's published
+    // ceiling is past validation, so the call is answered by the handler — which holds no
+    // definition for the action type those values name — instead of being refused for its
+    // length.
+    let provider = "p".repeat(PROVIDER_MAX_LENGTH);
+    let version = "v".repeat(VERSION_MAX_LENGTH);
+    let (status, code, message) = emulator
+        .refusal(
+            "GetActionType",
+            &json!({
+                "category": "Source",
+                "owner": "AWS",
+                "provider": provider,
+                "version": version,
+            }),
+        )
+        .await;
+    assert_eq!(
+        (
+            status,
+            code.as_str(),
+            message.as_str()
+        ),
+        (
+            400,
+            "ActionTypeNotFoundException",
+            format!(
+                "Action type with owner=AWS, category=Source, provider={provider} and \
+                 version={version} does not exist."
+            )
+            .as_str()
+        ),
+        "values at their ceilings are past validation and reach the read, got {status} {code} \
+         {message:?}"
+    );
 
     // The control: a request every constraint admits is past validation entirely, so the
     // fixture is deleted rather than refused.

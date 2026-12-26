@@ -5,6 +5,10 @@
 //! IMPLEMENTED. Mutates the persisted job record, so a later Describe observes the
 //! new status.
 //!
+//! A stop that is ACCEPTED also takes the output of the run it cut short back out of
+//! the job's own output location: a job whose processing never finished has no output
+//! file there (`crate::state::discard_run_output`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -153,7 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StopDominantLanguageDetectionJobErrorModeled::InternalServerException(
                 InternalServerException {
@@ -164,50 +167,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        let region = crate::state::request_region(ctx.parts());
         let now = SystemTime::now();
-        let mut store = state.lock();
-        let job = store
-            .analysis_jobs
-            .get_mut(&(FAMILY, input.job_id.clone()))
-            .ok_or_else(|| {
-                StopDominantLanguageDetectionJobErrorModeled::JobNotFoundException(
-                    JobNotFoundException {
-                        // The fixed sentence every Comprehend job not-found refusal
-                        // carries: it names no caller-supplied identifier.
-                        message: Some(JOB_NOT_FOUND_MESSAGE.to_string()),
-                    },
-                )
-            })?;
+        // The record is read, settled and marked under ONE guard, and the guard is given
+        // back before the hop into the object store below: no state of this service is
+        // held across that await.
+        let (answer, output_location) = {
+            let mut store = state.lock();
+            let job = store
+                .analysis_jobs
+                .get_mut(&(FAMILY, input.job_id.clone()))
+                .ok_or_else(|| {
+                    StopDominantLanguageDetectionJobErrorModeled::JobNotFoundException(
+                        JobNotFoundException {
+                            // The fixed sentence every Comprehend job not-found refusal
+                            // carries: it names no caller-supplied identifier.
+                            message: Some(JOB_NOT_FOUND_MESSAGE.to_string()),
+                        },
+                    )
+                })?;
 
-        // Settle first: the clock may already have owed this job a transition
-        // before the call, including the terminal status this operation refuses.
-        // That transition was due whether or not anybody called, so materialising
-        // it reports the status the job already had; the refusal below writes
-        // nothing of its own.
-        job.settle(now);
+            // Settle first: the clock may already have owed this job a transition
+            // before the call, including the terminal status this operation refuses.
+            // That transition was due whether or not anybody called, so materialising
+            // it reports the status the job already had; the refusal below writes
+            // nothing of its own.
+            job.settle(now);
 
-        // A job that has reached a status it can never leave has nothing to mark
-        // for termination, so the stop is refused and the record keeps that
-        // status. Every other job is still owed a transition, so the stop is
-        // accepted: `AnalysisJob::request_stop` marks it for termination
-        // (`STOP_REQUESTED`) and the clock owes it `STOPPED`.
-        if job.is_terminal() {
-            return Err(
-                StopDominantLanguageDetectionJobErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(JOB_ALREADY_TERMINAL_MESSAGE.to_string()),
-                        reason: None,
-                        detail: None,
-                    },
-                )
-                .into(),
-            );
-        }
-        job.request_stop(now);
+            // A job that has reached a status it can never leave has nothing to mark
+            // for termination, so the stop is refused and the record keeps that
+            // status. Every other job is still owed a transition, so the stop is
+            // accepted: `AnalysisJob::request_stop` marks it for termination
+            // (`STOP_REQUESTED`) and the clock owes it `STOPPED`.
+            if job.is_terminal() {
+                return Err(
+                    StopDominantLanguageDetectionJobErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(JOB_ALREADY_TERMINAL_MESSAGE.to_string()),
+                            reason: None,
+                            detail: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            job.request_stop(now);
+            (
+                StopDominantLanguageDetectionJobOutput {
+                    job_id: Some(job.job_id.clone()),
+                    job_status: Some(job.job_status.clone()),
+                },
+                // Where the run this stop cut short wrote, as the record reports it.
+                job.output_data_config.s3_uri.clone(),
+            )
+        };
 
-        Ok(StopDominantLanguageDetectionJobOutput {
-            job_id: Some(job.job_id.clone()),
-            job_status: Some(job.job_status.clone()),
-        })
+        // A job stopped before its processing was over has no output for that location to
+        // keep, which `crate::state` takes back out for every family alike.
+        crate::state::discard_run_output(ctx, &region, FAMILY, &output_location).await;
+        Ok(answer)
     }
 }

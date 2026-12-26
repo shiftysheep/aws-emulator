@@ -142,6 +142,12 @@ pub fn analysed_volumes<Eng: Send + Sync + 'static>(
 ///
 /// Reads only: the Amazon EC2 inventory and the CloudWatch series are another service's state,
 /// and this never writes to either, nor to this service's own store.
+///
+/// Two bounded passes, each under ONE store's lock: WHICH volumes this endpoint analyses and
+/// what each of them is configured as, attached to and tagged with is snapshotted from the
+/// Amazon EC2 store, then what was published for each is read from the metric store. What this
+/// service itself holds for the account was copied out of its store before the call
+/// ([`AnalysisInputs`]), so none of those locks is taken while this service's own is held.
 pub fn observed_volumes<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &AnalysisInputs,
@@ -171,12 +177,32 @@ pub fn observed_volumes<Eng: Send + Sync + 'static>(
     ) else {
         return Vec::new();
     };
-    let inventory = inventory.lock();
-    let observations = observations.lock();
+    // Pass one, under the Amazon EC2 store's lock alone: WHICH volumes this endpoint analyses
+    // and what each of them is configured as, attached to and tagged with. The lock is released
+    // before the metric store is read.
+    let mut observed = observed_candidates(&inventory.lock(), region, account_id);
     // The longest window any look-back preference can ask for: the samples kept here are the
     // ones some preference could analyse, and the preference in force for a given read narrows
     // them further ([`ObservedVolume::analysed_samples`]).
     let oldest = now - longest_look_back_days() * SECONDS_PER_DAY;
+    // Pass two, under the metric store's lock alone: what was published for each of them.
+    let observations = observations.lock();
+    for volume in &mut observed {
+        volume.samples = observed_samples(&observations, &volume.volume_id, oldest, now);
+    }
+    observed
+}
+
+/// The volumes of `region` this analysis builds a row for, in volume-id order, up to
+/// [`MAX_ANALYSED_VOLUMES`]: each one as the account's Amazon EC2 inventory describes it, taken
+/// while that store's lock is held so the lock is not held while anything else is read. The
+/// utilization is the metric store's, so a row leaves this pass carrying no sample and is
+/// filled in the pass that reads that store ([`observed_volumes`]).
+fn observed_candidates(
+    inventory: &ec2::state::ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    account_id: &str,
+) -> Vec<ObservedVolume> {
     let live = ::std::time::Instant::now();
     // Keyed by volume id, so the sequence a reader pages is the same sequence on every call
     // whatever order Amazon EC2's own store iterates in, and bounded by
@@ -203,8 +229,7 @@ pub fn observed_volumes<Eng: Send + Sync + 'static>(
         {
             continue;
         }
-        let Some(volume) = observed_volume(record, &observations, account_id, live, oldest, now)
-        else {
+        let Some(volume) = observed_volume(record, account_id, live) else {
             continue;
         };
         observed.insert(volume.volume_id.clone(), volume);
@@ -253,20 +278,15 @@ pub fn longest_look_back_days() -> f64 {
 
 /// One volume of the account's Amazon EC2 inventory as an observation this service can
 /// analyse (see [`observed_volumes`]), or `None` for a record naming no volume at all.
+///
+/// Carries no sample: the utilization published for a volume is the metric store's, read in
+/// the pass after this one ([`observed_volumes`]), so nothing here needs that store.
 fn observed_volume(
     record: &ec2::state::VolumeRecord,
-    observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
     account_id: &str,
     live: ::std::time::Instant,
-    oldest: f64,
-    now: f64,
 ) -> Option<ObservedVolume> {
     let volume_id = record.view.volume_id.clone()?;
-    // The utilization published for the volume over the window, which Amazon EBS publishes
-    // while the volume is attached to a running instance — so a volume nothing has published
-    // for carries no sample, and the rightsizing analysis has no finding to compute for it
-    // ([`analysed_volumes`]).
-    let samples = observed_samples(observations, &volume_id, oldest, now);
     Some(ObservedVolume {
         volume_id,
         account_id: account_id.to_string(),
@@ -286,7 +306,11 @@ fn observed_volume(
                 )
             })
             .collect(),
-        samples,
+        // The utilization published for the volume over the window, which Amazon EBS publishes
+        // while the volume is attached to a running instance — so a volume nothing has
+        // published for carries no sample, and the rightsizing analysis has no finding to
+        // compute for it ([`analysed_volumes`]).
+        samples: Vec::new(),
     })
 }
 

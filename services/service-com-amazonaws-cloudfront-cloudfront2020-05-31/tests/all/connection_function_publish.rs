@@ -17,11 +17,11 @@
 //!   that carries a version token that is not the current one is a failed precondition
 //!   (`PreconditionFailed`, HTTP 412), and a refused publish leaves the connection function
 //!   with no `LIVE` stage at all;
-//! * the operation addresses the resource by the `Id` its create minted, and that resource is
-//!   RESOLVED before its version is weighed: an id no connection function answers to — a name
-//!   among them, and the id of one that was deleted — is the entity reported absent
-//!   (`EntityNotFound`, HTTP 404) and nothing is published, because a precondition can only be
-//!   checked against a version the store holds;
+//! * the operation weighs the version its `If-Match` states against the version THAT resource
+//!   stands at: an id no connection function answers to — a name among them, and the id of one
+//!   that was deleted — stands at no version, so no token presented for it is a version valid
+//!   for the resource and the refusal is about the version
+//!   (`InvalidIfMatchVersion`, HTTP 400), with nothing published;
 //! * a publish is ASYNCHRONOUS: the summary it answers with reports the in-progress status,
 //!   and the CLOCK — not a call — owes the written stage the status it settles to, computed
 //!   from the stored distributions: a connection function a distribution names settles as
@@ -490,11 +490,12 @@ async fn a_publish_needs_the_current_version_of_the_stage_it_copies() {
 }
 
 /// The operation addresses the resource by "The connection function ID" the create minted, and
-/// RESOLVES it before the version its `If-Match` states is weighed, so every other identifier —
-/// the name it was created under among them — is the entity reported absent: HTTP 404
-/// `EntityNotFound`, and nothing is published.
+/// weighs the version its `If-Match` states against the one THAT resource stands at — so every
+/// other identifier, the name it was created under among them, stands at no version at all and
+/// the token presented is not one valid for the resource: HTTP 400 `InvalidIfMatchVersion`, and
+/// nothing is published.
 #[tokio::test]
-async fn an_id_no_connection_function_answers_to_is_the_entity_that_is_absent() {
+async fn an_id_no_connection_function_answers_to_stands_at_no_version() {
     let router = emulator();
     let kvs_arn = key_value_store_arn(&router, "connection_function_unknown_id_store").await;
     let table = create_table(&kvs_arn);
@@ -529,19 +530,19 @@ async fn an_id_no_connection_function_answers_to_is_the_entity_that_is_absent() 
     for (case, identifier) in unknown {
         let answer = publish_connection_function(&router, &identifier, &created.etag).await;
         assert_eq!(
-            answer.status, 404,
-            "case {case}: expected HTTP 404 publishing {identifier:?}, got {} with {}",
+            answer.status, 400,
+            "case {case}: expected HTTP 400 publishing {identifier:?}, got {} with {}",
             answer.status, answer.raw
         );
         assert_eq!(
             answer.error_code(),
-            "EntityNotFound",
-            "case {case}: expected EntityNotFound, got {}",
+            "InvalidIfMatchVersion",
+            "case {case}: expected InvalidIfMatchVersion, got {}",
             answer.raw
         );
         assert_eq!(
             answer.root().find_text("Message").unwrap_or_default(),
-            "The specified connection function does not exist.",
+            "The If-Match version is missing or not valid for the resource.",
             "case {case}: expected the sentence this refusal carries, got {}",
             answer.raw
         );

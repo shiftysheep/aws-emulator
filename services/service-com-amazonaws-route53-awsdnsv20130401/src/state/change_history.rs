@@ -178,6 +178,26 @@ pub fn is_enabled(zone: &StoredZone) -> bool {
     zone.hosted_zone_tier() == HOSTED_ZONE_TIER_ADVANCED
 }
 
+/// Keep the retained ledger only while the zone's tier includes Change History: a zone that
+/// has LEFT that tier loses the batches the feature retained for it.
+///
+/// "Route 53 also disables any enabled features that the new tier doesn't include"
+/// (`UpdateHostedZoneTier`), and what this feature holds for a zone IS that ledger — so it goes
+/// with the feature rather than lingering until a later move back. Called with the zone already
+/// on its new tier ([`is_enabled`] reads the stored tier), the way
+/// [`super::change_guardrails::retain_available_in_tier`] keeps the guardrail set inside the
+/// stored tier.
+///
+/// That is also what makes the rule hold whatever the two moves' instants are: dropping the
+/// ledger leaves a batch submitted before the move at no position in any later read, where the
+/// retention instant alone ([`readable`]) still admits a batch submitted in the same
+/// millisecond as the move back.
+pub fn retain_through_tier(zone: &mut StoredZone) {
+    if !is_enabled(zone) {
+        zone.change_batches.clear();
+    }
+}
+
 /// The instant a zone's change history begins for a zone put in the tier `tier` at `at`, and
 /// `None` for a tier that does not include the feature.
 ///

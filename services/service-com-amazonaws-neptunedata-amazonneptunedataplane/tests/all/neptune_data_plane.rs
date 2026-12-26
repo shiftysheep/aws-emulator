@@ -568,6 +568,8 @@ async fn engine_status_reports_the_provisioned_cluster_configuration() {
                 // The class a cluster's writer runs settles no member /status reports; the
                 // statistics endpoints are what read it (`statistics_disabled_on_a_burstable_writer`).
                 writer_instance_class: None,
+                // Nor do the cluster's IAM role associations, which the ML endpoints read.
+                associated_roles: Vec::new(),
             },
         );
 
@@ -614,6 +616,7 @@ async fn engine_status_reports_the_provisioned_cluster_configuration() {
                 slow_query_log_enabled: false,
                 provisioned_at: SystemTime::now() + Duration::from_secs(60),
                 writer_instance_class: None,
+                associated_roles: Vec::new(),
             },
         );
         let later = engine_status(&router).await;

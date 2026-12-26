@@ -764,10 +764,8 @@ async fn a_projected_table_listing_reports_every_entrys_catalog_and_database_ide
 }
 
 /// A PROJECTED `GetDatabases` page reports, on every entry, the catalog that owns the
-/// database — the same rule one level up — while the definition members the projection did
-/// not name stay absent, and so do the two identity members RECORDED behaviour shows a
-/// listing's elements without (`CatalogIdentifier`, `DatabaseId`, which a single-database read
-/// does answer with).
+/// database and the identity the Data Catalog wrote onto it — the same rule one level up —
+/// while the DEFINITION members the projection did not name stay absent.
 ///
 /// The rows differ along the projection asked for (`NAME`, and `NAME` with
 /// `TARGET_DATABASE` in both orders) and whether the page was narrowed by `MaxResults`.
@@ -842,9 +840,13 @@ async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
                 "case {case}: {name} must carry CatalogId {ACCOUNT_ID}, got {:?}",
                 entry["CatalogId"]
             );
+            for member in ["CatalogIdentifier", "DatabaseId"] {
+                assert!(
+                    entry.get(member).is_some_and(|held| !held.is_null()),
+                    "case {case}: {name} must carry {member}, got {entry:?}"
+                );
+            }
             for member in [
-                "CatalogIdentifier",
-                "DatabaseId",
                 "Description",
                 "LocationUri",
                 "Parameters",

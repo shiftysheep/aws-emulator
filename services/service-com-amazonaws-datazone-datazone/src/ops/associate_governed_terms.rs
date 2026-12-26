@@ -9,10 +9,10 @@
 //! A governed term is an entry of a RESTRICTED glossary, and the association is held on the
 //! ASSET rather than on one of its revisions, by the rules
 //! [`crate::state::governed_terms_after_association`] states; everything about which terms
-//! may be associated, and how many, lives there, so `DisassociateGovernedTerms` and every
-//! report of an asset read the same rule. The call is a UNION, so repeating it leaves the
-//! asset exactly as the first one did, and the terms it writes are read back through
-//! `GetAsset` and through the asset's catalog record.
+//! may be associated, how many, and which refusal each case is due lives there, so
+//! `DisassociateGovernedTerms` and every report of an asset read the same rule. The call is a
+//! UNION, so repeating it leaves the asset exactly as the first one did, and the terms it
+//! writes are read back through `GetAsset` and through the asset's catalog record.
 //!
 //! ## Shape of an operation
 //!
@@ -155,8 +155,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            governed_terms_after_association, not_permitted_message, now_ms,
-            transfer_in_progress_message, GovernedTermRefusal, ResourceKind,
+            designation_policy_denied_message, governed_terms_after_association,
+            not_permitted_message, now_ms, transfer_in_progress_message, GovernedTermRefusal,
+            ResourceKind,
         };
 
         // `entityType` targets an enum SHAPE, whose member set the request walk does not
@@ -243,6 +244,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: ResourceKind::GlossaryTerm.not_found_message(),
                     },
                 )
+            }
+            // A term outside the restricted vocabulary is not this caller's to attach: the
+            // decision belongs to the designation policy, so it is a DENIAL rather than bad
+            // input (`crate::state::designation_policy_denied_message`).
+            GovernedTermRefusal::NotPermitted => {
+                AssociateGovernedTermsErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: designation_policy_denied_message(Self::NAME),
+                })
             }
             GovernedTermRefusal::Invalid(message) => {
                 AssociateGovernedTermsErrorModeled::ValidationException(ValidationException {

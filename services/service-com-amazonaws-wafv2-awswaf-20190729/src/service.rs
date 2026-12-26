@@ -345,11 +345,14 @@ macro_rules! gate_optional_scope {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         // The table every request this service serves is routed through: each row records
         // its call as a management event of the account and names the request its answer
         // answered ([`management_events`]), and the kind beside each row — `reports` for an
@@ -361,8 +364,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // judgement about the same member whichever operation was called. The two
         // operations that take a `Scope` and are NOT here are named in
         // [`scope_gate`]'s own docs: `CreateWebACL`, which mints into a namespace
-        // rather than resolving in one, and `GetTopPathStatisticsByTraffic`, whose
-        // target is an ARN judged against the scope ahead of this precondition.
+        // rather than resolving in one, and `GetEvent` and
+        // `GetTopPathStatisticsByTraffic`, whose targets are ARNs judged against the
+        // scope ahead of this precondition.
         //
         // The ones that also address their target by a reference WAF resolves ahead of
         // the request boundary are wired with that judgement beside the scope, below.
@@ -410,8 +414,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
             delete_web_acl::DeleteWebACL => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            get_event::GetEvent => reports =>
-                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             get_ip_set::GetIPSet => reports =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
             get_managed_rule_set::GetManagedRuleSet => reports =>
@@ -453,10 +455,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         );
         // The operations that address a resource with NO namespace to judge beside it:
         // an ARN carries its own namespace, so the reference is the whole precondition.
-        // `GetTopPathStatisticsByTraffic` is here although it names a `Scope`, because
-        // its handler judges the ARN against that scope itself and then the scope
-        // against the endpoint — an order this gate leaves untouched by taking only the
-        // ARN's form.
+        // `GetEvent` and `GetTopPathStatisticsByTraffic` are here although they name a
+        // `Scope`, because each handler judges the ARN against that scope itself and then
+        // the scope against the endpoint — an order this gate leaves untouched by taking
+        // only the ARN's form.
         gate_reference!(
             audited,
             engine,
@@ -476,6 +478,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
             disassociate_web_acl::DisassociateWebACL => mutates =>
                 |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
+            get_event::GetEvent => reports =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             get_logging_configuration::GetLoggingConfiguration => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
             get_permission_policy::GetPermissionPolicy => reports =>

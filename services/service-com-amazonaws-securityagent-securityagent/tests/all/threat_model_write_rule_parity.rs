@@ -31,7 +31,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::MAX_THREAT_MODEL_TITLE_LENGTH;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{call, emulator, member, ok, threat_model_title, Answer};
+use crate::support::{
+    assets_as_reported, call, emulator, member, ok, threat_model_title, Answer,
+};
 
 /// The IAM role the agent space of this suite associates with itself
 /// (`AWSResources$iamRoles`), and so the role a threat model created in it may run as.
@@ -395,6 +397,11 @@ async fn the_analysable_input_rule_is_the_same_on_create_and_on_update() {
             &json!({
                 "agentSpaceId": agent_space_id,
                 "threatModelId": threat_model_id,
+                // The role goes on BOTH requests, so the two differ only in which operation
+                // they drive: a write that supplies documents names the role the agent reads
+                // them under (`tests/all/threat_model_documents_need_a_service_role.rs` owns
+                // that rule), which the create carries by declaring `serviceRole` required.
+                "serviceRole": LISTED_ROLE,
                 "assets": assets.clone(),
                 "scopeDocs": scope_docs.clone(),
             }),
@@ -413,7 +420,7 @@ async fn the_analysable_input_rule_is_the_same_on_create_and_on_update() {
             let after = stored_record(&router, &agent_space_id, &threat_model_id, case).await;
             assert_eq!(
                 after.get("assets"),
-                Some(&assets),
+                Some(&assets_as_reported(Some(&assets))),
                 "case {case:?}: expected the stored record to hold the assets the update \
                  wrote, got {after}"
             );

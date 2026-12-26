@@ -8,22 +8,22 @@
 //! callback was configured with closes — so neither the function's `Timeout` nor this host's
 //! ceiling on one run is spent by that wait: the execution stays `RUNNING` while the callback
 //! is open however long that is, the waiting handler receives what a client sends to it (or is
-//! told the window closed), and the invocation record the execution's completion owes reaches
-//! the destination its asynchronous-invocation configuration names
-//! (`DestinationConfig$OnSuccess` for an execution that succeeded, `$OnFailure` for one that
-//! failed).
+//! told the window closed), and the outcome is reported by the EXECUTION itself. A durable
+//! function takes no asynchronous-invocation destination at all — a write that names one is
+//! refused, because what such a function's work came to is reported through its execution
+//! rather than through an invocation record — so the execution is where every row reads the
+//! outcome.
 //!
 //! Why it matters: a callback is signalled by something outside this emulator, on its own
 //! schedule. An execution whose wait is charged to the invocation's own span is cut off the
 //! moment that span is up, so the signal reaches a run that is already over: the execution ends
 //! in a failure nothing asked for, the handler's work after the wait never happens, and the
-//! client watching the destination for the outcome of its workflow is told nothing at all.
+//! client watching that execution for the outcome of its workflow is told nothing at all.
 //!
 //! The rows differ along what the rule generalises over: HOW the wait ends (a client that
-//! signals the callback, and a window that closes with nothing sent), which destination slot
-//! the completion is therefore delivered to, and the outcome the execution and the record
-//! report. Both rows configure a callback window LONGER than the function's own `Timeout`,
-//! which is the span the rule is about.
+//! signals the callback, and a window that closes with nothing sent) and the outcome the
+//! execution then reports. Both rows configure a callback window LONGER than the function's own
+//! `Timeout`, which is the span the rule is about.
 //!
 //! Each row also asserts the half the handler itself owns: the durable context HANDS the id it
 //! minted to the callable the handler gave `wait_for_callback`, which is how a handler carries
@@ -103,16 +103,16 @@ const FAILED: &str = "FAILED";
 /// (`smithy_query(query="shape",shape="EventType")`).
 const CALLBACK_STARTED: &str = "CallbackStarted";
 
-/// The `requestContext.condition` of the invocation record of a handler that RETURNED, and of
-/// an event whose attempts are spent — the documented conditions of a destination's record.
-const CONDITION_SUCCESS: &str = "Success";
-const CONDITION_RETRIES_EXHAUSTED: &str = "RetriesExhausted";
+/// The sentence a write that would give a DURABLE function an asynchronous-invocation
+/// destination is refused with: fixed text, with no variable part.
+const NO_DURABLE_DESTINATION: &str =
+    "You cannot add a destination configuration for a durable function.";
 
 /// The `MaximumRetryAttempts` every configuration below states: none, the floor of that
 /// member's own `@range(min: 0, max: 2)`, so each event has exactly one delivery attempt.
 const NO_RETRIES: i64 = 0;
 
-/// One row: how the wait ends, and what the execution and the record must then report.
+/// One row: how the wait ends, and what the execution must then report.
 struct Row {
     case: &'static str,
     /// The window the callback is configured with, in seconds.
@@ -121,8 +121,6 @@ struct Row {
     signalled: bool,
     /// The `ExecutionStatus` the execution must settle in.
     status: &'static str,
-    /// The `requestContext.condition` the record must report.
-    condition: &'static str,
 }
 
 /// The class the rule covers.
@@ -132,14 +130,12 @@ const ROWS: &[Row] = &[
         window: SIGNALLED_WINDOW,
         signalled: true,
         status: SUCCEEDED,
-        condition: CONDITION_SUCCESS,
     },
     Row {
         case: "a window that closes past the invocation's own span with nothing sent",
         window: CLOSING_WINDOW,
         signalled: false,
         status: FAILED,
-        condition: CONDITION_RETRIES_EXHAUSTED,
     },
 ];
 
@@ -260,12 +256,6 @@ async fn message_on(router: &MultiServiceRouter, case: &str, url: &str) -> Strin
     panic!("case {case:?}: expected a message on {url}, got none");
 }
 
-/// The invocation record on the destination queue, read as the JSON document it carries.
-async fn record_on(router: &MultiServiceRouter, case: &str, url: &str) -> Value {
-    let body = message_on(router, case, url).await;
-    serde_json::from_str(&body).unwrap_or(Value::String(body))
-}
-
 /// A .zip deployment package holding [`CALLBACK_HANDLER`] as the handler's module.
 fn package() -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
@@ -284,7 +274,10 @@ fn package() -> Vec<u8> {
 }
 
 /// A durable function running [`CALLBACK_HANDLER`], with the destination slots of its
-/// asynchronous-invocation configuration pointed at `destination`.
+/// asynchronous-invocation configuration asked for and REFUSED: a durable function takes no
+/// such destination, which is why every row reads the outcome off the execution itself. The
+/// destination named is a queue of this account, so the refusal is about the function being
+/// durable and not about the destination it names.
 async fn given_function(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -330,9 +323,16 @@ async fn given_function(
     .await;
     assert_eq!(
         configured.status,
-        200,
-        "case {case:?}: PutFunctionEventInvokeConfig answered {} {}",
+        400,
+        "case {case:?}: a durable function takes no destination, so \
+         PutFunctionEventInvokeConfig must refuse it, got {} {}",
         configured.status,
+        String::from_utf8_lossy(&configured.body)
+    );
+    assert_eq!(
+        configured.json()["message"].as_str(),
+        Some(NO_DURABLE_DESTINATION),
+        "case {case:?}: expected the durable destination refusal, got {}",
         String::from_utf8_lossy(&configured.body)
     );
 }
@@ -429,8 +429,7 @@ async fn callback_id(router: &MultiServiceRouter, case: &str, arn: &str) -> Stri
 
 /// RULE: a durable execution's wait for a callback is spent by neither the function's `Timeout`
 /// nor this host's ceiling on one run, so the execution stays running while the callback is
-/// open, the waiting handler receives what the wait came to, and the completion's invocation
-/// record reaches the destination the configuration names for that outcome.
+/// open and the waiting handler receives what the wait came to.
 #[tokio::test]
 async fn a_durable_execution_waits_for_its_callback_past_one_runs_own_span() {
     for (index, row) in ROWS.iter().enumerate() {
@@ -438,7 +437,10 @@ async fn a_durable_execution_waits_for_its_callback_past_one_runs_own_span() {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
         let function = format!("durable-callback-destination-{index}");
-        let (queue_url, queue_arn) =
+        // The queue a destination would have named, had a durable function taken one: it is a
+        // real queue of this account, so the refusal the put gets is about the function rather
+        // than about the destination.
+        let (_, queue_arn) =
             given_queue(&router, case, &format!("durable-callback-dest-{index}")).await;
         // The queue the HANDLER carries the callback id to, which is a resource of the
         // handler's own and no destination of Lambda's.
@@ -536,9 +538,11 @@ async fn a_durable_execution_waits_for_its_callback_past_one_runs_own_span() {
                 .unwrap_or(Value::Null);
             assert_eq!(
                 result,
-                json!({ "answered": sent_result() }),
-                "case {case:?}: expected the handler to receive what the client sent, got \
-                 {reported}"
+                // `Result` is a blob the service carries to the waiting handler unchanged, so
+                // what the handler received is the payload's own text.
+                json!({ "answered": sent_result().to_string() }),
+                "case {case:?}: expected the handler to receive the payload the client sent, \
+                 got {reported}"
             );
         } else {
             // The window closed, and the error the execution carries is the callback's own
@@ -550,23 +554,5 @@ async fn a_durable_execution_waits_for_its_callback_past_one_runs_own_span() {
                  got {reported}"
             );
         }
-
-        // ... and the completion the execution owes reaches the destination the configuration
-        // names, reporting the condition the outcome is.
-        let record = record_on(&router, case, &queue_url).await;
-        assert_eq!(
-            record["requestContext"]["condition"].as_str(),
-            Some(row.condition),
-            "case {case:?}: expected the record to report the condition {:?}, got {record}",
-            row.condition
-        );
-        let named = record["requestContext"]["functionArn"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            named.contains(&function),
-            "case {case:?}: expected the record to name the function it is of, got {record}"
-        );
     }
 }

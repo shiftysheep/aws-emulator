@@ -393,6 +393,11 @@ async fn the_audio_one_request_asks_for_is_bounded() {
 /// their response may suggest otherwise, so this is asserted rather than left to a doc
 /// comment — and the formats that DO carry speech are asserted beside them, so the two
 /// classes cannot drift into each other.
+///
+/// What the two streams DO carry of the speech is what it SAYS, in their container's own
+/// metadata rather than in samples they do not keep
+/// (`service_common::spoken_audio::speech_metadata`), which is why each of them opens with
+/// that container's header here.
 #[tokio::test]
 async fn the_two_formats_without_an_encoder_carry_silence() {
     let polly = Polly::new();
@@ -409,16 +414,28 @@ async fn the_two_formats_without_an_encoder_carry_silence() {
         ),
     )
     .await;
-    assert_eq!(mp3[0], 0xFF, "an MPEG frame starts with the sync byte");
+    // The stream opens with the ID3v2 tag declaring what the speech says, and the MPEG
+    // frames follow it: the signal inside those frames is what this row is about.
+    assert_eq!(
+        &mp3[..3],
+        b"ID3",
+        "the stream opens with its metadata tag, got {:?}",
+        &mp3[..3]
+    );
+    let frames_at = mp3
+        .windows(2)
+        .position(|window| window[0] == 0xFF && window[1] & 0xE0 == 0xE0)
+        .expect("the stream carries MPEG frames behind its tag");
+    let frames = &mp3[frames_at..];
     // Four bytes in every frame are its header; everything else is main data, and the
     // main data of a silent stream is zero, so nearly the whole payload is zero bytes.
-    let zero_bytes = mp3.iter().filter(|byte| **byte == 0).count();
+    let zero_bytes = frames.iter().filter(|byte| **byte == 0).count();
     assert!(
-        zero_bytes * 10 > mp3.len() * 9,
+        zero_bytes * 10 > frames.len() * 9,
         "the mp3 payload is framing around silence, so almost every byte is zero: {} of \
          {} bytes",
         zero_bytes,
-        mp3.len()
+        frames.len()
     );
     // ogg_opus: the pages are real and name the codec, and every audio packet is the
     // one-byte "no transmission" packet, so the stream is far smaller than the speech it
@@ -607,7 +624,8 @@ async fn every_format_carries_the_same_utterance() {
         ("pcm", "audio/pcm", None),
         ("mulaw", "audio/mulaw", None),
         ("alaw", "audio/alaw", None),
-        ("mp3", "audio/mpeg", Some(&[0xFF])),
+        // The ID3v2 tag carrying what the speech says, ahead of the MPEG frames.
+        ("mp3", "audio/mpeg", Some(b"ID3")),
         ("ogg_vorbis", "audio/ogg", Some(b"OggS")),
         ("ogg_opus", "audio/ogg", Some(b"OggS")),
     ];

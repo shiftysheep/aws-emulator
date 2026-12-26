@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListWorkloadIdentityProviders
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListWorkloadIdentityProviders`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListWorkloadIdentityProviders::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one page of the workload identity providers the collection `ResourceScope` names
+//! holds — the ARN, name, id, scope, scheme, domain, description and creation instant
+//! `CreateWorkloadIdentityProvider` persisted for each — in the collection's own key order,
+//! with the `Marker` a caller resumes the next page from. A reporting operation — nothing is
+//! written.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +160,148 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListWorkloadIdentityProviders` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListWorkloadIdentityProvidersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListWorkloadIdentityProviders"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListWorkloadIdentityProvidersErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "ACCOUNT lists the providers in your account and ORGANIZATION lists the providers in
+        // your organization. If you do not include this parameter, it defaults to ACCOUNT"
+        // (`$ResourceScope`) — the same default the create resolves, so the listing reports
+        // the collection a create with the same scope writes into.
+        let resource_scope = input.resource_scope.clone().unwrap_or_else(|| {
+            crate::state::WORKLOAD_IDENTITY_SCOPE_ACCOUNT.to_string()
+        });
+
+        // `maxItemsType` is range 1..1000 and the boundary validator has already refused
+        // anything outside it, so the only choice left here is the default for an absent
+        // `MaxItems`. `.max(1)` is what makes the cast lossless.
+        let page_size = input
+            .max_items
+            .unwrap_or(crate::state::DEFAULT_MAX_ITEMS)
+            .max(1) as usize;
+
+        // A read: it reports the providers the collection holds and writes nothing.
+        let store = state.lock();
+
+        // The providers live in the collection `ResourceScope` names, and that collection
+        // fills the account segment of every ARN in it — so it is resolved BEFORE anything is
+        // paged or decided. An ORGANIZATION-scoped listing addresses a collection only where
+        // the account's organization owns IAM resources
+        // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::organization_level_resources_collection`),
+        // the one reading of that scope this crate holds; otherwise the parameter names a
+        // collection the account has none of, which is "an invalid or out-of-range value …
+        // supplied for an input parameter", exactly as it is on the create.
+        let collection = if resource_scope == crate::state::WORKLOAD_IDENTITY_SCOPE_ORGANIZATION {
+            match store.organization_level_resources_collection() {
+                Ok(organization_id) => organization_id.to_string(),
+                Err(message) => {
+                    return Err(
+                        ListWorkloadIdentityProvidersErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(message.to_string()),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        } else {
+            ::engine::emulator_account_id().to_string()
+        };
+        // Every provider of the collection is held under an ARN opening on this prefix, which
+        // the ARN of a provider with no name at all IS — so the collection is a contiguous run
+        // of the provider map's key order (`crate::state::workload_identity_provider_arn`).
+        let collection_prefix = crate::state::workload_identity_provider_arn(&collection, "");
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before any provider is reported, so a caller that may not list the collection learns
+        // that it may not rather than which providers it holds. The resource the decision is
+        // made on is the collection this request addresses — the prefix every provider in it
+        // is named under.
+        crate::state::authorization::authorize(
+            &store,
+            ctx,
+            crate::state::authorization::LIST_WORKLOAD_IDENTITY_PROVIDERS,
+            &collection_prefix,
+        )?;
+
+        // The page resumes strictly after the POSITION in the collection's key order that the
+        // marker names, exactly as every other list operation in this service does
+        // (`crate::ops::list_users`), so a token this service's encoding cannot have produced
+        // is refused rather than silently read as "start from the beginning". The scope the
+        // token is read under carries the COLLECTION, so a marker issued while paging one
+        // collection names no position in the other. The refusal carries the pagination
+        // layer's one sentence (`crate::state::INVALID_MARKER`) under this operation's own
+        // modelled invalid-input error, as the other listings that model one answer it.
+        let marker_scope = crate::state::workload_identity_providers_marker_scope(&collection);
+        let resume_after = match &input.marker {
+            Some(marker) => match crate::state::decode_marker(&marker_scope, marker) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(
+                        ListWorkloadIdentityProvidersErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(crate::state::INVALID_MARKER.to_string()),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            },
+            None => None,
+        };
+
+        let start = match resume_after.as_deref() {
+            Some(key) if key > collection_prefix.as_str() => ::std::ops::Bound::Excluded(key),
+            _ => ::std::ops::Bound::Included(collection_prefix.as_str()),
+        };
+        let tail = store
+            .workload_identity_providers
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded));
+
+        let mut workload_identity_providers = Vec::new();
+        let mut is_truncated = false;
+        let mut last_key = None;
+        for (arn, held) in tail {
+            // The run of the key order this collection occupies ends at the first key named
+            // under another collection, so another collection's providers are never reported.
+            if !arn.starts_with(collection_prefix.as_str()) {
+                break;
+            }
+            if workload_identity_providers.len() == page_size {
+                // There is at least one more provider in the collection, so the caller needs
+                // another page to see it.
+                is_truncated = true;
+                break;
+            }
+            // The entry reports the SAME record `GetWorkloadIdentityProvider` reports
+            // (`crate::state::WorkloadIdentityProviderRecord::list_entry`), so a listed
+            // provider and a read of it cannot disagree.
+            workload_identity_providers.push(held.list_entry(arn));
+            last_key = Some(arn.clone());
+        }
+
+        // "A list of providers. The list is empty when the collection holds no provider"
+        // (`$WorkloadIdentityProviders`), so a collection holding none is reported as the
+        // empty list rather than with the element withheld. A `Marker` is handed out only
+        // when a provider is left over.
+        Ok(ListWorkloadIdentityProvidersOutput {
+            workload_identity_providers,
+            is_truncated,
+            marker: is_truncated
+                .then(|| {
+                    last_key
+                        .as_deref()
+                        .map(|key| crate::state::encode_marker(&marker_scope, key))
+                })
+                .flatten(),
+        })
     }
 }

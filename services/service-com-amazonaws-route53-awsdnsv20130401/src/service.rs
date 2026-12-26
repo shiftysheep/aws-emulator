@@ -368,7 +368,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     envelope: envelope::ErrorEnvelope<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -379,7 +379,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// answers a DNS message with, are this service's own, and a component of another crate that
     /// CARRIES such a query reads them out of that register rather than holding a copy of the
     /// zones.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::authoritative_dns::register_as_the_authoritative_dns(&*engine);
         Self {
             entry: envelope::Route53Definition::new(Arc::clone(&engine)),

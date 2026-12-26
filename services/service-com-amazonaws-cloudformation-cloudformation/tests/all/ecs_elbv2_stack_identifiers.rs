@@ -243,23 +243,31 @@ fn holds(expected: &Expect, actual: &str, values: &BTreeMap<String, String>) -> 
 /// announces the names it publishes in.
 const LOOPBACK_ZONE: &str = "localhost";
 
-/// Whether `value` is an address a client on THIS machine dials as it stands: a `host:port`
-/// whose host it resolves to the interface the core binds its listeners on — an address of
-/// that interface, or a name in the zone RFC 6761 reserves for it — carrying the port the
-/// listener answers at.
+/// Whether `value` is a value a client on THIS machine reaches the resource by: either a
+/// `host:port` whose host it resolves to the interface the core binds its listeners on —
+/// carrying the port the listener answers at — or a NAME in the zone RFC 6761 reserves for that
+/// interface, which this emulator's own resolvers answer with the resource's addresses and which
+/// therefore carries no port of its own. A load balancer every client of which is one inside the
+/// emulated network publishes the second form (`LoadBalancer$DNSName`, "the public DNS name of
+/// the load balancer"), and one reached from outside this process the first; neither is ever a
+/// host in a zone Amazon Web Services publishes its own endpoints in.
 fn dialable_authority(value: &str) -> bool {
-    let Some((host, port)) = value.rsplit_once(':') else {
-        return false;
+    let (host, port) = match value.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (value, None),
     };
-    if !port.parse::<u16>().is_ok_and(|port| port > 0) {
-        return false;
+    if let Some(port) = port {
+        if !port.parse::<u16>().is_ok_and(|port| port > 0) {
+            return false;
+        }
     }
     let host = host
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        return address.is_loopback();
+        // An address literal names no resource of its own, so it is reached on a port.
+        return port.is_some() && address.is_loopback();
     }
     host == LOOPBACK_ZONE || host.ends_with(&format!(".{LOOPBACK_ZONE}"))
 }
@@ -267,8 +275,9 @@ fn dialable_authority(value: &str) -> bool {
 /// The form `expected` describes, for an assertion message.
 fn described(expected: &Expect, values: &BTreeMap<String, String>) -> String {
     if expected.address {
-        return "the address this emulator serves it at, on the port of the listener it opened \
-                for it"
+        return "a value a client on this machine reaches it by: the address this emulator serves \
+                it at, on the port of the listener it opened for it, or a name this emulator's \
+                own resolvers answer for it"
             .to_string();
     }
     let embedded = expected

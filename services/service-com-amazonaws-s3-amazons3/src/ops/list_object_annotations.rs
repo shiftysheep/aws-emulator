@@ -311,10 +311,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) if !token.is_empty() => Some(
                 crate::state::decode_continuation_token(&page_tokens, LISTING, &scope, token)
                     .ok_or_else(|| {
-                        crate::scaffolded::Scaffolded::unmodeled(
-                            crate::state::INVALID_ARGUMENT_CODE,
-                            crate::state::INVALID_ARGUMENT_STATUS,
-                            "The continuation token provided is incorrect",
+                        // Named by the parameter it arrived on
+                        // ([`crate::state::CONTINUATION_TOKEN_ARGUMENT`]), beside the one
+                        // sentence every listing of this service states for a token it did not
+                        // issue: the message says nothing about the token, so the
+                        // `<ArgumentName>` is the only part of the document naming what the
+                        // caller must fix.
+                        crate::scaffolded::Scaffolded::invalid_argument(
+                            crate::state::CONTINUATION_TOKEN_ARGUMENT,
+                            None,
+                            crate::state::INVALID_CONTINUATION_TOKEN_MESSAGE,
                         )
                     })?,
             ),

@@ -13,10 +13,11 @@
 //! leaves no web ACL in `ListWebACLs`, and a refused update leaves the stored document and
 //! its `LockToken` exactly as they were.
 //!
-//! The rows span the whole `AssociatedResourceType` vocabulary in both namespaces, and both
-//! maps the setting carries — the body-inspection limit `RequestBody` keys and the challenge
-//! SDK injection `ChallengeJavascriptSdkInjection` keys, which "you can configure only for
-//! CloudFront distributions, using the `CLOUDFRONT` map key".
+//! The rows span the whole `AssociatedResourceType` vocabulary in both namespaces. The
+//! sibling map the setting carries — the challenge SDK injection
+//! `ChallengeJavascriptSdkInjection` keys — is restricted further than this coverage, to
+//! the one global resource type and the global namespace alone, so it is read by the
+//! sibling suite `crate::challenge_sdk_injection_qualifying_rule` instead.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::ops::types::ASSOCIATED_RESOURCE_TYPE_VALUES;
@@ -38,11 +39,8 @@ fn covering_scope(resource_type: &str) -> &'static str {
 }
 
 /// The `AssociationConfig` one row submits: the body-inspection limit keyed for
-/// `resource_type`, or the challenge-SDK injection keyed for it.
-fn association_config(resource_type: &str, injection: bool) -> Value {
-    if injection {
-        return json!({ "ChallengeJavascriptSdkInjection": { resource_type: {} } });
-    }
+/// `resource_type`.
+fn association_config(resource_type: &str) -> Value {
     json!({ "RequestBody": { resource_type: { "DefaultSizeInspectionLimit": "KB_64" } } })
 }
 
@@ -67,72 +65,70 @@ async fn listed(waf: &Waf, scope: &str) -> Vec<String> {
 #[tokio::test]
 async fn a_create_admits_an_association_config_only_in_the_scope_that_covers_its_type() {
     for (row, resource_type) in RESOURCE_TYPES.iter().enumerate() {
-        for injection in [false, true] {
-            for scope in ["CLOUDFRONT", "REGIONAL"] {
-                let waf = Waf::new();
-                let name = format!("assoc-config-{row}-{scope}-{injection}");
-                let covered = scope == covering_scope(resource_type);
-                let admitted = covered;
-                let body = json!({
-                    "Name": &name,
-                    "Scope": scope,
-                    "DefaultAction": { "Allow": {} },
-                    "VisibilityConfig": visibility(&name),
-                    "AssociationConfig": association_config(resource_type, injection),
-                });
-                let case = format!("{scope}/{resource_type}/injection={injection}");
-                if admitted {
-                    let created = waf.ok("CreateWebACL", body).await;
-                    let id = created["Summary"]["Id"].as_str().unwrap_or_default();
-                    assert!(
-                        !id.is_empty(),
-                        "case {case:?}: expected the created web ACL's id, got {created}"
-                    );
-                    let read = waf
-                        .ok(
-                            "GetWebACL",
-                            json!({ "Name": &name, "Id": id, "Scope": scope }),
-                        )
-                        .await;
-                    assert_eq!(
-                        read["WebACL"]["AssociationConfig"],
-                        association_config(resource_type, injection),
-                        "case {case:?}: expected the setting read back, got {read}"
-                    );
-                    continue;
-                }
-                let (status, answered) = waf.call("CreateWebACL", body).await;
-                assert_eq!(
-                    status, 400,
-                    "case {case:?}: expected HTTP 400, got {status} with {answered}"
-                );
-                assert_eq!(
-                    answered["__type"].as_str().unwrap_or_default(),
-                    "WAFInvalidParameterException",
-                    "case {case:?}: expected WAFInvalidParameterException, got {answered}"
-                );
-                assert_eq!(
-                    (
-                        answered["Field"].as_str(),
-                        answered["Parameter"].as_str(),
-                    ),
-                    (Some("SCOPE_VALUE"), Some(scope)),
-                    "case {case:?}: expected the scope reported under SCOPE_VALUE, got \
-                     {answered}"
-                );
-                let message = answered["message"].as_str().unwrap_or_default();
-                let tail = format!(", field: SCOPE_VALUE, parameter: {scope}");
+        for scope in ["CLOUDFRONT", "REGIONAL"] {
+            let waf = Waf::new();
+            let name = format!("assoc-config-{row}-{scope}");
+            let covered = scope == covering_scope(resource_type);
+            let admitted = covered;
+            let body = json!({
+                "Name": &name,
+                "Scope": scope,
+                "DefaultAction": { "Allow": {} },
+                "VisibilityConfig": visibility(&name),
+                "AssociationConfig": association_config(resource_type),
+            });
+            let case = format!("{scope}/{resource_type}");
+            if admitted {
+                let created = waf.ok("CreateWebACL", body).await;
+                let id = created["Summary"]["Id"].as_str().unwrap_or_default();
                 assert!(
-                    message.starts_with("Error reason: ") && message.ends_with(&tail),
-                    "case {case:?}: expected a message ending {tail:?}, got {message:?}"
+                    !id.is_empty(),
+                    "case {case:?}: expected the created web ACL's id, got {created}"
                 );
-                // The refused create wrote nothing: no listing shows the name it asked for.
-                let names = listed(&waf, scope).await;
-                assert!(
-                    !names.contains(&name),
-                    "case {case:?}: expected no web ACL named {name:?}, got {names:?}"
+                let read = waf
+                    .ok(
+                        "GetWebACL",
+                        json!({ "Name": &name, "Id": id, "Scope": scope }),
+                    )
+                    .await;
+                assert_eq!(
+                    read["WebACL"]["AssociationConfig"],
+                    association_config(resource_type),
+                    "case {case:?}: expected the setting read back, got {read}"
                 );
+                continue;
             }
+            let (status, answered) = waf.call("CreateWebACL", body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with {answered}"
+            );
+            assert_eq!(
+                answered["__type"].as_str().unwrap_or_default(),
+                "WAFInvalidParameterException",
+                "case {case:?}: expected WAFInvalidParameterException, got {answered}"
+            );
+            assert_eq!(
+                (
+                    answered["Field"].as_str(),
+                    answered["Parameter"].as_str(),
+                ),
+                (Some("SCOPE_VALUE"), Some(scope)),
+                "case {case:?}: expected the scope reported under SCOPE_VALUE, got \
+                 {answered}"
+            );
+            let message = answered["message"].as_str().unwrap_or_default();
+            let tail = format!(", field: SCOPE_VALUE, parameter: {scope}");
+            assert!(
+                message.starts_with("Error reason: ") && message.ends_with(&tail),
+                "case {case:?}: expected a message ending {tail:?}, got {message:?}"
+            );
+            // The refused create wrote nothing: no listing shows the name it asked for.
+            let names = listed(&waf, scope).await;
+            assert!(
+                !names.contains(&name),
+                "case {case:?}: expected no web ACL named {name:?}, got {names:?}"
+            );
         }
     }
 }
@@ -183,7 +179,7 @@ async fn an_update_admits_an_association_config_only_in_the_scope_that_covers_it
             "LockToken": &lock_token,
             "DefaultAction": { "Allow": {} },
             "VisibilityConfig": visibility(&name),
-            "AssociationConfig": association_config(resource_type, false),
+            "AssociationConfig": association_config(resource_type),
         });
         if *admitted {
             let answered = waf.ok("UpdateWebACL", update).await;

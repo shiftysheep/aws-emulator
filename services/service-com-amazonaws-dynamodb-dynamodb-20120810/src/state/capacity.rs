@@ -11,11 +11,6 @@
 
 use super::*;
 
-/// The one second of its rate a resource holds from the instant it comes into being: the
-/// second it was created in is a second its provisioning paid for
-/// ([`CapacityBudget::accrued_since`] says why that is where the credit is counted from).
-const FIRST_SECOND: Duration = Duration::from_secs(1);
-
 /// What is left of the capacity a PROVISIONED table is provisioned for, and when that
 /// figure was last advanced.
 ///
@@ -31,33 +26,33 @@ const FIRST_SECOND: Duration = Duration::from_secs(1);
 /// refilled is derived from the clock when the next write asks for it.
 #[derive(Debug, Clone)]
 pub struct CapacityBudget {
-    /// What was left at [`Self::measured_at`], or `None` for a budget that has been idle
-    /// for its whole window and so holds the ceiling, whatever rate is in force by the
-    /// time it is first spent from.
+    /// What was left at [`Self::measured_at`], or `None` for a budget nothing has been spent
+    /// from, which holds the ceiling, whatever rate is in force by the time it first is
+    /// ([`Self::new`]).
     remaining: Option<f64>,
     /// When `remaining` was measured.
     measured_at: SystemTime,
 }
 
 impl CapacityBudget {
-    /// The budget of something that has gone the WHOLE window without consuming anything:
-    /// it holds the whole allowance its rate accumulates, whatever rate is in force by the
-    /// time it is first spent from.
+    /// The budget of something that has CONSUMED NOTHING: it holds the whole allowance its
+    /// rate accumulates, whatever rate is in force by the time it is first spent from.
     ///
     /// What a burst draws on is capacity that WENT UNUSED — "DynamoDB currently retains up
     /// to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB Developer
-    /// Guide, "Using burst capacity effectively") — so something that left every unit of the
-    /// window unused has the whole [`BURST_CAPACITY_WINDOW`] worth of it standing behind its
-    /// next request.
+    /// Guide, "Using burst capacity effectively") — and a resource nothing has consumed from
+    /// has used none of what it is provisioned for, so the whole [`BURST_CAPACITY_WINDOW`]
+    /// worth of its rate stands behind its next request. The credit is a RESERVOIR the
+    /// resource holds and traffic draws down, not an allowance it earns by existing: a table
+    /// created a moment ago and one idle for an hour both open with it, which is what makes a
+    /// short run against a freshly created or idle provisioned table admitted as a burst far
+    /// past the rate, and the run offered straight after it — which meets only what the rate
+    /// has refilled since — admitted far less freely.
     ///
-    /// That is what a per-key budget minted on the first request that addresses that key
+    /// That is also what a per-key budget minted on the first request that addresses that key
     /// starts from: the ceiling behind a partition key is the storage layer's own rate, stated
-    /// per second, and a key nothing has written to has let every second of its window go by
-    /// unused ([`KeyWriteBudgets`]).
-    ///
-    /// A resource that has only just COME INTO BEING is the other case: the seconds before it
-    /// existed provisioned no capacity for it to leave unused, so its credit is what has
-    /// accrued since ([`Self::accrued_since`]).
+    /// per second, and a key nothing has written to has consumed none of it
+    /// ([`KeyWriteBudgets`]).
     ///
     /// `now` is when that figure stands; it is what the refill below is counted from once
     /// something has been spent.
@@ -65,38 +60,6 @@ impl CapacityBudget {
         Self {
             remaining: None,
             measured_at: now,
-        }
-    }
-
-    /// The budget of a resource that CAME INTO BEING at `start` and has consumed nothing
-    /// since: it holds what has gone unused since that instant, which is its rate over the
-    /// time it has existed and never more than the whole window
-    /// ([`CapacityBudget::available`]).
-    ///
-    /// What a burst draws on is capacity that WENT UNUSED — "DynamoDB currently retains up
-    /// to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB Developer
-    /// Guide, "Using burst capacity effectively") — and the capacity of a second before the
-    /// resource existed was never provisioned at all, so it is not credit that went unused:
-    /// a resource holds its rate over its own age, and only one that has gone a whole window
-    /// without consuming anything holds the whole allowance ([`Self::new`]).
-    ///
-    /// It is still a BURST: the credit accumulates over the resource's life whether or not
-    /// anything asks for it, so a run arriving on an idle resource is served far past the
-    /// rate over the time the run takes, and what it consumes is reported as such. What it
-    /// is not is unbounded: a run longer than the credit behind it is served in part and
-    /// refused past that.
-    ///
-    /// The SECOND the resource came into being is one its provisioning paid for, so the credit
-    /// is counted from the start of that second rather than from the instant inside it: a
-    /// table is provisioned for its rate per second from the moment it exists, so the write a
-    /// client makes as soon as the create is answered is served out of that first second
-    /// ([`Self::has_capacity`] is what that credit then admits).
-    pub fn accrued_since(start: SystemTime) -> Self {
-        Self {
-            remaining: Some(0.0),
-            measured_at: start
-                .checked_sub(FIRST_SECOND)
-                .unwrap_or(start),
         }
     }
 
@@ -279,34 +242,27 @@ pub fn burst_ceiling(units_per_second: i64, window: Duration) -> f64 {
 }
 
 /// How far AHEAD of its own refill a table lends for a single write of `units` larger than one
-/// second of its rate ([`draw_past_the_rate`]): a burst window's worth of that rate, and never
-/// less than the one draw being admitted.
+/// second of its rate ([`draw_past_the_rate`]): that ONE draw, and nothing beyond it.
 ///
-/// Such a draw is the one case the accrued credit cannot decide. What a budget holds is the
-/// capacity that WENT UNUSED, accumulated over the time the table has existed
-/// ([`CapacityBudget::accrued_since`]), so a table seconds old holds seconds of its rate — and
-/// refusing a write larger than that would mean an item of that size could not be written to a
-/// freshly created table at all, which is exactly where a client writes its first large item.
-/// It is therefore served while the table has not already lent this much ahead of its refill,
-/// and charged the units it consumed, which leaves the budget in deficit by them
-/// ([`CapacityBudget::take_borrowing`]). So a stream of such writes is served while that lending
-/// lasts and refused from then on until the rate has paid it back, which holds the sustained
-/// rate to the rate the table is provisioned for.
+/// Such a draw is the one case the banked credit cannot decide. The capacity a table is
+/// provisioned for is "the maximum amount of capacity that an application can consume from a
+/// table" per SECOND (Developer Guide, "Read/write capacity mode") — a sustained rate, not a
+/// ceiling on one request — so no single legal request is refused for its SIZE, and one legal
+/// write of a large item (up to the documented 400 KB, charged twice over on the transactional
+/// surfaces) costs a table provisioned for a few units a second more than its whole window of
+/// credit could ever hold ([`CapacityBudget::new`]). Refusing it would mean an item of that
+/// size could not be written to such a table at all, which is exactly where a client writes its
+/// first large item.
 ///
-/// WHY THE DRAW ITSELF IS A FLOOR under the window's worth. The capacity a table is provisioned
-/// for is "the maximum amount of capacity that an application can consume from a table" per
-/// SECOND (Developer Guide, "Read/write capacity mode") — a sustained rate, not a ceiling on one
-/// request — so no single legal request is refused for its SIZE. A table provisioned for a few
-/// units a second accrues less over the whole window than one legal write of a large item costs
-/// (an item of up to the documented 400 KB, charged twice over on the transactional surfaces),
-/// so a window's worth on its own would leave such a table in a deficit deeper than its own
-/// allowance after one such write and refuse everything larger than its rate from then on — a
-/// request a caller could never get through rather than one it is sending too fast. Lending one
-/// draw at a time instead means a table runs at most one such write ahead of its refill: the
-/// write that arrives on a table that has not yet been lent one is served and charged what it
-/// consumed, and the next one of its size waits for the rate to pay the first back.
-pub fn table_lending_allowance(units_per_second: i64, units: f64) -> f64 {
-    burst_ceiling(units_per_second, BURST_CAPACITY_WINDOW).max(units)
+/// It is therefore served while the table is not ALREADY lent one such write ahead of its
+/// refill, and charged the units it consumed, which leaves the budget in deficit by them
+/// ([`CapacityBudget::take_borrowing`]). So the write that arrives on a table whose credit has
+/// not yet run out is served and charged what it consumed, and the next one of its size waits
+/// for the rate to pay the first back — which holds the sustained rate to the rate the table is
+/// provisioned for, and keeps the burst window the ceiling on what any run can absorb, since
+/// the lending adds one draw to it rather than a window of its own.
+pub fn table_lending_allowance(units: f64) -> f64 {
+    units
 }
 
 /// Whether ONE draw of `units` asks for more capacity than a rate of `units_per_second`

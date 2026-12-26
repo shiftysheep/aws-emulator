@@ -9,10 +9,11 @@
 //! A pure read: application providers are AWS-owned (the modelled
 //! `ApplicationProviderArn` pins the owner segment to the literal `aws`) and this
 //! service models no operation that creates, updates or deletes one, so the catalog is
-//! fixed and this handler writes nothing. Each entry's `DisplayData$IconUrl` is the signed
-//! address on THIS emulator's base URL at which it serves that entry's icon
-//! (`crate::state::provider_icon_url`, served by `crate::service::provider_icon`), so a portal
-//! that renders the page fetches every tile from the endpoint it is already talking to.
+//! fixed and this handler writes nothing. Each entry's `DisplayData$IconUrl` is the plain,
+//! unsigned address on the endpoint this emulator is published on at which it serves that
+//! entry's icon (`crate::state::provider_icon_url`, served by
+//! `crate::service::provider_icon`), so a portal that renders the page fetches every tile from
+//! the endpoint it is already talking to, at an address that does not change between reads.
 //! Reported in the catalog's OWN order — the order
 //! of a service-published catalog is the service's data, not something this read imposes
 //! — one PAGE at a time: at most the caller's `MaxResults`, or this service's default page
@@ -170,11 +171,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = &self.engine;
-        // The catalog is fixed, so this read writes nothing. One thing of the request does
+        // The catalog is fixed, so this read writes nothing. One thing of the environment does
         // reach an entry's display data: the address a portal fetches the entry's icon at is an
-        // address of THIS emulator (`crate::state::provider_icon_url`), signed through the
-        // emulator's own signer for the base URL it is reached on.
-        let signer = ctx.url_signer();
+        // address of THIS emulator (`crate::state::provider_icon_url`), on the endpoint it is
+        // published on, plain and unsigned so every read reports the same address.
+        let endpoint = ctx.endpoint();
 
         // A `NextToken` this service did not issue for THIS enumeration is a bad
         // request, not an empty page: answering an empty page would silently end a
@@ -197,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // data and is therefore stable across calls without this read sorting it.
         let catalog = crate::state::BUILT_IN_APPLICATION_PROVIDERS
             .iter()
-            .map(|provider| (provider.arn(), provider.to_shape(&signer)));
+            .map(|provider| (provider.arn(), provider.to_shape(&endpoint)));
 
         // Paged like every other enumeration of this service: at most the caller's
         // `MaxResults`, and at most the default page size when the caller named none, with

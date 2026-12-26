@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call below is signed for.
-const REGION: &str = "us-west-2";
+pub(super) const REGION: &str = "us-west-2";
 
 /// The bucket every run reads its input file from and writes its output files to, and the
 /// prefix those files are written under.
@@ -37,14 +37,28 @@ const OUTPUT_PREFIX: &str = "out/";
 
 /// The `source` and the three `detail-type`s a run announces under, spelled out here rather
 /// than taken from the implementation, so a wrong constant there cannot make this pass.
-const EVENT_SOURCE: &str = "aws.b2bi";
-const TRANSFORMATION_COMPLETED: &str = "Transformation Completed";
-const TRANSFORMATION_FAILED: &str = "Transformation Failed";
-const ACKNOWLEDGEMENT_COMPLETED: &str = "Acknowledgement Completed";
+pub(super) const EVENT_SOURCE: &str = "aws.b2bi";
+pub(super) const TRANSFORMATION_COMPLETED: &str = "Transformation Completed";
+pub(super) const TRANSFORMATION_FAILED: &str = "Transformation Failed";
+pub(super) const ACKNOWLEDGEMENT_COMPLETED: &str = "Acknowledgement Completed";
+
+/// The `detail` members an announcement is read through, spelled out here rather than taken
+/// from the implementation for the same reason.
+pub(super) const DETAIL_JOB_ID: &str = "/detail/transformer-job-id";
+pub(super) const DETAIL_INPUT_FILE: &str = "/detail/input-file-s3-attributes";
+pub(super) const DETAIL_INPUT_KEY: &str = "/detail/input-file-s3-attributes/object-key";
+pub(super) const DETAIL_OUTPUT_KEY: &str = "/detail/output-file-s3-attributes/object-key";
+pub(super) const DETAIL_ACK_KEY: &str = "/detail/ack-file-s3-attributes/object-key";
+pub(super) const DETAIL_VALIDATION_STATUS: &str = "/detail/validation-status";
+pub(super) const DETAIL_ACK_GENERATION_STATUS: &str = "/detail/ack-generation-status";
+pub(super) const DETAIL_ACK_X12_TYPE: &str = "/detail/ack-x12-type";
+pub(super) const DETAIL_SPLIT: &str = "/detail/split-attributes";
+pub(super) const DETAIL_FAILURE_CODE: &str = "/detail/failure-code";
+pub(super) const DETAIL_FAILURE_MESSAGE: &str = "/detail/failure-message";
 
 /// An X12 interchange holding ONE transaction set, and one holding three across two
 /// functional groups.
-const ONE_TRANSACTION: &str = "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       \
+pub(super) const ONE_TRANSACTION: &str = "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       \
                                *240101*1200*U*00401*000000001*0*P*>~\
                                GS*PO*SENDERAPP*RECEIVERAPP*20240101*1200*000000001*X*004010~\
                                ST*850*0001~BEG*00*SA*PO-1**20240101~SE*3*0001~\
@@ -60,12 +74,12 @@ const THREE_TRANSACTIONS: &str = "ISA*00*          *00*          *ZZ*SENDER     
                                   GE*1*000000003~IEA*2*000000002~";
 
 /// Content that is no interchange at all, which a run cannot transform.
-const UNPARSEABLE: &str = "this file holds no interchange at all";
+pub(super) const UNPARSEABLE: &str = "this file holds no interchange at all";
 
 /// How long an announcement is waited for before a row fails, and how long between two
 /// looks. Generous beside anything the emulator owes, and the wait is for the CONDITION.
-const DEADLINE: Duration = Duration::from_secs(60);
-const LOOK_AGAIN: Duration = Duration::from_millis(20);
+pub(super) const DEADLINE: Duration = Duration::from_secs(60);
+pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// One row: the file the run reads, how its transformer is configured, what the partnership
 /// asks to be acknowledged, and what the rule's queue must then hold.
@@ -87,6 +101,10 @@ struct Row {
     acknowledged: &'static [&'static str],
 }
 
+/// The `ack-x12-type` of each acknowledgment document, as an announcement names it.
+pub(super) const X12_997: &str = "X12_997";
+pub(super) const TA1: &str = "TA1";
+
 /// The table.
 const ROWS: &[Row] = &[
     Row {
@@ -97,7 +115,7 @@ const ROWS: &[Row] = &[
         acknowledgments: None,
         completions: 1,
         failure: false,
-        acknowledged: &["997", "TA1"],
+        acknowledged: &[X12_997, TA1],
     },
     Row {
         case: "a three-transaction file split by transaction set",
@@ -107,7 +125,7 @@ const ROWS: &[Row] = &[
         acknowledgments: None,
         completions: 3,
         failure: false,
-        acknowledged: &["997", "TA1"],
+        acknowledged: &[X12_997, TA1],
     },
     Row {
         case: "an input file that holds no interchange",
@@ -127,7 +145,7 @@ const ROWS: &[Row] = &[
         acknowledgments: Some(("GENERATE_ALL_SEGMENTS", "DO_NOT_GENERATE")),
         completions: 1,
         failure: false,
-        acknowledged: &["997"],
+        acknowledged: &[X12_997],
     },
     Row {
         case: "a partnership asking for neither acknowledgment",
@@ -142,7 +160,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// This service, Amazon S3, EventBridge and Amazon SQS on ONE engine.
-fn emulator() -> MultiServiceRouter {
+pub(super) fn emulator() -> MultiServiceRouter {
     let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -160,7 +178,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One request to the service `signing_name` serves; answers its status and body bytes.
-async fn send(
+pub(super) async fn send(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -189,7 +207,7 @@ async fn send(
 }
 
 /// One `X-Amz-Target` RPC operation that must succeed, as its parsed answer.
-async fn rpc(
+pub(super) async fn rpc(
     router: &MultiServiceRouter,
     case: &str,
     signing_name: &str,
@@ -221,10 +239,20 @@ async fn rpc(
 }
 
 /// One b2bi, EventBridge or Amazon SQS operation that must succeed.
-async fn b2bi(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub(super) async fn b2bi(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     rpc(router, case, "b2bi", "1.0", &format!("B2BI.{operation}"), body).await
 }
-async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub(super) async fn events(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     rpc(
         router,
         case,
@@ -235,7 +263,12 @@ async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: 
     )
     .await
 }
-async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub(super) async fn sqs(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     rpc(
         router,
         case,
@@ -249,7 +282,11 @@ async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: Val
 
 /// The queue `name`, granting `events.amazonaws.com` the `sqs:SendMessage` a rule's target is
 /// delivered by; answers its url and the ARN a target names it by.
-async fn given_queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
+pub(super) async fn given_queue(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> (String, String) {
     let created = sqs(router, case, "CreateQueue", json!({ "QueueName": name })).await;
     let url = created["QueueUrl"]
         .as_str()
@@ -282,7 +319,12 @@ async fn given_queue(router: &MultiServiceRouter, case: &str, name: &str) -> (St
 
 /// Collect envelopes off the queue at `url` until `wanted` have arrived or [`DEADLINE`]
 /// passes.
-async fn collect(router: &MultiServiceRouter, case: &str, url: &str, wanted: usize) -> Vec<Value> {
+pub(super) async fn collect(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    wanted: usize,
+) -> Vec<Value> {
     let started = Instant::now();
     let mut arrived: Vec<Value> = Vec::new();
     while arrived.len() < wanted && started.elapsed() < DEADLINE {
@@ -311,15 +353,20 @@ async fn collect(router: &MultiServiceRouter, case: &str, url: &str, wanted: usi
     arrived
 }
 
-/// The sorted `detail.outputFile.key`s of the delivered envelopes whose `detail-type` is
-/// `detail_type`.
+/// The sorted object keys of the delivered envelopes whose `detail-type` is `detail_type`:
+/// the document a completion wrote, or the acknowledgment file an acknowledgment wrote.
 fn announced_keys(delivered: &[Value], detail_type: &str) -> Vec<String> {
+    let pointer = if detail_type == ACKNOWLEDGEMENT_COMPLETED {
+        DETAIL_ACK_KEY
+    } else {
+        DETAIL_OUTPUT_KEY
+    };
     let mut keys: Vec<String> = delivered
         .iter()
         .filter(|envelope| envelope["detail-type"] == json!(detail_type))
         .map(|envelope| {
             envelope
-                .pointer("/detail/outputFile/key")
+                .pointer(pointer)
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string()
@@ -517,11 +564,14 @@ async fn a_run_announces_every_outcome_it_reaches_and_no_other() {
             for (pointer, expected) in [
                 ("/source", json!(EVENT_SOURCE)),
                 ("/resources", json!([transformer_arn])),
-                ("/detail/jobId", json!(job_id)),
-                ("/detail/transformerId", json!(transformer_id)),
+                (DETAIL_JOB_ID, json!(job_id)),
                 (
-                    "/detail/inputFile",
-                    json!({ "bucketName": BUCKET, "key": format!("in/{}.edi", row.name) }),
+                    DETAIL_INPUT_FILE,
+                    json!({
+                        "bucket": BUCKET,
+                        "object-key": format!("in/{}.edi", row.name),
+                        "object-size-bytes": row.content.len(),
+                    }),
                 ),
             ] {
                 let actual = envelope.pointer(pointer).cloned().unwrap_or(Value::Null);
@@ -563,6 +613,63 @@ async fn a_run_announces_every_outcome_it_reaches_and_no_other() {
              {delivered:?}"
         );
 
+        // Every completion reports the validation verdict on the input, that the
+        // acknowledgments it owed were generated, and — for a run that split its input —
+        // which of the file's transaction sets it holds.
+        let completions: Vec<&Value> = delivered
+            .iter()
+            .filter(|envelope| envelope["detail-type"] == json!(TRANSFORMATION_COMPLETED))
+            .collect();
+        let mut splits: Vec<Value> = Vec::new();
+        for completion in &completions {
+            assert_eq!(
+                completion.pointer(DETAIL_VALIDATION_STATUS).cloned(),
+                Some(json!("SUCCEEDED")),
+                "case {case:?}: a document with no finding against it validates, got \
+                 {completion}"
+            );
+            assert_eq!(
+                completion.pointer(DETAIL_ACK_GENERATION_STATUS).cloned(),
+                (!row.acknowledged.is_empty()).then(|| json!("COMPLETED")),
+                "case {case:?}: a completion reports the acknowledgment generation it made, \
+                 got {completion}"
+            );
+            match completion.pointer(DETAIL_SPLIT) {
+                Some(split) => splits.push(split.clone()),
+                None => assert!(
+                    !row.split,
+                    "case {case:?}: a split run says which split each document is, got \
+                     {completion}"
+                ),
+            }
+        }
+        if row.split {
+            let mut numbered: Vec<u64> = splits
+                .iter()
+                .map(|split| {
+                    assert_eq!(
+                        split["total-split-count"],
+                        json!(row.completions),
+                        "case {case:?}: every split counts the whole file, got {split}"
+                    );
+                    assert_eq!(
+                        split["split-is-valid"],
+                        json!(true),
+                        "case {case:?}: a split holding a valid document says so, got {split}"
+                    );
+                    split["split-number"].as_u64().unwrap_or_default()
+                })
+                .collect();
+            numbered.sort_unstable();
+            let expected: Vec<u64> = (1..=row.completions)
+                .filter_map(|number| u64::try_from(number).ok())
+                .collect();
+            assert_eq!(
+                numbered, expected,
+                "case {case:?}: the splits are numbered {expected:?}, got {delivered:?}"
+            );
+        }
+
         // A run that could not transform its input announces the failure and says why.
         let failures: Vec<&Value> = delivered
             .iter()
@@ -577,10 +684,15 @@ async fn a_run_announces_every_outcome_it_reaches_and_no_other() {
         for failed in &failures {
             assert!(
                 failed
-                    .pointer("/detail/errorMessage")
+                    .pointer(DETAIL_FAILURE_MESSAGE)
                     .and_then(Value::as_str)
                     .is_some_and(|reason| !reason.is_empty())
-                    && failed.pointer("/detail/outputFile").is_none(),
+                    && failed.pointer(DETAIL_FAILURE_CODE)
+                        == Some(&json!("FILE_TRANSFORM_FAILED"))
+                    && failed.pointer(DETAIL_OUTPUT_KEY).is_none()
+                    && failed.pointer(DETAIL_ACK_KEY).is_none()
+                    && failed.pointer(DETAIL_VALIDATION_STATUS) == Some(&json!("FAILED"))
+                    && failed.pointer(DETAIL_ACK_GENERATION_STATUS) == Some(&json!("FAILED")),
                 "case {case:?}: a failure says why and wrote no file to name, got {failed}"
             );
         }
@@ -592,7 +704,7 @@ async fn a_run_announces_every_outcome_it_reaches_and_no_other() {
             .filter(|envelope| envelope["detail-type"] == json!(ACKNOWLEDGEMENT_COMPLETED))
             .map(|envelope| {
                 envelope
-                    .pointer("/detail/acknowledgmentType")
+                    .pointer(DETAIL_ACK_X12_TYPE)
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string()

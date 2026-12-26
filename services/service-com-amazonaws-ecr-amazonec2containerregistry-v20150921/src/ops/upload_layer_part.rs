@@ -379,10 +379,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 // it had to begin at, which is where the upload's
                                 // received bytes end — the offset a resuming client
                                 // continues from.
-                                message: Some(format!(
-                                    "First byte of the layer part is {} instead of {}",
-                                    input.part_first_byte, expected_part_first_byte
-                                )),
+                                message: Some(
+                                    crate::state::layer_part_not_consecutive_message(
+                                        input.part_first_byte,
+                                        expected_part_first_byte,
+                                    ),
+                                ),
                             },
                         ),
                     ),

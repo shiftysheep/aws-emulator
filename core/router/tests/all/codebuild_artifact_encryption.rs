@@ -2,29 +2,26 @@
 
 //! What a CodeBuild build's output artifacts are SEALED with in the account's object store.
 //!
-//! RULE: a build's output artifacts are encrypted with the KMS key the build runs with —
-//! `Project$encryptionKey` ("if you don't specify a value, CodeBuild uses the managed CMK for
-//! Amazon Simple Storage Service"), with `StartBuild$encryptionKeyOverride` applied over it —
-//! so every object the upload writes carries server-side encryption with that key, and the
-//! object store reports the key the reference resolved to whichever of its spellings the
-//! project named. A destination that OPTS OUT (`ProjectArtifacts$encryptionDisabled`, "set to
-//! true if you do not want your output artifacts encrypted") names no encryption at all, so
-//! its objects take the bucket's own default instead; the opt-out is the DESTINATION's, so a
-//! build that overrides it for its own run leaves the project's own destination as it was.
+//! RULE under test: the opt-out a destination carries is the DESTINATION's
+//! (`ProjectArtifacts$encryptionDisabled`, "set to true if you do not want your output artifacts
+//! encrypted"), so a build that overrides the flag for its OWN run writes its objects naming no
+//! encryption — they take the bucket's own default — while the project's stored destination
+//! keeps encrypting under the key the project names. What a build's artifacts are sealed with in
+//! the first place — `Project$encryptionKey` in every form it documents, the managed key a
+//! project that names none runs with, and the destination that opts out — is the CodeBuild
+//! crate's own `tests/all/artifact_sealed_under_an_aliased_key.rs`, which needs only the four
+//! services that crate already mounts on one engine; this crate's one integration-test target
+//! links every service crate, so a suite that does not need the assembled router belongs in the
+//! crate that owns the rule.
 //!
 //! Four crates have to agree for that to hold — CodeBuild runs the build, Amazon S3 holds the
 //! object and records what it was stored under, KMS resolves the key a reference names and IAM
-//! holds the role the build runs as — so the suite lives here rather than in the CodeBuild
-//! crate, exactly as `codebuild_s3_build_output.rs` does for the destination a build uploads
-//! to. The wire those services are driven over is that suite's, shared rather than copied: the
-//! router's one integration-test target compiles every suite into one binary whose code has to
-//! stay inside the link budget, so a second copy of the same request builder is code for
-//! nothing.
-//!
-//! The rows span what the rule generalises over: a project that names no key at all (the
-//! account's managed key for the object store), one that names a customer key by its ARN, one
-//! that names the same key by an ALIAS, a destination that opts out, and a build that
-//! overrides the flag the project stored.
+//! holds the role the build runs as — so the helpers below are shared with
+//! `codebuild_report_export_to_s3.rs`, which reads the same two answers out of the same store.
+//! The wire those services are driven over is `codebuild_s3_build_output.rs`'s, shared rather
+//! than copied: the router's one integration-test target compiles every suite into one binary
+//! whose code has to stay inside the link budget, so a second copy of the same request builder is
+//! code for nothing.
 
 use std::sync::Arc;
 
@@ -242,106 +239,7 @@ async fn create_project(
     );
 }
 
-/// RULE: every object a build's upload writes is sealed under the key the build runs with,
-/// and a destination that opts out of encryption takes the bucket's own default instead.
-#[tokio::test]
-async fn a_builds_artifacts_are_sealed_under_the_key_it_runs_with() {
-    let router = emulator();
-    let role = codebuild_role(&router, "artifact-encryption-role").await;
-    create_bucket(&router, "sealed-artifacts").await;
-    let (key_arn, alias_name) = customer_key(&router, "artifact-encryption").await;
-
-    /// One row: the case, the project's `encryptionKey`, the `artifacts` it stores, the key
-    /// under which the object must be sealed (`None` for the bucket's own default), and the
-    /// path the artifact lands under.
-    type Row = (&'static str, Option<String>, Value, Option<String>, &'static str);
-    let rows: Vec<Row> = vec![
-        (
-            "a project naming no key at all, which runs with the account's managed key",
-            None,
-            json!({"type": "S3", "location": "sealed-artifacts", "path": "managed", "name": "/"}),
-            // The managed key of the object store, whose ARN the store resolves for itself:
-            // the row asserts the ALGORITHM alone, since the key is the account's rather than
-            // one this test created.
-            Some(String::new()),
-            "managed/result.txt",
-        ),
-        (
-            "a project naming a customer key by its ARN",
-            Some(key_arn.clone()),
-            json!({"type": "S3", "location": "sealed-artifacts", "path": "by-arn", "name": "/"}),
-            Some(key_arn.clone()),
-            "by-arn/result.txt",
-        ),
-        (
-            "a project naming the same key by its ALIAS",
-            Some(alias_name.clone()),
-            json!({"type": "S3", "location": "sealed-artifacts", "path": "by-alias", "name": "/"}),
-            Some(key_arn.clone()),
-            "by-alias/result.txt",
-        ),
-        (
-            "a destination that opts out of encryption",
-            Some(key_arn.clone()),
-            json!({
-                "type": "S3",
-                "location": "sealed-artifacts",
-                "path": "opted-out",
-                "name": "/",
-                "encryptionDisabled": true,
-            }),
-            None,
-            "opted-out/result.txt",
-        ),
-    ];
-
-    for (index, (case, encryption_key, artifacts, sealed, key)) in rows.into_iter().enumerate() {
-        let project = format!("sealed-project-{index:02}");
-        let extra = match encryption_key {
-            Some(named) => json!({"encryptionKey": named}),
-            None => json!({}),
-        };
-        create_project(&router, &project, &role, artifacts, extra).await;
-        let settled = settled_build(&router, &project, json!({})).await;
-        assert_eq!(
-            settled["buildStatus"],
-            json!("SUCCEEDED"),
-            "case {case:?}: the build writing its artifact must succeed, got {settled}"
-        );
-
-        let (algorithm, recorded) = sealed_under(&router, "sealed-artifacts", key).await;
-        match sealed {
-            Some(expected_key) if expected_key.is_empty() => {
-                assert_eq!(
-                    algorithm, SSE_KMS,
-                    "case {case:?}: expected the object under KMS encryption, got \
-                     {algorithm:?}/{recorded:?}"
-                );
-                assert!(
-                    recorded.is_some(),
-                    "case {case:?}: an object under KMS records the key it was sealed with, \
-                     got {recorded:?}"
-                );
-            }
-            Some(expected_key) => {
-                assert_eq!(
-                    (algorithm.as_str(), recorded.as_deref()),
-                    (SSE_KMS, Some(expected_key.as_str())),
-                    "case {case:?}: expected the object sealed under {expected_key:?}"
-                );
-            }
-            None => {
-                assert_eq!(
-                    algorithm, SSE_S3_MANAGED,
-                    "case {case:?}: a destination that opted out takes the bucket's own \
-                     default, got {algorithm:?}/{recorded:?}"
-                );
-            }
-        }
-    }
-}
-
-/// The same rule for the OVERRIDE: the opt-out belongs to the DESTINATION a build runs with, so
+/// The OVERRIDE: the opt-out belongs to the DESTINATION a build runs with, so
 /// a build that overrides it writes its own objects under the bucket's default while the
 /// project's own destination keeps encrypting.
 #[tokio::test]

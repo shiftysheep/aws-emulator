@@ -153,10 +153,11 @@ pub use condition_value_syntax::{
 pub mod target_health;
 
 pub use target_health::{
-    administrative_override, anomaly_detection, deregistration_delay, first_check_due_at,
-    health_check_interval, health_check_timeout, registered_availability_zone, IncludedBlocks,
-    SchedulerRegistration, ServedPorts, TargetProbe, ALL_AVAILABILITY_ZONES,
-    DEREGISTRATION_DELAY_ATTRIBUTE, INCLUDE_ALL, INCLUDE_ANOMALY_DETECTION,
+    administrative_override, anomaly_detection, check_registered_availability_zone,
+    deregistration_delay, first_check_due_at, health_check_interval, health_check_timeout,
+    registered_availability_zone, IncludedBlocks, SchedulerRegistration, ServedPorts, TargetProbe,
+    ALL_AVAILABILITY_ZONES, DEREGISTRATION_DELAY_ATTRIBUTE, INCLUDE_ALL,
+    INCLUDE_ANOMALY_DETECTION,
 };
 
 /// Whether the security groups of a target's own network interface let a health check of it
@@ -202,9 +203,10 @@ pub use service_interfaces::{
 pub mod service_managed_load_balancers;
 
 pub use service_managed_load_balancers::{
-    provision_service_managed_load_balancer, release_service_managed_load_balancer,
-    set_service_managed_load_balancer_attributes, ServiceManagedLoadBalancer,
-    ServiceManagedLoadBalancerSpec, SERVICE_MANAGED_LOAD_BALANCER_TYPE,
+    provision_service_managed_listener, provision_service_managed_load_balancer,
+    release_service_managed_load_balancer, set_service_managed_load_balancer_attributes,
+    ServiceManagedListenerSpec, ServiceManagedLoadBalancer, ServiceManagedLoadBalancerSpec,
+    SERVICE_MANAGED_LOAD_BALANCER_TYPE,
 };
 
 /// The traffic shift another emulated service performs on a listener of this account, and the
@@ -218,8 +220,11 @@ pub use service_managed_traffic_shift::shift_service_managed_traffic;
 pub mod service_managed_listener_rules;
 
 pub use service_managed_listener_rules::{
-    provision_service_managed_listener_rule, release_service_managed_listener_rule,
-    ServiceManagedListenerRule, ServiceManagedListenerRuleSpec,
+    provision_service_managed_host_rule, provision_service_managed_listener_rule,
+    provision_service_managed_target_group, release_service_managed_host_rule,
+    release_service_managed_listener_rule, release_service_managed_target_group,
+    ServiceManagedHostRuleSpec, ServiceManagedListenerRule, ServiceManagedListenerRuleSpec,
+    ServiceManagedTargetGroupSpec,
 };
 
 /// The values this service derives for every load balancer it holds, whoever asked for it.
@@ -724,10 +729,11 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"), which is the ONE value a client is handed to reach it by: the `host:port`
-    /// this emulator SERVES it at, whatever its scheme, and the NAME Elastic Load Balancing's
-    /// own form gives it ([`Self::published_host`]) only for a load balancer this emulator could
-    /// open no socket at all for — [`load_balancer_endpoint`] states the reading in full.
+    /// balancer"), which is the ONE value a client is handed to reach it by: the NAME Elastic
+    /// Load Balancing's own form gives it ([`Self::published_host`]) for a load balancer every
+    /// client of which is inside the emulated network, and the `host:port` this emulator SERVES
+    /// it at for one reached from outside this process — [`load_balancer_endpoint`] states the
+    /// reading in full and [`mint_load_balancer`] is its one writer.
     pub dns_name: String,
     /// The host NAME Elastic Load Balancing's own form gives this load balancer for its family
     /// and scheme ([`load_balancer_dns_name`]).
@@ -1977,10 +1983,10 @@ pub const INTERNAL_SCHEME: &str = "internal";
 ///
 /// It is what decides WHICH addresses a load balancer's nodes answer at
 /// ([`published_names`]): the nodes of an internal load balancer carry their subnets' private
-/// addresses and those of an internet-facing one their public ones. It decides nothing about
-/// the value published as its `DNSName`, which is the address this emulator serves the load
-/// balancer at for either scheme ([`load_balancer_endpoint`], which states the reading in
-/// full).
+/// addresses and those of an internet-facing one their public ones. It also decides WHAT such a
+/// load balancer publishes as its `DNSName` — the name itself for one every client of which this
+/// emulator serves, and the address this emulator serves it at for one reached from outside this
+/// process ([`load_balancer_minting`], which states the reading in full).
 #[must_use]
 pub fn reached_only_from_inside(scheme: Option<&str>) -> bool {
     scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(INTERNAL_SCHEME))
@@ -4701,6 +4707,10 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
         }
         for group in self.target_groups.values_mut() {
             group.load_balancer_arns.retain(|lb| lb != arn);
+            // A registration still draining through this load balancer has no connection
+            // left to finish once it is gone, so the deregistration of it takes effect now
+            // ([`TargetGroupRecord::release_drains_without_connections`]).
+            group.release_drains_without_connections();
         }
         true
     }
@@ -4768,6 +4778,11 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
                 }
             } else if holds {
                 group.load_balancer_arns.retain(|lb| lb != load_balancer_arn);
+                // Nothing of this load balancer forwards here any more, so a registration
+                // that was draining its connections has nothing left to finish and the
+                // deregistration of it takes effect now
+                // ([`TargetGroupRecord::release_drains_without_connections`]).
+                group.release_drains_without_connections();
             }
         }
     }

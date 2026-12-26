@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutResourcePolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutResourcePolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutResourcePolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The conditional-write rule this operation and `DeleteResourcePolicy` share lives in
+//! [`crate::state::stale_resource_policy_revision`], and the policy itself on the agent
+//! context it is attached to.
 //!
 //! ## Shape of an operation
 //!
@@ -148,20 +143,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutResourcePolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutResourcePolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutResourcePolicy"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let mut store = state.lock();
+
+        // `ResourcePolicyResourceArn`: "Only agent contexts support resource-based
+        // policies", so the ARN the request carries addresses one stored agent context
+        // — and a policy can only be attached to a resource this account really holds.
+        let Some(record) = store
+            .agent_contexts
+            .get_mut(crate::state::agent_context_id_of(&input.resource_arn))
+        else {
+            return Err(PutResourcePolicyErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+                    &input.resource_arn,
+                ),
+            )
+            .into());
+        };
+
+        // "The write succeeds only if it matches the stored revision": a request that
+        // names the revision it last read is refused once the stored policy has moved
+        // past it, so one caller's write never silently discards another's.
+        if let Some(conflict) = crate::state::stale_resource_policy_revision(
+            &input.resource_arn,
+            input.expected_revision_id.as_deref(),
+            record.resource_policy_revision(),
+        ) {
+            return Err(PutResourcePolicyErrorModeled::ConflictException(conflict).into());
+        }
+
+        let revision_id = record.put_resource_policy(input.policy);
+        Ok(PutResourcePolicyOutput {
+            // The agent context's own ARN, as the store holds it.
+            resource_arn: record.arn.clone(),
+            revision_id,
+        })
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The agent context store is unavailable.";

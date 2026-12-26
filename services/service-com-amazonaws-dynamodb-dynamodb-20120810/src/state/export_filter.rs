@@ -276,12 +276,14 @@ fn check_filter_expression_attribute_map(
 /// What one `FilterSpecification` STATES, read by the languages of the members it states its
 /// criteria in: everything about those criteria that the REQUEST alone decides.
 ///
-/// A stage of its own because of WHEN it is asked. None of the rules here depends on the
-/// table the criteria are read against, so they are all settled BEFORE the `TableArn` the
-/// export addresses is resolved: criteria no table could be exported with are refused as the
-/// malformed request they are, rather than reported as a table that is not there. What the
-/// TABLE settles about them — the key schema a key condition binds to, and the attributes a
-/// path may reach inside — is bound to it afterwards ([`Self::bound_to`]).
+/// A stage of its own because of WHAT it asks. None of the rules here depends on the
+/// table the criteria are read against, so none of them needs that table in hand: criteria no
+/// table could be exported with are refused as the malformed request they are. The export
+/// nevertheless asks them once the SOURCE TABLE it addresses has been FOUND
+/// (`crate::ops::export_table_to_point_in_time` states why), because that table is what the
+/// operation exports. What the TABLE settles about them — the key schema a key condition binds
+/// to, and the attributes a path may reach inside — is bound to it afterwards
+/// ([`Self::bound_to`]).
 #[derive(Debug)]
 pub struct StatedExportFilter {
     /// The condition over the items, in the form both reads of this service state it

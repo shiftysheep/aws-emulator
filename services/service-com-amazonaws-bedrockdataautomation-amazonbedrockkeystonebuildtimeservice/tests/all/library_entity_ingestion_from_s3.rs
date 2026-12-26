@@ -605,8 +605,9 @@ type FailingRow = (&'static str, Vec<u8>, &'static str);
 ///
 /// The rows differ along HOW the source fails to describe a payload: bytes that are no JSON
 /// document, a document carrying neither arm of the modelled union, a document whose entries
-/// are outside the constraints their modelled members carry, and a document carrying the arm
-/// the job's `operationType` does not perform.
+/// are outside the constraints their modelled members carry — the value set of an enum, the
+/// character class of a string's `@pattern` — and a document carrying the arm the job's
+/// `operationType` does not perform.
 #[tokio::test]
 async fn a_job_whose_source_describes_no_payload_fails_and_ingests_nothing() {
     let router = emulator().await;
@@ -629,6 +630,22 @@ async fn a_job_whose_source_describes_no_payload_fails_and_ingests_nothing() {
                 None,
                 &[("mockingbird", None)],
             )]),
+            "UPSERT",
+        ),
+        (
+            "a document whose entry's description carries characters the modelled class does \
+             not admit",
+            upsert_document(vec![entry(
+                Some("vocab-1"),
+                "EN",
+                Some("описание"),
+                &[("mockingbird", None)],
+            )]),
+            "UPSERT",
+        ),
+        (
+            "a document whose phrase text is nothing but a line break",
+            upsert_document(vec![entry(Some("vocab-1"), "EN", None, &[("\n", None)])]),
             "UPSERT",
         ),
         (

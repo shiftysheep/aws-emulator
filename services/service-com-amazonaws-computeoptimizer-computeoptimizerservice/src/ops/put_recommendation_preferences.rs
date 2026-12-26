@@ -518,21 +518,42 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
     // resolves a parameter into a sizing decision. A parameter the metric lists no value for is
     // refused as a setting that is not available for it; one whose value is outside the
     // metric's list is refused naming the value supplied and the values that metric admits.
+    //
+    // An entry customizes ONE metric ("The name of the resource utilization metric name to
+    // customize", `UtilizationPreference$metricName`), so one metric holds ONE set of
+    // parameters: a request naming the same metric twice states two thresholds or two
+    // headrooms for it, of which a sizing decision could only ever apply one
+    // ([`crate::state::EffectivePreferences::metric_headroom`] and its threshold sibling), and
+    // is refused rather than stored as two entries for one metric. That is also what bounds a
+    // later read — the entries one record holds, and so the settings one response reports,
+    // cannot exceed the metrics this service customizes
+    // ([`crate::state::MAX_UTILIZATION_PREFERENCES`]), which is checked first so a longer list
+    // is refused before it is walked.
+    let stated_utilization_preferences = input.utilization_preferences.iter().flatten().count();
+    if stated_utilization_preferences > crate::state::MAX_UTILIZATION_PREFERENCES {
+        return Some(format!(
+            "The value supplied for parameter utilizationPreferences is not valid: you can \
+             specify up to {} entries in this list.",
+            crate::state::MAX_UTILIZATION_PREFERENCES,
+        ));
+    }
+    let mut customized: Vec<&str> = Vec::new();
     for preference in input.utilization_preferences.iter().flatten() {
-        let Some(metric_name) = preference.metric_name.as_deref() else {
-            continue;
-        };
-        let Some(parameters) = preference.metric_parameters.as_ref() else {
-            continue;
-        };
+        let metric_name = preference.metric_name.as_deref().unwrap_or_default();
         for (parameter, supplied) in [
             (
                 crate::state::METRIC_PARAMETER_THRESHOLD,
-                parameters.threshold.as_deref(),
+                preference
+                    .metric_parameters
+                    .as_ref()
+                    .and_then(|parameters| parameters.threshold.as_deref()),
             ),
             (
                 crate::state::METRIC_PARAMETER_HEADROOM,
-                parameters.headroom.as_deref(),
+                preference
+                    .metric_parameters
+                    .as_ref()
+                    .and_then(|parameters| parameters.headroom.as_deref()),
             ),
         ] {
             let Some(supplied) = supplied else { continue };
@@ -556,6 +577,14 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
                 ));
             }
         }
+        if customized.contains(&metric_name) {
+            return Some(
+                "The value supplied for parameter utilizationPreferences is not valid: each \
+                 entry must name a different resource utilization metric."
+                    .to_string(),
+            );
+        }
+        customized.push(metric_name);
     }
 
     // `preferredResources`: "You must specify either an includeList or excludeList. If the

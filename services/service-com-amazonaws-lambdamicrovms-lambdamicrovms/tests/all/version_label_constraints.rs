@@ -29,11 +29,9 @@ use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     invalid_image_version_message, FIRST_IMAGE_VERSION, VERSION_STATUS_INACTIVE,
 };
 use crate::image_version_deletion::image_with_versions;
-use crate::microvm_lifecycle::{call_for_error_type, emulator, expected_image_arn, ACCOUNT, REGION};
-
-/// The form this service's wire qualifies every error shape with in `x-amzn-errortype`, as
-/// the `error_type_locator_form` suite states it.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
+use crate::microvm_lifecycle::{
+    call_for_error_type, emulator, expected_image_arn, ACCOUNT, ERROR_TYPE_LOCATOR, REGION,
+};
 
 /// The widest `imageVersion` label the member's own `@length` maximum admits
 /// (`NonBlankString`, `@length(1..2048)`), so a row AT that width is one the request
@@ -167,7 +165,7 @@ fn assert_invalid_image_version(case: &str, answer: &(u16, String, Value), label
     );
     assert_eq!(
         error_type,
-        &format!("ValidationException{LOCATOR}"),
+        &format!("ValidationException{ERROR_TYPE_LOCATOR}"),
         "case {case:?}: expected the ValidationException error type, got {error_type:?}"
     );
     let expected = invalid_image_version_message(label);

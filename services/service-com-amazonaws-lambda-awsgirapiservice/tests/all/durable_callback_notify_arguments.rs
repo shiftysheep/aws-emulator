@@ -203,7 +203,8 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// The result a client sends to the callback, which is what the waiting handler receives.
+/// The result a client sends to the callback. `Result` is a blob the service carries to the
+/// waiting handler unchanged, so what the handler receives is this document's own TEXT.
 fn sent_result() -> Value {
     json!({ "charged": true, "reference": "ch-42" })
 }
@@ -585,8 +586,9 @@ async fn the_context_hands_the_minted_id_first_and_itself_second() {
         );
         assert_eq!(
             result["answered"],
-            sent_result(),
-            "case {case:?}: expected the handler to receive what the client sent, got {result}"
+            json!(sent_result().to_string()),
+            "case {case:?}: expected the handler to receive the payload the client sent, got \
+             {result}"
         );
     }
 }

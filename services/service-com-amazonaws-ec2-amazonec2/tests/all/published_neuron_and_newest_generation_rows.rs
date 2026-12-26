@@ -151,9 +151,9 @@ const PUBLISHED: [Published; 10] = [
         memory_mib: None,
         ebs: (72_000.0, 288_000.0, 72_000.0, 288_000.0),
         ebs_attachments: None,
-        // The bare metal size shares its host's attachment pool with every other device on it,
-        // rather than holding EBS hardware of the instance type's own.
-        attachment_limit_type: "shared",
+        // The bare metal size's volumes are attached to EBS hardware of the type's own, the same
+        // kind of limit its virtualized siblings publish, with the figure of a whole host.
+        attachment_limit_type: "dedicated",
         tcp_established_timeout: 350,
         accelerators: None,
     },

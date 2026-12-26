@@ -18,11 +18,7 @@
 //! >    dependencies for a container") or `stopTimeout`, each of which documents the same
 //! >    agent floor, "at least version 1.26.0 of the container agent" — needs the
 //! >    container-ordering capability together with that same version. A capability two
-//! >    containers need is reported ONCE, and so is that version. Both members are ones the
-//! >    CONTAINER-CREATE call Amazon ECS makes for a task's containers carries, so a revision
-//! >    declaring either requires the version that call is served at as well — unless it is
-//! >    pinned to the capacity Amazon ECS runs itself, which has no container instance making
-//! >    that call.
+//! >    containers need is reported ONCE, and so is that version.
 //! > 2. `TaskDefinition$compatibilities` ("Amazon ECS validates the task definition
 //! >    parameters with those supported by the launch type") reports the capacity Amazon ECS
 //! >    provisions and operates for a cluster for an `awsvpc` revision whatever the
@@ -50,9 +46,6 @@ use crate::ecs_wire::{list, ok, service};
 const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const CONTAINER_ORDERING: &str = "ecs.capability.container-ordering";
 const DOCKER_1_29: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.29";
-/// The version the container-create call Amazon ECS makes for a task's containers is served at,
-/// which a revision requires where it declares a feature that call carries.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
@@ -160,19 +153,19 @@ struct Row {
 }
 
 /// The rows, over a revision whose task runs in the documented default network mode — so the
-/// capabilities in play are the ones the way its containers start and stop needs, with the
-/// container-create version every revision requires and nothing the virtualized stack adds.
+/// capabilities in play are the ones the way its containers start and stop needs, and nothing
+/// the virtualized stack adds.
 fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a container that is neither probed nor ordered",
             containers: json!([container("app", json!({}))]),
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         Row {
             case: "a probed container",
             containers: json!([container("app", json!({ "healthCheck": health_check() }))]),
-            expected: vec![CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+            expected: vec![CONTAINER_HEALTH_CHECK, DOCKER_1_29],
         },
         Row {
             case: "a container that starts after another",
@@ -183,17 +176,17 @@ fn rows() -> Vec<Row> {
                 ),
                 container("init", json!({ "essential": false })),
             ]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
         },
         Row {
             case: "a container that gives up on its dependencies after a wait",
             containers: json!([container("app", json!({ "startTimeout": 30 }))]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
         },
         Row {
             case: "a container that is killed if it does not stop on its own",
             containers: json!([container("app", json!({ "stopTimeout": 30 }))]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
         },
         Row {
             case: "one container both probed and ordered",
@@ -204,7 +197,6 @@ fn rows() -> Vec<Row> {
             expected: vec![
                 CONTAINER_HEALTH_CHECK,
                 CONTAINER_ORDERING,
-                DOCKER_1_21,
                 DOCKER_1_29,
             ],
         },
@@ -220,7 +212,6 @@ fn rows() -> Vec<Row> {
             expected: vec![
                 CONTAINER_HEALTH_CHECK,
                 CONTAINER_ORDERING,
-                DOCKER_1_21,
                 DOCKER_1_29,
             ],
         },
@@ -231,7 +222,7 @@ fn rows() -> Vec<Row> {
                 container("sidecar", json!({ "stopTimeout": 20 })),
                 container("plain", json!({})),
             ]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
         },
     ]
 }
@@ -249,8 +240,7 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
         for (source, definition) in
             register_and_read(&router, &format!("startcap{index}"), request, case).await
         {
-            // The capabilities a row's features need, beside the container-create version
-            // every revision requires, are the WHOLE list.
+            // The capabilities a row's features need are the WHOLE list.
             let expected: Vec<&str> = row.expected.clone();
             let actual = required_attributes(&definition, case);
             assert_eq!(
@@ -265,10 +255,7 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
 /// RULE 1, beside the capabilities the revision as a whole needs: a task that runs with its own
 /// elastic network interface requires the task-networking capabilities too — the Docker
 /// remote-API floor and the agent's own task-ENI capability — and the Docker remote-API
-/// version the ordering feature is served by comes last, as a recorded list carries it. The
-/// revision is pinned to the capacity Amazon ECS runs itself, which does not withhold the
-/// version the container-create call is served at: its `awsvpc` networking is a feature that
-/// call carries.
+/// version the ordering feature is served by comes last, as a recorded list carries it.
 #[tokio::test]
 async fn the_task_networking_capabilities_are_derived_beside_them() {
     let router = service();
@@ -276,7 +263,6 @@ async fn the_task_networking_capabilities_are_derived_beside_them() {
     let expected = [
         CONTAINER_HEALTH_CHECK,
         CONTAINER_ORDERING,
-        DOCKER_1_21,
         DOCKER_1_18,
         TASK_ENI,
         DOCKER_1_29,

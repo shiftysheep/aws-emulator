@@ -6,8 +6,8 @@
 //!
 //! The RULE asserted here: in a resource-policy statement this service ASSEMBLES from a
 //! grant's own members, a whole account named by its bare id is written under the `AWS`
-//! principal type as the VALUE the grant carried — that bare account id, expanded into no
-//! other spelling of the same principal — while the wildcard,
+//! principal type in the spelling a policy store holds an account principal in — that
+//! account's root ARN, `arn:aws:iam::<account id>:root` — while the wildcard,
 //! which names every principal there is rather than an account, stays the bare string the
 //! policy language writes it as. `PutPermission$Principal` is "The 12-digit Amazon Web
 //! Services account ID that you are permitting to put events to your default event bus.
@@ -22,10 +22,9 @@
 //! that report a bus policy (`DescribeEventBus` and the `ListEventBuses` listing), so the
 //! spelling is a property of the stored statement rather than of one read path.
 //!
-//! The rendering is also asserted as a FIXED POINT: the document a client reads back and
-//! submits again whole installs the same bytes, so a reconciler comparing
-//! `Statement[].Principal.AWS` against the account id it granted finds it and reports
-//! no drift.
+//! The rendering is also asserted as a FIXED POINT: a root ARN is no account id, so the
+//! document a client reads back and submits again whole installs the same bytes and a
+//! reconciler comparing `Statement[].Principal.AWS` across reads reports no drift.
 
 use serde_json::{json, Value};
 
@@ -53,9 +52,9 @@ fn event_bus_arn(name: &str) -> String {
     format!("arn:aws:events:{REGION}:{}:event-bus/{name}", account())
 }
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, a principal form a
-/// grant naming a bare account id never carries; composed here so a rendering that expands
-/// the id into it fails.
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling that
+/// stands for a whole account in a policy's `Principal` element; composed here rather than
+/// read from the implementation, so a rendering that states another spelling fails.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -71,11 +70,12 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    // A named account: the statement names the account the grant named.
+    // A named account: the statement names that account's root, the spelling a policy store
+    // holds a whole account in.
     let named = |case: &'static str, sid: &'static str, principal: String| Row {
         case,
         sid,
-        expected: json!({ "AWS": principal.clone() }),
+        expected: json!({ "AWS": account_root_arn(&principal) }),
         principal,
         condition: None,
     };
@@ -213,9 +213,9 @@ fn statement_of<'a>(case: &str, held: &'a [Value], sid: &str) -> &'a Value {
 }
 
 /// RULE: a grant naming an account installs a statement whose `Principal.AWS` is that
-/// account id; a grant naming the wildcard installs the bare wildcard.
+/// account's root ARN; a grant naming the wildcard installs the bare wildcard.
 #[tokio::test]
-async fn a_granted_account_is_written_as_the_account_id_it_named() {
+async fn a_granted_account_is_written_as_that_accounts_root() {
     let router = emulator();
     let bus = "canonical-principal";
     create_bus(&router, bus).await;
@@ -259,14 +259,14 @@ async fn a_granted_account_is_written_as_the_account_id_it_named() {
                 "case {:?}: {reader} must report the bus ARN as the Resource, got {statement}",
                 row.case
             );
-            // An account is named as the grant named it and in NO other spelling: that
-            // account's root ARN is not what the document holds.
+            // An account is named in that one spelling: the bare account id the grant
+            // carried is not what the document holds.
             if row.principal != WILDCARD {
                 assert_ne!(
                     statement["Principal"],
-                    json!({ "AWS": account_root_arn(&row.principal) }),
-                    "case {:?}: {reader} must not expand the account id into its root ARN, got \
-                     {statement}",
+                    json!({ "AWS": row.principal.clone() }),
+                    "case {:?}: {reader} must state the account's root ARN rather than the bare \
+                     account id, got {statement}",
                     row.case
                 );
             }
@@ -291,10 +291,65 @@ async fn a_granted_account_is_written_as_the_account_id_it_named() {
     }
 }
 
+/// RULE, over the read path a revocation leaves behind: removing ANOTHER statement leaves
+/// every surviving grant's principal in the same spelling, so a client that reads the policy
+/// after a revocation still finds the root of each account that is still granted.
+#[tokio::test]
+async fn a_surviving_grant_keeps_the_spelling_after_another_is_revoked() {
+    let router = emulator();
+    let bus = "canonical-principal-after-revocation";
+    create_bus(&router, bus).await;
+
+    // (the statement id, the principal granted) — two named accounts and the wildcard, so the
+    // revocation happens among statements of both forms.
+    let installed: [(&str, &str); 3] = [
+        ("Revoked", "111122223333"),
+        ("Survivor", "000123456789"),
+        ("Everyone", WILDCARD),
+    ];
+    for (sid, principal) in installed {
+        grant(&router, "before the revocation", bus, sid, principal, None).await;
+    }
+
+    let (status, body) = events(
+        &router,
+        "RemovePermission",
+        &json!({ "EventBusName": bus, "StatementId": "Revoked" }),
+    )
+    .await;
+    assert_eq!(status, 200, "RemovePermission answered {status} {body}");
+
+    for reader in ["DescribeEventBus", "ListEventBuses"] {
+        let held = statements(&router, "after the revocation", reader, bus).await;
+        let sids: Vec<&str> = held
+            .iter()
+            .map(|statement| statement["Sid"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            sids,
+            vec!["Survivor", "Everyone"],
+            "case {:?}: expected only the surviving statements, got {held:?}",
+            "after the revocation"
+        );
+        assert_eq!(
+            statement_of("after the revocation", &held, "Survivor")["Principal"],
+            json!({ "AWS": account_root_arn("000123456789") }),
+            "case {:?}: {reader} must still report the surviving account's root ARN, got {held:?}",
+            "after the revocation"
+        );
+        assert_eq!(
+            statement_of("after the revocation", &held, "Everyone")["Principal"],
+            json!(WILDCARD),
+            "case {:?}: {reader} must still report the bare wildcard, got {held:?}",
+            "after the revocation"
+        );
+    }
+}
+
 /// RULE, as a fixed point: the account principal a reader reports is what a re-grant under
 /// the same statement id reports again, and submitting the document that was read back whole
-/// installs the same bytes — so a reconciler finds the account it granted and reports no
-/// drift.
+/// installs the same bytes — so a reconciler finds the account's root ARN again and reports
+/// no drift.
 #[tokio::test]
 async fn the_reported_account_principal_survives_a_read_modify_write() {
     for (case, principal) in [
@@ -317,8 +372,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
             .collect();
         assert_eq!(
             granted,
-            vec![json!(principal)],
-            "case {case:?}: expected the granted account id among the \
+            vec![json!(account_root_arn(principal))],
+            "case {case:?}: expected the granted account's root ARN among the \
              policy's principals, got {granted:?}"
         );
 
@@ -352,8 +407,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
         );
         assert_eq!(
             held[0]["Principal"],
-            json!({ "AWS": principal }),
-            "case {case:?}: expected the granted account id after the re-put, got {:?}",
+            json!({ "AWS": account_root_arn(principal) }),
+            "case {case:?}: expected the granted account's root ARN after the re-put, got {:?}",
             held[0]
         );
     }

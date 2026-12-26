@@ -12,32 +12,34 @@
 //! > version… an Amazon ECR URI in the following format:
 //! > `<acct-id>.dkr.ecr.<region>.amazonaws.com/<repo-name[:tag] or [@digest]>`"
 //! > (`smithy_query(query="doc",shape="DescribeImageVersionResponse",member="ContainerImage")`
-//! > and the same on `CreateImageVersionRequest$BaseImage`). So the reported path is the
-//! > base image the version was created from with its REGISTRY and REPOSITORY components
-//! > kept byte for byte, and only what qualified the image inside that repository — a tag,
-//! > nothing at all, a digest — resolved to the content digest the registry holding the
-//! > image reports, in the `registry/repository[@digest]` form a resolved image path takes.
-//! > It is a DATA value naming where the version's image lives, read by a client that pins
-//! > or audits an image version by comparing its prefix against the base image it supplied,
-//! > so no address of this emulator's own is ever substituted into it, and the path one read
-//! > reports is the path every later read of that version reports.
+//! > and the same on `CreateImageVersionRequest$BaseImage`). A registry path is DIALLED: a
+//! > container client splits it on the first `/`, opens a connection to what precedes that
+//! > `/` and asks it for the repository the rest names. So the reported path carries the
+//! > repository the base image named, pinned to the content digest the registry holding the
+//! > image reports — and an authority that really SERVES that repository to whoever is handed
+//! > the value: for a base image addressing a registry of this emulator, the address Amazon
+//! > ECR of this emulator publishes that registry's repositories at
+//! > (`Repository$repositoryUri`), never the host AWS publishes its own registries under,
+//! > which resolves at genuine Amazon ECR or at nothing at all. A base image addressing a
+//! > registry this emulator serves no address for — another account's, a registry of the
+//! > caller's own, a bare repository naming none — keeps the authority the caller wrote,
+//! > because no address here serves that registry.
 //!
 //! The rows span what the rule generalises over: how the base image names the image inside
 //! the repository (a tag, no tag at all, a digest already pinned), whether the repository is
 //! namespaced, which registry the path addresses (this account's Amazon ECR registry in the
 //! Region the call is signed for, the address Amazon ECR of this emulator published for the
-//! repository, another Region's registry holding nothing, a registry of the caller's own
-//! carrying a port, and a bare repository naming no registry at all), and whether the
-//! registry holding the image actually holds it.
+//! repository, another Region's registry of this account holding nothing, another ACCOUNT's
+//! registry, a registry of the caller's own carrying a port, and a bare repository naming no
+//! registry at all), and whether the registry holding the image actually holds it.
 //!
-//! The digest half is asserted against the value Amazon ECR of this emulator ITSELF minted
-//! for a pushed manifest, read back over that service's own API on the SAME engine, so this
-//! suite states "one image, one digest, whichever service reports it" rather than comparing
-//! against a value it composed. That the registry the reported path names is nevertheless
-//! ANSWERED here — the pull such a path exists to make possible, which is why no address of
-//! this emulator's own has to be substituted into it — is the suite's third test, the same
-//! half of the rule `deployed_image_path_resolves_in_the_served_registry.rs` states for a
-//! deployed image.
+//! The authority a reported path has to carry is read off `Repository$repositoryUri` over
+//! Amazon ECR's OWN API on the same engine, and the digest off the value that service ITSELF
+//! minted for a pushed manifest, so this suite states "one registry, one address, one digest,
+//! whichever service reports it" rather than comparing against values it composed. That the
+//! reported path really is servable — the pull it exists to make possible — is the suite's
+//! third test, which hands the value back to the registry exactly as a container client reads
+//! it.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>` and Amazon
 //! ECR's own target form, `awsJson1_1`) through the same `MultiServiceRouter` the production
@@ -53,11 +55,16 @@ use crate::deployed_image_registry_is_served::{is_image_digest, Emulator};
 /// is the account whose Amazon ECR registry this emulator serves.
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
-/// The host AWS publishes this account's registry in `region` under — the spelling
+/// An account that is NOT the one this emulator's registry belongs to, for the row whose base
+/// image addresses a registry this emulator holds nothing of.
+const ANOTHER_ACCOUNT: &str = "210987654321";
+
+/// The host AWS publishes `account`'s registry in `region` under — the spelling
 /// `CreateImageVersionRequest$BaseImage` documents a base image in
-/// (`<acct-id>.dkr.ecr.<region>.amazonaws.com/<repo-name[:tag] or [@digest]>`).
-fn registry_host(region: &str) -> String {
-    format!("{ACCOUNT}.dkr.ecr.{region}.amazonaws.com")
+/// (`<acct-id>.dkr.ecr.<region>.amazonaws.com/<repo-name[:tag] or [@digest]>`), and a name
+/// nothing on the machine this emulator runs on resolves to this emulator.
+fn registry_host(account: &str, region: &str) -> String {
+    format!("{account}.dkr.ecr.{region}.amazonaws.com")
 }
 
 /// One row of the table: the base image a version is created from, and what the member it is
@@ -69,17 +76,15 @@ struct Case {
     region: &'static str,
     /// The base image the version is created from.
     base_image: String,
-    /// `<registry>/<repository>` the reported path has to keep byte for byte — the base
-    /// image without whatever qualified the image inside the repository.
+    /// `<authority>/<repository>` the reported path has to carry, ahead of the digest.
     prefix: String,
     /// The digest the reported path has to pin, where Amazon ECR of this emulator holds the
     /// image; `None` where nothing here holds it, and then only the FORM of the digest is
     /// held to.
     digest: Option<String>,
-    /// The authority Amazon ECR of this emulator PUBLISHES this Region's repositories at —
-    /// the address a host substitution would have written into the reported path — read off
-    /// `Repository$repositoryUri` over that service's own API ([`published_authority`]).
-    served_registry: String,
+    /// Whether the registry the reported path names is one this emulator ANSWERS, which is
+    /// true exactly for the rows whose base image addresses a registry of this emulator.
+    served: bool,
 }
 
 /// The authority Amazon ECR of this emulator publishes `repository` of `region`'s registry
@@ -91,7 +96,9 @@ async fn published_authority(
     region: &str,
     repository: &str,
 ) -> String {
-    let uri = emulator.published_repository_uri(case, region, repository).await;
+    let uri = emulator
+        .published_repository_uri(case, region, repository)
+        .await;
     uri.split_once('/')
         .unwrap_or_else(|| panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}"))
         .0
@@ -116,67 +123,88 @@ async fn cases(emulator: &Emulator) -> Vec<Case> {
     let published_uri = emulator
         .published_repository_uri("the published address", "us-east-1", "published-inference")
         .await;
-    // The address Amazon ECR of this emulator publishes each of those Regions' repositories
-    // at, read off that service's own API: the address a host substitution would have written
-    // into the reported path.
+    // A repository of the Region whose registry holds none of the images below, pushed only so
+    // the address that Region's registry publishes its repositories at can be read off Amazon
+    // ECR's own API the same way every other row's is.
+    emulator
+        .push_image("an absent repository", "eu-central-1", "probe-inference", "1")
+        .await;
+
+    // The address Amazon ECR of this emulator publishes each Region's repositories at, read off
+    // that service's own API: the address a client that pushed an image here was handed, and so
+    // the authority the reported path has to carry for a registry of this emulator.
     let west = published_authority(emulator, "a tagged path", "us-west-2", "inference").await;
     let ireland =
         published_authority(emulator, "no tag at all", "eu-west-1", "team/inference").await;
     let sydney =
         published_authority(emulator, "a pinned digest", "ap-southeast-2", "pinned-inference")
             .await;
-    let virginia = published_authority(
-        emulator,
-        "the published address",
-        "us-east-1",
-        "published-inference",
-    )
-    .await;
+    let frankfurt =
+        published_authority(emulator, "an absent repository", "eu-central-1", "probe-inference")
+            .await;
 
     vec![
         Case {
             case: "the registry host AWS publishes, named by tag",
             region: "us-west-2",
-            base_image: format!("{}/inference:1", registry_host("us-west-2")),
-            prefix: format!("{}/inference", registry_host("us-west-2")),
+            base_image: format!("{}/inference:1", registry_host(ACCOUNT, "us-west-2")),
+            prefix: format!("{west}/inference"),
             digest: Some(tagged.digest),
-            served_registry: west.clone(),
+            served: true,
         },
         Case {
             case: "a namespaced repository named with no tag at all",
             region: "eu-west-1",
-            base_image: format!("{}/team/inference", registry_host("eu-west-1")),
-            prefix: format!("{}/team/inference", registry_host("eu-west-1")),
+            base_image: format!("{}/team/inference", registry_host(ACCOUNT, "eu-west-1")),
+            prefix: format!("{ireland}/team/inference"),
             digest: Some(untagged.digest),
-            served_registry: ireland,
+            served: true,
         },
         Case {
             case: "a base image that already pins the digest the registry minted",
             region: "ap-southeast-2",
             base_image: format!(
                 "{}/pinned-inference@{}",
-                registry_host("ap-southeast-2"),
+                registry_host(ACCOUNT, "ap-southeast-2"),
                 pinned.digest
             ),
-            prefix: format!("{}/pinned-inference", registry_host("ap-southeast-2")),
+            prefix: format!("{sydney}/pinned-inference"),
             digest: Some(pinned.digest),
-            served_registry: sydney,
+            served: true,
         },
         Case {
+            // The base image already carries the address the registry publishes, so the
+            // reported path carries that same address: the rewrite is idempotent.
             case: "the address Amazon ECR of this emulator published for the repository",
             region: "us-east-1",
             base_image: format!("{published_uri}:2"),
             prefix: published_uri,
             digest: Some(published.digest),
-            served_registry: virginia,
+            served: true,
         },
         Case {
-            case: "another Region's registry, which holds no such repository",
+            // An Amazon ECR registry is one account's in ONE Region, so this addresses a
+            // registry of this emulator that holds no such repository: the address is still
+            // that registry's own.
+            case: "another Region's registry of this account, which holds no such repository",
             region: "us-west-2",
-            base_image: format!("{}/absent-inference:1", registry_host("eu-central-1")),
-            prefix: format!("{}/absent-inference", registry_host("eu-central-1")),
+            base_image: format!("{}/absent-inference:1", registry_host(ACCOUNT, "eu-central-1")),
+            prefix: format!("{frankfurt}/absent-inference"),
             digest: None,
-            served_registry: west.clone(),
+            served: true,
+        },
+        Case {
+            // A registry of another account is one this emulator serves no address for, so
+            // there is no address of this emulator to report it at.
+            case: "another account's Amazon ECR registry",
+            region: "us-west-2",
+            base_image: format!(
+                "{}/team/inference:1",
+                registry_host(ANOTHER_ACCOUNT, "us-west-2")
+            ),
+            prefix: format!("{}/team/inference", registry_host(ANOTHER_ACCOUNT, "us-west-2")),
+            digest: None,
+            served: false,
         },
         Case {
             case: "a registry of the caller's own, carrying a port",
@@ -184,7 +212,7 @@ async fn cases(emulator: &Emulator) -> Vec<Case> {
             base_image: "registry.example.com:5000/team/inference:v1.2".to_string(),
             prefix: "registry.example.com:5000/team/inference".to_string(),
             digest: None,
-            served_registry: west.clone(),
+            served: false,
         },
         Case {
             case: "a bare repository naming no registry at all",
@@ -192,7 +220,7 @@ async fn cases(emulator: &Emulator) -> Vec<Case> {
             base_image: "inference:7".to_string(),
             prefix: "inference".to_string(),
             digest: None,
-            served_registry: west,
+            served: false,
         },
     ]
 }
@@ -246,12 +274,14 @@ fn container_image(case: &str, described: &Value) -> String {
         .to_string()
 }
 
-/// RULE: the registry path an image version is reported with is the base image it was created
-/// from — registry and repository byte for byte — with only what qualified the image inside
-/// that repository resolved to the digest the registry holding it reports, and the base image
-/// itself echoed as the caller wrote it.
+/// RULE: the registry path an image version is reported with carries the repository the base
+/// image named, at the address the registry holding it is reached at — the one Amazon ECR of
+/// this emulator publishes that registry's repositories at, for a base image addressing a
+/// registry of this emulator, and the authority the caller wrote for one addressing a registry
+/// this emulator serves no address for — pinned to the digest the registry reports; and the
+/// base image itself is echoed as the caller wrote it.
 #[tokio::test]
-async fn an_image_version_reports_its_base_image_at_the_digest_it_resolved_to() {
+async fn an_image_version_reports_its_image_at_the_address_its_registry_is_reached_at() {
     let emulator = Emulator::new();
     for (index, case) in cases(&emulator).await.into_iter().enumerate() {
         let image_name = format!("probeimage{index}");
@@ -278,8 +308,8 @@ async fn an_image_version_reports_its_base_image_at_the_digest_it_resolved_to() 
         });
         assert_eq!(
             prefix, case.prefix,
-            "case {:?}: expected the base image's registry and repository {:?} kept byte for \
-             byte, got {prefix:?} in {reported:?}",
+            "case {:?}: expected the repository at the address its registry is reached at \
+             ({:?}), got {prefix:?} in {reported:?}",
             case.case, case.prefix
         );
         assert!(
@@ -299,15 +329,11 @@ async fn an_image_version_reports_its_base_image_at_the_digest_it_resolved_to() 
     }
 }
 
-/// RULE: no address of this emulator's own is substituted into the reported path — the
-/// registry component is the one the base image carried — and the path one read reports is
-/// the path every later read of that version reports.
-///
-/// The registry a substitution would have written is read out of Amazon ECR's OWN record of
-/// the address it publishes that registry's repositories at, so this asserts against the
-/// address that service announces rather than against an address this suite composed.
+/// RULE: no path a registry of this emulator holds is announced on a host AWS publishes its
+/// own registries under — such a host resolves at genuine Amazon ECR or at nothing at all —
+/// and the path one read reports is the path every later read of that version reports.
 #[tokio::test]
-async fn an_image_versions_registry_is_the_base_images_and_not_an_address_of_this_emulator() {
+async fn an_image_versions_registry_is_an_address_this_emulator_answers() {
     let emulator = Emulator::new();
     for (index, case) in cases(&emulator).await.into_iter().enumerate() {
         let image_name = format!("stableimage{index}");
@@ -319,23 +345,25 @@ async fn an_image_versions_registry_is_the_base_images_and_not_an_address_of_thi
         // (a bare repository, which addresses a registry client's own default registry): there
         // is no authority in such a value to keep or to replace.
         let registry = reported.split_once('/').map(|(authority, _)| authority);
-        let specified = case.base_image.split_once('/').map(|(authority, _)| authority);
-        assert_eq!(
-            registry, specified,
-            "case {:?}: expected the registry the base image names ({specified:?}), got \
-             {registry:?} in {reported:?}",
-            case.case
-        );
-        // The address Amazon ECR of this emulator publishes that Region's repositories at:
-        // the one a host substitution would have written, which belongs to the image-pull
-        // path and not to this projection. A base image that NAMED that address keeps it,
-        // which the equality above already states.
-        if specified != Some(case.served_registry.as_str()) {
-            assert_ne!(
-                registry,
-                Some(case.served_registry.as_str()),
-                "case {:?}: expected no address of this emulator in the reported path, got \
-                 {reported:?}",
+        if case.served {
+            let aws_published = registry.is_some_and(|authority| {
+                authority.contains(".dkr.ecr.") && authority.ends_with(".amazonaws.com")
+            });
+            assert!(
+                !aws_published,
+                "case {:?}: expected no host AWS publishes a registry under in the reported \
+                 path, got {reported:?}",
+                case.case
+            );
+        } else {
+            // A registry this emulator serves no address for keeps the caller's own authority:
+            // substituting one would announce this emulator's registry as the holder of an
+            // image it holds nothing of.
+            let specified = case.base_image.split_once('/').map(|(authority, _)| authority);
+            assert_eq!(
+                registry, specified,
+                "case {:?}: expected the registry the base image names ({specified:?}), got \
+                 {registry:?} in {reported:?}",
                 case.case
             );
         }
@@ -352,12 +380,9 @@ async fn an_image_versions_registry_is_the_base_images_and_not_an_address_of_thi
     }
 }
 
-/// RULE: the registry the reported path names is nevertheless one this emulator ANSWERS — the
-/// other half of the rule, which is why the registry component does not have to be replaced by
-/// an address of this emulator's own: read the way a container client reads it, the authority
-/// the path names serves the repository's manifest at the digest the path pins, for the
-/// registry host AWS publishes a registry under among them, which this emulator's `/v2` plane
-/// answers whatever host a request arrives with.
+/// RULE: the reported path is one a container client can PULL — read the way such a client
+/// reads it, the authority the path names serves the repository's manifest at the digest the
+/// path pins.
 ///
 /// The rows are this suite's own, restricted to the ones whose image Amazon ECR of this
 /// emulator holds — for every such row the registry holding it is the one the call is signed

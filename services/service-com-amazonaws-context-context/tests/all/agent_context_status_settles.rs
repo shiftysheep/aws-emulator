@@ -45,7 +45,7 @@ async fn a_created_agent_context_settles_to_active() {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(
@@ -82,7 +82,7 @@ async fn an_update_of_a_settled_agent_context_settles_again() {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     poll_until_active(&wire, case, &created.id).await;

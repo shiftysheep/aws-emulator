@@ -42,11 +42,21 @@
 //! resolved subnets have to place the control plane in at least two Availability Zones
 //! ([`crate::state::fewer_than_two_availability_zones`], 400
 //! `InvalidParameterException`): the zones are EC2's to report, so two subnets of one
-//! zone are refused exactly as one subnet is. The security groups it names must be groups
+//! zone are refused exactly as one subnet is, and the ids are RESOLVED first, so a
+//! subnet that does not exist is reported as the missing subnet it is rather than
+//! through the zone rule. The security groups it names must be groups
 //! this account holds, in the VPC those subnets sit in
 //! ([`crate::state::security_group_refusal`], 400 `InvalidParameterException`): an id EC2
 //! resolves no group for names no group at all, and a group of another VPC governs no
 //! interface of this cluster's network.
+//!
+//! Those same resolved subnets decide three further rules, each grounded in what EC2
+//! reported and each a 400 `InvalidParameterException`: an `ipv6` cluster is placed only
+//! in subnets that carry an IPv6 CIDR ([`crate::state::ipv6_family_subnet_refusal`]), a
+//! LOCAL cluster (`outpostConfig`) only in subnets of the Outpost it names
+//! ([`crate::state::outpost_subnet_refusal`]), and a `remoteNetworkConfig` may not claim
+//! address space the cluster's VPC already draws from, its secondary associations
+//! included ([`crate::state::remote_network_cidr_vpc_overlap_refusal`]).
 //!
 //! Nor until the request's own parameters pass the rules Amazon EKS states for them
 //! (`crate::state::cluster_parameters`, the sentence each refusal carries): `name` is
@@ -55,6 +65,13 @@
 //! id, and the two endpoint-access switches are not both off. A `name` the walk
 //! itself refuses is worded before this handler runs (see
 //! [`crate::service::parameter_contract`]).
+//!
+//! The compute capability's own role is resolved too: `computeConfig.nodeRoleArn` names
+//! the role Amazon EKS assigns to the instances it runs the node pools on, so IAM is
+//! asked whether it holds that role ([`crate::state::iam_holds_no_such_role`]) and a
+//! value naming none is refused 400 `InvalidParameterException`
+//! ([`crate::state::AUTO_MODE_NODE_ROLE_ABSENT`]) with nothing written — a cluster whose
+//! Managed Instances could never launch is not one this service provisions.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -378,11 +395,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // two subnets that are in different Availability Zones. You can specify up to
         // five security groups." A request that names NO subnet names nowhere for the
         // control plane's network interfaces at all, which is the refusal an absent
-        // `resourcesVpcConfig` earns too ([`state::SUBNET_ID_REQUIRED_MESSAGE`]); one
-        // that names a single subnet cannot place it in two zones. The two-zone minimum
-        // is waived for a local cluster on an Outpost, which is created in a single
-        // subnet (`outpostConfig`); none of these rules is modelled, so none is refused
-        // before this handler runs.
+        // `resourcesVpcConfig` earns too ([`state::SUBNET_ID_REQUIRED_MESSAGE`]); none
+        // of these rules is modelled, so none is refused before this handler runs.
+        //
+        // How many subnets the list carries is NOT judged here: a request that names
+        // one subnet still names a subnet, and Amazon EKS resolves the ids it was given
+        // against EC2 before it judges the placement they describe — so an id that
+        // names no subnet is reported as the missing subnet it is rather than through
+        // the zone rule (see the two-zone rule below, where the count is judged beside
+        // the zones the resolved subnets sit in).
         let subnet_count = input
             .resources_vpc_config
             .subnet_ids
@@ -392,12 +413,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(
                 &input.name,
                 state::SUBNET_ID_REQUIRED_MESSAGE.to_string(),
-            ));
-        }
-        if input.outpost_config.is_none() && subnet_count < 2 {
-            return Err(invalid_parameter(
-                &input.name,
-                state::SUBNETS_IN_TWO_AVAILABILITY_ZONES_MESSAGE.to_string(),
             ));
         }
         let security_group_count = input
@@ -491,6 +506,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Some(why) = auto_mode.refusal() {
             return Err(invalid_parameter(&input.name, why));
+        }
+
+        // And whether IAM HOLDS the role those pools' instances would run as, which only
+        // IAM can answer: `computeConfig.nodeRoleArn` is "The ARN of the IAM Role EKS
+        // will assign to EC2 Managed Instances in your EKS Auto Mode cluster", so a value
+        // naming a role the account does not have names nothing any Managed Instance
+        // could be launched as, and the compute capability it configures could never run
+        // ([`state::AUTO_MODE_NODE_ROLE_ABSENT`]). The reading is the one every
+        // caller-supplied role of this service is resolved by
+        // ([`state::iam_holds_no_such_role`]): it runs with no lock held — it is a call
+        // out to another service — and refuses nothing where there is no IAM to ask,
+        // because a refusal is grounded in what IAM answered. Nothing is written for a
+        // request refused here.
+        if let Some(node_role_arn) = input
+            .compute_config
+            .as_ref()
+            .and_then(|compute| compute.node_role_arn.as_deref())
+        {
+            if state::iam_holds_no_such_role(ctx, &region, node_role_arn).await {
+                return Err(invalid_parameter(
+                    &input.name,
+                    state::AUTO_MODE_NODE_ROLE_ABSENT.to_string(),
+                ));
+            }
         }
 
         // The block Kubernetes services are assigned addresses from: private, within
@@ -613,15 +652,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`state::fewer_than_two_availability_zones`]) — two subnets of one zone
         // place the control plane in one zone, and a control plane in one zone is not
         // a cluster this service provisions, whatever the length of the list that
-        // named them. The same Outpost waiver as the count rule above applies: a local
-        // cluster is created in a single subnet.
+        // named them. A list of fewer than two ids cannot reach two zones whatever EC2
+        // says, which is what a request this emulator could resolve no subnet for is
+        // judged on. Both are decided HERE, after the ids have been resolved, so a
+        // subnet that does not exist is reported as the missing subnet it is rather
+        // than through this rule. The Outpost waiver applies to both: a local cluster
+        // is created in a single subnet (`outpostConfig`).
         if input.outpost_config.is_none()
-            && state::fewer_than_two_availability_zones(&resolved_subnets.availability_zones)
+            && (subnet_count < 2
+                || state::fewer_than_two_availability_zones(&resolved_subnets.availability_zones))
         {
             return Err(invalid_parameter(
                 &input.name,
                 state::SUBNETS_IN_TWO_AVAILABILITY_ZONES_MESSAGE.to_string(),
             ));
+        }
+
+        // The IP family the cluster's Pods and Services are addressed from, judged
+        // against the subnets EC2 reported: "If you specify `ipv6`, the VPC and subnets
+        // that you specify for cluster creation must have both `IPv4` and `IPv6` CIDR
+        // blocks assigned to them", because "Pod addresses are assigned from the
+        // subnet's `IPv6` CIDR" ([`state::ipv6_family_subnet_refusal`]). The family
+        // "can't change once the cluster is created", so this create is the only call
+        // that can refuse it, and a cluster whose subnets cannot address its Pods is
+        // not one this service provisions.
+        if let Some(why) = state::ipv6_family_subnet_refusal(&ip_family, &resolved_subnets.subnets)
+        {
+            return Err(invalid_parameter(&input.name, why));
+        }
+
+        // And, for a LOCAL cluster, that those subnets are the Outpost's: a request
+        // carrying `outpostConfig` asks for a control plane on the named Outpost, which
+        // a Region subnet reaches none of ([`state::outpost_subnet_refusal`]). Which
+        // Outpost a subnet belongs to is EC2's to report, so this runs on the same
+        // answer the rules above read.
+        if let Some(outpost) = input.outpost_config.as_ref() {
+            if let Some(why) =
+                state::outpost_subnet_refusal(&outpost.outpost_arns, &resolved_subnets.subnets)
+            {
+                return Err(invalid_parameter(&input.name, why));
+            }
         }
 
         // The security groups the request names are applied to those same interfaces —
@@ -669,6 +739,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::service_ipv4_cidr_vpc_overlap_refusal(&input.name, cidr, &vpc_cidr_blocks)
             {
                 return Err(invalid_parameter(&input.name, why));
+            }
+        }
+
+        // The same address space the hybrid-node remote networks are judged against:
+        // "Each block cannot overlap with the range of the VPC CIDR blocks for your EKS
+        // resources" (`RemoteNetworkConfigRequest$remoteNodeNetworks`, and the same
+        // sentence on `remotePodNetworks`), so both lists are read through the one
+        // overlap reading ([`state::remote_network_cidr_vpc_overlap_refusal`]) against
+        // every block associated with the VPC — the secondary associations included,
+        // which is what the read above reports. A remote range inside the cluster's own
+        // network is routed inside that network instead of to the nodes that hold it,
+        // so such a cluster is not one this service provisions.
+        if let Some(remote) = input.remote_network_config.as_ref() {
+            for (kind, networks) in [
+                (
+                    state::RemoteNetworkKind::Node,
+                    remote
+                        .remote_node_networks
+                        .iter()
+                        .flatten()
+                        .flat_map(|network| network.cidrs.iter().flatten())
+                        .map(String::as_str)
+                        .collect::<Vec<&str>>(),
+                ),
+                (
+                    state::RemoteNetworkKind::Pod,
+                    remote
+                        .remote_pod_networks
+                        .iter()
+                        .flatten()
+                        .flat_map(|network| network.cidrs.iter().flatten())
+                        .map(String::as_str)
+                        .collect::<Vec<&str>>(),
+                ),
+            ] {
+                if let Some(why) = state::remote_network_cidr_vpc_overlap_refusal(
+                    kind,
+                    &networks,
+                    &vpc_cidr_blocks,
+                ) {
+                    return Err(invalid_parameter(&input.name, why));
+                }
             }
         }
 

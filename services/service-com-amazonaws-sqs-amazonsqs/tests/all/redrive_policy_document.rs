@@ -633,6 +633,39 @@ async fn a_document_attribute_that_is_no_json_map_is_refused_with_its_own_reason
             "deadLetterTargetArn".to_string(),
             Some(REDRIVE_POLICY_NOT_A_MAP),
         ),
+        // A value that READS as JSON but is not the MAP the attribute's documentation defines
+        // member by member carries none of those members, so it is refused with the same
+        // sentence as text that is no document at all.
+        (
+            "a redrive policy that is a JSON list",
+            "RedrivePolicy",
+            r#"[{"deadLetterTargetArn":"arn"}]"#.to_string(),
+            Some(REDRIVE_POLICY_NOT_A_MAP),
+        ),
+        (
+            "a redrive policy that is a JSON number",
+            "RedrivePolicy",
+            "3".to_string(),
+            Some(REDRIVE_POLICY_NOT_A_MAP),
+        ),
+        (
+            "a redrive policy that is a quoted string",
+            "RedrivePolicy",
+            r#""deadLetterTargetArn""#.to_string(),
+            Some(REDRIVE_POLICY_NOT_A_MAP),
+        ),
+        (
+            "a permission document that is a JSON list",
+            "RedriveAllowPolicy",
+            r#"["denyAll"]"#.to_string(),
+            Some(REDRIVE_ALLOW_POLICY_UNREADABLE),
+        ),
+        (
+            "a permission document that is a JSON boolean",
+            "RedriveAllowPolicy",
+            "false".to_string(),
+            Some(REDRIVE_ALLOW_POLICY_UNREADABLE),
+        ),
         (
             "a permission document that is plain text",
             "RedriveAllowPolicy",

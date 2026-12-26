@@ -889,8 +889,8 @@ struct TemplateStore {
 /// Per-service state for com-amazonaws-servicequotas-servicequotasv20190624. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsServicequotasServicequotasv20190624State {
-    /// `ServiceCode` -> `ServiceName`, in `ServiceCode` order.
-    services: BTreeMap<String, String>,
+    /// `ServiceCode` -> that code's catalog entry, in `ServiceCode` order.
+    services: BTreeMap<String, CatalogEntry>,
     /// The AWS default quotas, in the order Service Quotas PUBLISHES them for each
     /// service: both listings report a service's quotas in this order, so the order
     /// is part of the state rather than an artefact of how the rows are keyed.
@@ -937,12 +937,19 @@ impl Default for ComAmazonawsServicequotasServicequotasv20190624State {
 
 impl ComAmazonawsServicequotasServicequotasv20190624State {
     /// The catalog, as `ListServices` reports it, in `ServiceCode` order.
+    ///
+    /// The listing is the integrated-service INVENTORY: the codes Service Quotas has
+    /// registered as integrated, and only those. A code this catalog merely carries
+    /// published default quotas for is resolved by the quota listings
+    /// ([`Self::knows_service`]) without being registered, so holding a quota row is
+    /// not what puts a code in the inventory.
     pub fn services(&self) -> Vec<ServiceInfo> {
         self.services
             .iter()
-            .map(|(code, name)| ServiceInfo {
+            .filter(|(_, entry)| entry.registered)
+            .map(|(code, entry)| ServiceInfo {
                 service_code: Some(code.clone()),
-                service_name: Some(name.clone()),
+                service_name: Some(entry.name.clone()),
             })
             .collect()
     }
@@ -1048,13 +1055,19 @@ impl ComAmazonawsServicequotasServicequotasv20190624State {
 
     /// Whether the catalog knows `service_code`. Codes are matched exactly: AWS's
     /// service codes are lowercase and `VPC` is not `vpc`.
+    ///
+    /// Every code the quota planes resolve, which is the inventory
+    /// ([`Self::services`]) together with the codes this catalog carries published
+    /// default quotas for.
     pub fn knows_service(&self, service_code: &str) -> bool {
         self.services.contains_key(service_code)
     }
 
     /// The `ServiceName` for a `ServiceCode`.
     pub fn service_name(&self, service_code: &str) -> Option<&str> {
-        self.services.get(service_code).map(String::as_str)
+        self.services
+            .get(service_code)
+            .map(|entry| entry.name.as_str())
     }
 
     /// The AWS default quota for a `(ServiceCode, QuotaCode)` pair — the row for
@@ -2982,7 +2995,8 @@ struct CatalogService {
     code: &'static str,
     /// `ServiceName`, as Service Quotas reports it. Used only for a service
     /// [`SEED_SERVICE_CATALOG`] does not already name: a service whose quotas this
-    /// emulator publishes must be listed, or its quotas would be unreachable.
+    /// emulator publishes must carry a display name on every row, whether or not the
+    /// integrated-service inventory registers the code.
     name: &'static str,
     /// The quotas the service publishes.
     quotas: Vec<QuotaRow>,
@@ -3219,6 +3233,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             vec![quota("Fleets", 10.0)],
         ),
         service("appstudio", "AWS App Studio", appstudio_quotas()),
+        service("assurance", "AWS Assurance", assurance_quotas()),
         service(
             "appsync",
             "AWS AppSync",
@@ -3446,6 +3461,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon CloudWatch Anomaly Detection",
             cloudwatchpredictions_quotas(),
         ),
+        service(
+            "cloudwatchprofiles",
+            "Amazon CloudWatch Profiles",
+            cloudwatchprofiles_quotas(),
+        ),
         service("codeartifact", "AWS CodeArtifact", codeartifact_quotas()),
         service(
             "codebuild",
@@ -3652,6 +3672,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "emr-serverless",
             "Amazon EMR Serverless",
             emr_serverless_quotas(),
+        ),
+        service(
+            "end-user-messaging",
+            "AWS End User Messaging",
+            end_user_messaging_quotas(),
         ),
         service(
             "entityresolution",
@@ -3866,11 +3891,21 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             lakeformation_quotas(),
         ),
         service("lambda", "AWS Lambda", lambda_quotas()),
+        service(
+            "launchwizard",
+            "AWS Launch Wizard",
+            launchwizard_quotas(),
+        ),
         service("lex", "Amazon Lex", lex_quotas()),
         service(
             "license-manager",
             "AWS License Manager",
             license_manager_quotas(),
+        ),
+        service(
+            "license-manager-linux-subscriptions",
+            "AWS License Manager Linux Subscriptions",
+            license_manager_linux_subscriptions_quotas(),
         ),
         service(
             "lightsail",
@@ -3887,6 +3922,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             lookoutvision_quotas(),
         ),
         service("m2", "AWS Mainframe Modernization", m2_quotas()),
+        service("macie2", "Amazon Macie", macie2_quotas()),
         service(
             "mediaconnect",
             "AWS Elemental MediaConnect",
@@ -3901,6 +3937,26 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "medialive",
             "AWS Elemental MediaLive",
             medialive_quotas(),
+        ),
+        service(
+            "mediapackage",
+            "AWS Elemental MediaPackage",
+            mediapackage_quotas(),
+        ),
+        service(
+            "mediapackagev2",
+            "AWS Elemental MediaPackage v2",
+            mediapackagev2_quotas(),
+        ),
+        service(
+            "mediastore",
+            "AWS Elemental MediaStore",
+            mediastore_quotas(),
+        ),
+        service(
+            "mediatailor",
+            "AWS Elemental MediaTailor",
+            mediatailor_quotas(),
         ),
         service("monitoring", "Amazon CloudWatch", monitoring_quotas()),
         service(
@@ -4367,9 +4423,8 @@ pub(crate) fn vcpu_usage_metric_for(group_class: &str, purchase_model: &str) -> 
 pub(crate) fn vcpu_group_classes() -> impl Iterator<Item = &'static str> {
     VCPU_GROUPS.iter().map(|group| group.class)
 }
-/// The service catalog `ListServices` enumerates: every `(ServiceCode,
-/// ServiceName)` pair this emulator knows, and therefore every code
-/// `ListAWSDefaultServiceQuotas` / `ListServiceQuotas` resolve.
+/// The integrated-service INVENTORY `ListServices` enumerates: every `(ServiceCode,
+/// ServiceName)` pair AWS's Service Quotas registers, and nothing else.
 ///
 /// Source: AWS's own Service Quotas service catalog — the pairs `aws service-quotas
 /// list-services` reports (`ServiceInfo{ServiceCode, ServiceName}`, see
@@ -4377,6 +4432,14 @@ pub(crate) fn vcpu_group_classes() -> impl Iterator<Item = &'static str> {
 /// an AWS service code and satisfies the modelled `ServiceCode` constraints (length
 /// 1..63, pattern `^[a-zA-Z][a-zA-Z0-9-]{1,63}$`), which `tests/all/
 /// default_quota_catalog.rs` pins over the whole table.
+///
+/// THE RULE ABOUT MEMBERSHIP. The model enumerates no catalog, so what makes a code a
+/// member is that AWS's inventory REGISTERS it — not that this emulator can say
+/// something about the service. A code whose published default quotas
+/// [`seed_quota_catalog`] carries is therefore not listed here unless the inventory
+/// registers it too: those codes resolve their quota listings ([`seed_services`])
+/// without being enumerated, because a quota row is a statement about a quota and
+/// never a registration.
 ///
 /// THE RULE ABOUT THE SECOND HALF OF A PAIR. A row's `ServiceName` is the display
 /// name the integrated-service inventory reports FOR THAT CODE, as it reports it:
@@ -4393,11 +4456,10 @@ pub(crate) fn vcpu_group_classes() -> impl Iterator<Item = &'static str> {
 ///   name is another service's code (`axis`) carries that string rather than a
 ///   product name tidied out of it.
 ///
-/// This is the catalog's ONE source: [`seed_services`] builds the `ListServices`
-/// listing from it and nothing else decides which codes exist, so the set of codes
-/// that list and the set that resolve can never drift apart — and
-/// `ComAmazonawsServicequotasServicequotasv20190624State::service_name` reads this
-/// one table for every `ServiceQuota.ServiceName` the quota listings report, so the
+/// This is the inventory's ONE source: [`seed_services`] builds the `ListServices`
+/// listing from it and nothing else decides which codes are enumerated — and
+/// `ComAmazonawsServicequotasServicequotasv20190624State::service_name` reads the same
+/// entry for every `ServiceQuota.ServiceName` the quota listings report, so the
 /// display name a client discovers here is the one every later row carries.
 ///
 /// The order here is only for reading; the catalog is stored in a `BTreeMap`, so
@@ -4451,9 +4513,7 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("cleanrooms-ml", "AWS Clean Rooms ML"),
     ("cloud9", "AWS Cloud9"),
     ("cloudformation", "AWS CloudFormation"),
-    ("cloudfront", "Amazon CloudFront"),
     ("cloudhsm", "AWS CloudHSM"),
-    ("cloudsearch", "Amazon CloudSearch"),
     ("cloudshell", "AWS CloudShell"),
     ("cloudtrail", "AWS CloudTrail"),
     // Amazon CloudWatch itself is integrated under the `monitoring` code (its API's
@@ -4488,8 +4548,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("datazone", "Amazon DataZone"),
     ("dax", "Amazon DynamoDB Accelerator (DAX)"),
     ("deadline", "AWS Deadline Cloud"),
-    ("deepracer", "AWS DeepRacer"),
-    ("detective", "Amazon Detective"),
     ("devicefarm", "AWS Device Farm"),
     ("directconnect", "AWS Direct Connect"),
     ("discovery", "AWS Application Discovery Service"),
@@ -4523,7 +4581,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("elasticfilesystem", "Amazon Elastic File System (EFS)"),
     ("elasticloadbalancing", "Elastic Load Balancing (ELB)"),
     ("elasticmapreduce", "Amazon EMR"),
-    ("elastictranscoder", "Amazon Elastic Transcoder"),
     ("elemental-inference", "AWS Elemental Inference"),
     ("emr-containers", "Amazon EMR on EKS"),
     ("emr-serverless", "Amazon EMR Serverless"),
@@ -4549,7 +4606,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // one, the way it does for a service whose console name is the shorter string.
     ("geo", "Amazon Location Service (Amazon Location)"),
     ("glacier", "Amazon Glacier"),
-    ("globalaccelerator", "AWS Global Accelerator"),
     ("glue", "AWS Glue"),
     ("grafana", "Amazon Managed Grafana"),
     ("greengrass", "AWS IoT Greengrass"),
@@ -4559,7 +4615,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // family's name rather than under anything the code spells out.
     ("health-agent", "Amazon Connect Health"),
     ("healthlake", "AWS HealthLake"),
-    ("iam", "AWS Identity and Access Management (IAM)"),
     ("imagebuilder", "EC2 Image Builder"),
     ("inspector", "Amazon Inspector Classic"),
     ("inspector2", "Amazon Inspector"),
@@ -4571,7 +4626,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // `iot`, and the Core plane's name on the `iotcore` code — the first is not the
     // second's name.
     ("iot", "AWS IoT"),
-    ("iotanalytics", "AWS IoT Analytics"),
     ("iotcore", "AWS IoT Core"),
     ("iotdeviceadvisor", "AWS IoT Core Device Advisor"),
     ("iotevents", "AWS IoT Events"),
@@ -4601,6 +4655,8 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("launchwizard", "AWS Launch Wizard"),
     ("lex", "Amazon Lex"),
     ("license-manager", "AWS License Manager"),
+    // The Lightsail plane, registered under the product's own prefixed name.
+    ("lightsail", "Amazon Lightsail"),
     (
         "license-manager-linux-subscriptions",
         "AWS License Manager Linux Subscriptions",
@@ -4610,11 +4666,8 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
         "AWS License Manager User Subscriptions",
     ),
     ("logs", "Amazon CloudWatch Logs"),
-    ("lookoutequipment", "Amazon Lookout for Equipment"),
-    ("lookoutmetrics", "Amazon Lookout for Metrics"),
     ("lookoutvision", "Amazon Lookout for Vision"),
     ("m2", "AWS Mainframe Modernization"),
-    ("machinelearning", "Amazon Machine Learning"),
     ("macie2", "Amazon Macie"),
     ("marketplaceagreement", "AWS Marketplace Agreement Service"),
     ("mediaconnect", "AWS Elemental MediaConnect"),
@@ -4641,9 +4694,7 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // The reachability-analysis plane, registered under the feature's own two words
     // alone: no `Amazon`/`AWS` prefix on them at all.
     ("networkinsights", "Network Insights"),
-    ("networkmanager", "AWS Cloud WAN"),
     ("networkmonitor", "Amazon CloudWatch Network Monitor"),
-    ("notifications", "AWS User Notifications"),
     ("oam", "Amazon CloudWatch Observability Access Manager"),
     // Registered under the plane's name alone: the `Service` suffix the product's own
     // full name carries is not part of the registration.
@@ -4652,7 +4703,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // The OpenSearch APPLICATION plane, registered under the plane's own name — NOT the
     // name of the `es` code, under which Amazon OpenSearch Service itself is integrated.
     ("opensearch", "OpenSearch Application"),
-    ("organizations", "AWS Organizations"),
     // The MEMORY plane of OpenSearch, registered under the plane's own name — NOT the name
     // of the `es` code, under which Amazon OpenSearch Service itself is integrated.
     ("osm", "Amazon OpenSearch Memory"),
@@ -4670,7 +4720,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("pcs", "AWS Parallel Computing Service"),
     ("personalize", "Amazon Personalize"),
     ("pinpoint", "Amazon Pinpoint"),
-    ("pipes", "Amazon EventBridge Pipes"),
     ("polly", "Amazon Polly"),
     ("private-networks", "AWS Private 5G"),
     ("profile", "Amazon Connect Customer Profiles"),
@@ -4679,7 +4728,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // Registered under the product name alone, which is not the longer string its
     // sibling `qapps` plane carries.
     ("qbusiness", "Amazon Q"),
-    ("qldb", "Amazon Quantum Ledger Database (Amazon QLDB)"),
     ("quicksight", "Amazon QuickSight"),
     ("ram", "AWS Resource Access Manager"),
     ("rbin", "Amazon Recycle Bin"),
@@ -4695,7 +4743,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("robomaker", "AWS RoboMaker"),
     // Registered without the `AWS` prefix the product's own full name carries.
     ("rolesanywhere", "IAM Roles Anywhere"),
-    ("route53", "Amazon Route 53"),
     (
         "route53-recovery-control-config",
         "Amazon Route 53 Recovery Control Configuration",
@@ -4704,7 +4751,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
         "route53-recovery-readiness",
         "Amazon Route 53 Recovery Readiness",
     ),
-    ("route53domains", "Amazon Route 53 Domains"),
     ("route53profiles", "Route 53 Profiles"),
     // Service Quotas reports this code under the service's name WITHOUT the `Amazon`
     // prefix, which is the `ServiceName` the recorded default-quota listing of the code
@@ -4729,7 +4775,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("securityhub", "AWS Security Hub"),
     ("serverlessrepo", "AWS Serverless Application Repository"),
     ("servicecatalog", "AWS Service Catalog"),
-    ("servicediscovery", "AWS Cloud Map Service Discovery"),
     ("servicequotas", "Service Quotas"),
     // The product name follows the service name with no space between them, the
     // form Service Quotas' own recorded data reports this code under.
@@ -4741,7 +4786,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // string the `sso` code below carries, even though both planes belong to one
     // product: a code's display name is the one the inventory registers for THAT code.
     ("signin", "AWS IAM Identity Center"),
-    ("simspaceweaver", "AWS SimSpace Weaver"),
     ("sms", "AWS Server Migration Service"),
     // The messaging planes AWS renamed out of Amazon Pinpoint, listed under the names
     // its inventory reports them under now.
@@ -4770,11 +4814,8 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ),
     ("states", "AWS Step Functions"),
     ("storagegateway", "AWS Storage Gateway"),
-    ("sts", "AWS Security Token Service (AWS STS)"),
     ("support", "AWS Support"),
-    ("supportapp", "AWS Support App in Slack"),
     ("swf", "Amazon Simple Workflow Service"),
-    ("synthetics", "Amazon CloudWatch Synthetics"),
     ("textract", "Amazon Textract"),
     ("thinclient", "Amazon WorkSpaces Thin Client"),
     ("timestream", "Amazon Timestream"),
@@ -4793,7 +4834,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // Another code the inventory names WITHOUT the product's `Amazon` prefix, the way
     // `route53resolver` and `b2bi` are named.
     ("vpc-lattice", "VPC Lattice"),
-    ("waf", "AWS WAF Classic"),
     // The scope of this plane is registered PARENTHESISED after the product name, the
     // way a bare abbreviation is on other codes.
     ("waf-regional", "AWS WAF Classic (Regional)"),
@@ -4803,8 +4843,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // Registered under the plane's current name, with neither the `Amazon` prefix nor
     // the former feature name the code spells out.
     ("wisdom", "Connect AI agent"),
-    ("workdocs", "Amazon WorkDocs"),
-    ("workmail", "Amazon WorkMail"),
     ("workspaces", "Amazon WorkSpaces"),
     ("workspaces-instances", "Amazon WorkSpaces Managed Instances"),
     ("workspaces-web", "Amazon WorkSpaces Secure Browser"),
@@ -4837,22 +4875,52 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("ts", "Diagnostic Tools"),
 ];
 
-/// The seeded service catalog: [`SEED_SERVICE_CATALOG`], keyed by `ServiceCode` so
-/// `ListServices` pages it in code order and a lookup is exact.
+/// One entry of the service catalog: a `ServiceCode`, the `ServiceName` published for
+/// it, and whether the integrated-service INVENTORY registers the code.
+#[derive(Debug)]
+struct CatalogEntry {
+    /// `ServiceName`, as Service Quotas reports it for this code — in the inventory
+    /// and on every quota row of the code alike.
+    name: String,
+    /// Whether `ListServices` enumerates this code: true for a code AWS's
+    /// integrated-service inventory registers ([`SEED_SERVICE_CATALOG`]), false for a
+    /// code this catalog only carries published default quotas for.
+    registered: bool,
+}
+
+/// The seeded service catalog, keyed by `ServiceCode` so `ListServices` pages it in
+/// code order and a lookup is exact.
 ///
-/// A service the quota catalog carries rows for is listed too, under the name that
-/// table gives it: a service whose quotas this emulator publishes must appear in the
-/// listing a client discovers service codes from, or those quotas are unreachable.
-/// `SEED_SERVICE_CATALOG` is the authority on the name wherever both name a service.
-fn seed_services() -> BTreeMap<String, String> {
-    let mut services: BTreeMap<String, String> = SEED_SERVICE_CATALOG
+/// Two kinds of entry live in one map, because both views of a code read one copy of
+/// its name:
+///
+/// * every code the integrated-service inventory registers ([`SEED_SERVICE_CATALOG`]),
+///   which is what `ListServices` enumerates and the only thing it enumerates;
+/// * every further code [`seed_quota_catalog`] carries published default quotas for,
+///   under the name that table gives it. Those resolve `ListAWSDefaultServiceQuotas` /
+///   `ListServiceQuotas` — the rows exist, so a refusal would deny a published quota —
+///   but carrying a row does not REGISTER a code, so they are not enumerated: the
+///   inventory reports what AWS registers, not what this catalog happens to hold.
+fn seed_services() -> BTreeMap<String, CatalogEntry> {
+    let mut services: BTreeMap<String, CatalogEntry> = SEED_SERVICE_CATALOG
         .iter()
-        .map(|(code, name)| ((*code).to_string(), (*name).to_string()))
+        .map(|(code, name)| {
+            (
+                (*code).to_string(),
+                CatalogEntry {
+                    name: (*name).to_string(),
+                    registered: true,
+                },
+            )
+        })
         .collect();
     for entry in seed_quota_catalog() {
         services
             .entry(entry.code.to_string())
-            .or_insert_with(|| entry.name.to_string());
+            .or_insert_with(|| CatalogEntry {
+                name: entry.name.to_string(),
+                registered: false,
+            });
     }
     services
 }

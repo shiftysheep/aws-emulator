@@ -12,7 +12,10 @@
 //! `Action=<action>&Version=2009-04-15` plus that action's parameters. Both are addressed
 //! with the same `aws.api#service` endpoint prefix and the same `aws.auth#sigv4` signing
 //! name (`sdb`), so one service claims both and the request's own shape decides which API
-//! it is: a request on `"/"` naming an `Action` of this API is this one.
+//! it is: a request on `"/"` that states this API — by the endpoint its routing key names,
+//! or, where nothing in it names a service, by this API's own `Version` or one of its own
+//! actions — is this one, however it spells the `Action` field or whether it carries one at
+//! all.
 //!
 //! Nothing in the generated routing table can name such a request — the table is keyed by
 //! the modelled `method + URI`, and `POST /` matches none of the three — so it is routed
@@ -122,8 +125,8 @@ pub const UNSERVED_ACTIONS: &[&str] = &["BatchDeleteAttributes", "BatchPutAttrib
 /// verified — by [`signature_version_2::SignatureVersion2Surface`] instead.
 const QUERY_API_AUTH_SCHEMES: &[&str] = &[::emulator_server::aws_credentials::SIGV4_SCHEME];
 
-/// Whether `req` addresses this API: a request on the endpoint's ROOT PATH naming an
-/// `Action` of this API.
+/// Whether `req` addresses this API: a request on the endpoint's ROOT PATH that states this
+/// API.
 ///
 /// One signal for WHERE, and it is the PATH. The AWS Query API is addressed on the
 /// endpoint's root path — that path is part of the wire form every request of this
@@ -142,25 +145,28 @@ const QUERY_API_AUTH_SCHEMES: &[&str] = &[::emulator_server::aws_credentials::SI
 /// One signal for WHOSE, and only where it is needed. A request whose routing key NAMES
 /// this endpoint is this endpoint's however it spells its action: this endpoint carries this
 /// API beside the modelled operations, so an action neither of them has is this API's own
-/// `InvalidAction` to state. A request that names NO service is claimed by the query wire
-/// form alone (see [`crate::service::EmulatedService::can_handle`]), and that form is shared
-/// by every AWS Query API, so such a request is this API's only when it states this API
-/// POSITIVELY: its own `Version`, or an `Action` this API publishes ([`published_action`]).
-/// Another API's request is therefore never taken from it, whatever form it shares with this
-/// one.
+/// `InvalidAction` to state, and an action it names NONE of is this API's own
+/// `MissingAction` ([`envelope::missing_action`]) — the action is read for WHICH API a
+/// request is for, never for WHETHER it is a request of this wire at all, so a request of
+/// this wire is answered in this wire's document whichever of those two it is owed. A request
+/// that names NO service is claimed by the query wire form alone (see
+/// [`crate::service::EmulatedService::can_handle`]), and that form is shared by every AWS
+/// Query API, so such a request is this API's only when it states this API POSITIVELY: its
+/// own `Version`, or an `Action` this API publishes ([`published_action`]). Another API's
+/// request is therefore never taken from it, whatever form it shares with this one — and a
+/// request that states neither states no API of this endpoint's, so it is not claimed here.
 pub fn addresses_query_api(req: &RtRequest) -> bool {
-    let parameters = QueryParameters::of(req);
-    let Some(action) = named_action(&parameters) else {
-        return false;
-    };
     if !addresses_the_root_path(req) {
         return false;
     }
     if !::service_common::query_wire_form::names_no_service(req) {
         return true;
     }
-    let version = parameters.value(VERSION_PARAMETER);
-    version == Some(API_VERSION) || published_action(action).is_some()
+    let parameters = QueryParameters::of(req);
+    if parameters.value(VERSION_PARAMETER) == Some(API_VERSION) {
+        return true;
+    }
+    named_action(&parameters).is_some_and(|action| published_action(action).is_some())
 }
 
 /// Whether `req` is addressed to the endpoint's ROOT PATH, the path this API is served on.
@@ -256,7 +262,11 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
 
     /// The answer for `action`, or the refusal that stands in its place.
     ///
-    /// The version is checked first and for every action: a request naming a version no
+    /// A request that names NO action is refused for that before anything else: there is no
+    /// call to judge, so what the caller has to supply is the action
+    /// ([`envelope::missing_action`]).
+    ///
+    /// The version is checked next and for every action: a request naming a version no
     /// Amazon SimpleDB API declares is for an API this endpoint does not serve, whatever
     /// action it goes on to name. A request naming NO version has stated nothing to
     /// disagree with and is served as this API's own version, which is the only one here.
@@ -389,10 +399,15 @@ pub fn write_refusal(refusal: crate::state::simpledb_domains::WriteRefusal) -> Q
 /// Emitted at INFO so it survives the emulator's default log filtering. Only the action
 /// — one of this crate's own literals — the outcome and the caller's access-key id go in:
 /// no domain name, no item name and no attribute text, so nothing a caller sent can
-/// forge a line of this record.
+/// forge a line of this record. A request that named an action this API does not publish is
+/// recorded as an unknown one, and one that named none at all as none, so neither is written
+/// to a log line verbatim and the two are still told apart.
 fn audit(ctx: &OperationContext<'_>, action: &str, outcome: &str) {
-    let action = if action.is_empty() { "<none>" } else { action };
-    let action = published_action(action).unwrap_or("<unknown>");
+    let action = match published_action(action) {
+        Some(published) => published,
+        None if action.is_empty() => "<none>",
+        None => "<unknown>",
+    };
     ::tracing::info!(
         audit = true,
         operation = "SimpleDB2009-04-15",

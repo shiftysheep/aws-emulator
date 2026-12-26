@@ -669,54 +669,44 @@ impl IdentityPool {
             .map(|_| LoginProviderRefusal::NotAnIdentityToken)
     }
 
-    /// Why a `Logins` map presented to the exchange that REDEEMS a login into a credential
-    /// carries no token for one of its entries, if so: an entry keyed by a DEVELOPER
-    /// provider.
+    /// Whether a `Logins` map presents this pool's own developer "domain" as a KEY, which is
+    /// the one thing a map of PUBLIC-provider logins cannot name.
     ///
     /// Such a name is not an identity provider of the pool
     /// ([`Self::names_federated_provider`]) but "the 'domain' by which Cognito will refer to
     /// your users … a placeholder that allows your backend and the Cognito service to
     /// communicate about the developer provider"
     /// (`smithy_query(query="doc",shape="CreateIdentityPoolInput",member="DeveloperProviderName")`),
-    /// so it issues no token at all and the value such an entry carries is a developer user
-    /// IDENTIFIER. The exchange validates "any provided logins … against supported login
-    /// providers" and redeems one only as a token — "If the token is for
-    /// cognito-identity.amazonaws.com, it will be passed through to Security Token Service
-    /// with the appropriate role for the token"
-    /// (`smithy_query(query="doc",shape="GetCredentialsForIdentityInput")`) — and the token a
-    /// developer-authenticated identity reaches it with is the one
-    /// `GetOpenIdTokenForDeveloperIdentity` minted for it, presented under THIS service's own
-    /// provider name ([`COGNITO_IDENTITY_LOGIN_PROVIDER`]). An identifier presented where a
-    /// token has to be is therefore no Cognito token at all
-    /// ([`NOT_A_COGNITO_TOKEN_MESSAGE`]), whatever identifier it is and whichever identity
-    /// the pool has registered it under.
+    /// whose users the account's own back end authenticates and presents through the DEVELOPER
+    /// surface (`GetOpenIdTokenForDeveloperIdentity`, which is also the only caller that has to
+    /// hold the account's credentials). The operations whose `Logins` are a provider's — the
+    /// identity resolution, the basic flow's mint and the credential exchange, whose published
+    /// provider names are the public ones
+    /// (`smithy_query(query="doc",shape="GetIdInput",member="Logins")`) — therefore name no
+    /// public provider at all in such an entry, which is the bad input parameter it is
+    /// ([`NO_PUBLIC_PROVIDER_MESSAGE`]), whatever value it carries: a developer user
+    /// identifier, a token this service minted for the identity that identifier stands for, or
+    /// anything else. It is decided on the request and the pool's own configuration alone,
+    /// before any token is read, any identity resolved and any credential vended.
     ///
     /// WHICH entries those are is the pool's own `DeveloperProviderName`
-    /// ([`Self::names_developer_provider`]), and ONLY that name: it is this pool's "domain",
-    /// so this service knows the value under it is an identifier of the account's own back
-    /// end rather than a token, and says so. A name the pool's configuration does not hold at
-    /// all names nothing this service can resolve — it may be any issuer's, and the value
-    /// under it a credential only that issuer could check — so nothing about such an entry
-    /// says the value is not a token; what it is not is a login of the identity the call
+    /// ([`Self::names_developer_provider`]), and ONLY that name: it is this pool's "domain", so
+    /// this service can place the key as the back end's. A name the pool's configuration does
+    /// not hold at all names nothing this service can resolve — it may be any issuer's, and the
+    /// value under it a credential only that issuer could check — so it is no public provider
+    /// this service can rule out either; what it is not is a login of the identity the call
     /// names or of a provider the pool declares, which is the refusal the logins the exchange
     /// presents are answered with
     /// ([`ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`],
-    /// [`UNMATCHED_LOGINS_MESSAGE`]). The narrower sentence stays reserved for the two values
-    /// this service CAN say are no Cognito token: an identifier presented under the pool's own
-    /// developer domain, and a value presented under this service's own provider name that no
-    /// issuance of this pool resolves.
+    /// [`UNMATCHED_LOGINS_MESSAGE`]).
     ///
     /// The developer identity operations that TAKE such an identifier — the mint, the lookup,
     /// the merge and the developer unlink — are not this refusal's: they are the calls that
     /// name the developer provider by design.
-    pub fn refuse_developer_provider_login(
-        &self,
-        logins: &HashMap<String, String>,
-    ) -> Option<LoginTokenRefusal> {
+    pub fn logins_key_the_developer_provider(&self, logins: &HashMap<String, String>) -> bool {
         logins
             .keys()
             .any(|provider_name| self.names_developer_provider(provider_name))
-            .then_some(LoginTokenRefusal::NotACognitoToken)
     }
 
     /// Why the value presented under `provider_name` is a token AMAZON COGNITO issued rather
@@ -1438,6 +1428,26 @@ pub fn identity_not_found_message(identity_id: &str) -> String {
 /// every operation that decides access to an identity answers alike.
 pub fn forbidden_identity_message(identity_id: &str) -> String {
     format!("Access to Identity '{identity_id}' is forbidden.")
+}
+
+/// How AWS words the refusal of a call that reaches an identity POOL the caller has not
+/// shown it may act on: one made for an account that is not the account the pool belongs to.
+///
+/// The one part taken from the request is the `IdentityPoolId` it named, which the caller
+/// sent itself, so the refusal discloses nothing the caller did not already hold — not the
+/// account the pool really belongs to among it. Worded as [`forbidden_identity_message`] is,
+/// the two being the same sentence over the resource each names.
+pub fn forbidden_identity_pool_message(identity_pool_id: &str) -> String {
+    format!("Access to IdentityPool '{identity_pool_id}' is forbidden.")
+}
+
+/// Whether `account_id` is the account every identity pool of this emulator belongs to
+/// ([`::engine::emulator_account_id`]) — the account a call naming one has to be made for.
+///
+/// Asked of every `AccountId` a request carries, so one rule decides them all. A caller that
+/// names no account at all names no OTHER account either, and is deciding nothing here.
+pub fn names_the_pools_account(account_id: &str) -> bool {
+    account_id == ::engine::emulator_account_id()
 }
 
 /// How AWS words the refusal of a request naming an identity provider the identity pool's
@@ -3760,102 +3770,6 @@ fn is_region_like(region: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Whether `role_arn` names an IAM role OF THE ACCOUNT this emulator serves — the one
-/// question this service asks of a role it is handed for an identity pool to assume.
-///
-/// A role an identity pool is configured with is a role the caller PASSES to Amazon
-/// Cognito, and a service can only be passed a role of the account it is acting for, so a
-/// value naming another account's role and a value naming no role at all are both refused.
-/// WHICH refusal each is, is [`passed_role_refusal`]: the pass of another account's role and
-/// a value that names no role are different faults, fixed in different places.
-///
-/// The reading is `service_common::iam_role::role_name`, the tree's one resolution of a
-/// caller-supplied IAM ARN onto an entity of this account (the `iam` vendor, no Region, this
-/// account, a `role/<path><name>` resource), so this service and every other one handed a
-/// role ARN read it the same way.
-pub fn names_an_assumable_role(role_arn: &str) -> bool {
-    ::service_common::iam_role::role_name(role_arn).is_some()
-}
-
-/// How AWS words the refusal of a role a service may not be passed: a value that names
-/// ANOTHER account's role.
-///
-/// Fixed text with no request- or state-derived part — the value is the caller's own input
-/// and the refusal adds nothing by echoing it — and the sentence every emulated service
-/// that authorizes a pass of a caller-supplied role answers with, so a client reads one
-/// wording for one rule.
-pub const CROSS_ACCOUNT_PASS_ROLE_MESSAGE: &str = "Cross-account pass role is not allowed.";
-
-/// How AWS words the refusal of a role value that names no IAM role AT ALL: access to the
-/// role the request named is forbidden.
-///
-/// The one part taken from the request is the value it carried, which the caller sent
-/// itself, so the refusal discloses nothing the caller did not already hold; the rest is
-/// fixed text. Worded as [`forbidden_identity_message`] is, the two being the same
-/// sentence over the resource each names: this service states a resource a call may not
-/// reach that way.
-pub fn forbidden_role_message(role_arn: &str) -> String {
-    format!("Access to Role '{role_arn}' is forbidden.")
-}
-
-/// Why a role value a caller hands this service is not one Amazon Cognito may be passed —
-/// the two CLASSES such a refusal comes in.
-///
-/// A pass of a caller-supplied role fails for one of two different reasons, and each is its
-/// own error class, because each is fixed somewhere else: a value that IS an IAM role ARN
-/// but names a role of another account is a pass this account may not make, which is the
-/// pass-role denial ([`CROSS_ACCOUNT_PASS_ROLE_MESSAGE`]) a caller fixes in IAM; a value
-/// that names no IAM role at all reaches no role this service could be passed, which is a
-/// refusal about the value the request supplied ([`forbidden_role_message`]) and is fixed in
-/// the request. Collapsing them would point a caller at the wrong one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PassedRoleRefusal {
-    /// A well-formed IAM role ARN naming an account that is not the one this emulator
-    /// serves.
-    CrossAccount,
-    /// A value that names no IAM role of any account.
-    NotARole,
-}
-
-/// Why `role_arn` is not a role Amazon Cognito may be passed, or `None` when it names an
-/// IAM role of this account ([`names_an_assumable_role`]) and so is one it may.
-///
-/// Asked of EVERY caller-supplied role value this service is handed, whichever member
-/// carries it, so one rule decides them all.
-pub fn passed_role_refusal(role_arn: &str) -> Option<PassedRoleRefusal> {
-    if names_an_assumable_role(role_arn) {
-        return None;
-    }
-    if names_another_accounts_role(role_arn) {
-        return Some(PassedRoleRefusal::CrossAccount);
-    }
-    Some(PassedRoleRefusal::NotARole)
-}
-
-/// Whether `role_arn` is a WELL-FORMED IAM role ARN whose account is not the one this
-/// emulator serves: an `iam` ARN carrying no Region (an IAM ARN is partition-global), a
-/// twelve-digit account id that is not this account's, and a `role/<path><name>` resource
-/// whose name is not empty.
-///
-/// Read through [`::service_common::arn`], the tree's one ARN parse — the same six fields
-/// [`names_an_assumable_role`]'s reading resolves — so the two readings of one value cannot
-/// disagree about what an IAM role ARN is.
-fn names_another_accounts_role(role_arn: &str) -> bool {
-    let Some(arn) = ::service_common::arn::parse_of(role_arn, "iam") else {
-        return false;
-    };
-    if !arn.region.is_empty()
-        || !::service_common::arn::is_account_id(arn.account)
-        || arn.account == ::engine::emulator_account_id()
-    {
-        return false;
-    }
-    arn.resource
-        .strip_prefix(&format!("{IAM_ROLE_RESOURCE_TYPE}/"))
-        .and_then(|path_and_name| path_and_name.split('/').next_back())
-        .is_some_and(|role_name| !role_name.is_empty())
-}
-
 /// The IAM resource type a role ARN names, as IAM spells it in the resource field.
 const IAM_ROLE_RESOURCE_TYPE: &str = "role";
 
@@ -3947,14 +3861,24 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 
 /// The OpenID Connect token for `identity_id` in `identity_pool_id`, valid from
 /// `issued_at` until `expiration` and authenticated by `authenticated_by` (the provider
-/// names the issuing call presented).
+/// names the issuing call presented), carrying `principal_tags` as the tags claim.
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
-/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
+/// carries, and the ONE non-registered claim such a token states — the principal tags of its
+/// issue — and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
 /// ([`OIDC_TOKEN_ISSUER`]), under which this emulator serves the discovery document and the key
 /// set the token's signature is checked against — the
 /// identity pool as the audience, the identity as the subject, the `amr` authentication-methods
 /// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
+///
+/// The PRINCIPAL TAGS an issue carries are stated under
+/// [`session_tags::PRINCIPAL_TAGS_CLAIM`], as the one
+/// member `principal_tags` of a map of tag id to the LIST of values held under it: they are
+/// what the session a holder of this token assumes a role with attaches as its session tags,
+/// so every `aws:PrincipalTag/<id>`-conditioned policy decides on them. Each issue states
+/// exactly the tags that issue asked for, and an issue that asked for none states the claim
+/// not at all rather than an empty map — a token says what its issuer asserts about it and no
+/// member more.
 ///
 /// A vended token is the issuer's signed STATEMENT about the identity it was minted for, so
 /// what it states is exactly what the issuer asserts: a registered claim this issuer does not
@@ -3973,6 +3897,7 @@ pub fn open_id_token(
     identity_pool_id: &str,
     identity_id: &str,
     authenticated_by: &[String],
+    principal_tags: &[(String, String)],
     issuer: &str,
     issued_at: SystemTime,
     expiration: SystemTime,
@@ -3981,7 +3906,7 @@ pub fn open_id_token(
         .iter()
         .map(|method| ::serde_json::Value::from(method.as_str()))
         .collect();
-    let claims = ::serde_json::json!({
+    let mut claims = ::serde_json::json!({
         "iss": issuer,
         "aud": identity_pool_id,
         "sub": identity_id,
@@ -3989,6 +3914,11 @@ pub fn open_id_token(
         "iat": unix_seconds(issued_at),
         "exp": unix_seconds(expiration),
     });
+    if let Some(tags) = session_tags::principal_tags_claim(principal_tags) {
+        if let Some(stated) = claims.as_object_mut() {
+            stated.insert(session_tags::PRINCIPAL_TAGS_CLAIM.to_string(), tags);
+        }
+    }
     // Amazon Cognito Identity signs the tokens it vends with a key pair whose public half it
     // publishes, and this service does the same ([`token_signing`]): the signed token is this
     // emulator's own — its claims come from stored state and every issuance is recorded in
@@ -4981,3 +4911,5 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests;
+mod passed_role;
+pub use passed_role::*;

@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::THREAT_MODEL_NOT_FOUND;
 
 use crate::support::{
-    documents_with_locations, emulator, failures, member, ok, resolved_ids, strings,
+    emulator, failures, member, ok, resolved_ids, scope_documents_as_reported, strings,
     threat_model_title,
 };
 
@@ -140,8 +140,8 @@ async fn a_model_configured_through_any_accepted_input_is_stored_read_and_delete
         }
         if let Some(supplied) = configuration.get("scopeDocs") {
             // Reported RESOLVED: each entry carries the location of the S3 object it names
-            // beside what the request supplied.
-            let expected = documents_with_locations(supplied);
+            // and what the document is there for, beside what the request supplied.
+            let expected = scope_documents_as_reported(supplied);
             assert_eq!(
                 stored.get("scopeDocs"),
                 Some(&expected),

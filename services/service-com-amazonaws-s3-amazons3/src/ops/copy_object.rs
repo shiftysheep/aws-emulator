@@ -980,8 +980,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         } else {
             requested.clone()
         };
-        // The ACL this copy asks the DESTINATION object to be stored with is judged against
-        // that bucket's ownership exactly as `PutObject` judges its own, through the one gate
+        // The ACL this copy asks the DESTINATION object to be stored with: "when you copy an
+        // object, the ACL metadata is not preserved and is set to private by default … to
+        // override the default ACL setting, specify a new ACL when you generate a copy request"
+        // (`CopyObjectRequest$ACL`). So the grants the REQUEST describes are what the copy stores
+        // on the version it writes, read through the one reading every object write of this
+        // service shares ([`requested_acl_grants`]) — settled here, once, because the gates below
+        // and the version recorded further down are all about that one ACL.
+        let requested_grants = requested_acl_grants(&input);
+        // The grants themselves are judged the way `PutObject` judges its own, through the one
+        // seam every ACL-judging operation renders a rejection through, so a copy stores no ACL a
+        // write of the same object could not.
+        if let Some(grants) = requested_grants.as_deref() {
+            crate::state::validate_acl_grants(grants, &destination.region)
+                .map_err(crate::scaffolded::Scaffolded::acl_rejection)?;
+        }
+        // That ACL is judged against the destination bucket's ownership exactly as `PutObject`
+        // judges its own, through the one gate
         // every object write shares
         // ([`crate::service::object_write::disabled_acl_refusal`] carries the rule): a bucket
         // whose ACLs are disabled refuses a copy naming an ACL that reaches beyond its owner,
@@ -991,7 +1006,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         if let Some(refusal) = crate::service::object_write::disabled_acl_refusal(
             destination,
             input.acl.as_deref(),
-            requested_acl_grants(&input).as_deref(),
+            requested_grants.as_deref(),
         ) {
             return Err(refusal);
         }
@@ -1006,7 +1021,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         if let Some(refusal) = crate::service::object_write::public_acl_refusal(
             store.public_access_block_in_force(destination),
             input.acl.as_deref(),
-            requested_acl_grants(&input).as_deref(),
+            requested_grants.as_deref(),
             || {
                 crate::state::block_public_acls_denial(
                     &caller.arn,
@@ -1666,12 +1681,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             } else {
                 source_object.annotations.clone()
             },
-            // The destination carries no ACL of the source's: an ACL is not copied with the
-            // bytes ("the ACL of the destination object" is the one the copy request names,
-            // `CopyObjectRequest$ACL`), so the copy starts where every write starts — the
-            // owner's `FULL_CONTROL`, which a reader derives — until a `PutObjectAcl` sets
-            // one on it.
-            acl: None,
+            // The ACL the copy REQUEST named, and none of the source's: "when you copy an
+            // object, the ACL metadata is not preserved and is set to private by default. Only
+            // the owner has full access control. To override the default ACL setting, specify a
+            // new ACL when you generate a copy request" (`CopyObjectRequest$ACL`) — so a copy
+            // naming an ACL stores that one, and a copy naming none leaves the object with the
+            // default every reader derives (the owner's `FULL_CONTROL`), until a `PutObjectAcl`
+            // sets one on it.
+            acl: requested_grants,
             // The checksum the destination object carries, settled above over the bytes being
             // stored, so it describes THIS object.
             checksum: copied_checksum,

@@ -10,7 +10,10 @@
 //! and privacy rules report from that moment on.
 //!
 //! The call answers for EVERY member in the request: the members the channel took come
-//! back under `BatchChannelMemberships.Members`, and a member the channel would not take
+//! back under `BatchChannelMemberships.Members`, under the `Type` and `InvitedBy` those
+//! memberships now carry — read back out of the records this call wrote, so the answer
+//! states the membership every later read of the channel reports rather than the one the
+//! request asked for — and a member the channel would not take
 //! is reported in `Errors`, keyed to that member's ARN with the `ErrorCode` and sentence
 //! its refusal owes ([`crate::state::MembershipRefusal`]) — so one refused member neither
 //! fails the call nor hides the members that were added. A member that names no app
@@ -352,13 +355,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         let channel_arn = channel.arn.clone();
+        // What the answer states for the batch as a whole is READ BACK from the memberships
+        // this call wrote rather than echoed from the request, so the batch reports the
+        // membership `DescribeChannelMembership` and `ListChannelMemberships` report from
+        // here on. Every member the channel took holds the one membership this call stated,
+        // so the record of the first one added speaks for all of them and agrees with the
+        // request by construction; a batch that added nobody has no record to speak for and
+        // answers with what it was asked for.
+        let (reported_type, reported_invited_by) = match added
+            .first()
+            .and_then(|member_arn| channel.membership(member_arn))
+        {
+            Some(membership) => (membership.r#type.clone(), membership.invited_by_arn.clone()),
+            None => (membership_type, input.chime_bearer.clone()),
+        };
 
         Ok(BatchCreateChannelMembershipOutput {
             batch_channel_memberships: Some(BatchChannelMemberships {
                 // The caller the memberships were created by, which is the `InvitedBy` of
                 // every membership this call wrote.
-                invited_by: Some(crate::state::identity_of(&input.chime_bearer, &names)),
-                r#type: Some(membership_type),
+                invited_by: Some(crate::state::identity_of(&reported_invited_by, &names)),
+                r#type: Some(reported_type),
                 members: Some(
                     added
                         .iter()

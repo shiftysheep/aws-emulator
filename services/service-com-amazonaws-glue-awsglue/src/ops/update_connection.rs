@@ -91,6 +91,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The member a connection type outside the set this account can use is refused at, spelled
+/// the way the boundary's own walk spells a member of the submitted definition — the same
+/// member the create judges ([`crate::service::connection_types`]).
+const CONNECTION_TYPE_MEMBER_PATH: &str = "connectionInput.connectionType";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -177,6 +182,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        // The connection types a connection's definition may name are a LARGER set than the
+        // model declares — the custom types this account registered are part of it — so
+        // `ConnectionType` is judged here rather than at the boundary (`skip_validation` on
+        // `ConnectionInput`), exactly as the create judges its own
+        // ([`crate::service::connection_types`]).
+        if let Some(message) = crate::service::connection_types::connection_type_refusal(
+            &state.lock(),
+            CONNECTION_TYPE_MEMBER_PATH,
+            &input.connection_input.connection_type,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // Whether the caller may address this catalog at all is decided BEFORE the
         // connection lookup: any id but this account's names another account's catalog,
         // reachable only through that catalog's own resource policy (see
@@ -218,14 +235,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A connection definition is stored under its name exactly as sent (the model
         // documents no case fold for `Connection$Name`), so the two names are compared
-        // the same way.
+        // the same way. An update is not a rename: a definition naming another connection
+        // is refused in the service's own sentence for that rule, which states the rule and
+        // echoes neither name.
         if input.connection_input.name != input.name {
             return Err(UpdateConnectionErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(format!(
-                        "Name {} and ConnectionInput.Name {} must name the same connection",
-                        input.name, input.connection_input.name
-                    )),
+                    message: Some(crate::state::messages::CONNECTION_CANNOT_BE_RENAMED.to_string()),
                     from_federation_source: None,
                 },
             )

@@ -22,11 +22,12 @@
 //! to ask for no bound, the published bound and values past it at either end, four
 //! shapes of unresolvable token, and four names no domain answers to.
 //!
-//! The scheduled changes themselves are written into the store directly (through
-//! [`super::domain_lifecycle::Emulator::store`]): the operations that SCHEDULE a
-//! change — `StartServiceSoftwareUpdate` and `UpdateScheduledAction` — are still
-//! scaffold stubs, so no wire call can leave one yet. Everything the rule is asserted
-//! ON is read back through the wire.
+//! The Auto-Tune changes themselves are written into the store directly (through
+//! [`super::domain_lifecycle::Emulator::store`]), and the service software update a
+//! domain carries of its own is taken off the record first ([`settle_service_software`]),
+//! so what each case asserts over is exactly its own table; the listing of a domain whose
+//! record DOES carry such an update is [`super::service_software_scheduled_action`].
+//! Everything the rule is asserted ON is read back through the wire.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -204,8 +205,25 @@ fn stored(row: &Row, base: SystemTime) -> ScheduledChange {
     }
 }
 
+/// Take the service software update a freshly created domain carries off its record, so
+/// the listing a case asserts over is exactly the table [`seed`] writes.
+///
+/// Every domain this harness creates is offered a later release of the service software,
+/// and a domain's OWN service software update is part of its scheduled-action listing —
+/// the rule [`super::service_software_scheduled_action`] asserts — so a case about the
+/// seeded changes alone settles that record first.
+pub(crate) fn settle_service_software(emulator: &Emulator, name: &str) {
+    let store = emulator.store();
+    let mut guard = store.lock();
+    let domain = guard.domains.get_mut(name).unwrap_or_else(|| {
+        panic!("case settle_service_software({name:?}): the domain must have been created")
+    });
+    domain.service_software.available_version = None;
+}
+
 /// Put the whole [`rows`] table into `name`'s store entry, measured from `base`.
 pub(crate) fn seed(emulator: &Emulator, name: &str, base: SystemTime) {
+    settle_service_software(emulator, name);
     let store = emulator.store();
     let mut guard = store.lock();
     let domain = guard
@@ -541,6 +559,7 @@ async fn a_domain_with_nothing_scheduled_reports_an_empty_listing() {
     let emulator = Emulator::new();
     seeded(&emulator, "sched-loaded").await;
     create_baseline(&emulator, "sched-empty").await;
+    settle_service_software(&emulator, "sched-empty");
 
     // The listing belongs to ONE domain: a domain nothing is scheduled on reports no
     // changes even while a sibling domain of the same account holds a full table.

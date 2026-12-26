@@ -73,8 +73,9 @@ pub fn resource_drift_information_summary(
 /// resource" — the instant of the check this record came from. The two property structures
 /// and the differences are the comparison that check carried out, so what is reported is
 /// what was compared rather than a comparison recomputed on a read; `PropertyDifferences`
-/// is present only where there are differences, which is "only for resources whose
-/// StackResourceDriftStatus is MODIFIED".
+/// is a MEMBER OF EVERY answer, carrying the differences the check found — which is none for a
+/// resource the check found in sync, reported as the empty list it is rather than left out, so
+/// a client reading the differences off a drift record reads a list whatever the record says.
 ///
 /// `PhysicalResourceIdContext` and `ModuleInfo` are absent: context pairs identify a
 /// resource "in cases where a resource's logical and physical IDs aren't enough", which the
@@ -114,7 +115,7 @@ pub fn resource_drift_record(
         resource_type: deployed.resource.resource_type.clone(),
         expected_properties: detail.expected_properties,
         actual_properties: detail.actual_properties,
-        property_differences: non_empty(
+        property_differences: Some(
             detail
                 .differences
                 .into_iter()

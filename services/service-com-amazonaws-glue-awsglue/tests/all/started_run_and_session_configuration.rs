@@ -7,12 +7,14 @@
 //!
 //! The rule under test: what a caller supplied for ONE run or ONE session is kept on that
 //! record and reported by every read of it, so a client that configured a resource can read
-//! the configuration back and confirm it — the run's own `Arguments` as sent, and the
-//! session's own timeout beside the idle timeout that defaults to it. Neither member is
-//! dropped for a caller that supplied nothing: `ExecutionArguments` is reported whatever it
-//! holds, so a run started with no arguments carries the empty map there (where `Arguments`,
-//! which the job definition's own arguments are no part of either, is absent), and a session
-//! created with no timeout reports the span the service filled in.
+//! the configuration back and confirm it — the run's own `Arguments` as sent beside the
+//! EFFECTIVE arguments it ran with (`ExecutionArguments`: the job's `DefaultArguments` with the
+//! run's own over them and its `NonOverridableArguments` on top), and the session's own timeout
+//! beside the idle timeout that defaults to it. Neither member is dropped for a caller that
+//! supplied nothing: `ExecutionArguments` is reported whatever it holds, so a run of a job that
+//! carries no arguments either carries the empty map there (where `Arguments`, which the job
+//! definition's own arguments are no part of, is absent), and a session created with no timeout
+//! reports the span the service filled in.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -93,9 +95,13 @@ struct RunArguments {
     locked: Value,
     /// The `Arguments` the start supplies, or `Value::Null` for a start that names none.
     supplied: Value,
-    /// What `ExecutionArguments` must report: the start's own arguments, as sent, and the
-    /// empty map for a start that sent none.
+    /// What `ExecutionArguments` must report: the arguments the run was EXECUTED with — the
+    /// job's defaults with the start's own over them and the job's locked arguments on top —
+    /// and the empty map for a run of a job where all three are empty.
     execution_arguments: Value,
+    /// What `Arguments` must report: the start's own arguments, as sent, which is absent for a
+    /// start that sent none.
+    supplied_arguments: Value,
 }
 
 /// The rows: every combination of the three argument sets, and the counts in between.
@@ -107,6 +113,7 @@ fn run_argument_rows() -> Vec<RunArguments> {
             locked: Value::Null,
             supplied: Value::Null,
             execution_arguments: json!({}),
+            supplied_arguments: json!({}),
         },
         RunArguments {
             case: "a start that supplied an empty map",
@@ -114,6 +121,7 @@ fn run_argument_rows() -> Vec<RunArguments> {
             locked: Value::Null,
             supplied: json!({}),
             execution_arguments: json!({}),
+            supplied_arguments: json!({}),
         },
         RunArguments {
             case: "one argument, for a job that names nothing",
@@ -121,38 +129,57 @@ fn run_argument_rows() -> Vec<RunArguments> {
             locked: Value::Null,
             supplied: json!({ "--my-custom-arg": "hello-world" }),
             execution_arguments: json!({ "--my-custom-arg": "hello-world" }),
+            supplied_arguments: json!({ "--my-custom-arg": "hello-world" }),
         },
         RunArguments {
             case: "a start that supplied nothing, for a job carrying defaults",
             defaults: json!({ "--job-bookmark-option": "job-bookmark-enable" }),
             locked: Value::Null,
             supplied: Value::Null,
-            // The job's defaults are not the run's own arguments: nothing was supplied for
-            // this run, so the arguments it was started with are none.
-            execution_arguments: json!({}),
+            // The run was executed with the job's defaults, which is what it is reported as
+            // having run with even though its start supplied nothing of its own.
+            execution_arguments: json!({ "--job-bookmark-option": "job-bookmark-enable" }),
+            supplied_arguments: json!({}),
         },
         RunArguments {
             case: "an argument that collides with one of the job's defaults",
             defaults: json!({ "--input": "s3://lake/in/", "--enable-metrics": "true" }),
             locked: Value::Null,
             supplied: json!({ "--input": "s3://lake/other/" }),
-            execution_arguments: json!({ "--input": "s3://lake/other/" }),
+            // "For this job run, they replace the default arguments set in the job definition
+            // itself" (`StartJobRun$Arguments`): the start's value wins over the default of the
+            // same name, and the defaults it names nothing for stand.
+            execution_arguments: json!({
+                "--input": "s3://lake/other/",
+                "--enable-metrics": "true",
+            }),
+            supplied_arguments: json!({ "--input": "s3://lake/other/" }),
         },
         RunArguments {
             case: "an argument the job does not let a run override",
             defaults: Value::Null,
             locked: json!({ "--locked": "yes" }),
             supplied: json!({ "--locked": "no" }),
-            // What the start ASKED for is what the run is reported as started with, whether
-            // or not the job let its script run with it.
-            execution_arguments: json!({ "--locked": "no" }),
+            // "Arguments for this job that are not overridden when providing job arguments in a
+            // job run" (`CreateJob$NonOverridableArguments`): the job's value is what the run
+            // ran with, whatever the start asked for.
+            execution_arguments: json!({ "--locked": "yes" }),
+            // What the start ASKED for is still what the run is reported as started with.
+            supplied_arguments: json!({ "--locked": "no" }),
         },
         RunArguments {
             case: "several arguments against defaults and a locked argument",
             defaults: json!({ "--a": "1", "--b": "2", "--c": "3" }),
             locked: json!({ "--c": "locked" }),
             supplied: json!({ "--b": "overridden", "--d": "4", "--e": "5" }),
-            execution_arguments: json!({ "--b": "overridden", "--d": "4", "--e": "5" }),
+            execution_arguments: json!({
+                "--a": "1",
+                "--b": "overridden",
+                "--c": "locked",
+                "--d": "4",
+                "--e": "5",
+            }),
+            supplied_arguments: json!({ "--b": "overridden", "--d": "4", "--e": "5" }),
         },
         RunArguments {
             case: "an argument whose value is the empty string",
@@ -160,13 +187,15 @@ fn run_argument_rows() -> Vec<RunArguments> {
             locked: Value::Null,
             supplied: json!({ "--flag": "" }),
             execution_arguments: json!({ "--flag": "" }),
+            supplied_arguments: json!({ "--flag": "" }),
         },
     ]
 }
 
-/// Every read of a run reports the arguments its START supplied under `ExecutionArguments`,
-/// which is there whatever it holds — the empty map for a start that supplied none, where
-/// `Arguments` is absent — and the job definition's own arguments are no part of either.
+/// Every read of a run reports the arguments it RAN with under `ExecutionArguments`, which is
+/// there whatever it holds — the empty map for a run of a job where neither the start nor the
+/// definition named any, where `Arguments` is absent — beside the start's own arguments under
+/// `Arguments`.
 #[tokio::test]
 async fn a_run_reports_the_arguments_its_start_supplied() {
     let (router, engine) = emulator_with_engine();
@@ -199,17 +228,17 @@ async fn a_run_reports_the_arguments_its_start_supplied() {
             "case {case:?}: expected ExecutionArguments {}, got {run}",
             row.execution_arguments
         );
-        // `Arguments` carries the same arguments, and is the member that is absent when the
-        // start supplied none: read as "absent is none", the two agree on every row.
+        // `Arguments` carries the start's OWN arguments, and is the member that is absent when
+        // the start supplied none: read as "absent is none", the two agree on every row.
         let reported = match run.get("Arguments") {
             None | Some(Value::Null) => BTreeMap::new(),
             Some(_) => argument_map(case, &run, "Arguments"),
         };
         assert_eq!(
             reported,
-            expected_map(case, &row.execution_arguments),
+            expected_map(case, &row.supplied_arguments),
             "case {case:?}: expected Arguments {}, got {run}",
-            row.execution_arguments
+            row.supplied_arguments
         );
         if row.supplied.as_object().is_some_and(|sent| !sent.is_empty()) {
             assert!(

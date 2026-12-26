@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
-use ec2::ops::types::ANALYSIS_STATUS_VALUES;
+use ec2::ops::types::{PathFilter, ANALYSIS_STATUS_VALUES};
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, NetworkInsightsAnalysisSpec,
     NetworkInsightsPathSpec, ANALYSIS_STATUS_FAILED, ANALYSIS_STATUS_RUNNING,
@@ -116,10 +116,16 @@ async fn described(case: &str, router: &MultiServiceRouter, params: &[Param]) ->
 /// A Reachability Analyzer path of the account, as its id.
 ///
 /// Written through the store's own one path-insertion path — the one
-/// `CreateNetworkInsightsPath` writes through, which is still a scaffold stub of its own —
-/// rather than through a second hand-built copy of the modelled shape. This suite is about
-/// the ANALYSES started on a path, so what a create stores for the path itself is that
-/// operation's own cover.
+/// `CreateNetworkInsightsPath` writes through — rather than through a second hand-built copy
+/// of the modelled shape. This suite is about the ANALYSES started on a path, so what a create
+/// stores for the path itself is that operation's own cover.
+///
+/// The path is SCOPED BY A FILTER at its source, which is one of the paths this emulator traces
+/// nothing for: such a filter "scopes the analysis to network paths that match specific filters"
+/// (`CreateNetworkInsightsPathRequest$FilterAtSource`), so the packet it describes is not the one
+/// the path's own members describe. That keeps this suite about what the STORE and the CLOCK do
+/// with an analysis — the verdict a traced path reaches is `crate::reachability_analysis_verdict`'s
+/// subject — and is what makes the analyses here end in the modelled `failed` status.
 fn seed_path(engine: &engine::InMemoryEngine) -> String {
     engine
         .state::<Ec2State>()
@@ -130,6 +136,10 @@ fn seed_path(engine: &engine::InMemoryEngine) -> String {
             protocol: Some("tcp".to_string()),
             destination_port: Some(443),
             region: REGION.to_string(),
+            filter_at_source: Some(PathFilter {
+                source_address: Some("10.0.0.7".to_string()),
+                ..PathFilter::default()
+            }),
             ..NetworkInsightsPathSpec::default()
         })
         .expect("the store holds room for the suite's paths")

@@ -147,6 +147,11 @@ aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio",
 # this workspace already builds.
 rustls = { workspace = true }
 tokio-rustls = "0.26"
+# `proptest`: the generator behind the drawn rule lists of the access-string round-trip
+# invariant in `tests/all/modify_user_round_trips_its_access_string.rs`. Only the generator
+# is needed — the suite draws its own cases and asserts over the wire — so the default
+# features (which bring the fork-based runner and on-disk failure persistence) are off.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # IAM, mounted beside this one in the authorization suite: the role, its inline policy and
 # its permissions boundary are that service's own records, which is where the gate reads the
 # documents in force on the caller from.

@@ -21,6 +21,11 @@
 //! No row writes the expected ARN out: each reads it back from AWS KMS, which is where a key's
 //! own name comes from, so a wrong ARN built in the implementation cannot make a case pass.
 //!
+//! A predefined Amazon Web Services alias carries no key until something asks for one, so one
+//! case lets the VOLUME'S OWN CREATE be the first call of the emulator to name it: the key that
+//! create associated is the key the account's KMS then reports for the alias, under every one of
+//! the four reference forms.
+//!
 //! Every call drives the real HTTP path: an `ec2Query` form POST through the router's
 //! `dispatch` for Amazon EC2 and an `awsJson1_1` POST for AWS KMS, with the two mounted on ONE
 //! shared engine exactly as the assembled router mounts them. Nothing reaches into either
@@ -225,6 +230,110 @@ async fn a_created_volume_reports_the_key_its_reference_resolved_to() {
             element(&described, "kmsKeyId"),
             expected,
             "case {case:?}: expected {volume_id} to report the key {expected:?} for the \
+             reference {reference:?}, got {described}"
+        );
+        assert_eq!(
+            element(&described, "encrypted").as_deref(),
+            Some("true"),
+            "case {case:?}: {volume_id} is encrypted, got {described}"
+        );
+    }
+}
+
+/// The `KeyManager` AWS KMS reports for a key AWS manages, from
+/// `smithy_query(query="shape",shape="KeyManagerType")`.
+const AWS_KEY_MANAGER: &str = "AWS";
+
+/// The volume `reference` creates, as its id: one encrypted volume naming that key reference,
+/// which the create must serve.
+async fn volume_under(router: &MultiServiceRouter, case: &str, reference: &str) -> String {
+    let (status, body) =
+        create_volume(router, vec![p("Encrypted", "true"), p("KmsKeyId", reference)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateVolume must answer 200, got {status} with {body}"
+    );
+    element(&body, "volumeId")
+        .unwrap_or_else(|| panic!("case {case:?}: CreateVolume reports a volumeId, got {body}"))
+}
+
+/// THE SAME RULE for the key AWS MANAGES, whose predefined alias carries no key until something
+/// asks for one: here the volume's own create is the FIRST call of this emulator to name that
+/// alias, so the association is the one Amazon EC2's resolution made.
+///
+/// Every row names that one key by a different one of the four forms a `KmsKeyId` publishes, and
+/// each must report the SAME key — the ARN AWS KMS answers for the alias, read back from KMS
+/// after the fact rather than written out here, so a volume and the account's KMS cannot name
+/// the key two ways.
+#[tokio::test]
+async fn a_volume_under_the_aws_managed_ebs_key_reports_that_keys_arn() {
+    let router = emulator();
+    let case = "the managed key the create associated";
+
+    // Nothing has named the predefined alias yet, so this create is what gives it a key.
+    let first_id = volume_under(&router, case, AWS_MANAGED_EBS_ALIAS).await;
+    let first = until_available(&router, case, &first_id).await;
+    let reported = element(&first, "kmsKeyId").unwrap_or_else(|| {
+        panic!("case {case:?}: {first_id} must report the key it is encrypted under, got {first}")
+    });
+    assert_eq!(
+        element(&first, "encrypted").as_deref(),
+        Some("true"),
+        "case {case:?}: {first_id} is encrypted, got {first}"
+    );
+    // What a volume reports is a KEY, not the reference that named it: the alias resolves to one
+    // key of this Region and account, so the volume names that key.
+    assert!(
+        reported.starts_with("arn:") && reported.contains(&format!(":kms:{REGION}:")),
+        "case {case:?}: expected {first_id} to name a KMS key of {REGION}, got {reported:?}"
+    );
+    let (_, resource) = reported.split_once(":key/").unwrap_or_else(|| {
+        panic!("case {case:?}: expected a key ARN for {first_id}, got {reported:?}")
+    });
+    let key_id = resource.to_string();
+
+    // The key AWS KMS now names for that alias is the key the volume reports: the correlation a
+    // client makes between a volume and its key.
+    let managed_arn = key_arn_of(&router, case, AWS_MANAGED_EBS_ALIAS).await;
+    assert_eq!(
+        reported, managed_arn,
+        "case {case:?}: expected {first_id} to report the key KMS names for \
+         {AWS_MANAGED_EBS_ALIAS}, got {reported:?} against {managed_arn:?}"
+    );
+    let described = kms_ok(&router, case, "DescribeKey", json!({ "KeyId": &managed_arn })).await;
+    assert_eq!(
+        described["KeyMetadata"]["KeyManager"].as_str(),
+        Some(AWS_KEY_MANAGER),
+        "case {case:?}: expected {managed_arn} to be a key AWS manages, got {described}"
+    );
+
+    let (partition, account) = partition_and_account(case, &managed_arn);
+    let rows = [
+        (
+            "the managed key named by its predefined alias",
+            AWS_MANAGED_EBS_ALIAS.to_string(),
+        ),
+        (
+            "the managed key named by that predefined alias's ARN",
+            format!("arn:{partition}:kms:{REGION}:{account}:{AWS_MANAGED_EBS_ALIAS}"),
+        ),
+        (
+            "the managed key named by the key id KMS reports for it",
+            key_id.clone(),
+        ),
+        (
+            "the managed key named by the key ARN KMS reports for it",
+            managed_arn.clone(),
+        ),
+    ];
+
+    for (case, reference) in rows {
+        let volume_id = volume_under(&router, case, &reference).await;
+        let described = until_available(&router, case, &volume_id).await;
+        assert_eq!(
+            element(&described, "kmsKeyId").as_deref(),
+            Some(managed_arn.as_str()),
+            "case {case:?}: expected {volume_id} to report the key {managed_arn:?} for the \
              reference {reference:?}, got {described}"
         );
         assert_eq!(

@@ -362,6 +362,46 @@ fn issuer_document_route(uri: &str) -> Option<(&str, WellKnownDocument)> {
     })
 }
 
+/// The envelope wrapper every modelled operation of this service is served through, with the
+/// SERIALIZATION the request asked for applied to the finished document.
+///
+/// This service's protocol is `awsQuery`, whose documents are XML; a caller that asks for
+/// `application/json` is answered the same document serialized as JSON instead, which is the
+/// tree's one statement of that negotiation
+/// ([`::service_common::negotiated_json_document`]) and the one its sibling query front doors
+/// perform (the security-token service, the queue service and the notification service). So
+/// code that signs this service's requests by hand — an API Gateway `AWS` integration naming
+/// one of its actions among them — reads the answer with a JSON parser rather than needing an
+/// XML one.
+///
+/// Applied LAST, over the response the envelope wrapper finished, so what is re-serialized is
+/// the whole document the `<RequestId>` element is already part of. The negotiation is total
+/// and idempotent — a body that is no XML document, and a request asking for nothing in
+/// particular, are handed back untouched — so wrapping changes nothing for an SDK's request.
+struct NegotiatedEnvelopeOperation;
+
+impl ErasedOperation for NegotiatedEnvelopeOperation {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r smithy_server_runtime::OperationContext<'r>,
+    ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        Box::pin(async move {
+            ::service_common::negotiated_json_document::as_negotiated(
+                req,
+                RequestIdEnvelopeOperation.run(svc, req, ctx).await,
+            )
+        })
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // The wrapped operation's, which is the modelled operation the routing key names:
+        // wrapping an operation must not change which schemes sign it.
+        RequestIdEnvelopeOperation.auth_schemes()
+    }
+}
+
 /// The `com-amazonaws-iam-awsidentitymanagementv20100508` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -373,9 +413,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// (see `service_common::query_error_envelope`), whichever layer rendered it — a
     /// routing failure, a transport failure and the pre-dispatch refusal below included.
     /// Identity, the protocol and the routing table are the generated entry's untouched.
-    entry: RequestIdEnvelopeDefinition<
-        AuthenticationRefusalDefinition<
-            management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+    entry: ::service_common::negotiated_json_document::NegotiatedJsonDefinition<
+        RequestIdEnvelopeDefinition<
+            AuthenticationRefusalDefinition<
+                management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+            >,
         >,
     >,
     /// The SAME shared engine the generated entry threaded into every operation, kept
@@ -389,14 +431,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// a modelled error and a refusal the centralized walk raised while an operation was
     /// being served name the request they answer too. Held in a field, not built per
     /// request: `override_operation` hands back a reference borrowed from `&self`.
-    envelope: RequestIdEnvelopeOperation,
+    envelope: NegotiatedEnvelopeOperation,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The store the AUTHORIZATION DETAILS of this service's refusals are filed in belongs
         // to IAM Toolbox and lives in this same engine; the handle to it is taken ONCE here,
         // where the engine is in reach, and held beside this service's own store for the
@@ -404,20 +446,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // (`crate::state::attach_authorization_details`).
         crate::state::attach_authorization_details(&*engine);
         Self {
-            entry: RequestIdEnvelopeDefinition::new(AuthenticationRefusalDefinition::new(
-                management_events::AuditedDefinition::new(
-                    crate::ServiceDefinition::new(Arc::clone(&engine)),
-                    // Every operation of this service, each wrapped in the shared
-                    // management-event recorder and built from this same shared engine (see
-                    // [`management_events`]), so each call this service serves is recorded as
-                    // a management event of `iam.amazonaws.com`.
-                    management_events::audited_table(&engine),
-                ),
-                AUTHENTICATION_REFUSAL,
-            )),
+            entry: ::service_common::negotiated_json_document::NegotiatedJsonDefinition::new(
+                RequestIdEnvelopeDefinition::new(AuthenticationRefusalDefinition::new(
+                    management_events::AuditedDefinition::new(
+                        crate::ServiceDefinition::new(Arc::clone(&engine)),
+                        // Every operation of this service, each wrapped in the shared
+                        // management-event recorder and built from this same shared engine (see
+                        // [`management_events`]), so each call this service serves is recorded as
+                        // a management event of `iam.amazonaws.com`.
+                        management_events::audited_table(&engine),
+                    ),
+                    AUTHENTICATION_REFUSAL,
+                )),
+            ),
             engine,
             unusable_credential: UnusableCredential::stated_as(UNUSABLE_CREDENTIAL_CODE),
-            envelope: RequestIdEnvelopeOperation,
+            envelope: NegotiatedEnvelopeOperation,
         }
     }
 
@@ -472,7 +516,7 @@ pub fn emulated_service(
     EmulatedService::new(engine)
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
@@ -549,6 +593,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // does not answer is declined here, so it stays the router's own routing failure
         // (itself stated through the wrapped definition, which names the request too).
         self.entry
+            .inner()
             .routes(req)
             .then_some(&self.envelope as &dyn ErasedOperation)
     }

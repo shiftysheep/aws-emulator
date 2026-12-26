@@ -331,6 +331,13 @@ const SERVER_ON_80: &str = "#!/bin/bash\nmkdir -p /var/www/html\nyum install -y 
                             echo ASG-FIREWALL-GUEST > /var/www/html/index.html\n\
                             systemctl enable --now httpd\n";
 
+/// A guest that serves a directory of its own with the interpreter's own HTTP server module, on
+/// the port the row whose checks go to the port its registration names receives traffic on — so
+/// what decides that row is the FIREWALL and never a port nothing answers on.
+const SERVER_ON_22: &str = "#!/bin/bash\nmkdir -p /srv/site\n\
+                            echo ASG-FIREWALL-GUEST > /srv/site/index.html\n\
+                            python3 -m http.server 22 --directory /srv/site\n";
+
 /// One row: how the instances' security group is written before the remediation, which port
 /// the checks go to, and whether the guest listens there.
 struct Row {
@@ -358,7 +365,7 @@ const ROWS: [Row; 2] = [
                registration names",
         slug: "cluster",
         admits_itself: true,
-        user_data: "",
+        user_data: SERVER_ON_22,
         traffic_port: "22",
         health_check_port: None,
         checked_port: "22",

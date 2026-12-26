@@ -40,6 +40,18 @@ impl Clock {
         self.stopped_at.unwrap_or_else(Instant::now)
     }
 
+    /// Whether this clock has been STOPPED, so the spans it is asked about pass only when
+    /// [`Clock::advance`] moves it on.
+    ///
+    /// What a holder that would otherwise WAIT for a due instant asks: on a stopped clock the
+    /// instant never arrives by itself, so waiting for it would hold the window open for the
+    /// length of the wait and settle nothing, and the caller that stopped the clock is the one
+    /// deciding when it is crossed.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.stopped_at.is_some()
+    }
+
     /// Stop the clock where it stands, and answer that instant.
     ///
     /// Idempotent: a clock that is already stopped keeps the instant it stands at, so
@@ -81,6 +93,17 @@ pub fn now<Eng: Send + Sync + 'static>(engine: &Eng) -> Instant {
 /// engine that holds no store to stop.
 pub fn stop<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Instant> {
     clock_store(engine).map(|clock| clock.lock().stop())
+}
+
+/// Whether this emulator's clock has been [`stop`]ped, so nothing it owes falls due until
+/// [`advance`] brings it there; `false` on an engine that holds no clock to stop, whose
+/// transitions are therefore decided against the free-running process clock.
+///
+/// The one question a holder that would WAIT for a due instant has to ask before it does
+/// (see [`Clock::is_stopped`]).
+#[must_use]
+pub fn is_stopped<Eng: Send + Sync + 'static>(engine: &Eng) -> bool {
+    clock_store(engine).is_some_and(|clock| clock.lock().is_stopped())
 }
 
 /// Move this emulator's clock on by `span`, stopping it first if it is still running — which
@@ -136,7 +159,15 @@ mod tests {
     #[test]
     fn stopping_is_idempotent_and_the_clock_then_stands_still() {
         let mut clock = Clock::default();
+        assert!(
+            !clock.is_stopped(),
+            "case a fresh clock: expected it to follow the process clock, got a stopped one"
+        );
         let stopped = clock.stop();
+        assert!(
+            clock.is_stopped(),
+            "case a stopped clock: expected it to report itself stopped at {stopped:?}"
+        );
         assert_eq!(
             clock.stop(),
             stopped,
@@ -216,7 +247,15 @@ mod tests {
     fn the_clock_of_an_engine_is_stopped_and_advanced_through_that_engine() {
         let engine = ::engine::InMemoryEngine::new();
         let running = now(&engine);
+        assert!(
+            !is_stopped(&engine),
+            "case a fresh engine clock: expected it to follow the process clock, got a stopped one"
+        );
         let stopped = stop(&engine).expect("the in-memory engine holds a clock store");
+        assert!(
+            is_stopped(&engine),
+            "case stopping an engine's clock: expected it to report itself stopped at {stopped:?}"
+        );
         assert!(
             stopped >= running,
             "case stopping an engine's clock: expected the instant it stands at not to precede a \
@@ -247,6 +286,11 @@ mod tests {
         // Not the shared in-memory engine, which is the only engine that holds stores.
         struct ForeignEngine;
         let engine = ForeignEngine;
+        assert!(
+            !is_stopped(&engine),
+            "case a foreign engine: expected no clock to be stopped, so its transitions are \
+             decided against the process clock"
+        );
         assert_eq!(
             stop(&engine),
             None,

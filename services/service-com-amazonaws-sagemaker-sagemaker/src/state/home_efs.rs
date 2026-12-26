@@ -263,7 +263,6 @@ mod tests {
             id: "d-0123456789ab".to_string(),
             arn: String::new(),
             name: String::new(),
-            url: String::new(),
             auth_mode: AUTH_MODE_IAM.to_string(),
             default_user_settings: crate::ops::types::UserSettings::default(),
             domain_settings: None,

@@ -136,8 +136,11 @@ async fn a_send_to_an_elastic_channel_is_kept_in_the_senders_sub_channel() {
         )
         .await;
 
-        // The roster, each member placed by the channel's own configuration.
-        let mut placements: Vec<(String, String)> = Vec::new();
+        // The roster, each member placed by the channel's own configuration. The placements
+        // are read once the WHOLE roster is in: adding a member can balance earlier members
+        // into a sub-channel the channel creates for it, so the placement that holds is the
+        // one each membership reports with the roster complete.
+        let mut roster: Vec<String> = Vec::new();
         for position in 0..members {
             let who = member(position);
             let added = add_member(&emulator, CREATOR, &elastic, &who).await;
@@ -146,6 +149,10 @@ async fn a_send_to_an_elastic_channel_is_kept_in_the_senders_sub_channel() {
                 "case {label}: adding {who} must answer 201, got {} {:?}",
                 added.status, added.body
             );
+            roster.push(who);
+        }
+        let mut placements: Vec<(String, String)> = Vec::new();
+        for who in roster {
             let placed = placement(&emulator, &elastic, &who)
                 .await
                 .unwrap_or_else(|| panic!("case {label}: {who} must be placed in a sub-channel"));

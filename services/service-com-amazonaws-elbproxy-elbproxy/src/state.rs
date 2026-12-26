@@ -20,11 +20,14 @@
 //!   ([`DeletedProxy::status`]);
 //! * the Availability Zones a proxy's subnets lie in, which are Amazon EC2's facts rather
 //!   than this service's (`network_placement`);
-//! * the host a proxy publishes as its `dnsName`, which is the address THIS emulator answers
-//!   on for the request being served rather than a name stored on the record
-//!   (`published_dns_name`);
+//! * the name a proxy publishes as its `dnsName`, composed from the identity the record holds
+//!   and the zone this emulator may announce a name in, rather than stored as a second copy of
+//!   that identity ([`Proxy::published_dns_name`], `published_dns_name`);
 //! * the status of each certificate a proxy presents, which the clock owes `active` the same
-//!   span after the call that made the association (`certificate_associations`).
+//!   span after the call that made the association (`certificate_associations`);
+//! * how far each update submitted against a proxy has got, which the clock carries on
+//!   whether or not anybody reads it, and which a newer update can overtake
+//!   (`proxy_updates`).
 //!
 //! The `configurationMetadata` a read reports is derived too, from the configuration the
 //! proxy HOLDS ([`Proxy::configuration_metadata`]): each hash is taken over the bytes the
@@ -34,14 +37,18 @@
 mod certificate_associations;
 mod certificate_consumers;
 mod certificate_holder;
+mod ip_addressing;
 mod network_placement;
+mod proxy_updates;
 mod published_dns_name;
 mod tags;
 
 pub use certificate_associations::*;
 pub use certificate_consumers::*;
 pub use certificate_holder::*;
+pub use ip_addressing::*;
 pub use network_placement::*;
+pub use proxy_updates::*;
 pub use published_dns_name::*;
 pub use tags::*;
 
@@ -139,8 +146,8 @@ pub const MAX_SECURITY_GROUPS_PER_PROXY: usize = 16;
 ///
 /// `UpdateProxyConfiguration` mints an update per call and the record holds what it minted,
 /// so without a ceiling a caller could grow one proxy's history until the host ran out of
-/// memory. Past it the update whose propagation fell due longest ago is dropped, which is
-/// the one a caller is least likely to still be asking about.
+/// memory. Past it the update submitted longest ago is dropped, which is the one a caller is
+/// least likely to still be asking about.
 pub const MAX_UPDATES_PER_PROXY: usize = 20;
 
 /// The `ProxyUpdateType` of an update submitted by `UpdateProxyConfiguration`:
@@ -386,8 +393,9 @@ pub fn page<V, T>(
 /// The identity a create mints for a proxy: the id that distinguishes it from every other
 /// proxy of that name the account ever had, and the ARN that carries that id.
 ///
-/// The host a proxy publishes is NOT part of its identity: it is the address this emulator
-/// answers on, read per response (`published_dns_name`), not a value minted here.
+/// The name a proxy publishes is composed FROM that identity rather than minted beside it
+/// ([`Proxy::published_dns_name`]), so the two can never disagree about which proxy a name
+/// stands for.
 #[derive(Debug, Clone)]
 pub struct ProxyIdentity {
     pub id: String,
@@ -438,15 +446,16 @@ impl StoredConfiguration {
 /// `UpdateProxyConfiguration` answers with "the ID of the update that was submitted", and
 /// this is the update that id names — so the id a caller is handed is one this account
 /// really holds rather than a value minted into a response and forgotten.
+///
+/// Only the SUBMISSION is stored: how far the update has got is derived from the instant it
+/// was submitted and the clock on every read (`proxy_updates`), so no stored schedule can
+/// disagree with when the update was submitted.
 #[derive(Debug, Clone)]
 pub struct ProxyUpdate {
     pub update_id: String,
     /// `ProxyUpdateType`, e.g. [`UPDATE_TYPE_CONFIGURATION`].
     pub update_type: String,
     pub submitted_at: SystemTime,
-    /// When this update's propagation to every proxy node falls due
-    /// ([`PROXY_READY_AFTER`]).
-    pub propagated_at: SystemTime,
 }
 
 /// The `configurationMetadata` of a proxy, derived from the configuration it HOLDS.
@@ -610,6 +619,41 @@ impl Proxy {
         self.network_configuration.vpc_configuration.vpc_id.clone()
     }
 
+    /// The id this proxy's ARN carries: the trailing field of `arn:…:proxy/<name>:<id>`, which
+    /// is what distinguishes it from every other proxy of that name the account ever had.
+    ///
+    /// Read back off the ARN rather than held a second time, so the id a published name states
+    /// is the id the identifier a caller names this proxy by carries.
+    pub fn id(&self) -> &str {
+        let resource = ::service_common::arn::parse(&self.arn)
+            .map(|arn| arn.resource)
+            .unwrap_or_default();
+        resource.rsplit(':').next().unwrap_or_default()
+    }
+
+    /// The Region this proxy was created in, as its own ARN spells it.
+    pub fn region(&self) -> &str {
+        ::service_common::arn::parse(&self.arn)
+            .map(|arn| arn.region)
+            .unwrap_or_default()
+    }
+
+    /// The name this proxy publishes as its `dnsName`, over the zone this emulator may
+    /// announce a name of its own in (`published_dns_name`, where the form is stated).
+    ///
+    /// DERIVED from the record on every read rather than stored, so `CreateProxy`, `GetProxy`,
+    /// `ListProxies` and `UpdateProxyNetworkConfiguration` cannot publish different names for
+    /// one proxy: the identity the name states is this record's own.
+    pub fn published_dns_name(&self, zone: &str) -> String {
+        proxy_dns_name(
+            &self.name,
+            self.id(),
+            self.region(),
+            is_internal(&self.network_configuration.ip_configuration.ip_addressing_configuration),
+            zone,
+        )
+    }
+
     /// This proxy's `configurationMetadata`, derived from the configuration it holds
     /// ([`configuration_metadata_of`]) rather than frozen at create time — so a rewrite is
     /// reported by every read, hash and instant together.
@@ -619,15 +663,15 @@ impl Proxy {
 
     /// Record `update` against this proxy and answer its id.
     ///
-    /// Bounded by [`MAX_UPDATES_PER_PROXY`]: once the history is full the update whose
-    /// propagation fell due longest ago is dropped before the new one is kept.
+    /// Bounded by [`MAX_UPDATES_PER_PROXY`]: once the history is full the update submitted
+    /// longest ago is dropped before the new one is kept.
     pub fn record_update(&mut self, update: ProxyUpdate) -> String {
         let update_id = update.update_id.clone();
         while self.updates.len() >= MAX_UPDATES_PER_PROXY {
             let oldest = self
                 .updates
                 .values()
-                .min_by_key(|held| held.propagated_at)
+                .min_by_key(|held| held.submitted_at)
                 .map(|held| held.update_id.clone());
             let Some(oldest) = oldest else {
                 break;
@@ -638,15 +682,15 @@ impl Proxy {
         update_id
     }
 
-    /// The stored proxy as `CreateProxy`'s own output, publishing `dns_name` as the host a
-    /// client reaches this proxy at (`published_dns_name`).
-    pub fn to_create_output(&self, now: SystemTime, dns_name: &str) -> CreateProxyOutput {
+    /// The stored proxy as `CreateProxy`'s own output, publishing the name composed from this
+    /// record over `zone` ([`Proxy::published_dns_name`]).
+    pub fn to_create_output(&self, now: SystemTime, zone: &str) -> CreateProxyOutput {
         CreateProxyOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(dns_name.to_string()),
+            dns_name: Some(self.published_dns_name(zone)),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
@@ -658,13 +702,13 @@ impl Proxy {
 
     /// The stored proxy as `GetProxy`'s output — the same members `CreateProxy` reported,
     /// read back out of the record that create wrote.
-    pub fn to_get_output(&self, now: SystemTime, dns_name: &str) -> GetProxyOutput {
+    pub fn to_get_output(&self, now: SystemTime, zone: &str) -> GetProxyOutput {
         GetProxyOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(dns_name.to_string()),
+            dns_name: Some(self.published_dns_name(zone)),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
@@ -680,14 +724,14 @@ impl Proxy {
     pub fn to_network_update_output(
         &self,
         now: SystemTime,
-        dns_name: &str,
+        zone: &str,
     ) -> UpdateProxyNetworkConfigurationOutput {
         UpdateProxyNetworkConfigurationOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(dns_name.to_string()),
+            dns_name: Some(self.published_dns_name(zone)),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
@@ -698,12 +742,12 @@ impl Proxy {
     }
 
     /// The stored proxy as the `ProxySummary` `ListProxies` reports.
-    pub fn to_summary(&self, now: SystemTime, dns_name: &str) -> ProxySummary {
+    pub fn to_summary(&self, now: SystemTime, zone: &str) -> ProxySummary {
         ProxySummary {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
-            dns_name: Some(dns_name.to_string()),
+            dns_name: Some(self.published_dns_name(zone)),
             vpc_id: self.vpc_id(),
             status: Some(self.status(now)),
             created_at: Some(as_timestamp(self.created_at)),
@@ -991,8 +1035,8 @@ mod tests {
         );
     }
 
-    /// RULE: a proxy's update history is bounded — past the ceiling the update whose
-    /// propagation fell due longest ago is dropped, and the newest one is always kept.
+    /// RULE: a proxy's update history is bounded — past the ceiling the update submitted
+    /// longest ago is dropped, and the newest one is always kept.
     #[test]
     fn a_proxys_update_history_is_bounded() {
         let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -1022,12 +1066,11 @@ mod tests {
         let mut recorded = Vec::new();
         for index in 0..submitted {
             let submitted_at = created_at + Duration::from_secs(index);
-            recorded.push(proxy.record_update(ProxyUpdate {
-                update_id: mint_update_id(&proxy.arn, submitted_at),
-                update_type: UPDATE_TYPE_CONFIGURATION.to_string(),
+            recorded.push(proxy.record_update(ProxyUpdate::submitted(
+                mint_update_id(&proxy.arn, submitted_at),
+                UPDATE_TYPE_CONFIGURATION.to_string(),
                 submitted_at,
-                propagated_at: submitted_at + PROXY_READY_AFTER,
-            }));
+            )));
             assert!(
                 proxy.updates.len() <= MAX_UPDATES_PER_PROXY,
                 "case \"update {index}\": expected at most {MAX_UPDATES_PER_PROXY} updates \

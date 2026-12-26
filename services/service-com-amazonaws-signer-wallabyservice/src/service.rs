@@ -57,6 +57,11 @@
 //! instant, and a value that names NO instant is refused in the framework's own envelope,
 //! since such a value never becomes a modelled input of this service.
 //!
+//! And it is where the one operation whose ROUTE another copy of the model publishes is
+//! served behind the gate that judges every constraint of that published contract at the
+//! same boundary — the ones this copy of the model omits beside the ones it carries, in one
+//! envelope ([`published_contract`]).
+//!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
@@ -74,6 +79,11 @@ use smithy_server_runtime::{
     Refused, Service,
 };
 use std::sync::Arc;
+
+/// The gate that judges every constraint of a route's published contract at the ONE
+/// boundary, the ones this service's own copy of the model omits included.
+mod published_contract;
+use published_contract::{revocation_read_omitted_constraints, JudgingThePublishedContract};
 
 /// The status a successful call whose modelled output carries no members answers
 /// with: `204 No Content`.
@@ -779,7 +789,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// so a wrapped operation reads and writes the one store. Keyed by the routing key the
     /// protocol resolves — the key the generated table uses.
     ///
-    /// Three compositions, one per class of operation, all of them in this ONE table so
+    /// Four compositions, one per class of operation, all of them in this ONE table so
     /// `override_operation` has one place to look and no operation can fall through the
     /// gaps between several:
     ///
@@ -791,15 +801,22 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// - the operations that bind a timestamp to the query string are wrapped in
     ///   [`QueryTimestampForms`] as well, OUTSIDE the restoring layer, so what reads the
     ///   request's values is handed every timestamp in the form the framework's walk
-    ///   reads.
+    ///   reads;
+    /// - the operation whose route is published by another copy of the model is wrapped
+    ///   in [`JudgingThePublishedContract`] as well, between those two, so a constraint
+    ///   that copy declares and this one omits is judged at the boundary the framework's
+    ///   walk judges this copy's own constraints at ([`published_contract`]).
     served: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         // This service is now answering on this engine, which is what makes its store
         // the records of a mounted service rather than one the engine default-created
         // on somebody's first touch of it. Recorded here, at the one constructor every
@@ -821,11 +838,33 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             tag_resource::TagResource,
             untag_resource::UntagResource,
         );
-        serve_query_timestamp_forms!(
-            served,
-            engine,
-            get_revocation_status::GetRevocationStatus,
-            list_signing_jobs::ListSigningJobs,
+        serve_query_timestamp_forms!(served, engine, list_signing_jobs::ListSigningJobs,);
+        // `GetRevocationStatus` is the one operation of this service whose route is
+        // published by ANOTHER copy of the model (the Signer data plane's), which declares
+        // constraints this copy omits — so it is served behind the gate that judges those
+        // constraints at the same boundary the walk judges this copy's own
+        // ([`published_contract`]).
+        //
+        // The layers, outermost first: the reading of the query-bound timestamp, which hands
+        // on the instant the client named whatever form it was sent in; that gate, which
+        // needs the instant rather than the form; and the layer that quotes a refused value,
+        // closest to the operation that owns deserialize -> validate -> handle -> serialize.
+        served.add_operation(
+            <crate::ops::get_revocation_status::GetRevocationStatus<Eng> as Operation>::NAME,
+            Box::new(QueryTimestampForms::over::<
+                crate::ops::get_revocation_status::GetRevocationStatus<Eng>,
+            >(JudgingThePublishedContract::over(
+                Box::new(QuotedRefusals::new(
+                    crate::ops::get_revocation_status::GetRevocationStatus::new(Arc::clone(
+                        &engine,
+                    )),
+                )),
+                ::service_common::validation::refusing_violations::<
+                    crate::ops::get_revocation_status::GetRevocationStatus<Eng>,
+                >,
+                revocation_read_omitted_constraints,
+                crate::ops::types::GET_REVOCATION_STATUS_INPUT_SCHEMA,
+            ))) as Box<dyn ErasedOperation>,
         );
         serve_quoted_refusals!(
             served,
@@ -884,7 +923,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

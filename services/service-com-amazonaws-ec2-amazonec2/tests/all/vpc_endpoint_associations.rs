@@ -1064,15 +1064,17 @@ async fn a_page_is_cut_from_the_filtered_set() {
     );
 }
 
-/// `MaxResults` outside the range the model publishes is refused at the boundary; each
-/// published bound itself is accepted.
+/// `MaxResults` below the range the model publishes is refused at the boundary; each published
+/// bound itself is accepted, and so is a page size ABOVE the published ceiling, which this read
+/// is recorded serving ([`super::served_page_sizes`]).
 #[tokio::test]
 async fn max_results_is_accepted_at_its_bounds_and_refused_past_them() {
     let (router, engine) = super::ec2_query::emulator();
     seed(&engine);
 
-    // The published bounds (`MaxResults2`, `range 1..100`) and one past each.
-    for (max_results, expected_status) in [(0, 400), (1, 200), (100, 200), (101, 400)] {
+    // The published bounds (`MaxResults2`, `range 1..100`), one below the floor and one above
+    // the ceiling — which this read serves as the largest page it pages with.
+    for (max_results, expected_status) in [(0, 400), (1, 200), (100, 200), (101, 200)] {
         let (status, body) = describe(&router, &max_results_param(max_results)).await;
         assert_eq!(
             status, expected_status,

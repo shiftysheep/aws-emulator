@@ -219,9 +219,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A call that is idempotent on a token is refused when the request states none: the
+        // member is one this service requires of such a call, and the refusal is decided from
+        // the REQUEST alone, so it is answered before the store is touched and before the event
+        // bus the request names is resolved — a request that states no token is refused for the
+        // token, not for the bus it happens to name
+        // (`crate::service::stated_client_token`).
+        if crate::service::stated_client_token::states_no_idempotency_token(
+            input.client_token.as_deref(),
+        ) {
+            return Err(CreateSubscriberErrorModeled::InvalidInputException(
+                crate::service::stated_client_token::idempotency_token_required(),
+            )
+            .into());
+        }
         // The token a request DOES state decides replay
-        // (`crate::state::idempotency_token_of`); the member is not one the service requires,
-        // so a request stating none is served, idempotent on no token.
+        // (`crate::state::idempotency_token_of`).
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateSubscriberErrorModeled::InternalException(
                 InternalException {

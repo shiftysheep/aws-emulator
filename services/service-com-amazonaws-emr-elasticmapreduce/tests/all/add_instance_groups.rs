@@ -589,7 +589,10 @@ async fn add_instance_groups_refuses_every_request_no_running_cluster_could_take
             "a job flow id that is no cluster id at all".to_string(),
             "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/j-1".to_string(),
             task_groups("m5.xlarge", 1),
-            "clusterId 'arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/j-1' is not \
+            // This surface names the member the caller has to fix, which is its own job
+            // flow id rather than the cluster id another operation names the same cluster
+            // by; the value carries no cluster-id prefix, so it is quoted exactly as sent.
+            "jobFlowId 'arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/j-1' is not \
              valid."
                 .to_string(),
         ),

@@ -123,6 +123,12 @@ pub use job_cancellation::*;
 mod protected_resource;
 pub use protected_resource::*;
 
+/// The ARTEFACT a backup of an Amazon EC2 resource produces — the EBS snapshot of a volume,
+/// the AMI of an instance — which is what its recovery point IS and what that point's ARN
+/// names. Re-exported for the reason given on `events`.
+mod ec2_recovery_point;
+pub use ec2_recovery_point::*;
+
 /// The restore jobs this service stores, and the resolution steps the calls that
 /// name one share. Re-exported for the reason given on `events`.
 mod restore;

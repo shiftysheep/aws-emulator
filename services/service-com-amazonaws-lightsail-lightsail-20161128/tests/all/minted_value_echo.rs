@@ -3,18 +3,20 @@
 //! Whether a value the SERVICE minted publishes a string the CALLER chose — and
 //! how a suite states that it does not.
 //!
-//! The payload of a support code is the identifier the service minted for the
-//! resource behind the record: `<prefix>-<hexadecimal digest>`, built by
-//! `crate::state::support_code` over `crate::state::backing_bucket_store_id`.
-//! The record id that digest is cut from is drawn per process, so the digest's
-//! characters differ on every run of a suite. Searching such a value for a
-//! caller-chosen name therefore answers two different things: for a name the
-//! digest's alphabet cannot spell it answers "never", and for one that alphabet
-//! CAN spell it answers "whichever digest this run drew" — a three-character
-//! name of nothing but hexadecimal digits turns up inside a seventeen-character
-//! digest about once in a few hundred runs. An assertion whose outcome is drawn
-//! with the digest is no assertion, so the absence of the name is stated the two
-//! ways that hold for EVERY digest the service can mint:
+//! A support code names the resource behind the record: the account the service
+//! holds that resource in, a `/`, and the identifier that service knows it by,
+//! which for a bucket's store is the handle the object-storage plane holds it
+//! under — `crate::state::support_code` over
+//! `crate::state::backing_bucket_store_id`, a one-way digest of a record id drawn
+//! per process, so the digest's characters differ on every run of a suite.
+//! Searching such a value for a caller-chosen name therefore answers two
+//! different things: for a name the digest's alphabet cannot spell it answers
+//! "never", and for one that alphabet CAN spell it answers "whichever digest this
+//! run drew" — a three-character name of nothing but hexadecimal digits turns up
+//! inside a thirty-two-character digest about once in a few hundred runs. An
+//! assertion whose outcome is drawn with the digest is no assertion, so the
+//! absence of the name is stated the two ways that hold for EVERY digest the
+//! service can mint:
 //!
 //! * the code is never the one the NAME would have produced — neither the name
 //!   taken as the backing identifier nor the name digested as a record id, the
@@ -35,13 +37,14 @@ use crate::instance_lifecycle::Emulator;
 /// Whether a hexadecimal digest can spell `value`, so finding `value` inside one
 /// says nothing about where it came from.
 ///
-/// The alphabet is the digest's own: the backing identifier a support code names
-/// is cut from a hex-encoded digest, which is written in the ten digits and
-/// `a`..`f` in lower case. A value carrying any other character — a hyphen, a
-/// letter past `f`, an upper-case letter — is one no digest holds. The empty
-/// value is spelled by every digest.
+/// The alphabet is the digest's own: the handle a bucket's support code names is
+/// a hex-encoded digest written in the ten digits and `a`..`f` in lower case, cut
+/// into fields joined by `-`. A value carrying any other character — a letter
+/// past `f`, an upper-case letter — is one no handle holds, and no bucket name
+/// carries the `/` the code's account field is followed by. The empty value is
+/// spelled by every digest.
 pub(crate) fn a_digest_can_spell(value: &str) -> bool {
-    value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f' | '-'))
 }
 
 /// Assert the support `code` of a bucket publishes nothing of the caller-chosen
@@ -98,7 +101,7 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: a bucket's support code is built from the store identifier the service
+/// RULE: a bucket's support code is a digest of the store handle the service
 /// minted for it, so no name a caller can choose reaches it — whatever alphabet
 /// or length that name is written in — and the stored record answers the same
 /// code a later read reports.
@@ -135,10 +138,11 @@ async fn no_caller_chosen_bucket_name_reaches_the_support_code() {
 }
 
 /// RULE: a value is one a digest can spell exactly when every character of it is
-/// a lower-case hexadecimal digit — the alphabet a hex-encoded digest is written
-/// in — so it is a value whose presence inside a digest says nothing.
+/// a lower-case hexadecimal digit or the `-` a code's fields are joined by — the
+/// alphabet a published code is written in — so it is a value whose presence
+/// inside a code says nothing.
 #[test]
-fn a_digest_spells_a_value_exactly_when_every_character_is_a_lower_case_hex_digit() {
+fn a_digest_spells_a_value_exactly_when_every_character_is_one_a_code_is_written_in() {
     // The rows walk the alphabet from both sides: values a digest can produce
     // (the bucket names of [`ROWS`] among them) and values it cannot, each
     // differing in the one character that decides the case.
@@ -148,10 +152,11 @@ fn a_digest_spells_a_value_exactly_when_every_character_is_a_lower_case_hex_digi
         ("012345", true),
         ("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbe", true),
         ("0123456789abcdef", true),
-        // One character past the alphabet is enough: `g`, a hyphen, or the same
-        // digits in upper case, which a hex-encoded digest never carries.
+        // The `-` a code's fields are joined by is one of its characters too.
+        ("abc-", true),
+        // One character past the alphabet is enough: `g`, or the same digits in
+        // upper case, which a hex-encoded digest never carries.
         ("abcg", false),
-        ("abc-", false),
         ("ABC", false),
         ("storage-one", false),
         ("minted-value-echo-bucket", false),

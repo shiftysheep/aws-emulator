@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDetectors
-//! IMPLEMENTED: lists exactly the detector ids currently persisted — empty before any
-//! create and empty again after `DeleteDetector` — paginated through `maxResults` /
-//! `nextToken`.
+//! IMPLEMENTED: lists exactly the detector ids currently persisted — the one a
+//! `CreateDetector` enabled this Region's GuardDuty with, empty before any create and
+//! empty again after `DeleteDetector` — paginated through `maxResults` / `nextToken`.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -148,11 +148,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
-        // A pure report: nothing below writes to the store.
         let state = state.lock();
         // A detector is a regional resource, so this endpoint lists only the ids it
-        // serves. The ids are in a total order, which is what makes a page token
-        // mean the same thing on the next call.
+        // serves — the detectors a `CreateDetector` enabled this Region's GuardDuty
+        // with, and none before one did. The ids are in a total order, which is what
+        // makes a page token mean the same thing on the next call.
         let ids = state.detector_ids_in(&region);
 
         // The list a page token is a position in: this report over the Region it

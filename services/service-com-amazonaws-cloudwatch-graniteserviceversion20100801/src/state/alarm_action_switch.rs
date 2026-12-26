@@ -77,7 +77,10 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
                 // ([`alarm_actions::ActionInvocation`]) would otherwise carry out, once the
                 // actions are switched back on, an invocation the alarm never made. Switching
                 // them ON raises none either: the next transition, or the next evaluation that
-                // re-asserts the state over data this alarm has not decided on yet, does.
+                // re-asserts the state over data this alarm has not decided on yet, does — and
+                // what this alarm has decided over is untouched by either write
+                // ([`StoredAlarm::decided_over_measurement_secs`]), so a measurement it graded
+                // while the switch was off is not acted upon once it is back on.
                 if !enabled {
                     stored.action_invocation = None;
                 }

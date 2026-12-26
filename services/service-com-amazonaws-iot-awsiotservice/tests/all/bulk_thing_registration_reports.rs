@@ -20,7 +20,8 @@
 //! The table spans what the rule generalises over rather than one recorded run: how many
 //! lines the file has and which of them provision a thing, whether a line fails because the
 //! LINE describes no thing or because the REGISTRY refused it, where the failing lines sit in
-//! the file (so a row's `lineNumber` is the line of the file, blank lines included), a run
+//! the file (so a row's `lineNumber` is the line of the file and its `offset` the byte that
+//! line ends at, blank lines counted in both), a run
 //! that provisions everything, one that provisions nothing, a run that could not be performed
 //! at all, and a run long enough to be reported over more than one object.
 
@@ -64,6 +65,13 @@ const ERRORS: &str = "ERRORS";
 const UNPROVISIONABLE_LINE: &str =
     "The line provisions no thing: it is not a JSON object of parameter values the thing \
      resource of the provisioning template can be rendered from.";
+
+/// What that report states for a line whose parameter values leave a reference the template
+/// uses with nothing to substitute: the sentence this service words an unresolvable
+/// reference of a provisioning template in, with the reference as the template states it.
+fn unresolved_reference_message(parameter: &str) -> String {
+    format!("Invalid registration template. Cannot resolve reference value: {{Ref={parameter}}}")
+}
 
 /// What a run reports when the input file could not be read at all, spelled out for the same
 /// reason.
@@ -425,12 +433,19 @@ fn link_address(link: &str) -> String {
 }
 
 /// A provisioning template declaring `SerialNumber` and one `AWS::IoT::Thing` resource named
-/// from it — the structure AWS documents for a provisioning template.
+/// from it — the structure AWS documents for a provisioning template. The resource's LOGICAL
+/// NAME is what a `RESULTS` row keys the generated ARN by, so the suite names it here and
+/// [`named_resource_template`] varies it.
 fn template() -> String {
+    named_resource_template("thing")
+}
+
+/// The same template with its `AWS::IoT::Thing` resource declared under `resource_name`.
+fn named_resource_template(resource_name: &str) -> String {
     json!({
         "Parameters": { "SerialNumber": { "Type": "String" } },
         "Resources": {
-            "thing": {
+            resource_name: {
                 "Type": "AWS::IoT::Thing",
                 "Properties": {
                     "ThingName": { "Ref": "SerialNumber" },
@@ -447,11 +462,13 @@ fn line(serial: &str) -> String {
     json!({ "SerialNumber": serial }).to_string()
 }
 
-/// A `RESULTS` row: the line of the file, the thing it provisioned, and what provisioning it
-/// answered — the ARN of every resource the row generated, under that resource's key.
-fn result_row(line_number: usize, thing_name: &str) -> Value {
+/// A `RESULTS` row: the line of the file, where that line ends in it, the thing it
+/// provisioned, and what provisioning it answered — the ARN of every resource the row
+/// generated, under the logical name the template declares that resource with.
+fn result_row(line_number: usize, offset: usize, thing_name: &str) -> Value {
     json!({
         "lineNumber": line_number,
+        "offset": offset,
         "thingName": thing_name,
         "response": {
             "ResourceArns": {
@@ -464,9 +481,26 @@ fn result_row(line_number: usize, thing_name: &str) -> Value {
 /// The account every ARN of this emulator is scoped to.
 const ACCOUNT_ID: &str = "000000000000";
 
-/// An `ERRORS` row: the line of the file, and why it provisioned nothing.
-fn error_row(line_number: usize, message: &str) -> Value {
-    json!({ "lineNumber": line_number, "errorMessage": message })
+/// An `ERRORS` row: the line of the file, where that line ends in it, that the line's
+/// provisioning answered nothing, and why it provisioned nothing.
+fn error_row(line_number: usize, offset: usize, message: &str) -> Value {
+    json!({
+        "lineNumber": line_number,
+        "offset": offset,
+        "response": Value::Null,
+        "errorMessage": message,
+    })
+}
+
+/// The byte `offset` a report row carries for line `line_number` of `input_file`: the bytes
+/// of the file up to and INCLUDING that line's own terminator — the byte the next line
+/// begins at, which is where a reader of the file stands once it has read that line.
+fn offset_of(input_file: &str, line_number: usize) -> usize {
+    input_file
+        .split_inclusive('\n')
+        .take(line_number)
+        .map(str::len)
+        .sum()
 }
 
 /// One row of the report table: an input file, and the two reports its run must amount to.
@@ -574,78 +608,116 @@ async fn a_tasks_reports_are_the_links_to_the_run_it_performed() {
     let long_run: Vec<String> = (0..=REPORT_OBJECT_ROWS)
         .map(|index| line(&format!("long-{index}")))
         .collect();
+    let long_run_file = long_run.join("\n");
     let long_run_results: Vec<Value> = (0..=REPORT_OBJECT_ROWS)
-        .map(|index| result_row(index + 1, &format!("long-{index}")))
+        .map(|index| {
+            result_row(
+                index + 1,
+                offset_of(&long_run_file, index + 1),
+                &format!("long-{index}"),
+            )
+        })
         .collect();
+
+    // The input file of each case, named so the rows can state WHERE in it each line starts.
+    let every_line = [line("rep-1"), line("rep-2"), line("rep-3")].join("\n");
+    let with_an_unprovisionable_line = [
+        line("mixed-1"),
+        "not json at all".to_string(),
+        line("mixed-3"),
+        json!({ "NotTheParameter": "x" }).to_string(),
+    ]
+    .join("\n");
+    let with_blank_lines = format!("{}\n\n   \n{}\n", line("blank-1"), line("blank-4"));
+    let refused_by_the_registry = [line("taken-1"), line("free-1")].join("\n");
+    let none_provisionable = ["[1, 2]".to_string(), "\"text\"".to_string()].join("\n");
 
     let rows: Vec<Row> = vec![
         Row {
             case: "every line provisions a thing",
-            input_file: [line("rep-1"), line("rep-2"), line("rep-3")].join("\n"),
             staged: true,
             results: vec![
-                result_row(1, "rep-1"),
-                result_row(2, "rep-2"),
-                result_row(3, "rep-3"),
+                result_row(1, offset_of(&every_line, 1), "rep-1"),
+                result_row(2, offset_of(&every_line, 2), "rep-2"),
+                result_row(3, offset_of(&every_line, 3), "rep-3"),
             ],
             errors: vec![],
+            input_file: every_line.clone(),
         },
         Row {
             case: "a line that describes no thing, between lines that do",
-            input_file: [
-                line("mixed-1"),
-                "not json at all".to_string(),
-                line("mixed-3"),
-                json!({ "NotTheParameter": "x" }).to_string(),
-            ]
-            .join("\n"),
             staged: true,
-            results: vec![result_row(1, "mixed-1"), result_row(3, "mixed-3")],
-            errors: vec![
-                error_row(2, UNPROVISIONABLE_LINE),
-                error_row(4, UNPROVISIONABLE_LINE),
+            results: vec![
+                result_row(1, offset_of(&with_an_unprovisionable_line, 1), "mixed-1"),
+                result_row(3, offset_of(&with_an_unprovisionable_line, 3), "mixed-3"),
             ],
+            errors: vec![
+                error_row(
+                    2,
+                    offset_of(&with_an_unprovisionable_line, 2),
+                    UNPROVISIONABLE_LINE,
+                ),
+                // Line 4 IS a JSON object of parameter values, but it supplies no value for
+                // the parameter the template's `ThingName` refers to, so its row states the
+                // reference it could not resolve.
+                error_row(
+                    4,
+                    offset_of(&with_an_unprovisionable_line, 4),
+                    &unresolved_reference_message("SerialNumber"),
+                ),
+            ],
+            input_file: with_an_unprovisionable_line.clone(),
         },
         Row {
             case: "a blank line is no device, and the numbering stays the file's own",
-            input_file: format!("{}\n\n   \n{}\n", line("blank-1"), line("blank-4")),
             staged: true,
-            results: vec![result_row(1, "blank-1"), result_row(4, "blank-4")],
+            results: vec![
+                result_row(1, offset_of(&with_blank_lines, 1), "blank-1"),
+                result_row(4, offset_of(&with_blank_lines, 4), "blank-4"),
+            ],
             errors: vec![],
+            input_file: with_blank_lines.clone(),
         },
         Row {
             case: "a line the registry refuses carries the registry's own reason",
-            input_file: [line("taken-1"), line("free-1")].join("\n"),
             staged: true,
-            results: vec![result_row(2, "free-1")],
+            results: vec![result_row(
+                2,
+                offset_of(&refused_by_the_registry, 2),
+                "free-1",
+            )],
             errors: vec![error_row(
                 1,
+                offset_of(&refused_by_the_registry, 1),
                 "Thing taken-1 already exists in account with different attributes",
             )],
+            input_file: refused_by_the_registry.clone(),
         },
         Row {
             case: "no line provisions a thing",
-            input_file: ["[1, 2]".to_string(), "\"text\"".to_string()].join("\n"),
             staged: true,
             results: vec![],
             errors: vec![
-                error_row(1, UNPROVISIONABLE_LINE),
-                error_row(2, UNPROVISIONABLE_LINE),
+                error_row(1, offset_of(&none_provisionable, 1), UNPROVISIONABLE_LINE),
+                error_row(2, offset_of(&none_provisionable, 2), UNPROVISIONABLE_LINE),
             ],
+            input_file: none_provisionable.clone(),
         },
         Row {
             case: "a run that could not be performed at all",
             input_file: line("never-read"),
             staged: false,
             results: vec![],
+            // The one row about no line of the file at all: it carries the reason the file
+            // was never read, and neither a line number nor an offset.
             errors: vec![json!({ "errorMessage": UNREADABLE_INPUT_FILE })],
         },
         Row {
             case: "a run reported over more than one object",
-            input_file: long_run.join("\n"),
             staged: true,
             results: long_run_results,
             errors: vec![],
+            input_file: long_run_file.clone(),
         },
     ];
 
@@ -710,6 +782,59 @@ async fn a_tasks_reports_are_the_links_to_the_run_it_performed() {
                  completes the task"
             );
         }
+    }
+}
+
+/// RULE: a `RESULTS` row reports the ARN of each resource its line generated under the
+/// LOGICAL NAME the template declares that resource with — the keys
+/// `RegisterThing$resourceArns` answers for one device — rather than under a fixed key, and
+/// the row's `offset` is the byte its line ends at in the file whatever that name is.
+#[tokio::test]
+async fn a_results_row_keys_the_generated_arn_by_the_templates_resource_name() {
+    let emulator = Emulator::new();
+    emulator.given_bucket().await;
+    let role_arn = emulator
+        .given_role("resource names", "bulk-report-namer")
+        .await;
+
+    // The rows span the logical names a template may declare its thing resource under: the
+    // conventional one, the one AWS's own documented example uses, and one of another shape.
+    for (index, resource_name) in ["thing", "device", "Fleet_Thing-1"].iter().enumerate() {
+        let case = format!("the resource declared as {resource_name:?}");
+        let serial = format!("named-{index}");
+        let input_file = format!("{}\nnot json at all\n", line(&serial));
+        let key = format!("devices/named-{index}.json");
+        emulator.given_object(&case, &key, &input_file).await;
+        let task_id = emulator
+            .start_task(&case, &key, &role_arn, &named_resource_template(resource_name))
+            .await;
+        emulator.awaiting_completion(&case, &task_id).await;
+
+        let (_links, results) = reported_rows(&emulator, &case, &task_id, RESULTS).await;
+        assert_eq!(
+            results,
+            vec![json!({
+                "lineNumber": 1,
+                "offset": offset_of(&input_file, 1),
+                "thingName": serial,
+                "response": {
+                    "ResourceArns": {
+                        *resource_name: format!(
+                            "arn:aws:iot:{REGION}:{ACCOUNT_ID}:thing/{serial}"
+                        ),
+                    },
+                },
+            })],
+            "case {case:?}: expected the generated ARN under {resource_name:?}, got {results:?}"
+        );
+
+        // The failing line's row carries its own position too, under the same rule.
+        let (_links, errors) = reported_rows(&emulator, &case, &task_id, ERRORS).await;
+        assert_eq!(
+            errors,
+            vec![error_row(2, offset_of(&input_file, 2), UNPROVISIONABLE_LINE)],
+            "case {case:?}: expected the failing line's row, got {errors:?}"
+        );
     }
 }
 

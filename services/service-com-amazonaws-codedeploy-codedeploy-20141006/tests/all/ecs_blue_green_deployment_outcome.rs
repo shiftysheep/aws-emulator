@@ -407,7 +407,10 @@ async fn given_deployment(row: &Row) -> Fixture {
 
 /// The target groups the production listener's default action forwards to, as that listener
 /// reports them.
-async fn production_groups(emulator: &Emulator, listener: &str) -> BTreeSet<String> {
+///
+/// `pub(crate)` because every suite of this target that reads where a production traffic
+/// route ENDED UP reads it the same way: off the listener Elastic Load Balancing v2 holds.
+pub(crate) async fn production_groups(emulator: &Emulator, listener: &str) -> BTreeSet<String> {
     let body = emulator
         .elbv2_ok("DescribeListeners", &[("ListenerArns.member.1", listener)])
         .await;

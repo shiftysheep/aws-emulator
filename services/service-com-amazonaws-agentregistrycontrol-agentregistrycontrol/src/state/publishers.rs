@@ -97,9 +97,10 @@ pub const MAX_ASSOCIATIONS_PER_PUBLISHER: usize = 1_000;
 pub struct Publisher {
     /// The domain the publisher publishes under, as the create supplied it.
     pub domain: String,
-    /// The id this publisher was minted with, the last segment of its ARN. A publisher
-    /// deleted and created again for the same domain gets a NEW one, so the ARN the first
-    /// create handed out never names the second publisher.
+    /// The id this publisher was minted with, the last segment of its ARN: 16 lowercase
+    /// hexadecimal characters, as this state mints a publisher's id. A publisher deleted and
+    /// created again for the same domain gets a NEW one, so the ARN the first create handed
+    /// out never names the second publisher.
     pub publisher_id: String,
     pub publisher_arn: String,
     pub status: String,
@@ -345,12 +346,13 @@ pub fn record_publisher_association(
 /// echoed back into it.
 pub const PUBLISHER_NOT_FOUND: &str = "Publisher not found.";
 
-/// How this service denies a caller a read it is not entitled to make.
+/// How this service denies a caller a read it is not entitled to make, and a WRITE it is not
+/// entitled to make either.
 ///
 /// Recorded behaviour: the whole sentence is FIXED text with no variable parts. A denial
 /// names neither the resource that was addressed nor whether one exists, because an
 /// authorization refusal that distinguished "not yours" from "not there" would let a caller
-/// enumerate resources it may not read.
+/// enumerate resources it may not reach.
 pub const ACCESS_DENIED: &str = "Access denied.";
 
 /// How this service states that the account already holds a publisher for the identifier a
@@ -394,11 +396,30 @@ pub fn publisher_delete_in_progress_message(publisher_arn: &str) -> String {
     format!("A delete is already in progress for publisher '{publisher_arn}'.")
 }
 
+/// How this service refuses a restart of verification for a publisher whose verification is
+/// still in flight: "the request fails with ConflictException when ... verification is already
+/// in progress".
+///
+/// Recorded behaviour: the whole sentence is FIXED text that names the condition and nothing
+/// else — the publisher the request named is in its own request, so the refusal reports the
+/// state of the verification and nothing of the publisher, exactly as every other refusal of
+/// this surface does ([`PUBLISHER_NOT_FOUND`], [`ACCESS_DENIED`], [`DUPLICATE_PUBLISHER`]).
+pub const VERIFICATION_IN_PROGRESS: &str = "Verification already in progress.";
+
 /// How this service refuses a restart of verification for a publisher that is not in a
-/// status it can be restarted from: the publisher's ARN, the status it is in, and the
-/// statuses a restart is made from, in the order [`PUBLISHER_REVALIDATABLE_STATUSES`] states
-/// them.
+/// status it can be restarted from.
+///
+/// The model states three conditions for it — "the publisher is ACTIVE, verification is
+/// already in progress (ACTION_REQUIRED), or the publisher is being deleted" — and each is
+/// refused for what it is. A publisher still waiting for its challenge record to be found is
+/// the second of them, whose recorded wording is [`VERIFICATION_IN_PROGRESS`]; a delete in
+/// flight is the third and is refused before this ([`publisher_delete_in_progress_message`]).
+/// Every other status names the publisher's ARN, the status it is in, and the statuses a
+/// restart is made from, in the order [`PUBLISHER_REVALIDATABLE_STATUSES`] states them.
 pub fn publisher_not_revalidatable_message(publisher_arn: &str, status: &str) -> String {
+    if status == PUBLISHER_ACTION_REQUIRED {
+        return VERIFICATION_IN_PROGRESS.to_string();
+    }
     format!(
         "Cannot restart domain verification for publisher {publisher_arn} in status {status}. \
          Verification restarts from: {}",
@@ -444,12 +465,4 @@ pub fn association_not_decidable_message(record_arn: &str, status: &str) -> Stri
          {record_arn} in status {status}. A decision is accepted in: {}",
         ASSOCIATION_DECIDABLE_STATUSES.join(", ")
     )
-}
-
-/// How this service states that the caller has no publisher association for a registry
-/// record, which is what an operation on somebody else's association — or on one that is not
-/// there — is refused with. The one variable part is the record's ARN as the request supplied
-/// it.
-pub fn no_association_message(record_arn: &str) -> String {
-    format!("No publisher association for registry record {record_arn} in this account.")
 }

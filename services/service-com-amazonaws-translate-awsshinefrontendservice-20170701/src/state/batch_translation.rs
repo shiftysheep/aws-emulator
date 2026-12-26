@@ -24,8 +24,9 @@ use std::time::{Duration, Instant, SystemTime};
 use ::sha2::{Digest, Sha256};
 
 use super::{
-    counted, emulated_translation, language_for_detector_code, resolved_pairs, timestamp,
-    Terminology, Transform, AUTO_LANGUAGE_CODE, MAX_DOCUMENT_BYTES,
+    counted, formality, language_for_detector_code, no_lexicon, profanity, resolved_pairs,
+    timestamp, Dictionary, Terminology, Transform, AUTO_LANGUAGE_CODE, FORMALITY_FORMAL,
+    MAX_DOCUMENT_BYTES, PROFANITY_MASK,
 };
 use crate::ops::types::{
     InputDataConfig, InvalidFilterException, InvalidRequestException, JobDetails, OutputDataConfig,
@@ -429,11 +430,10 @@ fn source_language_of(document: &str, declared: &str) -> Result<String, String> 
 /// The text one translated document is written with, for one document of the
 /// job and one of its target languages.
 ///
-/// The composition is the crate's shared one, so a document of a batch job and
-/// the same text translated synchronously are answered by one rule: no
-/// translation model runs in this emulator, so the document says so and carries
-/// the facts of the job and the terms of the terminology it named that really do
-/// translate part of that text.
+/// The rendering is the crate's shared one, so a document of a batch job and
+/// the same text translated synchronously are answered by one rule: the words of
+/// the text in the target language, with the terms of the terminology the job
+/// named applied where they occur.
 fn translate(
     text: &str,
     source: &str,
@@ -444,18 +444,25 @@ fn translate(
     let terms: Vec<(String, String)> = record
         .map(|record| resolved_pairs(record, source, target))
         .unwrap_or_default();
-    let transform = Transform::new(&terms);
-    let (applied, exhausted) = transform.applied_terms(text);
-    let translation = emulated_translation(
+    let dictionary = Dictionary::for_pair(
         source,
         target,
-        plan.settings.as_ref(),
+        formality(plan.settings.as_ref()) == Some(FORMALITY_FORMAL),
+    );
+    if dictionary.is_absent() {
+        // The pair has no lexicon, so no word of the document has a rendering in
+        // it: the document is reported as one this job could not translate
+        // rather than written back as it came.
+        return Err(no_lexicon(source, target));
+    }
+    let transform = Transform::new(&terms);
+    let translation = transform.render(
         text,
-        record.map(|record| record.name.as_str()),
-        &applied,
+        &dictionary,
+        profanity(plan.settings.as_ref()) == Some(PROFANITY_MASK),
         MAX_TRANSLATED_DOCUMENT_CHARS,
     );
-    if translation.overflowed || exhausted {
+    if translation.overflowed || translation.exhausted {
         return Err(format!(
             "its translation into {target} is larger than the \
              {MAX_TRANSLATED_DOCUMENT_CHARS} characters this emulator writes for one \

@@ -172,6 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // WHICH api the rewritten rule would invoke is read before any store lock is taken, the
+        // way the create reads it (`crate::ops::create_routing_rule`): resolving an `ApiId` reads
+        // both control planes' records and no handler holds two stores at once. The gate itself
+        // is applied by the writer below, once the resources the path addresses have resolved.
+        let target_of_another_protocol =
+            crate::state::names_an_api_of_another_protocol(&*self.engine, &actions);
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator — see the note in `create_api`.
             return Err(crate::scaffolded::Scaffolded::not_implemented(
@@ -186,10 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owns. A rule the account does not hold is reported as the missing resource it
         // is.
         //
-        // The api an action INVOKES is not resolved: `RoutingRuleActionInvokeApi` is a
-        // reference the rule carries rather than a resource the rule is written under,
-        // so it is stored exactly as the request wrote it, the same way the create
-        // stores it.
+        // The api an action INVOKES is not resolved as a resource the rule is written under, so
+        // it is stored exactly as the request wrote it, the same way the create stores it; the
+        // PROTOCOL of an api the account does hold is weighed against the store, since a rule may
+        // only invoke a REST one (see `rewritten`).
         if let Some(domain) = store
             .domain_names
             .get_mut(&domain_name)
@@ -200,6 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 priority,
                 actions,
                 conditions,
+                target_of_another_protocol,
             );
         }
         // A name this store holds none of may still be a custom domain name the ACCOUNT holds
@@ -217,6 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     priority,
                     actions,
                     conditions,
+                    target_of_another_protocol,
                 )
             },
         )
@@ -232,10 +241,19 @@ fn rewritten(
     priority: i32,
     actions: Vec<RoutingRuleAction>,
     conditions: Vec<RoutingRuleCondition>,
+    target_of_another_protocol: bool,
 ) -> Result<PutRoutingRuleOutput, PutRoutingRuleError> {
     let Some(record) = record else {
         return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
     };
+
+    // A matched request is invoked on the api stage the rule's action names, and API Gateway
+    // routes it to a REST api alone (`crate::state::custom_domain_api_protocol`), so a rewrite
+    // naming an api of another protocol is refused and the rule is left exactly as it was — the
+    // same gate the create applies, so the two writers of the resource cannot drift.
+    if target_of_another_protocol {
+        return Err(bad_request(crate::state::ROUTING_RULE_TARGET_PROTOCOL));
+    }
 
     // Every member of the body belongs to the caller, so the stored rule takes them
     // all; the id and the ARN are the rule's identity and are left as they were

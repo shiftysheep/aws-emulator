@@ -19,20 +19,23 @@
 //! The rows differ along what the rule generalises over: what happens to the lock while the
 //! idle timeout elapses — never locked, locked then unlocked and shut down by the caller,
 //! locked then unlocked and left alone, and locked throughout. Every cluster is launched with
-//! the same policy on ONE emulator before any wait, so the suite spends the documented
-//! minimum idle timeout twice rather than once per row, and each wait waits for the CONDITION
-//! another cluster's read reports rather than for a span of the host's clock.
+//! the same policy on ONE emulator before any wait, and the cluster whose lock is cleared
+//! early is what shows the window beginning AGAIN at the unlock, so the suite spends the
+//! documented minimum idle timeout ONCE rather than once per row; each wait waits for the
+//! CONDITION another cluster's read reports rather than for a span of the host's clock.
 //!
 //! Every case drives the real HTTP path — `POST /` with
 //! `X-Amz-Target: ElasticMapReduce.<Op>` and an `awsJson1_1` body — through the router's
 //! `dispatch`, using the harness `tests/all/job_flow_lifecycle.rs` owns. Nothing reaches into
 //! the service's state struct: every effect is read back through `DescribeCluster`.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
-use crate::job_flow_lifecycle::{assert_refused, at, await_cluster_state, kept_alive_request, Emr};
+use crate::job_flow_lifecycle::{
+    assert_refused, at, await_cluster_state, kept_alive_request, served_epoch_secs, Emr,
+};
 use crate::refusal_messages::message;
 use crate::terminate_job_flows_protection::PROTECTED_SENTENCE;
 
@@ -110,8 +113,8 @@ fn assert_still_resting_and_locked(case: &str, cluster: &Value) {
         "case {case:?}: the lock must still be reported, got {cluster}"
     );
     assert!(
-        at(cluster, &["Status", "StateChangeReason"]).is_null(),
-        "case {case:?}: nothing changed a locked cluster's state, got {cluster}"
+        at(cluster, &["Status", "StateChangeReason", "Code"]).is_null(),
+        "case {case:?}: nothing shut a locked cluster down, got {cluster}"
     );
     assert!(
         at(cluster, &["Status", "Timeline", "EndDateTime"]).is_null(),
@@ -161,6 +164,34 @@ async fn a_lock_holds_the_idle_shutdown_off_and_the_window_begins_again_when_it_
         assert_still_resting_and_locked("the lock is written", &cluster);
     }
 
+    // One of the three is unlocked straight away, and the instant of that unlock is noted in
+    // the units a served timestamp carries: the window the policy counts begins AGAIN here, so
+    // that cluster may not end before one whole idle timeout after this instant — however long
+    // it had already been idle under the lock. Read from the clock only to BOUND a recorded
+    // instant from below; nothing here is asserted about how long the case itself took.
+    let unlocked_at = served_epoch_secs(SystemTime::now());
+    emr.ok(
+        "SetTerminationProtection",
+        json!({ "JobFlowIds": [&left_alone], "TerminationProtected": false }),
+    )
+    .await;
+    let unlocked_read = emr.describe_cluster(&left_alone).await;
+    assert_eq!(
+        at(&unlocked_read, &["Status", "State"]).as_str(),
+        Some("WAITING"),
+        "case \"unlocked then left\": the unlocked cluster must still be up, got {unlocked_read}"
+    );
+    assert_eq!(
+        unlocked_read["TerminationProtected"].as_bool(),
+        Some(false),
+        "case \"unlocked then left\": the cleared lock must be reported, got {unlocked_read}"
+    );
+    assert!(
+        at(&unlocked_read, &["Status", "StateChangeReason", "Code"]).is_null(),
+        "case \"unlocked then left\": clearing the lock must not shut the cluster down, got \
+         {unlocked_read}"
+    );
+
     // The CONDITION the rest of the case waits on: the cluster nothing locked is shut down by
     // its policy, which is what proves the idle timeout every one of the four carries has
     // elapsed. Nobody called `TerminateJobFlows` on it.
@@ -195,11 +226,11 @@ async fn a_lock_holds_the_idle_shutdown_off_and_the_window_begins_again_when_it_
         policy_ended - ready
     );
 
-    // The same idle timeout has elapsed for all three locked clusters, and the lock held every
-    // one of them steady: none is shutting down, none records a reason, none has ended — and a
-    // shutdown asked of one is still refused with the one constant sentence rather than
-    // answered for a cluster the policy took away.
-    for cluster_id in locked {
+    // The same idle timeout has elapsed for the two clusters still locked, and the lock held
+    // both of them steady: neither is shutting down, neither records a shutdown reason, neither
+    // has ended — and a shutdown asked of one is still refused with the one constant sentence
+    // rather than answered for a cluster the policy took away.
+    for cluster_id in [&terminated_by_caller, &locked_throughout] {
         let cluster = emr.describe_cluster(cluster_id).await;
         assert_still_resting_and_locked("the idle timeout elapsed under the lock", &cluster);
     }
@@ -218,22 +249,20 @@ async fn a_lock_holds_the_idle_shutdown_off_and_the_window_begins_again_when_it_
     );
     assert_still_resting_and_locked(case, &emr.describe_cluster(&terminated_by_caller).await);
 
-    // Two of them are unlocked. The read that follows the unlock still finds each up: the
-    // window the policy counts begins again here, so the unlock does not shut a long-idle
-    // cluster down behind the caller that asked for it.
+    // The one still locked at this point is unlocked. The read that follows the unlock still
+    // finds it up: the window the policy counts begins again here, so the unlock does not shut
+    // a long-idle cluster down behind the caller that asked for it.
     emr.ok(
         "SetTerminationProtection",
         json!({
-            "JobFlowIds": [&terminated_by_caller, &left_alone],
+            "JobFlowIds": [&terminated_by_caller],
             "TerminationProtected": false,
         }),
     )
     .await;
-    for (case, cluster_id) in [
-        ("unlocked then asked", &terminated_by_caller),
-        ("unlocked then left", &left_alone),
-    ] {
-        let cluster = emr.describe_cluster(cluster_id).await;
+    {
+        let case = "unlocked then asked";
+        let cluster = emr.describe_cluster(&terminated_by_caller).await;
         assert_eq!(
             at(&cluster, &["Status", "State"]).as_str(),
             Some("WAITING"),
@@ -245,7 +274,7 @@ async fn a_lock_holds_the_idle_shutdown_off_and_the_window_begins_again_when_it_
             "case {case:?}: the cleared lock must be reported, got {cluster}"
         );
         assert!(
-            at(&cluster, &["Status", "StateChangeReason"]).is_null(),
+            at(&cluster, &["Status", "StateChangeReason", "Code"]).is_null(),
             "case {case:?}: clearing the lock must not shut the cluster down, got {cluster}"
         );
     }
@@ -291,10 +320,11 @@ async fn a_lock_holds_the_idle_shutdown_off_and_the_window_begins_again_when_it_
     }
     let _ = ended_at("unlocked then asked", &gone);
 
-    // And the one left alone after the unlock is still shut down by its policy: the lock handed
-    // the cluster back to the timer rather than disarming it, and the window that timer counted
-    // began at the unlock — which is already past the instant the cluster nothing locked ended
-    // at, so this one ends a whole further idle timeout after that.
+    // And the one unlocked earlier is still shut down by its policy: the lock handed the
+    // cluster back to the timer rather than disarming it, and the window that timer counted
+    // began AT THE UNLOCK — so this cluster ends a whole idle timeout after that instant, which
+    // is later than the cluster nothing ever locked ended at, even though both were idle from
+    // the same launch.
     let left = await_terminal(&emr, "unlocked then left", &left_alone).await;
     assert_eq!(
         at(&left, &["Status", "State"]).as_str(),
@@ -308,13 +338,18 @@ async fn a_lock_holds_the_idle_shutdown_off_and_the_window_begins_again_when_it_
     );
     let left_ended = ended_at("unlocked then left", &left);
     assert!(
-        left_ended - policy_ended >= IDLE_TIMEOUT as f64,
-        "case \"unlocked then left\": expected the shutdown at least {IDLE_TIMEOUT}s after \
-         {policy_ended} (the unlock came after that instant), got {left_ended} in {left}"
+        left_ended - unlocked_at >= IDLE_TIMEOUT as f64,
+        "case \"unlocked then left\": expected the shutdown at least {IDLE_TIMEOUT}s after the \
+         unlock at {unlocked_at}, got {left_ended} in {left}"
+    );
+    assert!(
+        left_ended > policy_ended,
+        "case \"unlocked then left\": the window began again at the unlock, so this cluster \
+         outlives the one nothing locked (ended {policy_ended}), got {left_ended} in {left}"
     );
 
-    // The cluster whose lock was never cleared is still up, having been idle through both of
-    // those spans: the lock is what holds it, and it holds for as long as it is set.
+    // The cluster whose lock was never cleared is still up, having been idle throughout: the
+    // lock is what holds it, and it holds for as long as it is set.
     assert_still_resting_and_locked(
         "locked throughout",
         &emr.describe_cluster(&locked_throughout).await,

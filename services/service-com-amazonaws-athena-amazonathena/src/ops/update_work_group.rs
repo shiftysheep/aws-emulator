@@ -147,6 +147,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::authorization::work_group_arn(ctx, &input.work_group),
         )
         .map_err(UpdateWorkGroupError::AccessDenied)?;
+        // The constraints the key shape of every map the updated engine configuration carries
+        // declares, which no walk ahead of a handler measures
+        // (`crate::state::engine_configuration_map_key_refusal`): a key AWS refuses is the
+        // caller's own input to repair, so it is judged before the registry is read or
+        // written and the refused update changes nothing.
+        if let Some(message) = input
+            .configuration_updates
+            .as_ref()
+            .and_then(|updates| updates.engine_configuration.as_ref())
+            .and_then(|engine| {
+                crate::state::engine_configuration_map_key_refusal(
+                    crate::state::WORK_GROUP_CONFIGURATION_UPDATES_MEMBER,
+                    engine,
+                )
+            })
+        {
+            return Err(invalid_request(message));
+        }
         // `State` needs no check of its own before the registry is touched: it is the
         // model's `WorkGroupState` enum, so a value outside that set is refused before
         // this handler runs.

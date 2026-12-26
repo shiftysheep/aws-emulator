@@ -1171,6 +1171,50 @@ pub fn session_id_pattern_refusal<E>(session_id: &str) -> Option<crate::scaffold
     ))
 }
 
+/// The ceiling the validation in front of `GetSessionEndpoint` holds a `SessionId` to.
+///
+/// RECORDED, per operation: `SessionId` declares `@length 1..256`
+/// (`smithy_query(query="shape",shape="SessionId",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`),
+/// and the connection-grant read is refused a longer id than this one as a VALIDATION error
+/// naming this number — so the ceiling that read enforces is narrower than the modelled one.
+/// It belongs to that read's own input validation rather than to the member's shape: every
+/// other operation that takes a `SessionId` is recorded answering an id of the modelled length
+/// about the SESSION it names ([`session_not_authorized`]), so none of them applies this
+/// ceiling.
+pub const MAX_GRANTED_SESSION_ID_LENGTH: i64 = 64;
+
+/// The refusal a connection-grant read whose `SessionId` is longer than
+/// [`MAX_GRANTED_SESSION_ID_LENGTH`] is answered with, and `None` for an id that ceiling
+/// admits.
+///
+/// A rule about the REQUEST, so it is applied before the id is resolved against anything this
+/// account holds — a value this read will not act on is the caller's own input to repair, and
+/// the clause names the member, the ceiling and the value the request carried
+/// ([`crate::service::input_validation::enforced_length_refusal`]). Its class is the one a
+/// refusal of the REQUEST as a whole carries ([`ERROR_CODE_INVALID_REQUEST`]), which is the
+/// class that validation layer is recorded stating, rather than the authorization refusal a
+/// shorter id nothing was issued under keeps ([`session_not_authorized`]): a client is told the
+/// request can never succeed as built instead of being sent to look for credentials.
+///
+/// The class and the sentence are paired HERE, in the one place both are named, exactly as
+/// every other refusal class of this service is. Generic over the operation's modeled error,
+/// so the handler returns it through its own error channel.
+pub fn session_id_length_refusal<E>(session_id: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let length = i64::try_from(session_id.chars().count()).unwrap_or(i64::MAX);
+    if length <= MAX_GRANTED_SESSION_ID_LENGTH {
+        return None;
+    }
+    let message = crate::service::input_validation::enforced_length_refusal(
+        SESSION_ID_MEMBER,
+        MAX_GRANTED_SESSION_ID_LENGTH,
+        session_id,
+    )?;
+    Some(crate::scaffolded::Scaffolded::invalid_request(
+        ERROR_CODE_INVALID_REQUEST,
+        message,
+    ))
+}
+
 /// The message a start that names a notebook version without the notebook it belongs to is
 /// refused with: the requirement `StartSessionRequest$NotebookVersion` states, "If you
 /// specify a value for NotebookVersion, you must also specify a value for NotebookId",

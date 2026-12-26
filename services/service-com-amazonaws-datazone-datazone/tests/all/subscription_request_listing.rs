@@ -23,7 +23,7 @@
 //!    for a domain holding no ask.
 
 use crate::domain_project_lifecycle::urlencode;
-use crate::harness::{attribute_project_to, Answer, Emulator};
+use crate::harness::{attribute_project_to, Answer, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 use crate::subscription_request_decisions::publish_asset_listing;
 use serde_json::{json, Value};
 // The messages and enum members as the service states them, so a drift between these and
@@ -217,6 +217,13 @@ async fn asks(dz: &Emulator, engine: &Arc<engine::InMemoryEngine>, name: &str) -
     let (_, listing_b) = publish_asset_listing(dz, &domain, &producer_b, "ListedTypeB").await;
     attribute_project_to(engine, &domain, &producer_a, ANOTHER_OWNER);
     attribute_project_to(engine, &domain, &producer_b, ANOTHER_OWNER);
+    // Both producing projects are somebody else's now, so every ask below awaits a decision;
+    // the calling identity still holds a non-owner MEMBERSHIP in each, which is who a
+    // decision over what a project publishes is taken by.
+    dz.add_member(&domain, &producer_a, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+        .await;
+    dz.add_member(&domain, &producer_b, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+        .await;
 
     let profile = dz
         .call(

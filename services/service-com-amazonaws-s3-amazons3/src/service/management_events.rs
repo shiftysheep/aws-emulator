@@ -398,7 +398,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         }};
     }
     bucket_plane!(
-        create_bucket::CreateBucket,
         create_bucket_metadata_configuration::CreateBucketMetadataConfiguration,
         create_bucket_metadata_table_configuration::CreateBucketMetadataTableConfiguration,
         delete_bucket::DeleteBucket,
@@ -472,6 +471,42 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_bucket_metadata_inventory_table_configuration::UpdateBucketMetadataInventoryTableConfiguration,
         update_bucket_metadata_journal_table_configuration::UpdateBucketMetadataJournalTableConfiguration,
     );
+
+    // The CREATE of a bucket, served behind a door for the same reason the tag-set write below
+    // is: a tag whose key states nothing inside its `CreateBucketConfiguration` is refused by
+    // the BOUNDARY — `Tag$Key` carries the model's own `length {min 1}` — and S3's document for
+    // that refusal names the tag in a `<TagKey>` of its own ([`super::refused_argument`]), which
+    // this service's own renderer is the only place that can write
+    // ([`super::EmulatedService::detailed_refusal`]). It keeps everything else every other row
+    // of the bucket plane carries: the wrapper that admits the callers this service
+    // authenticates itself outermost, then the one that answers a document the published schema
+    // cannot READ, then the door, then the recorder — so one operation is still served once and
+    // the refusal wording is exactly the one the walk behind the door would have chosen
+    // ([`super::submitted_value_wording`]).
+    let created_bucket = <crate::ops::create_bucket::CreateBucket<Eng> as Operation>::NAME;
+    if let Some(kind) = recorded_class(created_bucket) {
+        table.serve_behind(
+            crate::ops::create_bucket::CreateBucket::new(Arc::clone(engine)),
+            kind,
+            |audited, _| {
+                super::unsigned_request::ServedUnsigned::new(
+                    created_bucket,
+                    Box::new(super::readable_document::ReadableDocument::in_front_of::<
+                        crate::ops::create_bucket::CreateBucket<Eng>,
+                        _,
+                        _,
+                    >(
+                        ::service_common::front_door::FrontDoor::worded(
+                            audited,
+                            super::submitted_value_wording,
+                        ),
+                        created_bucket,
+                        engine,
+                    )),
+                )
+            },
+        );
+    }
 
     // The write of a bucket's TAG SET, served behind a door for a reason of its own: a tag
     // whose key states nothing is refused by the BOUNDARY — `Tag$Key` carries the model's own

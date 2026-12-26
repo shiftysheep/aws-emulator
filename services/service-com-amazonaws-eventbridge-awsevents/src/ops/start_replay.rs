@@ -15,8 +15,11 @@
 //! bus to replay event to. You can replay events only to the event bus specified to
 //! create the archive", so a destination naming no event bus of this account is
 //! the missing bus it is and one that exists but is not the archive's source bus
-//! is refused. An `EventSourceArn` that resolves to no archive this account holds is
-//! refused as the PARAMETER it is — a `ValidationException` naming the member and
+//! is refused. The DESTINATION bus is resolved FIRST, before the event source, so a
+//! replay addressed to a bus that does not exist is answered about that bus
+//! whatever its `EventSourceArn` names. An `EventSourceArn` that resolves to no
+//! archive this account holds is refused as the PARAMETER it is — a
+//! `ValidationException` naming the member and
 //! the archive the ARN named — and a `ReplayName` already held is
 //! `ResourceAlreadyExistsException`: the name is the replay's identity, which is
 //! what `DescribeReplay` reads it back under.
@@ -258,7 +261,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Under the lock, and only for as long as reading and writing the
-        // records takes: resolve the archive, decide every refusal, create the
+        // records takes: resolve the destination bus and then the archive,
+        // decide every refusal, create the
         // replay, and snapshot BOTH the events it re-publishes and the rules it
         // routes them to. No pattern is evaluated and nothing is delivered while
         // the guard is held.
@@ -270,6 +274,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // name it holds now.
             store.settle_archives(now);
             store.settle_replays(now);
+
+            // `Destination.Arn` is "the ARN of the event bus to replay event
+            // to", so a name no bus of this account holds is a resource that is
+            // not there — reported as this service reports a missing bus
+            // wherever one is resolved ([`crate::state::no_such_event_bus`]).
+            //
+            // The DESTINATION is resolved BEFORE the event source: a replay is
+            // addressed to the bus its events are re-published onto, so a
+            // request naming a bus that does not exist is answered about that
+            // bus even when its `EventSourceArn` names an archive that is not
+            // there either — the caller is pointed at the resource that is
+            // actually missing, and under the resource-shaped error class the
+            // model declares for it rather than as a bad parameter.
+            let Some(bus) = store.bus(&region, &destination_bus) else {
+                return Err(StartReplayErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::no_such_event_bus(&destination_bus)),
+                    },
+                )
+                .into());
+            };
 
             // `EventSourceArn` is "the ARN of the archive to replay events
             // from", and an ARN that resolves to no archive this account holds
@@ -295,21 +320,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let archive_name = archive.name.clone();
             let archive_bus = archive.event_bus_name.clone();
 
-            // `Destination.Arn` is "the ARN of the event bus to replay event
-            // to", so a name no bus of this account holds is a resource that is
-            // not there — reported as this service reports a missing bus
-            // wherever one is resolved ([`crate::state::no_such_event_bus`]) —
-            // and the CONSTRAINT on which bus it may be is asked of a bus that
-            // exists: "you can replay events only to the event bus specified to
-            // create the archive" (`ReplayDestination$Arn`).
-            let Some(bus) = store.bus(&region, &destination_bus) else {
-                return Err(StartReplayErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::no_such_event_bus(&destination_bus)),
-                    },
-                )
-                .into());
-            };
+            // The CONSTRAINT on which bus the replay may be addressed to, asked
+            // once both resources are resolved: "you can replay events only to
+            // the event bus specified to create the archive"
+            // (`ReplayDestination$Arn`).
             if destination_bus != archive_bus {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     CROSS_BUS_REPLAY_REFUSAL_DESTINATION,

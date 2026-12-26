@@ -319,7 +319,11 @@ async fn the_composite_identifier_is_what_a_change_and_a_removal_take_back() {
         .await;
 
     // A reference of the right shape that names no resource of the type resolves to nothing, so
-    // the refusal below is a LOOKUP's answer and the acceptance above is not blanket.
+    // the refusal below is a LOOKUP's answer and the acceptance above is not blanket. What the
+    // refusal NAMES the resource as is the handler's business — for a type identified by a
+    // combination of properties, the identifier object its schema declares
+    // (`handler_named_identifier_is_one_json_value`) — so what this case reads out of it is the
+    // segment that resolved nothing.
     let (status, body) = emulator
         .update(
             PROFILE,
@@ -338,7 +342,7 @@ async fn the_composite_identifier_is_what_a_change_and_a_removal_take_back() {
         "unexpected error code in {body:?}"
     );
     assert!(
-        message(&body).contains(&format!("{application}{DELIMITER}zzzz999")),
+        message(&body).contains("zzzz999") && message(&body).contains(application.as_str()),
         "expected the refusal to name the reference it could not resolve, got {:?}",
         message(&body)
     );

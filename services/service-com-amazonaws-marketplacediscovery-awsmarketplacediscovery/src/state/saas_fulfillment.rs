@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The buyer-facing pages a SaaS fulfillment option's record names, and the address this
-//! emulator serves each of them at.
+//! The buyer-facing pages a fulfillment option's record names, and the address this emulator
+//! serves each of them at.
 //!
-//! `SaasFulfillmentOption` carries two addresses a BUYER follows rather than calls:
-//! `fulfillmentUrl`, "The URL of the seller's software registration landing page", and
-//! `launchUrl`, "The URL that a buyer uses to launch the seller's SaaS product"
-//! (`smithy_query(query="shape",shape="SaasFulfillmentOption")`). AWS serves them on the
-//! seller's own hosts, which this emulator neither owns nor answers on, so what it publishes
-//! is an address of its OWN: the address this process answers requests at
-//! ([`super::announced_page_base`]) followed by the path minted here, which `crate::service`
-//! answers from the stored record. A URL published on any other address is one the client can
-//! render but never dereference.
+//! Two arms of the `FulfillmentOption` union carry an address a BUYER follows rather than
+//! calls: a SaaS option's `fulfillmentUrl`, "The URL of the seller's software registration
+//! landing page", and `launchUrl`, "The URL that a buyer uses to launch the seller's SaaS
+//! product" (`smithy_query(query="shape",shape="SaasFulfillmentOption")`), and an API option's
+//! `registrationWithSeller` access model, which names that same registration landing page
+//! (`smithy_query(query="shape",shape="ApiRegistrationWithSellerConfiguration")`). AWS serves
+//! them on the seller's own hosts, which this emulator neither owns nor answers on, so what it
+//! publishes is an address of its OWN: the address this process answers requests at
+//! ([`super::announced_page_base`]) followed by the path the RECORD stores, which
+//! `crate::service` answers from that same stored record. A URL published on any other address
+//! is one the client can render but never dereference.
 //!
-//! Which of the two pages an option has is a property of its RECORD
-//! ([`SaasServedPages`]), so the option announces exactly the pages the catalog holds for it
-//! and no member is composed for a record that names none.
+//! Which of those pages an option has is therefore a property of its RECORD, read off the
+//! member that carries the address ([`FulfillmentOptionRecord::stored_page`]): the option
+//! announces exactly the pages the catalog holds for it, no member is composed for a record
+//! that names none, and the address that is served here is the one the record stores — so the
+//! page a buyer opens and the page the option publishes cannot drift apart.
 
 use super::*;
 
@@ -56,11 +60,13 @@ impl SaasPage {
     }
 }
 
-/// Which buyer-facing pages a SaaS fulfillment option's record names.
+/// Which buyer-facing pages a fulfillment option's record names, as the SEED states them.
 ///
-/// A record names none by default ([`Default`]), so an option announces a page only where
-/// the catalog holds one for it — `fulfillmentUrl` and `launchUrl` are both optional members
-/// and the presence of one is what a client branches on.
+/// A record names none by default ([`Default`]), so an option announces a page only where the
+/// catalog holds one for it — the members that carry those addresses are all optional and the
+/// presence of one is what a client branches on. What the record then STORES is each named
+/// page's own path ([`saas_page_path`]), so the option's record is the one statement of which
+/// pages it has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SaasServedPages {
     /// Whether the record names a registration landing page.
@@ -164,12 +170,12 @@ pub(super) fn request_target_path(uri: &str) -> &str {
 }
 
 impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
-    /// The page this emulator serves at the address `page` of the SaaS fulfillment option
+    /// The page this emulator serves at the address `page` of the fulfillment option
     /// `fulfillment_option_id` is published at.
     ///
-    /// `None` when the catalog holds no option of that id, when the option it holds is not a
-    /// SaaS one, or when that option's record names no such page — so only an address this
-    /// service actually published answers with a page.
+    /// `None` when the catalog holds no option of that id, and when the option it holds stores
+    /// no such page — so only an address this service actually published answers with a page,
+    /// whichever arm of the union published it.
     ///
     /// A READ of the catalog: the page restates the stored record, so opening it changes
     /// nothing a later caller sees.
@@ -185,28 +191,58 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                 .find(|record| record.id() == fulfillment_option_id)
                 .map(|record| (product, record))
         })?;
-        if !record.served_pages.names(page) {
+        // Served because the RECORD stores this very address for that page: the stored path is
+        // read back and compared with the path this address spells, so an option whose record
+        // names no such page — or names it somewhere this emulator does not serve — is served
+        // nothing here.
+        if record.stored_page(page)? != saas_page_path(fulfillment_option_id, page) {
             return None;
         }
-        let FulfillmentOption::saasFulfillmentOption(option) = &record.default else {
-            return None;
-        };
-        Some(saas_page(product, option, page))
+        Some(saas_page(product, record, page))
     }
 }
 
-/// The page a fetch of one of a SaaS option's published addresses renders: the product the
-/// option fulfils and the option itself, as the catalog holds them right now.
+/// The `quickLaunch` a fulfillment option states, and `None` for an arm of the union that
+/// models none.
+///
+/// Two arms model it: `SaasFulfillmentOption$quickLaunch` (`@required`) and
+/// `ApiFulfillmentOption$quickLaunch` (optional)
+/// (`smithy_query(query="shape",shape="SaasFulfillmentOption,ApiFulfillmentOption")`).
+fn quick_launch(option: &FulfillmentOption) -> Option<&str> {
+    match option {
+        FulfillmentOption::saasFulfillmentOption(saas) => Some(&saas.quick_launch),
+        FulfillmentOption::apiFulfillmentOption(api) => api.quick_launch.as_deref(),
+        _ => None,
+    }
+}
+
+/// The `usageInstructions` a fulfillment option that publishes a buyer-facing page states, and
+/// `None` for a record that states none.
+fn usage_instructions(option: &FulfillmentOption) -> Option<&str> {
+    match option {
+        FulfillmentOption::saasFulfillmentOption(saas) => saas.usage_instructions.as_deref(),
+        FulfillmentOption::apiFulfillmentOption(api) => api.usage_instructions.as_deref(),
+        _ => None,
+    }
+}
+
+/// The page a fetch of one of an option's published addresses renders: the product the option
+/// fulfils and the option itself, as the catalog holds them right now.
 ///
 /// Every value comes from the stored record, so the page a buyer opens cannot disagree with
 /// what `ListFulfillmentOptions` reports about the same option. Each value is written through
 /// the escaping of the `html-escape` crate, so no stored string can open or close an element
 /// of the document it is written into.
-fn saas_page(product: &Product, option: &SaasFulfillmentOption, page: SaasPage) -> String {
+fn saas_page(product: &Product, record: &FulfillmentOptionRecord, page: SaasPage) -> String {
+    let option = &record.default;
     let name = &product.text.text(DEFAULT_LOCALE).name;
-    let instructions = option
-        .usage_instructions
-        .as_deref()
+    let display_name = fulfillment_option_display_name(record.option_type());
+    // A row per fact the record states, and none for a fact the arm of the union models no
+    // member for.
+    let quick_launch = quick_launch(option)
+        .map(|status| format!("<dt>Quick launch</dt><dd>{}</dd>\n", escaped(status)))
+        .unwrap_or_default();
+    let instructions = usage_instructions(option)
         .map(|instructions| format!("<p>{}</p>\n", escaped(instructions)))
         .unwrap_or_default();
     format!(
@@ -214,15 +250,14 @@ fn saas_page(product: &Product, option: &SaasFulfillmentOption, page: SaasPage) 
          <title>{title}</title>\n</head>\n<body>\n<h1>{heading}</h1>\n<h2>{name}</h2>\n\
          <dl>\n<dt>Product</dt><dd>{product_id}</dd>\n\
          <dt>Fulfillment option</dt><dd>{option_id}</dd>\n\
-         <dt>Fulfilled as</dt><dd>{display_name}</dd>\n\
-         <dt>Quick launch</dt><dd>{quick_launch}</dd>\n</dl>\n{instructions}</body>\n</html>\n",
-        title = escaped(&format!("{name} — {}", option.fulfillment_option_display_name)),
+         <dt>Fulfilled as</dt><dd>{display_name_row}</dd>\n\
+         {quick_launch}</dl>\n{instructions}</body>\n</html>\n",
+        title = escaped(&format!("{name} \u{2014} {display_name}")),
         heading = page.heading(),
         name = escaped(name),
         product_id = escaped(&product.product_id),
-        option_id = escaped(&option.fulfillment_option_id),
-        display_name = escaped(&option.fulfillment_option_display_name),
-        quick_launch = escaped(&option.quick_launch),
+        option_id = escaped(record.id()),
+        display_name_row = escaped(&display_name),
     )
 }
 

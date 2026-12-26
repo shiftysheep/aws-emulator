@@ -13,8 +13,9 @@
 //! "nothing named" and "nothing stored" are different answers.
 //!
 //! `ApplyPendingMaintenanceAction` is here for one part of that rule — a resource is
-//! addressable only in its own region, which for that operation is the absent-resource report its
-//! `ResourceIdentifier` earns when the ARN it carries resolves to nothing — while the shapes
+//! addressable only in its own region, which for that operation is the modelled not-found fault
+//! its `ResourceIdentifier` earns when the ARN it carries names no resource this endpoint holds —
+//! while the shapes
 //! that identifier can take are covered by the sibling suite
 //! `all/maintenance_action_resource_guard.rs`.
 //!
@@ -351,12 +352,11 @@ async fn a_name_that_resolves_to_nothing_answers_that_resources_not_found_fault(
             "DBClusterNotFoundFault",
         ),
         // `ApplyPendingMaintenanceAction` is NOT in this table: its `ResourceIdentifier` is an
-        // ARN rather than a bare identifier, and which resource that ARN ADDRESSES decides the
-        // class, so the sibling suites `all/maintenance_action_resource_guard.rs` and
-        // `all/maintenance_action_absent_resource.rs` assert its answers over the shapes such an
-        // identifier can take — the modelled not-found fault for an ARN of this service naming a
-        // resource the endpoint does not hold, and a 400 echoing the value for one that
-        // addresses no resource of this service at all.
+        // ARN rather than a bare identifier, and this front door resolves the resource it acts
+        // on by that ARN alone, so the sibling suites `all/maintenance_action_resource_guard.rs`
+        // and `all/maintenance_action_absent_resource.rs` assert its answers over the shapes such
+        // an identifier can take — the modelled 404 for an ARN naming a resource this endpoint
+        // does not hold, a 400 echoing the value whole for one that is no such ARN.
         (
             "DescribeGlobalClusters for a global cluster that was never created",
             "DescribeGlobalClusters",
@@ -483,10 +483,10 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
     }
 
     // And the instance's own ARN resolves to no resource in the other region either: the
-    // maintenance-action front door reports a `ResourceIdentifier` naming a resource of this
-    // service that the endpoint does not hold as that absent resource (see
-    // `all/maintenance_action_resource_guard.rs` for the rule), naming the identifier the ARN
-    // carries — still a statement about the REGION and not about the name.
+    // maintenance-action front door resolves the resource it acts on by that ARN alone, so an ARN
+    // naming a resource the endpoint does not hold is its modelled not-found fault (see
+    // `all/maintenance_action_resource_guard.rs` for the rule) — still a statement about the
+    // REGION and not about the name.
     expect_error(
         "ApplyPendingMaintenanceAction from another region",
         call_in(

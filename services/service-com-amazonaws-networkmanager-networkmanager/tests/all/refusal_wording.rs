@@ -45,6 +45,15 @@
 #[path = "refusal_wording/page_size_bounds.rs"]
 mod page_size_bounds;
 
+/// The two refusals a resource that may hold only ONE association answers — the associate
+/// that would move an already-associated resource, and the disassociate that finds no
+/// association — across every slice of this service that models such a resource. Another
+/// submodule of this suite for the same reason as the one above: it pins which class a
+/// refusal belongs to and the words AWS answers it with, and its tests run with every other
+/// test of this target.
+#[path = "refusal_wording/single_association_refusals.rs"]
+mod single_association_refusals;
+
 use serde_json::{json, Value};
 
 use crate::attachment_lifecycle::{core_network_at, policy_document, subnet_arn, vpc_arn};

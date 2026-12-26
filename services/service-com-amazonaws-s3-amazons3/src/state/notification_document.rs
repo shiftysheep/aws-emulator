@@ -188,9 +188,11 @@ const NOTIFICATION_DOCUMENT: DocumentSchema = DocumentSchema {
 /// first in that order, whichever order the elements arrive in, which is why the walk collects
 /// the values before judging them ([`judged_in_order`]).
 ///
-/// The text of an element is compared with its surrounding whitespace trimmed, which is how
-/// the codec reads it, so this and the parsed input cannot disagree about which values are
-/// published ones.
+/// The text of an element is read exactly as the document SPELLED it, whitespace and all: the
+/// schema this API publishes declares these elements strings, whose whitespace is preserved
+/// rather than collapsed, so a value padded with spaces or wrapped over lines is not the
+/// published value it surrounds — a padded event name names no event S3 publishes, and S3
+/// refuses it instead of storing a configuration that would match nothing.
 #[must_use]
 pub fn notification_document_rejection(
     document: &[u8],
@@ -318,7 +320,7 @@ fn documented_configurations(document: &[u8]) -> Vec<DocumentedConfiguration> {
             }
             Ok(::quick_xml::events::Event::End(_)) => {
                 if let Some(value) = inside.take() {
-                    note_value(&mut configurations, value, spelled.trim().to_string());
+                    note_value(&mut configurations, value, spelled.clone());
                 }
                 spelled.clear();
             }

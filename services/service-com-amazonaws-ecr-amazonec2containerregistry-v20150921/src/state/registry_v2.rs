@@ -71,9 +71,15 @@ pub struct RegistryCredential {
     /// When it stops being honoured: `issued_at` plus the published token lifetime.
     pub expires_at: SystemTime,
     /// The principal the token was issued to, as `sts:GetCallerIdentity` spells one. It is
-    /// what the pull time update exclusion list is keyed by, so a pull made with this
-    /// credential is excluded exactly when that principal is.
+    /// what a refusal of a pull made with this credential NAMES.
     pub principal_arn: String,
+    /// The IAM ENTITY whose documents are in force on that principal: the ROLE behind an
+    /// assumed-role session, and the principal itself otherwise
+    /// (`crate::state::authorization::Caller`). A pull made with this credential is a pull
+    /// BY that entity, so it is what the pull time update exclusion list and a repository's
+    /// own policy decide the pull against — each of them names a principal, and a session is
+    /// its role's.
+    pub entity_arn: String,
 }
 
 impl RegistryCredential {
@@ -105,6 +111,7 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
         issued_at: SystemTime,
         expires_at: SystemTime,
         principal_arn: &str,
+        entity_arn: &str,
     ) {
         self.reclaim_expired_registry_credentials(issued_at);
         while self.registry_credentials.len() >= MAX_REGISTRY_CREDENTIALS {
@@ -125,6 +132,7 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
                 issued_at,
                 expires_at,
                 principal_arn: principal_arn.to_string(),
+                entity_arn: entity_arn.to_string(),
             },
         );
     }
@@ -139,34 +147,52 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
             .retain(|_key, held| !held.has_expired(now));
     }
 
+    /// The record of the `docker login` password `password`, whether or not its window is
+    /// still open.
+    ///
+    /// Whether the window has CLOSED is the data plane's own question, because a credential
+    /// this registry issued and no longer honours is not the same answer as one it never
+    /// issued at all: the first is a client's to replace by fetching another, the second a
+    /// token that does not decode to anything this registry minted. A READ — the expired
+    /// record it may find is left where it is for
+    /// [`Self::reclaim_expired_registry_credentials`] to drop.
+    pub fn recorded_registry_credential(&self, password: &str) -> Option<&RegistryCredential> {
+        self.registry_credentials
+            .get(&registry_credential_key(password))
+    }
+
     /// The record of the `docker login` password `password`, when this registry issued it
     /// and still honours it at `now`.
     ///
     /// A password this registry never issued, and one whose window has closed, both answer
-    /// `None`: the data plane refuses either the same way, so a client learns nothing from
-    /// the difference. A READ — the expired record it may still find is left where it is
-    /// for [`Self::reclaim_expired_registry_credentials`] to drop.
+    /// `None`. A READ — the expired record it may still find is left where it is for
+    /// [`Self::reclaim_expired_registry_credentials`] to drop.
     pub fn honoured_registry_credential(
         &self,
         password: &str,
         now: SystemTime,
     ) -> Option<&RegistryCredential> {
-        self.registry_credentials
-            .get(&registry_credential_key(password))
+        self.recorded_registry_credential(password)
             .filter(|held| !held.has_expired(now))
     }
 
-    /// Whether `principal_arn` is excluded from having its image pull times recorded: ECR
-    /// "will not record the pull time if an excluded principal pulls an image"
+    /// Whether the principal a pull was made by is excluded from having its image pull times
+    /// recorded: ECR "will not record the pull time if an excluded principal pulls an image"
     /// (`RegisterPullTimeUpdateExclusion`), and the exclusion list is keyed by the
     /// principal's ARN.
-    pub fn pull_time_is_excluded(&self, principal_arn: &str) -> bool {
-        self.pull_time_update_exclusions
-            .contains_key(principal_arn)
+    ///
+    /// A pull made in a SESSION of a role is a pull by that role, so every spelling the
+    /// principal is named by decides it: the session AWS reports for the call, and the IAM
+    /// entity whose permissions it holds. An exclusion registered for either names this
+    /// pull's principal.
+    pub fn pull_time_is_excluded(&self, principal_arns: &[&str]) -> bool {
+        principal_arns
+            .iter()
+            .any(|principal| self.pull_time_update_exclusions.contains_key(*principal))
     }
 
-    /// Record the pull of the image `image_digest` of `repository_name`, made by
-    /// `principal_arn` at `now`.
+    /// Record the pull of the image `image_digest` of `repository_name`, made by the
+    /// principal `principal_arns` names at `now`.
     ///
     /// The image's `lastRecordedPullTime` becomes `now`, unless that principal is excluded
     /// from pull time recording — in which case the pull happened and nothing about its
@@ -176,10 +202,10 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
         region: &str,
         repository_name: &str,
         image_digest: &str,
-        principal_arn: &str,
+        principal_arns: &[&str],
         now: SystemTime,
     ) {
-        if self.pull_time_is_excluded(principal_arn) {
+        if self.pull_time_is_excluded(principal_arns) {
             return;
         }
         if let Some(image) = self

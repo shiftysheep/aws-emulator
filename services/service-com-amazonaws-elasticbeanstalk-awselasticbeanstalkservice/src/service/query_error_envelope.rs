@@ -221,6 +221,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             // response has been rendered, so it cannot change what this call
             // answers.
             crate::state::provision_environment_queues(&*self.engine, ctx).await;
+            // And the Elastic Load Balancing v2 load balancer, listeners, rules
+            // and target groups an environment configured with one of that
+            // service's families is served by, for the same reason — plus the
+            // releases a termination the clock has completed owes back
+            // (`crate::state::environment_load_balancer`).
+            crate::state::provision_environment_load_balancers(&*self.engine, ctx).await;
             // The DAEMON a worker environment runs is driven from here too: it
             // belongs to the environment rather than to any operation, so this
             // call starts the task that polls its work queue and hands each task
@@ -231,6 +237,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             // (`crate::state::application_identity`).
             crate::state::refresh_application_sessions(&*self.engine, ctx);
             crate::state::drive_worker_daemons(&self.engine, ctx.callback());
+            // And the queues of an environment whose TERMINATION the clock has
+            // completed are deleted in Amazon SQS, for the reason the creates
+            // above are made here: the termination belongs to no one operation.
+            crate::state::release_environment_queues(&*self.engine, ctx).await;
             answered
         })
     }

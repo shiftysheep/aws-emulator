@@ -20,7 +20,6 @@ use service_com_amazonaws_translate_awsshinefrontendservice_20170701::ops::types
 
 use crate::terminology_lifecycle::{
     call, error_code, expected_arn, import, message, router, string_at, ACCOUNT, EN_FR_CSV,
-    UNTRANSLATED_FLOOR,
 };
 
 /// The envelope a request refused for one broken constraint is stated in.
@@ -122,36 +121,46 @@ async fn text_past_the_byte_limit_is_refused_as_a_text_size_limit() {
     struct Row {
         case: &'static str,
         text: String,
+        /// The translation a served row must answer with, where the row's text
+        /// is made of words the lexicon holds.
+        expected: Option<String>,
     }
 
     let rows = [
         Row {
             case: "a short ASCII text",
-            text: "a".repeat(100),
+            text: "the ".repeat(25),
+            expected: Some("el ".repeat(25)),
         },
         Row {
             case: "one-byte characters exactly at the limit",
-            text: "a".repeat(MAX_TEXT_BYTES),
+            text: "the ".repeat(MAX_TEXT_BYTES / 4),
+            expected: Some("el ".repeat(MAX_TEXT_BYTES / 4)),
         },
         Row {
             case: "one-byte characters one past the limit",
             text: "a".repeat(MAX_TEXT_BYTES + 1),
+            expected: None,
         },
         Row {
             case: "one-byte characters well past the limit",
             text: "a".repeat(MAX_TEXT_BYTES + 137),
+            expected: None,
         },
         Row {
             case: "two-byte characters exactly at the byte limit",
             text: "\u{e9}".repeat(MAX_TEXT_BYTES / 2),
+            expected: None,
         },
         Row {
             case: "two-byte characters one character past the byte limit",
             text: "\u{e9}".repeat(MAX_TEXT_BYTES / 2 + 1),
+            expected: None,
         },
         Row {
             case: "three-byte characters inside the character bound but past the byte limit",
             text: "\u{20ac}".repeat(4_000),
+            expected: None,
         },
     ];
 
@@ -172,24 +181,15 @@ async fn text_past_the_byte_limit_is_refused_as_a_text_size_limit() {
                 "case {:?}: a {bytes}-byte text is inside the limit, got {status} {body}",
                 row.case
             );
-            // No translation model runs here, so a text inside the limit is
-            // answered with the notice that says so rather than with the text
-            // that was sent.
-            let translated = string_at(&body, "/TranslatedText");
-            assert!(
-                translated.starts_with(UNTRANSLATED_FLOOR),
-                "case {:?}: the answer must say that no model translated the text, got {} \
-                 characters",
-                row.case,
-                translated.chars().count()
-            );
-            assert!(
-                !translated.contains(&row.text),
-                "case {:?}: the text that was sent must not be answered back, got {} \
-                 characters",
-                row.case,
-                translated.chars().count()
-            );
+            if let Some(expected) = row.expected.as_deref() {
+                let translated = string_at(&body, "/TranslatedText");
+                assert_eq!(
+                    translated, expected,
+                    "case {:?}: a text at the limit is translated, got {} characters",
+                    row.case,
+                    translated.chars().count()
+                );
+            }
             continue;
         }
 
@@ -264,7 +264,7 @@ async fn the_unsupported_pair_refusal_names_the_resolved_pair() {
         Row {
             case: "a pair the service does translate",
             source: "de",
-            target: "ja",
+            target: "fr",
             refused_as: None,
         },
     ];

@@ -188,6 +188,28 @@ pub const REPORTED_MANIFEST_SERVICE_SEGMENT: &str = "AmazonSimpleDB";
 /// trust a number this API does not compute.
 pub const REPORTED_ITEMS_COUNT: i64 = 100;
 
+/// What an export's own run has ANSWERED about writing the export's data
+/// ([`domain_export_run::run_export`]) — the single source of truth for WHICH terminal
+/// status the clock owes that export ([`StoredExport::settle`]).
+///
+/// A run that has not answered yet leaves the export with no terminal status owed at all:
+/// neither "export completed successfully" nor "export encountered an error" is a true
+/// statement about an export whose write is still in flight, so the clock holds it in its
+/// non-terminal status until the answer arrives, however long that write takes. That is
+/// what keeps a terminal record final: an export only ever reaches `SUCCEEDED` or `FAILED`
+/// from an answer that was already recorded, so nothing is ever stamped onto a record the
+/// clock has already settled.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ExportRunOutcome {
+    /// The run has not answered yet: the export is still being processed.
+    #[default]
+    Running,
+    /// The data is in the bucket the export was pointed at.
+    Written,
+    /// The object store refused the write, with the answer it refused it with.
+    Refused(domain_export_run::ExportFailure),
+}
+
 /// One stored export: everything `StartDomainExport` was given, what the service
 /// minted for it, and the instants the clock owes its status moves.
 #[derive(Debug, Clone)]
@@ -219,12 +241,16 @@ pub struct StoredExport {
     /// lifecycle reaches — is what a finished export publishes as its data cutoff
     /// ([`Self::settle`]).
     pub data_snapshot_at: SystemTime,
-    /// Set when the export reaches `FAILED`: the Amazon S3 answer its own run was
-    /// refused with ([`domain_export_run`]). An export whose data was written has no
-    /// failure to report, so the honest answer for both failure members is absent.
-    pub failure_code: Option<String>,
-    /// See [`Self::failure_code`].
-    pub failure_message: Option<String>,
+    /// What this export's own run answered about writing its data
+    /// ([`domain_export_run::run_export`]), which is what decides the terminal status the
+    /// clock owes it ([`Self::settle`]).
+    ///
+    /// The answer is reported to a caller only through the status it decides: a refusal is
+    /// published as `failureCode`/`failureMessage` once — and only once — the export has
+    /// reached `FAILED` ([`Self::reported_failure`]), because an export still being
+    /// processed has nothing to report a failure about yet and one whose data was written
+    /// has no failure to report at all.
+    pub run_outcome: ExportRunOutcome,
     /// Instant the move `PENDING` -> `IN_PROGRESS` comes due.
     pub in_progress_due_at: SystemTime,
     /// Instant the move `IN_PROGRESS` -> its terminal status comes due.
@@ -260,6 +286,12 @@ impl StoredExport {
     /// this instant whether or not anybody called, so a `GetExport` that applies it
     /// reports what the record already held rather than advancing it because it was
     /// read.
+    ///
+    /// This is also the ONLY place an export reaches a terminal status, and it reaches one
+    /// only from the answer its own run already gave ([`Self::run_outcome`]): the status,
+    /// the members a completed export publishes and the failure a refused one states are
+    /// decided together, from one record, so no caller can ever observe a status and the
+    /// members of another.
     pub fn settle(&mut self, now: SystemTime) {
         if self.export_status == STATUS_PENDING && now >= self.in_progress_due_at {
             self.export_status = STATUS_IN_PROGRESS.to_string();
@@ -270,19 +302,47 @@ impl StoredExport {
             // the clock owes: a run the object store refused leaves the failure it was
             // refused with on the record, and an export that could not write its data
             // encountered an error rather than completing successfully.
-            if self.failure_code.is_some() {
-                self.export_status = STATUS_FAILED.to_string();
-                return;
+            match self.run_outcome {
+                // Nothing is owed yet. The write is still in flight, so neither terminal
+                // status is a true statement about this export: it stays "being processed"
+                // until its run answers, and the move it is owed comes due then.
+                ExportRunOutcome::Running => {}
+                ExportRunOutcome::Refused(_) => {
+                    self.export_status = STATUS_FAILED.to_string();
+                }
+                ExportRunOutcome::Written => {
+                    self.export_status = STATUS_SUCCEEDED.to_string();
+                    self.export_manifest = Some(self.reported_manifest_key());
+                    // "All data inserted or modified before this time will be present in
+                    // the exported data": the only instant the export's own bytes satisfy
+                    // that of is the instant those bytes were read off the domain
+                    // ([`Self::data_snapshot_at`]). A later instant — the one the clock
+                    // made this move due at, or the one somebody looked at — would promise
+                    // a client items the export's data cannot hold, because nothing
+                    // re-reads the domain after the snapshot.
+                    self.export_data_cutoff_time = Some(self.data_snapshot_at);
+                }
             }
-            self.export_status = STATUS_SUCCEEDED.to_string();
-            self.export_manifest = Some(self.reported_manifest_key());
-            // "All data inserted or modified before this time will be present in the
-            // exported data": the only instant the export's own bytes satisfy that of is
-            // the instant those bytes were read off the domain ([`Self::data_snapshot_at`]).
-            // A later instant — the one the clock made this move due at, or the one
-            // somebody looked at — would promise a client items the export's data cannot
-            // hold, because nothing re-reads the domain after the snapshot.
-            self.export_data_cutoff_time = Some(self.data_snapshot_at);
+        }
+    }
+
+    /// The failure this export REPORTS — its `failureCode` and `failureMessage` — which is
+    /// the answer its run was refused with once the export has reached `FAILED`, and
+    /// nothing at all before then.
+    ///
+    /// Both members are a statement about an export that "encountered an error"
+    /// (`ExportStatus`), so they belong to a `FAILED` export and to no other: an export
+    /// still `PENDING` or `IN_PROGRESS` has an outcome the service has not published yet,
+    /// and one that completed has no failure to report, so the honest answer for both is
+    /// absent — exactly as [`Self::reported_items_count`] answers nothing for an export
+    /// that has not completed.
+    pub fn reported_failure(&self) -> Option<&domain_export_run::ExportFailure> {
+        if self.export_status != STATUS_FAILED {
+            return None;
+        }
+        match &self.run_outcome {
+            ExportRunOutcome::Refused(failure) => Some(failure),
+            ExportRunOutcome::Running | ExportRunOutcome::Written => None,
         }
     }
 
@@ -708,22 +768,26 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
         (export.in_progress_due_at, export.succeeded_due_at) = StoredExport::moves_due_from(from);
     }
 
-    /// Record that the export `export_arn`'s own run could not write its data, with the
-    /// answer the object store refused that write with.
+    /// Record what the export `export_arn`'s own run ANSWERED about writing its data.
     ///
-    /// It is what makes the terminal status the clock owes that export `FAILED` rather
-    /// than `SUCCEEDED` ([`StoredExport::settle`]), and what `GetExport` reports as the
-    /// export's `failureCode` and `failureMessage`. An ARN this store holds no record
-    /// under records nothing.
-    pub fn record_export_failure(
-        &mut self,
-        export_arn: &str,
-        failure: &domain_export_run::ExportFailure,
-    ) {
-        if let Some(export) = self.exports.get_mut(export_arn) {
-            export.failure_code = Some(failure.code.clone());
-            export.failure_message = Some(failure.message.clone());
+    /// It is what decides the terminal status the clock owes that export
+    /// ([`StoredExport::settle`]) and, for a refused run, what that export reports as its
+    /// `failureCode` and `failureMessage` once it has reached `FAILED`
+    /// ([`StoredExport::reported_failure`]). An ARN this store holds no record under
+    /// records nothing.
+    ///
+    /// A run answers ONCE: a record that already carries its run's answer keeps it, so
+    /// nothing can turn a recorded refusal into a completion or the other way round, and
+    /// the status the clock settled off that answer stays the record's own. This is the
+    /// same guard its sibling [`Self::count_export_moves_from`] applies to the schedule.
+    pub fn record_export_run_outcome(&mut self, export_arn: &str, outcome: ExportRunOutcome) {
+        let Some(export) = self.exports.get_mut(export_arn) else {
+            return;
+        };
+        if export.run_outcome != ExportRunOutcome::Running {
+            return;
         }
+        export.run_outcome = outcome;
     }
 }
 

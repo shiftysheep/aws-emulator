@@ -45,6 +45,12 @@ service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = tr
 # published to: whether the account holds that topic is that service's own fact, read
 # through the shared engine, which needs the owning service's state TYPE.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# The Key Management Service store, for the Amazon Web Services managed key this account's
+# imported private keys are held encrypted under: the key behind the predefined
+# `alias/aws/acm` alias, and the sealing its own material performs, are that service's own
+# facts and work, reached through the shared engine — which needs the owning service's state
+# TYPE.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # `iam_authorization`: the shared evaluation of those documents against an action on a
 # resource, so every service that enforces authorization decides alike.
 service-common = { path = "../common" }

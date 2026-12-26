@@ -279,6 +279,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A proxy must be reachable on at least one address family: an addressing
+        // configuration that turns every family off names no address a client could reach,
+        // so there is nothing to create (`crate::state::unaddressable_refusal`). Refused
+        // before any identity is minted and before the store is locked, so nothing is stored
+        // and `ListProxies` lists nothing for this name.
+        if let Some(refused) = crate::state::unaddressable_refusal(
+            &input
+                .network_configuration
+                .ip_configuration
+                .ip_addressing_configuration,
+        ) {
+            return Err(CreateProxyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refused),
+                },
+            )
+            .into());
+        }
+
         // Where the proxy sits in the account's network, resolved BEFORE this service's own
         // store is locked: the service that OWNS subnets is asked, and what it answers is
         // what gets stored on the proxy. An id it holds no subnet for places the proxy
@@ -336,9 +355,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: input.client_token,
         };
 
-        // The host a client reaches this proxy at, read off the request being served rather
-        // than stored (`crate::state::announced_dns_host`).
-        let dns_name = crate::state::announced_dns_host(ctx);
+        // The zone the name this proxy publishes is written over, read off the address this
+        // emulator is served at (`crate::state::announced_zone`); the name itself is composed
+        // from the stored record (`crate::state::Proxy::published_dns_name`).
+        let zone = crate::state::announced_zone(ctx);
 
         let mut store = state.lock();
 
@@ -347,7 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = candidate.client_token.clone() {
             if let Some(existing) = store.proxy_of_client_token(&token) {
                 if existing.is_replay_of(&candidate) {
-                    return Ok(existing.to_create_output(now, &dns_name));
+                    return Ok(existing.to_create_output(now, &zone));
                 }
                 return Err(CreateProxyErrorModeled::ConflictException(ConflictException {
                     message: format!(
@@ -391,6 +411,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Render the response from the STORED record rather than from the value just built,
         // so a create can never report something a later read would not.
-        Ok(store.insert_proxy(candidate).to_create_output(now, &dns_name))
+        Ok(store.insert_proxy(candidate).to_create_output(now, &zone))
     }
 }

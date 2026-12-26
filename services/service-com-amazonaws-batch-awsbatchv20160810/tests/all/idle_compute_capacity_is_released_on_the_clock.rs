@@ -297,20 +297,30 @@ async fn scaled_out_capacity_outlives_the_demand_that_raised_it() {
         .await;
         let second_detail = until_terminal(&batch, case, &second).await;
         if row.maintained == 0 && row.scaled_out_to.is_some() {
+            let first_held_off = held_off_millis(case, &settled.0);
+            let second_held_off = held_off_millis(case, &second_detail);
             assert!(
-                held_off_millis(case, &settled.0) >= provisioning_millis(),
+                first_held_off >= provisioning_millis(),
                 "case {case}: the first job waited for an instance to be provisioned, so the \
-                 service reports it held off at least {} ms, got {} ms in {}",
+                 service reports it held off at least {} ms, got {first_held_off} ms in {}",
                 provisioning_millis(),
-                held_off_millis(case, &settled.0),
                 settled.0
             );
+            // The second job waited for NO instance, so what it was held off by is the job
+            // plane's own moves alone — which both jobs pay — and the first job's wait for the
+            // capacity is the difference between them. Stated as that difference rather than
+            // against the provisioning span on its own: the moves of the job plane cost a span
+            // apiece ([`state::JOB_PHASE_MILLIS`]), so a ladder of them is no shorter than the
+            // provisioning and an absolute bound would separate the two jobs by the job plane's
+            // own cost rather than by the instance either of them waited for.
             assert!(
-                held_off_millis(case, &second_detail) < provisioning_millis(),
+                first_held_off - second_held_off >= state::CAPACITY_STEP_MILLIS,
                 "case {case}: a job arriving while the capacity is still up waits for none of \
-                 the {} ms provisioning it, got {} ms in {second_detail}",
+                 the {} ms provisioning it, so it is held off at least one {} ms step of that \
+                 provisioning less than the first job, got {second_held_off} ms against \
+                 {first_held_off} ms in {second_detail}",
                 provisioning_millis(),
-                held_off_millis(case, &second_detail)
+                state::CAPACITY_STEP_MILLIS
             );
         }
 

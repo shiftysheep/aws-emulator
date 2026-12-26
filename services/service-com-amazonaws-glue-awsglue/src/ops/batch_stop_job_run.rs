@@ -252,6 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &state,
             &region,
             ::std::slice::from_ref(&input.job_name),
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
         );
 
         // Both lists are reported whether or not either is empty: an empty `Errors` is

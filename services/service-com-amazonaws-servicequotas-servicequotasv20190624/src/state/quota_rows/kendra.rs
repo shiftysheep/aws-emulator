@@ -17,12 +17,14 @@ use super::*;
 /// (`L-4E1777B8`), the THESAURUS file size (`L-C0EA1398`, published in `Megabytes` rather
 /// than as a count), the SPELL CORRECTION suggestions of a query (`L-740FA277`), the
 /// additional response fields a query-suggestions call may carry (`L-31DA7514`), the
-/// EXTRACTED TEXT size (`L-962D0B14`, published in `Megabytes` as well) and the USER GROUP
-/// list of a call's query attributes (`L-78CBE960`). The rest of this service's published
-/// catalog names no code this catalog can cite for the quota it publishes, so it is left to
-/// the default-quota-set gap rather than published under a code this catalog would be
-/// guessing at — the index plane this catalog once published under a descriptive stand-in
-/// among them, which that evidence reports as a surplus entry and binds to no code of its own.
+/// EXTRACTED TEXT size (`L-962D0B14`, published in `Megabytes` as well and as a HARD limit),
+/// the USER GROUP list of a call's query attributes (`L-78CBE960`), the THESAURI one account
+/// may hold (`L-408FF1D0`) and the DEVELOPER EDITION indexes it may hold (`L-51C776DF`). The
+/// rest of this service's published catalog names no code this catalog can cite for the quota
+/// it publishes, so it is left to the default-quota-set gap rather than published under a code
+/// this catalog would be guessing at — the index plane this catalog once published under a
+/// descriptive stand-in among them, which that evidence reports as a surplus entry and binds
+/// to no code of its own.
 pub(in crate::state) fn kendra_quotas() -> Vec<QuotaRow> {
     // The rows whose own published sentence the evidence behind this catalog leaves withheld
     // are described in the wording of their CLASS — the most of a thing one request or one
@@ -51,43 +53,55 @@ pub(in crate::state) fn kendra_quotas() -> Vec<QuotaRow> {
             .code("L-C0EA1398")
             .unit("Megabytes")
             .describe("The maximum thesaurus file size in MB."),
+        // The SPELL CORRECTION suggestions of a query, whose sentence names the `Query` API
+        // call the suggestions are returned in and words them as spell-CORRECTED.
         quota("Spell correction query suggestions", 1.0)
             .code("L-740FA277")
             .describe(
-                "The maximum number of spell correction suggestions returned for a query.",
+                "The maximum number of spell-corrected query suggestions to return in a Query \
+                 API call.",
             ),
         // The additional response fields of a query-suggestions call, at the limit the
-        // recorded listing states for the row. That listing states the FORM its sentence is
-        // published in — the plane worded by the FIELDS/ATTRIBUTES of a `GetQuerySuggestions`
-        // call, the pairing the model's own
-        // `AttributeSuggestionsGetConfig$AdditionalResponseAttributes` documentation uses for
-        // the same list — rather than its text letter for letter, so the clause between them is
-        // this catalog's reading of that form and it is replaced the moment the text itself can
-        // be sourced.
+        // recorded listing states for the row, with the sentence published under that code:
+        // the plane worded by the FIELDS/ATTRIBUTES to include in the response FOR query
+        // suggestions, per call.
         quota("Query suggestions max additional response attributes in API", 5.0)
             .code("L-31DA7514")
             .describe(
-                "The maximum number of additional fields/attributes that you can include in the \
-                 response per GetQuerySuggestions API call.",
+                "The maximum number of additional fields/attributes to include in the response \
+                 for query suggestions per GetQuerySuggestions API call.",
             ),
         // The EXTRACTED TEXT of a document: a size, like the thesaurus file above, so it is
-        // published in megabytes and carries this service's measured-size sentence around what
-        // the row's own name measures.
+        // published in megabytes, and a HARD limit of ingestion — no increase can be
+        // requested for it — whose sentence names the file the text is extracted from.
         quota("Extracted text size", 5.0)
             .code("L-962D0B14")
             .unit("Megabytes")
-            .describe("The maximum extracted text size in MB."),
-        // The USER GROUP list a call's query attributes may carry. The evidence behind this
-        // catalog states the quota this code publishes but no figure of its own for it, so the
-        // row carries the bound the service's own model states for that list
-        // (`UserContext$Groups`, reached through `AttributeSuggestionsGetConfig$UserContext`,
-        // whose `@length` max is this figure) rather than a number chosen here, and it is
-        // replaced the moment its own figure can be sourced.
+            .fixed()
+            .describe(
+                "The maximum extracted text size, in MB, from a file that can be ingested.",
+            ),
+        // The USER GROUP list a call's query attributes may carry, at the limit and with the
+        // sentence the recorded listing states for the row: the SIZE of that list per query
+        // attribute, which is an allowance of the attribute rather than of the model's
+        // `UserContext$Groups` bound.
+        quota("Query attributes user group list size", 10.0)
+            .code("L-78CBE960")
+            .describe("The maximum user group list size per query attribute."),
+        // The THESAURI of an INDEX, which AWS publishes as a HARD limit, and the DEVELOPER
+        // EDITION indexes an account may hold, which it publishes as adjustable. The
+        // thesaurus plane's sentence is the one the recorded listing states for its code,
+        // counted on the index its thesauri belong to; the index plane's own sentence is not
+        // among the data available here (three candidate wordings were tried against the
+        // recorded listing and none is its text), so that row carries this catalog's class
+        // wording around the plane its own name states and is replaced the moment its own
+        // sentence can be sourced (see the module header).
+        described("L-408FF1D0", "Thesauri", "thesauri per index", 1.0).fixed(),
         described(
-            "L-78CBE960",
-            "Query attributes user group list size",
-            "user groups in the query attributes of a GetQuerySuggestions API call",
-            2048.0,
+            "L-51C776DF",
+            "Developer edition indexes",
+            "developer edition indexes",
+            10.0,
         ),
     ]
 }

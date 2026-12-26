@@ -755,14 +755,11 @@ async fn describe_route_server_endpoints_pages_in_id_order() {
         );
     }
 
-    // A page size outside the range the model publishes is refused by the boundary
-    // validator, whichever side of it the request sits on.
+    // A page size ABOVE the range the model publishes is refused by the boundary validator; a
+    // page size BELOW the published floor is one this read SERVES, answered with the smallest
+    // page it pages with ([`super::served_page_sizes`]).
     // (case, the page size)
-    let outside: [(&str, &str); 3] = [
-        ("one below the published floor", "4"),
-        ("one above the published ceiling", "1001"),
-        ("no results at all", "0"),
-    ];
+    let outside: [(&str, &str); 1] = [("one above the published ceiling", "1001")];
     for (case, max_results) in outside {
         let (status, body) = call(
             &router,
@@ -773,6 +770,22 @@ async fn describe_route_server_endpoints_pages_in_id_order() {
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+    }
+    for (case, max_results) in [
+        ("one below the published floor", "4"),
+        ("no page size at all", "0"),
+    ] {
+        let (status, body) = call(
+            &router,
+            "DescribeRouteServerEndpoints",
+            &[param("MaxResults", max_results)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: this read serves a page below its published floor, got {status} \
+             with body {body}"
         );
     }
 }

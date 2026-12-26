@@ -21,10 +21,20 @@ use service_com_amazonaws_context_context as context;
 use context::ops::types::{
     ConnectionMapping, CreateConnectionInput, CreateConnectionOutput, DataSourceLocation,
     DataSourceReference, GetAgentContextInput, GetAgentContextOutput, IngestionConfig,
-    ListAgentContextsInput, ListAgentContextsOutput, OntologyMapping,
-    CREATE_CONNECTION_INPUT_SCHEMA, GET_AGENT_CONTEXT_INPUT_SCHEMA,
-    LIST_AGENT_CONTEXTS_INPUT_SCHEMA,
+    ListAgentContextsInput, ListAgentContextsOutput, ListConnectionsInput, ListConnectionsOutput,
+    OntologyMapping, CREATE_CONNECTION_INPUT_SCHEMA, GET_AGENT_CONTEXT_INPUT_SCHEMA,
+    LIST_AGENT_CONTEXTS_INPUT_SCHEMA, LIST_CONNECTIONS_INPUT_SCHEMA,
 };
+
+/// The HTTP status every SUCCESSFUL call of this service answers with.
+///
+/// The service speaks one protocol (`smithy_query(query="service_info")` reports
+/// `protocols: [rpcv2Cbor]`), an RPC protocol: the operation is named in the request
+/// path and both documents travel in the body, so an operation's `@http` method, URI
+/// and `code:` bind a REST interface this wire never offers and say nothing about its
+/// status. Every success is 200 with the output shape in the body — an output shape
+/// with no members included, which encodes as an empty CBOR map.
+pub const SUCCESS: u16 = 200;
 
 /// The region every call below is signed for, which the handlers record on the
 /// resources they create — so a read is expected to report it back.
@@ -55,6 +65,7 @@ pub const ONTOLOGY_ID: &str = "ont-sales";
 /// which is also what applies the modelled input constraints before a handler runs.
 pub struct Wire {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Wire {
@@ -62,8 +73,84 @@ impl Wire {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(context::EmulatedService::new(engine));
-        Self { router }
+        router.register_service(context::EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// This emulator's store, reached through the SAME accessor the handlers use: for a
+    /// case whose precondition no sequence of calls can reach, such as a resource
+    /// standing at a ceiling the API would take a million calls to climb to.
+    pub fn store(&self) -> ::engine::ServiceState<context::ComAmazonawsContextContextState> {
+        context::state::service_state(&*self.engine)
+            .expect("the in-memory engine holds this service's store")
+    }
+
+    /// The same emulator with the DATA PLANE a SQL query reads mounted beside it, over the
+    /// SAME shared engine: the AWS Glue Data Catalog that holds the tables an `ExecuteSql`
+    /// statement names, and the Amazon S3 object store that holds the data under them.
+    ///
+    /// Both are this crate's own dependencies — the catalog and the data a query reads are
+    /// the ones those services hold — so a suite that drives all three needs no router of
+    /// its own.
+    pub fn with_data_catalog() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(service_com_amazonaws_glue_awsglue::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(context::EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// One AWS Glue call (`awsJson1_1` under the `AWSGlue` target prefix), which must
+    /// succeed: the catalog a query resolves its tables in is built through Glue's own API.
+    pub async fn glue(
+        &self,
+        case: &str,
+        operation: &str,
+        body: &::serde_json::Value,
+    ) -> ::serde_json::Value {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("glue.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("AWSGlue.{operation}"))
+            .header("authorization", vendor_authorization("glue"))
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("a well-formed awsJson1_1 request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed: ::serde_json::Value = if response.body().is_empty() {
+            ::serde_json::Value::Null
+        } else {
+            ::serde_json::from_slice(response.body()).unwrap_or(::serde_json::Value::Null)
+        };
+        assert_eq!(
+            status, 200,
+            "case {case:?}: Glue {operation} must succeed, got {status} with {parsed}"
+        );
+        parsed
+    }
+
+    /// One path-style Amazon S3 request, as its status and body: the data under a catalog
+    /// table's location is written through Amazon S3's own API.
+    pub async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", format!("s3.{REGION}.amazonaws.com"))
+            .header("content-type", "application/xml")
+            .header("authorization", vendor_authorization("s3"))
+            .body(bytes::Bytes::copy_from_slice(body))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, response.into_body().to_vec())
     }
 
     /// Dispatch one rpcv2Cbor request the way the emulator does, and return its
@@ -175,7 +262,7 @@ impl Wire {
             "CreateConnection",
             CREATE_CONNECTION_INPUT_SCHEMA,
             &glue_connection_input(name),
-            201,
+            SUCCESS,
         )
         .await
     }
@@ -214,6 +301,36 @@ impl Wire {
         )
         .await
     }
+
+    /// One `ListConnections` page, which must be served.
+    pub async fn list_connections(
+        &self,
+        case: &str,
+        max_results: Option<i32>,
+        next_token: Option<String>,
+    ) -> ListConnectionsOutput {
+        self.served(
+            case,
+            "ListConnections",
+            LIST_CONNECTIONS_INPUT_SCHEMA,
+            &ListConnectionsInput {
+                max_results,
+                next_token,
+            },
+            200,
+        )
+        .await
+    }
+}
+
+/// A SigV4 `Authorization` header whose credential scope names `vendor`, which is the
+/// routing key the router claims a request by. Nothing is verified: this router runs with
+/// request authentication off.
+fn vendor_authorization(vendor: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{REGION}/{vendor}/aws4_request, \
+         SignedHeaders=host, Signature=emulator"
+    )
 }
 
 /// The rpcv2Cbor body of one request, for a suite whose table carries the requests of
@@ -236,6 +353,33 @@ pub fn glue_connection_input(name: &str) -> CreateConnectionInput {
             r#type: "GLUE_DATA_CATALOG".to_string(),
             location: DataSourceLocation {
                 arn: GLUE_CATALOG_ARN.to_string(),
+            },
+        },
+        ingestion_config: IngestionConfig {
+            role_arn: INGESTION_ROLE_ARN.to_string(),
+        },
+        ..Default::default()
+    }
+}
+
+/// A `CreateConnection` request for `connection_type`, carrying only the members the
+/// model requires. `GLUE_DATA_CATALOG` reuses the harness's own request.
+///
+/// Source: `smithy_query(query="shape", shape="DataSourceReference")` lists every
+/// `ConnectionType` — GLUE_DATA_CATALOG, BEDROCK_KNOWLEDGE_BASE, DATABRICKS, SNOWFLAKE.
+pub fn connection_input(connection_type: &str) -> CreateConnectionInput {
+    if connection_type == "GLUE_DATA_CATALOG" {
+        return glue_connection_input("catalog-source");
+    }
+    CreateConnectionInput {
+        name: format!("src-{}", connection_type.to_lowercase().replace('_', "-")),
+        data_source: DataSourceReference {
+            r#type: connection_type.to_string(),
+            location: DataSourceLocation {
+                arn: format!(
+                    "arn:aws:glue:us-west-2:000000000000:connection/{}",
+                    connection_type.to_lowercase()
+                ),
             },
         },
         ingestion_config: IngestionConfig {

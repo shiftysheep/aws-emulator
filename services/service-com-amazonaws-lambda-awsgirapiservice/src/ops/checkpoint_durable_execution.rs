@@ -724,6 +724,10 @@ fn planned_update(
                 // is recorded with it and read back by the replay state.
                 parent_id: update.parent_id.clone(),
                 name: update.name.clone(),
+                // "The subtype of the operation, providing additional categorization": the
+                // categorization is the operation's own too, so it is recorded with it and
+                // `Event$SubType` reports it back.
+                sub_type: update.sub_type.clone(),
                 // Which attempt of the operation this checkpoint is of is counted off the
                 // execution's history where it is applied.
                 attempt: 1,
@@ -765,6 +769,7 @@ fn planned_update(
                         operation_id: update.id.clone(),
                         parent_id: update.parent_id.clone(),
                         name: update.name.clone(),
+                        sub_type: update.sub_type.clone(),
                         timeout_seconds: update
                             .callback_options
                             .as_ref()
@@ -785,6 +790,7 @@ fn planned_update(
                     id: Some(update.id.clone()),
                     parent_id: update.parent_id.clone(),
                     name: update.name.clone(),
+                    sub_type: update.sub_type.clone(),
                     attempt: 1,
                     payload: update.payload.clone(),
                     error: update.error.clone(),

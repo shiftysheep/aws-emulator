@@ -755,7 +755,7 @@ impl PodContainerAwsCli {
                 let contents = files
                     .read_bytes(path)
                     .ok_or_else(|| format!("The user-provided path {path} does not exist."))?;
-                self.put(client, destination, &contents)?;
+                self.put(client, destination, &contents, Some(path))?;
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
@@ -772,7 +772,7 @@ impl PodContainerAwsCli {
                 let contents = standard_input.ok_or_else(|| {
                     "The command was given no standard input to upload.".to_string()
                 })?;
-                self.put(client, destination, contents.as_bytes())?;
+                self.put(client, destination, contents.as_bytes(), None)?;
                 Ok(None)
             }
             // A download TO it answers the object's own text, which the caller writes onto
@@ -807,17 +807,23 @@ impl PodContainerAwsCli {
     }
 
     /// Write `contents` as the object at `address`, up to the same bound.
+    ///
+    /// `carrying` is the name of the FILE those bytes came from, which is what the object's
+    /// media type is guessed from ([`::service_common::aws_s3_cli::put_object_write`]); `None`
+    /// for an upload from the command's own standard input, which names no file.
     fn put(
         &self,
         client: &::aws_sdk_s3::Client,
         address: &ObjectAddress,
         contents: &[u8],
+        carrying: Option<&str>,
     ) -> Result<(), String> {
         self.made(cli::put_object_write(
             client,
             address,
             contents,
             max_transferred_bytes(),
+            carrying,
         ))
     }
 

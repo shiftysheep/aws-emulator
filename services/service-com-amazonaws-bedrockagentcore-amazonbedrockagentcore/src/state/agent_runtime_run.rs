@@ -327,6 +327,17 @@ pub struct AgentRun<'a> {
     /// there before a line of that code runs, so the agent reads what the session's earlier
     /// calls wrote.
     pub files: &'a BTreeMap<String, String>,
+    /// The invocations this session already DELIVERED to its agent, oldest first, each as the
+    /// base64 payload it carried
+    /// ([`super::RuntimeSessionRecord::delivered_payloads`]).
+    ///
+    /// A runtime session keeps the process its agent runs in until a stop ends it, so this
+    /// invocation finds the module-level state its earlier invocations left. Nothing holds an
+    /// interpreter between two calls of this emulator, so the contract DELIVERS these again,
+    /// in order, to the same freshly imported module before delivering this one — with their
+    /// answers discarded and their output suppressed, because each was already answered and
+    /// already reported when it was made.
+    pub earlier: &'a [String],
 }
 
 /// What a deployed agent answered.
@@ -666,6 +677,9 @@ fn run_event(run: &AgentRun<'_>) -> Result<String, String> {
         // environment's storage does not serve.
         "files": run.files,
         "storageRoot": SESSION_STORAGE_ROOT,
+        // The invocations this session already delivered, which the contract delivers again
+        // before this one so the process the session keeps is in the state they left it in.
+        "earlier": run.earlier,
     });
     ::serde_json::to_string(&event)
         .map_err(|error| format!("the invocation could not be handed to the agent: {error}"))
@@ -849,6 +863,7 @@ import inspect
 import io
 import json
 import os
+import sys
 
 import bedrock_agentcore
 from bedrock_agentcore.runtime import RequestContext
@@ -1236,6 +1251,56 @@ def _answered(value, accept):
     return json.dumps(value).encode("utf-8"), accept or _JSON_MEDIA_TYPE
 
 
+def _replay_earlier(event, module, entry):
+    """Re-deliver the invocations this session already served, so the process it keeps is in
+    the state those invocations left it in.
+
+    A runtime session keeps the process its agent runs in until a stop ends it, and nothing
+    holds an interpreter between two calls of the host: so the session's earlier invocations
+    are delivered again, in order, to this freshly imported module before the current one is,
+    and whatever they leave in module-level state is what the current invocation finds.
+
+    Each of them was ANSWERED and REPORTED when it was made, so neither its answer nor its
+    output belongs to this invocation: the answer is dropped, and the standard streams are
+    swapped for streams nothing reads while a re-delivery runs. One that RAISES still ran as
+    far as it got, which is exactly what the process would hold.
+    """
+    earlier = event.get("earlier") or []
+    if not earlier:
+        return
+    how, delivered = _delivered_to(module, entry)
+    held_out, held_err = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+    try:
+        for encoded in earlier:
+            if not isinstance(encoded, str):
+                continue
+            try:
+                payload = base64.b64decode(encoded)
+            except (ValueError, TypeError):
+                continue
+            replayed = dict(event)
+            replayed["payload"] = encoded
+            replayed["earlier"] = []
+            try:
+                if how == "http":
+                    _over_http(delivered, replayed, payload)
+                else:
+                    _called(
+                        delivered,
+                        _payload_of(replayed, payload),
+                        RequestContext(
+                            session_id=replayed.get("sessionId") or None,
+                            request_id=replayed.get("sessionId") or None,
+                            user_id=replayed.get("userId") or None,
+                        ),
+                    )
+            except BaseException:
+                continue
+    finally:
+        sys.stdout, sys.stderr = held_out, held_err
+
+
 def invoke(event, context):
     entry = event.get("entryPoint") or []
     if not entry:
@@ -1267,6 +1332,9 @@ def invoke(event, context):
             "files": _left_files(event),
         }
     how, delivered = _delivered_to(module, entry)
+    # The session keeps its process between invokes, so what its earlier invocations left in
+    # this module's state is what this one finds.
+    _replay_earlier(event, module, entry)
     if how == "http":
         status, content_type, body = _over_http(delivered, event, payload)
         return {

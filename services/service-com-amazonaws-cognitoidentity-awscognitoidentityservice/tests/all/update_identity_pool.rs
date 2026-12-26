@@ -11,9 +11,9 @@
 //!   gone afterwards, not carried over. What the update answers is what the pool's readers
 //!   report, and the pool keeps the id it was minted with.
 //! * A pool's TAGS are the exception, because they are not part of that configuration:
-//!   they are the facet this service's tagging operations own, so an update that carries
-//!   no `IdentityPoolTags` leaves the tag set the pool holds, and one that carries the
-//!   member states the pool's whole tag set.
+//!   they are the facet this service's tagging operations own, so the tag set the pool holds
+//!   survives an update — whether the request carries `IdentityPoolTags` or not — and the
+//!   update answers with the set the pool holds.
 //! * The pool's developer-provider domain is the other exception, for the opposite reason:
 //!   it is settable once and fixed from then on, which
 //!   `developer_provider_name_immutability` covers on its own.
@@ -38,7 +38,7 @@ const OPERATION: &str = "UpdateIdentityPool";
 /// must leave the stored pool without it, which is what makes this catalog the thing to
 /// check after each update. Two members the operation declares are deliberately NOT here,
 /// because neither is configuration this call replaces: `IdentityPoolTags`, which
-/// `an_update_replaces_the_tag_set_only_when_it_carries_one` covers, and
+/// `an_update_never_changes_the_tag_set` covers, and
 /// `DeveloperProviderName`, which cannot be changed once set and which
 /// `developer_provider_name_immutability` covers.
 const OPTIONAL_MEMBERS: [&str; 5] = [
@@ -171,6 +171,19 @@ async fn an_update_replaces_the_stored_configuration() {
                     updated[member].is_null(),
                     "case {case:?}: an explicitly empty SupportedLoginProviders must leave the \
                      member out, got {updated}"
+                );
+                continue;
+            }
+            // And one more: the tag set is not configuration this call writes, so a row
+            // carrying `IdentityPoolTags` is answered with the set the pool HOLDS — none, this
+            // pool never having been tagged — rather than with the set it sent
+            // (`an_update_never_changes_the_tag_set` asserts that rule in full).
+            if member == "IdentityPoolTags" {
+                assert_eq!(
+                    updated[member],
+                    json!({}),
+                    "case {case:?}: an update must answer the tag set the pool holds, got {}",
+                    updated[member]
                 );
                 continue;
             }
@@ -331,7 +344,8 @@ async fn an_update_of_a_pool_this_service_does_not_hold_is_not_found() {
 /// The rows differ in the count of tags, in whether the update carries the member, in
 /// whether the set it carries overlaps the stored one, and in key and value length:
 /// `IdentityPoolTagsType` maps `TagKeysType` (len 1..128) to `TagValueType` (len 0..256),
-/// from `smithy_query(query="shape",shape="IdentityPoolTagsType")`.
+/// from `smithy_query(query="shape",shape="IdentityPoolTagsType")`. Every row expects the
+/// set the pool was CREATED with, because an update writes no tags at all.
 fn tag_cases() -> Vec<(&'static str, Option<Value>, Option<Value>, Value)> {
     vec![
         (
@@ -347,28 +361,34 @@ fn tag_cases() -> Vec<(&'static str, Option<Value>, Option<Value>, Value)> {
             json!({}),
         ),
         (
-            "an update carrying a disjoint set replaces the stored one",
+            "an update carrying a disjoint set leaves the stored one",
             Some(json!({"Env": "test", "Owner": "platform"})),
             Some(json!({"CostCenter": "4711"})),
-            json!({"CostCenter": "4711"}),
+            json!({"Env": "test", "Owner": "platform"}),
         ),
         (
-            "an update carrying an overlapping set replaces the stored one",
+            "an update carrying a new value for a stored key leaves the stored one",
             Some(json!({"Env": "test", "Owner": "platform"})),
             Some(json!({"Env": "prod"})),
-            json!({"Env": "prod"}),
+            json!({"Env": "test", "Owner": "platform"}),
         ),
         (
-            "an update carrying an empty map leaves the pool with no tags",
+            "an update carrying a short value for a key stored at the 256 bound leaves it",
+            Some(tag_map([tag("Description", &"v".repeat(256))])),
+            Some(tag_map([tag("Description", "short")])),
+            tag_map([tag("Description", &"v".repeat(256))]),
+        ),
+        (
+            "an update carrying an empty map leaves the stored tags",
             Some(json!({"Env": "test"})),
             Some(json!({})),
-            json!({}),
+            json!({"Env": "test"}),
         ),
         (
-            "an update carrying tags for a pool that had none assigns them",
+            "an update carrying tags for a pool that had none leaves it with none",
             None,
             Some(json!({"Env": "prod"})),
-            json!({"Env": "prod"}),
+            json!({}),
         ),
         (
             "a key at the modelled maximum length of 128 survives an update",
@@ -401,12 +421,12 @@ fn tag_cases() -> Vec<(&'static str, Option<Value>, Option<Value>, Value)> {
     ]
 }
 
-/// RULE: a pool's tags are not configuration this call replaces, so an update that carries
-/// no `IdentityPoolTags` leaves the tag set the pool holds, while one that carries the
-/// member states the pool's whole tag set — and both readers of that set, the pool's
-/// describe and the tag listing, report what the update left.
+/// RULE: a pool's tags are not configuration this call writes, so the tag set the pool holds
+/// survives an update whatever `IdentityPoolTags` the request carries — and the update
+/// response and both readers of that set, the pool's describe and the tag listing, report
+/// that same stored set.
 #[tokio::test]
-async fn an_update_replaces_the_tag_set_only_when_it_carries_one() {
+async fn an_update_never_changes_the_tag_set() {
     let emulator = Emulator::new();
     for (case, created_with, update_carries, expected) in tag_cases() {
         let identity_pool_id =
@@ -470,8 +490,9 @@ async fn an_update_replaces_the_tag_set_only_when_it_carries_one() {
 }
 
 /// RULE: the same holds for tags a pool was given through the tagging operations rather
-/// than at create time, however many updates later — and an update that carries the member
-/// still states the whole set.
+/// than at create time, however many updates later — and those operations are also the only
+/// way the set changes, so a later `TagResource` still replaces the value of a key an update
+/// tried to change.
 #[tokio::test]
 async fn tags_assigned_through_the_tagging_operations_outlive_later_updates() {
     let emulator = Emulator::new();
@@ -531,9 +552,7 @@ async fn tags_assigned_through_the_tagging_operations_outlive_later_updates() {
             );
         }
 
-        // And an update that does carry the member states the whole set, dropping every
-        // key it leaves out.
-        let replacement = tag_map([tag("Env", "prod")]);
+        // An update that does carry the member leaves the set alone as well...
         let updated = emulator
             .ok(
                 OPERATION,
@@ -541,20 +560,33 @@ async fn tags_assigned_through_the_tagging_operations_outlive_later_updates() {
                     "IdentityPoolId": &identity_pool_id,
                     "IdentityPoolName": "update-carrying-tags",
                     "AllowUnauthenticatedIdentities": false,
-                    "IdentityPoolTags": replacement.clone(),
+                    "IdentityPoolTags": tag_map([tag("Env", "prod")]),
                 }),
             )
             .await;
         assert_eq!(
-            updated["IdentityPoolTags"], replacement,
-            "case {case:?}: an update carrying tags answered {}, expected {replacement}",
+            updated["IdentityPoolTags"], assigned,
+            "case {case:?}: an update carrying tags answered {}, expected the stored \
+             {assigned}",
             updated["IdentityPoolTags"]
         );
+
+        // ... while the tagging operation the set belongs to does change it.
+        emulator
+            .ok(
+                "TagResource",
+                &json!({
+                    "ResourceArn": identity_pool_arn(&identity_pool_id),
+                    "Tags": tag_map([tag("Env", "prod")]),
+                }),
+            )
+            .await;
         let listed = listed_tags(&emulator, &identity_pool_id).await;
         assert_eq!(
-            listed, replacement,
-            "case {case:?}: ListTagsForResource reported {listed} after an update carrying \
-             tags, expected {replacement}"
+            listed["Env"],
+            json!("prod"),
+            "case {case:?}: ListTagsForResource reported {listed} after a TagResource, \
+             expected Env=prod"
         );
     }
 }

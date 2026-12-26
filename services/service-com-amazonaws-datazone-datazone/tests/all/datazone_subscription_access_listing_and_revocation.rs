@@ -255,6 +255,21 @@ async fn datazone_subscription_is_asked_approved_listed_and_revoked() {
     // The ASK: a request for the consuming project, made by an identity that does not own
     // the producing project, which awaits a decision.
     dz.attribute_project_to(&domain, &producer, ANOTHER_USER);
+    // The deciding identity still holds a non-owner MEMBERSHIP in the producing project,
+    // which is who a decision over what that project publishes is taken by.
+    dz.served(
+        "recording the reviewer's membership in the producing project",
+        "POST",
+        &format!("/v2/domains/{domain}/projects/{producer}/createMembership"),
+        Some(json!({
+            "member": {
+                "userIdentifier":
+                    service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID,
+            },
+            "designation": "PROJECT_CONTRIBUTOR",
+        })),
+    )
+    .await;
     let asked = dz
         .served(
             "asking for access",

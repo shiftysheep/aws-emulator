@@ -36,22 +36,29 @@ use smithy_server_runtime::{
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
-use omni::ops::complete_experiment_run::{CompleteExperimentRun, CompleteExperimentRunError};
+use omni::ops::complete_experiment_run::{
+    CompleteExperimentRun, CompleteExperimentRunError, CompleteExperimentRunErrorModeled,
+};
 use omni::ops::create_experiment::CreateExperiment;
-use omni::ops::delete_experiment_run::{DeleteExperimentRun, DeleteExperimentRunError};
-use omni::ops::get_experiment_run::{GetExperimentRun, GetExperimentRunError};
+use omni::ops::delete_experiment_run::{
+    DeleteExperimentRun, DeleteExperimentRunError, DeleteExperimentRunErrorModeled,
+};
+use omni::ops::get_experiment_run::{
+    GetExperimentRun, GetExperimentRunError, GetExperimentRunErrorModeled,
+};
 use omni::ops::put_experiment_run_results::{
-    PutExperimentRunResults, PutExperimentRunResultsError,
+    PutExperimentRunResults, PutExperimentRunResultsError, PutExperimentRunResultsErrorModeled,
 };
 use omni::ops::stop_experiment_run::{StopExperimentRun, StopExperimentRunError};
 use omni::ops::types::{
     CaseCriterion, CaseEvaluatorResult, CaseTurn, CompleteExperimentRunInput, CreateExperimentInput,
     CustomTarget, DatasetExperimentConfig, DeleteExperimentRunInput, EvaluatorCriterion,
-    ExperimentCaseResult, ExperimentConfig, ExperimentEvaluator, ExperimentProducer,
-    ExperimentRunDataset, ExperimentRunDetails, ExperimentRule, ExperimentTarget,
-    GetExperimentRunInput, PutExperimentRunResultsInput, ReportedRunInfo, RuleThreshold,
-    StopExperimentRunInput, TargetConfig, TargetDefinition, TargetUnitValue,
+    EvaluatorRef, ExperimentCaseResult, ExperimentConfig, ExperimentEvaluator, ExperimentProducer,
+    ExperimentRunDataset, ExperimentRunDetails, ExperimentRule, ExperimentTarget, GateBound,
+    GetExperimentRunInput, PutExperimentRunResultsInput, ReportedRunInfo, RuleThreshold, RunGate,
+    RunMetric, StopExperimentRunInput, TargetConfig, TargetDefinition, TargetUnitValue,
 };
+use omni::scaffolded::Scaffolded;
 
 /// The Region every request here is signed for.
 const REGION: &str = "us-west-2";
@@ -818,4 +825,287 @@ async fn a_completion_whose_records_land_nowhere_did_not_finish() {
         ("DID_NOT_FINISH", Some("RESULTS_WRITE_FAILED")),
         "a run whose results could not be written did not finish, got {ended:?}"
     );
+}
+
+/// The whole text a call made against a run that has ended is refused with, written out here
+/// rather than read off the service so the suite pins the wording and not the constant.
+const RUN_TERMINAL_MESSAGE: &str = "RUN_TERMINAL: the run has ended or is ending";
+
+/// The whole text a delete of a run that has NOT ended is refused with — the sibling run-state
+/// conflict of the one above, written out here for the same reason.
+const RUN_ACTIVE_MESSAGE: &str =
+    "RUN_ACTIVE: the run is RUNNING or STOPPING. Stop or complete it first, then delete it";
+
+/// The message one of `PutExperimentRunResults`' modelled refusals states.
+fn put_message(case: &str, error: &PutExperimentRunResultsError) -> String {
+    match error {
+        Scaffolded::Modeled(PutExperimentRunResultsErrorModeled::ValidationException(refusal)) => {
+            refusal.message.clone()
+        }
+        Scaffolded::Modeled(PutExperimentRunResultsErrorModeled::ConflictException(refusal)) => {
+            refusal.message.clone()
+        }
+        other => panic!("case {case:?}: expected a modelled refusal stating a message, got {other:?}"),
+    }
+}
+
+/// The message `CompleteExperimentRun`'s modelled conflict states.
+fn complete_message(case: &str, error: &CompleteExperimentRunError) -> String {
+    match error {
+        Scaffolded::Modeled(CompleteExperimentRunErrorModeled::ConflictException(refusal)) => {
+            refusal.message.clone()
+        }
+        other => panic!("case {case:?}: expected the modelled conflict, got {other:?}"),
+    }
+}
+
+/// The message `DeleteExperimentRun`'s modelled conflict states.
+fn delete_message(case: &str, error: &DeleteExperimentRunError) -> String {
+    match error {
+        Scaffolded::Modeled(DeleteExperimentRunErrorModeled::ConflictException(refusal)) => {
+            refusal.message.clone()
+        }
+        other => panic!("case {case:?}: expected the modelled conflict, got {other:?}"),
+    }
+}
+
+/// The message `GetExperimentRun`'s modelled miss states.
+fn get_message(case: &str, error: &GetExperimentRunError) -> String {
+    match error {
+        Scaffolded::Modeled(GetExperimentRunErrorModeled::ResourceNotFoundException(miss)) => {
+            miss.message.clone()
+        }
+        other => panic!("case {case:?}: expected the modelled miss, got {other:?}"),
+    }
+}
+
+/// One case criterion requiring `evaluator_id` to score at least 0.5.
+fn criterion(evaluator_id: &str) -> CaseCriterion {
+    CaseCriterion::Evaluator(EvaluatorCriterion {
+        evaluator_id: evaluator_id.to_string(),
+        threshold: RuleThreshold::minScore(0.5),
+    })
+}
+
+/// One run-level gate on the average score of `evaluator_id` — the one `RunMetric` member that
+/// names an evaluator, the rest measuring the run as a whole.
+fn average_gate(evaluator_id: &str) -> RunGate {
+    RunGate {
+        metric: RunMetric::evaluatorAverage(EvaluatorRef {
+            evaluator_id: evaluator_id.to_string(),
+        }),
+        bound: Some(GateBound::Min(0.5)),
+    }
+}
+
+/// The definition of a reported run whose rule is `case_criteria` and `gates`, otherwise the
+/// same run every row of this suite reports.
+fn run_info_ruled(
+    case_count: i32,
+    case_criteria: Vec<CaseCriterion>,
+    gates: Vec<RunGate>,
+) -> ReportedRunInfo {
+    ReportedRunInfo {
+        rule: Some(ExperimentRule {
+            source: "INLINE".to_string(),
+            name: Some("answers must help".to_string()),
+            case_criteria: Some(case_criteria),
+            gates,
+            content_hash: None,
+        }),
+        ..run_info(case_count, false)
+    }
+}
+
+/// A rule may name only the evaluators the run is scored with: a rule naming any other is
+/// refused with the modelled `ValidationException`, naming the member that named it and the id
+/// it named, and the run that call would have created is never created.
+///
+/// The rows differ along WHERE in the rule the evaluator is named — a case criterion, a later
+/// case criterion, a run-level gate on an evaluator's average — because every place the rule
+/// names one is checked against the same declared set, and along the index the refusal reports,
+/// which is the position in the request.
+#[tokio::test]
+async fn a_rule_may_name_only_the_evaluators_the_run_declares() {
+    let omni = Omni::new();
+    let experiment_id = omni.experiment(&log_group("rule-evaluators")).await;
+
+    let refused = [
+        (
+            "the first case criterion",
+            "rule-first-criterion",
+            run_info_ruled(2, vec![criterion("tone")], Vec::new()),
+            "RULE_EVALUATOR_UNKNOWN: run.rule.caseCriteria[0].evaluator names evaluator 'tone', \
+             which is not one of the run's evaluators",
+        ),
+        (
+            "a later case criterion, after one naming a declared evaluator",
+            "rule-second-criterion",
+            run_info_ruled(
+                2,
+                vec![criterion(EVALUATOR), criterion("brevity.v2")],
+                Vec::new(),
+            ),
+            "RULE_EVALUATOR_UNKNOWN: run.rule.caseCriteria[1].evaluator names evaluator \
+             'brevity.v2', which is not one of the run's evaluators",
+        ),
+        (
+            "a run-level gate on an undeclared evaluator's average",
+            "rule-gate",
+            run_info_ruled(2, vec![criterion(EVALUATOR)], vec![average_gate("tone")]),
+            "RULE_EVALUATOR_UNKNOWN: run.rule.gates[0].metric.evaluatorAverage names evaluator \
+             'tone', which is not one of the run's evaluators",
+        ),
+    ];
+    for (label, run_id, info, expected) in refused {
+        let result = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                Some(info),
+                vec![case("met", "COMPLETED", Some(0.9), None)],
+            ))
+            .await;
+        let error = expect_modelled_error(label, result, 400, "ValidationException");
+        let message = put_message(label, &error);
+        assert_eq!(
+            message, expected,
+            "case {label:?}: expected {expected:?}, got {message:?}"
+        );
+
+        // "nothing is written": the run the refused call would have created does not exist.
+        let missing = omni.get(&experiment_id, run_id).await;
+        let miss = expect_modelled_error(label, missing, 404, "ResourceNotFoundException");
+        let message = get_message(label, &miss);
+        let expected_miss = format!("Experiment run not found: {run_id}");
+        assert_eq!(
+            message, expected_miss,
+            "case {label:?}: expected {expected_miss:?}, got {message:?}"
+        );
+    }
+
+    // A rule naming the run's own evaluator in BOTH places is the rule of the run it creates.
+    let accepted = omni
+        .put(&put_input(
+            &experiment_id,
+            "rule-declared",
+            Some(run_info_ruled(
+                2,
+                vec![criterion(EVALUATOR)],
+                vec![average_gate(EVALUATOR)],
+            )),
+            vec![case("met", "COMPLETED", Some(0.9), None)],
+        ))
+        .await
+        .expect("a rule naming only the run's evaluators is accepted");
+    assert!(
+        accepted.run_created,
+        "a rule naming only the run's evaluators creates the run, got {accepted:?}"
+    );
+    let run = omni
+        .get(&experiment_id, "rule-declared")
+        .await
+        .expect("the run reads back");
+    assert_eq!(
+        (run.run_id.as_str(), run.status.as_str()),
+        ("rule-declared", "RUNNING"),
+        "the created run reads back as the open run it is, got {run:?}"
+    );
+}
+
+/// A call made against a run that has ended is refused with the modelled `ConflictException`
+/// stating the whole terminal-run text, whichever operation made it and however the run ended.
+///
+/// The rows differ along how the run reached its terminal status — completed, or stopped — and
+/// the calls differ along which operation is refused: a further report, and a completion of a
+/// run that ended without finishing. A completion of a run that already COMPLETED is the
+/// `@idempotent` repeat instead, so it is checked as such.
+#[tokio::test]
+async fn a_call_against_a_run_that_has_ended_states_the_terminal_conflict() {
+    let omni = Omni::new();
+    let group = log_group("terminal");
+    let (created, payload) = omni
+        .logs("CreateLogGroup", &json!({ "logGroupName": group }))
+        .await;
+    assert_eq!(
+        created, 200,
+        "expected the results log group to be created, got {created} with {payload}"
+    );
+    let experiment_id = omni.experiment(&group).await;
+
+    for (label, run_id, stopped) in [
+        ("a run that was completed", "terminal-complete", false),
+        ("a run that was stopped", "terminal-stop", true),
+    ] {
+        omni.put(&put_input(
+            &experiment_id,
+            run_id,
+            Some(run_info(2, true)),
+            vec![case("met", "COMPLETED", Some(0.9), None)],
+        ))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {label:?}: expected the report to be accepted, got {error:?}")
+        });
+        // A run that has NOT ended refuses the delete instead, with the sibling conflict: both
+        // refusals state the run's state and what the caller has to do about it.
+        let early = omni.delete(&experiment_id, run_id).await;
+        let error = expect_modelled_error(label, early, 409, "ConflictException");
+        let message = delete_message(label, &error);
+        assert_eq!(
+            message, RUN_ACTIVE_MESSAGE,
+            "case {label:?}: expected {RUN_ACTIVE_MESSAGE:?}, got {message:?}"
+        );
+        let ended = if stopped {
+            omni.stop(&experiment_id, run_id, Some("the release was pulled"))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {label:?}: expected the stop to be accepted, got {error:?}")
+                })
+        } else {
+            omni.complete(&experiment_id, run_id)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {label:?}: expected the completion to be accepted, got {error:?}")
+                })
+        };
+        assert!(
+            matches!(ended.status.as_str(), "COMPLETED" | "DID_NOT_FINISH"),
+            "case {label:?}: expected the run to have ended, got {ended:?}"
+        );
+
+        let late = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                None,
+                vec![case("late", "COMPLETED", Some(0.9), None)],
+            ))
+            .await;
+        let error = expect_modelled_error(label, late, 409, "ConflictException");
+        let message = put_message(label, &error);
+        assert_eq!(
+            message, RUN_TERMINAL_MESSAGE,
+            "case {label:?}: expected {RUN_TERMINAL_MESSAGE:?}, got {message:?}"
+        );
+
+        let again = omni.complete(&experiment_id, run_id).await;
+        if stopped {
+            let error = expect_modelled_error(label, again, 409, "ConflictException");
+            let message = complete_message(label, &error);
+            assert_eq!(
+                message, RUN_TERMINAL_MESSAGE,
+                "case {label:?}: expected {RUN_TERMINAL_MESSAGE:?}, got {message:?}"
+            );
+        } else {
+            let repeated = again.unwrap_or_else(|error| {
+                panic!("case {label:?}: expected the idempotent repeat, got {error:?}")
+            });
+            assert_eq!(
+                repeated.status, "COMPLETED",
+                "case {label:?}: completing a completed run answers the state it reached, got \
+                 {repeated:?}"
+            );
+        }
+    }
 }

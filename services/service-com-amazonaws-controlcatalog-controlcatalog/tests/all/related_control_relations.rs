@@ -155,15 +155,38 @@ async fn a_pair_of_controls_backed_by_one_check_relates_as_alternative() {
     for (arn, control) in &catalog {
         for (related_arn, relation) in &control.related {
             pairs += 1;
-            let other = catalog.get(related_arn).unwrap_or_else(|| {
-                panic!("case pair {arn} / {related_arn}: the related control is not published")
-            });
             assert!(
                 RELATION_TYPES.contains(&relation.as_str()),
                 "case pair {arn} / {related_arn}: relation {relation} is not a modeled \
                  ControlRelationType {RELATION_TYPES:?}"
             );
             relations_seen.insert(relation.as_str());
+            let Some(other) = catalog.get(related_arn) else {
+                // The catalog publishes the relation for a control whose own record this
+                // emulator does not hold, so the two controls' checks and common controls
+                // cannot be compared. What the catalog publishes about the pair — the
+                // relation, from both sides — is asserted instead.
+                let reverse = drain(
+                    &emulator,
+                    MAPPINGS_PATH,
+                    MAPPINGS_KEY,
+                    None,
+                    &format!(
+                        r#"{{"Filter":{{"ControlArns":["{related_arn}"],"MappingTypes":["RELATED_CONTROL"]}}}}"#
+                    ),
+                )
+                .await;
+                assert!(
+                    reverse.iter().any(|mapping| {
+                        let other = &mapping["Mapping"]["RelatedControl"];
+                        at_path(other, &["ControlArn"]) == Some(arn.as_str())
+                            && at_path(other, &["RelationType"]) == Some(relation.as_str())
+                    }),
+                    "case pair {related_arn} / {arn}: expected the reverse direction to \
+                     report {relation}, got {reverse:?}"
+                );
+                continue;
+            };
 
             // One implementation behind both controls is the same check on two surfaces:
             // either control satisfies the objective, so the pair is an ALTERNATIVE and

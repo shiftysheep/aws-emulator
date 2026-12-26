@@ -34,7 +34,15 @@ use super::query_wire::{blocks_of, element, elements, form_encode, opt_element, 
 /// How long the stack is given to reach its terminal status. GENEROUS: what is waited for is
 /// the CONDITION (the status the stack reports), polled until it holds, so the only thing this
 /// bound decides is when a stack that never settles is reported as a failure.
-const SETTLES_WITHIN: Duration = Duration::from_secs(60);
+///
+/// It is therefore sized ABOVE the ceiling the emulator's own CloudFormation holds one stack
+/// operation open at: 90 s while the service owning a resource has not reported it ready or
+/// gone (`MAX_HELD_WAIT`), and one such window per LEVEL of the dependency graph a template
+/// declares. A budget under that ceiling ends the wait before the deployment's own verdict is
+/// due, so a host too busy to be polled for a minute is reported here as a stack that never
+/// settled. Nothing waits for this span: the wait below returns as soon as the status it polls
+/// for is terminal, so a generous bound costs an idle host nothing.
+const SETTLES_WITHIN: Duration = Duration::from_secs(300);
 
 /// How often the stack's status is read while waiting for it to settle.
 const POLL_EVERY: Duration = Duration::from_millis(50);

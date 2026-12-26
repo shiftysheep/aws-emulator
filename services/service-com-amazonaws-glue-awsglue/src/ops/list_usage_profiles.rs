@@ -77,6 +77,16 @@ use super::types::*;
 /// the page size for a request that names none.
 const MAX_PAGE_SIZE: i32 = 200;
 
+/// The largest page this listing SERVES, which is narrower than the range the member models:
+/// RECORDED, the service refuses a `MaxResults` above this in its own
+/// `InvalidInputException` ([`crate::state::messages::page_size_outside_served_span`]) rather
+/// than serving a bigger page, so the member is judged here and not only at the request
+/// boundary.
+const MAX_SERVED_PAGE_SIZE: i32 = 25;
+
+/// The smallest page this listing serves, the low end the same sentence states.
+const MIN_SERVED_PAGE_SIZE: i32 = 1;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -166,9 +176,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The maximum number of usage profiles to return in a single response"
-        // (`MaxResults`, range 1..200). Absent, the page is the largest the model accepts for
-        // it; the clamp re-states that range here so the page size is never 0 even if the
-        // boundary validator ever stops enforcing it.
+        // (`MaxResults`, range 1..200). The service serves pages no larger than
+        // [`MAX_SERVED_PAGE_SIZE`], which is narrower than that range, so a request asking
+        // for a bigger page is REFUSED rather than served a page of the size it asked for.
+        if let Some(requested) = input.max_results {
+            if !(MIN_SERVED_PAGE_SIZE..=MAX_SERVED_PAGE_SIZE).contains(&requested) {
+                return Err(ListUsageProfilesErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::page_size_outside_served_span(
+                            MIN_SERVED_PAGE_SIZE,
+                            MAX_SERVED_PAGE_SIZE,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        }
+        // Absent, the page is the largest the model accepts for it; the clamp re-states that
+        // range here so the page size is never 0 even if the boundary validator ever stops
+        // enforcing it.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
             .unwrap_or(MAX_PAGE_SIZE as usize)
             .clamp(1, MAX_PAGE_SIZE as usize);
@@ -179,12 +206,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // follows another deterministically.
         let names: Vec<&str> = store.usage_profiles.keys().map(String::as_str).collect();
 
-        // "A continuation token, included if this is a continuation call": it is the last
+        // "A continuation token, included if this is a continuation call": it names the last
         // name of the previous page, so this page resumes at the first stored name strictly
         // after it — which stays correct across profiles created or deleted between two
-        // calls, exactly as the sibling listings of this crate resume.
+        // calls, exactly as the sibling listings of this crate resume. The token is OPAQUE and
+        // bound to THIS listing ([`crate::state::pagination`]), so a value this store did not
+        // mint for it names no position and is refused rather than resolved against a name
+        // that happens to sort somewhere.
+        let token_key = store.page_tokens.clone();
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => names.partition_point(|name| *name <= cursor),
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(ListUsageProfilesErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                names.partition_point(|name| *name <= cursor.as_str())
+            }
             None => 0,
         };
         // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
@@ -195,7 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names the last entry of the page, taken from the page itself so there is no index
         // arithmetic to underflow on an empty page.
         let next_token = if end < names.len() {
-            page.last().map(|name| (*name).to_string())
+            page.last()
+                .map(|name| crate::state::encode_page_token(&token_key, &token_scope, name))
         } else {
             None
         };

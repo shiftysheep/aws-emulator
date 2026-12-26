@@ -1327,7 +1327,10 @@ async fn the_tenant_database_lifecycle_is_computed_from_persisted_state() {
     let resource_id = text(&created, "TenantDatabaseResourceId");
     assert_eq!(
         text(&created, "TenantDatabaseARN"),
-        format!("arn:aws:rds:{REGION}:{ACCOUNT}:tenant-database:{resource_id}"),
+        format!(
+            "arn:aws:rds:{REGION}:{ACCOUNT}:tenant-database:{}",
+            resource_id.to_ascii_lowercase()
+        ),
         "the tenant database reports its own ARN: {created}"
     );
     assert!(

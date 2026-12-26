@@ -425,6 +425,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // The challenge SDK the injection setting asks WAF to insert serves the
+        // inspection a qualifying rule runs, so the setting requires such a rule in the
+        // SAME document — the same judgement the update path makes, over the document
+        // being written (`crate::state::challenge_sdk_injection_refusal`).
+        if let Some(refusal) = crate::state::challenge_sdk_injection_refusal(
+            input.association_config.as_ref(),
+            input.rules.as_deref().unwrap_or_default(),
+        ) {
+            crate::state::audit(
+                "CreateWebACL",
+                &input.scope,
+                &input.name,
+                "",
+                "WAFInvalidOperationException",
+            );
+            return Err(CreateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateWebACLErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {

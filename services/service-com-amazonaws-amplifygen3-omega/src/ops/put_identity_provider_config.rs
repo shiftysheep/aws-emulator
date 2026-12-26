@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already carries is reported again.
         if let Some(held) = app.identity_provider.as_ref() {
             if replays(held.client_token.as_deref(), input.client_token.as_deref()) {
-                return Ok(reported(held.reported_status(now)));
+                return Ok(reported(held.reported_status()));
             }
         }
 
@@ -212,11 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: input.client_token,
             created_at,
             updated_at: now,
-            // The written configuration comes into force after the span this service
-            // takes to apply it, which is why this call answers a status at all.
-            active_at: now + crate::state::IDENTITY_PROVIDER_ACTIVATION_SPAN,
         };
-        let status = stored.reported_status(now);
+        // The configuration this call stored is the one the app signs its users in through
+        // from here on, so the status it answers is the one a read of it reports.
+        let status = stored.reported_status();
         app.identity_provider = Some(stored);
 
         Ok(reported(status))

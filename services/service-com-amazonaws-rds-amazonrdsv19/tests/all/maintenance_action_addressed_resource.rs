@@ -3,29 +3,27 @@
 //! Which form a `ResourceIdentifier` takes, and which part of that form moves the answer
 //! `ApplyPendingMaintenanceAction` gives a value that resolves to nothing.
 //!
-//! RULE: a value that resolves to no resource of this endpoint is reported by what it ADDRESSES:
-//! an ARN of this service that names a resource this endpoint does not hold is reported as that
-//! absent resource — the modelled
-//! `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! RULE: a value that resolves to no resource of this endpoint is answered by what it ADDRESSES.
+//! An Amazon RDS resource ARN named a resource, so a store holding no such record answers the
+//! modelled `ResourceNotFoundFault` at HTTP 404 (`smithy_query(query="operation",
 //! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") and `Resource not found: `
-//! followed by the resource identifier the ARN carries — while every other value is judged as a
-//! parameter VALUE: the Query API's `InvalidParameterValue` at HTTP 400 and the fixed text
-//! `Unknown resource: ` followed by that value, whole. So an ARN whose resource type is a DB
-//! instance's (`db`) reads as an ARN of any other type of this service, while another vendor's ARN
-//! and a value that is no ARN at all read as the value they are. Neither the Region, nor the
-//! account, nor the partition the ARN names moves the answer
-//! either.
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") carrying
+//! `Resource not found: ` and the identifier the ARN spelled — so an ARN whose resource type is a
+//! DB instance's (`db`) reads as an ARN of any other type of this service, and neither the Region,
+//! nor the account, nor the partition the ARN names moves the answer. Another vendor's ARN and a
+//! value that is no ARN at all address no resource of this service, so each is the parameter VALUE
+//! it is: `InvalidParameterValue` at HTTP 400 with `Invalid resource name: ` followed by that
+//! value, whole.
 //!
 //! What the table varies is the FORM of the value: each row takes one absent resource identifier
 //! and asks for it under BOTH maintained resource types — and, for each, in several partitions,
 //! Regions and accounts — then asks for the SAME identifier in the forms that address no
 //! resource of this service at all (another vendor's ARN, the bare
-//! identifier). So one identifier is asked for in every form and only whether it addresses a
-//! resource of this service moves the answer. The rows span both resource kinds, an identifier at
+//! identifier). So one identifier is asked for in every form and the answer does not move. The
+//! rows span both resource kinds, an identifier at
 //! each end of the length the
 //! member admits, and a store that holds a resource of each kind, which the controls at the end
-//! resolve through. The sentence each half carries is read from the suite that owns the rule
+//! resolve through. The sentence the refusal carries is read from the suite that owns the rule
 //! (`all/maintenance_action_absent_resource.rs`), so it is stated in exactly one place.
 
 use smithy_server_runtime::MultiServiceRouter;

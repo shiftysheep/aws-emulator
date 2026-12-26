@@ -265,6 +265,12 @@ pub const MAX_CONFIGURATION_BYTES: usize = 64 * 1024;
 /// where this registry holds nothing that states one — a repository or an identifier it does
 /// not answer for, a document that references no configuration, a configuration blob it does
 /// not hold, and one past [`MAX_CONFIGURATION_BYTES`].
+///
+/// A reference resolving to a multi-platform artifact resolves to the PLATFORM IMAGE that
+/// artifact lists, because an index states nothing about an image itself: it names the image
+/// manifests a client selects its own platform from, and what the selected image declares is
+/// that manifest's. The first child this repository holds is the one read, which is the
+/// image a client that states no platform of its own is served.
 fn stored_configuration(
     store: &ComAmazonawsEcrAmazonec2containerregistryV20150921State,
     reference: &RegistryReference,
@@ -273,11 +279,28 @@ fn stored_configuration(
         .repository(&reference.region, &reference.repository_name)
         .ok()?;
     let held = repository.lookup_image(&reference.identifier()).ok()?;
-    let digest = manifest_config_digest(&held.manifest)?;
+    let manifest = platform_image_manifest(repository, &held.manifest);
+    let digest = manifest_config_digest(&manifest)?;
     // The manifest references a configuration this repository does not hold, so what the
     // image declares is not here to read.
     let blob = repository.layer_blobs.get(&digest)?;
     (blob.content.len() <= MAX_CONFIGURATION_BYTES).then(|| blob.content.clone())
+}
+
+/// The manifest of the IMAGE `manifest` describes: `manifest` itself for an image manifest,
+/// and for a manifest list or OCI index the first child image `repository` holds — the one
+/// an index lists for a client to select from.
+///
+/// One level deep: an index of indexes states no image either, and nothing this registry
+/// caches or takes is one.
+fn platform_image_manifest(repository: &Repo, manifest: &str) -> String {
+    let ManifestContent::List(children) = manifest_content(manifest) else {
+        return manifest.to_string();
+    };
+    children
+        .iter()
+        .find_map(|child| repository.images.get(child))
+        .map_or_else(|| manifest.to_string(), |image| image.manifest.clone())
 }
 
 /// The digest of the CONFIGURATION blob `manifest` references, and `None` for a document

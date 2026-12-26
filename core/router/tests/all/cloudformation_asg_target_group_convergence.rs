@@ -56,6 +56,17 @@ const EC2_API_VERSION: &str = "2016-11-15";
 const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
+/// The program the guest of every instance the declared group launches runs at boot: it
+/// installs the Apache package of the Amazon Linux family, starts its unit and writes the
+/// document the target group's health check asks for at its own default path — so every member
+/// of the declared group is LISTENING on the port that group's checks connect to, which is what
+/// a stack that declares a load-balanced group declares a launch template for, and what leaves
+/// the FIREWALL as the one thing a row varies.
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+     yum install -y httpd\n\
+     echo CFN-ASG-GUEST > /var/www/html/index.html\n\
+     systemctl enable --now httpd\n";
+
 /// The stack statuses a create is still in flight in, and the one it must finish in.
 const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 const ROLLBACK_IN_PROGRESS: &str = "ROLLBACK_IN_PROGRESS";
@@ -285,6 +296,9 @@ async fn instance_state(router: &MultiServiceRouter, case: &str, id: &str) -> St
 /// and its listener, and the Auto Scaling group that names the target group under
 /// `TargetGroupARNs` — the shape of the recorded stack.
 fn template(row: &Row) -> String {
+    // "User data must be base64-encoded" (`RequestLaunchTemplateData$UserData`), which is what a
+    // template that carries a program for its instances declares.
+    let user_data = aws_smithy_types::base64::encode(SERVING_USER_DATA);
     // The group the load balancer is associated with, and the group the instances' own inbound
     // rule names as the source it admits port 80 from.
     let (balancer_group, source_group) = match row.admit {
@@ -340,6 +354,7 @@ fn template(row: &Row) -> String {
       LaunchTemplateData:
         ImageId: {IMAGE_ID}
         InstanceType: {INSTANCE_TYPE}
+        UserData: {user_data}
         SecurityGroupIds:
           - !Ref InstanceSecurityGroup
   TargetGroup:

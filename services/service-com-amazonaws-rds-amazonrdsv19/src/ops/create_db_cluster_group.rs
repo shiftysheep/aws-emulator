@@ -325,14 +325,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .to_string(),
             ));
         }
-        let requested_routing = input.routing_endpoint_configuration.unwrap_or_default();
-        let routing_subnet_ids = requested_routing.vpc_subnet_ids.unwrap_or_default();
-        let mut routing_security_groups = requested_routing.vpc_security_group_ids.unwrap_or_default();
-        let routing_parameters: ::std::collections::BTreeMap<String, String> = requested_routing
-            .parameters
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        // What the request said about the routing endpoint, taken off the modelled
+        // configuration so the placement is resolved by the ONE reading of it this service has
+        // ([`crate::state::resolve_routing_endpoint`]), which `ModifyDBClusterGroup` resolves a
+        // routing endpoint by too.
+        let configuration = input.routing_endpoint_configuration.unwrap_or_default();
+        let requested_routing = crate::state::RequestedRoutingEndpoint {
+            vpc_subnet_ids: configuration.vpc_subnet_ids.unwrap_or_default(),
+            vpc_security_group_ids: configuration.vpc_security_group_ids.unwrap_or_default(),
+            network_type: configuration.network_type,
+            parameters: configuration
+                .parameters
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        };
         if enable_routing {
             // "When you enable routing, you must specify VpcSubnetIds in
             // RoutingEndpointConfiguration, and you must specify AdminUsername and
@@ -340,7 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for (member, named) in [
                 (
                     "RoutingEndpointConfiguration.VpcSubnetIds",
-                    !routing_subnet_ids.is_empty(),
+                    !requested_routing.vpc_subnet_ids.is_empty(),
                 ),
                 ("AdminUsername", input.admin_username.is_some()),
                 ("AdminUserPassword", input.admin_user_password.is_some()),
@@ -351,128 +358,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 }
             }
-            crate::state::check_request_list_len(
-                "RoutingEndpointConfiguration.VpcSubnetIds",
-                routing_subnet_ids.len(),
-                crate::state::MAX_SUBNETS_PER_DB_SUBNET_GROUP,
-            )
-            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
-            crate::state::check_security_group_memberships(
-                "RoutingEndpointConfiguration.VpcSecurityGroupIds",
-                &routing_security_groups,
-            )
-            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
-            // The routing parameters are STORED and reported back, so the map and every
-            // name and value in it are bounded here — the count by the bound the model's own
-            // map states.
-            crate::state::check_request_list_len(
-                "RoutingEndpointConfiguration.Parameters",
-                routing_parameters.len(),
-                crate::state::MAX_ROUTING_ENDPOINT_PARAMETERS,
-            )
-            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
-            for (name, value) in &routing_parameters {
-                crate::state::check_free_form("RoutingEndpointConfiguration.Parameters", name)
-                    .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
-                crate::state::check_free_form("RoutingEndpointConfiguration.Parameters", value)
-                    .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
-            }
-            // "The IDs of the subnets in which to create the routing endpoint": a value that
-            // is not a subnet id names no subnet, which is the modelled `InvalidSubnet`.
-            for subnet_id in &routing_subnet_ids {
-                if let Err(message) = crate::state::check_subnet_id(subnet_id) {
-                    return Err(CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
-                        message: Some(message),
-                    })
-                    .into());
-                }
-            }
-            // "Specify subnets in at least two Availability Zones of the same VPC": a set
-            // naming fewer than two subnets cannot cover two zones, whichever subnets they
-            // are. The COUNT is a statement about the request's own parameters — no
-            // identifier is resolved and none is at fault — so it is decided here, ahead of
-            // the resolution below.
-            if routing_subnet_ids.len() < crate::state::MIN_ROUTING_ENDPOINT_SUBNETS {
-                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
-                    crate::state::too_few_routing_subnets_message(routing_subnet_ids.len()),
-                ));
-            }
         }
-        // WHICH VPC and WHICH Availability Zone each named subnet belongs to are the facts of
-        // the service that OWNS subnets, so they are read off its records
-        // (`crate::state::ec2_subnets`) before anything is written: a request this service
-        // refuses leaves no DB cluster group behind for a later describe to find. A hop that
-        // could not be answered establishes nothing, so it refuses nothing.
-        let mut routing_vpc_id = None;
-        if enable_routing {
-            let zones = crate::state::subnet_zones(ctx, &region, &routing_subnet_ids).await;
-            // A subnet is EC2's resource, so whether one EXISTS is EC2's answer: an
-            // identifier it answered it holds no subnet for names no subnet of the account,
-            // and a routing endpoint cannot answer in one. That is the modelled
-            // `InvalidSubnet` — "the requested subnet is invalid".
-            if let Some(subnet_id) =
-                crate::state::last_absent_subnet(&routing_subnet_ids, &zones)
-            {
-                return Err(CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
-                    message: Some(crate::state::subnet_does_not_exist_message(&subnet_id)),
-                })
-                .into());
-            }
-            // "... of the same VPC": a set spanning several names no VPC to place the
-            // endpoint in, which is what the modelled `InvalidSubnet` also covers ("multiple
-            // subnets were requested that are not all in a common VPC").
-            let vpcs = zones.vpcs(routing_subnet_ids.iter().map(String::as_str));
-            if vpcs.len() > 1 {
-                return Err(CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
-                    message: Some(crate::state::subnets_span_several_vpcs_message(
-                        vpcs.iter().map(String::as_str),
-                    )),
-                })
-                .into());
-            }
-            // ... and in at least two zones of it. A subnet EC2 answered for no zone may lie
-            // in any of them, so it is no evidence of a shortfall and is counted as a zone
-            // that could be missing one.
-            let covered = zones.covered(routing_subnet_ids.iter().map(String::as_str));
-            let unknown = zones.unresolved(routing_subnet_ids.iter().map(String::as_str));
-            if covered.len().saturating_add(unknown) < crate::state::MIN_ROUTING_ENDPOINT_SUBNETS {
-                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
-                    crate::state::too_few_routing_zones_message(
-                        covered.iter().map(String::as_str),
-                    ),
-                ));
-            }
-            // An endpoint that answers on IPv6 can only be placed in subnets that are
-            // addressed in IPv6, which is what `EndpointNetworkType` publishes for every
-            // endpoint of this service that carries it; WHETHER a subnet carries an IPv6
-            // block is read off the same records.
-            if crate::state::endpoint_network_type_needs_ipv6(
-                requested_routing.network_type.as_deref(),
-            ) {
-                if let Some(subnet_id) = zones.first_without_ipv6_cidr(&routing_subnet_ids) {
-                    return Err(CreateDBClusterGroupError::invalid_parameter_combination(
-                        crate::state::not_a_dual_stack_subnet_message(&subnet_id),
-                    ));
-                }
-            }
-            routing_vpc_id = vpcs.into_iter().next();
-            // "The IDs of the VPC security groups to associate with the routing endpoint.
-            // The default is the default security group for the VPC": a request that names
-            // none does not leave the endpoint outside every security group. WHICH group
-            // that is is the owner of security groups' own fact, read off its records like
-            // the VPC above, so the identifier the group reports is one EC2 minted. A VPC
-            // this service could not establish has no default group to read, and the
-            // endpoint then reports the groups the request named — none.
-            if routing_security_groups.is_empty() {
-                if let Some(vpc_id) = routing_vpc_id.as_deref() {
-                    routing_security_groups =
-                        crate::state::default_vpc_security_group(ctx, &region, vpc_id)
-                            .await
-                            .into_iter()
-                            .collect();
-                }
-            }
-        }
+        // The endpoint's placement is resolved against the services that own subnets and
+        // security groups BEFORE anything is written: a request this service refuses leaves no
+        // DB cluster group behind for a later describe to find.
+        let resolved_routing = match enable_routing {
+            true => Some(
+                crate::state::resolve_routing_endpoint(ctx, &region, requested_routing)
+                    .await
+                    .map_err(|refusal| match refusal {
+                        crate::state::RoutingRefusal::InvalidParameterValue(message) => {
+                            CreateDBClusterGroupError::invalid_parameter_value(message)
+                        }
+                        crate::state::RoutingRefusal::InvalidParameterCombination(message) => {
+                            CreateDBClusterGroupError::invalid_parameter_combination(message)
+                        }
+                        crate::state::RoutingRefusal::InvalidSubnet(message) => {
+                            CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
+                                message: Some(message),
+                            })
+                            .into()
+                        }
+                    })?,
+            ),
+            false => None,
+        };
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
@@ -495,9 +405,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateDBClusterGroupErrorModeled::DBClusterGroupAlreadyExistsFault(
                     DBClusterGroupAlreadyExistsFault {
-                        message: Some(crate::state::db_cluster_group_already_exists_message(
-                            &identifier,
-                        )),
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_ALREADY_EXISTS_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),
@@ -534,17 +444,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_id: crate::state::mint_db_cluster_group_resource_id(mint),
             status: crate::state::DB_CLUSTER_GROUP_STATUS_CREATING.to_string(),
             engine: input.engine.clone(),
-            // `PreferredMaintenanceWindow` is stored with its day names folded, the form the
-            // service reports it in whatever case the request used
-            // ([`crate::state::stored_maintenance_window`]); a request that names neither
+            // `PreferredMaintenanceWindow` is stored in the form this front door reports it in:
+            // the day abbreviations as the member publishes its valid days
+            // ([`crate::state::published_maintenance_window`]); a request that names neither
             // window gets the one this service picks for every resource of this front door.
-            preferred_maintenance_window: input
-                .preferred_maintenance_window
-                .as_deref()
-                .map(crate::state::stored_maintenance_window)
-                .unwrap_or_else(|| {
-                    crate::state::DEFAULT_PREFERRED_MAINTENANCE_WINDOW.to_string()
-                }),
+            preferred_maintenance_window: crate::state::published_maintenance_window(
+                input
+                    .preferred_maintenance_window
+                    .as_deref()
+                    .unwrap_or(crate::state::DEFAULT_PREFERRED_MAINTENANCE_WINDOW),
+            ),
             preferred_backup_window: input
                 .preferred_backup_window
                 .unwrap_or_else(|| crate::state::DEFAULT_PREFERRED_BACKUP_WINDOW.to_string()),
@@ -558,15 +467,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deletion_protection: input.deletion_protection.unwrap_or(false),
             admin_username: input.admin_username,
             routing_enabled: enable_routing,
-            routing_endpoint: enable_routing.then(|| crate::state::RoutingEndpointRecord {
-                vpc_subnet_ids: routing_subnet_ids,
-                vpc_security_group_ids: routing_security_groups,
-                // `NetworkType`: "Default: IPV4".
-                network_type: requested_routing
-                    .network_type
-                    .unwrap_or_else(|| crate::state::NETWORK_TYPE_IPV4.to_string()),
-                vpc_id: routing_vpc_id,
-                parameters: routing_parameters,
+            routing_endpoint: resolved_routing.map(|routing| crate::state::RoutingEndpointRecord {
+                vpc_subnet_ids: routing.vpc_subnet_ids,
+                vpc_security_group_ids: routing.vpc_security_group_ids,
+                network_type: routing.network_type,
+                vpc_id: routing.vpc_id,
+                parameters: routing.parameters,
                 endpoint_label: crate::state::mint_endpoint_host(mint),
                 // The endpoint is created WITH the group and reaches its own `available`
                 // when the group does ([`crate::state::DbClusterGroupRecord::settle`]).
@@ -580,6 +486,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
             associated_resource_tags,
             pending_status: Some(provisioning),
+            // Nothing is pending on a group this create has just made: only
+            // `ModifyDBClusterGroup` stages an engine-version upgrade.
+            pending_engine_version: None,
         };
         let db_cluster_group = record.to_wire();
         store.db_cluster_groups.insert(key, record);

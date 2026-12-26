@@ -44,13 +44,8 @@ use crate::image_version_deletion::{
 };
 use crate::microvm_lifecycle::{
     as_uri_value, call, call_for_error_type, emulator, emulator_with_engine, expected_image_arn,
-    poll_until_microvm_state, run_microvm, REGION,
+    poll_until_microvm_state, run_microvm, ERROR_TYPE_LOCATOR, REGION,
 };
-
-/// The locator this service's wire qualifies every error shape with (`error_type_locator_form`
-/// owns that rule). Written out here so the expectation is the recorded wire value rather than
-/// whatever the crate computes.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
 
 /// How long a held-back deletion is parked for: long enough that no host, however loaded,
 /// makes it due while the case that holds it runs.
@@ -67,7 +62,10 @@ fn delete_version_absence_sentence(image_arn: &str, image_version: &str) -> Stri
 /// version record: the `imageIdentifier` in the form the request spelled it and the
 /// version label it named. Note the capital-V `Version: ` — this is NOT the delete's
 /// sentence above, and neither operation answers the other's.
-fn read_version_absence_sentence(identifier: &str, image_version: &str) -> String {
+///
+/// Written out here rather than taken from the crate, so a suite asserting it pins the
+/// recorded wording independently of the helper that produces it.
+pub(crate) fn read_version_absence_sentence(identifier: &str, image_version: &str) -> String {
     format!("MicroVMImage not found for MicroVMImage: {identifier}, Version: {image_version}")
 }
 
@@ -197,7 +195,7 @@ async fn a_delete_of_a_version_that_is_not_there_is_the_modelled_not_found() {
             Some("ResourceNotFoundException"),
             "case {case:?}: expected the body to name ResourceNotFoundException, got {body}"
         );
-        let qualified = format!("ResourceNotFoundException{LOCATOR}");
+        let qualified = format!("ResourceNotFoundException{ERROR_TYPE_LOCATOR}");
         assert_eq!(
             error_type, qualified,
             "case {case:?}: expected x-amzn-errortype {qualified:?}, got {error_type:?}"
@@ -345,8 +343,8 @@ async fn a_version_read_answers_one_not_found_sentence_for_the_address_it_was_gi
     // for the image half, an own-account identifier naming no record at all. Each is
     // addressed by both identifier forms, because the sentence carries the form the request
     // spelled. Every label is in the `major.minor` form a version is NAMED in, which is what
-    // this read addresses by; a label in no such form is the read's own bad request, which
-    // `version_label_form` owns.
+    // this read addresses by; a label in no such form is an address as well, answered the
+    // same way, which `version_label_form` owns.
     let absent_image = expected_image_arn("never-created");
     let rows: Vec<(&str, Vec<String>, &str)> = vec![
         (

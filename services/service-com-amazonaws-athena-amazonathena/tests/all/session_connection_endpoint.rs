@@ -453,8 +453,9 @@ async fn an_unknown_and_a_closed_session_keep_the_words_of_their_own_condition()
     settled_in(&router, &session_id, SESSION_STATE_IDLE).await;
 
     // Rows differ along the shape of an id that names no session: a UUID nothing minted, a
-    // single character, the longest `SessionId` the model admits, and one character away from
-    // a session this account does hold.
+    // single character, the longest `SessionId` this read admits — a longer one is refused as
+    // the length constraint it broke (`tests/all/unmeasured_input_requirements.rs`) — and one
+    // character away from a session this account does hold.
     let flipped = format!(
         "{}{}",
         if session_id.starts_with('a') { "b" } else { "a" },
@@ -466,7 +467,7 @@ async fn an_unknown_and_a_closed_session_keep_the_words_of_their_own_condition()
             "00000000-0000-4000-8000-000000000000".to_string(),
         ),
         ("a single character", "s".to_string()),
-        ("the longest id the model admits", "s".repeat(256)),
+        ("the longest id this read admits", "s".repeat(64)),
         ("one character from a held id", flipped),
     ];
     for (case, id) in unknown {

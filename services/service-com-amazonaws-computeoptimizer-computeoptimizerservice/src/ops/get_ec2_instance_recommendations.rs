@@ -13,7 +13,7 @@
 //!
 //! A request narrows the answer four ways, each applied before the page is cut:
 //! `accountIds` (one account id, as the model documents — naming an account this service
-//! answers nothing about is refused, see [`foreign_account`]), `instanceArns` (the
+//! answers nothing about is refused, see [`requested_account_id`]), `instanceArns` (the
 //! instances asked about; one this service holds no recommendation for is simply absent from
 //! the answer), `filters` (the `Filters` vocabulary this surface shares with
 //! `GetAutoScalingGroupRecommendations`) and `recommendationPreferences` (which candidate
@@ -207,13 +207,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every malformed request is refused BEFORE the store is read, so
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in this service's other readers; so is every request that asks about an
-        // account this service cannot answer for (see [`foreign_account`]).
+        // account this service cannot answer for (see [`requested_account_id`]).
         let account_id = requested_account_id(
             &crate::state::organization_membership(&*self.engine),
             input.account_ids.as_deref(),
         )?;
-        let requested_arns: Vec<String> = input.instance_arns.clone().unwrap_or_default();
-        let requested_instances = requested_instance_ids(&requested_arns, &account_id, &region)?;
+        let requested_instances =
+            requested_instance_ids(input.instance_arns.as_deref(), &account_id, &region)?;
         if let Some(reason) = crate::state::ec2_instance_filter_rejection(
             input.filters.as_deref().unwrap_or_default(),
         ) {
@@ -427,30 +427,20 @@ fn invalid_parameter(message: String) -> GetEC2InstanceRecommendationsError {
     .into()
 }
 
-/// A 400 `InvalidParameterValueException` for a request that asks about an account other than
-/// the one this service answers for.
-///
-/// `accountIds` is how a MANAGEMENT account names a member account of its organization: "If
-/// your account is the management account of an organization, use this parameter to specify
-/// the member account for which you want to return instance recommendations." The accounts
-/// this service answers for are the one the emulator presents
-/// (`::engine::emulator_account_id`) and the member accounts of the organization AWS
-/// Organizations records for it
-/// (`crate::state::OrganizationMembership::answers_for_account`),
-/// so an `accountIds` outside that set — or an `instanceArns` entry whose account field names
-/// an account other than the one the request is about — is refused. The refusal is worded once
-/// for the whole crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so no two readers differ.
-fn foreign_account() -> GetEC2InstanceRecommendationsError {
-    invalid_parameter(crate::state::CROSS_ACCOUNT_MESSAGE.to_string())
-}
-
 /// The account whose recommendations this request asks for: the one id `accountIds` carries,
 /// or the caller's own account when it carries none.
 ///
 /// The rule is the crate's ([`crate::state::requested_account_id`]): "Only one account ID can
 /// be specified per request" (`GetEC2InstanceRecommendations$accountIds`), an `AccountId` is a
 /// 12-digit Amazon Web Services account id (`Scope$value`), and an id that is well-formed but
-/// names an account this service answers nothing about is refused by [`foreign_account`]. This
+/// names an account this service answers nothing about is refused with the cross-account
+/// sentence the whole crate shares ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) — `accountIds` is
+/// how a MANAGEMENT account names a member account of its organization ("If your account is
+/// the management account of an organization, use this parameter to specify the member account
+/// for which you want to return instance recommendations"), so the accounts this service
+/// answers for are the one the emulator presents (`::engine::emulator_account_id`) and the
+/// member accounts of the organization AWS Organizations records for it
+/// (`crate::state::OrganizationMembership::answers_for_account`). This
 /// wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(
     membership: &crate::state::OrganizationMembership,
@@ -468,51 +458,43 @@ fn requested_account_id(
 ///
 /// Every ARN has to be an Amazon EC2 instance ARN — `instanceArns` is "the Amazon Resource
 /// Name (ARN) of the instances for which to return recommendations" — so anything else is
-/// refused with [`crate::state::INVALID_INSTANCE_ARN_MESSAGE`], and one that names another account's
-/// instance with [`foreign_account`]. An ARN of ANOTHER Region names an instance this regional
+/// refused with [`crate::state::INVALID_INSTANCE_ARN_MESSAGE`], and one that names another
+/// account's instance with the cross-account sentence the whole crate shares. An ARN of
+/// ANOTHER Region names an instance this regional
 /// endpoint does not analyse, so it selects nothing, exactly as an unknown instance of this
 /// Region does — and is absent from the answer the same way. A list naming more instances than
 /// this service answers for in one request is refused outright
 /// ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]).
+///
+/// A request names none both by leaving `instanceArns` out and by sending it EMPTY, and every
+/// step above is the crate's one rule for an identifier list
+/// ([`crate::state::requested_identifiers`]), so this reader cannot resolve a list into a
+/// different selection than its sibling readers do; what it states here is only the member's
+/// name, the ARN parser `instanceArns` documents, that parser's refusal sentence and the
+/// inventory identifier an entry resolves to. This wrapper lifts the reason into this
+/// operation's error channel.
 fn requested_instance_ids(
-    instance_arns: &[String],
+    instance_arns: Option<&[String]>,
     account_id: &str,
     region: &str,
 ) -> Result<Option<::std::collections::BTreeSet<String>>, GetEC2InstanceRecommendationsError> {
-    if instance_arns.is_empty() {
-        return Ok(None);
-    }
-    // The model bounds this list's length nowhere, so the service does: the identifiers a
-    // request carries drive the selection, and a
-    // request may name at most the crate's ceiling ([`crate::state::MAX_REQUESTED_IDENTIFIERS`])
-    // so neither the response nor the work that builds it can be sized by the length of the
-    // list a caller sent. Refused before anything is read or allocated per identifier.
-    if let Some(reason) =
-        crate::state::too_many_identifiers("instanceArns", instance_arns.len())
-    {
-        return Err(invalid_parameter(reason));
-    }
-    let mut instance_ids = ::std::collections::BTreeSet::new();
-    for arn in instance_arns {
-        let Some(instance) = crate::state::parse_instance_arn(arn) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_INSTANCE_ARN_MESSAGE.to_string(),
-            ));
-        };
-        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
-        // ([`crate::state::arn_names_other_account`]).
-        if crate::state::arn_names_other_account(instance.account_id, account_id) {
-            return Err(foreign_account());
-        }
-        // An ARN whose account field is EMPTY names no account at all, so it names no
-        // instance OF this account either: it selects nothing, exactly as an ARN of another
-        // Region does, rather than being refused or resolved to this account's instance of
-        // the same id.
-        if instance.region == region && !crate::state::arn_names_no_account(instance.account_id) {
-            instance_ids.insert(instance.instance_id.to_string());
-        }
-    }
-    Ok(Some(instance_ids))
+    crate::state::requested_identifiers(
+        "instanceArns",
+        crate::state::INVALID_INSTANCE_ARN_MESSAGE,
+        instance_arns,
+        account_id,
+        region,
+        &|arn: &str| {
+            crate::state::parse_instance_arn(arn).map(|instance| crate::state::RequestedArn {
+                account_id: instance.account_id,
+                region: instance.region,
+                // The selection is by EC2 instance id, the key the analysed inventory of
+                // this Region is held under.
+                identifier: instance.instance_id.into(),
+            })
+        },
+    )
+    .map_err(invalid_parameter)
 }
 
 /// Whether `instance` passes `filter` — the crate's one matcher for this surface's

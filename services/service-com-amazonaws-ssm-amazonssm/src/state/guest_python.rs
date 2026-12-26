@@ -701,11 +701,75 @@ impl EnvironmentPrograms for GuestInterpreter {
             })
     }
 
+    /// The form the session asks, answered as the BYTES the program wrote on standard output: a
+    /// program's standard output is a sequence of bytes, and a program that writes a payload
+    /// through the binary buffer under that stream writes bytes that are no text at all — so what
+    /// it wrote is answered as those bytes and lands on a redirected stream, and in the stage of a
+    /// pipeline after it, exactly as it was written.
+    fn performed_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<::service_common::posix_shell_session::ProgramAnswer> {
+        let (streams, output) = self.performed_program(invocation, files)?;
+        Some(::service_common::posix_shell_session::ProgramAnswer::Bytes(
+            ::service_common::posix_shell_session::ProgramByteStreams {
+                status: streams.status,
+                output,
+                errors: streams.errors,
+            },
+        ))
+    }
+
     fn run_invocation(
         &self,
         invocation: &ProgramInvocation<'_>,
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramStreams> {
+        self.performed_program(invocation, files)
+            .map(|(streams, _)| streams)
+    }
+
+    /// The interpreter itself, under either name it is installed under: a program of the guest
+    /// a caller may ask whether the environment has at all, which is how a child naming it is
+    /// resolved before anything is run.
+    fn provides(&self, name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name);
+        INTERPRETERS.contains(&name)
+    }
+
+    /// The servers the program this interpreter ran last BOUND ([`GuestInterpreter::bound`]),
+    /// taken: the component that holds the ports of the machine records them, and one run's
+    /// servers are reported once.
+    fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
+        let mut bound = self
+            .bound
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner);
+        ::std::mem::take(&mut *bound)
+    }
+
+    /// The catalog a CHILD of a program this interpreter runs is resolved against: the whole
+    /// catalog of the session the program runs in, which is the machine's own programs beside
+    /// the ones this service installed ([`MachinePrograms`]).
+    fn installed_in_session(&self, catalog: &Arc<dyn EnvironmentPrograms>) {
+        self.machine.installed_in(catalog);
+    }
+}
+
+impl GuestInterpreter {
+    /// ONE invocation of this interpreter, performed: what the command reports and the BYTES the
+    /// program wrote on standard output, which both forms this catalog answers from
+    /// ([`EnvironmentPrograms::run_invocation`] reports the lines those bytes spell,
+    /// [`EnvironmentPrograms::performed_invocation`] the bytes themselves).
+    ///
+    /// `None` for a name this environment provides no program for, which is every name but the
+    /// interpreter's own: nothing of such an invocation is performed here.
+    fn performed_program(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<(ProgramStreams, Vec<u8>)> {
         // A program named by its absolute path is the same program, as a shell resolving a
         // name on `PATH` finds.
         let name = invocation
@@ -718,17 +782,23 @@ impl EnvironmentPrograms for GuestInterpreter {
         }
         let read = Invocation::read(invocation.arguments, invocation.standard_input, files);
         Some(match read {
-            Invocation::Usage { message, status } => ProgramStreams {
-                status,
-                output: Vec::new(),
-                errors: vec![format!("{name}: {message}")],
-            },
+            Invocation::Usage { message, status } => (
+                ProgramStreams {
+                    status,
+                    output: Vec::new(),
+                    errors: vec![format!("{name}: {message}")],
+                },
+                Vec::new(),
+            ),
             // A stream with nothing on it is a program with nothing in it, which is what an
             // interpreter reading its program from one that is at its end runs.
-            Invocation::Nothing => ProgramStreams {
-                status: SUCCESS,
-                ..ProgramStreams::default()
-            },
+            Invocation::Nothing => (
+                ProgramStreams {
+                    status: SUCCESS,
+                    ..ProgramStreams::default()
+                },
+                Vec::new(),
+            ),
             // A program to run: it runs ON the machine, so it is handed the files the
             // machine's storage holds before a line of it is read and what it left is kept on
             // that storage afterwards ([`super::guest_machine_files`]).
@@ -778,35 +848,9 @@ impl EnvironmentPrograms for GuestInterpreter {
                         });
                     }
                 }
-                ran.streams
+                (ran.streams, ran.output_bytes)
             }
         })
-    }
-
-    /// The interpreter itself, under either name it is installed under: a program of the guest
-    /// a caller may ask whether the environment has at all, which is how a child naming it is
-    /// resolved before anything is run.
-    fn provides(&self, name: &str) -> bool {
-        let name = name.rsplit('/').next().unwrap_or(name);
-        INTERPRETERS.contains(&name)
-    }
-
-    /// The servers the program this interpreter ran last BOUND ([`GuestInterpreter::bound`]),
-    /// taken: the component that holds the ports of the machine records them, and one run's
-    /// servers are reported once.
-    fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
-        let mut bound = self
-            .bound
-            .lock()
-            .unwrap_or_else(::std::sync::PoisonError::into_inner);
-        ::std::mem::take(&mut *bound)
-    }
-
-    /// The catalog a CHILD of a program this interpreter runs is resolved against: the whole
-    /// catalog of the session the program runs in, which is the machine's own programs beside
-    /// the ones this service installed ([`MachinePrograms`]).
-    fn installed_in_session(&self, catalog: &Arc<dyn EnvironmentPrograms>) {
-        self.machine.installed_in(catalog);
     }
 }
 
@@ -1401,6 +1445,12 @@ fn performed(program: PerformedProgram<'_>, spans: RunSpans) -> Ran {
 struct Ran {
     /// What the command reports.
     streams: ProgramStreams,
+    /// What the program wrote on standard OUTPUT, as the BYTES it wrote: a program's standard
+    /// output is a sequence of bytes, and a program that writes a payload through the binary
+    /// buffer under that stream writes bytes that are no text at all, so what it wrote crosses
+    /// back as those bytes ([`ProgramByteStreams`]). The same bytes are reported as the LINES they
+    /// spell in `streams` for a caller that reads lines.
+    output_bytes: Vec<u8>,
     /// What the machine holds afterwards that it did not hold before.
     left: LeftOnTheMachine,
     /// The ports the program BOUND a server on, in the order it bound them — empty for a
@@ -1523,17 +1573,30 @@ fn read_answer(name: &str, answer: &str) -> Ran {
     let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(answer) else {
         return not_run(name, "the program's answer could not be read");
     };
-    let lines = |member: &str| -> Vec<String> {
-        let written = document
-            .get(member)
-            .and_then(::serde_json::Value::as_str)
-            .unwrap_or_default();
+    // What the program wrote on standard OUTPUT, as the bytes it wrote: the kernel carries them
+    // encoded, because a stream carries bytes and a payload a program computed is no text at all.
+    let output_bytes = document
+        .get("stdoutBytes")
+        .and_then(::serde_json::Value::as_str)
+        .and_then(|encoded| {
+            ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, encoded).ok()
+        })
+        .unwrap_or_default();
+    let lines = |written: &str| -> Vec<String> {
         let mut lines: Vec<String> = written.split('\n').map(str::to_string).collect();
         // A stream ending in a line break describes no line after the break.
         if lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
         lines
+    };
+    let written = |member: &str| -> Vec<String> {
+        lines(
+            document
+                .get(member)
+                .and_then(::serde_json::Value::as_str)
+                .unwrap_or_default(),
+        )
     };
     Ran {
         streams: ProgramStreams {
@@ -1542,9 +1605,11 @@ fn read_answer(name: &str, answer: &str) -> Ran {
                 .and_then(::serde_json::Value::as_i64)
                 .and_then(|status| i32::try_from(status).ok())
                 .unwrap_or(SUCCESS),
-            output: lines("stdout"),
-            errors: lines("stderr"),
+            // The LINES those bytes spell, for a caller that reads the stream as text.
+            output: lines(&String::from_utf8_lossy(&output_bytes)),
+            errors: written("stderr"),
         },
+        output_bytes,
         left: LeftOnTheMachine::read(&document),
         bound: read_bound_ports(document.get("bound")),
         response: read_response(document.get("response")),
@@ -1660,7 +1725,12 @@ fn read_response(reported: Option<&::serde_json::Value>) -> Option<ServedProgram
 /// for a program that ran to its end, the status a `SystemExit` named, and one for a program
 /// that ended on an uncaught exception, as CPython exits for each. What the command reads on
 /// STANDARD INPUT is installed as the program's own `sys.stdin`, which is what `… | python3 -c
-/// …` hands a program. The program's own
+/// …` hands a program. Each of the three carries the BINARY BUFFER a standard stream of a Python
+/// program has under it — "to write or read binary data from/to the standard streams, use the
+/// underlying binary buffer object … `sys.stdout.buffer.write(b'abc')`" (the `sys` module's
+/// documentation of `sys.stdin`, `sys.stdout` and `sys.stderr`) — so a program that writes the
+/// bytes it computed, rather than lines of text, writes them to the stream its invocation was
+/// given instead of ending on an attribute the stream does not have. The program's own
 /// ENVIRONMENT is not this kernel's either: the host installs it before this runs.
 ///
 /// It is also the two crossings of the boundary between the run's own filesystem and the
@@ -1683,6 +1753,135 @@ import traceback
 # run beside this kernel: the bind that reaches no operating system, the accept loop the program
 # is stopped at, and the connection one request is handed to the server on.
 import _served_program
+
+
+class _WrittenBytes:
+    """The BINARY BUFFER under a standard stream the program WRITES, which is what
+    `sys.stdout.buffer` and `sys.stderr.buffer` name: "to write or read binary data from/to the
+    standard streams, use the underlying binary buffer object … `sys.stdout.buffer.write(b'abc')`"
+    (the `sys` module's documentation of those streams).
+
+    The bytes go on the stream as they are, so a program that writes a payload it computed — bytes
+    that are no text at all — writes exactly those bytes.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, data):
+        """Write `data` on the stream, answering the bytes written, as this layer's write does."""
+        held = bytes(data)
+        self._stream.append(held)
+        return len(held)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        """Nothing is buffered beside the stream itself."""
+
+    def isatty(self):
+        """No terminal is behind any stream of this run."""
+        return False
+
+    def fileno(self):
+        raise OSError("this stream has no file descriptor")
+
+
+class _Written:
+    """ONE standard stream the program WRITES, held as the BYTES written to it.
+
+    A stream is a sequence of bytes, and the text written on it is the bytes of that text in the
+    encoding the stream carries — UTF-8, which is what a program's standard streams carry — so a
+    program that writes lines and one that writes a payload through the binary buffer under it
+    ([`_WrittenBytes`]) reach the same stream, and what the invocation reports is exactly the
+    bytes written.
+    """
+
+    def __init__(self):
+        self._held = []
+        self.buffer = _WrittenBytes(self)
+
+    def append(self, held):
+        """Put `held`, which is bytes, on the stream."""
+        self._held.append(held)
+
+    def write(self, text):
+        """Write `text` on the stream, answering the characters written, as a text stream does."""
+        held = str(text)
+        self._held.append(held.encode("utf-8"))
+        return len(held)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        """Nothing is buffered beside the stream itself."""
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise OSError("this stream has no file descriptor")
+
+    def written(self):
+        """Everything written on the stream, as the bytes it carries."""
+        return b"".join(self._held)
+
+
+class _ReadBytes:
+    """The BINARY BUFFER under the standard stream the program READS, which is what
+    `sys.stdin.buffer` names.
+
+    What the command was given on standard input is TEXT, so what this reads are the bytes that
+    text spells.
+    """
+
+    def __init__(self, text):
+        self._text = text
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._text.read().encode("utf-8")
+        return self._text.read(size).encode("utf-8")
+
+    def readline(self, size=-1):
+        if size is None or size < 0:
+            return self._text.readline().encode("utf-8")
+        return self._text.readline(size).encode("utf-8")
+
+    def readlines(self):
+        return [line.encode("utf-8") for line in self._text.readlines()]
+
+    def flush(self):
+        """Nothing is buffered beside the stream itself."""
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise OSError("this stream has no file descriptor")
+
+
+class _Given:
+    """The standard stream the program READS: the text the command was given, with the binary
+    buffer under it ([`_ReadBytes`]).
+
+    Everything else a program asks of that stream is the text stream's own, so it is asked of that
+    stream itself.
+    """
+
+    def __init__(self, initial=""):
+        self._text = io.StringIO(initial)
+        self.buffer = _ReadBytes(self._text)
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_text"], name)
+
+    def __iter__(self):
+        return iter(self._text)
 
 
 def _ran(event, namespace):
@@ -1833,9 +2032,9 @@ def _served(request):
 def main(event, context):
     storage = _storage(event)
     sent = _held(storage)
-    out = io.StringIO()
-    err = io.StringIO()
-    given = io.StringIO(event.get("stdin") or "")
+    out = _Written()
+    err = _Written()
+    given = _Given(event.get("stdin") or "")
     namespace = {"__name__": "__main__", "__file__": event.get("file") or ""}
     held_out, held_err, held_argv = sys.stdout, sys.stderr, sys.argv
     held_in = sys.stdin
@@ -1877,8 +2076,8 @@ def main(event, context):
         sys.stdin = held_in
     written, removed = _left(storage, sent)
     return {
-        "stdout": out.getvalue(),
-        "stderr": err.getvalue(),
+        "stdoutBytes": base64.b64encode(out.written()).decode("ascii"),
+        "stderr": err.written().decode("utf-8", "replace"),
         "exitCode": status,
         "files": written,
         "removed": removed,

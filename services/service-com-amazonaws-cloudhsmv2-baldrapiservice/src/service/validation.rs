@@ -60,19 +60,23 @@ fn as_this_service_quotes_it(pattern: &str) -> String {
     ::service_common::validation::unanchored(pattern)
 }
 
-/// The message a constraint refusal of `Op` carries, with both halves above stated, or
-/// `None` when there is nothing to state.
+/// The message a constraint refusal carries, with both halves above stated, or `None` when
+/// there is nothing to state.
+///
+/// `input_schema` is the operation's own input schema, taken as a VALUE so this body is
+/// compiled once for every operation this service wraps rather than once per operation.
 ///
 /// `quoted_collection` answers, for a member path a clause is stated at, the collection that
 /// member held — the one value no violation carries. `None` from it states the clause without
 /// that value, which is the fail-safe direction.
-fn stated_message<Op: Operation>(
+fn stated_message(
     violations: Vec<Violation>,
+    input_schema: &'static ::aws_smithy_schema::Schema,
     quoted_collection: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
     aws_validation_refusal_over_elements_quoting(
         &Refusal::Invalid(violations),
-        &[Op::INPUT_SCHEMA],
+        &[input_schema],
         as_this_service_quotes_it,
         quoted_collection,
     )
@@ -147,6 +151,22 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
     if refusing.is_empty() {
         return None;
     }
+    // Only the walk above is about `Op` at all: the deciding below takes this operation's
+    // input SCHEMA as a value, so it is ONE compiled body for every operation this layer wraps
+    // rather than one per operation.
+    quoting_refusal_of(Op::INPUT_SCHEMA, refusing, submitted_lists, svc, req)
+}
+
+/// [`quoting_refusal`] once the request has been READ: the violations the walk found and the
+/// lists it recorded, stated against the operation's input schema as a VALUE — the one body of
+/// that statement, with nothing in it about the operation's own type.
+fn quoting_refusal_of(
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    refusing: Vec<(Violation, ::service_common::validation::SubmittedEcho)>,
+    submitted_lists: HashMap<String, String>,
+    svc: &dyn Service,
+    req: &RtRequest,
+) -> Option<RtResponse> {
     // A clause about a collection's own `@length` quotes the collection from the ECHO the
     // collecting walk recorded for that member; one stated AT a collection for a constraint
     // its elements broke quotes the whole list, which the same walk recorded under the member
@@ -156,7 +176,9 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
         .map(|(violation, echo)| quoting_the_submitted_collection(violation, echo))
         .collect();
     let reported = violations.clone();
-    let message = stated_message::<Op>(violations, |member| submitted_lists.get(member).cloned())?;
+    let message = stated_message(violations, input_schema, |member| {
+        submitted_lists.get(member).cloned()
+    })?;
     Some(svc.definition().refusal_response(
         ::aws_smithy_schema_server::ProtocolError::Invalid(reported),
         Some(Refused {

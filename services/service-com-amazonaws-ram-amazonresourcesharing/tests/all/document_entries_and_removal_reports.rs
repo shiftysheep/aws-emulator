@@ -364,7 +364,7 @@ async fn every_record_a_teardown_reports_carries_external_false() {
             case: "all three association types in one call",
             entities: vec![
                 ("RESOURCE", LOCAL_RESOURCE, false),
-                ("RESOURCE", FOREIGN_RESOURCE, true),
+                ("RESOURCE", LOCAL_RESOURCE_TWO, false),
                 ("PRINCIPAL", "111122223333", true),
                 ("SOURCE", ACCOUNT, false),
             ],

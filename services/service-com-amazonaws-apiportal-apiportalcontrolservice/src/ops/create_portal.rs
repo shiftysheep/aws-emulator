@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePortal
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePortal`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: mints a `portalId` and its `portalArn`, settles the domains the service
+//! assigns the portal, and persists the portal in this service's store so every later
+//! read computes its answer from that record.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePortal::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A portal "publishes documentation for the products it includes", so every
+//! `includedProductArns` entry naming a product of this account has to be one the account
+//! holds. A portal is created unpublished and unpreviewed, so it reports no
+//! `publishStatus`, no `publishedAt` and no preview until the operations that publish or
+//! preview it make one.
 //!
 //! ## Shape of an operation
 //!
@@ -120,12 +120,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `CreatePortalError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#CreatePortal")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#CreatePortal",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreatePortalErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -179,18 +188,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePortal` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePortalErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePortal"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreatePortalErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        // `includedProductArns` is a list, so the order a portal reports is the order the
+        // request listed them in, and a portal that includes nothing holds the empty list:
+        // `IncludedProductArns` admits `@length(min: 0)` and the response member is
+        // required, so "includes nothing" is the value `[]` rather than an absent member.
+        let included_product_arns = input.included_product_arns.unwrap_or_default();
+        let tags: std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+        let now = crate::state::now_millis();
+        let region = crate::state::request_region(ctx.parts());
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // The store is bounded: nothing else limits how many portals a caller can create,
+        // and an in-memory store on a developer's machine must not grow without a bound.
+        if store.portals.len() >= crate::state::MAX_PORTALS {
+            return Err(CreatePortalErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: format!(
+                        "A service quota was exceeded: this account already holds the maximum \
+                         of {} portals. Reduce the number of resources and try again.",
+                        crate::state::MAX_PORTALS
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // Every included product of this account has to be one the account HOLDS: the
+        // portal publishes documentation for each of them, so an ARN naming a product
+        // nothing created names nothing a reader could be shown
+        // (`crate::state::unresolved_included_product`, the one resolution every writer of
+        // a portal's included products shares). Resolved before anything is minted, so a
+        // refused create stores nothing.
+        if let Some(message) = crate::state::unresolved_included_product(
+            &store.products,
+            included_product_arns.iter().map(String::as_str),
+        ) {
+            return Err(
+                CreatePortalErrorModeled::BadRequestException(BadRequestException { message })
+                    .into(),
+            );
+        }
+
+        let sequence = store.next_portal_sequence();
+        let portal_id = crate::state::portal_id(sequence);
+        let portal = crate::state::Portal {
+            portal_arn: crate::state::portal_arn(&region, &portal_id),
+            portal_content: crate::state::uploaded_portal_content(
+                input.portal_content,
+                input.logo_uri.as_ref(),
+                now,
+            ),
+            authorization: input.authorization,
+            // The domains the portal is served on are settled once, here: the default
+            // domain and its hosted zone are the SERVICE's to assign, and a custom domain
+            // is whichever one the request's union alternative brought.
+            endpoint_configuration: crate::state::portal_endpoint_configuration(
+                crate::state::portal_default_domain_name(&region, &portal_id),
+                crate::state::portal_domain_hosted_zone_id(&region),
+                &input.endpoint_configuration,
+            ),
+            included_product_arns,
+            logo_uri: input.logo_uri,
+            rum_app_monitor_name: input.rum_app_monitor_name,
+            // Created unpublished and unpreviewed: nothing has published this portal, so
+            // it reports no publish status, no publish description and no instant it was
+            // published at, and nothing has failed for it to carry a status exception.
+            publish_status: ::std::option::Option::None,
+            publish_description: ::std::option::Option::None,
+            published_at_millis: ::std::option::Option::None,
+            status_exception: ::std::option::Option::None,
+            preview: ::std::option::Option::None,
+            updated_at_millis: now,
+            tags,
+            portal_id,
+        };
+
+        // The response is the record that is about to be stored, so a later read of the
+        // same portal answers exactly what this create reported.
+        let output = CreatePortalOutput {
+            portal_id: portal.portal_id.clone(),
+            portal_arn: portal.portal_arn.clone(),
+            endpoint_configuration: portal.endpoint_configuration.clone(),
+            authorization: portal.authorization.clone(),
+            portal_content: portal.portal_content.clone(),
+            included_product_arns: portal.included_product_arns.clone(),
+            publish_status: portal.publish_status.clone(),
+            status_exception: portal.status_exception.clone(),
+            updated_at: portal.updated_at(),
+            published_at: portal.published_at(),
+            publish_description: portal.publish_description.clone(),
+            rum_app_monitor_name: portal.rum_app_monitor_name.clone(),
+            tags: portal.tags(),
+        };
+        store.insert_portal(portal);
+        Ok(output)
     }
 }

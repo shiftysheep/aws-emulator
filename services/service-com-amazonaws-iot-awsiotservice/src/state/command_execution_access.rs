@@ -24,10 +24,10 @@
 //! answers that same 403 for one more condition: an ARN of this account's own form naming a
 //! device the account holds NOTHING of ([`command_execution_device`]). What the account holds
 //! of a device is the thing REGISTRY holding a thing of that name, or the EXECUTION store
-//! holding an execution addressed to it: a command execution OUTLIVES the registry record of
-//! the device it was started on ([`registry_holds_device`] is what a start asks), so the
-//! record such a start left is still addressed by the very same ARN once the thing is deleted
-//! and the device it names is one the account holds something of.
+//! holding an execution addressed to it: a command execution is addressed by its `targetArn`
+//! alone, so the record a start left is still addressed by that very ARN whether the registry
+//! never held the device or no longer holds it, and the device it names is one the account
+//! holds something of.
 //!
 //! The REPORT of one execution takes no such condition: `GetCommandExecution` answers from
 //! the execution store, so whether the device holds the named EXECUTION is the question it
@@ -112,11 +112,11 @@ pub fn command_execution_target(
 /// execution store, which answers a device holding no such execution as the modelled
 /// not-found error.
 ///
-/// The execution store counts because an execution OUTLIVES the device record it was started
-/// against: a start enqueues it only for a device the registry holds
-/// ([`registry_holds_device`]), but the thing can be deleted afterwards and the record it
-/// left is still addressed by that same ARN, so the deleter of that record must resolve it.
-/// Requiring registry membership alone would make such a record permanently undeletable.
+/// The execution store counts because an execution is addressed by its `targetArn` alone: a
+/// start resolves only the command it names and judges that ARN for its FORM, so the record it
+/// leaves is addressed by that same ARN whether the registry never held the device or the
+/// thing was deleted afterwards, and the deleter of that record must resolve it. Requiring
+/// registry membership alone would make such a record permanently undeletable.
 ///
 /// LOCK ORDER: the service's own store first, the shared execution store second — the order
 /// every writer of both keeps — and neither guard is held while the other is taken.
@@ -139,14 +139,15 @@ pub fn command_execution_device<Eng: ::std::marker::Send + ::std::marker::Sync +
 /// Whether this account's thing REGISTRY holds a device named `thing_name`, and `None`
 /// when no registry of this service is in the assembly at all.
 ///
-/// Work is enqueued on a device the account HOLDS: the plane that starts a command
-/// execution on one device asks this before it enqueues anything, exactly as the
+/// This is the question an operation that resolves a device AGAINST THE REGISTRY asks — the
 /// operations that point a JOB at devices resolve their targets against the same map
-/// ([`ComAmazonawsIotAwsiotserviceState::job_target_devices`]), and refuses a target the
+/// ([`ComAmazonawsIotAwsiotserviceState::job_target_devices`]) and refuse a target the
 /// registry does not hold with the modelled `ResourceNotFoundException` worded by
 /// [`super::not_found::missing_job_target_thing_message`]. The registry is this service's
 /// own store, so the membership question is answered HERE rather than by another crate
-/// reaching into the map.
+/// reaching into the map. A command-execution `targetArn` is NOT such a resolution: it names
+/// its device by the ARN alone, so this answer only ever adds to what the account holds of a
+/// device ([`command_execution_device`]) and never refuses one.
 ///
 /// `None` is not "no such device": it is a process in which this service's state cannot be
 /// reached, which a caller answers with its own modelled server error rather than by
@@ -194,9 +195,10 @@ mod tests {
                 Ok("laser-1".to_string()),
             ),
             (
-                // A start enqueues an execution only for a device the registry holds, but
-                // the thing can be DELETED afterwards, so the ARN that addresses the record
-                // it left names its device here too.
+                // A start resolves only the command it names, so an execution can be addressed
+                // to a device the registry never held; a registered device's thing can also be
+                // DELETED after the start. Either way the ARN that addresses the record names
+                // its device here too.
                 "a thing ARN of this account naming a device the registry does not hold",
                 format!("arn:aws:iot:us-east-1:{account}:thing/laser-never-created"),
                 Ok("laser-never-created".to_string()),
@@ -280,9 +282,10 @@ mod tests {
         }
     }
 
-    /// RULE: the registry membership a START of work on one device asks about is the thing
-    /// REGISTRY holding a thing of exactly that name — a name it holds answers `true`, every
-    /// other name answers `false`, and nothing of the execution store enters it.
+    /// RULE: the registry membership an operation that resolves a device AGAINST THE REGISTRY
+    /// asks about is the thing REGISTRY holding a thing of exactly that name — a name it holds
+    /// answers `true`, every other name answers `false`, and nothing of the execution store
+    /// enters it.
     ///
     /// The rows span what the rule generalises over: a registered name, a name nothing was
     /// created for, a name that only PREFIXES a registered one, one that extends it, a

@@ -19,7 +19,9 @@
 //! the signatures published for it. A published slot type is published WITH its description
 //! ([`BuiltInSlotType::description`]), so every entry of the listing carries both members the
 //! modelled `BuiltInSlotTypeSummary` holds, and the listing reports the catalogue in the
-//! order Amazon Lex publishes it in rather than in one this emulator sorted for itself.
+//! order Amazon Lex publishes it in unless the request asks to sort it by signature
+//! ([`built_in_slot_types_sorted_by_signature`]), which is the one ordering the modelled
+//! `BuiltInSlotTypeSortBy` can ask for.
 
 /// One built-in slot type as Amazon Lex V2 publishes it: the signature it is published under
 /// and the description published beside it.
@@ -64,13 +66,13 @@ pub const BUILT_IN_SLOT_TYPES: &[BuiltInSlotType] = &[
     },
     BuiltInSlotType {
         signature: "AMAZON.Duration",
-        description: "Recognizes words that represent a duration and converts them to a standard \
+        description: "Recognizes words that represent duration and converts them to a standard \
                       format.",
     },
     BuiltInSlotType {
         signature: "AMAZON.EmailAddress",
-        description: "Recognizes words that represent an email address and converts them to a \
-                      standard format.",
+        description: "Recognizes words that represent an email address and converts them into a \
+                      standard email address.",
     },
     BuiltInSlotType {
         signature: "AMAZON.FreeFormInput",
@@ -82,6 +84,20 @@ pub const BUILT_IN_SLOT_TYPES: &[BuiltInSlotType] = &[
         description: "Recognizes words for Yes/No/Maybe/Don't know",
     },
     BuiltInSlotType {
+        signature: "AMAZON.Number",
+        description: "Recognizes numeric words and converts them into digits.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Percentage",
+        description: "Recognizes words that represent a percentage and converts them to a number \
+                      and a percent sign (%).",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.PhoneNumber",
+        description: "Recognizes words that represent a phone number and converts them into a \
+                      numeric string.",
+    },
+    BuiltInSlotType {
         signature: "AMAZON.FirstName",
         description: "Recognizes words that represent a first name.",
     },
@@ -90,32 +106,17 @@ pub const BUILT_IN_SLOT_TYPES: &[BuiltInSlotType] = &[
         description: "Recognizes words that represent a last name.",
     },
     BuiltInSlotType {
-        signature: "AMAZON.Number",
-        description: "Recognizes words that represent a number and converts them to a standard \
+        signature: "AMAZON.Time",
+        description: "Recognizes words that indicate times and converts them into a time \
                       format.",
-    },
-    BuiltInSlotType {
-        signature: "AMAZON.Percentage",
-        description: "Recognizes words that represent a percentage and converts them to a \
-                      standard format.",
-    },
-    BuiltInSlotType {
-        signature: "AMAZON.PhoneNumber",
-        description: "Recognizes words that represent a phone number and converts them to a \
-                      standard format.",
-    },
-    BuiltInSlotType {
-        signature: "AMAZON.State",
-        description: "Recognizes words that represent a state.",
     },
     BuiltInSlotType {
         signature: "AMAZON.StreetName",
         description: "Recognizes words that represent a street name.",
     },
     BuiltInSlotType {
-        signature: "AMAZON.Time",
-        description: "Recognizes words that represent a time and converts them to a standard \
-                      format.",
+        signature: "AMAZON.State",
+        description: "Recognizes words that represent a state.",
     },
     BuiltInSlotType {
         signature: "AMAZON.UKPostalCode",
@@ -150,7 +151,7 @@ pub fn built_in_slot_type_published_in_locale(signature: &str, locale_id: &str) 
 
 /// Every built-in slot type Amazon Lex publishes for `locale_id`, in the order
 /// [`BUILT_IN_SLOT_TYPES`] publishes the catalogue in — which is the order
-/// `ListBuiltInSlotTypes` serves it in.
+/// `ListBuiltInSlotTypes` serves it in where the request asks for no sort.
 #[must_use]
 pub fn built_in_slot_types_in_locale(locale_id: &str) -> Vec<BuiltInSlotType> {
     BUILT_IN_SLOT_TYPES
@@ -158,6 +159,27 @@ pub fn built_in_slot_types_in_locale(locale_id: &str) -> Vec<BuiltInSlotType> {
         .copied()
         .filter(|built_in| built_in_slot_type_published_in_locale(built_in.signature, locale_id))
         .collect()
+}
+
+/// Every built-in slot type Amazon Lex publishes for `locale_id`, ordered by the signature
+/// each is published under rather than by the catalogue's own order.
+///
+/// The modelled `BuiltInSlotTypeSortBy` names the signature as the one attribute a listing
+/// may be sorted by and the direction as the one thing the caller chooses
+/// ([`BUILT_IN_SLOT_TYPE_SORT_ATTRIBUTES`], [`super::SORT_ORDERS`]), so a request that sorts
+/// is served the signatures in their own ascending order — reversed for the descending
+/// direction — and not the order the catalogue is published in.
+#[must_use]
+pub fn built_in_slot_types_sorted_by_signature(
+    locale_id: &str,
+    descending: bool,
+) -> Vec<BuiltInSlotType> {
+    let mut sorted = built_in_slot_types_in_locale(locale_id);
+    sorted.sort_by(|left, right| left.signature.cmp(right.signature));
+    if descending {
+        sorted.reverse();
+    }
+    sorted
 }
 
 /// Every member of the modelled `BuiltInSlotTypeSortAttribute` enum
@@ -249,6 +271,41 @@ mod tests {
             "the signature a custom slot type may extend must be a published built-in, got \
              {SUPPORTED_PARENT_SLOT_TYPE_SIGNATURE:?}"
         );
+    }
+
+    /// RULE: a listing sorted by the one modelled sort attribute holds the same entries as the
+    /// locale's listing, ordered by the signature itself in the direction asked for — which is
+    /// NOT the order the catalogue is published in.
+    #[test]
+    fn a_sorted_listing_runs_in_signature_order() {
+        for (locale_id, _) in super::super::SUPPORTED_LOCALES {
+            let published = built_in_slot_types_in_locale(locale_id);
+            let ascending = built_in_slot_types_sorted_by_signature(locale_id, false);
+            let descending = built_in_slot_types_sorted_by_signature(locale_id, true);
+
+            let mut expected: Vec<&str> = published.iter().map(|entry| entry.signature).collect();
+            expected.sort_unstable();
+            let got: Vec<&str> = ascending.iter().map(|entry| entry.signature).collect();
+            assert_eq!(
+                got, expected,
+                "case {locale_id:?}: expected the signatures in their own order, got {got:?}"
+            );
+
+            let mut reversed = ascending.clone();
+            reversed.reverse();
+            assert_eq!(
+                descending, reversed,
+                "case {locale_id:?}: expected the descending direction to be that order \
+                 reversed, got {descending:?}"
+            );
+
+            assert_ne!(
+                got,
+                published.iter().map(|entry| entry.signature).collect::<Vec<&str>>(),
+                "case {locale_id:?}: the published catalogue order is not the signature order, \
+                 got {published:?}"
+            );
+        }
     }
 
     /// RULE: a locale's built-ins are the catalogue's entries Amazon Lex publishes for that

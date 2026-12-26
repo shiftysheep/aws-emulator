@@ -8,17 +8,15 @@
 //! `smithy_query(query="doc",shape="ApplyPendingMaintenanceActionMessage",
 //! member="ResourceIdentifier")`) and answers from it alone — nothing about what else the store
 //! holds, or about how often the call is repeated, moves the answer. A value that resolves to no
-//! resource of this endpoint is reported by what it ADDRESSES: an ARN of this service naming a
-//! resource this endpoint does not hold is reported as that absent resource (HTTP 404,
-//! the modelled `ResourceNotFoundFault`), while every value that addresses no resource of this
-//! service at all is judged as a PARAMETER VALUE:
-//! HTTP 400 with the Query API's
-//! `InvalidParameterValue` and the message `Unknown resource: ` followed by the value the member
-//! carried, whole and in the caller's own spelling — another vendor's ARN, an ARN carrying no
-//! resource identifier, and a bare name included.
-//! The operation's modelled `ResourceNotFoundFault`
+//! resource of this endpoint is answered by whether it ADDRESSES a resource at all: an Amazon RDS
+//! resource ARN naming a resource this endpoint does not hold is the modelled
+//! `ResourceNotFoundFault`
 //! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is what the ARN half answers.
+//! httpError 404, awsQueryError code `ResourceNotFoundFault`) carrying `Resource not found: ` and
+//! the identifier the ARN spelled, while a value that is no such ARN — another vendor's ARN, an ARN
+//! carrying no resource identifier, a bare name — is judged as a PARAMETER VALUE: HTTP 400 with
+//! the Query API's `InvalidParameterValue` and `Invalid resource name: ` followed by the value the
+//! member carried, whole and in the caller's own spelling.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources — the `db` instance ARN of the request's own Region and account that the recorded
@@ -38,8 +36,8 @@ use crate::db_instances::{
     call, emulator, expect_error, expect_ok, text, texts, wait_for_settle, REGION,
 };
 use crate::maintenance_action_absent_resource::{
-    apply, assert_reported, ACCOUNT, INVALID_PARAMETER_VALUE, RESOURCE_NOT_FOUND,
-    RESOURCE_NOT_FOUND_FAULT, UNKNOWN_RESOURCE,
+    apply, assert_reported, ACCOUNT, INVALID_PARAMETER_VALUE, INVALID_RESOURCE_NAME,
+    RESOURCE_NOT_FOUND, RESOURCE_NOT_FOUND_FAULT,
 };
 
 /// The ARN resource types that ADDRESS a resource carrying pending maintenance actions: the DB
@@ -81,7 +79,7 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
         INVALID_PARAMETER_VALUE,
     );
     let message = text(&body, "Message");
-    let expected = format!("{UNKNOWN_RESOURCE}{resource}");
+    let expected = format!("{INVALID_RESOURCE_NAME}{resource}");
     assert_eq!(
         message, expected,
         "case {case:?}: expected {expected:?}, got {message:?}"
@@ -89,7 +87,7 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
     if let Some((_, last_field)) = resource.rsplit_once(':') {
         assert_ne!(
             message,
-            format!("{UNKNOWN_RESOURCE}{last_field}"),
+            format!("{INVALID_RESOURCE_NAME}{last_field}"),
             "case {case:?}: expected the whole value and not the field {last_field:?} inside it, \
              got {message:?}"
         );
@@ -109,7 +107,6 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
 /// Assert whichever answer `resource` earns: the absent resource it names when the value addresses
 /// one, and otherwise the parameter refusal — that sentence states the value and never the
 /// identifier inside it.
-///
 /// The wording of both sentences is the rule's own suite's
 /// ([`crate::maintenance_action_absent_resource::assert_reported`]), so neither is restated here.
 async fn expect_reported(

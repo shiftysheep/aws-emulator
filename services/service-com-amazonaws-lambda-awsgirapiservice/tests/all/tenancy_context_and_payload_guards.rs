@@ -13,9 +13,10 @@
 //!
 //! RULE 2: the tenant requirement runs in BOTH directions, and only for a call that enters an
 //! execution environment: an invocation that runs an isolated function has to name its tenant,
-//! a dry run — which "validate[s] parameter values and verif[ies] that the user or role has
-//! permission to invoke the function" and runs nothing — does not, and an invocation that names
-//! a tenant of a function configured for no tenancy is refused.
+//! an invocation that names a tenant of a function configured for no tenancy is refused, and a
+//! dry run — which "validate[s] parameter values and verif[ies] that the user or role has
+//! permission to invoke the function" and runs nothing — is held to neither half, whatever
+//! tenant it names.
 //!
 //! RULE 3: a `ClientContext` is "up to 3,583 bytes of base64-encoded data about the invoking
 //! client to pass to the function in the context object" — a quota on the DATA that value
@@ -563,12 +564,15 @@ struct TenantRow {
             code: INVALID_PARAMETER,
         },
         TenantRow {
+            // A dry run "validate[s] parameter values" and runs nothing, so it is served in no
+            // execution environment at all: neither half of the tenancy requirement is asked
+            // of it, and the tenant it carries is no more than a value it validated.
             case: "a function with no tenancy, dry-run with a tenant",
             function: "plain-tenant",
             invocation_type: Some("DryRun"),
             tenant: Some(TENANT),
-            status: 400,
-            code: INVALID_PARAMETER,
+            status: 204,
+            code: "",
         },
         TenantRow {
             case: "a function with no tenancy, queued with a tenant",

@@ -18,6 +18,10 @@
 //! ([`crate::service::association_authorization`]) — "this call requires permissions that
 //! are specific to the protected resource type" (below). A caller whose identity-based
 //! policies do not allow it is refused with `AccessDeniedException` and nothing is bound.
+//! That refusal is the OWNING service's, so it reaches the caller as that service answered
+//! it where this service carries what it answers
+//! ([`crate::state::ProtectedResourceForm::relayed_refusal`]): WAF's permissions sentence,
+//! that service's sentence, and the clause naming the relayed call.
 //!
 //! * `ResourceArn` must name a resource kind a web ACL can be put in front of —
 //!   [`crate::state::PROTECTED_RESOURCE_FORMS`], the catalogue of the ARN formats
@@ -26,7 +30,8 @@
 //!   ARN it holds nothing for is refused in the class that KIND of resource is
 //!   refused in ([`crate::state::AbsentResource`], carried per catalogued form):
 //!   `WAFNonexistentItemException` for a load balancer ARN that names no load
-//!   balancer, `WAFUnavailableEntityException` for the other kinds. The READS of a
+//!   balancer and for an API Gateway stage ARN that names no stage,
+//!   `WAFUnavailableEntityException` for the other kinds. The READS of a
 //!   binding (`DisassociateWebACL`, `GetWebACLForResource`) report the binding's own
 //!   absence as `WAFNonexistentItemException` for every kind.
 //! * `WebACLArn` must name a web ACL this service holds, which it can show, so an
@@ -265,6 +270,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let resource_type = form.resource_type;
 
+        // A REGIONAL web ACL inspects the traffic of resources served in its own Region
+        // and partition, which its own ARN carries, so a `ResourceArn` naming another
+        // one names a resource this web ACL can never be put in front of — a reference
+        // the request cannot use, refused as the ARN it is rather than as a resource
+        // that may yet resolve. Judged from the two ARNs the request carries, before the
+        // owning service is asked for the resource at all, so no permanently wrong ARN
+        // is answered with the retry-me class
+        // (`crate::state::protected_resource_outside_web_acl_region`).
+        if crate::state::protected_resource_outside_web_acl_region(
+            &input.web_acl_arn,
+            &input.resource_arn,
+        ) {
+            crate::state::audit(
+                "AssociateWebACL",
+                "",
+                "",
+                "",
+                "WAFInvalidParameterException",
+            );
+            return Err(AssociateWebACLErrorModeled::WAFInvalidParameterException(
+                crate::state::invalid_arn_exception(&input.resource_arn),
+            )
+            .into());
+        }
+
         // A protected resource belongs to another service, so WAF asks THAT service
         // for it before it writes a binding against it
         // (`crate::service::protected_resources`) — a web ACL cannot be put in front
@@ -273,9 +303,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a property of the KIND of resource the ARN names rather than of this
         // call, so it is read off the catalogued form
         // ([`crate::state::AbsentResource`]): a load balancer ARN that names no load
-        // balancer is the terminal "your resource doesn't exist" refusal, while the
-        // other kinds carry the propagation-aware "couldn't retrieve the resource,
-        // retry" one. Asked with no store guard held, since the hop awaits.
+        // balancer, like a stage ARN that names no stage, is the terminal "your
+        // resource doesn't exist" refusal, while the other kinds carry the
+        // propagation-aware "couldn't retrieve the resource, retry" one. Asked with no
+        // store guard held, since the hop awaits.
         if crate::service::protected_resources::retrieved(ctx, &input.resource_arn)
             .await
             .is_absent()

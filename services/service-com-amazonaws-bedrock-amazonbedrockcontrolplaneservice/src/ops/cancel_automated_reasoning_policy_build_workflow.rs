@@ -151,6 +151,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // A build runs on the policy's DRAFT, so the ARN this operation takes is the policy's
+        // own: the `:<version>` suffix `AutomatedReasoningPolicyArn` also admits names a
+        // frozen snapshot, which holds no build workflow to stop. It is refused as the
+        // unsupported identifier it is, ahead of resolving the workflow, so a caller that sent
+        // one is told to drop it rather than told its workflow does not exist
+        // ([`crate::state::policy_arn_carries_version_message`]).
+        if crate::state::policy_arn_carries_version(&input.policy_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::policy_arn_carries_version_message(&input.policy_arn),
+            ));
+        }
+
         // The pair selects, exactly as `GetAutomatedReasoningPolicyBuildWorkflow` reads
         // it: a workflow is only ever addressed under the policy ARN it was started for,
         // so the same id under another policy names no workflow to cancel. The lookup

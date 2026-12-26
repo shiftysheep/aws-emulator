@@ -38,7 +38,9 @@ const EVENT_TIME_FEATURE: &str = "event_time";
 
 /// The event time the seeded records carry. Well in the future, so a `TtlDuration` the row
 /// applies does not put the record's `ExpiresAt` in the past, which would evict it before
-/// the row reads it back.
+/// the row reads it back. An ISO-8601 string, the spelling a `String` event-time feature
+/// takes ("String: EventTime feature values must be an ISO-8601 string",
+/// `EventTimeFeatureName`), which is the type [`create_group`] declares that feature with.
 const EVENT_TIME: &str = "2035-01-01T00:00:00Z";
 
 /// How the data plane states an update that itself specifies a `TtlDuration` but carries no
@@ -61,7 +63,7 @@ async fn create_group(router: &MultiServiceRouter, name: &str, online_store: Val
             "EventTimeFeatureName": EVENT_TIME_FEATURE,
             "FeatureDefinitions": [
                 { "FeatureName": IDENTIFIER_FEATURE, "FeatureType": "String" },
-                { "FeatureName": EVENT_TIME_FEATURE, "FeatureType": "Fractional" },
+                { "FeatureName": EVENT_TIME_FEATURE, "FeatureType": "String" },
                 { "FeatureName": "feature_a", "FeatureType": "String" }
             ],
             "OnlineStoreConfig": online_store

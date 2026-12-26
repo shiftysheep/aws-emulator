@@ -298,7 +298,10 @@ fn template_of(row: &Row) -> String {
 /// `GetHealthCheck` over Amazon Route 53's own restXml wire, signed the way a client's SDK
 /// signs it: the HTTP status and the XML body, so a check that is NOT there is read as the
 /// refusal that service answers rather than as an absence this suite assumed.
-async fn get_health_check(router: &MultiServiceRouter, id: &str) -> (u16, String) {
+///
+/// `pub(crate)` so a sibling suite reads a stack's health check back through the SAME call
+/// rather than growing a second copy of it.
+pub(crate) async fn get_health_check(router: &MultiServiceRouter, id: &str) -> (u16, String) {
     let request = http::Request::builder()
         .method("GET")
         .uri(format!("https://route53.amazonaws.com/2013-04-01/healthcheck/{id}"))

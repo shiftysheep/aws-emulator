@@ -15,14 +15,13 @@
 //! this call asks for an action on the cluster its `ClusterArn` names, decided on
 //! the ARN as submitted ([`crate::state::authorization`]).
 //!
-//! The PAGE SIZE is read off this request's own parts, because a page size this
-//! listing does not serve as asked is taken off the request line the modelled walk
-//! reads ([`crate::service::page_size_order`]) — that walk would range-check the
-//! member ahead of this handler, and in the service's generic wording. A page size
-//! the listing does not serve is a fact of the REQUEST alone, so it is answered
-//! before anything the request names is resolved, stating the interval the member
-//! declares; the zero that names no page at all is served as though the request had
-//! bound no page size ([`crate::state::SubmittedPageSize`]).
+//! The PAGE SIZE is not read here at all: a page size this listing does not serve is
+//! answered ahead of the modelled walk ([`crate::service::page_size_order`]), which
+//! would otherwise range-check the member in the service's generic wording. It is a
+//! fact of the REQUEST alone, so it is answered before anything the request names is
+//! resolved, stating the interval the member declares
+//! ([`crate::state::PageSizeAdmission`]); what reaches this handler is a page size
+//! inside that interval, or none at all.
 //!
 //! What an absence NAMES is the resource the findings were asked for: an assessment's
 //! ARN carries its cluster's own resource id, so a cluster this endpoint does not
@@ -289,22 +288,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(DEFAULT_FINDINGS_RESULTS as usize)
             .clamp(1, MAX_FINDINGS_RESULTS as usize);
 
-        // Read from the request as the CALLER wrote it, because a page size this
-        // listing does not serve as asked is taken off the request line the modelled
-        // walk reads ([`crate::service::page_size_order`]) so that it is answered
-        // here instead. A page size the listing does not serve is a fact of the
-        // REQUEST, so it is answered before anything the request names is resolved;
-        // the zero that names no page at all is served as though no page size had
-        // been bound, which is the default `page_size` above.
-        if let Some(reason) = crate::state::submitted_page_size(
-            ctx.parts().uri.query(),
-            Self::INPUT_SCHEMA,
-        )
-        .refusal()
-        {
-            return Err(page_size_refused(reason));
-        }
-
         let now = std::time::SystemTime::now();
         let mut state = state.lock();
         // The CLUSTER the call is scoped to is resolved first: it is what the URI
@@ -378,16 +361,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
-}
-
-/// Refuse the request with the modelled `BadRequestException` naming the page-size
-/// member and stating `reason`.
-fn page_size_refused(reason: &str) -> ListAssessmentFindingsError {
-    ListAssessmentFindingsErrorModeled::BadRequestException(BadRequestException {
-        invalid_parameter: Some(crate::state::MAX_RESULTS_MEMBER.to_string()),
-        message: Some(reason.to_string()),
-    })
-    .into()
 }
 
 /// The refusal this listing answers for a resource it holds no findings under: the

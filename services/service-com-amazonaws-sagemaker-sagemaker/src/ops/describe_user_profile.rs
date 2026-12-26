@@ -196,11 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_modified_time: Some(crate::state::timestamp(profile.last_modified_time)),
             single_sign_on_user_identifier: profile.single_sign_on_user_identifier.clone(),
             single_sign_on_user_value: profile.single_sign_on_user_value.clone(),
-            // The settings the profile CARRIES, as the write path resolved them
-            // (`crate::state::resolved_user_profile_settings`): what the create or the last
-            // update sent, plus the member the service answers for a profile that stated
-            // none.
-            user_settings: Some(profile.user_settings.clone()),
+            // The settings the profile CARRIES: exactly the collection the create or the
+            // last update stored, and NO member at all for a profile no write ever gave
+            // settings — `UserSettings` is an optional, caller-supplied input the model gives
+            // no default, so its absence is what the service reports when nobody set it.
+            user_settings: profile.user_settings.clone(),
             // The user's own POSIX identity in the domain's EFS volume, allocated by the
             // create out of that domain's counter (`crate::state::home_efs`) — the uid that
             // owns this user's files, which is what ownership, quota and audit tooling

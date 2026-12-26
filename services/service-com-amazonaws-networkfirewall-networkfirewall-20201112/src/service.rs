@@ -69,7 +69,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -80,7 +80,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// firewalls, their policies and their rule groups are this service's records, and the
     /// component that CARRIES a packet to an endpoint named as a route target reads the verdict
     /// out of that register rather than holding a copy of the rules.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::packet_inspection::register_as_the_endpoint_packet_filter(&*engine);
         Self {
             entry: crate::ServiceDefinition::new(engine),

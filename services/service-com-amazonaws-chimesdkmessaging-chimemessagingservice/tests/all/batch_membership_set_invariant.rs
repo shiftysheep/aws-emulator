@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for ONE invariant of the batch membership add
-//! (`BatchCreateChannelMembership`): a channel's membership set holds at most one membership
-//! per member.
+//! End-to-end tests for ONE invariant of the membership adds — the batch
+//! (`BatchCreateChannelMembership`) and the single-member one
+//! (`CreateChannelMembership`), which reach the same membership write: a channel's
+//! membership set holds at most one membership per member, and an accepted add states what
+//! that membership is.
 //!
 //! Every case drives real HTTP through the production router — restJson1 request on the wire
 //! in, restJson1 response out — so nothing here can pass by reading a handler's Rust types
@@ -12,16 +14,41 @@
 //!
 //! The sibling suite `batch_channel_membership.rs` pins what a batch writes for members the
 //! channel does not hold yet, and what it reports for members it refuses. This one pins what
-//! a batch does with a member the channel ALREADY holds, over a table spanning how that
+//! a batch does with a member the channel ALREADY holds — one membership, re-stated by the
+//! add, and an answer that agrees with the reads — over a table spanning how that
 //! earlier membership was written (the single-member add, an earlier batch), the
 //! `ChannelMembershipType` it was written with, the type the second batch asks for, who
 //! issues it, both `ChannelMode` values, and where in the list the member the channel holds
 //! sits.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState;
 
 use crate::channel_membership::{Emulator, Reply, APP_INSTANCE, CREATOR, MEMBER};
 use crate::channel_messaging::encode;
+
+/// The instant a case places a stored membership's own last-update at before the add that
+/// re-states it, so the assertion that the add MOVED that stamp cannot be satisfied by a
+/// handler that leaves it where it was. No operation of the API writes the stamp directly and
+/// a test must not wait for a clock, so seeding it is what tells a write that stamped the
+/// membership from one that did not.
+const SEEDED_LAST_UPDATE_MILLIS: i64 = 1_700_000_000_000;
+
+/// Place the stored membership of `member` on `channel` at [`SEEDED_LAST_UPDATE_MILLIS`] —
+/// the store the service would hold had that membership last been written then.
+fn seed_membership_last_update(emulator: &Emulator, case: &str, channel: &str, member: &str) {
+    let store = emulator
+        .engine()
+        .state::<ComAmazonawsChimesdkmessagingChimemessagingserviceState>();
+    let mut store = store.lock();
+    let record = store
+        .channels
+        .get_mut(channel)
+        .unwrap_or_else(|| panic!("case {case:?}: the channel under test must be stored"))
+        .membership_mut(member)
+        .unwrap_or_else(|| panic!("case {case:?}: the membership under test must be stored"));
+    record.last_updated_millis = SEEDED_LAST_UPDATE_MILLIS;
+}
 
 /// The ARN of the `AppInstanceUser` numbered `index`, so each row of a table names its own
 /// member and no row can be satisfied by another row's write.
@@ -190,11 +217,12 @@ struct Row {
     position: usize,
 }
 
-/// RULE: a channel's membership set holds at most ONE membership per member, so a batch add
-/// that names a member the channel already holds leaves that membership exactly as the
-/// earlier add wrote it — the same `Type`, the same `InvitedBy` and the same timestamps — and
-/// the channel gains no second entry for that member, while every other member the same call
-/// names is added under the type the call asked for.
+/// RULE: a channel's membership set holds at most ONE membership per member, and an accepted
+/// add STATES that membership: a batch that names a member the channel already holds leaves
+/// it with a single entry whose `Type` and `InvitedBy` are the ones this call named — what
+/// the call's own answer reports and what `DescribeChannelMembership` and the
+/// `ListChannelMemberships` type views report from then on — while the membership keeps what
+/// belongs to the member rather than to the add, the instant it was created.
 ///
 /// The rows span how the earlier membership was written (the single-member add, an earlier
 /// batch), the `ChannelMembershipType` it carries, the type the second batch asks for (both
@@ -202,7 +230,7 @@ struct Row {
 /// member), both `ChannelMode` values, and where in the list the member the channel already
 /// holds sits (alone, first, middle, last).
 #[tokio::test]
-async fn a_member_the_channel_already_holds_keeps_the_membership_it_has() {
+async fn a_member_the_channel_already_holds_keeps_one_membership_stating_this_add() {
     let emulator = Emulator::new();
 
     let rows = [
@@ -300,6 +328,10 @@ async fn a_member_the_channel_already_holds_keeps_the_membership_it_has() {
             seeded.body
         );
         let before = membership(&emulator, &channel_arn, &held, case).await;
+        // The stored membership's own last-update is placed in the past, so the assertion
+        // below that the add MOVED it cannot be satisfied by a write that left it alone: a
+        // membership starts with its creation instant in both stamps.
+        seed_membership_last_update(&emulator, case, &channel_arn, &held);
 
         // The second batch names the member the channel holds at the row's position, among
         // members it does not hold yet.
@@ -323,6 +355,7 @@ async fn a_member_the_channel_already_holds_keeps_the_membership_it_has() {
         // The batch answers for every member it names, and a member the channel already
         // holds is not a refusal: it is a member of the channel when the call returns, the
         // same answer the single-member add gives for a member it already holds.
+        let requested_type = row.requested_type.unwrap_or("DEFAULT");
         let actual = reported_members(&reply, case);
         assert_eq!(
             actual, members,
@@ -335,8 +368,24 @@ async fn a_member_the_channel_already_holds_keeps_the_membership_it_has() {
             "case {case:?}: expected no refused member, got {actual:?}"
         );
 
-        // The membership the channel already held is untouched: the type it was written
-        // with, the caller that invited it, and both of its timestamps.
+        // The answer states the membership, not the request: the type and the inviter it
+        // reports for the batch are the ones the memberships it wrote now carry.
+        let batch_memberships = &reply.body["BatchChannelMemberships"];
+        let actual = (
+            batch_memberships["Type"].as_str().unwrap_or_default(),
+            batch_memberships["InvitedBy"]["Arn"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        assert_eq!(
+            actual,
+            (requested_type, row.second_bearer),
+            "case {case:?}: expected the answer to report the type and inviter the batch \
+             wrote, got {actual:?} ({batch_memberships:?})"
+        );
+
+        // The membership the channel already held is the ONE record this add re-stated: the
+        // type and the inviter the call named, read back through the per-membership read.
         let after = membership(&emulator, &channel_arn, &held, case).await;
         let actual = (
             after["Type"].as_str().unwrap_or_default(),
@@ -344,40 +393,55 @@ async fn a_member_the_channel_already_holds_keeps_the_membership_it_has() {
         );
         assert_eq!(
             actual,
-            (row.existing_type, row.seed_bearer),
-            "case {case:?}: expected the held membership to keep its type and inviter, got \
-             {actual:?} ({after:?})"
+            (requested_type, row.second_bearer),
+            "case {case:?}: expected the held membership to state this add's type and \
+             inviter, got {actual:?} ({after:?})"
         );
+        // What belongs to the member rather than to the add: the instant the membership was
+        // created, which no later add moves. The membership carries both timestamps to begin
+        // with, so comparing them cannot be satisfied by two absent values.
         for field in ["CreatedTimestamp", "LastUpdatedTimestamp"] {
-            // The membership carries both timestamps to begin with, so comparing them
-            // cannot be satisfied by two absent values.
             assert!(
-                before[field].is_number(),
-                "case {case:?}: expected the held membership to carry {field}, got {:?}",
-                before
-            );
-            assert_eq!(
-                after[field], before[field],
-                "case {case:?}: expected {field} unchanged at {:?}, got {:?}",
-                before[field], after[field]
+                before[field].is_number() && after[field].is_number(),
+                "case {case:?}: expected the held membership to carry {field}, got {:?} then \
+                 {:?}",
+                before,
+                after
             );
         }
+        assert_eq!(
+            after["CreatedTimestamp"], before["CreatedTimestamp"],
+            "case {case:?}: expected CreatedTimestamp unchanged at {:?}, got {:?}",
+            before["CreatedTimestamp"], after["CreatedTimestamp"]
+        );
+        // And what belongs to the ADD: the membership was last written by this call, so its
+        // last-update moved off the instant seeded above.
+        let (updated, seeded_instant) = (
+            after["LastUpdatedTimestamp"].as_f64().unwrap_or_default(),
+            // The wire carries the stamp as epoch SECONDS with a fractional part, which is how
+            // the service renders the milliseconds it stores.
+            SEEDED_LAST_UPDATE_MILLIS as f64 / 1000.0,
+        );
+        assert!(
+            updated > seeded_instant,
+            "case {case:?}: expected the add to move the membership's last update off \
+             {seeded_instant}, got {updated}"
+        );
 
         // ONE membership per member: the held member has exactly one entry, in the view of
-        // the type it was written with, and none in the other view — whatever the second
-        // batch asked for.
-        let other_type = if row.existing_type == "DEFAULT" {
+        // the type this add stated, and none in the other view — whichever type it was
+        // written with before.
+        let other_type = if requested_type == "DEFAULT" {
             "HIDDEN"
         } else {
             "DEFAULT"
         };
-        let listed = listed_members(&emulator, &channel_arn, row.existing_type, case).await;
-        let actual = listed.iter().filter(|member| **member == held).count();
+        let stated = listed_members(&emulator, &channel_arn, requested_type, case).await;
+        let actual = stated.iter().filter(|member| **member == held).count();
         assert_eq!(
             actual, 1,
-            "case {case:?}: expected exactly one {} entry for {held:?}, got {actual} in \
-             {listed:?}",
-            row.existing_type
+            "case {case:?}: expected exactly one {requested_type} entry for {held:?}, got \
+             {actual} in {stated:?}"
         );
         let listed = listed_members(&emulator, &channel_arn, other_type, case).await;
         let actual = listed.iter().filter(|member| **member == held).count();
@@ -389,13 +453,120 @@ async fn a_member_the_channel_already_holds_keeps_the_membership_it_has() {
 
         // The call still did its other work: every member the channel did not hold is a
         // member now, under the type the call asked for.
-        let requested_type = row.requested_type.unwrap_or("DEFAULT");
-        let listed = listed_members(&emulator, &channel_arn, requested_type, case).await;
         for added in members.iter().filter(|member| **member != held) {
             assert!(
-                listed.contains(added),
-                "case {case:?}: expected {added:?} in the {requested_type} view, got {listed:?}"
+                stated.contains(added),
+                "case {case:?}: expected {added:?} in the {requested_type} view, got {stated:?}"
             );
         }
+    }
+}
+
+/// RULE: the SINGLE-member add states the membership the same way, because both adds reach
+/// the one membership write: a member the channel already holds keeps its one membership and
+/// that membership carries the `Type` and the inviter the accepted add named, so the type
+/// view that lists the member is the one this add asked for and the other view lists it not
+/// at all.
+///
+/// The rows span every pair of `ChannelMembershipType` the model declares
+/// (`smithy_query(query="shape", shape="ChannelMembershipType")`: `DEFAULT`, `HIDDEN`) — the
+/// type the channel already held crossed with the type the second add asks for — and both
+/// writers of the earlier membership (the single-member add, a batch).
+#[tokio::test]
+async fn the_single_member_add_states_the_membership_of_a_member_the_channel_already_holds() {
+    let emulator = Emulator::new();
+
+    // Every ordered pair of the two modelled types, so a row that re-states the type the
+    // membership already carried is tested beside one that changes it.
+    let rows = [
+        ("DEFAULT then HIDDEN", "DEFAULT", "HIDDEN", false),
+        ("HIDDEN then DEFAULT", "HIDDEN", "DEFAULT", false),
+        ("DEFAULT then DEFAULT", "DEFAULT", "DEFAULT", true),
+        ("HIDDEN then HIDDEN", "HIDDEN", "HIDDEN", true),
+    ];
+
+    for (index, (case, existing_type, requested_type, seeded_by_batch)) in rows.iter().enumerate()
+    {
+        let channel_arn = emulator
+            .channel(
+                &format!("restate-{index}"),
+                &format!("restate-token-{index}"),
+                "RESTRICTED",
+                "PRIVATE",
+            )
+            .await;
+        let held = rejoining_member(500 + index);
+        let seeded = if *seeded_by_batch {
+            batch(
+                &emulator,
+                CREATOR,
+                &channel_arn,
+                std::slice::from_ref(&held),
+                Some(existing_type),
+            )
+            .await
+        } else {
+            add_member(&emulator, CREATOR, &channel_arn, &held, existing_type).await
+        };
+        assert_eq!(
+            seeded.status,
+            if *seeded_by_batch { 200 } else { 201 },
+            "case {case:?}: seeding the membership the channel holds must succeed, got {} {:?}",
+            seeded.status,
+            seeded.body
+        );
+        let before = membership(&emulator, &channel_arn, &held, case).await;
+        // Placed in the past, so the assertion that this add moved the stamp cannot pass
+        // against a write that left it alone.
+        seed_membership_last_update(&emulator, case, &channel_arn, &held);
+
+        let again = add_member(&emulator, CREATOR, &channel_arn, &held, requested_type).await;
+        assert_eq!(
+            again.status, 201,
+            "case {case:?}: CreateChannelMembership for a member the channel holds must \
+             answer 201, got {} {:?}",
+            again.status, again.body
+        );
+
+        let after = membership(&emulator, &channel_arn, &held, case).await;
+        let actual = after["Type"].as_str().unwrap_or_default();
+        assert_eq!(
+            actual, *requested_type,
+            "case {case:?}: expected the membership to state {requested_type}, got {actual:?} \
+             ({after:?})"
+        );
+        assert_eq!(
+            after["CreatedTimestamp"], before["CreatedTimestamp"],
+            "case {case:?}: expected CreatedTimestamp unchanged at {:?}, got {:?}",
+            before["CreatedTimestamp"], after["CreatedTimestamp"]
+        );
+        let updated = after["LastUpdatedTimestamp"].as_f64().unwrap_or_default();
+        let seeded_instant = SEEDED_LAST_UPDATE_MILLIS as f64 / 1000.0;
+        assert!(
+            updated > seeded_instant,
+            "case {case:?}: expected the add to move the membership's last update off \
+             {seeded_instant}, got {updated}"
+        );
+
+        // One entry, in the view of the type the add stated and in no other.
+        let other_type = if *requested_type == "DEFAULT" {
+            "HIDDEN"
+        } else {
+            "DEFAULT"
+        };
+        let listed = listed_members(&emulator, &channel_arn, requested_type, case).await;
+        let actual = listed.iter().filter(|member| **member == held).count();
+        assert_eq!(
+            actual, 1,
+            "case {case:?}: expected exactly one {requested_type} entry for {held:?}, got \
+             {actual} in {listed:?}"
+        );
+        let listed = listed_members(&emulator, &channel_arn, other_type, case).await;
+        let actual = listed.iter().filter(|member| **member == held).count();
+        assert_eq!(
+            actual, 0,
+            "case {case:?}: expected no {other_type} entry for {held:?}, got {actual} in \
+             {listed:?}"
+        );
     }
 }

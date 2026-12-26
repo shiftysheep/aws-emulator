@@ -245,14 +245,32 @@ pub(crate) fn error_code(payload: &Value) -> String {
 /// `Other`, for a refusal no field accounts for).
 pub(crate) const FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
-/// The one sentence this service refuses a read whose scope reaches past the
+/// The sentence this service refuses a read whose scope reaches past the
 /// caller's own account with — the `message` of the 403 `AccessDeniedException`
-/// every organization-scoped reader answers. Entirely fixed text, the same for
-/// whichever data was asked for, so it is named once here and asserted
-/// verbatim by every suite that drives the refusal.
-pub(crate) const ORGANIZATION_VIEW_DENIAL: &str =
-    "Cannot get enrollment statuses for member accounts of the organization. This is because \
-     your account is not the management account of the organization.";
+/// every organization-scoped reader answers. The reason clause is fixed, and the
+/// clause naming the data is the data the REFUSED operation serves, so the
+/// expected body is built here from that operation's own data noun and asserted
+/// by every suite that drives the refusal.
+pub(crate) fn organization_view_denial(data: &str) -> String {
+    format!(
+        "Cannot get {data} for member accounts of the organization. This is because your account \
+         is not the management account of the organization."
+    )
+}
+
+/// The refusal above as the named organization-scoped READER words it: the data
+/// each one serves, as the model names it — the enrollment statuses of
+/// `ListEnrollmentStatuses`, the recommendations of `ListRecommendations`, the
+/// recommendation summaries of `ListRecommendationSummaries`.
+pub(crate) fn organization_view_denial_for(operation: &str) -> String {
+    let data = match operation {
+        "ListEnrollmentStatuses" => "enrollment statuses",
+        "ListRecommendations" => "recommendations",
+        "ListRecommendationSummaries" => "recommendation summaries",
+        other => panic!("case {other:?}: not an organization-scoped reader of this service"),
+    };
+    organization_view_denial(data)
+}
 
 /// The fixed, request-independent summary a refusal whose detail is carried in
 /// `fields` states in `message`.

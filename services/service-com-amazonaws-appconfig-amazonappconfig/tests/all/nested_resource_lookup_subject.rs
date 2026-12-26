@@ -47,7 +47,10 @@ use crate::appconfig_workflow::{
 
 /// The `@length` maximum of `ApplicationId` and `EnvironmentId`, which the model targets at
 /// `Name` (`smithy_query(query="operation",operation="GetEnvironment")`).
-const NAME_MAX_LENGTH: usize = 64;
+///
+/// `pub(crate)` because the delete's own table states the same bound
+/// (`crate::delete_environment_leaf_refusal`), and the two must not drift.
+pub(crate) const NAME_MAX_LENGTH: usize = 64;
 
 /// The `@length` maximum of `ConfigurationProfileId`, which the model targets at `LongName`
 /// (`smithy_query(query="operation",operation="ListHostedConfigurationVersions")`).
@@ -270,7 +273,10 @@ impl ProfileCall {
 /// of the component it settles a deployment through, stating the same sentence followed by
 /// the clause naming that relayed call (`crate::stop_deployment_relayed_not_found`). What
 /// every row shares, and what this asserts, is the sentence.
-fn assert_refused_as(case: &str, operation: &str, answer: &Answer, sentence: &str) {
+///
+/// `pub(crate)` because the delete's own dimensions are tabled beside this one
+/// (`crate::delete_environment_leaf_refusal`) and report a miss the same way.
+pub(crate) fn assert_refused_as(case: &str, operation: &str, answer: &Answer, sentence: &str) {
     assert_eq!(
         answer.status,
         404,

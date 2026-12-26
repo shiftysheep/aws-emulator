@@ -1038,25 +1038,18 @@ impl DatabaseEntry {
         }
     }
 
-    /// The same database as a LISTING of this catalog answers with it: what the single read
-    /// reports ([`Self::to_database`]) without the two identity members the model does not
-    /// declare.
+    /// The same database as a LISTING of this catalog answers with it, which is exactly what
+    /// the single-database read reports ([`Self::to_database`]).
     ///
-    /// RECORDED, per operation: a single-database read answers with the id the catalog assigned
-    /// the database and the catalog it attributes it to beside the modelled definition, while a
-    /// LISTING answers each element with the `Database` the model declares and nothing besides —
-    /// so a client reading a database out of a listing sees the definition, and one that wants
-    /// the catalog's own identity members reads that database. The TABLE listing is recorded the
-    /// other way round — every element of a `GetTables` page carries the identity its
-    /// single-table read does ([`TableEntry::to_table`], pinned by
-    /// `tests/all/catalog_projections.rs`) — so the two listings are what each operation's own
-    /// recording shows, and neither is derived from the other.
+    /// A listing answers each element with the projection that element's own read answers —
+    /// the catalog's attribution of the resource travels with the resource and not with the
+    /// call that returned it, so the id the catalog assigned the database and the catalog it
+    /// attributes the database to are carried wherever a database is returned. The TABLE
+    /// listing is the same ([`TableEntry::to_table`], pinned by
+    /// `tests/all/catalog_projections.rs`), so a client correlating a resource across Lake
+    /// Formation and Athena has the same keys to work from whichever call answered it.
     pub fn to_listed_database(&self) -> Database {
-        Database {
-            catalog_identifier: None,
-            database_id: None,
-            ..self.to_database()
-        }
+        self.to_database()
     }
 
     /// Overwrite this database's definition with the one the client submitted.
@@ -1901,30 +1894,25 @@ impl PartitionDeleteRefusal {
         }
     }
 
-    /// This refusal's wording where the SINGLE-partition delete raises it. See [`messages`]
-    /// for how this crate's refusals are worded.
+    /// This refusal's wording, wherever a DELETE raises it: the single-partition delete's own
+    /// exception and the per-entry detail a batch reports. See [`messages`] for how this
+    /// crate's refusals are worded.
+    ///
+    /// The miss is the DELETE's own sentence ([`messages::PARTITION_NOT_FOUND_ON_DELETE`]),
+    /// not the one a partition READ answers ([`messages::PARTITION_NOT_FOUND`]): Glue words
+    /// the absence per operation, so deleting a partition twice and reading a deleted one say
+    /// different things. A refusal of the value list ITSELF is the same invalid input wherever
+    /// it is reported.
     pub fn message(self) -> String {
         match self {
-            Self::NotFound => messages::PARTITION_NOT_FOUND.to_string(),
-            Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
-        }
-    }
-
-    /// This refusal's wording where a BATCH reports it per item, which for the miss is a
-    /// sentence of its own ([`messages::BATCH_PARTITION_NOT_FOUND`]): the batch surface and
-    /// the single-partition delete are recorded independently, so each answers the words its
-    /// own surface answers. A refusal of the value list ITSELF is the same invalid input
-    /// wherever it is reported.
-    pub fn batch_entry_message(self) -> String {
-        match self {
-            Self::NotFound => messages::BATCH_PARTITION_NOT_FOUND.to_string(),
+            Self::NotFound => messages::PARTITION_NOT_FOUND_ON_DELETE.to_string(),
             Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
         }
     }
 
     /// This refusal as the per-item error shape a batch reports it in.
     pub fn to_error_detail(self) -> ErrorDetail {
-        catalog_error_detail(self.error_code(), self.batch_entry_message())
+        catalog_error_detail(self.error_code(), self.message())
     }
 }
 
@@ -2135,6 +2123,20 @@ impl TableEntry {
                 .get(ICEBERG_TABLE_TYPE_PARAMETER)
                 .is_some_and(|table_type| table_type.eq_ignore_ascii_case(ICEBERG_TABLE_TYPE))
         })
+    }
+
+    /// The open table FORMAT this table declares, read off the parameter a table's format is
+    /// declared in ([`ICEBERG_TABLE_TYPE_PARAMETER`]) — `None` for a table that declares none,
+    /// which is every plain Hive table.
+    ///
+    /// The value is reported as it is STORED, whichever write put it there, because it is what
+    /// a client reading the table's parameters sees: a refusal that states the format a table
+    /// declares ([`super::messages::not_an_iceberg_table`]) states exactly that value.
+    pub fn declared_table_format(&self) -> Option<&str> {
+        self.parameters
+            .as_ref()?
+            .get(ICEBERG_TABLE_TYPE_PARAMETER)
+            .map(String::as_str)
     }
 
     /// The location of this table's current Iceberg metadata file, from the parameter an

@@ -9,12 +9,14 @@
 //!
 //! The rule these cases pin, for every resource this service can delete: a delete REMOVES the
 //! record from the store, so every later read of it reports the modelled
-//! `ResourceNotFoundException`, and a delete addressed at a record the store does not hold
-//! reports that same not-found rather than a success. Around that rule:
+//! `ResourceNotFoundException`. What a delete addressed at a record the store no longer holds
+//! answers is the operation's own: the control-tree and framework deletes, whose output reports
+//! nothing about what they removed, answer that same empty success, while a delete that reports
+//! on the record it removed answers the modelled not-found. Around that rule:
 //!
-//! * deleting a resource takes what it held with it — an environment its projects, frameworks
-//!   and their control groups, a published framework version its control groups — and leaves
-//!   every sibling resource readable;
+//! * deleting a resource takes what it held with it — an environment its frameworks and their
+//!   control groups, a published framework version its control groups — and leaves every
+//!   sibling resource readable;
 //! * the name and the portal domain a deleted environment claimed are free again;
 //! * a framework version still in `PENDING` status must be empty before it is deleted, and the
 //!   refused delete changes nothing.
@@ -79,7 +81,22 @@ impl Resource {
             Self::Environment => state::environment_not_found_message(environment),
             Self::Project => state::project_not_found_message(PROJECT),
             Self::Framework => state::framework_not_found_message(FRAMEWORK),
-            Self::ControlGroup => state::control_group_not_found_message(CONTROL_ID),
+            Self::ControlGroup => state::control_group_not_found_message(FRAMEWORK, CONTROL_ID),
+        }
+    }
+
+    /// Whether the delete repeated on the record that is already gone is SERVED rather than
+    /// answered as a not-found.
+    ///
+    /// It is served where the operation reports nothing about what it removed, so the empty
+    /// success states the state the repeat leaves behind. `DeleteProject` reports on the record
+    /// it removed (`DeleteProjectOutput$message` is "A human-readable confirmation message
+    /// describing the deletion result"), which it can only word about a project it did remove,
+    /// and `DeleteEnvironment` is addressed at the root resource the whole request is scoped by.
+    fn repeat_is_served(self) -> bool {
+        match self {
+            Self::Environment | Self::Project => false,
+            Self::Framework | Self::ControlGroup => true,
         }
     }
 }
@@ -361,9 +378,16 @@ async fn a_delete_removes_the_record_and_every_later_call_about_it_is_not_found(
             NOT_FOUND,
             &expected,
         );
+        let repeated = delete(&emulator, resource, &environment).await;
+        if resource.repeat_is_served() {
+            assert_served(case, "the delete repeated on the record that is gone", &repeated);
+        } else {
+            assert_failure(case, &repeated, 404, NOT_FOUND, &expected);
+        }
+        // Either way the record stays gone: a repeat removes nothing it could report.
         assert_failure(
             case,
-            &delete(&emulator, resource, &environment).await,
+            &read(&emulator, resource, &environment).await,
             404,
             NOT_FOUND,
             &expected,
@@ -398,6 +422,14 @@ async fn a_deleted_environment_takes_what_it_held_and_leaves_its_neighbour_alone
         );
     }
 
+    // A project is the one child an environment's delete does not take with it: it is refused
+    // while one is still there (the rule the `container_delete_preconditions` suite pins), so
+    // the project is deleted first and the environment's delete is then served.
+    assert_served(
+        case,
+        "the project delete",
+        &delete_project(&emulator, &doomed, PROJECT).await,
+    );
     assert_served(
         case,
         "the environment delete",
@@ -540,7 +572,7 @@ async fn a_pending_framework_version_is_deleted_only_once_it_is_empty() {
         &refused,
         409,
         "ConflictException",
-        &state::framework_not_empty_message(FRAMEWORK, VERSION),
+        &state::framework_not_empty_message(),
     );
     assert_served(
         case,
@@ -668,13 +700,15 @@ fn the_fixed_text_of_every_deletion_message_is_pinned() {
         ),
         (
             "a control group its framework version does not hold",
-            state::control_group_not_found_message(CONTROL_ID),
-            format!("Control group not found: {CONTROL_ID}"),
+            state::control_group_not_found_message(FRAMEWORK, CONTROL_ID),
+            format!("Control group not found: {FRAMEWORK}/{CONTROL_ID}"),
         ),
         (
             "a PENDING framework version that is not empty",
-            state::framework_not_empty_message(FRAMEWORK, VERSION),
-            format!("Framework not empty: {FRAMEWORK} version {VERSION}"),
+            state::framework_not_empty_message(),
+            "Framework contains control groups. Delete all control groups before deleting the \
+             framework."
+                .to_string(),
         ),
     ] {
         assert_eq!(

@@ -257,39 +257,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::send_validation`]).
         validate_request(&input)?;
 
-        // Members that select a resource this slice does not own: the multi-region
-        // endpoints they name are kept by operations nobody has written yet. A request that
-        // names one is answered as unwritten, rather than accepted as if the member had not
-        // been sent. Behind the validation above: a request that is malformed is refused for
-        // that whichever of these members it also carries.
-        for (present, member) in [
-            (input.endpoint_id.is_some(), "EndpointId"),
-            (
-                input.configuration_overrides.is_some(),
-                "ConfigurationOverrides",
-            ),
-        ] {
-            if present {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "SendEmail with {member}"
-                )));
-            }
-        }
-
-        // "The List of attachments to include in your email. All recipients will
-        // receive the same attachments": assembling a MIME document that carries them is a
-        // capability this slice does not have, and a request whose attachments SES itself
-        // would carry (checked above) is a valid one — answered as unwritten rather than as
-        // the caller's mistake, exactly as the bulk send answers the same member.
-        if input
-            .content
-            .template
-            .as_ref()
-            .and_then(|template| template.attachments.as_ref())
-            .is_some_and(|attachments| !attachments.is_empty())
-        {
+        // The multi-region endpoint a request may send THROUGH, whose resources are kept by
+        // operations nobody has written yet: a request that names one is answered as unwritten,
+        // rather than accepted as if the member had not been sent. Behind the validation above:
+        // a request that is malformed is refused for that whether or not it also carries this
+        // member.
+        if input.endpoint_id.is_some() {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "SendEmail with template attachments",
+                "SendEmail with EndpointId",
             ));
         }
 
@@ -606,11 +581,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     headers: &parts.headers,
                     text: parts.body.as_deref(),
                     html: parts.html.as_deref(),
+                    // "The List of attachments to include in your email": the files the
+                    // content states, each as the MIME part its own members declare. A raw
+                    // message carries its own parts, and has no document assembled for it at
+                    // all.
+                    attachments: content_attachments(&input.content),
                     composed_at: now,
                 },
             )),
         };
         let sender = from.clone();
+        // Whether this message's recipients' opens and clicks are tracked: what this request's
+        // own `ConfigurationOverrides` states for the message or messages it carries, else the
+        // setting that would otherwise apply to it — the configuration set's, else the account's
+        // ([`crate::state::request_engagement_tracking`]). An override "applies only to the
+        // message or messages in the request that contains it", so it is recorded on the message
+        // and nothing it was resolved against is written.
+        let engagement_tracking = crate::state::request_engagement_tracking(
+            &store,
+            configuration_set_name.as_deref(),
+            input.configuration_overrides.as_ref(),
+        );
         let message = SentMessage {
             message_id: message_id.clone(),
             from: Some(from),
@@ -643,6 +634,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|tag| (tag.name, tag.value))
                 .collect(),
             headers: parts.headers,
+            engagement_tracking,
             sent_at: now,
         };
         // The log keeps its newest `MAX_SENT_MESSAGES` entries. The copy kept here is
@@ -996,6 +988,14 @@ fn validate_request(input: &SendEmailInput) -> Result<(), SendEmailError> {
         crate::state::send_validation::attachments_defect(content_attachments(&input.content))
     {
         return Err(bad_request(defect));
+    }
+
+    // What this emulator ASSEMBLES from those files is work the request sizes, so it is bounded
+    // here, ahead of the assembly ([`crate::state::send_validation::MAX_ATTACHED_BYTES`]).
+    if let Some(beyond) = crate::state::send_validation::attachments_beyond_this_emulator(
+        content_attachments(&input.content),
+    ) {
+        return Err(bad_request(beyond));
     }
 
     // The character set each part of a simple message's text is written in: a part that

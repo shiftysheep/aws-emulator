@@ -1230,7 +1230,8 @@ async fn an_unserved_action_of_this_api_is_answered_as_not_implemented() {
 
 /// The two APIs on this endpoint stay apart: a request on the modelled `/v2/*` path is
 /// served by the modelled operation even when its body would name an `Action`, and a
-/// request on `"/"` naming no action is not claimed by this surface at all.
+/// request on `"/"` is this API's — this API's own refusal included — even when it names
+/// no action at all.
 #[tokio::test]
 async fn the_two_apis_on_this_endpoint_stay_apart() {
     let router = emulator();
@@ -1242,21 +1243,21 @@ async fn the_two_apis_on_this_endpoint_stay_apart() {
         "case the modelled path: ListExports must still be served there, got {listed:?}"
     );
 
-    // A root-path request naming no action is none of this API's business: it is left to
-    // the framework, which answers this service's OWN protocol refusal — restJson1's
-    // "not implemented" for a route the model does not bind — rather than a 2009-04-15
-    // document.
-    let (status, body) = query(&router, &[("Version", API_VERSION)]).await;
-    assert!(
-        !body.contains(SDB_NAMESPACE),
-        "case a root-path request naming no action: this API must not claim it, got \
-         {status} with {body}"
-    );
+    // A root-path request is this API's wire, so a request that names no action is this
+    // API's own `MissingAction` in this API's own error document — never the modelled
+    // surface's restJson1 refusal of a route the model does not bind, which a client of
+    // this wire cannot parse at all. The span of that rule is
+    // `sdb_action_less_request.rs`; this row is the boundary between the two APIs.
+    let (status, code, message) = refused(&router, &[("Version", API_VERSION)]).await;
     assert_eq!(
-        (status, body.contains("NotImplemented")),
-        (501, true),
-        "case a root-path request naming no action: expected this service's own restJson1 \
-         routing refusal, got {status} with {body}"
+        (status, code.as_str(), message.as_str()),
+        (
+            400,
+            "MissingAction",
+            "No action was supplied with this request."
+        ),
+        "case a root-path request naming no action: expected this API's own MissingAction, \
+         got ({status}, {code}, {message})"
     );
 }
 
@@ -1270,9 +1271,10 @@ struct StatedCase<'a> {
 }
 
 /// A request whose routing key NAMES this endpoint is this endpoint's however it spells its
-/// action: this endpoint carries this API beside the modelled `/v2/*` operations, so an
-/// action neither of them has is this API's own `InvalidAction` to state, and a version no
-/// Amazon SimpleDB API declares is its own `NoSuchVersion` — never the framework's refusal
+/// action — or whether it spells one at all: this endpoint carries this API beside the
+/// modelled `/v2/*` operations, so an action neither of them has is this API's own
+/// `InvalidAction` to state, a request naming none is its own `MissingAction`, and a version
+/// no Amazon SimpleDB API declares is its own `NoSuchVersion` — never the framework's refusal
 /// of a route the model does not bind.
 ///
 /// One row per way such a request can state an action and a version. (Which requests this
@@ -1320,6 +1322,12 @@ async fn a_request_that_names_this_endpoint_reaches_this_api() {
             parameters: vec![("Action", "Select")],
             status: 501,
             code: "NotImplemented",
+        },
+        StatedCase {
+            case: "no action at all, under this API's version",
+            parameters: vec![("Version", API_VERSION)],
+            status: 400,
+            code: "MissingAction",
         },
     ];
 

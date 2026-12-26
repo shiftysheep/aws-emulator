@@ -51,8 +51,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    cluster_with_capacity, list, ok, refusal, register_definition, service, string, ACCOUNT,
-    SIGNED_REGION,
+    cluster_with_capacity, create_cluster, list, ok, refusal, register_definition, service,
+    string, ACCOUNT, SIGNED_REGION,
 };
 
 /// The cluster every service below is created in.
@@ -1175,4 +1175,115 @@ async fn a_well_formed_arn_that_names_no_rollout_is_not_a_syntax_refusal() {
         ("ClusterNotFoundException", "Cluster not found."),
         "case {case:?}: expected the missing-cluster refusal, got {code} with {message:?}"
     );
+}
+
+/// The `hookId`'s own FORM is read BEFORE the hooks the rollout holds are looked at at all, so
+/// the sentence naming that form stands on a rollout holding NO lifecycle hook — an ordinary
+/// rolling update, which pauses at nothing — exactly as it stands on one waiting at a hook.
+///
+/// `ContinueServiceDeployment$hookId` is "the ID of the paused lifecycle hook to act on. You can
+/// find the hookId by calling DescribeServiceDeployments and inspecting the lifecycleHookDetails
+/// field of the service deployment": the value is an identifier this API HANDS OUT, so a value
+/// written in no form it hands one out in is the id of no hook of any rollout and is refused for
+/// its spelling, whereas a value written in that form is an identity and is answered about the
+/// hooks this call can act on — of which such a rollout has none.
+///
+/// The rows span the two sides of that reading over one rollout that holds no hook: the forms
+/// outside the minted one, which earn the form sentence, and the forms inside it, which earn the
+/// one sentence that covers a `hookId` naming none of the hooks the call can act on.
+#[tokio::test]
+async fn the_hook_id_form_is_read_before_the_hooks_a_rollout_holds() {
+    let case = "a rollout holding no lifecycle hook";
+    let router = service();
+    // An EMPTY cluster: the rollout of an `EC2` service has nothing to place its task on, so it
+    // stays under way and the refusals below are about the `hookId` rather than about a rollout
+    // that has reached one of its end states.
+    create_cluster(&router, CLUSTER, case).await;
+    let definition = register_definition(&router, "nohooks", case).await;
+    let body = ok(
+        &router,
+        "CreateService",
+        json!({
+            "cluster": CLUSTER,
+            "serviceName": "unhooked",
+            "taskDefinition": definition,
+            "desiredCount": 1,
+            "launchType": "EC2",
+            "schedulingStrategy": "REPLICA",
+        }),
+        case,
+    )
+    .await;
+    let arn = string(&body["service"], "currentServiceDeployment", case);
+
+    let deployment = describe_deployment(&router, &arn, case).await;
+    let status = string(&deployment, "status", case);
+    assert!(
+        ONGOING.contains(&status.as_str()),
+        "case {case:?}: expected a rollout still under way out of {ONGOING:?}, got {status:?} \
+         in {deployment}"
+    );
+    assert!(
+        list(&deployment, "lifecycleHookDetails", case).is_empty(),
+        "case {case:?}: expected a rollout holding no lifecycle hook, got {deployment}"
+    );
+
+    for (row, hook_id, expected) in [
+        ("no segment of the form at all", "not-a-paused-hook", HOOK_ID_MALFORMED_MESSAGE),
+        (
+            "a hook type the request made up, with an id of its own",
+            "ecs-pause-not-a-real-hook-id",
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        ("an empty hookId", "", HOOK_ID_MALFORMED_MESSAGE),
+        ("only the literal segment", "ecs", HOOK_ID_MALFORMED_MESSAGE),
+        ("no id segment", "ecs-pause", HOOK_ID_MALFORMED_MESSAGE),
+        ("an empty id segment", "ecs-pause-", HOOK_ID_MALFORMED_MESSAGE),
+        (
+            "an empty hook-type segment",
+            "ecs--00000000-0000-0000-0000-00000000ffff",
+            HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        ("the literal segment in upper case", "ECS-pause-0001", HOOK_ID_MALFORMED_MESSAGE),
+        ("another service's prefix", "lambda-pause-0001", HOOK_ID_MALFORMED_MESSAGE),
+        ("underscores for the separators", "ecs_pause_0001", HOOK_ID_MALFORMED_MESSAGE),
+        // INSIDE the form: an identity, so what is left to say is that it names none of the
+        // hooks this call can act on — which is every hook, since this rollout holds none.
+        (
+            "a well-formed id of a PAUSE hook",
+            "ecs-pause-00000000-0000-0000-0000-00000000ffff",
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "a well-formed id of another hook type",
+            "ecs-aws_lambda-00000000-0000-0000-0000-00000000ffff",
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "a well-formed id whose identifier is an unbroken token",
+            "ecs-pause-5c1d0e7ab49f2630d8ac4b19e7f05c2db836a7e41d9",
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+    ] {
+        let case = format!("{case}: {row}");
+        let (code, message) = refused_continue(&router, &arn, hook_id, &case).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, expected),
+            "case {case:?}: expected {expected:?} for {hook_id:?}, got {code} with {message:?}"
+        );
+        // Neither refusal moves the rollout: it is still the rollout it was, under way and
+        // holding no hook.
+        let after = describe_deployment(&router, &arn, &case).await;
+        let status = string(&after, "status", &case);
+        assert!(
+            ONGOING.contains(&status.as_str()),
+            "case {case:?}: expected the refused call to leave the rollout under way, got \
+             {status:?} in {after}"
+        );
+        assert!(
+            list(&after, "lifecycleHookDetails", &case).is_empty(),
+            "case {case:?}: expected the refused call to write no lifecycle hook, got {after}"
+        );
+    }
 }

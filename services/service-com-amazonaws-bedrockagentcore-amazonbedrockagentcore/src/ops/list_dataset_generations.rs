@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDatasetGenerations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDatasetGenerations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the generations of ONE dataset, read off this service's generation plane
+//! ([`crate::state::dataset_generations`]): the records `StartDatasetGeneration` wrote and
+//! `DeleteDatasetGeneration` has not removed, newest first, as the summaries a listing
+//! reports.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDatasetGenerations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A REPORTING operation: it writes nothing. Each summary's `status` and `completedAt` follow
+//! from the instant its generation was started, so a page states the transitions that were
+//! already due at the instant it was read.
+//!
+//! A generation is a resource OF the dataset the path names, so the DATASET is resolved first,
+//! against the component that owns datasets: a `datasetId` the account holds no dataset under is
+//! the modelled 404 rather than an empty page.
 //!
 //! ## Shape of an operation
 //!
@@ -98,6 +101,20 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The list this operation's `nextToken` belongs to, so a token minted by another paginated
+/// operation does not silently resume this one. The DATASET the page was read over is bound
+/// into the kind ([`crate::state::page_scope`]), so a token issued for one dataset's
+/// generations resumes no other dataset's.
+const PAGE_KIND: &str = "dataset-generations";
+
+/// The page size a request that names no `maxResults` takes: "the default is 20" (source:
+/// smithy_query query="operation" operation="ListDatasetGenerations", member `maxResults`).
+const DEFAULT_MAX_RESULTS: i32 = 20;
+
+/// The largest page this listing serves: `maxResults` is `@range(1..100)`, so 100 is the most
+/// a caller can ask for.
+const MAX_PAGE_RESULTS: i32 = 100;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -171,18 +188,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDatasetGenerations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDatasetGenerationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDatasetGenerations"))
+        // Request metadata is not read by this operation: every member it needs is bound into
+        // `input` by the centralized request walk.
+        let _ = ctx;
+        // One reading of the clock for the whole page, so two summaries cannot report two
+        // readings of the same transition.
+        let now = ::std::time::SystemTime::now();
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDatasetGenerationsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the shared engine does not carry this service's state".to_string()),
+            })
+        })?;
+
+        // The dataset is resolved FIRST, by the component that owns it: a listing addressed to a
+        // dataset the account does not hold is refused about the dataset rather than served as
+        // the empty page a dataset with no generations gets.
+        if !crate::state::generation_dataset_is_held(&*self.engine, &input.dataset_id, now) {
+            return Err(ListDatasetGenerationsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::GENERATION_DATASET_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The page this listing issues a token for is the one it computed over THIS dataset, so
+        // the token is bound to it rather than resuming at an offset into another's list.
+        let page_kind = crate::state::page_scope(PAGE_KIND, &[&input.dataset_id]);
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListDatasetGenerationsErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::evaluation_page_token_message(token),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
+        };
+        // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic total
+        // rather than restating that refusal.
+        let max_results = input
+            .max_results
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, MAX_PAGE_RESULTS) as usize;
+
+        let store = state.lock();
+        let generations = store.dataset_generations_newest_first(&input.dataset_id);
+        // Rendered page-first: only the summaries of this page are built, however many
+        // generations the dataset holds. The page resumes after the GENERATION the token names,
+        // so one started while a walk is in progress shifts none of those it has yet to report.
+        let (dataset_generations, next_token) = crate::state::paginate_with(
+            &generations,
+            &page_kind,
+            cursor.as_ref(),
+            max_results,
+            |generation| generation.generation_id.clone(),
+            |generation| generation.summary(now),
+        );
+
+        Ok(ListDatasetGenerationsOutput {
+            dataset_generations,
+            next_token,
+        })
     }
 }

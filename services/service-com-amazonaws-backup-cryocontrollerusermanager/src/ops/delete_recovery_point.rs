@@ -207,6 +207,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.recovery_point_arn,
         )?;
 
+        // Removing the stored point holds this store's lock; the artefact deletion below does
+        // not, so no lock is held across an await ([`DeleteRecoveryPoint::removed_point`]).
+        self.removed_point(&input, &region, now)?;
+        // A recovery point IS the artefact the service that owns the protected resource created
+        // for the backup, where there is one, so a point that is gone is an artefact that is
+        // gone: it is deleted in that service too, by the same identity question the point was
+        // minted under (`crate::state::delete_ec2_recovery_point`).
+        crate::state::delete_ec2_recovery_point(
+            &*self.engine,
+            ctx.callback(),
+            &input.recovery_point_arn,
+        )
+        .await;
+        Ok(DeleteRecoveryPointOutput)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRecoveryPoint<Eng> {
+    /// Remove the stored recovery point `input` names, or answer why it stays.
+    ///
+    /// Separate from `handle` so this store's lock lives for exactly this call: `handle` awaits
+    /// afterwards, and a guard must not be held across an await. `region` is the Region of the
+    /// call, which the point is resolved within, and `now` the instant it is resolved at.
+    fn removed_point(
+        &self,
+        input: &DeleteRecoveryPointInput,
+        region: &str,
+        now: ::std::time::SystemTime,
+    ) -> Result<(), DeleteRecoveryPointError> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteRecoveryPointErrorModeled::ServiceUnavailableException(
                 ServiceUnavailableException {
@@ -222,12 +251,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // called, and a completed point is one this call can address. The same for
         // the legal holds, so a hold the clock has already placed restrains this
         // delete.
-        store.settle_recovery_points_in(&region, &input.backup_vault_name, now);
+        store.settle_recovery_points_in(region, &input.backup_vault_name, now);
         store.settle_legal_holds(now);
 
         // Resolved BEFORE anything is removed, so a refused request writes nothing.
         let (retained, held) = match store.stored_recovery_point(
-            &region,
+            region,
             &input.backup_vault_name,
             &input.recovery_point_arn,
         ) {
@@ -260,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        store.remove_recovery_point(&region, &input.backup_vault_name, &input.recovery_point_arn);
-        Ok(DeleteRecoveryPointOutput)
+        store.remove_recovery_point(region, &input.backup_vault_name, &input.recovery_point_arn);
+        Ok(())
     }
 }

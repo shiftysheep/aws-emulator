@@ -7,8 +7,8 @@
 //! URI names: the listing of a locale holds exactly the built-ins Amazon Lex publishes for
 //! that locale ([`crate::state::built_in_slot_types_in_locale`]), each reported with the
 //! description published beside its signature, in the order Amazon Lex publishes the
-//! catalogue in — reversed where `sortBy` asks for the descending direction — and paged by
-//! `nextToken`. Nothing of this catalogue belongs to an account, so nothing is read out of or
+//! catalogue in — or ordered by the signature itself where `sortBy` asks for that
+//! ([`crate::state::built_in_slot_types_sorted_by_signature`]) — and paged by `nextToken`. Nothing of this catalogue belongs to an account, so nothing is read out of or
 //! written to this service's store. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -180,13 +180,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `sortBy` carries modelled enums, so schema validation refuses a value outside
-        // either enum before this handler runs: reaching here, the only attribute the
-        // model names is the signature the catalogue is already ordered by, and the order
-        // is the one thing the member decides.
-        let descending = input
+        // either enum before this handler runs: reaching here, the only attribute the model
+        // names is the signature, and the direction it runs in is the one thing the member
+        // decides.
+        let sort_by_signature = input
             .sort_by
             .as_ref()
-            .is_some_and(|sort_by| sort_by.order == crate::state::SORT_ORDERS[1]);
+            .map(|sort_by| sort_by.order == crate::state::SORT_ORDERS[1]);
 
         // `maxResults` is modelled with the range 20..20
         // ([`crate::state::BUILT_INS_PAGE_SIZE`]), so schema validation refuses any other
@@ -198,13 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|size| *size > 0)
             .unwrap_or(crate::state::BUILT_INS_PAGE_SIZE);
 
-        // The catalogue is held in the order Amazon Lex publishes it in, which is the order
-        // the listing serves ascending by the one modelled sort attribute; a descending
-        // listing is that order reversed.
-        let mut page = crate::state::built_in_slot_types_in_locale(&input.locale_id);
-        if descending {
-            page.reverse();
-        }
+        // A request that names no sort is served the catalogue in the order Amazon Lex
+        // publishes it in; one that sorts by the signature is served the signatures in their
+        // own order, ascending or descending as the member asked.
+        let mut page = match sort_by_signature {
+            Some(descending) => crate::state::built_in_slot_types_sorted_by_signature(
+                &input.locale_id,
+                descending,
+            ),
+            None => crate::state::built_in_slot_types_in_locale(&input.locale_id),
+        };
 
         // The cursor a `nextToken` carries is the signature of the first entry of the page
         // it opens, so the remainder is resolved against the same published order whichever

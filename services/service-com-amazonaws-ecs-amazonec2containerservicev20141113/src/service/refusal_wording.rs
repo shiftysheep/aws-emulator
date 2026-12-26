@@ -183,6 +183,39 @@ const FILTER_LAUNCH_TYPES: [&str; 5] = ["EC2", "FARGATE", "EXTERNAL", "FMI", "MA
 /// neither the strategies it does take nor the value the request carried.
 const INVALID_DEPLOYMENT_STRATEGY_MESSAGE: &str = "Invalid deployment configuration strategy.";
 
+/// `ClientException$message` for a Managed Instances provider whose launch template states no
+/// instance profile for the instances Amazon ECS would launch under it.
+///
+/// `InstanceLaunchTemplate$ec2InstanceProfileArn` is "the Amazon Resource Name (ARN) of the
+/// instance profile that Amazon ECS applies to Amazon ECS Managed Instances" — the identity
+/// every instance of the provider runs as, so a provider stating none describes capacity Amazon
+/// ECS could never launch. RECORDED: Amazon ECS refuses that as a request it will not serve at
+/// all (`ClientException`) rather than as one bad parameter, and the WHOLE sentence is fixed
+/// text — it names neither the member nor the value, so a client matches the same sentence
+/// whichever way the profile was left unstated.
+const MANAGED_INSTANCES_PROFILE_REQUIRED_MESSAGE: &str =
+    "Managed Instances capacity provider must specify an instance profile.";
+
+/// `InvalidParameterException$message` for a Managed Instances provider stating no
+/// infrastructure role.
+///
+/// `CreateManagedInstancesProviderConfiguration$infrastructureRoleArn` is "the Amazon Resource
+/// Name (ARN) of the infrastructure role that Amazon ECS uses to manage instances on your
+/// behalf" — the role the provider's whole capacity is managed as. RECORDED: Amazon ECS states
+/// this one as the bad parameter it is, in a fixed sentence naming the member in its own
+/// spelling and carrying nothing of the request.
+const MANAGED_INSTANCES_ROLE_REQUIRED_MESSAGE: &str =
+    "Empty infrastructureRoleArn. Please provide valid input for Managed Instances Provider";
+
+/// The member path a request that states no infrastructure role for its Managed Instances
+/// provider is read as leaving absent ([`InputRead::AbsentMember`]), which names the member by
+/// its trail from the operation's input.
+const MANAGED_INSTANCES_ROLE_MEMBER_PATH: &str = "managedInstancesProvider.infrastructureRoleArn";
+
+/// The same for the instance profile, which the launch template of that provider carries.
+const MANAGED_INSTANCES_PROFILE_MEMBER_PATH: &str =
+    "managedInstancesProvider.instanceLaunchTemplate.ec2InstanceProfileArn";
+
 /// The scheduling strategies a LISTING publishes, in the order it publishes them:
 /// `SchedulingStrategy`'s own declaration order, replicas before daemons, which is the order
 /// the member's doc introduces them in ("REPLICA … DAEMON").
@@ -291,20 +324,23 @@ const INVALID_STOP_TYPE_MESSAGE: &str = "The StopType is invalid.";
 /// request earns no refusal of its own here — which leaves it to the framework's walk and to
 /// the operation exactly as before.
 ///
-/// Four layers, in this order: the refusal a GATEWAY operation publishes for a member it
-/// requires and the request names nothing in ([`gateways`]), the condition the OPERATION words
-/// its own sentence for ([`operation_condition_refusal`]), the condition it answers as a CLIENT
-/// error instead ([`operation_client_refusal`]), and then the one MEMBER rule every
-/// operation that takes it shares — the `cluster` the request names, which has to be one of
-/// the two forms that member documents ([`cluster_reference_refusal`]). The layers are
-/// disjoint: no operation of the gateway surface is keyed in any of the three below it, and no
-/// operation is keyed for the same condition twice.
+/// Five layers, in this order: the refusal a GATEWAY operation publishes for a member it
+/// requires and the request names nothing in ([`gateways`]), the one a MANAGED INSTANCES
+/// provider earns for the capacity it describes
+/// ([`managed_instances_provider_refusal`]), the condition the OPERATION words its own
+/// sentence for ([`operation_condition_refusal`]), the condition it answers as a CLIENT error
+/// instead ([`operation_client_refusal`]), and then the one MEMBER rule every operation that
+/// takes it shares — the `cluster` the request names, which has to be one of the two forms that
+/// member documents ([`cluster_reference_refusal`]). The layers are disjoint: no operation of
+/// the gateway surface is keyed in any of the others, and no operation is keyed for the same
+/// condition twice.
 pub fn operation_worded_refusal(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<WordedRefusal> {
     gateways::gateway_member_refusal(operation, protocol, req)
+        .or_else(|| managed_instances_provider_refusal(operation, protocol, req))
         .or_else(|| {
             operation_condition_refusal(operation, protocol, req)
                 .map(WordedRefusal::invalid_parameter)
@@ -314,6 +350,99 @@ pub fn operation_worded_refusal(
             cluster_reference_refusal(operation, protocol, req)
                 .map(WordedRefusal::invalid_parameter)
         })
+}
+
+/// The refusal a `managedInstancesProvider` Amazon ECS could never launch an instance under
+/// earns, or `None` when the request carries no such provider or describes one Amazon ECS can
+/// manage.
+///
+/// THE RULE: a Managed Instances provider is the capacity Amazon ECS launches and manages
+/// Amazon EC2 instances as, so it has to name both identities that capacity needs — the
+/// infrastructure role Amazon ECS manages the instances AS
+/// ([`MANAGED_INSTANCES_ROLE_REQUIRED_MESSAGE`]) and the instance profile it APPLIES to each
+/// instance ([`MANAGED_INSTANCES_PROFILE_REQUIRED_MESSAGE`]) — and a member that names nothing
+/// states one no more than a member the request leaves out does: an ARN spelling nothing but
+/// whitespace identifies no role and no profile. Amazon ECS's own semantic refusals, each with
+/// the error class and the sentence IT publishes, so a client can tell them from the shape
+/// validation of a member the model happens to require — which is why they are stated here,
+/// before the framework's walk, rather than left to the clause that walk renders from the
+/// member alone.
+///
+/// Both operations that carry such a configuration are held to it. The one difference is the
+/// profile on an UPDATE, whose member is optional because an update that states none leaves the
+/// template's profile as it stands (`InstanceLaunchTemplateUpdate$ec2InstanceProfileArn`),
+/// while a CREATE that states none describes a provider with no instance identity at all.
+fn managed_instances_provider_refusal(
+    operation: &str,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<WordedRefusal> {
+    /// The two identities a provider configuration states, as the request spelled them: the
+    /// infrastructure role, and the instance profile where the request states one at all.
+    type Identities = (String, Option<String>);
+    let stated: Identities = match operation {
+        "CreateCapacityProvider" => match read_input_or_absent::<CreateCapacityProviderInput>(
+            protocol,
+            CREATE_CAPACITY_PROVIDER_INPUT_SCHEMA,
+            req,
+        ) {
+            InputRead::Input(input) => {
+                let provider = input.managed_instances_provider?;
+                (
+                    provider.infrastructure_role_arn,
+                    Some(provider.instance_launch_template.ec2_instance_profile_arn),
+                )
+            }
+            InputRead::AbsentMember(absent) => return absent_identity_refusal(&absent),
+            InputRead::Unreadable => return None,
+        },
+        "UpdateCapacityProvider" => match read_input_or_absent::<UpdateCapacityProviderInput>(
+            protocol,
+            UPDATE_CAPACITY_PROVIDER_INPUT_SCHEMA,
+            req,
+        ) {
+            InputRead::Input(input) => {
+                let provider = input.managed_instances_provider?;
+                (
+                    provider.infrastructure_role_arn,
+                    provider.instance_launch_template.ec2_instance_profile_arn,
+                )
+            }
+            InputRead::AbsentMember(absent) => return absent_identity_refusal(&absent),
+            InputRead::Unreadable => return None,
+        },
+        _ => return None,
+    };
+    let (infrastructure_role, instance_profile) = stated;
+    // The provider's own role first, as the member the configuration itself carries, then the
+    // profile its launch template carries: a request stating neither is refused on the role,
+    // which is the first of the two the caller has to supply.
+    if infrastructure_role.trim().is_empty() {
+        return Some(WordedRefusal::invalid_parameter(
+            MANAGED_INSTANCES_ROLE_REQUIRED_MESSAGE,
+        ));
+    }
+    if instance_profile.is_some_and(|arn| arn.trim().is_empty()) {
+        return Some(WordedRefusal::client(
+            MANAGED_INSTANCES_PROFILE_REQUIRED_MESSAGE,
+        ));
+    }
+    None
+}
+
+/// The same refusal for the member a request LEAVES OUT, named by the trail the read reports
+/// it absent under — and `None` for any other member, whose absence the framework's own walk
+/// states.
+fn absent_identity_refusal(absent: &str) -> Option<WordedRefusal> {
+    match absent {
+        MANAGED_INSTANCES_ROLE_MEMBER_PATH => Some(WordedRefusal::invalid_parameter(
+            MANAGED_INSTANCES_ROLE_REQUIRED_MESSAGE,
+        )),
+        MANAGED_INSTANCES_PROFILE_MEMBER_PATH => Some(WordedRefusal::client(
+            MANAGED_INSTANCES_PROFILE_REQUIRED_MESSAGE,
+        )),
+        _ => None,
+    }
 }
 
 /// The condition the OPERATION answers as a `ClientException` — the sentence it publishes for

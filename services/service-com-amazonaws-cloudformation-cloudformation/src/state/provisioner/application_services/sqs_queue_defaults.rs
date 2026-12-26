@@ -157,14 +157,14 @@ mod tests {
                 None,
             ),
             (
-                "the deduplication scope, a published value set with no documented default",
+                "the deduplication scope, a published value set defaulting to the queue level",
                 "DeduplicationScope",
-                None,
+                Some("queue"),
             ),
             (
-                "the throughput limit, the other published value set",
+                "the throughput limit, the other published value set, defaulting per queue",
                 "FifoThroughputLimit",
-                None,
+                Some("perQueue"),
             ),
             (
                 "the FIFO designator, which only a create may supply",

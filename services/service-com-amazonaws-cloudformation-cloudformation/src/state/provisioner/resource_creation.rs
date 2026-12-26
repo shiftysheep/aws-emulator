@@ -955,6 +955,14 @@ impl Provisioner {
                 )
                 .await
             }
+            // The connection of the EARLIER endpoint of that API publishes the same `Tags`, which
+            // travel on its create the same way.
+            Self::CodeStarConnectionsConnection => {
+                codestarconnections_resources::create_codestarconnections_connection(
+                    ctx, region, resource, propagated,
+                )
+                .await
+            }
             // `AWS::AutoScalingPlans::ScalingPlan` publishes no `Tags` property: a scaling plan
             // is no taggable resource of AWS Auto Scaling, so there is no call a propagated tag
             // could travel on and none is propagated to it.
@@ -2339,6 +2347,17 @@ impl Provisioner {
             Self::ServiceCatalogServiceActionAssociation => {
                 associate_service_catalog_service_action(ctx, region, resource).await
             }
+            // Every one of the four Amazon Transcribe types publishes `Tags`, and every one of
+            // their creates takes the `[{Key, Value}]` list that model's own `Tag` shape
+            // spells, so a resource a stack creates there carries the tags CloudFormation
+            // gives it beside the ones its declaration asks for. Boxed, as the arms that reach
+            // a service through another of this emulator's own are.
+            Self::TranscribeResource(kind) => {
+                Box::pin(create_transcribe_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
         }
     }
 
@@ -2598,6 +2617,11 @@ impl Provisioner {
                 // and its `TagResource` run — so a data store carries the stack's own tags
                 // without the three.
                 | Self::HealthImagingDatastore
+                // Amazon Transcribe refuses a tag key in the reserved namespace on every call
+                // that takes tags — the `Tags` list of each of its creates and its own
+                // `TagResource` alike, in the one check that crate's tag validation makes — so
+                // each of these four resources carries the stack's own tags without the three.
+                | Self::TranscribeResource(_)
         );
         // ...and a type whose registry SCHEMA states that it does not take CloudFormation's own
         // system tags is in the same position for a different reason: a resource type's schema

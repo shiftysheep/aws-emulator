@@ -158,8 +158,9 @@ pub const HOSTED_SAVE_SPAN: Duration = Duration::from_secs(3);
 
 /// How this service words the `ResourceNotFoundException` a payment-intent call is refused
 /// with when the manager holds no intent of that id: the service's own not-found sentence for
-/// the resource that did not resolve ([`super::resource_not_found_message`]), whose only
-/// variable part is the `paymentIntentId` the REQUEST named.
+/// the resource that did not resolve ([`super::resource_not_found_message`]), which for this
+/// resource is FIXED text with no variable part — the id a caller asked about is not echoed
+/// back into it, so the sentence discloses nothing of the request.
 pub fn payment_intent_not_found_message(payment_intent_id: &str) -> String {
     super::resource_not_found_message(super::NotFoundResource::PaymentIntent, payment_intent_id)
 }

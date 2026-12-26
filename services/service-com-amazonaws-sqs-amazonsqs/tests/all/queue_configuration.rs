@@ -914,6 +914,51 @@ async fn a_queue_name_is_accepted_only_in_the_documented_form() {
     );
 }
 
+/// A create that supplies a `QueueName` holding no character at all named NO queue to make, so
+/// the refusal says the name is empty rather than restating the form a name is written in —
+/// there is no name to repair against that form.
+///
+/// The rows span what the rule generalises over: the kind of queue the request asked for (a
+/// standard create and one designating a FIFO queue), and the name forms either side of the rule
+/// — a name that holds only whitespace, or only the FIFO suffix, is a name the request DID
+/// supply and is held to the form, while the empty one is not.
+#[tokio::test]
+async fn a_create_naming_no_queue_at_all_says_the_name_is_empty() {
+    let router = emulator();
+    // The sentence written out here rather than imported, so a drifting constant in the service
+    // cannot make a row pass. RECORDED: this is what a create carrying no name answers.
+    let empty = "Queue name cannot be empty";
+    let form = format!(
+        "Can only include alphanumeric characters, hyphens, or underscores. 1 to \
+         {MAX_QUEUE_NAME_LENGTH} in length"
+    );
+    // (case, name, FIFO queue?, the sentence the refusal must state)
+    let rows: Vec<(&str, &str, bool, &str)> = vec![
+        ("an empty name", "", false, empty),
+        ("an empty name designating FIFO", "", true, empty),
+        ("a name holding one space", " ", false, &form),
+        ("a name that is only the suffix", ".fifo", false, &form),
+    ];
+
+    for (case, name, fifo, expected) in &rows {
+        let attributes = match fifo {
+            true => json!({"FifoQueue": "true"}),
+            false => json!({}),
+        };
+        let (status, parsed) = create(&router, name, &attributes).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&parsed).as_str(),
+                parsed["message"].as_str()
+            ),
+            (400, "InvalidParameterValue", Some(*expected)),
+            "case {case} ({name:?}): expected the sentence that class of refusal carries, got \
+             {status} with {parsed}"
+        );
+    }
+}
+
 /// A `QueueUrl` that IS a queue address and whose queue no state holds is refused as
 /// `QueueDoesNotExist` by every operation that takes one; a url for the right account and
 /// name resolves whatever endpoint it was built against.

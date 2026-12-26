@@ -67,8 +67,13 @@ const LINE_ROWS: &[LineRow] = &[
         carries_none_of: DROPPED_ON_THE_SIXTH_LINE,
     },
     LineRow {
-        label: "emr-7.14.0",
+        label: "emr-7.10.0",
         carries: &[("AmazonCloudWatchAgent", "1.300032.2"), ("Hadoop", "3.4.1")],
+        carries_none_of: DROPPED_ON_THE_SIXTH_LINE,
+    },
+    LineRow {
+        label: "emr-7.14.0",
+        carries: &[("AmazonCloudWatchAgent", "1.300032.2"), ("Hadoop", "3.4.2")],
         carries_none_of: DROPPED_ON_THE_SIXTH_LINE,
     },
     LineRow {

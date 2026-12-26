@@ -28,7 +28,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::ops::types::{
     AMD_SEV_SNP_SPECIFICATION_VALUES, CAPACITY_RESERVATION_PREFERENCE_VALUES,
-    CapacityReservationSpecificationResponse,
+    CapacityReservationSpecificationResponse, OperatorResponse,
     CapacityReservationTargetResponse, CpuOptions, CpuOptionsRequest,
     EbsInstanceBlockDevice, EnclaveOptions, EnclaveOptionsRequest, HOSTNAME_TYPE_VALUES,
     HTTP_TOKENS_STATE_VALUES, HibernationOptions, INSTANCE_AUTO_RECOVERY_STATE_VALUES,
@@ -46,7 +46,7 @@ use crate::scaffolded::Scaffolded;
 use super::{
     AccountInstanceMetadataDefaults, BOOT_MODE_UEFI_PREFERRED, ComAmazonawsEc2Amazonec2State,
     DEFAULT_DISABLE_API_STOP,
-    DEFAULT_SHUTDOWN_BEHAVIOR, HOSTNAME_TYPE_IP_NAME,
+    DEFAULT_SHUTDOWN_BEHAVIOR,
     IMAGE_HYPERVISOR_XEN, IMAGE_ROOT_DEVICE_TYPE_EBS, IMAGE_VIRTUALIZATION_TYPE_HVM,
     IMDS_SUPPORT_V2, ImageSpec, InstanceRecord, InstanceStateName, MAX_METADATA_HOP_LIMIT,
     MIN_METADATA_HOP_LIMIT,
@@ -311,6 +311,18 @@ pub struct InstanceDetail {
     /// `PrivateDnsNameOptionsResponse$EnableResourceNameDnsAAAARecord`, or `None` to follow
     /// the subnet's.
     pub private_dns_aaaa_record: Option<bool>,
+    /// "The service provider that manages the instance" (`Instance$Operator`), for an
+    /// instance ANOTHER AWS service launched and manages on the account's behalf — or `None`
+    /// for one the account launched for itself, which reports [`unmanaged_operator`].
+    ///
+    /// Held with the settings a LAUNCH chose because that is when it is settled: the service
+    /// that launches a managed instance states itself as the operator of it, and nothing of
+    /// the instance's later life moves the answer. What makes such an instance HIDDEN is
+    /// `$HiddenByDefault` on that same answer — "if `true`, the resource is hidden by default
+    /// based on the managed resource visibility settings for the account" — read through
+    /// [`Self::hidden_by_default`], which is what a describe that did not ask for managed
+    /// resources leaves out.
+    pub operator: Option<OperatorResponse>,
 }
 
 impl Default for InstanceDetail {
@@ -348,6 +360,7 @@ impl Default for InstanceDetail {
             private_dns_hostname_type: None,
             private_dns_a_record: None,
             private_dns_aaaa_record: None,
+            operator: None,
         }
     }
 }
@@ -545,7 +558,29 @@ impl InstanceDetail {
             private_dns_aaaa_record: spec
                 .private_dns_name_options
                 .and_then(|options| options.enable_resource_name_dns_aaaa_record),
+            // A launch a CALLER made is managed by no service provider: an instance is a
+            // managed resource because the service that launched it manages it, which is a
+            // fact of the launch path and not of a member of this request.
+            operator: None,
         })
+    }
+
+    /// Whether the instance holding this detail is one the account's managed resource
+    /// visibility settings hide: "if `true`, the resource is hidden by default based on the
+    /// managed resource visibility settings for the account"
+    /// (`OperatorResponse$HiddenByDefault`).
+    ///
+    /// The ONE reading of that question for an instance, taken by every describe whose
+    /// request carries `IncludeManagedResources` ("if this parameter is set to `true`, the
+    /// output includes resources that are managed by Amazon Web Services services, even if
+    /// managed resource visibility is set to hidden"), so two reports of one instance cannot
+    /// disagree about whether it is hidden. An instance no service provider manages is never
+    /// hidden.
+    pub fn hidden_by_default(&self) -> bool {
+        self.operator
+            .as_ref()
+            .and_then(|operator| operator.hidden_by_default)
+            .unwrap_or(false)
     }
 
     /// The metadata options' state at `now`: `pending` until the move the clock owes them
@@ -1448,15 +1483,19 @@ impl ComAmazonawsEc2Amazonec2State {
             .and_then(|subnet_id| self.subnets.get(&subnet_id))
             .and_then(|subnet| subnet.private_dns_name_options_on_launch.clone());
         view.private_dns_name_options = Some(PrivateDnsNameOptionsResponse {
-            hostname_type: detail
-                .private_dns_hostname_type
-                .map(str::to_string)
-                .or_else(|| {
+            // The type in force for the instance, through the ONE reading of that precedence
+            // ([`super::hostname_type_in_force`]) — the same one the launch derived the
+            // instance's private DNS name from, so the name the instance answers to and the
+            // type reported here cannot disagree.
+            hostname_type: Some(
+                super::hostname_type_in_force(
+                    detail.private_dns_hostname_type,
                     subnet_options
                         .as_ref()
-                        .and_then(|options| options.hostname_type.clone())
-                })
-                .or_else(|| Some(HOSTNAME_TYPE_IP_NAME.to_string())),
+                        .and_then(|options| options.hostname_type.as_deref()),
+                )
+                .to_string(),
+            ),
             enable_resource_name_dns_a_record: detail
                 .private_dns_a_record
                 .or_else(|| {
@@ -1475,9 +1514,16 @@ impl ComAmazonawsEc2Amazonec2State {
                 .or(Some(false)),
         });
         // "The service provider that manages the instance" (`Instance$Operator`): the
-        // caller's own launch, so no service provider manages it — the one reading of that
-        // answer this crate has.
-        view.operator = Some(unmanaged_operator());
+        // operator the launch settled on the instance ([`InstanceDetail::operator`]) — an
+        // AWS service that launched the instance to serve a resource of the account states
+        // itself there — and for an instance the caller launched for itself, which holds
+        // none, the one reading of "nobody manages it" this crate has.
+        view.operator = Some(
+            detail
+                .operator
+                .clone()
+                .unwrap_or_else(unmanaged_operator),
+        );
         // "The secondary interfaces for the instance" (`Instance$SecondaryInterfaces`): an
         // empty set for an instance that has none, which is every instance here — a
         // secondary interface is created by a launch that asks for one, and no launch path

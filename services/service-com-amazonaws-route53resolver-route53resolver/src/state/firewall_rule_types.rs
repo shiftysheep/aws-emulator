@@ -119,50 +119,100 @@ pub const PUBLISHED_CONTENT_CATEGORIES: &[&str] = &[
 pub const PUBLISHED_THREAT_CATEGORIES: &[&str] =
     &["BOTNET_COMMAND_AND_CONTROL", "MALWARE", "PHISHING"];
 
-/// The Amazon Web Services Marketplace seller that publishes the partner
-/// threat-protection products DNS Firewall offers: "the name of the Amazon Web
-/// Services Marketplace seller (vendor) that publishes the partner
-/// threat-protection product"
-/// (`smithy_query(query="shape",shape="SubscriptionInfo")`), reported in the
-/// `VendorName` of every `PartnerThreatProtection` definition's
-/// `SubscriptionInfo`.
-pub const PARTNER_THREAT_PROTECTION_VENDOR_NAME: &str = "Palo Alto Networks";
-
-/// The Marketplace product that backs the whole partner family: "the Amazon Web
-/// Services Marketplace product identifier of the partner threat-protection
-/// product. Use this value to verify or manage the calling account's
-/// subscription" (same shape) — ONE product, so one subscription entitles an
-/// account to every feed the seller publishes.
-pub const PARTNER_THREAT_PROTECTION_PRODUCT_ID: &str = "prod-mc6bdgaeu2tfm";
-
 /// The sentence every partner definition's `Description` opens with, before the seller it
 /// names: the products are the seller's and not Amazon Web Services', so what the
 /// definition says about the feed is that the seller powers it.
 const PARTNER_THREAT_PROTECTION_DESCRIPTION_PREFIX: &str = "Threat protection powered by";
 
-/// The partner threat-protection products DNS Firewall publishes for the
-/// `PartnerThreatProtection` variant, each as the identifier a rule names it by
-/// — "the identifier of a partner threat-protection product, returned in the
-/// `Value` field of a `FirewallRuleTypeDefinition`"
-/// (`smithy_query(query="shape",shape="PartnerValue")`) — paired with the
-/// product's own name, which the definition's `DisplayName` renders after the
-/// seller ([`partner_rule_type_definition`]).
+/// One Amazon Web Services Marketplace seller that publishes partner
+/// threat-protection products, with the feeds it publishes.
 ///
-/// The feeds are the SELLER's catalog, not something the model enumerates or
-/// this emulator can compute, so they are held here as the published catalog of
-/// that variant, in the order the listing reports them.
-pub const PUBLISHED_PARTNER_PRODUCTS: &[(&str, &str)] = &[
-    (
-        "PANW_DYNAMIC_DNS_HOSTED_DOMAINS",
-        "Dynamic DNS Hosted Domains",
-    ),
-    ("PANW_PARKED_DOMAINS", "Parked Domains"),
-    (
-        "PANW_PROXY_AVOIDANCE_AND_ANONYMIZERS",
-        "Proxy Avoidance and Anonymizers",
-    ),
-    ("PANW_AD_TRACKING_DOMAINS", "Ad Tracking Domains"),
+/// A definition of the `PartnerThreatProtection` variant reports the seller as
+/// `VendorName` — "the name of the Amazon Web Services Marketplace seller
+/// (vendor) that publishes the partner threat-protection product (for example,
+/// `Palo Alto Networks`)" — and that seller's own Marketplace product as
+/// `ProductId` — "the Amazon Web Services Marketplace product identifier of the
+/// partner threat-protection product. Use this value to verify or manage the
+/// calling account's subscription"
+/// (`smithy_query(query="shape",shape="SubscriptionInfo")`). A seller publishes
+/// ONE product, so one subscription entitles an account to every feed that
+/// seller publishes, and a feed is reported under the seller that publishes it
+/// and under no other.
+#[derive(Debug, Clone, Copy)]
+pub struct PartnerThreatProtectionVendor {
+    /// The seller, as the `VendorName` of every definition of its feeds.
+    pub vendor_name: &'static str,
+    /// The Marketplace product that backs every feed this seller publishes, as
+    /// the `ProductId` of those definitions.
+    pub product_id: &'static str,
+    /// The feeds the seller publishes, each as the identifier a rule names it
+    /// by — "the identifier of a partner threat-protection product, returned in
+    /// the `Value` field of a `FirewallRuleTypeDefinition`"
+    /// (`smithy_query(query="shape",shape="PartnerValue")`) — paired with the
+    /// product's own name, which the definition's `DisplayName` renders after
+    /// the seller ([`partner_rule_type_definition`]).
+    pub products: &'static [(&'static str, &'static str)],
+}
+
+/// The sellers DNS Firewall publishes partner threat-protection products of,
+/// each with its feeds, and together the whole `PartnerThreatProtection`
+/// variant of the catalog.
+///
+/// The sellers and their feeds are the MARKETPLACE's catalog, not something the
+/// model enumerates ([`PartnerValue`] is a plain string and `SubscriptionInfo`
+/// names no seller beyond the one its doc gives as an example) or this emulator
+/// can compute, so they are held here as the published catalog of that variant:
+/// seller by seller in the order the listing reports the sellers, and inside a
+/// seller in the order it reports that seller's feeds — so the variant is
+/// reported seller-grouped, and the whole variant precedes the variants Amazon
+/// Web Services manages ([`FIREWALL_RULE_TYPE_CATALOG_ORDER`]).
+pub const PUBLISHED_PARTNER_VENDORS: &[PartnerThreatProtectionVendor] = &[
+    PartnerThreatProtectionVendor {
+        vendor_name: "Infoblox",
+        product_id: "prod-hj7btqc2xlacw",
+        products: &[
+            ("INFOBLOX_INFORMATIONAL", "Informational"),
+            ("INFOBLOX_LOW_RISK", "Low Risk"),
+            ("INFOBLOX_MEDIUM_RISK", "Medium Risk"),
+            ("INFOBLOX_HIGH_RISK", "High Risk"),
+        ],
+    },
+    PartnerThreatProtectionVendor {
+        vendor_name: "Palo Alto Networks",
+        product_id: "prod-mc6bdgaeu2tfm",
+        products: &[
+            (
+                "PANW_DYNAMIC_DNS_HOSTED_DOMAINS",
+                "Dynamic DNS Hosted Domains",
+            ),
+            ("PANW_PARKED_DOMAINS", "Parked Domains"),
+            (
+                "PANW_PROXY_AVOIDANCE_AND_ANONYMIZERS",
+                "Proxy Avoidance and Anonymizers",
+            ),
+            ("PANW_AD_TRACKING_DOMAINS", "Ad Tracking Domains"),
+            ("PANW_NEWLY_REGISTERED_DOMAINS", "Newly Registered Domains"),
+            ("PANW_GRAYWARE_DOMAINS", "Grayware Domains"),
+            ("PANW_PHISHING_DOMAINS", "Phishing Domains"),
+            ("PANW_MALWARE_DOMAINS", "Malware Domains"),
+        ],
+    },
 ];
+
+/// The seller that publishes `value`, with the product's own name — or nothing
+/// when no seller's catalog carries it, which is what makes the value one no
+/// rule can be created against ([`unpublished_rule_type_value`]).
+pub fn partner_product_vendor(
+    value: &str,
+) -> Option<(&'static PartnerThreatProtectionVendor, &'static str)> {
+    PUBLISHED_PARTNER_VENDORS.iter().find_map(|vendor| {
+        vendor
+            .products
+            .iter()
+            .find(|(published, _)| *published == value)
+            .map(|(_, product)| (vendor, *product))
+    })
+}
 
 /// The values the catalog publishes for one variant, in the order
 /// `ListFirewallRuleTypes` reports them, and nothing for a variant it publishes
@@ -194,9 +244,13 @@ pub fn published_rule_type_values(rule_type: &str) -> Vec<&'static str> {
         // subscription is held is what a rule naming the feed reports while it
         // provisions ([`partner_subscription_missing`]) — not something the
         // catalog withholds.
-        return PUBLISHED_PARTNER_PRODUCTS
+        //
+        // Seller by seller, so the values this reports are the values the
+        // listing reports for the variant, in the same order
+        // ([`published_partner_definitions`]).
+        return PUBLISHED_PARTNER_VENDORS
             .iter()
-            .map(|(value, _)| *value)
+            .flat_map(|vendor| vendor.products.iter().map(|(value, _)| *value))
             .collect();
     }
     Vec::new()
@@ -214,47 +268,67 @@ fn rule_type_display_name(value: &str) -> String {
 }
 
 /// One published PARTNER product as the modelled definition reports it: the
-/// identifier a rule names the feed by, the seller and the product as its
-/// `DisplayName`, and the `SubscriptionInfo` that identifies the Marketplace
-/// product backing it — "for rule types that require an external subscription
-/// (today, only the `PartnerThreatProtection` variant), describes the Amazon Web
-/// Services Marketplace product that backs the rule type".
-fn partner_rule_type_definition(value: &str) -> FirewallRuleTypeDefinition {
-    let product = PUBLISHED_PARTNER_PRODUCTS
-        .iter()
-        .find(|(published, _)| *published == value)
-        .map_or(value, |(_, product)| *product);
+/// identifier a rule names the feed by, the SELLER that publishes it and the
+/// product as its `DisplayName`, the seller as what powers the feed, and the
+/// `SubscriptionInfo` that identifies that seller's Marketplace product — "for
+/// rule types that require an external subscription (today, only the
+/// `PartnerThreatProtection` variant), describes the Amazon Web Services
+/// Marketplace product that backs the rule type".
+///
+/// Every member comes from the seller the feed belongs to, so a feed is never
+/// reported under another seller's name or product.
+fn partner_rule_type_definition(
+    vendor: &PartnerThreatProtectionVendor,
+    value: &str,
+    product: &str,
+) -> FirewallRuleTypeDefinition {
+    let vendor_name = vendor.vendor_name;
     FirewallRuleTypeDefinition {
         rule_type: Some(FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION.to_string()),
         value: Some(value.to_string()),
-        display_name: Some(format!(
-            "{PARTNER_THREAT_PROTECTION_VENDOR_NAME} - {product}"
-        )),
+        display_name: Some(format!("{vendor_name} - {product}")),
         description: Some(format!(
-            "{PARTNER_THREAT_PROTECTION_DESCRIPTION_PREFIX} {PARTNER_THREAT_PROTECTION_VENDOR_NAME}"
+            "{PARTNER_THREAT_PROTECTION_DESCRIPTION_PREFIX} {vendor_name}"
         )),
         subscription_info: Some(SubscriptionInfo {
-            vendor_name: Some(PARTNER_THREAT_PROTECTION_VENDOR_NAME.to_string()),
-            product_id: Some(PARTNER_THREAT_PROTECTION_PRODUCT_ID.to_string()),
+            vendor_name: Some(vendor_name.to_string()),
+            product_id: Some(vendor.product_id.to_string()),
         }),
     }
 }
 
-/// One published variant + value combination as the modelled
-/// `FirewallRuleTypeDefinition` `ListFirewallRuleTypes` reports it.
+/// The whole `PartnerThreatProtection` variant as the listing reports it:
+/// seller-grouped, the sellers in the order the catalog publishes them and each
+/// seller's feeds in the order it publishes those
+/// ([`PUBLISHED_PARTNER_VENDORS`]) — so a seller's block is contiguous and the
+/// values reported here are exactly the values
+/// [`published_rule_type_values`] reports for the variant, in the same order.
+fn published_partner_definitions() -> Vec<FirewallRuleTypeDefinition> {
+    PUBLISHED_PARTNER_VENDORS
+        .iter()
+        .flat_map(|vendor| {
+            vendor
+                .products
+                .iter()
+                .map(move |(value, product)| partner_rule_type_definition(vendor, value, product))
+        })
+        .collect()
+}
+
+/// One published variant + value combination of a variant Amazon Web Services
+/// MANAGES, as the modelled `FirewallRuleTypeDefinition`
+/// `ListFirewallRuleTypes` reports it.
 ///
 /// `DisplayName` and `Description` say what the variant's own doc says about
 /// the value it carries, so a definition reports no more about a value than the
-/// model does.
-fn firewall_rule_type_definition(rule_type: &str, value: &str) -> FirewallRuleTypeDefinition {
-    // The one variant whose value is a third party's product is reported with
-    // the subscription that backs it; every other variant is managed by Amazon
-    // Web Services, and "absence of `SubscriptionInfo` means the variant is
-    // fully managed by Amazon Web Services and requires no separate
-    // subscription".
-    if rule_type == FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION {
-        return partner_rule_type_definition(value);
-    }
+/// model does. The one variant an external subscription backs is reported by
+/// [`published_partner_definitions`] instead, because its members come from the
+/// seller of the feed and not from the value.
+fn managed_rule_type_definition(rule_type: &str, value: &str) -> FirewallRuleTypeDefinition {
+    debug_assert_ne!(
+        rule_type, FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION,
+        "a feed of the subscription-backed variant is reported under its seller"
+    );
     // Each sentence the built-in detectors are described by is the one
     // `CreateFirewallRule$DnsThreatProtection`'s doc states for that detector
     // (`smithy_query(query="doc",shape="CreateFirewallRuleRequest",member="DnsThreatProtection")`).
@@ -307,9 +381,9 @@ fn firewall_rule_type_definition(rule_type: &str, value: &str) -> FirewallRuleTy
         // the `PartnerThreatProtection` variant), describes the Amazon Web
         // Services Marketplace product that backs the rule type. Absent for
         // rule types that are managed by Amazon Web Services and do not require
-        // a separate subscription." The variant that requires one is reported
-        // by [`partner_rule_type_definition`] above, so every definition
-        // reported here is a managed one and carries none.
+        // a separate subscription." The one variant that requires one is
+        // reported by [`published_partner_definitions`] above, so every
+        // definition reported here is a managed one and carries none.
         subscription_info: None,
     }
 }
@@ -328,9 +402,16 @@ pub fn published_firewall_rule_types(rule_type: Option<&str>) -> Vec<FirewallRul
         .iter()
         .filter(|published| rule_type.is_none_or(|wanted| **published == wanted))
         .flat_map(|published| {
+            // The variant an external subscription backs is reported under the
+            // seller of each feed, which is the seller's own and not the
+            // variant's; every other variant is managed by Amazon Web Services
+            // and its value is all a definition is computed from.
+            if *published == FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION {
+                return published_partner_definitions();
+            }
             published_rule_type_values(published)
                 .into_iter()
-                .map(|value| firewall_rule_type_definition(published, value))
+                .map(|value| managed_rule_type_definition(published, value))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -395,6 +476,21 @@ mod tests {
             crate::ops::types::DNS_THREAT_PROTECTION_VALUES,
             "the published DnsThreatProtection values must be the modelled enum, got {published:?}"
         );
+
+        // And each is described as the detector it is: a value of that variant
+        // never falls through to the sentence a managed CATEGORY is described
+        // by, which is what a detector added to the modelled enum but not to
+        // the sentences would otherwise be published as.
+        for value in published {
+            let definition =
+                managed_rule_type_definition(FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION, value);
+            let description = definition.description.clone().unwrap_or_default();
+            assert!(
+                !description.contains("category"),
+                "case {value:?}: a detector is described as a detector and not as a managed \
+                 category, got {definition:?}"
+            );
+        }
     }
 
     /// Every published definition names the variant it was selected under,
@@ -435,17 +531,20 @@ mod tests {
                              SubscriptionInfo, got {definition:?}"
                         )
                     });
+                    let (vendor, _) = partner_product_vendor(&value).unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: a published feed belongs to a seller, got \
+                             {definition:?}"
+                        )
+                    });
                     assert_eq!(
                         (
                             subscription.vendor_name.as_deref(),
                             subscription.product_id.as_deref()
                         ),
-                        (
-                            Some(PARTNER_THREAT_PROTECTION_VENDOR_NAME),
-                            Some(PARTNER_THREAT_PROTECTION_PRODUCT_ID)
-                        ),
-                        "case {case:?}: SubscriptionInfo names the seller and the Marketplace \
-                         product, got {subscription:?}"
+                        (Some(vendor.vendor_name), Some(vendor.product_id)),
+                        "case {case:?}: SubscriptionInfo names the seller that publishes the feed \
+                         and that seller's Marketplace product, got {subscription:?}"
                     );
                 } else {
                     assert!(
@@ -469,43 +568,138 @@ mod tests {
         );
     }
 
-    /// A partner definition reports the seller's own product: the identifier the
-    /// catalog publishes as `Value`, "<seller> - <product>" as `DisplayName`,
-    /// the seller as what powers the feed, and the Marketplace product that
-    /// backs it.
+    /// A partner definition reports the seller's own product, whichever seller
+    /// publishes the feed: the identifier the catalog publishes as `Value`,
+    /// "<seller> - <product>" as `DisplayName`, that seller as what powers the
+    /// feed, and that seller's Marketplace product as what backs it.
     #[test]
     fn a_partner_definition_names_the_seller_and_its_product() {
-        for (case, value, product) in PUBLISHED_PARTNER_PRODUCTS
-            .iter()
-            .map(|(value, product)| ("a published product", *value, *product))
-            // A value the seller's catalog does not carry still renders as the
-            // identifier it arrived as, rather than as an empty display name.
-            .chain([("a product the catalog does not carry", "PANW_X", "PANW_X")])
-        {
-            let definition = partner_rule_type_definition(value);
-            let case = format!("{case}: {value}");
-            assert_eq!(
-                (
-                    definition.rule_type.as_deref(),
-                    definition.value.as_deref(),
-                    definition.display_name.as_deref(),
-                    definition.description.as_deref(),
-                ),
-                (
-                    Some(FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION),
-                    Some(value),
-                    Some(format!("{PARTNER_THREAT_PROTECTION_VENDOR_NAME} - {product}").as_str()),
-                    Some(
-                        format!(
-                            "{PARTNER_THREAT_PROTECTION_DESCRIPTION_PREFIX} \
-                             {PARTNER_THREAT_PROTECTION_VENDOR_NAME}"
-                        )
-                        .as_str()
+        for vendor in PUBLISHED_PARTNER_VENDORS {
+            for (value, product) in vendor.products {
+                let definition = partner_rule_type_definition(vendor, value, product);
+                let case = format!("{}: {value}", vendor.vendor_name);
+                assert_eq!(
+                    (
+                        definition.rule_type.as_deref(),
+                        definition.value.as_deref(),
+                        definition.display_name.as_deref(),
+                        definition.description.as_deref(),
+                        definition
+                            .subscription_info
+                            .as_ref()
+                            .and_then(|info| info.vendor_name.as_deref()),
+                        definition
+                            .subscription_info
+                            .as_ref()
+                            .and_then(|info| info.product_id.as_deref()),
                     ),
-                ),
-                "case {case:?}: expected the seller's product, got {definition:?}"
+                    (
+                        Some(FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION),
+                        Some(*value),
+                        Some(format!("{} - {product}", vendor.vendor_name).as_str()),
+                        Some(
+                            format!(
+                                "{PARTNER_THREAT_PROTECTION_DESCRIPTION_PREFIX} {}",
+                                vendor.vendor_name
+                            )
+                            .as_str()
+                        ),
+                        Some(vendor.vendor_name),
+                        Some(vendor.product_id),
+                    ),
+                    "case {case:?}: expected the seller's own product, got {definition:?}"
+                );
+            }
+        }
+
+        // A seller publishes a feed under its own name and no other seller's:
+        // the lookup a definition is computed from answers the publishing seller
+        // for every published feed, and nothing for an identifier no seller's
+        // catalog carries.
+        for vendor in PUBLISHED_PARTNER_VENDORS {
+            for (value, product) in vendor.products {
+                let found = partner_product_vendor(value)
+                    .map(|(found, product)| (found.vendor_name, found.product_id, product));
+                assert_eq!(
+                    found,
+                    Some((vendor.vendor_name, vendor.product_id, *product)),
+                    "case {value:?}: the feed belongs to the seller that publishes it, got \
+                     {found:?}"
+                );
+            }
+        }
+        for value in ["PANW_X", "INFOBLOX_X", "", "ADULT_CONTENT"] {
+            let found = partner_product_vendor(value).map(|(vendor, _)| vendor.vendor_name);
+            assert_eq!(
+                found, None,
+                "case {value:?}: an identifier no seller publishes belongs to no seller, got \
+                 {found:?}"
             );
         }
+    }
+
+    /// The `PartnerThreatProtection` variant is reported seller-grouped: the
+    /// sellers in the order the catalog publishes them, each seller's feeds in
+    /// the order it publishes those, every feed of a seller contiguous, and the
+    /// whole variant before the first definition of a variant Amazon Web
+    /// Services manages.
+    #[test]
+    fn the_partner_variant_is_reported_seller_grouped() {
+        let expected: Vec<(&str, &str)> = PUBLISHED_PARTNER_VENDORS
+            .iter()
+            .flat_map(|vendor| {
+                vendor
+                    .products
+                    .iter()
+                    .map(move |(value, _)| (vendor.vendor_name, *value))
+            })
+            .collect();
+        let whole = published_firewall_rule_types(None);
+        let reported: Vec<(&str, &str)> = whole
+            .iter()
+            .filter(|definition| {
+                definition.rule_type.as_deref() == Some(FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION)
+            })
+            .map(|definition| {
+                (
+                    definition
+                        .subscription_info
+                        .as_ref()
+                        .and_then(|info| info.vendor_name.as_deref())
+                        .unwrap_or_default(),
+                    definition.value.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported, expected,
+            "the partner variant must be reported seller by seller in the published order, got \
+             {reported:?}"
+        );
+
+        // The block is contiguous and leads the catalog, so no managed
+        // definition sits between two feeds of the variant.
+        let variants: Vec<&str> = whole
+            .iter()
+            .map(|definition| definition.rule_type.as_deref().unwrap_or_default())
+            .collect();
+        let partner_rows = variants
+            .iter()
+            .filter(|variant| **variant == FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION)
+            .count();
+        assert_eq!(
+            partner_rows,
+            expected.len(),
+            "the catalog must report every published feed once, got {variants:?}"
+        );
+        assert!(
+            variants
+                .iter()
+                .take(partner_rows)
+                .all(|variant| *variant == FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION),
+            "the whole partner block must precede the variants Amazon Web Services manages, got \
+             {variants:?}"
+        );
     }
 
     /// The catalog leads with the variant an external subscription backs and

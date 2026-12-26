@@ -128,9 +128,10 @@ async fn a_configuration_follows_the_state_its_key_is_in() {
     let router = router_with_kms(&engine);
     let key_arn = created_key(&router).await;
     // The function every UPDATE row states its configuration on, created while the key is
-    // still usable so each row's refusal is the state's and nothing else.
+    // still usable so each row's refusal is the state's and nothing else — and created DURABLE,
+    // because the durable rows below change a durable configuration rather than add one.
     let updated = "key-state-updates";
-    create_plain_function(&router, updated).await;
+    create_durable_function(&router, updated).await;
 
     for (index, row) in rows.iter().enumerate() {
         for (operation, window) in row.moves {
@@ -244,7 +245,7 @@ async fn a_refused_configuration_changes_nothing_and_reverses() {
     let held = created_key(&router).await;
     let replacement = created_key(&router).await;
     let name = "key-state-unchanged";
-    create_plain_function(&router, name).await;
+    create_durable_function(&router, name).await;
 
     // The configuration the function starts from: a durable key it really holds.
     make_update_due(&engine);
@@ -452,9 +453,18 @@ fn create_body(name: &str) -> Value {
     })
 }
 
-/// A function carrying no key at all, created and asserted to have been created.
-async fn create_plain_function(router: &MultiServiceRouter, name: &str) {
-    let created = create_function(router, &create_body(name)).await;
+/// A function that is DURABLE from the moment it exists and carries no key at all, created
+/// and asserted to have been created.
+///
+/// Durability is settled at creation — "You cannot add a durable configuration to a function
+/// that was originally created with no durable configuration" — so a row that states a
+/// `DurableConfig$KMSKeyArn` through `UpdateFunctionConfiguration` states it on a function
+/// that already has a durable configuration, which is the only way such a key is ever
+/// configured by an update.
+async fn create_durable_function(router: &MultiServiceRouter, name: &str) {
+    let mut body = create_body(name);
+    body["DurableConfig"] = json!({ "ExecutionTimeout": EXECUTION_TIMEOUT });
+    let created = create_function(router, &body).await;
     assert_eq!(
         created.status,
         201,

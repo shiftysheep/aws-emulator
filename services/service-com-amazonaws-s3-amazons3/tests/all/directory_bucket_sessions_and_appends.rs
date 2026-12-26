@@ -264,10 +264,11 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
             "InvalidRequest",
         ),
         (
-            // A name the published directory-bucket naming rules do not admit is a name S3
-            // can hold no bucket under at all, so it is refused as the NAME before anything
-            // about the document that places the bucket. The suite
-            // [`super::directory_bucket_zone_placement`] holds the table of that rule.
+            // A GENERAL PURPOSE bucket's name — it carries no directory-bucket suffix — sent
+            // with a placement "only supported by directory buckets"
+            // (`CreateBucketConfiguration$Location`): the two halves of the request state
+            // different KINDS of bucket, so what did not validate is the DOCUMENT. The suite
+            // [`super::create_bucket_configuration_bucket_kind`] holds the table of that rule.
             "a name without the directory-bucket suffix",
             "no-suffix--use1-az4",
             directory_configuration(
@@ -277,7 +278,7 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
                 Some("Directory"),
             ),
             400,
-            "InvalidBucketName",
+            "MalformedXML",
         ),
         (
             "a directory bucket that names no zone",

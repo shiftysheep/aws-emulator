@@ -39,7 +39,7 @@ use crate::predictive_forecast_unobserved_hours::{
     create_group, customized_load_metric, emulator, forecasts, get_forecast, hours_of, put_policy,
     whole_hour, PERIOD,
 };
-use crate::support::{query, tag_value, xml_unescape};
+use crate::support::{element_or_absent, query, tag_value, xml_unescape};
 
 /// `base` shifted by `hours`, which may be negative, so a row can place its window behind the
 /// hour the read is taken in as well as ahead of it.
@@ -92,16 +92,15 @@ async fn a_fresh_policy_is_forecast_over_every_hour_of_the_window() {
             "case {case:?}: the forecast must be served, got {status} with {body}"
         );
 
-        // "The time the forecast was made" is reported for every answer.
-        let update_time = tag_value(&body, "UpdateTime");
-        assert!(
-            ::aws_smithy_types::DateTime::from_str(
-                &update_time,
-                ::aws_smithy_types::date_time::Format::DateTime,
-            )
-            .is_ok(),
-            "case {case:?}: expected the instant the forecast was made, got {update_time:?} in \
-             {body}"
+        // "The time the forecast was made" is reported once a forecast HAS been made, and a
+        // policy nothing has been published into the series of has none yet — the member's
+        // presence is what tells the two apart, and `predictive_forecast_update_time.rs` pins
+        // it on both sides of the documented minimum of history.
+        let update_time = element_or_absent(&body, "UpdateTime");
+        assert_eq!(
+            update_time, None,
+            "case {case:?}: a policy no forecast has been made for must be answered without \
+             the time one was made, got {update_time:?} in {body}"
         );
 
         let expected = hours_of(start, end);

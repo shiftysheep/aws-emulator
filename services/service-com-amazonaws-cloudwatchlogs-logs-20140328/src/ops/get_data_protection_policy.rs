@@ -198,6 +198,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::engine::emulator_account_id(),
             ))
         })?;
+        // A log group's CLASS decides which features it supports: masking and auditing the
+        // sensitive data of ingested events is outside the subset the classes other than
+        // Standard support ("Log classes", `CreateLogGroup$logGroupClass`). The feature is
+        // unavailable on such a group as a whole rather than only unconfigurable on it, so the
+        // read of its policy is refused the way the put of one is
+        // ([`crate::ops::put_data_protection_policy`]): with this service's one sentence for a
+        // feature only the Standard class supports
+        // ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]), through the validation
+        // channel this operation's own error set declares nothing for
+        // ([`crate::scaffolded::Scaffolded::validation`]).
+        if group.log_group_class != crate::state::DATA_PROTECTION_LOG_GROUP_CLASS {
+            return Err(GetDataProtectionPolicyError::validation(
+                crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
+            ));
+        }
         // The policy this read reports is the one IN FORCE on the group: the group's own
         // where it holds one, and otherwise the account-level data protection policy that
         // selects it ([`crate::state::applicable_account_policy`]), which is the policy

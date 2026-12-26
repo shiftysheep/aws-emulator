@@ -7,7 +7,8 @@
 //! principal `acm-pca.amazonaws.com`, so what admits such a write is a statement of that
 //! BUCKET's own policy naming that principal — decided with `aws:SourceAccount` and
 //! `aws:SourceArn` naming the certificate authority the write is made for, which is how AWS
-//! documents such a grant being scoped. A call that would write into a bucket whose policy
+//! documents such a grant being scoped, and, for the object write itself, with the canned ACL
+//! that write carries. A call that would write into a bucket whose policy
 //! admits nothing is refused HTTP 400 `ValidationException`, nothing is created or changed and
 //! nothing is written into the bucket; and because the default `S3ObjectAcl` is `PUBLIC_READ`,
 //! a CRL configuration that leaves it at that default additionally needs a bucket that does not
@@ -33,7 +34,7 @@ use service_com_amazonaws_acmpca_acmprivateca::state::{
 use crate::crl_bucket_resolution::Emulator;
 use crate::crl_publication::active_ca;
 use crate::private_ca_lifecycle::{
-    root_ca_request, string, wait_for_the_clock, ACCOUNT, REGION,
+    error_code, root_ca_request, string, wait_for_the_clock, ACCOUNT, REGION,
 };
 use crate::resource_policy::error_message;
 
@@ -143,8 +144,44 @@ async fn described_crl(emulator: &Emulator, case: &str, arn: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// One row of the audit-report table: the policy the destination bucket carries, which the
-/// deposit does not turn on.
+/// AWS's own documented bucket policy for an audit-report destination: the bucket-level reads
+/// on the bucket itself under the account the authority belongs to, and the object write on the
+/// objects under it, scoped by that account, by the authorities of this account and Region, and
+/// by the canned ACL the write carries.
+fn documented_audit_report_policy(bucket: &str) -> Value {
+    let authorities = format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/*");
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {"Service": "acm-pca.amazonaws.com"},
+                "Action": ["s3:GetBucketAcl", "s3:GetBucketLocation"],
+                "Resource": format!("arn:aws:s3:::{bucket}"),
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": ACCOUNT},
+                    "ArnLike": {"aws:SourceArn": authorities},
+                },
+            },
+            {
+                "Effect": "Allow",
+                "Principal": {"Service": "acm-pca.amazonaws.com"},
+                "Action": ["s3:PutObject", "s3:PutObjectAcl"],
+                "Resource": format!("arn:aws:s3:::{bucket}/*"),
+                "Condition": {
+                    "StringEquals": {
+                        "aws:SourceAccount": ACCOUNT,
+                        "s3:x-amz-acl": "bucket-owner-full-control",
+                    },
+                    "ArnLike": {"aws:SourceArn": authorities},
+                },
+            },
+        ],
+    })
+}
+
+/// One row of the audit-report table: the policy the destination bucket carries, and whether a
+/// bucket carrying it takes the report.
 struct ReportRow {
     /// The case every assertion names.
     case: &'static str,
@@ -152,27 +189,35 @@ struct ReportRow {
     bucket: &'static str,
     /// The policy to put on it, or `None` to leave it carrying none at all.
     policy: Option<fn(&str) -> Value>,
+    /// Whether a bucket carrying that policy takes the report.
+    deposited: bool,
 }
 
-/// THE RULE for the audit report: the create call starts a report about the authority it
-/// names and answers the report's id and the key its object is deposited at; the destination
-/// bucket's own policy is not a precondition of the REQUEST — the bucket facts this call
-/// answers for are the ones its modelled errors name — so a bucket the account holds takes the
-/// report whatever its policy says, and the object is there at the key answered.
+/// THE RULE: this service deposits an audit report into a caller-named bucket as its OWN
+/// service principal, so the report goes only to a bucket whose own policy admits that
+/// principal every call the deposit is made of — the bucket-level read on the bucket's ARN and
+/// the object write on the object's, the write carrying the canned ACL it names — decided with
+/// `aws:SourceAccount` and `aws:SourceArn` naming the authority the report is ABOUT. A
+/// destination that admits less is refused HTTP 400 `ValidationException` with the fixed
+/// permission sentence, nothing is minted and nothing is deposited; one that admits it takes the
+/// report at the key answered.
 ///
-/// The rows differ along what the rule generalises over: a bucket with no policy at all, a
-/// grant scoped by `aws:SourceArn` to another authority, a grant of actions that do not cover
-/// the write, an explicit refusal of the principal, a grant scoped to this account and its
-/// authorities, and an unconditioned grant.
+/// The rows differ along what the rule generalises over: a bucket with no policy at all, a grant
+/// scoped by `aws:SourceArn` to another authority, a grant of actions that do not cover the
+/// deposit, a grant of the object write alone, a grant conditioned on another canned ACL, an
+/// explicit refusal of the principal, a grant scoped to this account and its authorities, AWS's
+/// own documented policy (whose write is conditioned on the canned ACL this service's deposit
+/// carries), and an unconditioned grant.
 #[tokio::test]
-async fn an_audit_report_is_deposited_into_whichever_bucket_the_account_holds() {
+async fn an_audit_report_is_deposited_only_into_a_bucket_whose_policy_admits_this_service() {
     let emulator = Emulator::new();
 
-    let rows: [ReportRow; 6] = [
+    let rows: [ReportRow; 9] = [
         ReportRow {
             case: "a bucket carrying no policy at all",
             bucket: "report-ungranted",
             policy: None,
+            deposited: false,
         },
         ReportRow {
             case: "a grant scoped by aws:SourceArn to another authority",
@@ -180,20 +225,56 @@ async fn an_audit_report_is_deposited_into_whichever_bucket_the_account_holds() 
             policy: Some(|bucket| {
                 service_grant(
                     bucket,
-                    &["s3:PutObject", "s3:PutObjectAcl", "s3:GetBucketAcl"],
+                    &[
+                        "s3:PutObject",
+                        "s3:PutObjectAcl",
+                        "s3:GetBucketAcl",
+                        "s3:GetBucketLocation",
+                    ],
                     Some(json!({"ArnEquals": {"aws:SourceArn": ANOTHER_AUTHORITY}})),
                 )
             }),
+            deposited: false,
         },
         ReportRow {
-            case: "a grant of actions that do not cover the object write",
+            case: "a grant of actions that do not cover the deposit",
             bucket: "report-wrong-action",
             policy: Some(|bucket| service_grant(bucket, &["s3:GetBucketLocation"], None)),
+            deposited: false,
+        },
+        ReportRow {
+            case: "a grant of the object write and nothing on the bucket itself",
+            bucket: "report-write-only",
+            policy: Some(|bucket| {
+                json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": {"Service": "acm-pca.amazonaws.com"},
+                        "Action": ["s3:PutObject", "s3:PutObjectAcl"],
+                        "Resource": format!("arn:aws:s3:::{bucket}/*"),
+                    }],
+                })
+            }),
+            deposited: false,
+        },
+        ReportRow {
+            case: "a grant conditioned on a canned ACL this service's write does not carry",
+            bucket: "report-other-acl",
+            policy: Some(|bucket| {
+                service_grant(
+                    bucket,
+                    &["s3:PutObject", "s3:PutObjectAcl", "s3:GetBucketAcl"],
+                    Some(json!({"StringEquals": {"s3:x-amz-acl": "public-read"}})),
+                )
+            }),
+            deposited: false,
         },
         ReportRow {
             case: "an explicit refusal of this service's principal",
             bucket: "report-denied",
             policy: Some(|bucket| service_denial(bucket, &["s3:PutObject"])),
+            deposited: false,
         },
         ReportRow {
             case: "a grant scoped to this account and its authorities",
@@ -213,11 +294,21 @@ async fn an_audit_report_is_deposited_into_whichever_bucket_the_account_holds() 
                     })),
                 )
             }),
+            deposited: true,
         },
         ReportRow {
-            case: "an unconditioned grant of the write",
+            case: "the bucket policy AWS documents for an audit-report destination",
+            bucket: "report-granted-documented",
+            policy: Some(documented_audit_report_policy),
+            deposited: true,
+        },
+        ReportRow {
+            case: "an unconditioned grant of the deposit",
             bucket: "report-granted-open",
-            policy: Some(|bucket| service_grant(bucket, &["s3:PutObject"], None)),
+            policy: Some(|bucket| {
+                service_grant(bucket, &["s3:PutObject", "s3:GetBucketAcl"], None)
+            }),
+            deposited: true,
         },
     ];
 
@@ -249,14 +340,48 @@ async fn an_audit_report_is_deposited_into_whichever_bucket_the_account_holds() 
             "AuditReportResponseFormat": "CSV",
         });
 
-        let answer = emulator
-            .ok(case, "CreateCertificateAuthorityAuditReport", &request)
+        if row.deposited {
+            let answer = emulator
+                .ok(case, "CreateCertificateAuthorityAuditReport", &request)
+                .await;
+            let key = string(&answer, "S3Key", case);
+            let keys = bucket_keys(&emulator, case, row.bucket).await;
+            assert!(
+                keys.contains(&key),
+                "case {case:?}: expected the bucket to hold the report at {key:?}, got {keys:?}"
+            );
+            continue;
+        }
+
+        let (status, answer) = emulator
+            .call("CreateCertificateAuthorityAuditReport", &request)
             .await;
-        let key = string(&answer, "S3Key", case);
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the report to be refused, got {status} {answer:?}"
+        );
+        let code = error_code(&answer, case);
+        assert!(
+            code.contains("ValidationException"),
+            "case {case:?}: expected ValidationException, got {code:?} ({answer:?})"
+        );
+        let message = error_message(&answer, case);
+        assert_eq!(
+            message, EXPECTED_BUCKET_PERMISSION_SENTENCE,
+            "case {case:?}: expected the permission sentence, got {message:?}"
+        );
+        assert_eq!(
+            message, BUCKET_PERMISSION_ERROR_MESSAGE,
+            "case {case:?}: the service words that fault in one sentence, got {message:?}"
+        );
+        assert!(
+            answer.get("AuditReportId").is_none() && answer.get("S3Key").is_none(),
+            "case {case:?}: a refused report answers no id and no key, got {answer:?}"
+        );
         let keys = bucket_keys(&emulator, case, row.bucket).await;
         assert!(
-            keys.contains(&key),
-            "case {case:?}: expected the bucket to hold the report at {key:?}, got {keys:?}"
+            keys.is_empty(),
+            "case {case:?}: a refused report leaves the bucket empty, got {keys:?}"
         );
     }
 }

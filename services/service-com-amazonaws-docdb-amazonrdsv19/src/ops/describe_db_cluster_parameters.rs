@@ -202,26 +202,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which source the caller asked for decides what is reported: the group's own
         // parameters (`customer`/`user`, and the default when the caller names no source),
-        // the family's published defaults (`engine`/`engine-default`), or nothing — for
-        // `service`/`system`, because this emulator sets no service-sourced parameter, and
-        // for a value naming no source at all. A default group has no caller-set parameters,
-        // so its own set IS the family's published defaults.
+        // the family's published defaults (`engine`/`engine-default`), the published
+        // parameters whose value the SERVICE supplies (`service`/`system`, which for this
+        // engine is every one of them — `docdb::DOCDB_PUBLISHED_PARAMETER_SOURCE` states
+        // why, and it is the source each of those rows reports), or nothing for a value
+        // naming no source at all. A default group has no caller-set parameters, so its own
+        // set IS the family's published defaults.
         let published: Vec<String> = docdb::published_parameters(&family)
             .unwrap_or_default()
             .iter()
             .map(|spec| spec.name.to_string())
             .collect();
-        let as_engine_defaults =
-            matches!(source, docdb::ParameterSourceFilter::Engine) || stored.is_none();
+        let as_engine_defaults = matches!(
+            source,
+            docdb::ParameterSourceFilter::Engine | docdb::ParameterSourceFilter::Service
+        ) || stored.is_none();
         let names: Vec<String> = match source {
-            docdb::ParameterSourceFilter::Engine => published.clone(),
+            docdb::ParameterSourceFilter::Engine | docdb::ParameterSourceFilter::Service => {
+                published.clone()
+            }
             docdb::ParameterSourceFilter::Customer => match stored {
                 Some(group) => group.parameters.keys().cloned().collect(),
                 None => published.clone(),
             },
-            docdb::ParameterSourceFilter::Service | docdb::ParameterSourceFilter::Unknown => {
-                Vec::new()
-            }
+            docdb::ParameterSourceFilter::Unknown => Vec::new(),
         };
 
         let (page, marker) = docdb::paginate(&names, input.marker.as_deref(), page_size);

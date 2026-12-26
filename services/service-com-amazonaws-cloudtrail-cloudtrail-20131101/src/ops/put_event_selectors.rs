@@ -299,16 +299,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let record = match located {
             crate::state::TrailForMutation::Found(record) => record,
-            crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
-                return Err(PutEventSelectorsErrorModeled::InvalidHomeRegionException(
-                    InvalidHomeRegionException {
-                        message: Some(crate::state::invalid_home_region_message(
-                            &region, &addressed,
-                        )),
-                    },
-                )
-                .into());
-            }
             crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
                 return Err(PutEventSelectorsErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {

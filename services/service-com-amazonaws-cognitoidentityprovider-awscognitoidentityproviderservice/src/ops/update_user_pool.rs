@@ -437,6 +437,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .pool(&input.user_pool_id)
                 .and_then(|pool| pool.sms_configuration.clone()),
         };
+        // `Policies` is read the same way for the precondition below: the policy
+        // this update would leave the pool with is the one it carries, or the
+        // one the pool already enforces where it carries none (the fallback the
+        // write itself applies).
+        let policies_in_force = match requested_policies.clone() {
+            Some(requested) => Some(requested),
+            None => state
+                .lock()
+                .pool(&input.user_pool_id)
+                .map(|pool| pool.policies.clone()),
+        };
         // A cross-member precondition on the configuration this update would
         // leave the pool with, asked BEFORE the pool is looked up or written —
         // the same question `CreateUserPool` asks of the same values
@@ -458,6 +469,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid_parameter(
                 crate::state::SMS_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+        // A first authentication factor a sign-in can START with is one the pool
+        // can deliver: the text-message one-time password travels through the
+        // Amazon SNS caller the pool's `SmsConfiguration` names, so an update
+        // that would leave the pool allowing that factor with no such
+        // configuration is refused rather than leaving a pool that advertises a
+        // factor nothing could send a code for
+        // ([`crate::state::sms_otp_first_factor_without_sms_configuration`], the
+        // same question `CreateUserPool` asks of the same values).
+        if crate::state::sms_otp_first_factor_without_sms_configuration(
+            policies_in_force.as_ref(),
+            sms_configuration.as_ref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::SMS_OTP_FIRST_AUTH_FACTOR_MESSAGE.to_string(),
             ));
         }
         // An attribute whose update this pool would hold until the user verifies

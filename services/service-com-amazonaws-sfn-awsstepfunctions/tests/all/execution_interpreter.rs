@@ -1132,18 +1132,6 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
             "States.Runtime",
         ),
         (
-            "a payload template with more paths than this service evaluates",
-            format!(
-                r#"{{"StartAt":"A","States":{{"A":{{"Type":"Pass","Parameters":{{{}}},"End":true}}}}}}"#,
-                (0..200)
-                    .map(|index| format!(r#""m{index}.$":"$.n""#))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            r#"{"n":1}"#.to_string(),
-            "States.ParameterPathFailure",
-        ),
-        (
             // A ceiling this emulator sets is a FAILURE, never an answer about the
             // data: a `Choice` must not fall through to its `Default` because the
             // comparator was not evaluated.

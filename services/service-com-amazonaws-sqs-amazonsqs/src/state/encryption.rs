@@ -82,6 +82,7 @@ use ::service_com_amazonaws_kms_trentservice::state as kms_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
 use crate::ops::types::InvalidAttributeName;
+use crate::state::AttributeMap;
 
 /// `SqsManagedSseEnabled`: "enables server-side queue encryption using SQS owned
 /// encryption keys."
@@ -149,10 +150,7 @@ pub fn configured_master_key(attributes: &BTreeMap<String, String>) -> Option<&s
 ///   and with it the reuse period that key was used under;
 /// * a call enabling `SqsManagedSseEnabled` puts the queue on the SQS-owned key, so it
 ///   takes the queue off any KMS key it was on, the reuse period included.
-pub fn apply_encryption_choice(
-    carried: &mut BTreeMap<String, String>,
-    supplied: &HashMap<String, String>,
-) {
+pub fn apply_encryption_choice(carried: &mut BTreeMap<String, String>, supplied: &AttributeMap) {
     match supplied.get(KMS_MASTER_KEY_ID) {
         Some(key) if key.trim().is_empty() => {
             carried.remove(KMS_MASTER_KEY_ID);
@@ -185,9 +183,7 @@ pub fn apply_encryption_choice(
 ///
 /// The sentence is [`BOTH_ENCRYPTION_OPTIONS_MESSAGE`]: Amazon SQS states the rule itself
 /// rather than naming the attributes the request carried.
-pub fn encryption_choice_refusal(
-    supplied: &HashMap<String, String>,
-) -> Option<InvalidAttributeName> {
+pub fn encryption_choice_refusal(supplied: &AttributeMap) -> Option<InvalidAttributeName> {
     let names_a_key = supplied
         .get(KMS_MASTER_KEY_ID)
         .is_some_and(|key| !key.trim().is_empty());

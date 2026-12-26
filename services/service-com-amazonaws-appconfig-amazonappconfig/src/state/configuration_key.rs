@@ -139,21 +139,26 @@ pub fn named_key(identifier: Option<&str>) -> Option<&str> {
 /// performs. `KmsKeyIdentifier` is optional in the model, which makes this a server-side
 /// cross-field rule rather than one the schema walk can refuse.
 ///
-/// Stated the way this service states its other `LocationUri` cross-field refusal
-/// ([`super::retrieval_role_required_message`]): the validation envelope, naming the member
-/// that may not be set, the value it carried and the uri that forbids it — all read off the
-/// request, with nothing substituted from a stored sentence.
+/// Stated as AppConfig's OWN sentence for this rule: it names the member and the kind of
+/// configuration data it applies to, and points the caller at the service that holds the
+/// configuration instead — entirely fixed text, with nothing substituted from the request or
+/// from state, because the rule is a cross-member semantic one rather than a violation of a
+/// constraint the input shape declares (the member's own `@length` is satisfied).
 #[must_use]
 pub fn non_hosted_key_refusal(location_uri: &str, identifier: Option<&str>) -> Option<String> {
-    let named = named_key(identifier)?;
-    (location_uri != HOSTED_LOCATION_URI).then(|| {
-        format!(
-            "1 validation error detected: Value '{named}' at 'kmsKeyIdentifier' failed to \
-             satisfy constraint: Member must be null if the request has the following uri: \
-             {location_uri}"
-        )
-    })
+    named_key(identifier)?;
+    (location_uri != HOSTED_LOCATION_URI).then(|| NON_HOSTED_KEY_MESSAGE.to_string())
 }
+
+/// What naming a customer managed key for a configuration profile whose configuration does
+/// not live in AppConfig's hosted store is refused with.
+///
+/// Fixed text: it states the member, the configuration data the member applies to and where
+/// encryption is configured for every other source, and substitutes nothing — not the key the
+/// request named, and not the location that forbids it.
+pub const NON_HOSTED_KEY_MESSAGE: &str = "KmsKeyIdentifier applies only to AppConfig hosted \
+     configuration data. For non-hosted configuration sources, configure encryption in the \
+     corresponding service.";
 
 /// The ARN of the key `identifier` names, which is what every projection of a resource that
 /// named a key reports as `KmsKeyArn`.
@@ -753,13 +758,17 @@ mod tests {
                     "case {case:?}: expected refused={refused}, got {refusal:?}"
                 );
                 if let (Some(message), Some(named)) = (refusal.as_deref(), named) {
-                    // The refusal is read off the request: the member that may not be set,
-                    // the value it carried and the uri that forbids it.
-                    for stated in ["kmsKeyIdentifier", named, location_uri] {
+                    // The refusal is AppConfig's own fixed sentence for the rule: it carries
+                    // nothing of the request — neither the key the caller named nor the uri
+                    // that forbids it.
+                    assert_eq!(
+                        message, NON_HOSTED_KEY_MESSAGE,
+                        "case {case:?}: expected {NON_HOSTED_KEY_MESSAGE:?}, got {message:?}"
+                    );
+                    for withheld in [named, location_uri] {
                         assert!(
-                            message.contains(stated),
-                            "case {case:?}: expected the refusal to state {stated:?}, got \
-                             {message:?}"
+                            !message.contains(withheld),
+                            "case {case:?}: the sentence withholds {withheld:?}, got {message:?}"
                         );
                     }
                 }

@@ -182,14 +182,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Nothing is refused as INVALID here: `DeleteWorkloadIdentityProvider` publishes no
         // format for the token it mints, so no value can be told apart from one this account
         // might have minted, and the modelled length bound is already enforced before this
-        // handler runs.
+        // handler runs. The refusal states BOTH conditions it answers for, in the sentence
+        // this provider's deletion surface words them in
+        // (`crate::state::workload_identity_provider_deletion_task_not_found`).
         let now = crate::state::now();
         let Some(task) = store.workload_identity_provider_deletion(&input.deletion_task_id, now)
         else {
             return Err(
                 GetWorkloadIdentityProviderDeletionStatusErrorModeled::NoSuchEntityException(
                     NoSuchEntityException {
-                        message: Some(crate::state::deletion_task_not_found()),
+                        message: Some(
+                            crate::state::workload_identity_provider_deletion_task_not_found(),
+                        ),
                     },
                 )
                 .into(),

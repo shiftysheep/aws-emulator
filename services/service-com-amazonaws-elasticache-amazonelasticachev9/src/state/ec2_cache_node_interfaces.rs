@@ -22,7 +22,10 @@
 //! address it held, and an interface whose node has moved subnets or changed security
 //! groups is brought into line. So every operation that adds or removes a node — a create,
 //! a delete, a node-count or replica-count change — drives the same pass, and none of them
-//! has to remember an interface id.
+//! has to remember an interface id. The pass ends by writing the address each node's
+//! interface holds onto the node itself ([`super::CacheNodeRecord::private_address`]), the
+//! reading of Amazon EC2's record this service answers its own questions about a node's
+//! place on the network from.
 //!
 //! A node a DELETE has taken is gone for this purpose from the call that took it, even where
 //! the record of its cluster stays readable in `deleting` while the teardown the clock owes
@@ -188,6 +191,34 @@ pub fn settle_cache_node_interfaces<Eng: ::std::marker::Send + ::std::marker::Sy
     for interface in &wanted {
         if !held.contains(&interface.description) {
             place_interface(&mut ec2_store, interface);
+        }
+    }
+    // The addresses those interfaces hold now, read off the inventory under the guard this
+    // pass already has and written onto the nodes themselves below, so the one thing this
+    // service says about where a node sits on the account's network follows Amazon EC2's own
+    // record of it ([`CacheNodeRecord::private_address`]).
+    let placed: Vec<(String, String)> = ec2_store
+        .network_interfaces
+        .values()
+        .filter(|interface| interface.requester_id.as_deref() == Some(CACHE_INTERFACE_REQUESTER))
+        .filter_map(|interface| {
+            Some((
+                interface.description.clone()?,
+                interface.private_ip_address.clone()?,
+            ))
+        })
+        .collect();
+    // Amazon EC2's inventory is done with before this service's own store is taken again: no
+    // two store guards are ever held at once.
+    drop(ec2_store);
+    let mut store = state.lock();
+    for cluster in store.cache_clusters.values_mut() {
+        for node in cluster.nodes.iter_mut() {
+            let description = interface_description(&cluster.cache_cluster_id, &node.cache_node_id);
+            node.private_address = placed
+                .iter()
+                .find(|(held, _)| *held == description)
+                .map(|(_, address)| address.clone());
         }
     }
 }

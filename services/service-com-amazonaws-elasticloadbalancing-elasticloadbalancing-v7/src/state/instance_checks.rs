@@ -425,7 +425,11 @@ fn probed(
     instance_id: &str,
     targets: &BTreeSet<HealthCheckTarget>,
 ) -> InstanceBackend {
-    let listening = store.instance_guest_server_ports(instance_id);
+    // Every port of that machine a CONNECTION is answered on, the sockets the daemons its
+    // image ships enabled hold among them: "a health check simply attempts to open a TCP
+    // connection to the instance on the specified port", and what answers that connection is
+    // whatever holds the socket rather than only a server the instance's own program started.
+    let listening = store.instance_guest_listening_tcp_ports(instance_id);
     let answered = targets
         .iter()
         .filter_map(|target| {

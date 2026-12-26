@@ -25,7 +25,7 @@
 //!    a request the domain does not hold — including one made in ANOTHER domain — is a miss;
 //!    neither removes anything.
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // The listing fixture every subscription suite shares, and the reader they all round-trip
 // through, so nothing here carries a second copy of either.
 use crate::subscription_request_decisions::{publish_asset_listing, read_back};
@@ -43,6 +43,9 @@ use std::sync::Arc;
 /// smithy_query shape="UserProfileId"): who a producing project the caller does not own
 /// belongs to, so an ask made against its listing awaits a decision.
 const ANOTHER_OWNER: &str = "a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+/// The DataZone user every call here is made as, read from the service's own constant.
+const CALLER: &str = service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID;
 
 /// The reason the fixture's asks are made for.
 const REASON: &str = "the quarterly report needs this data";
@@ -73,6 +76,11 @@ async fn catalog(
     let (_, listing) = publish_asset_listing(dz, &domain, &producer, "Withdrawable").await;
     if !owned_by_the_caller {
         attribute_project_to(engine, &domain, &producer, ANOTHER_OWNER);
+        // The producing project is somebody else's now, so the calling identity holds a
+        // non-owner MEMBERSHIP in it instead: a decision over what a project publishes is
+        // taken by that project's members, and the cases here settle an ask by deciding it.
+        dz.add_member(&domain, &producer, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+            .await;
     }
     Catalog {
         domain,

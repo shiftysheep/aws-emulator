@@ -40,6 +40,9 @@ use crate::ops::types::{
 pub struct ResolvedFleetPool {
     /// The launch, as the modelled shape every placement of this crate takes.
     pub launch: LaunchSpecification,
+    /// The tags the launch-template version this pool resolved to applies to the resources
+    /// each of its launches creates ([`LaunchTags`]).
+    pub launch_tags: LaunchTags,
     /// "The number of units provided by the specified instance type"
     /// (`FleetLaunchTemplateOverridesRequest$WeightedCapacity`).
     pub weighted_capacity: f64,
@@ -77,6 +80,11 @@ pub fn resolved_fleet_pool_bytes(pool: &ResolvedFleetPool) -> usize {
         ..crate::ops::types::SpotInstanceRequest::default()
     };
     spot_instance_request_payload_bytes(&probe, None)
+        // The launch source's tags are retained by every resource one of this pool's launches
+        // creates, and a second time by the Spot Instance request a Spot pool places it
+        // through, so both copies are charged here — through the one definition of that charge
+        // ([`LaunchTags::payload_bytes`]), the same one the creates ask for before they write.
+        .saturating_add(pool.launch_tags.payload_bytes().saturating_mul(2))
 }
 
 /// How many pools a `FleetLaunchTemplateConfigRequest` list DESCRIBES: one per override, and
@@ -333,6 +341,13 @@ pub fn fleet_template_pools<E>(
                     image_id: Some(&image_id),
                 },
             );
+            // "The tags to apply to the resources that are created during instance launch"
+            // (`RequestLaunchTemplateData$TagSpecifications`): every launch this pool places is
+            // a launch from this version, so it applies the version's tags to the instance, the
+            // volume and the interfaces it creates — held to the bounds a resource's tags are
+            // held to before anything retains a copy of them.
+            let launch_tags = LaunchTags::of_launch_template(&data);
+            launch_tags.validate()?;
             // The type this pool's instances are PLACED as has to be one the catalog holds.
             // An override names it on the request, where the model's own value set holds it to
             // the catalog, but a type the pool took from the template VERSION reached here
@@ -352,6 +367,7 @@ pub fn fleet_template_pools<E>(
             }
             pools.push(ResolvedFleetPool {
                 launch,
+                launch_tags,
                 weighted_capacity,
                 priority,
                 max_price,
@@ -395,6 +411,7 @@ pub fn fleet_pool_placements(
         .zip(counts)
         .map(|(pool, count)| FleetPoolPlacement {
             launch: pool.launch.clone(),
+            launch_tags: pool.launch_tags.clone(),
             weighted_capacity: pool.weighted_capacity,
             priority: pool.priority,
             max_price: pool.max_price.clone(),

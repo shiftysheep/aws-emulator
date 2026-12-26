@@ -685,14 +685,14 @@ fn make_analysis_due(engine: &Arc<engine::InMemoryEngine>) {
     let state = compute_optimizer::service_state(&**engine)
         .expect("the engine bears Compute Optimizer's state");
     let mut store = state.lock();
-    let written = store
+    let changed_at = store
         .enrollment
-        .last_updated_timestamp
+        .status_changed_timestamp
         .as_ref()
         .map(DateTime::as_secs_f64)
         .expect("the account must be opted in before its analysis can be made due");
-    store.enrollment.last_updated_timestamp = Some(DateTime::from_secs_f64(
-        written - compute_optimizer::ANALYSIS_DELAY.as_secs_f64(),
+    store.enrollment.status_changed_timestamp = Some(DateTime::from_secs_f64(
+        changed_at - compute_optimizer::ANALYSIS_DELAY.as_secs_f64(),
     ));
 }
 

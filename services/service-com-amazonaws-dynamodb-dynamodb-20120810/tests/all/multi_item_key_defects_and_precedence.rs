@@ -970,10 +970,11 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
 
     // Each row: the case, the operation, the request members beside `TableName`, and the
     // whole message the refusal states. The rows span the operation, the member the
-    // defect sits in and the defect itself. (How a legacy clause is stated — counted in the
-    // `<N> validation error(s) detected: ` envelope by every write that states its condition
-    // through the `Expected` map — is the existing rule for the member that carried the
-    // condition, which this suite reads back rather than changes.)
+    // defect sits in and the defect itself. (WHICH form a legacy clause takes — counted in the
+    // `<N> validation error(s) detected: ` envelope for a refusal about the COMPARISON an
+    // `Expected` entry names, and stated bare for one about what that entry EXPECTS — is the
+    // existing rule for the member that carried the condition, which this suite reads back
+    // rather than changes.)
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an Expected comparison with no value to compare",
@@ -988,8 +989,8 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             "UpdateItem",
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"Exists": true}}}),
-            "1 validation error detected: One or more parameter values were invalid: Value \
-             must be provided when Exists is true for Attribute: a",
+            "One or more parameter values were invalid: Value must be provided when Exists is \
+             true for Attribute: a",
         ),
         (
             "an Expected comparison given too few operands",

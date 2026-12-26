@@ -1,89 +1,112 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN inside its own interval the share of targets one growth step of a paced rollout
-//! reaches has actually received the configuration.
+//! WHEN the share of targets one growth step of a paced rollout reaches has actually received
+//! the configuration.
 //!
-//! A growth step is the service deploying the configuration to a further share of the
-//! targets, and that delivery happens INSIDE the interval the step occupies rather than at
-//! the end of it: `GrowthFactor` is "the percentage of targets to receive a deployed
-//! configuration during each interval"
+//! A growth step is the service deploying the configuration to a further share of the targets
+//! over the interval that step occupies, and the share has received it once that interval has
+//! ELAPSED: `GrowthFactor` is "the percentage of targets to receive a deployed configuration
+//! during each interval"
 //! (`smithy_query(query="doc",shape="CreateDeploymentStrategyRequest",member="GrowthFactor")`),
 //! and a `LINEAR` rollout "deploys the configuration to [the step's] percent of the hosts.
 //! After those deployments are complete, the system deploys the configuration to the next
 //! [share]"
-//! (`smithy_query(query="doc",shape="CreateDeploymentStrategyRequest",member="GrowthType")`)
-//! — the hosts of a step receive the configuration first and the rest of the interval is
-//! what separates that step from the next one. So a rollout that declares a window of
-//! minutes has its FIRST share in service within moments of starting, not a whole interval
-//! later, and a client watching a gradual rollout sees the mixed fleet the window exists to
-//! give it rather than a fleet that is wholly on the previous configuration for the length
-//! of one interval.
+//! (`smithy_query(query="doc",shape="CreateDeploymentStrategyRequest",member="GrowthType")`) —
+//! the hosts of a step receive the configuration over that step's interval, which is also what
+//! the published strategies state in their own names: a rollout that grows by 20% EVERY 6
+//! MINUTES has its first fifth in service six minutes in, not at the start of that interval.
 //!
-//! The delivery itself is a transition the service owes, so it takes the span an owed
-//! transition takes here ([`super::STAGE_DURATION`]): a caller reading the deployment
-//! straight after starting it still sees a rollout that has reached nobody yet, which is
-//! what `StartDeployment` answers.
+//! So step `index` is in force `index + 1` intervals after the deployment started, and the step
+//! that reaches every target falls at the end of the declared window. A rollout that paces no
+//! interval at all has every step in force at the instant it started, which is the whole
+//! deployment the recorded service performs inside the `StartDeployment` call.
 
 use std::time::Duration;
 
-use super::STAGE_DURATION;
-
-/// How long after its interval begins the share a growth step reaches has received the
-/// configuration, for a rollout paced by `interval`.
+/// How long after the deployment started the share the growth step at `index` reaches has
+/// received the configuration, for a rollout paced by `interval`.
 ///
-/// Never longer than the interval itself: the next step is due when that interval runs out,
-/// so a step whose interval is shorter than an owed transition's span has delivered its
-/// share by the end of it — which is also the whole rollout of a strategy that paces no
-/// interval at all (a zero interval delivers at the instant the deployment started, the
-/// deployment the recorded service performs inside the `StartDeployment` call).
-pub fn delivery_span(interval: Duration) -> Duration {
-    STAGE_DURATION.min(interval)
+/// `None` where no instant can represent it — a stored window nothing can add to the start
+/// instant — which the caller reads as "already there" rather than panicking.
+pub fn step_due_in(interval: Duration, index: usize) -> Option<Duration> {
+    let intervals = u32::try_from(index)
+        .unwrap_or(u32::MAX - 1)
+        .saturating_add(1);
+    interval.checked_mul(intervals)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: a step's share is delivered one owed transition into its interval, and never
-    /// later than the interval's own end.
+    /// RULE: a step's share is in force at the END of its own interval, so the span to it is
+    /// the step's position plus one, counted in intervals.
+    ///
+    /// The rows span what the rule generalises over: the interval a rollout is paced by, from
+    /// none at all to a quarter of an hour, and the step's position, from the first to the
+    /// hundredth — the most steps a grid takes.
     #[test]
-    fn a_step_delivers_its_share_inside_its_own_interval() {
-        // (case, the rollout's growth interval, when its share has been delivered)
-        let rows: [(&str, Duration, Duration); 5] = [
-            ("no interval at all", Duration::ZERO, Duration::ZERO),
+    fn a_step_is_in_force_once_its_own_interval_has_elapsed() {
+        // (case, the rollout's growth interval, the step's position, when its share is in
+        // force)
+        let rows: [(&str, Duration, usize, Duration); 7] = [
+            ("no interval at all", Duration::ZERO, 0, Duration::ZERO),
+            ("no interval, a later step", Duration::ZERO, 9, Duration::ZERO),
             (
-                "an interval shorter than an owed transition",
+                "the first step of a sub-second interval",
                 Duration::from_millis(600),
+                0,
                 Duration::from_millis(600),
             ),
             (
-                "an interval exactly an owed transition long",
-                STAGE_DURATION,
-                STAGE_DURATION,
-            ),
-            (
-                "a one-minute interval",
+                "the hundredth step of a sub-second interval",
+                Duration::from_millis(600),
+                99,
                 Duration::from_secs(60),
-                STAGE_DURATION,
             ),
             (
-                "a quarter-hour interval",
+                "the first step of a one-minute interval",
+                Duration::from_secs(60),
+                0,
+                Duration::from_secs(60),
+            ),
+            (
+                "the fifth step of a four-minute interval",
+                Duration::from_secs(4 * 60),
+                4,
+                Duration::from_secs(20 * 60),
+            ),
+            (
+                "the first step of a quarter-hour interval",
                 Duration::from_secs(15 * 60),
-                STAGE_DURATION,
+                0,
+                Duration::from_secs(15 * 60),
             ),
         ];
-        for (case, interval, expected) in rows {
-            let actual = delivery_span(interval);
+        for (case, interval, index, expected) in rows {
+            let actual = step_due_in(interval, index);
             assert_eq!(
-                actual, expected,
-                "case {case:?}: expected the share delivered {expected:?} into the interval, \
-                 got {actual:?}"
+                actual,
+                Some(expected),
+                "case {case:?}: expected the share in force {expected:?} after the start, got \
+                 {actual:?}"
             );
             assert!(
-                actual <= interval,
-                "case {case:?}: a share is delivered inside its own interval of {interval:?}, \
-                 got {actual:?}"
+                actual.is_some_and(|span| span >= interval),
+                "case {case:?}: a share is in force no earlier than the end of its own interval \
+                 of {interval:?}, got {actual:?}"
             );
         }
+    }
+
+    /// A span nothing can represent answers `None` rather than panicking, so a stored window a
+    /// caller chose cannot reach the arithmetic through this.
+    #[test]
+    fn a_span_nothing_can_represent_is_answered_rather_than_panicking() {
+        assert_eq!(
+            step_due_in(Duration::MAX, 1),
+            None,
+            "expected no instant for a span past what a Duration holds"
+        );
     }
 }

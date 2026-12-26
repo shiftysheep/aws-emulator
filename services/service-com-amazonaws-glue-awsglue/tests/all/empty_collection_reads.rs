@@ -188,7 +188,7 @@ async fn usage_profiles_are_listed_back_from_the_store_one_page_at_a_time() {
         ("the smallest page the model admits", Some(1)),
         ("a page smaller than the listing", Some(2)),
         ("a page past the stored count", Some(10)),
-        ("the largest page the model admits", Some(200)),
+        ("the largest page the service serves", Some(25)),
     ] {
         let mut listed: Vec<String> = Vec::new();
         let mut token: Option<String> = None;

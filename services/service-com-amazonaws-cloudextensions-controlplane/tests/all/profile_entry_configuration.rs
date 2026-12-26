@@ -277,22 +277,21 @@ async fn the_settings_in_force_are_the_submitted_values_over_the_declared_defaul
         },
         SettingsCase {
             case: "a release's own declared defaults, with a value submitted inside a group",
-            extension: PARAMETERS_EXTENSION,
-            settings: json!({ "advanced": { "decryptValues": true } }),
+            extension: SECRETS_EXTENSION,
+            settings: json!({ "security": { "ssrfToken": "0f8b4c2d" } }),
             effective: json!({
-                "maxCacheEntries": 3000,
-                "ttlSeconds": 120,
-                "advanced": { "decryptValues": true },
+                "cacheTtlSeconds": 300,
+                "refreshOnStart": true,
+                "security": { "ssrfToken": "0f8b4c2d" },
             }),
         },
         SettingsCase {
             case: "a submitted value replaces its own default and leaves the others",
             extension: PARAMETERS_EXTENSION,
-            settings: json!({ "ttlSeconds": 0, "parameterPath": "/app" }),
+            settings: json!({ "ttlSeconds": 0 }),
             effective: json!({
                 "maxCacheEntries": 3000,
                 "ttlSeconds": 0,
-                "parameterPath": "/app",
             }),
         },
         SettingsCase {
@@ -363,10 +362,12 @@ async fn an_approved_capability_carries_the_specification_the_release_declares()
             }),
         },
         CapabilityCase {
-            case: "a capability declared inside a group setting, named by its dotted path",
+            case: "a top-level AWS capability whose action list the release names",
             extension: PARAMETERS_EXTENSION,
-            path: "advanced.kmsDecrypt",
-            definition: json!({ "aws": { "services": { "kms": ["Decrypt"] } } }),
+            path: "parameterStoreRead",
+            definition: json!({
+                "aws": { "services": { "ssm": ["GetParameter", "GetParameters"] } },
+            }),
         },
         CapabilityCase {
             case: "a filesystem capability",
@@ -460,8 +461,8 @@ async fn naming_something_the_extension_does_not_declare_is_refused() {
         UndeclaredCase {
             case: "a setting of another extension",
             extension: SECRETS_EXTENSION,
-            request: json!({ "settings": { "parameterPath": "/" } }),
-            problem: Some(("UNKNOWN_SETTING", "settings.parameterPath")),
+            request: json!({ "settings": { "maxCacheEntries": 1 } }),
+            problem: Some(("UNKNOWN_SETTING", "settings.maxCacheEntries")),
             field: None,
         },
         UndeclaredCase {
@@ -481,7 +482,7 @@ async fn naming_something_the_extension_does_not_declare_is_refused() {
         UndeclaredCase {
             case: "a nested capability path under a setting that is not a group",
             extension: PARAMETERS_EXTENSION,
-            request: json!({ "approve": ["parameterPath.kmsDecrypt"] }),
+            request: json!({ "approve": ["ttlSeconds.parameterStoreRead"] }),
             problem: Some(("UNKNOWN_CAPABILITY", "approve")),
             field: None,
         },
@@ -560,12 +561,12 @@ async fn naming_something_the_extension_does_not_declare_is_refused() {
 async fn a_settings_document_nested_past_the_ceiling_is_refused() {
     let ceiling = service_com_amazonaws_cloudextensions_controlplane::state::MAX_SETTINGS_DEPTH;
     // `levels` objects nested one inside the other, the outermost being the document
-    // itself, so the document's depth IS `levels`. Every key is `advanced`, a setting the
+    // itself, so the document's depth IS `levels`. Every key is `security`, a setting the
     // extension declares, so a refusal is about the depth and nothing else.
     let nested = |levels: usize| {
         let mut value = json!({});
         for _ in 1..levels {
-            value = json!({ "advanced": value });
+            value = json!({ "security": value });
         }
         value
     };
@@ -586,7 +587,7 @@ async fn a_settings_document_nested_past_the_ceiling_is_refused() {
         let (status, answer) = create_entry(
             &router,
             &profile,
-            PARAMETERS_EXTENSION,
+            SECRETS_EXTENSION,
             json!({ "settings": nested(levels) }),
         )
         .await;

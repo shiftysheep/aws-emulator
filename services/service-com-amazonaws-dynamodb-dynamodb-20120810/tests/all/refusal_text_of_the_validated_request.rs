@@ -6,9 +6,11 @@
 //! RULE A — a resume token that is not a well-formed key of the schema being paged (a key
 //! attribute missing, an attribute outside that key schema, or a key attribute whose
 //! `AttributeValue` type is not the one the table's `AttributeDefinitions` declare) is
-//! refused with the FIXED invalid-token sentence and nothing after it: the whole message is
-//! "The provided starting key is invalid", with no variable part, no reason clause and
-//! nothing of the token in it. The rows span HOW the token fails to be that key, the schema
+//! refused with the FIXED invalid-token sentence, "The provided starting key is invalid",
+//! with no variable part and nothing of the token in it — and with the key schema's own
+//! mismatch clause behind it where the token STATES a key element that schema does not match
+//! and the read DETAILS a mismatch. The rows span HOW the token fails to be that key, the
+//! schema
 //! being paged (the base table, a global secondary index and a local one) and the paged read
 //! carrying it. The sibling sentence a token that IS that key but falls outside the query's
 //! own range predicate earns is a different sentence, read back beside it.
@@ -164,19 +166,19 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
             "the base table, the sort key left out",
             None,
             json!({"pk": {"S": "one"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the base table, an attribute the schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the base table, a spare attribute beside the key",
             None,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the base table, no attribute at all",
@@ -213,7 +215,7 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
             Some(LOCAL_INDEX),
             json!({"pk": {"S": "one"}, "rank": {"N": "2"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
     ];
 
@@ -734,12 +736,13 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
         );
     }
 
-    // The VALUE half: a list outside the bound the map's value shape declares
+    // The VALUE half: a list EMPTY at the floor the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
     // gives a value of `WriteRequests`, `@length` 1..25) states the same rendering of the same
-    // map — one rendering for every clause about that member. The rows are the two ends of the
-    // bound.
-    for (case, count) in [("a list past the bound", 26_usize), ("an empty list", 0)] {
+    // map — one rendering for every clause about that member. A list PAST the ceiling is
+    // reported at the path down to that list instead, naming the end it broke and echoing
+    // nothing (`tests/all/refusal_violation_sets_and_classes.rs` spans that form).
+    for (case, count) in [("an empty list", 0_usize)] {
         let requests: Vec<Value> = (0..count)
             .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
             .collect();
@@ -762,6 +765,30 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
             "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
+
+    // A list PAST that ceiling is quoted at the same member, in the same rendering: one bound,
+    // one clause, whichever end of it the list left.
+    let past: Vec<Value> = (0..26)
+        .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
+        .collect();
+    let stated = refusal(
+        &router,
+        "a list past the bound",
+        "BatchWriteItem",
+        json!({"RequestItems": {"RefusalTextBatched": past}}),
+    )
+    .await;
+    let rendered: Vec<String> = (0..26).map(|at| rendered_put(&format!("k{at}"))).collect();
+    let quoted = format!("{{RefusalTextBatched=[{}]}}", rendered.join(", "));
+    let expected = validation_envelope(&[format!(
+        "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map value must \
+         satisfy constraint: [Member must have length less than or equal to 25, Member must \
+         have length greater than or equal to 1]"
+    )]);
+    assert_eq!(
+        stated, expected,
+        "case \"a list past the bound\": expected {expected:?}, got {stated:?}"
+    );
 
     // The control: a map whose key names the table and whose list is inside the bound is
     // served, so the rows above are about the member's own constraints.

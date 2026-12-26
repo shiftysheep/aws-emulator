@@ -11,21 +11,24 @@
 //! can drift per crate. Five things about a message are this service's own, each a property
 //! of the whole builder rather than of one operation or one member:
 //!
-//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, that member's
-//!    EXPRESSION opens its clauses and the bound follows it, whichever bound the value broke:
-//!    a value past its ceiling is reported as the wrong shape and then as too long, exactly as
-//!    a value under its floor is reported as the wrong shape and then as too short — the
-//!    expression is the shape of the value and every other requirement is a bound on it
-//!    ([`::service_common::validation_message::in_pattern_first_order`]). The MEMBERS
+//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, that member's BOUND
+//!    opens its clauses and the expression follows it, whichever bound the value broke: a value
+//!    past its ceiling is reported as too long and then as the wrong shape, exactly as a value
+//!    under its floor is reported as too short and then as the wrong shape — the bound is a
+//!    measure of the value the expression is then read over, and every other requirement stays
+//!    behind the expression
+//!    ([`::service_common::validation_message::in_length_bounds_first_order`]). The MEMBERS
 //!    stay where the validating walk found them.
 //! 2. MEMBER NAME. A clause names the offending input as this service PUBLISHES it, which
 //!    for the package-name input is not the name the model gives that member
 //!    ([`PUBLISHED_MEMBER_NAMES`]).
 //! 3. COMPLETENESS. A requirement THIS SERVICE enforces on a member's value — one the model
 //!    cannot express, so the validating walk never reported it — is stated as a clause of the
-//!    same counted envelope, BEHIND that member's modelled clauses: the requirements the model
-//!    declares open the member's clauses in rule 1's order, and the one the service judges the
-//!    value against itself closes them.
+//!    same counted envelope, placed by the KIND of requirement it is: one about the SHAPE the
+//!    value takes (which package format a package-group pattern names) OPENS that member's
+//!    clauses, the modelled requirements that measure a value of that shape following behind
+//!    it in rule 1's order, while one about its SIZE restates the bound the model declares and
+//!    closes them.
 //! 4. VALUE. A clause quotes the value the caller SUBMITTED, whole. The framework's walk
 //!    stores a byte-bounded prefix of it followed by a count marker, which is wire text no
 //!    AWS service emits, so a refusal worded from those violations alone echoes a value the
@@ -184,25 +187,29 @@ fn published(violation: &Violation) -> Violation {
     }
 }
 
-/// The clause for a requirement THIS SERVICE enforces on the value `violation` is about, or
-/// `None` when the value breaks none and for a member absent from the request (there is no
-/// value to judge).
+/// The clause for a requirement THIS SERVICE enforces on the value `violation` is about,
+/// together with whether that clause OPENS the member's clauses, or `None` when the value
+/// breaks none and for a member absent from the request (there is no value to judge).
 ///
 /// The value comes from the violation the walk already reported about that member, so this
 /// states a requirement of this service's only where a modelled constraint of the SAME member
 /// is also stated; a value the model admits whole is judged by the handler instead, from the
 /// same place and in the same words
 /// ([`crate::state::package_group_pattern_refusal`]).
-fn own_requirement_clause(violation: &Violation) -> Option<String> {
+///
+/// A requirement about the value's SHAPE opens the member's clauses; one about its SIZE
+/// restates the bound the model declares and is stated behind the modelled clauses
+/// ([`crate::state::package_group_requirement_states_a_length`]).
+fn own_requirement_clause(violation: &Violation) -> Option<(String, bool)> {
     if violation.path != PACKAGE_GROUP_MEMBER {
         return None;
     }
     let value = violation.value.as_deref()?;
     let requirement = crate::state::package_group_pattern_requirement(value)?;
-    Some(crate::state::constraint_clause(
-        &violation.path,
-        value,
-        &requirement,
+    let opens = !crate::state::package_group_requirement_states_a_length(&requirement);
+    Some((
+        crate::state::constraint_clause(&violation.path, value, &requirement),
+        opens,
     ))
 }
 
@@ -311,7 +318,7 @@ pub(super) fn stated_refusal_over_collections(
     lists: &HashMap<String, String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> =
-        ::service_common::validation_message::in_pattern_first_order(violations)
+        ::service_common::validation_message::in_length_bounds_first_order(violations)
             .into_iter()
             .map(published)
             .map(publishing_the_expression)
@@ -370,22 +377,27 @@ pub(super) fn stated_refusal_over_collections(
             continue;
         }
         stated_for.push(&violation.path);
-        let Some(own) = own_requirement_clause(violation) else {
+        let Some((own, opens)) = own_requirement_clause(violation) else {
             continue;
         };
-        // RULE 3: the modelled clauses about that member open its clauses — they judge the
-        // value by what the MODEL declares — and the requirement this service judges it
-        // against itself follows behind the last of them.
-        let Some(last) = stated
+        // RULE 3: a requirement this service judges the value's SHAPE against OPENS that
+        // member's clauses — it states what the value is, which the modelled requirements then
+        // measure — while one about its SIZE restates the bound the model declares and follows
+        // behind the last of the modelled clauses.
+        let positions = stated
             .iter()
             .zip(per_violation.iter())
             .filter(|(stated, _)| stated.path == violation.path)
-            .filter_map(|(_, clause)| clauses.iter().position(|stated| stated == clause))
-            .max()
-        else {
+            .filter_map(|(_, clause)| clauses.iter().position(|stated| stated == clause));
+        let at = if opens {
+            positions.min()
+        } else {
+            positions.max().map(|last| last + 1)
+        };
+        let Some(at) = at else {
             continue;
         };
-        clauses.insert(last + 1, own);
+        clauses.insert(at, own);
         extended = true;
     }
     if extended {
@@ -426,28 +438,26 @@ mod tests {
         }
     }
 
-    /// RULE 1: whichever `@length` bound a value broke, the EXPRESSION opens that member's
-    /// clauses and the bound follows it — whichever order the walk reported the two
-    /// violations in.
+    /// RULE 1: whichever `@length` bound a value broke, that bound opens the member's clauses
+    /// and the EXPRESSION follows it — whichever order the walk reported the two violations
+    /// in.
     #[test]
-    fn a_members_pattern_is_stated_before_its_length_bound() {
-        // The ceiling and the floor alike: a recorded refusal of a value past its ceiling
-        // states the expression first, as one under its floor does.
-        let rows: &[(&str, ViolationKind, &str, &str)] = &[
+    fn a_members_length_bound_opens_its_clauses_and_its_expression_follows() {
+        // (the bound, its requirement, the case)
+        let rows: &[(ViolationKind, &str, &str)] = &[
             (
-                "domain",
                 ViolationKind::MaxLength(50),
                 "Member must have length less than or equal to 50",
-                "the ceiling, reported behind the expression",
+                "the ceiling, reported ahead of the expression",
             ),
             (
-                "domain",
                 ViolationKind::MinLength(2),
                 "Member must have length greater than or equal to 2",
-                "the floor, reported behind the expression",
+                "the floor, reported ahead of the expression too",
             ),
         ];
-        for (member, bound, requirement, case) in rows {
+        let member = "domain";
+        for (bound, requirement, case) in rows {
             for walked in [false, true] {
                 let pattern = violation(
                     member,
@@ -470,7 +480,7 @@ mod tests {
                     "Value 'D' at '{member}' failed to satisfy constraint: {requirement}"
                 );
                 let expected =
-                    format!("2 validation errors detected: {pattern_clause}; {bound_clause}");
+                    format!("2 validation errors detected: {bound_clause}; {pattern_clause}");
                 assert_eq!(
                     refused.message, expected,
                     "case {case:?} (walked pattern first: {walked}): expected \
@@ -502,50 +512,72 @@ mod tests {
         );
     }
 
-    /// RULE 3: a requirement this service enforces itself rides the same counted envelope,
-    /// behind the member's modelled clauses.
+    /// RULE 3: a requirement this service enforces itself rides the same counted envelope, and
+    /// WHERE among the member's clauses it sits follows the kind of requirement it is — one
+    /// about the identifier's SHAPE opens them, one about its SIZE closes them.
+    ///
+    /// The rows span every requirement this service enforces that a value can break BESIDE a
+    /// modelled bound: the leading separator and the format the path names, each of which a
+    /// value short of the modelled floor can break, and the longest identifier a group can
+    /// have, which only a value past the modelled ceiling can break. So the placement is
+    /// decided by the requirement's kind rather than by one value.
     #[test]
-    fn a_requirement_this_service_enforces_closes_the_modelled_clauses() {
-        let refused = stated_refusal(&[violation(
-            PACKAGE_GROUP_MEMBER,
-            ViolationKind::MinLength(2),
-            "/",
-        )])
-        .expect("one violation is stated");
-        assert_eq!(
-            refused.message,
-            "2 validation errors detected: Value '/' at 'packageGroup' failed to satisfy \
-             constraint: Member must have length greater than or equal to 2; Value '/' at \
-             'packageGroup' failed to satisfy constraint: Pattern must specify a package \
-             format or * to match all package formats.",
-            "the service's own requirement is stated behind the floor, got {:?}",
-            refused.message
-        );
+    fn a_requirement_this_service_enforces_is_placed_by_the_kind_it_is() {
+        // 521 characters of path plus the match character: past the modelled ceiling of 520 and
+        // past the length this service states for a pattern.
+        let over_long = format!("/generic/{}*", "p".repeat(512));
+        // (case, the value, the modelled violation, its requirement, this service's
+        // requirement, whether the service's own requirement OPENS the member's clauses)
+        let rows: Vec<(&str, String, ViolationKind, String, String, bool)> = vec![
+            (
+                "a path from the root that names no format",
+                "/".to_string(),
+                ViolationKind::MinLength(2),
+                "Member must have length greater than or equal to 2".to_string(),
+                "Pattern must specify a package format or * to match all package formats."
+                    .to_string(),
+                true,
+            ),
+            (
+                "a value that is no path at all",
+                "x".to_string(),
+                ViolationKind::MinLength(2),
+                "Member must have length greater than or equal to 2".to_string(),
+                "Pattern must start with '/'.".to_string(),
+                true,
+            ),
+            (
+                "a path past the longest identifier a group can have",
+                over_long,
+                ViolationKind::MaxLength(520),
+                "Member must have length less than or equal to 520".to_string(),
+                "Pattern length must be less than 520 characters.".to_string(),
+                false,
+            ),
+        ];
 
-        // A value past the declared ceiling breaks a requirement of this service's own as
-        // well, and the modelled clause opens the envelope either way.
-        let over_long = format!("/generic/{}*", "p".repeat(520));
-        let past_the_ceiling = stated_refusal(&[violation(
-            PACKAGE_GROUP_MEMBER,
-            ViolationKind::MaxLength(520),
-            &over_long,
-        )])
-        .expect("one violation is stated");
-        let expected = format!(
-            "2 validation errors detected: Value '{over_long}' at 'packageGroup' failed to \
-             satisfy constraint: Member must have length less than or equal to 520; Value \
-             '{over_long}' at 'packageGroup' failed to satisfy constraint: Pattern length must \
-             be less than 520 characters."
-        );
-        assert_eq!(
-            past_the_ceiling.message, expected,
-            "the ceiling opens the clauses and the service's own requirement follows it: \
-             expected {expected:?}, got {:?}",
-            past_the_ceiling.message
-        );
+        for (case, value, kind, modelled, own, opens) in rows {
+            let refused = stated_refusal(&[violation(PACKAGE_GROUP_MEMBER, kind, &value)])
+                .expect("one violation is stated");
+            let modelled_clause = format!(
+                "Value '{value}' at 'packageGroup' failed to satisfy constraint: {modelled}"
+            );
+            let own_clause =
+                format!("Value '{value}' at 'packageGroup' failed to satisfy constraint: {own}");
+            let expected = if opens {
+                format!("2 validation errors detected: {own_clause}; {modelled_clause}")
+            } else {
+                format!("2 validation errors detected: {modelled_clause}; {own_clause}")
+            };
+            assert_eq!(
+                refused.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refused.message
+            );
+        }
 
         // A value that satisfies every requirement of this service's own leaves the modelled
-        // clause alone, and another member's clause is untouched either way.
+        // clause alone.
         let modelled_only = stated_refusal(&[violation(
             PACKAGE_GROUP_MEMBER,
             ViolationKind::MaxLength(520),
@@ -679,10 +711,10 @@ mod tests {
             "3 validation errors detected: Value '{2.1.0=r}' at 'versionRevisions' failed to \
              satisfy constraint: Map value must satisfy constraint: [Member must have length \
              less than or equal to 50]; \
-             Value '/' at 'packageGroup' failed to satisfy constraint: Member must have length \
-             greater than or equal to 2; Value '/' at 'packageGroup' failed to satisfy \
+             Value '/' at 'packageGroup' failed to satisfy \
              constraint: Pattern must specify a package format or * to match all package \
-             formats.",
+             formats.; Value '/' at 'packageGroup' failed to satisfy constraint: Member must \
+             have length greater than or equal to 2",
             "the grouped clause joins the counted envelope, got {:?}",
             refused.message
         );

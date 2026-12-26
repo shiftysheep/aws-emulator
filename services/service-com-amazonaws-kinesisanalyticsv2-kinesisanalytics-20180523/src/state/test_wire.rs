@@ -61,25 +61,69 @@ pub(crate) fn router_with_s3() -> MultiServiceRouter {
     router
 }
 
+/// This service over the same engine as Amazon S3 AND AWS KMS: what a suite needs when the
+/// object store resolves the key a write is to be encrypted under, since that key lives in the
+/// service that owns it.
+pub(crate) fn router_with_s3_and_kms() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = router_on(Arc::clone(&engine));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        engine,
+    ));
+    router
+}
+
+/// The `X-Amz-Target` prefix of AWS KMS, with the SigV4 signing name the router resolves its
+/// route key from.
+const KMS_SERVICE: (&str, &str) = ("TrentService", "kms");
+
+/// A key of this account, as its key ARN: what a request names when it asks for data to be
+/// encrypted under a key of the caller's own.
+pub(crate) async fn create_kms_key(router: &MultiServiceRouter, case: &str) -> String {
+    let (status, created) = send(router, KMS_SERVICE, "CreateKey", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateKey must be served, got {status} {created}"
+    );
+    created["KeyMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the key's ARN, got {created}"))
+        .to_string()
+}
+
 /// Call one operation of this service, as `(http status, parsed body)`.
 pub(crate) async fn call(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
+    send(router, THIS_SERVICE, operation, body).await
+}
+
+/// The `X-Amz-Target` prefix of this service, with its SigV4 signing name.
+const THIS_SERVICE: (&str, &str) = ("KinesisAnalytics_20180523", "kinesisanalytics");
+
+/// Call one operation of the JSON service `service` names, as `(http status, parsed body)`.
+pub(crate) async fn send(
+    router: &MultiServiceRouter,
+    service: (&str, &str),
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let (target_prefix, signing_name) = service;
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", format!("kinesisanalytics.{REGION}.amazonaws.com"))
+        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
         .header("content-type", "application/x-amz-json-1.1")
-        .header(
-            "x-amz-target",
-            format!("KinesisAnalytics_20180523.{operation}"),
-        )
+        .header("x-amz-target", format!("{target_prefix}.{operation}"))
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/kinesisanalytics/\
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/{signing_name}/\
                  aws4_request, SignedHeaders=host;x-amz-target, Signature=deadbeef"
             ),
         )
@@ -207,6 +251,72 @@ pub(crate) async fn object_is_held(router: &MultiServiceRouter, bucket: &str, ke
         .send()
         .await
         .is_ok()
+}
+
+/// Look again until the object store holds an object at `key`, and answer whether it ever did
+/// before `deadline` passed.
+///
+/// An object a write OWES the store lands when the clock makes it due, so what a suite waits
+/// for is the CONDITION: a slow host waits longer rather than failing.
+pub(crate) async fn await_object(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+    deadline: ::std::time::Duration,
+) -> bool {
+    let give_up_at = tokio::time::Instant::now() + deadline;
+    loop {
+        if object_is_held(router, bucket, key).await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= give_up_at {
+            return false;
+        }
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The server-side encryption the object store reports for one object, as the
+/// `(ServerSideEncryption, SSEKMSKeyId)` pair a `HeadObject` heads back with — what an auditor
+/// of the objects a write left behind reads.
+pub(crate) async fn object_encryption(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) -> (Option<String>, Option<String>) {
+    let headed = s3_client(router)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the object {key} must be held, got {error:?}"));
+    (
+        headed
+            .server_side_encryption()
+            .map(|algorithm| algorithm.as_str().to_string()),
+        headed.ssekms_key_id().map(str::to_string),
+    )
+}
+
+/// The BYTES one object holds, read back through the object store that holds them.
+pub(crate) async fn object_body(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) -> ::bytes::Bytes {
+    let read = s3_client(router)
+        .get_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the object {key} must be readable, got {error:?}"));
+    read.body
+        .collect()
+        .await
+        .unwrap_or_else(|error| panic!("the object {key} must stream, got {error:?}"))
+        .into_bytes()
 }
 
 /// An Amazon S3 client over this emulator's own in-process callback — the same hop

@@ -28,6 +28,8 @@
 //! * the session a call's temporary credential belongs to, so a call made with a role
 //!   session is attributed to that session and to the role that issued it;
 //! * which values its records do not carry ([`REDACTED_MEMBERS`], [`OMITTED_MEMBERS`]);
+//! * how a refusal is CLASSIFIED in a record ([`RECORDED_ACCESS_DENIED_CODE`]), which for a
+//!   call refused for want of permission is not the fault shape the caller was answered with;
 //! * which KMS keys each call acted on, which is what its record names in `Resources` —
 //!   beside the alias such a call was made on — and, for a mutating call whose modelled output
 //!   declares no member, as its `responseElements.keyId` ([`super::acted_on_keys`]);
@@ -61,7 +63,7 @@
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
-use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
+use service_common::audited_operation::{AuditedRefusal, AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{
     ManagementEventLog, RecordedSession, ServedApiCall, SessionAuditDirectory,
 };
@@ -98,6 +100,23 @@ const REDACTED_MEMBERS: [&str; 3] = ["KeyStorePassword", "AccessKeyId", "RawSecr
 /// material itself, so the record states nothing about it rather than stating that
 /// something was withheld.
 pub const OMITTED_MEMBERS: [&str; 2] = ["Plaintext", "Message"];
+
+/// The fault shape an authorization failure of this service is answered to its CALLER with:
+/// the AWS common error this model declares no shape of its own for
+/// ([`crate::scaffolded::Scaffolded::access_denied`]).
+const ACCESS_DENIED_FAULT_SHAPE: &str = "AccessDeniedException";
+
+/// The `errorCode` a record of such a refusal carries instead.
+///
+/// It is the AUTHORIZATION layer's own code rather than the code the API answered its caller
+/// with: a request this service refused for want of permission was refused by AWS's own
+/// authorization layer — which is why the sentence it carries is that layer's too
+/// ([`crate::state::authorization`]) — and the record of such a call carries that layer's
+/// classification. The two are read by different clients: an SDK branches on the code it was
+/// answered with, while a detection rule matches on the code in event history, so both are
+/// stated, each where it belongs. Every other refusal of this service propagates the fault
+/// shape's own name, which is the shared default.
+const RECORDED_ACCESS_DENIED_CODE: &str = "AccessDenied";
 
 /// What this service contributes to the record of each call it serves.
 ///
@@ -227,6 +246,19 @@ impl<Eng: Send + Sync + 'static> AuditedService for KmsAudit<Eng> {
 
     fn sensitive_members(&self) -> &'static [&'static str] {
         &REDACTED_MEMBERS
+    }
+
+    fn recorded_refusal(&self, refusal: AuditedRefusal<'_>) -> (String, String) {
+        // One classification for the whole service, whichever layer worded the refusal: a call
+        // refused for want of permission is recorded under the authorization layer's own code
+        // ([`RECORDED_ACCESS_DENIED_CODE`]), and every other refusal under the fault shape the
+        // caller was answered with. The sentence is the caller's own either way.
+        let code = if refusal.error_code == ACCESS_DENIED_FAULT_SHAPE {
+            RECORDED_ACCESS_DENIED_CODE
+        } else {
+            refusal.error_code
+        };
+        (code.to_string(), refusal.error_message.to_string())
     }
 
     fn omitted_members(&self) -> &'static [&'static str] {

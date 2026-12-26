@@ -1,0 +1,63 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.autoscaling#InstanceCollection": {
+      "type": "structure",
+      "members": {
+        "InstanceType": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen255" },
+        "MarketType": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen64" },
+        "SubnetId": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen255" },
+        "AvailabilityZone": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen255" },
+        "AvailabilityZoneId": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen255" },
+        "InstanceIds": { "target": "com.amazonaws.autoscaling#InstanceIds" },
+        "Origin": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen64" }
+      }
+    },
+    "com.amazonaws.autoscaling#GetPredictiveScalingForecastAnswer": {
+      "type": "structure",
+      "members": {
+        "LoadForecast": {
+          "target": "com.amazonaws.autoscaling#LoadForecasts",
+          "traits": { "smithy.api#required": {}, "smithy.api#clientOptional": {} }
+        },
+        "CapacityForecast": {
+          "target": "com.amazonaws.autoscaling#CapacityForecast",
+          "traits": { "smithy.api#required": {}, "smithy.api#clientOptional": {} }
+        },
+        "UpdateTime": { "target": "com.amazonaws.autoscaling#TimestampType" }
+      }
+    },
+    "com.amazonaws.autoscaling#InstanceIds": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.autoscaling#XmlStringMaxLen19" }
+    },
+    "com.amazonaws.autoscaling#LoadForecasts": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.autoscaling#LoadForecast" }
+    },
+    "com.amazonaws.autoscaling#LoadForecast": { "type": "structure" },
+    "com.amazonaws.autoscaling#CapacityForecast": { "type": "structure" },
+    "com.amazonaws.autoscaling#TimestampType": { "type": "timestamp" },
+    "com.amazonaws.autoscaling#XmlStringMaxLen19": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 19 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+      }
+    },
+    "com.amazonaws.autoscaling#XmlStringMaxLen64": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 64 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+      }
+    },
+    "com.amazonaws.autoscaling#XmlStringMaxLen255": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+      }
+    }
+  }
+}

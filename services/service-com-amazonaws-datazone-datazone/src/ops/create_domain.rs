@@ -426,6 +426,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `PutEnvironmentBlueprintConfiguration`; a freshly created domain has had none
             // written, so none of its blueprints carries a configuration until one is.
             environment_blueprint_configurations: std::collections::BTreeMap::new(),
+            // A designation is created by `CreateDesignation`; a freshly created domain
+            // holds none of its own. The designations Amazon DataZone defines itself are
+            // the `MANAGED` ones, which no operation of this model creates.
+            designations: std::collections::BTreeMap::new(),
             id: id.clone(),
         };
         // The `rootDomainUnitId` this response reports names a unit that exists from

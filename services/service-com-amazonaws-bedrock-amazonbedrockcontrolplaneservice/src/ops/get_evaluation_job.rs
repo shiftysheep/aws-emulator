@@ -6,17 +6,17 @@
 //!
 //! Reports one stored evaluation job, read out of the record `CreateEvaluationJob` wrote.
 //! A reporting operation: the only writes it makes are the ones the CLOCK had already made
-//! due — the move of a job whose run nothing performed to the status it was headed for, or a
+//! due — the move of an accepted job to the status it was headed for, or a
 //! stopping job's move to `Stopped`, owed at its due instant even if nobody had called, so
 //! two reads inside one span answer alike. The job's own RUN belongs to the create that
 //! accepted it, which performs it BEFORE it answers
 //! ([`crate::state::evaluation_run::run_evaluation`]): the records of every dataset the
 //! job names, evaluated on the model its `inferenceConfig` names under the guardrail this
 //! account enforces, and saved under `outputDataConfig.s3Uri`. So this read answers the
-//! stored record at once — the FIRST read taken after the create reports the terminal status
-//! that run ended in and finds the results under that prefix, and a job whose configuration
-//! could not be run reports the modelled `Failed` with its `failureMessages` rather than
-//! `Completed` with nothing saved. A run
+//! stored record at once — the first reads taken after the create report the running job the
+//! clock still owes its move, and a read from the due instant on reports the status that run
+//! was headed for: the modelled `Failed` with its `failureMessages` for a configuration that
+//! could not be run, rather than `Completed` with nothing saved. A run
 //! that established nothing and gave itself back is taken here once the instant the job's
 //! completion was owed has passed ([`crate::state::EvaluationJobRecord::overdue_run`]), so
 //! no job is left owing its results for ever.

@@ -404,7 +404,7 @@ fn metrics_clause(value: &str) -> String {
 /// The clause the returned-values member's states: the requirement ALONE, over the set that
 /// check names.
 const RETURN_VALUES_CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum \
-                                    value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+                                    value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
 
 /// One row of the report-member table: the case, the members it states outside their sets
 /// as `(member, value)` pairs, and the clauses its refusal must state in order.

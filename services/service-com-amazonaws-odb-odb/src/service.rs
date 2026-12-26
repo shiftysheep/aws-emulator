@@ -65,16 +65,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     absences: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The generated entry is built first: its routing table holds the one instance of
         // each generated operation, which is what each wrapper reads the auth schemes of
         // the operation it fronts from.
         let entry = crate::ServiceDefinition::new(engine);
-        let absences = stated_absences::absence_table::<Eng>(&entry);
+        let absences = stated_absences::absence_table::<::engine::InMemoryEngine>(&entry);
         Self { entry, absences }
     }
 }

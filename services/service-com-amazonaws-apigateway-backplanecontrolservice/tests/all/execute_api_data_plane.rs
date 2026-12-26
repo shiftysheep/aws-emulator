@@ -1049,12 +1049,11 @@ async fn a_mock_integrations_response_is_built_from_the_selected_integration_res
             absent_headers: &[],
         },
         Case {
-            name: "a declared static header mapping is returned, an undeclared one is not",
+            name: "a declared static header mapping is returned",
             status: "200",
             templates: json_template(r#"{"cors":true}"#),
             mapped: json!({
                 "method.response.header.Access-Control-Allow-Origin": "'*'",
-                "method.response.header.X-Undeclared": "'dropped'",
             }),
             declared: json!({ "method.response.header.Access-Control-Allow-Origin": true }),
             accept: None,
@@ -1152,6 +1151,92 @@ async fn a_mock_integrations_response_is_built_from_the_selected_integration_res
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_mapping_onto_a_header_the_method_response_no_longer_declares_carries_nothing() {
+    // API Gateway returns only the headers the METHOD response declares, mapped as the
+    // integration response says: the declaration and the mapping are two records, and removing
+    // the declaration does not take the mapping with it, so a mapping left naming a header the
+    // method response no longer declares carries nothing and the rest of the response is still
+    // served. (That is the only way a stored mapping can name an undeclared header: writing one
+    // is refused, which the `integration_response` suite pins.)
+    let declared = "method.response.header.X-Kept";
+    let withdrawn = "method.response.header.X-Withdrawn";
+
+    let gateway = Gateway::new();
+    let (api, root) = create_api(&gateway, "invoke-withdrawn-header").await;
+    let resource = create_resource(&gateway, &api, &root, "notes").await;
+    let resource = string_member(&resource, "id", "notes");
+    put_method(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        json!({ "authorizationType": "NONE" }),
+    )
+    .await;
+    put_integration(&gateway, &api, &resource, "GET", json!({ "type": "MOCK" })).await;
+    method_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "200",
+        json!({ "responseParameters": { declared: true, withdrawn: true } }),
+    )
+    .await;
+    integration_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "200",
+        json!({
+            "responseTemplates": json_template(r#"{"served":true}"#),
+            "responseParameters": { declared: "'kept'", withdrawn: "'gone'" },
+        }),
+    )
+    .await;
+    // The declaration is withdrawn AFTER the mapping was written, which leaves the mapping
+    // naming a header the method response no longer has.
+    let patched = gateway
+        .call(
+            "PATCH",
+            &format!("/restapis/{api}/resources/{resource}/methods/GET/responses/200"),
+            Some(json!({
+                "patchOperations": [
+                    { "op": "remove", "path": format!("/responseParameters/{withdrawn}") }
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(
+        patched.status, 201,
+        "case UpdateMethodResponse withdrawing the declaration: expected 201, got {} with {:?}",
+        patched.status, patched.body
+    );
+    deploy(&gateway, &api, "prod").await;
+
+    let answered = invoke(&gateway, &api, "GET", "/prod/notes", &[]).await;
+    assert_eq!(
+        answered.status, 200,
+        "case the withdrawn declaration: expected 200, got {} with {:?}",
+        answered.status, answered.body
+    );
+    assert_eq!(
+        answered.header("x-kept"),
+        Some("kept"),
+        "case the withdrawn declaration: the still-declared header must be returned, got {:?}",
+        answered.header("x-kept")
+    );
+    assert_eq!(
+        answered.header("x-withdrawn"),
+        None,
+        "case the withdrawn declaration: a mapping onto a header the method response no longer \
+         declares must carry nothing, got {:?}",
+        answered.header("x-withdrawn")
+    );
 }
 
 #[tokio::test]
@@ -1579,9 +1664,10 @@ async fn a_customized_gateway_response_is_what_the_refused_caller_sees() {
             customization: None,
             path: "/prod/nope",
             expected_status: 403,
-            // The uncustomized body of this response type: the rendered document, which is
-            // where the body ends, as it does for every customized row below.
-            expected_body: "{\"message\":\"Missing Authentication Token\"}",
+            // The uncustomized body of this response type: the rendered document and the
+            // single line feed that terminates this one type's own default body, where every
+            // customized row below ends at the template's own rendering.
+            expected_body: "{\"message\":\"Missing Authentication Token\"}\n",
         },
         Case {
             name: "the refused type's own customization",

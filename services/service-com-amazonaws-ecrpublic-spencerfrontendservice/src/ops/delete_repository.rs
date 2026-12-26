@@ -194,7 +194,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let registry_id = store.registry_id.clone();
         let Some(repository) = store.repositories.get(&input.repository_name) else {
             return Err(DeleteRepositoryErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
@@ -211,11 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !repository.images.is_empty() && !input.force {
             return Err(DeleteRepositoryErrorModeled::RepositoryNotEmptyException(
                 RepositoryNotEmptyException {
-                    message: Some(format!(
-                        "The repository with name '{}' in registry with id '{registry_id}' \
-                         cannot be deleted because it still contains images",
-                        input.repository_name
-                    )),
+                    message: Some(store.repository_not_empty_message(&input.repository_name)),
                 },
             )
             .into());
@@ -224,9 +219,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The echoed repository carries the same URI a create or a read of it reports: the
         // registry URI this registry publishes, followed by the name.
         let registry_uri = store.registry_uri(&gallery_authority);
+        // Removing the repository takes the association it was in with it, so the repository
+        // at the other end of that association is not left naming one this registry no longer
+        // holds (`ComAmazonawsEcrpublicSpencerfrontendserviceState::remove_repository`).
         let removed = store
-            .repositories
-            .remove(&input.repository_name)
+            .remove_repository(&input.repository_name)
             .map(|repository| repository.as_repository(&registry_uri));
         drop(store);
 

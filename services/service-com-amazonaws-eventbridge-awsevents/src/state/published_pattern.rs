@@ -59,18 +59,34 @@ const RUN_COMMAND_TARGET_KEY_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$";
 /// shape rather than a run to be found somewhere inside the id.
 const ENDPOINT_ID_PATTERN: &str = r"^[A-Za-z0-9\-]+[\.][A-Za-z0-9\-]+$";
 
+/// The expression an event bus's and an archive's own ARN are declared with, as the model
+/// writes it (`smithy_query(query="shape", shape="EventBusArn,ArchiveArn")`: both shapes are
+/// `@length 1..1600` with this one `@pattern`): the shape the `EventSourceArn` of an archive
+/// create, an archive listing, a replay listing and a replay start all target, and the one an
+/// archive's own ARN is reported under. Named here because this service publishes it exactly
+/// as declared ([`PUBLISHED_AS_DECLARED`]) — a caller that lifts the expression out of the
+/// message to pre-validate an ARN of its own has to get the one the service enforces, and the
+/// same expression without the whole-value pair admits any text carrying an ARN-shaped run
+/// anywhere inside it.
+///
+/// It is the EXPRESSION that is published this way rather than ARNs as a class: the
+/// connection-scoped ARN of this same model, whose expression is spelled the same way around
+/// a different resource part, is recorded quoted WITHOUT the pair.
+const EVENT_BUS_ARN_PATTERN: &str = r"^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:([0-9]{12})?:.+\/.+$";
+
 /// The expressions this service publishes as the model writes them, the whole-value
 /// anchoring pair included, keyed by the EXPRESSION.
 ///
 /// Reference data about those shapes rather than something readable off their text: this
 /// API's refusals are recorded quoting some of its expressions as declared and the rest
 /// without that pair (an event source's name, say, is quoted without it).
-const PUBLISHED_AS_DECLARED: [&str; 5] = [
+const PUBLISHED_AS_DECLARED: [&str; 6] = [
     KMS_KEY_IDENTIFIER_PATTERN,
     HTTPS_ENDPOINT_PATTERN,
     HEADER_KEY_PATTERN,
     RUN_COMMAND_TARGET_KEY_PATTERN,
     ENDPOINT_ID_PATTERN,
+    EVENT_BUS_ARN_PATTERN,
 ];
 
 /// The expressions this service publishes with their OPENING anchor kept and only the `$`

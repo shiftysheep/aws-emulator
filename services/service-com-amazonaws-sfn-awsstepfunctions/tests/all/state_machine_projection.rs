@@ -308,13 +308,13 @@ async fn describe_reports_the_variables_each_state_references() {
         ),
         (
             "only the reserved context object",
-            r#"{"StartAt":"Only","States":{"Only":{"Type":"Pass","Output":"{% $states.input %}","End":true}}}"#
+            r#"{"QueryLanguage":"JSONata","StartAt":"Only","States":{"Only":{"Type":"Pass","Output":"{% $states.input %}","End":true}}}"#
                 .to_string(),
             json!({}),
         ),
         (
             "a function call around a variable",
-            r#"{"StartAt":"Call","States":{"Call":{"Type":"Pass","Output":"{% $string($count) & $suffix %}","End":true}}}"#
+            r#"{"QueryLanguage":"JSONata","StartAt":"Call","States":{"Call":{"Type":"Pass","Output":"{% $string($count) & $suffix %}","End":true}}}"#
                 .to_string(),
             json!({ "Call": ["count", "suffix"] }),
         ),
@@ -336,13 +336,13 @@ async fn describe_reports_the_variables_each_state_references() {
         ),
         (
             "the same variable read twice in one state",
-            r#"{"StartAt":"Twice","States":{"Twice":{"Type":"Pass","Output":"{% $n + $n %}","End":true}}}"#
+            r#"{"QueryLanguage":"JSONata","StartAt":"Twice","States":{"Twice":{"Type":"Pass","Output":"{% $n + $n %}","End":true}}}"#
                 .to_string(),
             json!({ "Twice": ["n"] }),
         ),
         (
             "a variable read inside a Parallel branch",
-            r#"{"StartAt":"Fan","States":{"Fan":{"Type":"Parallel","Branches":[{"StartAt":"Left","States":{"Left":{"Type":"Pass","Output":"{% $leftVar %}","End":true}}}],"End":true}}}"#
+            r#"{"QueryLanguage":"JSONata","StartAt":"Fan","States":{"Fan":{"Type":"Parallel","Branches":[{"StartAt":"Left","States":{"Left":{"Type":"Pass","Output":"{% $leftVar %}","End":true}}}],"End":true}}}"#
                 .to_string(),
             json!({ "Left": ["leftVar"] }),
         ),
@@ -352,13 +352,13 @@ async fn describe_reports_the_variables_each_state_references() {
             // reads is reported under that state and what the `Parallel` declaring it
             // reads under its own.
             "a nested state's read reported beside the state whose machine declares it",
-            r#"{"StartAt":"Work","States":{"Work":{"Type":"Parallel","Output":"{% $outer %}","Branches":[{"StartAt":"Inner","States":{"Inner":{"Type":"Pass","Output":"{% $inner %}","End":true}}}],"End":true}}}"#
+            r#"{"QueryLanguage":"JSONata","StartAt":"Work","States":{"Work":{"Type":"Parallel","Output":"{% $outer %}","Branches":[{"StartAt":"Inner","States":{"Inner":{"Type":"Pass","Output":"{% $inner %}","End":true}}}],"End":true}}}"#
                 .to_string(),
             json!({ "Work": ["outer"], "Inner": ["inner"] }),
         ),
         (
             "a literal payload member that happens to be called States",
-            r#"{"StartAt":"Carry","States":{"Carry":{"Type":"Pass","Result":{"States":{"Ghost":{"Type":"Pass"}}},"Output":"{% $kept %}","End":true}}}"#
+            r#"{"QueryLanguage":"JSONata","StartAt":"Carry","States":{"Carry":{"Type":"Pass","Output":{"States":{"Ghost":{"Type":"Pass"}},"kept":"{% $kept %}"},"End":true}}}"#
                 .to_string(),
             json!({ "Carry": ["kept"] }),
         ),

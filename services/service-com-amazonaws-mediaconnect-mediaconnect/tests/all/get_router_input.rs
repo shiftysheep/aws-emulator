@@ -614,7 +614,7 @@ async fn an_arn_the_store_holds_no_router_input_for_is_not_found() {
     let deleted = seed_router_input(&emulator, "deleted-input", "STANDBY");
     let (status, _, accepted) = delete_router_input(&emulator, &deleted).await;
     assert_eq!(
-        status, 200,
+        status, 202,
         "the delete that puts the input on its way out is served: {accepted}"
     );
     // While the removal the delete owes is not due, the input is still a readable record.

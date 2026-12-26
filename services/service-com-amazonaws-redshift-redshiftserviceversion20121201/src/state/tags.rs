@@ -438,28 +438,47 @@ impl<'a> TagFilter<'a> {
 
     /// Whether `tags` satisfy this filter.
     ///
-    /// Each filter is independent and inclusive: a resource passes the keys when
-    /// it carries a tag whose key is one of them, and the values when it carries
-    /// a tag whose value is one of them.
+    /// Each list on its OWN is inclusive — a resource passes a `TagKeys` list
+    /// when it carries a tag whose key is one of them ("all resources that have
+    /// either or both of these tag keys associated with them") and a `TagValues`
+    /// list when it carries a tag whose value is one of them
+    /// (`smithy_query(query="doc", shape="DescribeTagsMessage",
+    /// member="TagKeys")` and `member="TagValues"`).
+    ///
+    /// The two TOGETHER name key/value COMBINATIONS rather than two independent
+    /// conditions: `smithy_query(query="doc", operation="DescribeTags")` — "if
+    /// you specify both tag keys and tag values in the same request, Amazon
+    /// Redshift returns all resources that match any combination of the
+    /// specified keys and values. For example, if you have owner and
+    /// environment for tag keys, and admin and test for tag values, all
+    /// resources that have any combination of those values are returned" (the
+    /// sentence every tag-filtered read of this service carries, one noun
+    /// apart). A combination is one of the pairs the two lists span, so a
+    /// resource matches when ONE of its tags IS such a pair: its key among the
+    /// keys and its value among the values. A resource holding a named key on
+    /// one tag and a named value on ANOTHER carries no named combination and is
+    /// not selected.
     pub fn matches(&self, tags: &[crate::ops::types::Tag]) -> bool {
-        if let Some(keys) = self.keys.as_ref() {
-            if !tags
-                .iter()
-                .any(|tag| tag.key.as_deref().is_some_and(|key| keys.contains(key)))
-            {
-                return false;
-            }
+        // A filter that names nothing selects every resource, including one
+        // carrying no tag at all: "if both tag keys and values are omitted from
+        // the request, resources are returned regardless of whether they have
+        // tag keys or values associated with them".
+        if self.keys.is_none() && self.values.is_none() {
+            return true;
         }
-        if let Some(values) = self.values.as_ref() {
-            if !tags.iter().any(|tag| {
+        let keyed = |tag: &crate::ops::types::Tag| {
+            self.keys
+                .as_ref()
+                .is_none_or(|keys| tag.key.as_deref().is_some_and(|key| keys.contains(key)))
+        };
+        let valued = |tag: &crate::ops::types::Tag| {
+            self.values.as_ref().is_none_or(|values| {
                 tag.value
                     .as_deref()
                     .is_some_and(|value| values.contains(value))
-            }) {
-                return false;
-            }
-        }
-        true
+            })
+        };
+        tags.iter().any(|tag| keyed(tag) && valued(tag))
     }
 }
 

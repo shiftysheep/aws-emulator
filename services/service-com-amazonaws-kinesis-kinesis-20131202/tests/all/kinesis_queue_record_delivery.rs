@@ -1750,13 +1750,18 @@ const VISIBILITY_TIMEOUT_BOUNDS: (i64, i64) = (0, 43_200);
 /// InternalFailureException" (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`).
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
-/// The sentence the queue record surface states for a receipt handle it cannot act on that is not
-/// written as one of the opaque tokens a handle is handed out as ([`UNISSUED_HANDLE`] carries
-/// hyphens, which no such token does): fixed text, quoting nothing of the request, the same words
-/// on every batch operation of the surface and on both record paths.
-const UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
+/// The sentence the queue record surface states for a receipt handle it cannot act on that this
+/// queue never issued, where the value is written as no handle of this service at all and the
+/// operation addresses the queue's DEAD-LETTER records: fixed text, quoting nothing of the
+/// request.
+const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
 
-/// A receipt handle no delivery of any queue was ever issued under.
+/// The sentence the same kind of value earns where the operation addresses the queue's OWN
+/// records. Fixed text as well.
+const UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE: &str = "The input receipt handle is invalid.";
+
+/// A receipt handle no delivery of any queue was ever issued under — written as no token a
+/// receive hands a handle out as, since it carries a character that encoding never does.
 const UNISSUED_HANDLE: &str = "unissued-receipt-handle";
 
 /// How a batch entry states that the timeout it carried is outside the range its member admits:
@@ -1906,7 +1911,7 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
             "UpdateQueueRecordsVisibility",
             &live_queue,
             &live_handle,
-            UNISSUED_HANDLE_MESSAGE,
+            UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE,
         ),
         (
             "the dead-letter record path",

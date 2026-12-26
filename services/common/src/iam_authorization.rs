@@ -173,15 +173,24 @@ pub(crate) const NULL_OPERATOR: &str = "Null";
 /// "ArnEquals, ArnLike: case-sensitive matching of the ARN. Each of the six colon-delimited
 /// components of the ARN is checked separately and each can include a multi-character match
 /// wildcard (*) or a single-character match wildcard (?)" — both spellings compare the same
-/// way, so both are the wildcard comparison [`wildcard_match`] performs on an ARN, and the
-/// `ArnNot…` spellings are their negations.
+/// way, so both are the per-component wildcard comparison [`Expanded::matches_arn`] performs
+/// on an ARN, and the `ArnNot…` spellings are their negations.
 ///
-/// The comparison is performed over the WHOLE ARN, the way this module already matches a
-/// statement's `Resource` element, rather than component by component: a `*` therefore spans
-/// the `:` separators, so `arn:aws:sns:*` matches every ARN of that service where
-/// per-component matching would need a wildcard per component. Every pattern that is exact,
-/// or wildcards only within one component, is decided identically either way.
+/// The comparison is therefore taken COMPONENT BY COMPONENT rather than over the whole text:
+/// a `*` or `?` written inside one component is matched against that component alone and
+/// never reaches across a `:` into the next, so a clause whose wildcard sits in one component
+/// does not match an ARN differing in another. Every pattern that is exact is decided
+/// identically either way.
 const ARN_OPERATORS: &[&str] = &["ArnEquals", "ArnNotEquals", "ArnLike", "ArnNotLike"];
+
+/// How many components an ARN is written in: "each of the SIX colon-delimited components of
+/// the ARN is checked separately" (`arn`, the partition, the service, the region, the
+/// account and the resource).
+///
+/// The last of them is the resource, which carries colons of its own — this tree already
+/// reads an ARN's fields that way ([`with_masked_account`]) — so the colons beyond the fifth
+/// belong to that one component and a wildcard written in it spans them.
+const ARN_COMPONENTS: usize = 6;
 
 /// The date condition operators this evaluator decides: "date condition operators let you
 /// construct Condition elements that restrict access based on comparing a key to a
@@ -1030,7 +1039,15 @@ pub fn grant_turns_on_condition_key(document: &str, request: &Request<'_>, key: 
 }
 
 /// Whether one statement's `Condition` element names `key`, under any operator.
-fn names_condition_key(statement: &::serde_json::Value, key: &str) -> bool {
+///
+/// A clause is named after the OPERATOR — with the set qualifier and the `IfExists` spelling it
+/// may carry — while the condition key is the name INSIDE it, so only the inner names are
+/// compared, case-insensitively the way a condition key's name is compared everywhere here.
+/// `pub` so a service asking the same question of one statement — whether a trust policy
+/// narrows a federation through a provider's own condition key, say — reads it here rather than
+/// writing a second copy of what "the statement names this condition key" means.
+#[must_use]
+pub fn names_condition_key(statement: &::serde_json::Value, key: &str) -> bool {
     statement["Condition"]
         .as_object()
         .is_some_and(|clauses| {
@@ -1592,6 +1609,45 @@ impl Expanded {
             .collect();
         walk(&pattern, &value.to_lowercase().chars().collect::<Vec<char>>())
     }
+
+    /// Whether this element matches `value` AS AN ARN: each colon-delimited component of the
+    /// element is matched against the component of `value` in the same position, so a `*` or
+    /// `?` written inside one component is spent inside that component and never matches
+    /// across a `:` into the next.
+    ///
+    /// The last component an element states is matched against everything `value` has left,
+    /// because the resource is the last of an ARN's components and carries the colons beyond
+    /// the fifth ([`ARN_COMPONENTS`]). An ARN carrying FEWER components than the element
+    /// states is matched by none of them, so it does not match at all; the comparison is
+    /// case-sensitive, as an ARN's is.
+    fn matches_arn(&self, value: &str) -> bool {
+        if self.glyphs.len() > MAX_MATCHED_ELEMENT_GLYPHS {
+            return false;
+        }
+        let stated = arn_components(&self.glyphs);
+        let mut reached = value.splitn(stated.len(), ':');
+        stated.iter().all(|component| {
+            reached
+                .next()
+                .is_some_and(|text| walk(component, &text.chars().collect::<Vec<char>>()))
+        })
+    }
+}
+
+/// The colon-delimited components `glyphs` is written in, at most [`ARN_COMPONENTS`] of them:
+/// the last one holds every colon beyond the fifth, which is the resource an ARN ends in.
+fn arn_components(glyphs: &[(char, bool)]) -> Vec<&[(char, bool)]> {
+    let mut components: Vec<&[(char, bool)]> = Vec::with_capacity(ARN_COMPONENTS);
+    let mut rest = glyphs;
+    while components.len() + 1 < ARN_COMPONENTS {
+        let Some(at) = rest.iter().position(|(glyph, _)| *glyph == ':') else {
+            break;
+        };
+        components.push(&rest[..at]);
+        rest = &rest[at + 1..];
+    }
+    components.push(rest);
+    components
 }
 
 /// Whether `pattern` matches `value`: the single-pass wildcard walk, with one backtrack
@@ -2433,6 +2489,10 @@ fn clause_holds(operator: &str, expected: &[Expanded], actual: &str) -> bool {
             .any(|value| value.equals(actual, case_sensitive))
     };
     let any_like = || expected.iter().any(|pattern| pattern.matches(actual, true));
+    // The same two wildcards, taken over an ARN's components one at a time: each of the
+    // ARN's colon-delimited components is checked separately, so a wildcard written in one
+    // component is not matched against the next.
+    let any_arn_like = || expected.iter().any(|pattern| pattern.matches_arn(actual));
     // Both sides as ADDRESSES: an IP clause asks whether the address the request carries
     // lies in the network the clause states, which is decided by the network rather than by
     // the text of either side.
@@ -2490,10 +2550,11 @@ fn clause_holds(operator: &str, expected: &[Expanded], actual: &str) -> bool {
         "StringNotEqualsIgnoreCase" => !any_equals(false),
         "StringLike" => any_like(),
         "StringNotLike" => !any_like(),
-        // An ARN is compared case-sensitively with the same two wildcards, and the two
-        // positive spellings are documented as doing the same comparison.
-        "ArnEquals" | "ArnLike" => any_like(),
-        "ArnNotEquals" | "ArnNotLike" => !any_like(),
+        // An ARN is compared case-sensitively with the same two wildcards, but COMPONENT BY
+        // COMPONENT ([`Expanded::matches_arn`]), and the two positive spellings are
+        // documented as doing the same comparison.
+        "ArnEquals" | "ArnLike" => any_arn_like(),
+        "ArnNotEquals" | "ArnNotLike" => !any_arn_like(),
         "NumericEquals" => any_number(|reached, stated| reached == stated),
         "NumericNotEquals" => !any_number(|reached, stated| reached == stated),
         "NumericLessThan" => any_number(|reached, stated| reached < stated),
@@ -2851,6 +2912,105 @@ mod tests {
             ),
         ];
         for (case, condition, expected) in rows {
+            let document = identity(&format!(
+                "{{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\",\
+                 \"Condition\":{condition}}}"
+            ));
+            let request =
+                Request::new("rum:PutRumEvents", RESOURCE, &held).with_context(&context);
+            let reached = identity_decision(&[document], &request);
+            assert_eq!(
+                reached, expected,
+                "case {case:?}: expected {expected:?}, got {reached:?}"
+            );
+        }
+    }
+
+    /// RULE: an ARN condition is matched COMPONENT BY COMPONENT — each of the ARN's
+    /// colon-delimited components is checked against the component in the same position —
+    /// so a wildcard written inside one component is spent inside that component and never
+    /// matches across a `:` into the next, while the last component stated covers the rest
+    /// of the ARN, the resource being the component that carries colons of its own.
+    #[test]
+    fn an_arn_condition_wildcard_is_confined_to_the_component_it_is_written_in() {
+        let held = principals();
+        // (case, the ARN the request carries for the key, the `Condition` element, the
+        // decision it reaches). The rows differ along which component carries the wildcard,
+        // which component the two ARNs differ in, the wildcard written (`*` or `?`), the
+        // operator's polarity, how many components each side is written in, and whether the
+        // resource component carries colons of its own.
+        let rows: [(&str, &str, &str, Decision); 11] = [
+            (
+                "an account-component wildcard, over an ARN differing in the resource",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sqs:us-east-1:*:other-queue\"}}",
+                Decision::NotStated,
+            ),
+            (
+                "an account-component wildcard, over an ARN differing only in the account",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sqs:us-east-1:*:orders-queue\"}}",
+                Decision::Allowed,
+            ),
+            (
+                "a region-component wildcard, over an ARN differing in the service",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sns:*:000000000000:orders-queue\"}}",
+                Decision::NotStated,
+            ),
+            (
+                "a partition-component wildcard, over an ARN differing in the region",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:*:sqs:eu-west-2:000000000000:orders-queue\"}}",
+                Decision::NotStated,
+            ),
+            (
+                "a single-character wildcard written where a separator sits",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sqs:us-east-1:00000000000?orders-queue\"}}",
+                Decision::NotStated,
+            ),
+            (
+                "a single-character wildcard inside the region component",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sqs:us-east-?:000000000000:orders-queue\"}}",
+                Decision::Allowed,
+            ),
+            (
+                "a resource-component wildcard, over a resource carrying colons of its own",
+                "arn:aws:logs:us-east-1:000000000000:log-group:app:log-stream:one",
+                "{\"ArnLike\":{\"aws:SourceArn\":\
+                 \"arn:aws:logs:us-east-1:000000000000:log-group:app*\"}}",
+                Decision::Allowed,
+            ),
+            (
+                "an exact resource, over a resource that carries more colons",
+                "arn:aws:logs:us-east-1:000000000000:log-group:app:log-stream:one",
+                "{\"ArnLike\":{\"aws:SourceArn\":\
+                 \"arn:aws:logs:us-east-1:000000000000:log-group:app\"}}",
+                Decision::NotStated,
+            ),
+            (
+                "the last component stated as a wildcard, covering the rest of the ARN",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sqs:*\"}}",
+                Decision::Allowed,
+            ),
+            (
+                "an ARN written in fewer components than the clause states",
+                "arn:aws:sqs",
+                "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:sqs:us-east-1:*:orders-queue\"}}",
+                Decision::NotStated,
+            ),
+            (
+                "the negated spelling, over an ARN the clause's components do not match",
+                "arn:aws:sqs:us-east-1:000000000000:orders-queue",
+                "{\"ArnNotLike\":{\"aws:SourceArn\":\"arn:aws:sqs:us-east-1:*:other-queue\"}}",
+                Decision::Allowed,
+            ),
+        ];
+        for (case, source, condition, expected) in rows {
+            let context = [("aws:SourceArn".to_string(), source.to_string())];
             let document = identity(&format!(
                 "{{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\",\
                  \"Condition\":{condition}}}"

@@ -48,7 +48,9 @@
 //! `suppressIndefinitely` flag set, never both and never neither. It is a property of the
 //! request alone, so it is read BEFORE the pair a request addresses, and a writer that
 //! states either member states the whole definition — which is why an update replaces both
-//! members together ([`RegisteredAuditSuppression::apply_update`]).
+//! members together ([`RegisteredAuditSuppression::apply_update`]). A definition ANSWERS
+//! both members, so a suppression that expires at an instant reads back as definitely not
+//! indefinite rather than as unknown, from every reader and after every write.
 //!
 //! A suppression's identity is also what a refusal about it REPORTS, and BOTH halves of the
 //! pair are stated: a caller that holds many suppressions under one audit check is told
@@ -185,13 +187,21 @@ fn json_object(members: &[String]) -> String {
 /// a request that states both, or states neither, defines no expiration at all and is
 /// refused ([`audit_suppression_expiration`]); the flag left `false` is no definition
 /// either, since only setting it says the suppression never expires.
+///
+/// A definition that IS one of the two alternatives answers BOTH members, because
+/// `suppressIndefinitely` is "whether a suppression should exist indefinitely or not" and a
+/// suppression that expires at an instant is one that should not: the flag is a definite
+/// `false` for it rather than unknown ([`AuditSuppressionExpiration::definite`]). That is
+/// what makes every reader of a timed suppression report the `false`, whichever write last
+/// defined it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AuditSuppressionExpiration {
     /// "The epoch timestamp in seconds at which this suppression expires", when the writer
     /// stated one.
     pub expiration_date: Option<::aws_smithy_types::DateTime>,
-    /// "Indicates whether a suppression should exist indefinitely or not", as the writer
-    /// stated it.
+    /// "Indicates whether a suppression should exist indefinitely or not" — the answer this
+    /// definition gives, which is `Some` for every definition that is one of the two
+    /// alternatives.
     pub suppress_indefinitely: Option<bool>,
 }
 
@@ -199,6 +209,16 @@ impl AuditSuppressionExpiration {
     /// Is exactly ONE of the two alternatives stated — a date to expire at, or the flag set?
     fn defines_an_expiration(&self) -> bool {
         self.expiration_date.is_some() != (self.suppress_indefinitely == Some(true))
+    }
+
+    /// This definition with the indefinite flag ANSWERED: set for a suppression that exists
+    /// indefinitely, and `false` for one that expires at an instant, which is the other
+    /// alternative rather than an unknown.
+    fn definite(self) -> Self {
+        Self {
+            expiration_date: self.expiration_date,
+            suppress_indefinitely: Some(self.suppress_indefinitely == Some(true)),
+        }
     }
 }
 
@@ -218,7 +238,7 @@ pub fn audit_suppression_expiration(
     if !expiration.defines_an_expiration() {
         return Err(AuditSuppressionRefusal::UndefinedExpiration);
     }
-    Ok(expiration)
+    Ok(expiration.definite())
 }
 
 /// The expiration definition an UPDATE redefines a suppression's expiration to, `None` when
@@ -520,13 +540,17 @@ pub struct RegisteredAuditSuppression {
     /// "The epoch timestamp in seconds at which this suppression expires", as the writer
     /// supplied it.
     pub expiration_date: Option<::aws_smithy_types::DateTime>,
-    /// "Indicates whether a suppression should exist indefinitely or not."
+    /// "Indicates whether a suppression should exist indefinitely or not" — as the write
+    /// that last defined this suppression's expiration ANSWERED it
+    /// ([`AuditSuppressionExpiration`]): set for a suppression that exists indefinitely and
+    /// `false` for one that expires at an instant, so every reader of the record answers it.
     pub suppress_indefinitely: Option<bool>,
     /// "The description of the audit suppression."
     pub description: Option<String>,
     /// The `clientRequestToken` the create carried: "each audit supression must have a
     /// unique client request token", so the token a suppression was created with is part of
-    /// the record and a second create under it is a conflict.
+    /// the record — a create of ANOTHER pair under it is a conflict, and a replay of the
+    /// create of THIS pair under it is that create's own answer again.
     pub client_request_token: String,
 }
 
@@ -873,6 +897,16 @@ mod tests {
                 defined,
                 "case {case}: expected defined={defined}, got {read:?}"
             );
+            // A definition that IS one of the two alternatives answers the flag either way:
+            // set for the suppression that exists indefinitely, `false` for the one that
+            // expires at an instant.
+            if let Ok(expiration) = read {
+                assert_eq!(
+                    expiration.suppress_indefinitely,
+                    Some(expiration_date.is_none()),
+                    "case {case}: expected the indefinite flag answered, got {expiration:?}"
+                );
+            }
             if let Err(refusal) = read {
                 assert_eq!(
                     refusal,
@@ -931,7 +965,8 @@ mod tests {
         );
 
         // An expiration alone: the description stands, and the indefinite flag the record
-        // held gives way to the date, the two being one definition.
+        // held gives way to the date, the two being one definition — a suppression that now
+        // expires at an instant is definitely NOT indefinite.
         let expiration = audit_suppression_expiration(Some(an_instant()), None)
             .expect("case expiration alone: a date alone defines an expiration");
         suppression.apply_update(Some(expiration), None);
@@ -941,7 +976,7 @@ mod tests {
                 suppression.suppress_indefinitely,
                 suppression.expiration_date
             ),
-            (Some("renamed"), None, Some(an_instant())),
+            (Some("renamed"), Some(false), Some(an_instant())),
             "case expiration alone: got {suppression:?}"
         );
 

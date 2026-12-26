@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call is signed for and every ARN below names.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// How long a clock-owed step is waited for before a case fails — a delivery stream
 /// reaching the status that lets it take data, and the delivery it then makes. Generous: far
@@ -69,12 +69,12 @@ const DEFAULT_ACTION_RULE: &str = "Default_Action";
 
 /// One emulator with WAFv2, the service whose resource the web ACL sits in front of, and
 /// the three services a logging destination can live in, all on one shared engine.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // The suite exercises the services, not SigV4: every call carries a credential
@@ -106,7 +106,7 @@ impl Emulator {
 
     /// A SigV4 `Authorization` whose credential scope names `signing_name`, which is what
     /// routes the request. The signature itself is never checked here.
-    fn authorization(signing_name: &str) -> String {
+    pub(crate) fn authorization(signing_name: &str) -> String {
         format!(
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/\
              aws4_request, SignedHeaders=host, Signature=0000"
@@ -114,7 +114,7 @@ impl Emulator {
     }
 
     /// Dispatch one request as it arrives on the wire, answering its status and body bytes.
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         method: &str,
         host: &str,
@@ -163,7 +163,7 @@ impl Emulator {
     }
 
     /// One WAFv2 call that has to succeed.
-    async fn waf_ok(&self, operation: &str, body: Value) -> Value {
+    pub(crate) async fn waf_ok(&self, operation: &str, body: Value) -> Value {
         let (status, parsed) = self
             .json_rpc("wafv2", "AWSWAF_20190729", operation, body)
             .await;
@@ -192,14 +192,14 @@ impl Emulator {
     }
 
     /// One CloudWatch Logs call, answering its status and parsed body.
-    async fn logs(&self, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn logs(&self, operation: &str, body: Value) -> (u16, Value) {
         self.json_rpc("logs", "Logs_20140328", operation, body)
             .await
     }
 
     /// Create the log group `name` through CloudWatch Logs' own wire, so the destination the
     /// configuration names is a group the account really holds.
-    async fn given_log_group(&self, name: &str) {
+    pub(crate) async fn given_log_group(&self, name: &str) {
         let (status, payload) = self
             .logs("CreateLogGroup", json!({ "logGroupName": name }))
             .await;
@@ -212,7 +212,7 @@ impl Emulator {
     /// Create the bucket `name` through Amazon S3's own (REST, path-style) wire, in the
     /// Region every request here is signed for — which a `CreateBucketConfiguration` has to
     /// state for any Region but Amazon S3's own default one.
-    async fn given_bucket(&self, name: &str) {
+    pub(crate) async fn given_bucket(&self, name: &str) {
         let configuration = format!(
             "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
              <LocationConstraint>{REGION}</LocationConstraint></CreateBucketConfiguration>"
@@ -315,7 +315,7 @@ impl Emulator {
     }
 
     /// Every object key `bucket` holds, read through Amazon S3's own `ListObjectsV2`.
-    async fn keys_in_bucket(&self, bucket: &str) -> Vec<String> {
+    pub(crate) async fn keys_in_bucket(&self, bucket: &str) -> Vec<String> {
         let (status, body) = self
             .dispatch(
                 "GET",
@@ -340,7 +340,12 @@ impl Emulator {
 
     /// The records the object `key` of `bucket` carries: the object's bytes, decompressed,
     /// read as the newline-delimited JSON a delivered WAF log file is.
-    async fn records_in_object(&self, case: &str, bucket: &str, key: &str) -> Vec<Value> {
+    pub(crate) async fn records_in_object(
+        &self,
+        case: &str,
+        bucket: &str,
+        key: &str,
+    ) -> Vec<Value> {
         let (status, body) = self
             .dispatch(
                 "GET",
@@ -409,7 +414,7 @@ fn counting_rule() -> Value {
 /// The user pool and app client one row's requests are made against: a pool is one of the
 /// resource kinds `AssociateWebACLRequest$ResourceArn` takes, and the governed half of that
 /// pool's API names its pool by the app client the call is made through.
-async fn pool_with_a_client(emulator: &Emulator, name: &str) -> (String, String) {
+pub(crate) async fn pool_with_a_client(emulator: &Emulator, name: &str) -> (String, String) {
     let created = emulator
         .cognito_ok("CreateUserPool", json!({ "PoolName": name }))
         .await;
@@ -436,7 +441,11 @@ async fn pool_with_a_client(emulator: &Emulator, name: &str) -> (String, String)
 
 /// Create the web ACL `name` with [`counting_rule`] and the default `Allow`, put it in front
 /// of `resource_arn`, and answer its ARN.
-async fn web_acl_in_front(emulator: &Emulator, name: &str, resource_arn: &str) -> String {
+pub(crate) async fn web_acl_in_front(
+    emulator: &Emulator,
+    name: &str,
+    resource_arn: &str,
+) -> String {
     let created = emulator
         .waf_ok(
             "CreateWebACL",
@@ -466,7 +475,7 @@ async fn web_acl_in_front(emulator: &Emulator, name: &str, resource_arn: &str) -
 /// carrying the probe header. What the operation itself answers is not what this suite is
 /// about — the web ACL decides and logs the request before the operation runs — so only the
 /// delivery is asserted.
-async fn one_inspected_request(emulator: &Emulator, client_id: &str) {
+pub(crate) async fn one_inspected_request(emulator: &Emulator, client_id: &str) {
     emulator
         .dispatch(
             "POST",
@@ -489,7 +498,7 @@ async fn one_inspected_request(emulator: &Emulator, client_id: &str) {
 }
 
 /// Put a logging configuration naming `destination` in front of the web ACL `arn`.
-async fn configure_logging(emulator: &Emulator, arn: &str, destination: &str) {
+pub(crate) async fn configure_logging(emulator: &Emulator, arn: &str, destination: &str) {
     emulator
         .waf_ok(
             "PutLoggingConfiguration",
@@ -505,7 +514,7 @@ async fn configure_logging(emulator: &Emulator, arn: &str, destination: &str) {
 
 /// What a record must say about the request that produced it, whichever destination it was
 /// delivered to.
-fn assert_record(case: &str, record: &Value, web_acl_arn: &str) {
+pub(crate) fn assert_record(case: &str, record: &Value, web_acl_arn: &str) {
     assert_eq!(
         record["action"],
         json!("ALLOW"),

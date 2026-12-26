@@ -76,6 +76,9 @@ pub mod cors_preflight;
 // The refusal a request earns for naming MORE THAN ONE sub-resource of the resource it
 // addressed, which names no single operation — see `service/conflicting_subresources.rs`.
 pub mod conflicting_subresources;
+// The refusal a call that REMOVES a bucket configuration addressed by an id answers an id that
+// is not one with — see `service/configuration_id.rs`.
+pub mod configuration_id;
 // What the SUB-RESOURCE a request selects says about its own address: the METHOD it was used
 // with, and whether that resource is addressed by a version id at all — see
 // `service/subresource_addressing.rs`.
@@ -2041,7 +2044,15 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
         //
         // Only a violation INSIDE the document, for the reason [`key_states_nothing`] gives:
         // the same input member binds the `x-amz-tagging` header of the three object writes.
-        "tagging" if key_states_nothing(violation) => {
+        //
+        // The `Tags` a CREATE asks its bucket to come into being with carry the very same
+        // `Tag$Key`, one container deeper ("an array of tags that you can apply to the bucket
+        // that you're creating", `CreateBucketConfiguration$Tags`), so the key the model's own
+        // floor refuses there is named by the same member of the same document: WHICH tag of
+        // the set the caller must change is a property of the TAG, not of the operation that
+        // carried it, and the sentence [`published_refusal`] states for it is one fixed text
+        // for every path a tag set arrives on.
+        "tagging" | "createBucketConfiguration" if key_states_nothing(violation) => {
             return Some(crate::scaffolded::ErrorDetail::Tag {
                 key: violation.value.clone().unwrap_or_default(),
                 value: None,
@@ -2255,10 +2266,9 @@ fn front_door<Eng: Send + Sync + 'static>(
     // UNION, and a document that names none of its members — `<ObjectEncryption/>` — is one
     // the published schema cannot read at all, which S3 answers with the same refusal as a
     // document it reads and does not validate rather than with the codec's own report of a
-    // union with nothing set. What the call is refused for AHEAD of that document — the OBJECT
-    // it addresses, and an encryption type the payload names that this operation does not
-    // update to — answers first
-    // ([`ahead_of_the_document::object_encryption_target`] holds both, and
+    // union with nothing set. What the call is refused for AHEAD of that document — a target
+    // key stated outside the form its member publishes, and the OBJECT the call addresses —
+    // answers first ([`ahead_of_the_document::object_encryption_target`] holds both, and
     // [`readable_document`] says why a schema refusal never speaks first).
     table.add_operation(
         crate::ops::update_object_encryption::UpdateObjectEncryption::<Eng>::NAME,
@@ -2542,11 +2552,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     unmodelled_surface: smithy_server_runtime::OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // What the wire layer asks when it has to tell a virtual-hosted-style address from a
         // path-style one ([`addressed_in_host`]): whether a name is an address this emulator
         // serves a bucket's objects at. The closure captures the SAME shared engine every
@@ -3269,7 +3279,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             return None;
         }
         let operation = self.entry.protocol().routing_key(req).ok()?.to_string();
-        if operation == crate::ops::create_bucket::CreateBucket::<Eng>::NAME
+        if operation == crate::ops::create_bucket::CreateBucket::<::engine::InMemoryEngine>::NAME
             || self.entry.routing_table().get(&operation).is_none()
         {
             return None;
@@ -3306,7 +3316,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             return None;
         }
         let operation = self.entry.protocol().routing_key(req).ok()?.to_string();
-        if operation == crate::ops::create_bucket::CreateBucket::<Eng>::NAME
+        if operation == crate::ops::create_bucket::CreateBucket::<::engine::InMemoryEngine>::NAME
             || self.entry.routing_table().get(&operation).is_none()
         {
             return None;
@@ -3405,7 +3415,7 @@ pub fn emulated_service(
     EmulatedService::new(engine)
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry, which
@@ -4037,7 +4047,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// at all rather than handing the entry back bare: it is the only place an AUTHENTICATION
 /// refusal's STATUS and ELEMENTS can be chosen, and S3 chooses both (see the file header and
 /// [`sigv4`]). Everything else is the entry's.
-impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng> {
+impl ErasedServiceDefinition for EmulatedService<::engine::InMemoryEngine> {
     fn identity(&self) -> &ServiceIdentity {
         self.entry.identity()
     }

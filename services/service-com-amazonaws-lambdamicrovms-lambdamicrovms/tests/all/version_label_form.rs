@@ -31,7 +31,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::image_version_deletion::image_with_versions;
 use crate::image_version_status_publication::publish_status;
-use crate::microvm_lifecycle::{as_uri_value, call, emulator, expected_image_arn, ACCOUNT, REGION};
+use crate::microvm_lifecycle::{
+    as_uri_value, call, call_for_error_type, emulator, expected_image_arn, ACCOUNT,
+    ERROR_TYPE_LOCATOR, REGION,
+};
+use crate::version_absence_and_port_range_refusals::read_version_absence_sentence;
 
 /// The maximum `@length` the `imageVersion` label's own target declares
 /// (`NonBlankString`, `@length(1..2048)`; `smithy_query(query="operation",
@@ -256,6 +260,74 @@ async fn a_major_minor_label_is_answered_about_the_records() {
             assert_version_address_not_found(&row, &answer, &expected);
         }
     }
+}
+
+/// RULE: the whole WIRE ENVELOPE of that answer is the modelled not-found one — HTTP 404,
+/// the `ResourceNotFoundException` shape named in `x-amzn-errortype` in the qualified form as
+/// well as in the body, and this read's own address sentence filled from the request — for a
+/// label in no `major.minor` form, whichever of the identifier's two spellings addressed the
+/// image, so a client keyed on the absence of a version is never handed a bad request about
+/// the label's shape.
+#[tokio::test]
+async fn a_label_in_no_version_form_is_not_found_on_the_wire() {
+    let router = emulator();
+    let case = "the wire envelope of an absent label";
+
+    // One image this account holds, addressed BOTH ways `MicrovmImageIdentifier` admits —
+    // the name the create was given and the ARN this service minted for it — so the row
+    // pins that the sentence echoes the identifier as the REQUEST spelled it.
+    let name = "held";
+    let arn = image_with_versions(&router, case, name, 1).await;
+
+    for (form, image_version) in labels_in_no_version_form() {
+        for identifier in [name, arn.as_str()] {
+            let row = format!("GetMicrovmImageVersion on {identifier:?} with {form}");
+            let (status, error_type, body) = call_for_error_type(
+                &router,
+                REGION,
+                "GET",
+                &format!(
+                    "/2025-09-09/microvm-images/{}/versions/{}",
+                    as_uri_value(identifier),
+                    as_uri_value(&image_version)
+                ),
+                None,
+            )
+            .await;
+            assert_version_address_not_found(
+                &row,
+                &(status, body.clone()),
+                &read_version_absence_sentence(identifier, &image_version),
+            );
+            let expected = format!("ResourceNotFoundException{ERROR_TYPE_LOCATOR}");
+            assert_eq!(
+                error_type, expected,
+                "case {row:?}: expected x-amzn-errortype {expected:?}, got {error_type:?}"
+            );
+        }
+    }
+
+    // The positive control: the generation the image holds is still served through the same
+    // path, with no error shape named anywhere, so the rows above are answered by the lookup.
+    let (status, error_type, served) = call_for_error_type(
+        &router,
+        REGION,
+        "GET",
+        &format!(
+            "/2025-09-09/microvm-images/{}/versions/{FIRST_IMAGE_VERSION}",
+            as_uri_value(&arn)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the held version is served, got {status} {served}"
+    );
+    assert_eq!(
+        error_type, "",
+        "case {case:?}: a success names no error shape, got {error_type:?}"
+    );
 }
 
 /// RULE: the IMAGE half of the address is answered for first, so a value that is no

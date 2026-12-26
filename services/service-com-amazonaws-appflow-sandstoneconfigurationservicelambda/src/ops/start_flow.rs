@@ -234,10 +234,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The RUN itself: an on-demand flow "runs the flow immediately"
         // (`smithy_query(query="doc", shape="StartFlow")`), so the transfer between the
-        // locations this flow names happens HERE — off this service's guard, and bounded
-        // by the ceilings and the wall-clock budget `crate::state::perform_run` states. A
-        // flow with an endpoint this emulator does not connect to has no plan at all, and
-        // a run of one performs nothing.
+        // locations this flow names happens HERE — off this service's guard, and bounded by
+        // what one run of this emulator may hold and how long it is given
+        // (`crate::state::perform_run`). A flow with an endpoint this emulator does not
+        // connect to has no plan at all, and a run of one performs nothing.
         let outcome = match plan.as_ref() {
             Some(plan) => {
                 Some(crate::state::perform_run(&*self.engine, ctx, plan, &execution_id, now).await)

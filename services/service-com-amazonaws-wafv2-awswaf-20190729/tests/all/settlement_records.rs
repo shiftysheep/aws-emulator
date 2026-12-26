@@ -118,10 +118,13 @@ pub(crate) fn at(seconds: i64) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from_millis((BASE_SECS + seconds) * 1_000)
 }
 
-/// The ledger the selection cases read: six settlement transactions, four of them
+/// The ledger the selection cases read: eight settlement transactions, six of them
 /// settled on a production network (`BASE`, `SOLANA`) and two on a testnet
 /// (`BASE_SEPOLIA`, `SOLANA_DEVNET`), differing in every field a documented filter
 /// or a `SortBy` names.
+///
+/// The two testnet transactions sit outside the production default, so every case
+/// that is not about the mode reads the six production ones.
 ///
 /// The statuses are the model's own (`SettlementStatus`), the networks the model's
 /// `BlockchainChain` values, the `HttpSourceName` values the ones
@@ -179,12 +182,11 @@ fn ledger_fixture(web_acl_arn: &str) -> Vec<SettlementRecordEntry> {
             "monetize-crawlers",
             ("ALB", "app/prod/0123"),
         ),
-        // 3 — a testnet transaction: reported only to a query that asks for TEST.
+        // 3 — the production default network again, under its own HTTP source.
         entry(
             SettlementRecord {
                 timestamp: at(40),
                 amount: "0.025".to_string(),
-                network: Some("BASE_SEPOLIA".to_string()),
                 transaction_id: Some("tx-4".to_string()),
                 request_id: Some("req-4".to_string()),
                 ..base.clone()
@@ -192,13 +194,14 @@ fn ledger_fixture(web_acl_arn: &str) -> Vec<SettlementRecordEntry> {
             "monetize-ai",
             ("APIGW", "a1b2c3d4e5"),
         ),
-        // 4 — the other testnet.
+        // 4 — the other production network, with its own status, bot and
+        // organization.
         entry(
             SettlementRecord {
                 timestamp: at(50),
                 amount: "0.0005".to_string(),
                 status: "DUPLICATE".to_string(),
-                network: Some("SOLANA_DEVNET".to_string()),
+                network: Some("SOLANA".to_string()),
                 transaction_id: Some("tx-5".to_string()),
                 request_id: Some("req-5".to_string()),
                 source_name: Some("bingbot".to_string()),
@@ -223,6 +226,35 @@ fn ledger_fixture(web_acl_arn: &str) -> Vec<SettlementRecordEntry> {
             },
             "monetize-late",
             ("COGNITO", "pool-9"),
+        ),
+        // 6 — a testnet transaction: reported only to a query that asks for TEST.
+        entry(
+            SettlementRecord {
+                timestamp: at(60),
+                amount: "0.025".to_string(),
+                network: Some("BASE_SEPOLIA".to_string()),
+                transaction_id: Some("tx-7".to_string()),
+                request_id: Some("req-7".to_string()),
+                ..base_record(web_acl_arn)
+            },
+            "monetize-ai",
+            ("APIGW", "a1b2c3d4e5"),
+        ),
+        // 7 — the other testnet.
+        entry(
+            SettlementRecord {
+                timestamp: at(70),
+                amount: "0.0005".to_string(),
+                status: "DUPLICATE".to_string(),
+                network: Some("SOLANA_DEVNET".to_string()),
+                transaction_id: Some("tx-8".to_string()),
+                request_id: Some("req-8".to_string()),
+                source_name: Some("bingbot".to_string()),
+                organization: Some("microsoft".to_string()),
+                ..base_record(web_acl_arn)
+            },
+            "monetize-crawlers",
+            ("APPRUNNER", "svc-7"),
         ),
     ]
 }
@@ -290,10 +322,14 @@ async fn seeded() -> (Waf, String) {
     (waf, arn)
 }
 
-/// A `CurrencyMode` filter asking for both modes, so a case that is not about the
-/// mode default sees the whole ledger.
-fn both_modes() -> Value {
-    filter("CurrencyMode", &["REAL", "TEST"])
+/// A `CurrencyMode` filter asking for the PRODUCTION ledger, which is the one a query
+/// naming no mode reads.
+///
+/// The filter chooses which ledger a query reads and takes exactly one value
+/// (`state::SINGLE_VALUE_FILTER_NAMES`), so a case that is not about the mode default
+/// states the ledger it reads explicitly rather than asking for both.
+fn production_mode() -> Value {
+    filter("CurrencyMode", &["REAL"])
 }
 
 #[tokio::test]
@@ -330,8 +366,8 @@ async fn a_scope_that_settled_nothing_reports_no_transaction_over_every_window()
 async fn the_time_window_selects_the_transactions_it_contains() {
     let (waf, _arn) = seeded().await;
 
-    // The fixture's transactions sit at seconds 10, 20, 30, 40, 50 and 3700 of the
-    // window, the two testnet ones at 40 and 50.
+    // The fixture's production transactions sit at seconds 10, 20, 30, 40, 50 and
+    // 3700 of the window, its two testnet ones at 60 and 70.
     for (case, time_window, expected) in [
         (
             "the whole ledger",
@@ -358,7 +394,7 @@ async fn the_time_window_selects_the_transactions_it_contains() {
                 OPERATION,
                 with(
                     request(SCOPE_CLOUDFRONT, time_window),
-                    json!({ "Filters": [both_modes()], "SortBy": "TIMESTAMP", "SortOrder": "ASC" }),
+                    json!({ "Filters": [production_mode()], "SortBy": "TIMESTAMP", "SortOrder": "ASC" }),
                 ),
             )
             .await;
@@ -380,27 +416,22 @@ async fn the_currency_mode_filter_decides_whether_testnet_transactions_are_repor
         (
             "no filter at all",
             json!({}),
-            vec!["tx-1", "tx-2", "tx-3", "tx-6"],
+            vec!["tx-1", "tx-2", "tx-3", "tx-4", "tx-5", "tx-6"],
         ),
         (
             "another filter, no currency mode",
             json!({ "Filters": [filter("SourceCategory", &["ai", "search_engine"])] }),
-            vec!["tx-1", "tx-2", "tx-3", "tx-6"],
+            vec!["tx-1", "tx-2", "tx-3", "tx-4", "tx-5", "tx-6"],
         ),
         (
             "REAL",
             json!({ "Filters": [filter("CurrencyMode", &["REAL"])] }),
-            vec!["tx-1", "tx-2", "tx-3", "tx-6"],
+            vec!["tx-1", "tx-2", "tx-3", "tx-4", "tx-5", "tx-6"],
         ),
         (
             "TEST",
             json!({ "Filters": [filter("CurrencyMode", &["TEST"])] }),
-            vec!["tx-4", "tx-5"],
-        ),
-        (
-            "both",
-            json!({ "Filters": [both_modes()] }),
-            vec!["tx-1", "tx-2", "tx-3", "tx-4", "tx-5", "tx-6"],
+            vec!["tx-7", "tx-8"],
         ),
     ] {
         let answer = waf
@@ -518,7 +549,7 @@ async fn each_filter_selects_the_transactions_whose_own_field_it_names() {
                 with(
                     request(SCOPE_CLOUDFRONT, window(0, 7_200)),
                     json!({
-                        "Filters": [both_modes(), row],
+                        "Filters": [production_mode(), row],
                         "SortBy": "TIMESTAMP",
                         "SortOrder": "ASC",
                     }),
@@ -532,9 +563,9 @@ async fn each_filter_selects_the_transactions_whose_own_field_it_names() {
         );
     }
 
-    // Two filters are satisfied together, not one or the other: the two `ai`
-    // transactions settled on `BASE`, which leaves out the `ai` one settled on the
-    // Base testnet and the `search_engine` one settled on `BASE`.
+    // Two filters are satisfied together, not one or the other: the three `ai`
+    // transactions settled on `BASE`, which leaves out the `ai` one settled on
+    // `SOLANA` and the `search_engine` one settled on `BASE`.
     let answer = waf
         .ok(
             OPERATION,
@@ -542,7 +573,7 @@ async fn each_filter_selects_the_transactions_whose_own_field_it_names() {
                 request(SCOPE_CLOUDFRONT, window(0, 7_200)),
                 json!({
                     "Filters": [
-                        both_modes(),
+                        production_mode(),
                         filter("SourceCategory", &["ai"]),
                         filter("ChainName", &["BASE"]),
                     ],
@@ -554,7 +585,7 @@ async fn each_filter_selects_the_transactions_whose_own_field_it_names() {
         .await;
     assert_eq!(
         ids(&answer),
-        vec!["tx-1".to_string(), "tx-6".to_string()],
+        vec!["tx-1".to_string(), "tx-4".to_string(), "tx-6".to_string()],
         "case {:?}: every filter must be satisfied, got {answer}",
         "two filters"
     );
@@ -590,7 +621,7 @@ async fn sort_by_and_sort_order_decide_the_order_of_the_selection() {
                     with(
                         request(SCOPE_CLOUDFRONT, window(0, 7_200)),
                         json!({
-                            "Filters": [both_modes()],
+                            "Filters": [production_mode()],
                             "SortBy": sort_by,
                             "SortOrder": order,
                         }),
@@ -611,7 +642,7 @@ async fn sort_by_and_sort_order_decide_the_order_of_the_selection() {
             OPERATION,
             with(
                 request(SCOPE_CLOUDFRONT, window(0, 7_200)),
-                json!({ "Filters": [both_modes()] }),
+                json!({ "Filters": [production_mode()] }),
             ),
         )
         .await;
@@ -648,7 +679,7 @@ async fn a_limit_cuts_the_selection_into_pages_a_marker_resumes() {
             let mut body = with(
                 request(SCOPE_CLOUDFRONT, window(0, 7_200)),
                 json!({
-                    "Filters": [both_modes()],
+                    "Filters": [production_mode()],
                     "SortBy": "TIMESTAMP",
                     "SortOrder": "ASC",
                     "Limit": limit,
@@ -695,7 +726,7 @@ async fn a_limit_cuts_the_selection_into_pages_a_marker_resumes() {
                 OPERATION,
                 with(
                     request(SCOPE_CLOUDFRONT, window(0, 7_200)),
-                    json!({ "Filters": [both_modes()], "NextMarker": marker }),
+                    json!({ "Filters": [production_mode()], "NextMarker": marker }),
                 ),
             )
             .await;
@@ -765,7 +796,7 @@ async fn listing_settlement_records_changes_nothing_a_later_caller_sees() {
 
     let body = with(
         request(SCOPE_CLOUDFRONT, window(0, 7_200)),
-        json!({ "Filters": [both_modes()], "Limit": 2 }),
+        json!({ "Filters": [production_mode()], "Limit": 2 }),
     );
     let first = waf.ok(OPERATION, body.clone()).await;
     let second = waf.ok(OPERATION, body).await;
@@ -797,7 +828,7 @@ async fn the_regional_namespace_is_refused_whatever_else_the_request_asks() {
     // the filters and the page size make no difference to that.
     for (case, extra) in [
         ("bare", json!({})),
-        ("filtered", json!({ "Filters": [both_modes()] })),
+        ("filtered", json!({ "Filters": [production_mode()] })),
         ("paged", json!({ "Limit": 1 })),
     ] {
         let body = with(
@@ -1092,7 +1123,7 @@ async fn a_filter_name_written_twice_is_refused_by_every_monetization_query() {
         // operations answers: the rule is about the repeat, not about the names.
         let accepted = json!([
             filter("SettlementStatus", &["SETTLED"]),
-            filter("CurrencyMode", &["REAL", "TEST"]),
+            filter("CurrencyMode", &["REAL"]),
             filter("SourceName", &["probe-bot"]),
             filter("Intent", &["purchase"]),
         ]);

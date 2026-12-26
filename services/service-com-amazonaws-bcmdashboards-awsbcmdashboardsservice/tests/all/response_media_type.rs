@@ -4,8 +4,9 @@
 //!
 //! The rule under test: this service's FRONT DOOR announces `application/x-amz-json-1.1` on
 //! what it answers — every success and every error a handler raises about stored state, except
-//! the SUCCESS of the dashboard LISTING (`ListDashboards`), which carries the
-//! protocol-implied value while the error it raises about stored state carries the door's
+//! the SUCCESS of the operations that report stored dashboards (`GetDashboard`,
+//! `ListDashboards`), which carries the
+//! protocol-implied value while the error each raises about stored state carries the door's
 //! own — while the `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait
 //! implies stays on what the layers in front of that door answer: a refusal reporting the
 //! REQUEST as invalid, an unroutable request, a transport-level failure and the authentication
@@ -163,7 +164,7 @@ async fn every_routed_response_announces_the_media_type_of_the_layer_that_answer
             operation: "GetDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: FRONT_DOOR_MEDIA_TYPE,
+            media_type: PROTOCOL_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a paged listing",
@@ -459,6 +460,76 @@ async fn every_front_door_operation_announces_it_on_a_success_and_on_an_error_ab
             operation: "DeleteScheduledReport",
             body: json!({"arn": report_arn}),
             status: 200,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
+        },
+    ];
+
+    for case in &cases {
+        let response = send(&router, case.operation, &case.body).await;
+        assert_media_type(case.label, &response, case.status, case.media_type);
+    }
+}
+
+/// RULE: the operations that REPORT STORED DASHBOARDS announce the media type the model's
+/// protocol trait implies on SUCCESS and the front door's own on the error they raise about
+/// stored state — so which announcer answered one of them is read off the response's STATUS,
+/// not off the operation.
+///
+/// The rows cross the two operations that report stored dashboards (the single read and the
+/// listing) with a success and with an error about stored state, and the listing is driven over
+/// two page shapes — a page shorter than the stored set and a page holding all of it — so a
+/// value that held only for one page size fails here. Every other operation of the door keeps
+/// the door's own value on both statuses, which the table above pins.
+#[tokio::test]
+async fn the_dashboard_reads_announce_the_protocol_value_on_success_alone() {
+    let router = router();
+    let first = ok_call(
+        &router,
+        "CreateDashboard",
+        &json!({"name": "Read Media Type One", "widgets": []}),
+    )
+    .await;
+    let arn = first["arn"].as_str().expect("an arn").to_string();
+    ok_call(
+        &router,
+        "CreateDashboard",
+        &json!({"name": "Read Media Type Two", "widgets": []}),
+    )
+    .await;
+    // A well-formed `DashboardArn` for a dashboard nothing is stored under: the created one
+    // with its resource id replaced, so the account id stays the engine's.
+    let (prefix, _) = arn.rsplit_once('/').expect("an arn naming a resource");
+    let unknown_arn = format!("{prefix}/no-such-dashboard");
+
+    let cases = [
+        Case {
+            label: "the single read, on success",
+            operation: "GetDashboard",
+            body: json!({"arn": arn.clone()}),
+            status: 200,
+            media_type: PROTOCOL_MEDIA_TYPE,
+        },
+        Case {
+            label: "the listing, on a page shorter than the stored set",
+            operation: "ListDashboards",
+            // `maxResults` is `@range` min 1 max 100, source:
+            // `smithy_query(query="operation", operation="ListDashboards")`.
+            body: json!({"maxResults": 1}),
+            status: 200,
+            media_type: PROTOCOL_MEDIA_TYPE,
+        },
+        Case {
+            label: "the listing, on a page holding the whole stored set",
+            operation: "ListDashboards",
+            body: json!({}),
+            status: 200,
+            media_type: PROTOCOL_MEDIA_TYPE,
+        },
+        Case {
+            label: "the single read, on the error it raises about stored state",
+            operation: "GetDashboard",
+            body: json!({"arn": unknown_arn}),
+            status: 400,
             media_type: FRONT_DOOR_MEDIA_TYPE,
         },
     ];

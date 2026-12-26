@@ -340,26 +340,31 @@ async fn a_resource_type_is_published_once_under_the_service_code_its_resources_
         );
     }
 
-    // A type is published under the service code its own resources carry, which is the
-    // code the managed permissions published for that resource code carry too: so for a
-    // resource code the library publishes permissions for, every entry naming that code
-    // names one of the service codes the library publishes it under.
-    for entry in &reported {
-        let name = text(case, entry, "resourceType");
-        let (service, code) = halves(&name);
-        let publishers: BTreeSet<String> = AWS_MANAGED_PERMISSIONS
-            .iter()
-            .filter_map(|published| published.resource_type.split_once(':'))
-            .filter(|(_, published_code)| normalised(published_code) == normalised(&code))
-            .map(|(published_service, _)| normalised(published_service))
-            .collect();
-        if publishers.is_empty() {
-            continue;
-        }
+    // A type is published under the service code its own resources carry. The managed
+    // permission library is the record of that: a permission RAM publishes names the
+    // display name of the type it governs, so every `resourceType` the library names is a
+    // type this read publishes — under that same service code and resource code. The
+    // converse does not hold: RAM publishes a shareable type before, or without,
+    // publishing a managed permission for it, and two services may publish the same
+    // resource code (a DNS Firewall rule group and a Network Firewall rule group), so a
+    // published entry is not held against the code alone.
+    let published: BTreeSet<String> = reported
+        .iter()
+        .map(|entry| {
+            let (service, code) = halves(&text(case, entry, "resourceType"));
+            format!("{}:{}", normalised(&service), normalised(&code))
+        })
+        .collect();
+    for governed in AWS_MANAGED_PERMISSIONS {
+        let (service, code) = halves(governed.resource_type);
+        let key = format!("{}:{}", normalised(&service), normalised(&code));
         assert!(
-            publishers.contains(&normalised(&service)),
-            "case {name:?}: the resource code {code:?} is published under {publishers:?}, so \
-             {service:?} is not a service code its resources carry"
+            published.contains(&key),
+            "case {:?}: the library publishes a permission for {:?}, so the read must publish \
+             that type, and it published {} entries",
+            governed.name,
+            governed.resource_type,
+            published.len()
         );
     }
 }

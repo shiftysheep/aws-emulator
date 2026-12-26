@@ -775,9 +775,11 @@ async fn a_reset_refuses_a_combination_the_api_forbids() {
 
 /// `Source` selects what `DescribeDBClusterParameters` reports: the group's own parameters
 /// (`customer`/`user`, and the default when none is named), the family's published defaults
-/// (`engine`/`engine-default`), or nothing (`service`/`system`, which this emulator sets no
-/// parameter under, and any value naming no source at all — a `Source` is a filter, so it
-/// narrows the answer instead of refusing the request).
+/// (`engine`/`engine-default`, and `service`/`system` — the document engine supplies the value
+/// of every parameter its catalog publishes, so either name selects them), or nothing for a
+/// value naming no source at all (a `Source` is a filter, so it narrows the answer instead of
+/// refusing the request). Whichever name selected them, a published row is reported under the
+/// source its value comes from (`state::DOCDB_PUBLISHED_PARAMETER_SOURCE`).
 #[tokio::test]
 async fn the_source_selects_which_parameters_a_describe_reports() {
     let docdb = Docdb::new();
@@ -800,7 +802,7 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
     // (case, Source, parameters expected, the Source each carries). Both names of each
     // source are rows: the request vocabulary the model documents (`customer`, `engine`,
     // `service`) and the one a response reports (`user`, `engine-default`, `system`).
-    let rows: [(&str, Option<&str>, usize, &str); 7] = [
+    let rows: [(&str, Option<&str>, usize, &str); 8] = [
         ("no source named", None, 1, state::PARAMETER_SOURCE_USER),
         (
             "the customer's own parameters",
@@ -818,19 +820,25 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
             "the engine's published defaults",
             Some("engine"),
             published,
-            state::PARAMETER_SOURCE_ENGINE_DEFAULT,
+            state::DOCDB_PUBLISHED_PARAMETER_SOURCE,
         ),
         (
             "the same source by its reported name",
             Some(state::PARAMETER_SOURCE_ENGINE_DEFAULT),
             published,
-            state::PARAMETER_SOURCE_ENGINE_DEFAULT,
+            state::DOCDB_PUBLISHED_PARAMETER_SOURCE,
         ),
         (
-            "the service's own parameters",
+            "the parameters the service supplies the value of",
             Some("service"),
-            0,
-            state::PARAMETER_SOURCE_SYSTEM,
+            published,
+            state::DOCDB_PUBLISHED_PARAMETER_SOURCE,
+        ),
+        (
+            "the same source by its reported name",
+            Some(state::PARAMETER_SOURCE_SYSTEM),
+            published,
+            state::DOCDB_PUBLISHED_PARAMETER_SOURCE,
         ),
         (
             "a value naming no source this API knows",
@@ -900,9 +908,9 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
     }
 
     // One of the engine's OWN `default.<family>` groups exists without a create, so a
-    // describe of its parameters reports the family's published defaults with `Source`
-    // `engine-default` rather than the 404 a group that is not there gets, and a delete of
-    // it is refused with the modelled state error rather than reported absent.
+    // describe of its parameters reports the family's published defaults under the source
+    // their values come from rather than the 404 a group that is not there gets, and a delete
+    // of it is refused with the modelled state error rather than reported absent.
     let default_group = format!(
         "{}{DOCDB_FAMILY}",
         state::DEFAULT_PARAMETER_GROUP_PREFIX
@@ -926,7 +934,7 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
     assert!(
         texts(&reported, "Source")
             .iter()
-            .all(|value| value == state::PARAMETER_SOURCE_ENGINE_DEFAULT),
+            .all(|value| value == state::DOCDB_PUBLISHED_PARAMETER_SOURCE),
         "case \"the engine's default group\": a default group's parameters are the engine's, \
          got {reported}"
     );
@@ -1255,7 +1263,7 @@ async fn a_reported_parameter_carries_the_metadata_its_family_publishes() {
             "Source",
             published
                 .iter()
-                .map(|_| state::PARAMETER_SOURCE_ENGINE_DEFAULT.to_string())
+                .map(|_| state::DOCDB_PUBLISHED_PARAMETER_SOURCE.to_string())
                 .collect(),
         ),
     ];

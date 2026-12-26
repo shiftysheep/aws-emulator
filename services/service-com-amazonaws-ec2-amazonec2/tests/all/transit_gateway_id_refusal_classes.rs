@@ -75,12 +75,21 @@ fn not_found(value: &str) -> String {
     format!("Transit Gateway {value} was deleted or does not exist.")
 }
 
-/// One operation that resolves a `TransitGatewayId`: its name and the fields that go beside the
-/// id, each of its own required members.
+/// The existence half as the VPN concentrator create words it: the template this service words
+/// an unresolvable id of any kind with, naming the gateway's resource kind. EC2's
+/// per-operation validators do not agree about this sentence, and which one an operation
+/// answers is a fact of that operation, recorded by its caller.
+fn not_found_by_kind(value: &str) -> String {
+    format!("The transit-gateway ID '{value}' does not exist")
+}
+
+/// One operation that resolves a `TransitGatewayId`: its name, the fields that go beside the
+/// id, each of its own required members, and how it words a gateway that is not there.
 struct Resolver {
     case: &'static str,
     action: &'static str,
     beside: Vec<(String, String)>,
+    not_found: fn(&str) -> String,
 }
 
 /// The operations this rule is driven over.
@@ -90,41 +99,49 @@ fn resolvers(vpc_id: &str, subnet_id: &str) -> Vec<Resolver> {
             case: "the VPC attachment create",
             action: "CreateTransitGatewayVpcAttachment",
             beside: vec![p("VpcId", vpc_id), p("SubnetIds.1", subnet_id)],
+            not_found,
         },
         Resolver {
             case: "the route table create",
             action: "CreateTransitGatewayRouteTable",
             beside: Vec::new(),
+            not_found,
         },
         Resolver {
             case: "the policy table create",
             action: "CreateTransitGatewayPolicyTable",
             beside: Vec::new(),
+            not_found,
         },
         Resolver {
             case: "the multicast domain create",
             action: "CreateTransitGatewayMulticastDomain",
             beside: Vec::new(),
+            not_found,
         },
         Resolver {
             case: "the metering policy create",
             action: "CreateTransitGatewayMeteringPolicy",
             beside: Vec::new(),
+            not_found,
         },
         Resolver {
             case: "the VPN concentrator create",
             action: "CreateVpnConcentrator",
             beside: vec![p("Type", "ipsec.1")],
+            not_found: not_found_by_kind,
         },
         Resolver {
             case: "the gateway's own delete",
             action: "DeleteTransitGateway",
             beside: Vec::new(),
+            not_found,
         },
         Resolver {
             case: "the gateway's own modify",
             action: "ModifyTransitGateway",
             beside: vec![p("Description", "a gateway nothing holds")],
+            not_found,
         },
     ]
 }
@@ -197,7 +214,7 @@ async fn a_transit_gateway_id_is_refused_by_class_before_it_is_looked_up() {
                 ec2::state::INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND
             );
             let message = error_message(&body);
-            let expected = not_found(value);
+            let expected = (resolver.not_found)(value);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"

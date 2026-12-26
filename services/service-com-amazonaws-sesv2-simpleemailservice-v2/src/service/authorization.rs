@@ -242,6 +242,145 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     caller(engine, ctx).refusal(&action_for(operation), resource)
 }
 
+/// The IAM action APPLYING a send's per-request tracking overrides is performed under, beside
+/// the sending action itself: `ses:ApplyTrackingConfigurationOverrides`.
+///
+/// `ConfigurationOverrides$Tracking` "overrides the open and click tracking settings that would
+/// otherwise apply to the message", which is a second thing the caller asks for in the one call —
+/// so a policy may permit the send and withhold the override, and a policy may scope the override
+/// by the settings it names ([`OPEN_TRACKING_OVERRIDE_KEY`],
+/// [`CLICK_TRACKING_OVERRIDE_KEY`]). The action this service publishes for it belongs to no URI
+/// of this model: it is performed BY a send rather than called, which is why it is decided here
+/// rather than routed.
+pub const APPLY_TRACKING_OVERRIDES_ACTION: &str = "ApplyTrackingConfigurationOverrides";
+
+/// The condition key naming whether a send asked Amazon SES to track the OPENS of the messages
+/// it carries: the `TrackingConfigurationOverrides$OpenTrackingEnabled` the request stated,
+/// which "specifies whether Amazon SES tracks when the recipient opens this message".
+///
+/// A per-request override is a feature of the REQUEST rather than of a resource — it "applies
+/// only to the message or messages in the request that contains it" — so a policy scopes it by
+/// a condition key over the request's own value: the key is the member that carries it, under
+/// this service's action namespace, and the value is the `FeatureStatus` the request spelled.
+pub const OPEN_TRACKING_OVERRIDE_KEY: &str = "ses:OpenTrackingEnabled";
+
+/// The condition key naming whether a send asked Amazon SES to track the CLICKS of the messages
+/// it carries: the `TrackingConfigurationOverrides$ClickTrackingEnabled` the request stated
+/// ([`OPEN_TRACKING_OVERRIDE_KEY`]).
+pub const CLICK_TRACKING_OVERRIDE_KEY: &str = "ses:ClickTrackingEnabled";
+
+/// The condition keys a send PUBLISHES about the tracking overrides it states.
+///
+/// Declared to the evaluator as the keys such a request models, so a key the request states no
+/// value for is read as the absent key it is rather than as one this emulator cannot answer for
+/// — which is what lets a clause over it be DECIDED instead of leaving the statement undecided.
+pub const TRACKING_OVERRIDE_CONDITION_KEYS: &[&str] =
+    &[OPEN_TRACKING_OVERRIDE_KEY, CLICK_TRACKING_OVERRIDE_KEY];
+
+/// The refusal a send that states tracking overrides gets when the documents in force do not let
+/// this caller APPLY them, and `None` when they do — a request that states none, and every
+/// operation that takes no such member, included.
+///
+/// The decision [`refusal`] takes, over [`APPLY_TRACKING_OVERRIDES_ACTION`] and under the
+/// condition keys the overrides publish: a statement that denies that action for the settings
+/// this request states refuses the call, and a principal no readable document grants the action
+/// to has no permission to override anything.
+///
+/// Taken by the gate in front of the service, beside the decision on the operation's own action,
+/// because it IS one of those decisions: a caller that may not apply an override never reaches
+/// the handler, so the call reads nothing, stores nothing and sends nothing. `operation` is the
+/// operation's own name and `body` the request's body, which is where the member travels
+/// ([`tracking_override_context`]).
+#[must_use]
+pub fn tracking_override_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    operation: &str,
+    body: &[u8],
+) -> Option<String> {
+    if !SENDS_WITH_OVERRIDES.contains(&operation) {
+        return None;
+    }
+    let stated = tracking_override_context(body);
+    // A send that overrides NO tracking setting applies no override, so there is nothing for
+    // this action to be performed on.
+    if stated.is_empty() {
+        return None;
+    }
+    let caller = caller(engine, ctx);
+    let action = action_for(APPLY_TRACKING_OVERRIDES_ACTION);
+    caller
+        .decision(
+            &action,
+            EVERY_RESOURCE,
+            Some(&RequestConditions {
+                context: &stated,
+                published: TRACKING_OVERRIDE_CONDITION_KEYS,
+            }),
+        )
+        // The decision is IAM's; the SENTENCE is this service's own
+        // ([`not_authorized_to_apply`]), because the action belongs to this service rather than
+        // to one of its modelled operations.
+        .map(|_| not_authorized_to_apply(&caller.arn, &action))
+}
+
+/// The operations that take a `ConfigurationOverrides` member, and so can ask for the override
+/// action at all (`smithy_query(query="operation",operation="SendEmail,SendBulkEmail")`). Every
+/// other operation of this service states no override, so none is weighed for it.
+const SENDS_WITH_OVERRIDES: [&str; 2] = ["SendEmail", "SendBulkEmail"];
+
+/// How Amazon SES refuses a caller that may not APPLY the tracking overrides its send states:
+/// the fixed text `User '`, `' is not authorized to perform '` and `'`, with the principal that
+/// signed and the action it asked for as its two variable parts.
+///
+/// A sentence of its own rather than the one every other refusal of this gate carries
+/// ([`iam::not_authorized_by_identity_policy`]): the action is one this SERVICE publishes for a
+/// request feature rather than one of the model's operations, so the refusal names the principal
+/// and the action and closes there — such a call addresses no resource, and the sentence states
+/// no reason clause.
+fn not_authorized_to_apply(principal: &str, action: &str) -> String {
+    format!("User '{principal}' is not authorized to perform '{action}'")
+}
+
+/// The condition context a send's tracking overrides put a statement's clauses to: one
+/// `(key, value)` pair per setting the request states, carrying the `FeatureStatus` it spelled.
+/// A setting the request states nothing for carries no pair, which is the absent key a clause
+/// over it is decided against.
+///
+/// Read off the request's BODY, where this restJson1 service's input travels, the way the
+/// resource a create acts on is read off it ([`named_in_input`]): the decision is taken in front
+/// of the service, so it is made from the bytes the caller sent rather than from a deserialized
+/// input no gate holds. A body no reader can make a JSON object of states nothing.
+fn tracking_override_context(body: &[u8]) -> Vec<(String, String)> {
+    let Ok(input) = ::serde_json::from_slice::<::serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let tracking = &input["ConfigurationOverrides"]["Tracking"];
+    [
+        (OPEN_TRACKING_OVERRIDE_KEY, "OpenTrackingEnabled"),
+        (CLICK_TRACKING_OVERRIDE_KEY, "ClickTrackingEnabled"),
+    ]
+    .into_iter()
+    .filter_map(|(key, member)| {
+        tracking[member]
+            .as_str()
+            .map(|status| (key.to_string(), status.to_string()))
+    })
+    .collect()
+}
+
+/// The condition keys ONE request publishes about itself, and the values it carries for them.
+///
+/// `published` is what the request DECLARES it models, which is what lets the evaluator read a
+/// key the request carries no value for as absent rather than as unanswerable.
+#[derive(Debug, Clone, Copy)]
+struct RequestConditions<'a> {
+    /// One `(key, value)` pair per value the request carries.
+    context: &'a [(String, String)],
+    /// The keys the request models at all.
+    published: &'a [&'a str],
+}
+
 /// The wire answer to a request this gate refused: HTTP 403 under the error code
 /// `AccessDeniedException`, carried where a restJson1 client reads a refusal's code and
 /// message — the `x-amzn-errortype` header and the body's `message` member — so an SDK raises
@@ -310,10 +449,28 @@ impl Caller {
     /// that case: refusing on the decision over [`EVERY_RESOURCE`] alone would refuse calls a
     /// resource-scoped statement permits.
     fn refusal(&self, action: &str, resource: &str) -> Option<String> {
+        self.decision(action, resource, None)
+    }
+
+    /// [`Self::refusal`], and — where the request PUBLISHES condition keys of its own
+    /// ([`RequestConditions`]) — decided under them: a statement whose `Condition` names one of
+    /// those keys is then DECIDED against the value the request carries for it, rather than
+    /// being left undecided because this emulator could not answer for the key.
+    fn decision(
+        &self,
+        action: &str,
+        resource: &str,
+        conditions: Option<&RequestConditions<'_>>,
+    ) -> Option<String> {
         // An identity-based document states no `Principal` element; the spellings travel with
         // the request because that is what one would be matched against, so the decision below
-        // rests on the action and the resource.
-        let request = iam::Request::new(action, resource, &self.principals);
+        // rests on the action, the resource and the keys the request publishes.
+        let mut request = iam::Request::new(action, resource, &self.principals);
+        if let Some(conditions) = conditions {
+            request = request
+                .with_context(conditions.context)
+                .with_published_keys(conditions.published);
+        }
         let said = iam::identity_decision(&self.documents, &request);
         let granted = if resource == EVERY_RESOURCE {
             said != Decision::Denied

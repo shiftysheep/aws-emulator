@@ -200,11 +200,11 @@ async fn reported_instances(
     .collect()
 }
 
-/// Hold the published `endpoint` to the form it is published in — the host of what
-/// answers the environment's own traffic, the shared reading of that form
-/// ([`assert_endpoint_form`]) — and to being answered by an inventory the owning
-/// read actually reports: an environment with instances behind it, rather than a
-/// host with nothing behind it.
+/// Hold the published `endpoint` to the form it is published in — the address this
+/// emulator answers the environment's own traffic at, the shared reading of that
+/// form ([`assert_endpoint_form`]) — and to being answered by an inventory the
+/// owning read actually reports: an environment with instances behind it, rather
+/// than an address with nothing behind it.
 fn assert_endpoint_is_behind_the_inventory(
     case: &str,
     endpoint: &str,
@@ -238,9 +238,10 @@ fn answering_resource(load_balancer: Option<&str>, instances: &[String]) -> Opti
 
 /// RULE: across every call that changes a running environment, the published CNAME
 /// stays the one name its prefix holds — the environment's identity — and the
-/// published `EndpointURL` stays the host of what answers for it, following the
-/// INVENTORY the environment's own read reports: it moves exactly when the call
-/// RECREATES the resource it names, and stays where it is otherwise.
+/// published `EndpointURL` stays where this emulator answers that environment's own
+/// traffic: the socket opened for it, which no such call moves, and otherwise the
+/// host of the resource answering for it, which moves exactly when the call
+/// RECREATES that resource.
 #[tokio::test]
 async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
     let emulator = Emulator::new();
@@ -355,23 +356,33 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
                 load_balancer.as_deref(),
                 &reported,
             );
-            // And the `EndpointURL` goes on naming WHAT ANSWERS the environment's
-            // own traffic, read off the inventory the environment's own read
-            // reports: it moves exactly when the resource it names is replaced. A
-            // rebuild "deletes and recreates all of the Amazon Web Services
-            // resources (for example: the Auto Scaling group, load balancer, etc.)
-            // for a specified environment", so what comes back carries a name of its
-            // own, while a call that leaves those resources in place leaves the
-            // published host where it was.
+            // And the `EndpointURL` goes on naming where this emulator ANSWERS
+            // the environment's own traffic. The socket opened for the environment
+            // is the environment's own, so no call that leaves the environment
+            // where it is moves it; where this engine vended no listener the value
+            // is the host of the resource answering for it instead, and that
+            // follows the inventory — a rebuild "deletes and recreates all of the
+            // Amazon Web Services resources (for example: the Auto Scaling group,
+            // load balancer, etc.) for a specified environment", so what comes back
+            // carries a name of its own, while a call that leaves those resources in
+            // place leaves the published host where it was.
             let answers_now = answering_resource(load_balancer.as_deref(), &reported);
-            assert_eq!(
-                moved == endpoint,
-                answers_now == answering,
-                "case {case:?}: the published EndpointURL names what answers the environment's \
-                 traffic after {}, got {moved:?} where it was {endpoint:?}, named by \
-                 {answers_now:?} where it was named by {answering:?}",
-                mutation.action
-            );
+            match endpoint.contains(':') {
+                true => assert_eq!(
+                    moved, endpoint,
+                    "case {case:?}: the address this emulator answers the environment at is the \
+                     environment's own, which {} does not move",
+                    mutation.action
+                ),
+                false => assert_eq!(
+                    moved == endpoint,
+                    answers_now == answering,
+                    "case {case:?}: the published EndpointURL names what answers the environment's \
+                     traffic after {}, got {moved:?} where it was {endpoint:?}, named by \
+                     {answers_now:?} where it was named by {answering:?}",
+                    mutation.action
+                ),
+            }
             answering = answers_now;
             // … and what a call that REPLACES those resources moves is which
             // instances answer for the environment: a rebuild "deletes and recreates

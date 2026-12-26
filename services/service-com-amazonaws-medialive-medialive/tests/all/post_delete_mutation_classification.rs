@@ -17,7 +17,10 @@
 //!    belongs only to a channel that still exists. The issue's recorded case
 //!    (`StartChannel` on a channel driven to the terminal `DELETED`) is ONE row:
 //!    the table spans the channel mutations and both phases of an accepted
-//!    delete.
+//!    delete. `DeleteChannel` is NOT one of them: the state a delete asks for is
+//!    the one a channel whose delete has been accepted is already in or heading
+//!    for, so it is answered with that record rather than refused
+//!    (`crate::channel_delete_idempotence`).
 //!
 //! 2. INPUT SECURITY GROUP. Its delete is a SOFT delete: the group stays
 //!    addressable through `DescribeInputSecurityGroup` in the terminal `DELETED`
@@ -53,6 +56,10 @@ struct ChannelMutation {
 }
 
 /// Every channel mutation this rule covers, with the request each sends.
+///
+/// `DeleteChannel` is not among them: a delete asks for the state an accepted
+/// delete already put the channel in, so it is idempotent rather than refused
+/// (`crate::channel_delete_idempotence`).
 const CHANNEL_MUTATIONS: &[ChannelMutation] = &[
     ChannelMutation {
         op: "StartChannel",
@@ -63,12 +70,6 @@ const CHANNEL_MUTATIONS: &[ChannelMutation] = &[
     ChannelMutation {
         op: "StopChannel",
         request: |id| ("POST", format!("/prod/channels/{id}/stop"), None),
-        code: "NotFoundException",
-        status: 404,
-    },
-    ChannelMutation {
-        op: "DeleteChannel",
-        request: |id| ("DELETE", format!("/prod/channels/{id}"), None),
         code: "NotFoundException",
         status: 404,
     },
@@ -249,14 +250,15 @@ async fn the_same_mutation_on_a_live_channel_is_still_a_conflict() {
 /// accepted is reported with the NOT-FOUND code and the already-deleted message
 /// rather than with a state conflict, and the entry carries the record's ARN.
 ///
-/// The rows span the three batch channel operations.
+/// The rows span the batch channel operations that REFUSE such an entry;
+/// `BatchDelete` batches the idempotent delete instead, so its entry for the
+/// same channel is accepted (`crate::channel_delete_idempotence`).
 #[tokio::test]
 async fn a_batch_entry_for_a_deleted_channel_reports_not_found() {
     // (case, the batch URI; the channel ids travel in `channelIds` in each)
-    let table: [(&str, &str); 3] = [
+    let table: [(&str, &str); 2] = [
         ("BatchStart", "/prod/batch/start"),
         ("BatchStop", "/prod/batch/stop"),
-        ("BatchDelete", "/prod/batch/delete"),
     ];
 
     for (case, uri) in table {

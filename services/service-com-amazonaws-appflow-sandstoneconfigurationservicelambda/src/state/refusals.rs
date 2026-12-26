@@ -51,6 +51,27 @@ pub fn connector_communication_failure(detail: &str) -> String {
     format!("{CONNECTOR_COMMUNICATION_OPENING}{detail}")
 }
 
+/// The message of the `ConflictException` a request whose `@idempotencyToken` names an
+/// idempotency record its own body does not match is refused with — "if you specify input
+/// parameters that differ from your first request, an error occurs".
+///
+/// AppFlow keeps an idempotency RECORD per token and decides a retry by it, so this is one
+/// sentence for every operation that takes a `clientToken` (`CreateFlow`, `UpdateFlow`,
+/// `CreateConnectorProfile`, `RegisterConnector`): it is about the record rather than about
+/// the resource either request named, has no variable part at all, and states both ways the
+/// record can fail to vouch for a request — a body that hashes differently, and a record
+/// whose eight hours (`smithy_query(query="doc", shape="CreateFlowRequest",
+/// member="clientToken")`: "the token is active for 8 hours") have run out. The conflict is
+/// in the state the ACCOUNT is in rather than in the request's own syntax, which is why it is
+/// the modelled conflict (HTTP 409) and not a validation failure. It opens like every other
+/// conflict this service states ([`conflict`]).
+pub fn idempotency_record_does_not_match_request() -> String {
+    conflict(
+        "The request body hash values of the idempotency record and the request do not match \
+         or the idempotency record has expired.",
+    )
+}
+
 /// How AppFlow words a request it could not serve because of something the REQUEST named: the
 /// operation that was asked, and then — bracketed — why it could not be served.
 ///

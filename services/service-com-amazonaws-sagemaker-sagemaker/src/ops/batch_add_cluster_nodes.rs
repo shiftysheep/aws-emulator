@@ -235,11 +235,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let entitlement =
             crate::state::cluster_instance_entitlement(&*self.engine, &region, now);
         let mut store = state.lock();
-        // The cluster is this call's subject, so a name or ARN this account holds no
-        // cluster for is the modelled `ResourceNotFound` and no node is added.
+        // This call's subject is the cluster's NODES, and the identifier is resolved only to
+        // reach them, so a name or ARN this account holds no cluster for is the modelled
+        // `ResourceNotFound` carrying the condition alone for the ARN form
+        // (`store.node_scoped_cluster_not_found`) and no node is added.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&input.cluster_name) else {
             return Err(BatchAddClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.cluster_not_found(&input.cluster_name)),
+                message: Some(store.node_scoped_cluster_not_found(&input.cluster_name)),
             })
             .into());
         };
@@ -293,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds, so it takes the whole store rather than this one cluster.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&input.cluster_name) else {
             return Err(BatchAddClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.cluster_not_found(&input.cluster_name)),
+                message: Some(store.node_scoped_cluster_not_found(&input.cluster_name)),
             })
             .into());
         };

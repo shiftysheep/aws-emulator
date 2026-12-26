@@ -311,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let one_zone_az = {
             let mut state = state.lock();
             state.materialize_due_transitions(now);
-            match own_record_refusal(&state, &file_system_id, &region) {
+            match own_record_refusal(&state, &file_system_id) {
                 Err(refusal) => return Err(refusal),
                 Ok(one_zone_az) => one_zone_az,
             }
@@ -364,209 +364,279 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The record itself, under one hold of the guard. EVERY refusal that depends on this
-        // service's own records is asked again here, because the store moved on while the
-        // owner of the subnet was being asked: the file system could have been deleted or
-        // have left `available`, the interface ceiling could have been reached, and the zone
-        // could have been taken.
-        let mut state = state.lock();
-        state.materialize_due_transitions(now);
-        own_record_refusal(&state, &file_system_id, &region)?;
-
-        // "there can be only one mount target per Availability Zone" and a new mount
-        // target "must belong to the same VPC as the subnets of the existing mount
-        // targets". The zone rule is also what bounds a file system's mount-target list:
-        // it can hold at most one entry per Availability Zone of the Region.
-        for existing in state.mount_targets_of(&file_system_id) {
-            if existing.availability_zone_name == subnet.availability_zone_name {
-                return Err(CreateMountTargetErrorModeled::MountTargetConflict(
-                    MountTargetConflict {
-                        error_code: "MountTargetConflict".to_string(),
-                        message: Some(efs::MOUNT_TARGET_ZONE_CONFLICT_MESSAGE.to_string()),
-                    },
-                )
-                .into());
-            }
-            if existing.vpc_id != subnet.vpc_id {
-                return Err(CreateMountTargetErrorModeled::MountTargetConflict(
-                    MountTargetConflict {
-                        error_code: "MountTargetConflict".to_string(),
-                        message: Some(format!(
-                            "Subnet {} is in VPC {}, but file system {file_system_id} already \
-                             has mount targets in VPC {}",
-                            subnet.subnet_id, subnet.vpc_id, existing.vpc_id
-                        )),
-                    },
-                )
-                .into());
-            }
-        }
-
-        // "If the request provides an IpAddress, Amazon EFS assigns that IP address to
-        // the network interface. Otherwise, Amazon EFS assigns a free address in the
-        // subnet." Either way the address is one of the SUBNET's own: the member is "the
-        // IPv4 address within the address range of the specified subnet", and the range is
-        // the block EC2 reported for it.
-        let ip_address = if wants_ipv4 {
-            match input.ip_address.clone() {
-                Some(requested) => {
-                    let Some(cidr_block) = subnet.cidr_block.as_deref() else {
-                        return Err(bad_request(format!(
-                            "Subnet {} has no IPv4 CIDR block an IpAddress could come from",
-                            subnet.subnet_id
-                        )));
-                    };
-                    if !efs::ipv4_assignable(cidr_block, &requested) {
-                        return Err(bad_request(format!(
-                            "IpAddress must be within the address range {cidr_block} of subnet \
-                             {}, got {requested}",
-                            subnet.subnet_id
-                        )));
-                    }
-                    if state.ipv4_in_use(&subnet.subnet_id, &requested) {
-                        return Err(CreateMountTargetErrorModeled::IpAddressInUse(
-                            IpAddressInUse {
-                                error_code: "IpAddressInUse".to_string(),
-                                message: Some(format!(
-                                    "IpAddress {requested} is already in use in subnet {}",
-                                    subnet.subnet_id
-                                )),
-                            },
-                        )
-                        .into());
-                    }
-                    Some(requested)
+        // The addresses the request NAMED, held to the rule each member documents: the
+        // member is "the IPv4 address within the address range of the specified subnet"
+        // (and its IPv6 counterpart), the range being the block EC2 reported for the
+        // subnet. Whether an address is FREE is not asked here — every address of a subnet
+        // is held by the service that owns the subnet, so that is its answer to give,
+        // below.
+        let requested_ip_address = match input.ip_address.as_deref().filter(|_| wants_ipv4) {
+            Some(requested) => {
+                let Some(cidr_block) = subnet.cidr_block.as_deref() else {
+                    return Err(bad_request(format!(
+                        "Subnet {} has no IPv4 CIDR block an IpAddress could come from",
+                        subnet.subnet_id
+                    )));
+                };
+                if !efs::ipv4_assignable(cidr_block, requested) {
+                    return Err(bad_request(format!(
+                        "IpAddress must be within the address range {cidr_block} of subnet \
+                         {}, got {requested}",
+                        subnet.subnet_id
+                    )));
                 }
-                None => match state.free_ipv4(&subnet) {
-                    Some(allocated) => Some(allocated),
-                    None => {
-                        return Err(CreateMountTargetErrorModeled::NoFreeAddressesInSubnet(
-                            NoFreeAddressesInSubnet {
-                                error_code: "NoFreeAddressesInSubnet".to_string(),
-                                message: Some(format!(
-                                    "Subnet {} has no free IPv4 address left",
-                                    subnet.subnet_id
-                                )),
-                            },
-                        )
-                        .into())
-                    }
-                },
+                Some(requested.to_string())
             }
-        } else {
-            None
+            None => None,
         };
-        let ipv6_address = if wants_ipv6 {
-            match input.ipv6_address.clone() {
+        // "The IPAddressType must match the IP type of the subnet" (`IpAddressType`), so an
+        // address type that carries an IPv6 address can only be served by a subnet that has
+        // an IPv6 range for it to come out of; a subnet EC2 reports no IPv6 CIDR block for
+        // has none, whichever of those types the request named and whether or not it named
+        // an address itself.
+        let requested_ipv6 = if wants_ipv6 {
+            let Some(cidr_block) = subnet.ipv6_cidr_block.as_deref() else {
+                return Err(bad_request(efs::SUBNET_WITHOUT_DUAL_STACK_MESSAGE));
+            };
+            match input.ipv6_address.as_deref() {
                 Some(requested) => {
-                    let Some(cidr_block) = subnet.ipv6_cidr_block.as_deref() else {
-                        return Err(bad_request(format!(
-                            "Subnet {} has no IPv6 CIDR block an Ipv6Address could come from",
-                            subnet.subnet_id
-                        )));
-                    };
-                    if !efs::ipv6_assignable(cidr_block, &requested) {
+                    if !efs::ipv6_assignable(cidr_block, requested) {
                         return Err(bad_request(format!(
                             "Ipv6Address must be within the address range {cidr_block} of \
                              subnet {}, got {requested}",
                             subnet.subnet_id
                         )));
                     }
-                    if state.ipv6_in_use(&subnet.subnet_id, &requested) {
-                        return Err(CreateMountTargetErrorModeled::IpAddressInUse(
-                            IpAddressInUse {
-                                error_code: "IpAddressInUse".to_string(),
-                                message: Some(format!(
-                                    "Ipv6Address {requested} is already in use in subnet {}",
-                                    subnet.subnet_id
-                                )),
-                            },
-                        )
-                        .into());
-                    }
-                    Some(requested)
+                    Some(efs::RequestedIpv6::Named(requested.to_string()))
                 }
-                None => match state.free_ipv6(&subnet) {
-                    Some(allocated) => Some(allocated),
-                    None => {
-                        // An IPv6 mount target can only be addressed out of an IPv6 range
-                        // the subnet has: "Create mount target with IPv6 only subnet" /
-                        // "dual-stack subnet". A subnet EC2 reports no IPv6 block for has no
-                        // address to assign, which is the malformed request rather than an
-                        // exhausted range.
-                        if subnet.ipv6_cidr_block.is_none() {
-                            return Err(bad_request(format!(
-                                "IpAddressType {ip_address_type} needs an IPv6 CIDR block, and \
-                                 subnet {} has none",
-                                subnet.subnet_id
-                            )));
-                        }
-                        return Err(CreateMountTargetErrorModeled::NoFreeAddressesInSubnet(
-                            NoFreeAddressesInSubnet {
-                                error_code: "NoFreeAddressesInSubnet".to_string(),
-                                message: Some(format!(
-                                    "Subnet {} has no free IPv6 address left",
-                                    subnet.subnet_id
-                                )),
-                            },
-                        )
-                        .into());
-                    }
-                },
+                // "Otherwise, Amazon EFS assigns a free address in the subnet (in the same
+                // way that the Amazon EC2 CreateNetworkInterface call does when a request
+                // does not specify a primary private IP address)" — the owner of the subnet
+                // picks it.
+                None => Some(efs::RequestedIpv6::Assigned),
             }
         } else {
             None
         };
 
-        let ordinal = state.next_ordinal();
-        let mount_target_id = format!("fsmt-{}", state.mint_hex());
-        // "Also creates a new network interface in the subnet".
-        let network_interface_id = format!("eni-{}", state.mint_hex());
-        let mount_target = efs::MountTarget {
-            ordinal,
-            mount_target_id: mount_target_id.clone(),
-            file_system_id: file_system_id.clone(),
-            subnet_id: subnet.subnet_id.clone(),
-            owner_id: ::engine::emulator_account_id().to_string(),
-            // A new mount target is reported while it is still being created; the clock
-            // owes it `available`.
-            life_cycle_state: efs::LIFE_CYCLE_CREATING.to_string(),
-            available_at: now + efs::CREATING_FOR,
-            ip_address,
-            ipv6_address,
-            network_interface_id,
-            // Every placement fact comes off the subnet record EC2 answered with, so the
-            // mount target reports the network the account really has.
-            availability_zone_id: subnet.availability_zone_id.clone(),
-            availability_zone_name: subnet.availability_zone_name.clone(),
-            vpc_id: subnet.vpc_id.clone(),
-            security_groups,
+        // EVERY refusal that depends on this service's own records, asked again under one
+        // short hold of the guard, because the store moved on while the owner of the subnet
+        // was being asked: the file system could have been deleted or have left `available`,
+        // the interface ceiling could have been reached, and the zone could have been taken.
+        // Asked BEFORE anything is created in the account's network, so a request this
+        // service already refuses creates no interface.
+        let mount_target_id = {
+            let mut state = state.lock();
+            state.materialize_due_transitions(now);
+            placement_refusal(&state, &file_system_id, &subnet)?;
+            format!("fsmt-{}", state.mint_hex())
         };
 
-        let description = mount_target.describe();
-        state
-            .mount_targets
-            .insert(mount_target_id.clone(), mount_target);
-        // `NumberOfMountTargets` is the length of this list, so the count a later
-        // DescribeFileSystems reports moves with the mount targets that back it.
-        if let Some(file_system) = state.file_systems.get_mut(&file_system_id) {
-            file_system.mount_target_ids.push(mount_target_id);
+        // "Also creates a new network interface in the subnet" — a resource of the service
+        // that OWNS network interfaces, so it is created THERE and this service records only
+        // the identifier and the addresses that service answered with. The guard is released
+        // across the hop, exactly as it is for the subnet and the security groups above.
+        let interface = efs::create_mount_target_interface(
+            ctx,
+            &region,
+            &subnet.subnet_id,
+            &efs::mount_target_interface_description(&file_system_id, &mount_target_id),
+            &security_groups,
+            requested_ip_address.as_deref(),
+            requested_ipv6.clone(),
+        )
+        .await
+        .map_err(|refusal| {
+            interface_refusal(
+                &subnet.subnet_id,
+                requested_ip_address
+                    .as_deref()
+                    .or(input.ipv6_address.as_deref()),
+                refusal,
+            )
+        })?;
+
+        // The record itself, under one hold of the guard. The refusals above are asked once
+        // more, because the store moved on again while the interface was being created.
+        let stored = {
+            let mut state = state.lock();
+            state.materialize_due_transitions(now);
+            match placement_refusal(&state, &file_system_id, &subnet) {
+                Err(refusal) => Err(refusal),
+                Ok(()) => {
+                    let mount_target = efs::MountTarget {
+                        ordinal: state.next_ordinal(),
+                        mount_target_id: mount_target_id.clone(),
+                        file_system_id: file_system_id.clone(),
+                        subnet_id: subnet.subnet_id.clone(),
+                        owner_id: ::engine::emulator_account_id().to_string(),
+                        // A new mount target is reported while it is still being created;
+                        // the clock owes it `available`.
+                        life_cycle_state: efs::LIFE_CYCLE_CREATING.to_string(),
+                        available_at: now + efs::CREATING_FOR,
+                        // The addresses are the OWNER's, read off its own answer — and only
+                        // for the families the request's `IpAddressType` carries, so a mount
+                        // target never reports an address of a family its type excludes,
+                        // whatever else the interface was given.
+                        ip_address: wants_ipv4.then(|| interface.ip_address.clone()).flatten(),
+                        ipv6_address: wants_ipv6
+                            .then(|| interface.ipv6_address.clone())
+                            .flatten(),
+                        network_interface_id: interface.network_interface_id.clone(),
+                        // Every placement fact comes off the subnet record EC2 answered
+                        // with, so the mount target reports the network the account really
+                        // has.
+                        availability_zone_id: subnet.availability_zone_id.clone(),
+                        availability_zone_name: subnet.availability_zone_name.clone(),
+                        vpc_id: subnet.vpc_id.clone(),
+                        security_groups,
+                    };
+                    let description = mount_target.describe();
+                    state
+                        .mount_targets
+                        .insert(mount_target_id.clone(), mount_target);
+                    // `NumberOfMountTargets` is the length of this list, so the count a
+                    // later DescribeFileSystems reports moves with the mount targets that
+                    // back it.
+                    if let Some(file_system) = state.file_systems.get_mut(&file_system_id) {
+                        file_system.mount_target_ids.push(mount_target_id.clone());
+                    }
+                    Ok(description)
+                }
+            }
+        };
+
+        match stored {
+            Ok(description) => Ok(description),
+            Err(refusal) => {
+                // The interface was created for a mount target that is not going to exist,
+                // so it is released again rather than left holding an address of the
+                // caller's subnet.
+                efs::release_mount_target_interface(ctx, &region, &interface.network_interface_id)
+                    .await;
+                Err(refusal)
+            }
         }
-        Ok(description)
+    }
+}
+
+/// Why this store cannot take a mount target for `file_system_id` in `subnet` right now, or
+/// `Ok(())` when it can.
+///
+/// Every refusal that depends only on THIS service's records, in one place because they are
+/// asked three times: once before the owner of subnets is asked anything, once before an
+/// interface is created in the account's network, and once again under the guard the record
+/// is written through — because the store moved on while each of those hops was in flight.
+fn placement_refusal(
+    state: &crate::state::ComAmazonawsEfsMagnolioapiserviceV20150201State,
+    file_system_id: &str,
+    subnet: &crate::state::SubnetPlacement,
+) -> Result<(), CreateMountTargetError> {
+    own_record_refusal(state, file_system_id)?;
+    // "there can be only one mount target per Availability Zone" and a new mount target
+    // "must belong to the same VPC as the subnets of the existing mount targets". The zone
+    // rule is also what bounds a file system's mount-target list: it can hold at most one
+    // entry per Availability Zone of the Region.
+    for existing in state.mount_targets_of(file_system_id) {
+        if existing.availability_zone_name == subnet.availability_zone_name {
+            return Err(CreateMountTargetErrorModeled::MountTargetConflict(
+                MountTargetConflict {
+                    error_code: "MountTargetConflict".to_string(),
+                    message: Some(crate::state::MOUNT_TARGET_ZONE_CONFLICT_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        if existing.vpc_id != subnet.vpc_id {
+            return Err(CreateMountTargetErrorModeled::MountTargetConflict(
+                MountTargetConflict {
+                    error_code: "MountTargetConflict".to_string(),
+                    message: Some(format!(
+                        "Subnet {} is in VPC {}, but file system {file_system_id} already has \
+                         mount targets in VPC {}",
+                        subnet.subnet_id, subnet.vpc_id, existing.vpc_id
+                    )),
+                },
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// The modelled failure for the owner of network interfaces having created none: its own
+/// verdict, in this operation's error channel.
+///
+/// An address something in the subnet's VPC already holds is the modelled `IpAddressInUse`
+/// (409) — EFS has no address pool of its own, so that verdict is the owner's — a subnet with
+/// nothing left to assign is `NoFreeAddressesInSubnet` (409), the account's interface ceiling
+/// is `NetworkInterfaceLimitExceeded` (409) with the sentence the model states for it, and
+/// anything else is this emulator failing to create the interface at all, which is the
+/// modelled 500 rather than a refusal of the request.
+fn interface_refusal(
+    subnet_id: &str,
+    named_address: Option<&str>,
+    refusal: crate::state::InterfaceNotCreated,
+) -> CreateMountTargetError {
+    match refusal {
+        crate::state::InterfaceNotCreated::AddressInUse => {
+            // The address the request named, when it named one; otherwise the one the owner
+            // picked, which it did not report, so the sentence states the condition without
+            // an empty slot in it.
+            let message = match named_address {
+                Some(address) => {
+                    format!("IpAddress {address} is already in use in subnet {subnet_id}")
+                }
+                None => format!(
+                    "The address assigned to the mount target in subnet {subnet_id} is \
+                     already in use"
+                ),
+            };
+            CreateMountTargetErrorModeled::IpAddressInUse(IpAddressInUse {
+                error_code: "IpAddressInUse".to_string(),
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::InterfaceNotCreated::NoFreeAddresses => {
+            CreateMountTargetErrorModeled::NoFreeAddressesInSubnet(NoFreeAddressesInSubnet {
+                error_code: "NoFreeAddressesInSubnet".to_string(),
+                message: Some(format!(
+                    "Subnet {subnet_id} has no free IP address left"
+                )),
+            })
+            .into()
+        }
+        crate::state::InterfaceNotCreated::LimitExceeded => {
+            CreateMountTargetErrorModeled::NetworkInterfaceLimitExceeded(
+                NetworkInterfaceLimitExceeded {
+                    error_code: "NetworkInterfaceLimitExceeded".to_string(),
+                    message: Some(crate::state::NETWORK_INTERFACE_LIMIT_MESSAGE.to_string()),
+                },
+            )
+            .into()
+        }
+        crate::state::InterfaceNotCreated::Unavailable => {
+            CreateMountTargetErrorModeled::InternalServerError(InternalServerError {
+                error_code: "InternalServerError".to_string(),
+                message: Some(format!(
+                    "the network interface for a mount target in subnet {subnet_id} could not \
+                     be created"
+                )),
+            })
+            .into()
+        }
     }
 }
 
 /// Why this store cannot take a mount target for `file_system_id` right now, or the
 /// `AvailabilityZoneName` of a One Zone file system (`None` for a Regional one) when it can.
 ///
-/// The refusals that depend only on THIS service's records, in one place because they are
-/// asked twice: once before the owner of subnets is asked anything, so a request naming no
-/// file system this store holds costs no hop, and once again under the guard the record is
-/// written through, because the store moved on while that hop was in flight.
+/// The refusals that depend only on THIS service's RECORDS; [`placement_refusal`] asks them
+/// beside the ones that depend on the subnet the request named.
 fn own_record_refusal(
     state: &crate::state::ComAmazonawsEfsMagnolioapiserviceV20150201State,
     file_system_id: &str,
-    region: &str,
 ) -> Result<Option<String>, CreateMountTargetError> {
     use crate::state as efs;
 
@@ -599,17 +669,15 @@ fn own_record_refusal(
     }
     let one_zone_az = file_system.availability_zone_name.clone();
     // Each mount target holds one elastic network interface, so the store is bounded by the
-    // interface ceiling it reports.
+    // interface ceiling it reports — stated in the one sentence this error carries, whether
+    // the ceiling reached is this store's or the one the owner of network interfaces
+    // reports ([`interface_refusal`]).
     if state.mount_targets.len() >= efs::MAX_MOUNT_TARGETS {
         return Err(
             CreateMountTargetErrorModeled::NetworkInterfaceLimitExceeded(
                 NetworkInterfaceLimitExceeded {
                     error_code: "NetworkInterfaceLimitExceeded".to_string(),
-                    message: Some(format!(
-                        "This account has reached the limit of {} network interfaces in \
-                         {region}",
-                        efs::MAX_MOUNT_TARGETS
-                    )),
+                    message: Some(efs::NETWORK_INTERFACE_LIMIT_MESSAGE.to_string()),
                 },
             )
             .into(),

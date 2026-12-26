@@ -13,8 +13,9 @@
 //!    is named behind the separator as the nothing it is;
 //! 2. a clause about the EXPECTATION one `Expected` entry states (`Value` beside `Exists`) is
 //!    a refusal of the parameter's semantics rather than of a modelled constraint, and it is
-//!    counted in the `<N> validation error(s) detected: ` envelope by every write that states
-//!    its condition through that map — the keyed DELETE included.
+//!    stated BARE — outside the `<N> validation error(s) detected: ` envelope, which counts
+//!    violations of the members the model constrains — by every write that states its
+//!    condition through that map, the keyed DELETE included.
 //!
 //! The rows span what each rule generalises over: for rule 1, the FORM the unreadable text
 //! takes (no characters, whitespace, a word, a sign, a hexadecimal spelling) and the POSITION
@@ -105,7 +106,9 @@ async fn the_numeric_sentence_carries_its_separator_whatever_text_follows_it() {
 }
 
 /// RULE 2: every clause of the expectation family is the same sentence on all three writes, and
-/// each is counted in that write's validation envelope.
+/// each is stated BARE — a refusal about what an `Expected` entry EXPECTS reports no member the
+/// model constrains, so there is no violation for the `<N> validation error(s) detected: `
+/// envelope to count.
 #[tokio::test]
 async fn an_expectations_clause_is_stated_in_the_form_the_write_words_it_in() {
     let router = seeded().await;
@@ -143,20 +146,20 @@ async fn an_expectations_clause_is_stated_in_the_form_the_write_words_it_in() {
                 "DeleteItem",
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "a"}, "sk": {"N": "1"}},
                        "Expected": {"guard": entry.clone()}}),
-                validation_envelope(std::slice::from_ref(&clause)),
+                clause.clone(),
             ),
             (
                 "PutItem",
                 json!({"TableName": TABLE, "Item": {"pk": {"S": "a"}, "sk": {"N": "1"}},
                        "Expected": {"guard": entry.clone()}}),
-                validation_envelope(std::slice::from_ref(&clause)),
+                clause.clone(),
             ),
             (
                 "UpdateItem",
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "a"}, "sk": {"N": "1"}},
                        "AttributeUpdates": {"s": {"Action": "PUT", "Value": {"S": "g"}}},
                        "Expected": {"guard": entry.clone()}}),
-                validation_envelope(std::slice::from_ref(&clause)),
+                clause.clone(),
             ),
         ];
         for (operation, request, expected) in writes {

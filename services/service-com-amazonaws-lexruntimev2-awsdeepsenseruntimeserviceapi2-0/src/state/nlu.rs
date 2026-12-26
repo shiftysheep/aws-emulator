@@ -1211,10 +1211,10 @@ pub(crate) fn under_arity(authored: &ModelSlot, slot: Slot) -> Slot {
         return filled_list(own, values);
     }
     match values.into_iter().next() {
-        Some(value) => Slot {
+        Some(value) => shaped(Slot {
             sub_slots: slot.sub_slots,
             ..filled(value)
-        },
+        }),
         // A slot whose value is a composite's sub slots holds no value of its
         // own to keep, so it stands as it was given.
         None => slot,
@@ -1521,52 +1521,76 @@ fn with_slot_values(text: &str, slots: &HashMap<String, Slot>) -> String {
     rendered
 }
 
-/// A slot holding ONE value, which is the one member such a slot carries: the
-/// `value` that holds it.
-///
-/// Every member of `Slot` is optional, and the two that describe a value are the
-/// `values` of a list and the `shape` that says which member a value is in —
-/// "when the `shape` value is `List`, it indicates that the `values` field
-/// contains a list of slot values. When the value is `Scalar`, it indicates that
-/// the `value` field contains a single value" (`Slot$shape`). A slot holding a
-/// single value carries that value under `value` and nothing else: there is no
-/// list of values to point at, and the shape would say only what the presence of
-/// `value` already says. Clients tell a list slot from a scalar one by which of
-/// those optional members is PRESENT, so a scalar slot naming a shape would send
-/// a member Amazon Lex V2 never sends.
+/// A slot holding ONE value: the `value` that holds it, under the shape that says
+/// so ([`shaped`]).
 fn filled(value: Value) -> Slot {
-    Slot {
+    shaped(Slot {
         value: Some(value),
-        shape: None,
-        values: None,
-        sub_slots: None,
-    }
+        ..Slot::default()
+    })
 }
 
-/// A slot holding the values heard for a MULTI-VALUED slot: "when the value is
-/// `List`, the `values` field contains a list of `Value` objects" (`Slot$shape`),
-/// each of them one value the user provided for the slot and so a slot holding
-/// one value of its own ([`filled`]), with the slot's own value — what the user
-/// said for the slot as a whole — beside them.
+/// A slot holding the values heard for a MULTI-VALUED slot: "when the `shape`
+/// value is `List`, it indicates that the `values` field contains a list of slot
+/// values" (`Slot$shape`), each of them one value the user provided for the slot
+/// and so a slot holding one value of its own ([`filled`]) — `Scalar`, carrying
+/// that value — with the slot's own value, what the user said for the slot as a
+/// whole, beside them.
 ///
 /// A multi-valued slot reports this shape for every number of values it holds,
-/// one included: the shape is the ARITY the bot authored for the slot, not a
-/// count of what has been heard for it — and it says which member the values are
-/// in, which is what makes it the one shape this service reports.
+/// one included: the shape says which member the values are IN, not how many were
+/// heard, so a list holding a single value is still the list it is.
 fn filled_list(own: Value, values: Vec<Value>) -> Slot {
-    Slot {
+    shaped(Slot {
         value: Some(own),
-        shape: Some(SHAPE_LIST.to_string()),
         values: Some(values.into_iter().map(filled).collect()),
-        sub_slots: None,
-    }
+        ..Slot::default()
+    })
 }
 
+/// `slot` under the shape that says WHICH of its members carries its value.
+///
+/// Every member of `Slot` is optional, and three of them carry a value: the
+/// `value` of a single value, the `values` of a list and the `subSlots` of a
+/// composite. `shape` is what says which of the three a reader takes the value
+/// from — "when the `shape` value is `List`, it indicates that the `values` field
+/// contains a list of slot values. When the value is `Scalar`, it indicates that
+/// the `value` field contains a single value" (`Slot$shape`) — so every slot this
+/// service reports a value for names the shape of that value, rather than leaving
+/// a reader to guess it from which optional member happens to be present:
+/// `Composite` for a slot holding the constituent sub slots of a composite slot,
+/// `List` for one holding a list of values, `Scalar` for one holding a single
+/// value. A slot nothing has filled is reported as the documented `null` of
+/// `Intent$slots` and has no value for a shape to describe.
+fn shaped(mut slot: Slot) -> Slot {
+    slot.shape = shape_of(&slot).map(str::to_string);
+    slot
+}
+
+/// The member of the modelled `Shape` enum that names where `slot` carries its
+/// value, or `None` for a slot carrying none.
+fn shape_of(slot: &Slot) -> Option<&'static str> {
+    if slot.sub_slots.is_some() {
+        return Some(SHAPE_COMPOSITE);
+    }
+    if slot.values.is_some() {
+        return Some(SHAPE_LIST);
+    }
+    slot.value.as_ref().map(|_| SHAPE_SCALAR)
+}
+
+/// `Scalar`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
+/// holding a single value, which is the member `value` holds it in.
+const SHAPE_SCALAR: &str = "Scalar";
+
 /// `List`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
-/// that may hold more than one value, and the ONE shape this service reports,
-/// since it is the one that says which member a slot's values are in
-/// ([`filled`]).
+/// holding a list of values, which is the member `values` holds them in.
 pub(crate) const SHAPE_LIST: &str = "List";
+
+/// `Composite`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a
+/// slot holding "the constituent sub slots of a composite slot" (`Slot$subSlots`),
+/// which is the member it holds them in.
+const SHAPE_COMPOSITE: &str = "Composite";
 
 /// Does the session hold a value for that slot? A slot the map names without a
 /// value is not filled: "if a slot has not been filled, the value is null"

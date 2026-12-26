@@ -975,15 +975,22 @@ impl Synthesis {
         // most [`render::max_samples`] of them, so this buffer is bounded before it is
         // filled.
         let samples = render::render(&utterance, rate, self.timbre);
+        // WHAT THE STREAM SAYS, for the formats whose samples cannot carry it: the same
+        // declaration [`spoken_pcm`] writes into the samples of the one format that can
+        // ([`::service_common::spoken_audio::speech_metadata`]), carried in the container's
+        // own metadata instead. The audio leaves this service, so the declaration travels
+        // with the audio.
+        let declared =
+            ::service_common::spoken_audio::speech_metadata(&spoken_speech(&utterance, &self.speaker));
         let encoded = match self.output_format.as_str() {
             "pcm" => Some(spoken_pcm(&samples, &utterance, &self.speaker)),
             "mulaw" => Some(audio::mulaw(&samples)),
             "alaw" => Some(audio::alaw(&samples)),
             "ogg_vorbis" => audio::ogg_vorbis(&samples, rate),
             // The two formats whose samples are not written: see [`legacy_audio`]. Their
-            // streams still last as long as the speech.
-            "ogg_opus" => audio::ogg_opus_silence_for(&samples, rate),
-            "mp3" => audio::mp3_silence_for(&samples, rate),
+            // streams still last as long as the speech, and still say what it says.
+            "ogg_opus" => audio::ogg_opus_silence_for(&samples, rate, declared.as_deref()),
+            "mp3" => audio::mp3_silence_for(&samples, rate, declared.as_deref()),
             // `content_type_for` has already narrowed `OutputFormat` to the model's seven
             // values, so this is the exhaustiveness of the match rather than a path a
             // request takes.

@@ -18,6 +18,10 @@
 //!   test reads a null or an empty value as absent and a `coalesce` passes a null over;
 //! * an IP address is judged by its NOTATION as the field writes it: a dotted quad whose octets
 //!   carry leading zeros is one, and text with white space around an address is not;
+//! * an address test JUDGES whatever the field carries, so it answers a verdict on every record —
+//!   a record carrying no value under the field carries no address and stands in no subnet, which
+//!   is the same false verdict text that is no address is judged with, and a grouping by such a
+//!   test buckets that record with the others it judges false;
 //! * a `*` of a `parse` glob stands in for ONE RUN of the field's text, so what it extracts is
 //!   the value standing at that place and not the words written after it — while an event the
 //!   pattern does not match is kept, carrying none of the fields it extracts.
@@ -493,6 +497,125 @@ async fn an_address_is_judged_by_the_notation_the_field_writes() {
                 "case {label:?}: {source:?} answers {column}={verdict}, got {row:?}"
             );
         }
+    }
+}
+
+/// RULE: an address test JUDGES the value a field carries, so it answers a verdict on EVERY
+/// record — a record that carries no value under the field carries no address and stands inside
+/// no subnet, the same false verdict text that is no address is judged with — and a grouping by
+/// such a test buckets that record with the other records it judges false.
+///
+/// The rows span what the rule generalises over: what the field holds (an address of either
+/// version, text that is no address, empty text, a number, and no member at all) against every
+/// address test the query language writes over a field — the three validity tests and the three
+/// subnet tests. Source for the catalogue of tests: the IP-address functions of the query
+/// language's operations-and-functions list (`isValidIp`, `isValidIpV4`, `isValidIpV6`,
+/// `isIpInSubnet`, `isIpv4InSubnet`, `isIpv6InSubnet`).
+#[tokio::test]
+async fn an_address_test_judges_a_field_the_record_does_not_carry() {
+    let logs = Logs::new();
+    const GROUP: &str = "/insights-value-rules/absent-addresses";
+
+    // (label, the document the event carries, the verdicts the six tests answer for it, in the
+    // order the query names them)
+    let events: [(&str, Value, [&str; 6]); 6] = [
+        (
+            "f1-v4-in-the-block",
+            json!({"label": "f1-v4-in-the-block", "src": "10.0.0.4"}),
+            ["1", "1", "0", "1", "1", "0"],
+        ),
+        (
+            "f2-v6",
+            json!({"label": "f2-v6", "src": "2001:db8::1"}),
+            ["1", "0", "1", "0", "0", "1"],
+        ),
+        (
+            "f3-text",
+            json!({"label": "f3-text", "src": "not-an-address"}),
+            ["0", "0", "0", "0", "0", "0"],
+        ),
+        (
+            "f4-empty",
+            json!({"label": "f4-empty", "src": ""}),
+            ["0", "0", "0", "0", "0", "0"],
+        ),
+        (
+            "f5-number",
+            json!({"label": "f5-number", "src": 7}),
+            ["0", "0", "0", "0", "0", "0"],
+        ),
+        (
+            "f6-no-field",
+            json!({"label": "f6-no-field"}),
+            ["0", "0", "0", "0", "0", "0"],
+        ),
+    ];
+    let messages: Vec<String> = events
+        .iter()
+        .map(|(_, document, _)| document.to_string())
+        .collect();
+    let window = seeded(&logs, GROUP, &messages).await;
+
+    let case = "every address test, judged per event";
+    let reported = queried(
+        &logs,
+        case,
+        GROUP,
+        window,
+        "fields label, isValidIp(src) as ok, isValidIpV4(src) as v4, isValidIpV6(src) as v6, \
+         isIpInSubnet(src, '10.0.0.0/8') as in8, isIpv4InSubnet(src, '10.0.0.0/8') as v4in8, \
+         isIpv6InSubnet(src, '::/0') as v6any | sort label asc",
+    )
+    .await;
+    assert_eq!(
+        reported.len(),
+        events.len(),
+        "case {case:?}: expected one row per event, got {reported:?}"
+    );
+    const COLUMNS: [&str; 6] = ["ok", "v4", "v6", "in8", "v4in8", "v6any"];
+    for (row, (label, document, verdicts)) in reported.iter().zip(events.iter()) {
+        assert_eq!(
+            row.get("label").map(String::as_str),
+            Some(*label),
+            "case {case:?}: the rows follow the labels, got {row:?}"
+        );
+        for (column, verdict) in COLUMNS.iter().zip(verdicts.iter()) {
+            assert_eq!(
+                row.get(*column).map(String::as_str),
+                Some(*verdict),
+                "case {label:?}: {document} answers {column}={verdict}, got {row:?}"
+            );
+        }
+    }
+
+    // The same verdict is what a grouping buckets by, so the event carrying no `src` falls in
+    // the bucket of the records judged false rather than out of the grouping.
+    let grouped_case = "a grouping by the address verdict";
+    let grouped = queried(
+        &logs,
+        grouped_case,
+        GROUP,
+        window,
+        "stats count(*) as n by isValidIp(src) as ok | sort ok asc",
+    )
+    .await;
+    // Four of the six events carry no address (text, empty, a number and no member at all) and
+    // two carry one.
+    let buckets: [(&str, &str); 2] = [("0", "4"), ("1", "2")];
+    assert_eq!(
+        grouped.len(),
+        buckets.len(),
+        "case {grouped_case:?}: expected one row per verdict, got {grouped:?}"
+    );
+    for (row, (verdict, count)) in grouped.iter().zip(buckets.iter()) {
+        assert_eq!(
+            (
+                row.get("ok").map(String::as_str),
+                row.get("n").map(String::as_str)
+            ),
+            (Some(*verdict), Some(*count)),
+            "case {grouped_case:?}: the {verdict} bucket counts {count} events, got {row:?}"
+        );
     }
 }
 

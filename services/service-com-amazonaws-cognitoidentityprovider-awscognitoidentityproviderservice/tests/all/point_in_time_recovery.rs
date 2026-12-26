@@ -1397,6 +1397,220 @@ async fn overlapping_initiations_of_different_pools_are_all_served() {
     );
 }
 
+/// How many recoveries one ACCOUNT holds active at a time: "An Amazon Web
+/// Services account can have up to five active recoveries at a time across all
+/// of its user pools" (`InitiatePointInTimeRecovery` in this service's model).
+const ACCOUNT_ACTIVE_RECOVERIES: usize = 5;
+
+/// How many recovery previews one ACCOUNT creates in a 24-hour period: "You can
+/// create up to three recovery previews of a user pool, ten recovery previews in
+/// an Amazon Web Services account, and 15 recovery previews in an organization
+/// in Amazon Web Services Organizations in a 24-hour period"
+/// (`InitiatePointInTimeRecovery` in this service's model).
+const ACCOUNT_PREVIEWS_PER_DAY: usize = 10;
+
+/// The sentence a `LimitExceededException` carries for the recoveries the
+/// account holds active.
+const ACCOUNT_ACTIVE_RECOVERIES_MESSAGE: &str = "An Amazon Web Services account can have up to \
+     five active recoveries at a time across all of its user pools.";
+
+/// The sentence a `LimitExceededException` carries for the previews the account
+/// created in the day.
+const ACCOUNT_PREVIEWS_MESSAGE: &str = "You can create up to ten recovery previews in an Amazon \
+     Web Services account in a 24-hour period.";
+
+/// Which published limit of the ACCOUNT one row of the table below spends.
+#[derive(Clone, Copy, Debug)]
+enum AccountLimit {
+    /// The recoveries the account holds ACTIVE at one time.
+    ActiveRecoveries,
+    /// The recovery previews the account CREATED in the day, which a discarded
+    /// recovery still counts towards.
+    DailyPreviews,
+}
+
+/// One row of the account-scope table: the limit it spends and the sentence the
+/// initiation past it earns.
+struct AccountLimitCase {
+    case: &'static str,
+    limit: AccountLimit,
+    message: &'static str,
+}
+
+/// RULE: each published limit on point-in-time recovery is counted over the
+/// SCOPE it is published for, so a limit stated for the account is counted
+/// across all of its user pools: an initiation of a pool that holds nothing up
+/// of its own is refused with that limit's modelled error once the account holds
+/// as many active recoveries, or has created as many previews in the day, as it
+/// may — and the same pool is served again as soon as the account's standing is
+/// back under the limit, because the count is read off the stored recoveries
+/// rather than latched.
+///
+/// The rows differ along which of the account's limits is spent, and each one is
+/// spent across as many pools as the pool's OWN limits admit, so what the
+/// request under test runs into is the account's limit and not a pool's. Every
+/// initiation inside the limit is required to be served.
+#[tokio::test]
+async fn an_accounts_published_limits_are_counted_across_all_of_its_pools() {
+    let rows = [
+        AccountLimitCase {
+            case: "the recoveries the account holds active",
+            limit: AccountLimit::ActiveRecoveries,
+            message: ACCOUNT_ACTIVE_RECOVERIES_MESSAGE,
+        },
+        AccountLimitCase {
+            case: "the recovery previews the account created in the day",
+            limit: AccountLimit::DailyPreviews,
+            message: ACCOUNT_PREVIEWS_MESSAGE,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let AccountLimitCase {
+            case,
+            limit,
+            message,
+        } = row;
+        // One emulator per row, so the account each row spends starts holding
+        // nothing at all.
+        let (router, engine) = router_and_engine();
+        let point = json!(unix_seconds(SystemTime::now() - HOUR));
+        let wanted = match limit {
+            AccountLimit::ActiveRecoveries => ACCOUNT_ACTIVE_RECOVERIES,
+            AccountLimit::DailyPreviews => ACCOUNT_PREVIEWS_PER_DAY,
+        };
+        let per_pool = match limit {
+            // "A user pool can have only one active recovery at a time", so the
+            // account's active recoveries are held one per pool.
+            AccountLimit::ActiveRecoveries => 1,
+            // A pool's own day of previews admits three, and a discarded
+            // recovery holds its pool no longer, so one pool spends three of the
+            // account's previews and holds none of them active.
+            AccountLimit::DailyPreviews => PREVIEWS_PER_DAY,
+        };
+
+        let mut held: Vec<(String, String)> = Vec::new();
+        let mut spent = 0usize;
+        'spend: for pool_index in 0..wanted.div_ceil(per_pool) {
+            let user_pool_id = aged_pool(
+                &router,
+                &engine,
+                &format!("pitr-account-{index}-{pool_index}"),
+                "PLUS",
+                10 * DAY,
+            )
+            .await;
+            for _ in 0..per_pool {
+                if spent == wanted {
+                    break 'spend;
+                }
+                let served = ok(
+                    &router,
+                    "InitiatePointInTimeRecovery",
+                    &json!({ "UserPoolId": &user_pool_id, "RestoreTimestamp": point }),
+                )
+                .await;
+                let restore_id = served["Restoration"]["RestoreId"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: initiation {spent} is inside the limit, so it carries \
+                             the recovery it minted: {served}"
+                        )
+                    })
+                    .to_string();
+                spent += 1;
+                if matches!(limit, AccountLimit::DailyPreviews) {
+                    ok(
+                        &router,
+                        "CancelPointInTimeRecovery",
+                        &json!({ "UserPoolId": &user_pool_id, "RestoreId": restore_id }),
+                    )
+                    .await;
+                } else {
+                    held.push((user_pool_id.clone(), restore_id));
+                }
+            }
+        }
+        assert_eq!(
+            spent, wanted,
+            "case {case:?}: expected the account to reach its limit of {wanted}, got {spent}"
+        );
+
+        // A pool of its own: on a plan that includes the feature, holding no
+        // recovery and having created no preview, so the only thing in the way
+        // of its initiation is the limit the account has reached.
+        let fresh = aged_pool(
+            &router,
+            &engine,
+            &format!("pitr-account-{index}-fresh"),
+            "PLUS",
+            10 * DAY,
+        )
+        .await;
+        let initiation = json!({ "UserPoolId": &fresh, "RestoreTimestamp": point });
+        let (status, payload) = call(&router, "InitiatePointInTimeRecovery", &initiation).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {payload}"
+        );
+        assert_eq!(
+            error_code(&payload),
+            "LimitExceededException",
+            "case {case:?}: expected LimitExceededException, got {payload}"
+        );
+        assert_eq!(
+            error_message(&payload),
+            *message,
+            "case {case:?}: expected the message {message:?}, got {payload}"
+        );
+        let listed = ok(
+            &router,
+            "ListPointInTimeRecoveries",
+            &json!({ "UserPoolId": &fresh }),
+        )
+        .await;
+        assert!(
+            listed_ids(&listed).is_empty(),
+            "case {case:?}: a refused initiation leaves no recovery behind, got {listed}"
+        );
+
+        // The account's STANDING is what the limit is counted against, not a
+        // latch: discarding one of the recoveries it holds active puts it back
+        // under that limit, and the very same request is then served. A day of
+        // previews is not given back the same way — a discarded recovery still
+        // counts towards it — so only the row that spends active recoveries
+        // holds any.
+        if let Some((user_pool_id, restore_id)) = held.first() {
+            ok(
+                &router,
+                "CancelPointInTimeRecovery",
+                &json!({ "UserPoolId": user_pool_id, "RestoreId": restore_id }),
+            )
+            .await;
+            let served = ok(&router, "InitiatePointInTimeRecovery", &initiation).await;
+            let restore_id = served["Restoration"]["RestoreId"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the account is under its limit again, so the initiation \
+                         carries the recovery it minted: {served}"
+                    )
+                });
+            assert!(
+                is_restore_id_shaped(restore_id),
+                "case {case:?}: expected a UUID-shaped RestoreId, got {restore_id:?}"
+            );
+            let read = describe(&router, &fresh, restore_id).await;
+            assert_eq!(
+                read["RestoreId"],
+                json!(restore_id),
+                "case {case:?}: the served initiation stored the recovery it answered, got {read}"
+            );
+        }
+    }
+}
+
 /// The `RestoreId` of every recovery a listing reports, in the order the
 /// listing reports them.
 fn listed_ids(listed: &Value) -> Vec<String> {

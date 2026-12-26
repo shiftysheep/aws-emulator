@@ -456,3 +456,185 @@ async fn every_published_platform_id_is_served() {
         );
     }
 }
+
+/// The length the route's published contract declares for either ARN member — `jobArn`
+/// and `profileVersionArn` both target `Arn`, `@length(min: 20, max: 2048)`
+/// (`smithy_query(query="operation",operation="GetRevocationStatus")`) — written out
+/// here so the bytes a client reads are pinned independently of the model. This copy of
+/// the model CARRIES it, so the framework's boundary walk refuses it before any handler
+/// of the route runs.
+const ARN_MIN_LENGTH: usize = 20;
+
+/// The other end of that length (see [`ARN_MIN_LENGTH`]).
+const ARN_MAX_LENGTH: usize = 2048;
+
+/// [`request_for`], with the named query parameters carrying the values given instead of
+/// the well-formed ones — so a case can miswrite one member beside the `platformId` under
+/// test.
+fn request_with(platform_id: &str, overrides: &[(&str, String)]) -> Params {
+    let mut params = request_for(platform_id);
+    for (name, value) in overrides {
+        for carried in params.iter_mut() {
+            if carried.0 == *name {
+                carried.1.clone_from(value);
+            }
+        }
+    }
+    params
+}
+
+/// The clause a value outside a member's published `@length` earns, as the boundary
+/// validator words one: the value as the request carried it, the member's own path and the
+/// requirement it failed.
+fn arn_length_clause(member: &str, value: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The clause the published character class earns, without the envelope around it (see
+/// [`pattern_refusal`], which is this clause in the envelope of a refusal stating it alone).
+fn platform_class_clause(value: &str) -> String {
+    format!(
+        "Value '{value}' at 'platformId' failed to satisfy constraint: Member must satisfy \
+         regular expression pattern: {PLATFORM_ID_PATTERN}"
+    )
+}
+
+/// The envelope a refusal states its constraint clauses in.
+fn constraint_envelope(clauses: &[String]) -> String {
+    match clauses {
+        [only] => format!("1 validation error detected: {only}"),
+        several => format!(
+            "{} validation errors detected: {}",
+            several.len(),
+            several.join("; ")
+        ),
+    }
+}
+
+/// RULE: every constraint of the route's published contract is judged at the SAME
+/// boundary, so one request's violations of them are stated together in ONE envelope, each
+/// clause where the model declares its member — the constraints this service's own copy of
+/// the model carries and the ones it omits and states for itself alike. So a caller that
+/// miswrote a `platformId` beside a value outside its member's published length is told
+/// about both, rather than about the length alone and about the class only once it has
+/// fixed the length.
+///
+/// The rows span what the rule generalises over: WHICH member carries the value outside its
+/// published length (each ARN member), WHERE that value falls (one character under the
+/// floor, on each published bound, one past the ceiling, far past it), HOW MANY members
+/// offend at once, and the control rows either side — the carried constraint alone, and the
+/// omitted one alone. The clause order the rows assert is the order the model declares the
+/// members (`platformId`, then `profileVersionArn`, then `jobArn`), which is where the
+/// boundary walk states each of its own.
+#[tokio::test]
+async fn a_published_class_is_stated_beside_a_published_length_in_one_envelope() {
+    let router = emulator();
+    let outside_the_class = "Not.A.Platform";
+
+    let too_short = format!("Member must have length greater than or equal to {ARN_MIN_LENGTH}");
+    let too_long = format!("Member must have length less than or equal to {ARN_MAX_LENGTH}");
+
+    let job_under_the_floor = "a".repeat(ARN_MIN_LENGTH - 1);
+    let profile_under_the_floor = "b".repeat(ARN_MIN_LENGTH - 1);
+    let on_the_floor = "c".repeat(ARN_MIN_LENGTH);
+    let on_the_ceiling = "d".repeat(ARN_MAX_LENGTH);
+    let one_past_the_ceiling = "e".repeat(ARN_MAX_LENGTH + 1);
+    let far_past_the_ceiling = "f".repeat(ARN_MAX_LENGTH * 2);
+
+    // (case, the platformId, the overridden query parameters, the whole `message`)
+    type Row<'r> = (&'static str, &'r str, Vec<(&'static str, String)>, String);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a jobArn one character under the published floor",
+            outside_the_class,
+            vec![("jobArn", job_under_the_floor.clone())],
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("jobArn", &job_under_the_floor, &too_short),
+            ]),
+        ),
+        (
+            "a profileVersionArn one character under the published floor",
+            outside_the_class,
+            vec![("profileVersionArn", profile_under_the_floor.clone())],
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("profileVersionArn", &profile_under_the_floor, &too_short),
+            ]),
+        ),
+        (
+            "both ARN members under the published floor",
+            outside_the_class,
+            vec![
+                ("profileVersionArn", profile_under_the_floor.clone()),
+                ("jobArn", job_under_the_floor.clone()),
+            ],
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("profileVersionArn", &profile_under_the_floor, &too_short),
+                arn_length_clause("jobArn", &job_under_the_floor, &too_short),
+            ]),
+        ),
+        (
+            "a jobArn one character past the published ceiling",
+            outside_the_class,
+            vec![("jobArn", one_past_the_ceiling.clone())],
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("jobArn", &one_past_the_ceiling, &too_long),
+            ]),
+        ),
+        (
+            "a jobArn far past the published ceiling",
+            outside_the_class,
+            vec![("jobArn", far_past_the_ceiling.clone())],
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("jobArn", &far_past_the_ceiling, &too_long),
+            ]),
+        ),
+        (
+            "a jobArn exactly on the published floor, which the length admits",
+            outside_the_class,
+            vec![("jobArn", on_the_floor.clone())],
+            constraint_envelope(&[platform_class_clause(outside_the_class)]),
+        ),
+        (
+            "a jobArn exactly on the published ceiling, which the length admits",
+            outside_the_class,
+            vec![("jobArn", on_the_ceiling.clone())],
+            constraint_envelope(&[platform_class_clause(outside_the_class)]),
+        ),
+        (
+            "a jobArn under the published floor beside a platformId the class admits",
+            published_platform_id(),
+            vec![("jobArn", job_under_the_floor.clone())],
+            constraint_envelope(&[arn_length_clause(
+                "jobArn",
+                &job_under_the_floor,
+                &too_short,
+            )]),
+        ),
+    ];
+
+    for (case, platform_id, overrides, expected) in &rows {
+        let answer = get_revocations(&router, &request_with(platform_id, overrides)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert!(
+            answer.shape().contains("ValidationException"),
+            "case {case:?}: expected a ValidationException, got {:?}",
+            answer.shape()
+        );
+        assert_eq!(
+            answer.message(),
+            expected.as_str(),
+            "case {case:?}: expected a message of {} bytes, got one of {} bytes",
+            expected.len(),
+            answer.message().len()
+        );
+    }
+}

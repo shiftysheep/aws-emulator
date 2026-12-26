@@ -7,18 +7,22 @@
 //! of no characters):
 //!
 //! > A text an `N` carries that denotes no number is refused 400 `ValidationException` with the
-//! > fixed sentence "The parameter cannot be converted to a numeric value". The STATEMENT surface
-//! > — every surface that runs a PartiQL statement, for every value one carries — names the text
-//! > behind a `: ` separator where the request carried one and ENDS the sentence where it carried
-//! > none, so the decision is made from the rejected text itself rather than appended to every
-//! > refusal; the item API names a text of no characters behind the separator as the nothing it
-//! > is, which is the form its own refusals keep.
+//! > fixed sentence "The parameter cannot be converted to a numeric value". The surfaces that name
+//! > a text only where the request carried one — every surface that runs a PartiQL statement, for
+//! > every value one carries, and `BatchWriteItem` — name the text behind a `: ` separator where
+//! > the request carried one and END the sentence where it carried none, so the decision is made
+//! > from the rejected text itself rather than appended to every refusal; the item API's
+//! > single-item positions name a text with nothing to name behind the separator as the nothing it
+//! > is, which is the form their own refusals keep.
+//!
+//! A text has nothing to name when it carries no characters, or only the blank between them.
 //!
 //! The rows span what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, a space, a word, an exponent marker with nothing behind it, two signs, a
 //! hexadecimal spelling, two decimal points) and the SURFACE it arrives on — a `SELECT`'s
 //! comparison, an `INSERT`'s value and an `UPDATE`'s assignment, each run on its own and inside a
-//! transaction and a batch, beside the two item-API positions that keep the separator.
+//! transaction and a batch, the batch write's own put and delete positions, beside the two
+//! item-API positions that keep the separator.
 //!
 //! Every statement form carries a CONTROL that is SERVED with a well-formed parameter, and the
 //! store is read back to show that nothing a refused statement named was written.
@@ -105,8 +109,9 @@ async fn a_statement_names_the_text_it_could_not_convert_only_where_there_is_one
 
     for text in UNREADABLE {
         // The whole message this surface states: the sentence alone where the request carried no
-        // text at all, and the sentence, its separator and that text where it carried one.
-        let expected = if text.is_empty() {
+        // text to name — none at all, or only the blank between characters — and the sentence, its
+        // separator and that text where it carried one.
+        let expected = if text.trim().is_empty() {
             NOT_NUMERIC.to_string()
         } else {
             format!("{NOT_NUMERIC}: {text}")
@@ -178,9 +183,10 @@ async fn a_statement_names_the_text_it_could_not_convert_only_where_there_is_one
     );
 }
 
-/// RULE, the other side: the item API names a text of NO characters behind the separator as the
-/// nothing it is — the two surfaces differ in what they do when there is nothing to introduce,
-/// and this one keeps the separator, inside the envelope its own position words the clause in.
+/// RULE, the other side: the item API's single-item positions name a text of NO characters behind
+/// the separator as the nothing it is — the surfaces differ in what they do when there is nothing
+/// to introduce, and these keep the separator, inside the envelope each position words the clause
+/// in.
 #[tokio::test]
 async fn the_item_api_names_a_text_of_no_characters_behind_the_separator() {
     let router = seeded().await;
@@ -212,6 +218,76 @@ async fn the_item_api_names_a_text_of_no_characters_behind_the_separator() {
             );
         }
     }
+}
+
+/// RULE on the BATCH WRITE, the other surface that names a text only where the request carried
+/// one: `BatchWriteItem` states its clause with no envelope, and it ends the sentence at its fixed
+/// half where the rejected text has nothing to name — in the item a put stores and in the key a
+/// delete addresses alike — while a text that spells something is named behind the separator.
+#[tokio::test]
+async fn a_batch_write_names_the_text_it_could_not_convert_only_where_there_is_one() {
+    let router = seeded().await;
+
+    for text in UNREADABLE {
+        let expected = if text.trim().is_empty() {
+            NOT_NUMERIC.to_string()
+        } else {
+            format!("{NOT_NUMERIC}: {text}")
+        };
+        // (the position inside the batch, the request it rides in)
+        let positions: Vec<(&str, Value)> = vec![
+            (
+                "the key of a delete",
+                json!({"RequestItems": {TABLE: [
+                    {"DeleteRequest": {"Key": {"pk": {"S": "p1"}, "sk": {"N": text}}}},
+                ]}}),
+            ),
+            (
+                "a key attribute of an item a put stores",
+                json!({"RequestItems": {TABLE: [
+                    {"PutRequest": {"Item": {"pk": {"S": "p1"}, "sk": {"N": text}}}},
+                ]}}),
+            ),
+            (
+                "a non-key attribute of an item a put stores",
+                json!({"RequestItems": {TABLE: [
+                    {"PutRequest": {"Item": {"pk": {"S": "p1"}, "sk": {"N": "2"},
+                                             "amt": {"N": text}}}},
+                ]}}),
+            ),
+            (
+                "an entry beside a well-formed one",
+                json!({"RequestItems": {TABLE: [
+                    {"PutRequest": {"Item": {"pk": {"S": "p1"}, "sk": {"N": "3"}}}},
+                    {"PutRequest": {"Item": {"pk": {"S": "p1"}, "sk": {"N": "4"},
+                                             "amt": {"N": text}}}},
+                ]}}),
+            ),
+        ];
+        for (position, request) in positions {
+            let case = format!("the text {text:?} as {position}");
+            let stated = refusal(&router, &case, "BatchWriteItem", request).await;
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    // Nothing a refused batch named was written: the seeded item stands and no entry of any
+    // refused batch stored a second one.
+    let item = stored(&router).await;
+    assert_eq!(
+        item["amt"],
+        json!({"N": "5"}),
+        "case the seeded item: a refused batch must leave the number where it stands, got {item:?}"
+    );
+    let count = item_count(&router).await;
+    assert_eq!(
+        count, 1,
+        "case the refused batches: none of them may store an item, expected the one seeded item, \
+         got {count}"
+    );
 }
 
 /// The CONTROL: a well-formed parameter is SERVED in every one of those statement forms, so the

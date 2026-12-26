@@ -6,14 +6,16 @@
 //!
 //! The rule under test: a value a request binds to the request line that cannot
 //! be READ as the type its member's documentation states — a query parameter the
-//! model types as a string and the member documents as a Boolean — never becomes
-//! a value at all, so it is refused by the layer that READS a request: HTTP 400
-//! under the protocol's own `SerializationException`, with the sentence naming
-//! the value sent and the type it could not become in the capitalised `Message`
-//! member. A value that WAS read and then broke a rule its documentation states —
-//! an id outside its grammar, a page size past the ceiling its operation
-//! documents — keeps the modelled `ValidationException` and the constraint clause
-//! in the lowercase `message`.
+//! model types as a string and the member documents as a Boolean — is refused
+//! HTTP 400 with the sentence naming the value sent and the type it could not
+//! become, in the class the OPERATION that answers it refuses it in: the
+//! protocol's own `SerializationException` where the reading layer converts the
+//! member (`ListMembers`), and this service's modelled `ValidationException`
+//! where the operation reads the member itself (`DeleteAllowList`). A value that
+//! WAS read and then broke a rule its documentation states — an id outside its
+//! grammar, a page size past the ceiling its operation documents — keeps the
+//! modelled `ValidationException` and the constraint clause in the lowercase
+//! `message`.
 //!
 //! Both halves are settled before anything about this account's Macie state is
 //! consulted, so every case runs against an emulator with no session and against
@@ -64,11 +66,15 @@ const NOT_BOOLEANS: [(&str, &str); 8] = [
 const BOOLEANS: [&str; 6] = ["true", "false", "TRUE", "FALSE", "True", "False"];
 
 /// One member documented as a Boolean: its name, the method of the operation
-/// that binds it, and the path that operation is bound to.
+/// that binds it, the path that operation is bound to, the error type that
+/// operation refuses an unreadable value with, and the body member the sentence
+/// travels in there.
 struct BooleanMember {
     name: &'static str,
     method: &'static str,
     path: &'static str,
+    unreadable_code: &'static str,
+    sentence_member: &'static str,
 }
 
 /// The two members of this service whose documentation states a Boolean, each
@@ -82,11 +88,15 @@ const BOOLEAN_MEMBERS: [BooleanMember; 2] = [
         name: "onlyAssociated",
         method: "GET",
         path: "/members",
+        unreadable_code: SERIALIZATION_EXCEPTION,
+        sentence_member: "Message",
     },
     BooleanMember {
         name: "ignoreJobChecks",
         method: "DELETE",
         path: "/allow-lists/zyxwvutsrq9876543210aa",
+        unreadable_code: VALIDATION_EXCEPTION,
+        sentence_member: "message",
     },
 ];
 
@@ -112,11 +122,11 @@ async fn emulator_with_session(enabled: bool) -> MultiServiceRouter {
 }
 
 /// A query value the Boolean its member documents admits no reading of is
-/// refused by the layer that reads a request, in that layer's own class and with
-/// its sentence under the capitalised `Message` — whether or not Macie is
-/// enabled in the region the request addresses.
+/// refused 400 with the sentence naming the value and the type it could not
+/// become, in the class the operation that answers it refuses it in — whether or
+/// not Macie is enabled in the region the request addresses.
 #[tokio::test]
-async fn an_unreadable_query_value_is_refused_in_the_reading_layers_own_class() {
+async fn an_unreadable_query_value_is_refused_in_its_operations_own_class() {
     for enabled in [false, true] {
         let router = emulator_with_session(enabled).await;
         for member in &BOOLEAN_MEMBERS {
@@ -135,28 +145,20 @@ async fn an_unreadable_query_value_is_refused_in_the_reading_layers_own_class() 
                 );
                 let named = error_type.as_deref().unwrap_or_default();
                 assert_eq!(
-                    named, SERIALIZATION_EXCEPTION,
-                    "case {case:?}: expected the reading layer's error type, got {named:?}"
+                    named, member.unreadable_code,
+                    "case {case:?}: expected this operation's own error type, got {named:?}"
                 );
                 assert_eq!(
                     error_code(&reply),
-                    SERIALIZATION_EXCEPTION,
+                    member.unreadable_code,
                     "case {case:?}: the body must name the same shape as the header, \
                      got {reply:?}"
                 );
                 let expected = unreadable_sentence(value);
-                let stated = reply["Message"].as_str().unwrap_or_default();
+                let stated = reply[member.sentence_member].as_str().unwrap_or_default();
                 assert_eq!(
                     stated, expected,
                     "case {case:?}: expected {expected:?}, got {stated:?} in {reply:?}"
-                );
-                // The sentence travels in the capitalised member this class words
-                // itself in, and in no other: a client reading it finds nothing
-                // under the lowercase one the modelled errors carry.
-                assert_eq!(
-                    error_message(&reply),
-                    "",
-                    "case {case:?}: the sentence belongs in `Message` alone, got {reply:?}"
                 );
             }
         }

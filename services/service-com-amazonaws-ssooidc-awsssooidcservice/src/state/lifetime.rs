@@ -153,6 +153,7 @@ mod tests {
             expires_in,
             bound_access_token: String::new(),
             sign_in_session: String::new(),
+            identity: None,
         }
     }
 

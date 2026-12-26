@@ -393,9 +393,10 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
 
     // Rows differ along which gateway response answers the request: the two the request
     // VALIDATOR produces, whose default body carries a space after the member separator and
-    // ends at the document, the refusals the EDGE itself writes, whose bodies carry no space
-    // and end at the document too, and the class the gateway sets NO error message for, whose
-    // body is the JSON literal `null` the response type's own default template renders.
+    // ends at the document, the refusals the EDGE itself writes, whose bodies carry no space,
+    // the class the gateway sets NO error message for, whose
+    // body is the JSON literal `null` the response type's own default template renders, and the
+    // one class whose own default body AWS terminates with a line feed.
     let cases = [
         Case {
             name: "a TOKEN authorizer that produced no decision",
@@ -442,7 +443,9 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[],
             payload: "",
             status: 403,
-            body: "{\"message\":\"Missing Authentication Token\"}",
+            // The one default body the endpoint TERMINATES: its document and a single line
+            // feed, where every other row's body ends at its document.
+            body: "{\"message\":\"Missing Authentication Token\"}\n",
         },
         Case {
             name: "a stage the api does not hold",
@@ -660,9 +663,9 @@ async fn framing_api(gateway: &Gateway, name: &str, customized: bool) -> String 
     api
 }
 
-/// RULE: the body a gateway response is served with is the rendered document and no byte more
-/// — a body the response type's own default template rendered ends at that document, and a
-/// developer's own template is served as written — and the
+/// RULE: the body a gateway response is served with is the rendered document, carrying the
+/// ending its own response type's default body carries and no byte more
+/// — a developer's own template is served as written — and the
 /// length it announces is that body's own, for every refusal class the stage renders a body
 /// for, whatever parts of the sentence come from the request.
 ///

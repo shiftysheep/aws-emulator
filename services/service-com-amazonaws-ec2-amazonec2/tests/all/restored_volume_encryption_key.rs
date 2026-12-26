@@ -19,7 +19,10 @@
 //!    with the volume it minted rather than `IdempotentParameterMismatch`.
 //! 3. A KEY NAMED WITHOUT `Encrypted` IS REFUSED AS A PARAMETER DEPENDENCY, in EC2's own
 //!    sentence — "The parameter [KmsKeyId] requires the parameter Encrypted to be set.",
-//!    naming the member it gave in square brackets — and nothing is stored.
+//!    naming the member it gave in square brackets — and nothing is stored. The dependency is
+//!    a property of the REQUEST, so it holds whatever encryption the volume would have ended
+//!    up with: a restore of an ENCRYPTED snapshot, which rule 1 would have encrypted under
+//!    that snapshot's key, is refused the same way.
 //!
 //! Each table row is a distinct input along what the rules generalise over: the form the key
 //! reference takes (key ARN, key id, alias), whether the source snapshot is encrypted,
@@ -32,7 +35,9 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, elements, error_code, error_message, indexed};
+use super::ec2_query::{
+    call, element, elements, error_code, error_message, indexed, tag_specification,
+};
 use super::volume_lifecycle::{p, zone_name, REGION};
 
 /// The account every generated emulator presents, which is the account a key ARN of this
@@ -402,6 +407,126 @@ async fn a_key_without_encrypted_is_refused_with_ec2s_bracketed_dependency_sente
             elements(&described, "volumeId").len(),
             expected_volumes,
             "case {case:?}: the refused create stores no volume, got {described}"
+        );
+    }
+}
+
+/// RULE 3 at the input it generalises over most: the dependency is a property of the REQUEST,
+/// so a restore naming a key without an `Encrypted=true` of its own is refused in the very
+/// same sentence even where the volume would have been encrypted anyway — the source
+/// snapshot's own key would have carried that (rule 1) — and even where the call asks for
+/// tags, which then reach nothing.
+///
+/// The rows differ along the key the SOURCE snapshot is encrypted under, the form the key the
+/// restore names takes, how the request leaves the encryption member out (absent, or present
+/// and false), and whether the call carries a tag specification: none of those enters the
+/// sentence. The other half of the per-surface wording — the surfaces of this service that
+/// name the member BARE — is held by `super::parameter_dependency_member_naming`,
+/// `super::copy_snapshot` and `super::launch_volume_encryption_key`, so neither wording can
+/// be unified into the other by a change to one surface.
+#[tokio::test]
+async fn a_restore_of_an_encrypted_snapshot_is_refused_on_the_requests_own_flag() {
+    /// The tag the refused creates ask for, which no resource ends up carrying.
+    const TAG: (&str, &str) = ("Name", "refused-restore");
+
+    // `(case, the key the SOURCE is encrypted under, the key the restore names, what the
+    // request says about Encrypted, whether the call asks for tags)`.
+    let rows: [(&str, String, String, Option<&str>, bool); 6] = [
+        (
+            "an encrypted source, restored under a second key ARN with Encrypted absent",
+            key_arn(FIRST_KEY_ID),
+            key_arn(SECOND_KEY_ID),
+            None,
+            false,
+        ),
+        (
+            "an encrypted source, restored under a bare key id with Encrypted false",
+            key_arn(FIRST_KEY_ID),
+            SECOND_KEY_ID.to_string(),
+            Some("false"),
+            false,
+        ),
+        (
+            "a source encrypted under a bare key id, restored under an alias with Encrypted \
+             false",
+            FIRST_KEY_ID.to_string(),
+            AN_ALIAS.to_string(),
+            Some("false"),
+            false,
+        ),
+        (
+            "a source encrypted under an alias, restored under a key ARN with Encrypted absent",
+            AN_ALIAS.to_string(),
+            key_arn(FIRST_KEY_ID),
+            None,
+            false,
+        ),
+        (
+            "an encrypted source, restored under the SAME key with Encrypted absent",
+            key_arn(FIRST_KEY_ID),
+            key_arn(FIRST_KEY_ID),
+            None,
+            false,
+        ),
+        (
+            "an encrypted source, restored under a second key with Encrypted false and tags",
+            key_arn(FIRST_KEY_ID),
+            key_arn(SECOND_KEY_ID),
+            Some("false"),
+            true,
+        ),
+    ];
+
+    for (case, snapshot_key, restore_key, requested_encryption, tagged) in rows {
+        let router = emulator();
+        let snapshot_id = seed_snapshot(&router, case, 4, Some(&snapshot_key)).await;
+
+        let mut params = vec![
+            p("AvailabilityZone", zone_name(0)),
+            p("SnapshotId", &snapshot_id),
+            p("KmsKeyId", &restore_key),
+        ];
+        if let Some(value) = requested_encryption {
+            params.push(p("Encrypted", value));
+        }
+        if tagged {
+            params.extend(tag_specification("volume", &[TAG]));
+        }
+
+        let (status, body) = op(&router, "CreateVolume", &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the source's own encryption does not supply the request's \
+             parameter, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            DEPENDENCY_CODE,
+            "case {case:?}: expected {DEPENDENCY_CODE}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            DEPENDENCY_MESSAGE,
+            "case {case:?}: expected {DEPENDENCY_MESSAGE:?}, got {body}"
+        );
+
+        // Nothing was created or tagged for the refused call: the one volume left is the one
+        // the source snapshot was taken of, and the tag the call asked for reaches nothing.
+        let (_, described) = op(&router, "DescribeVolumes", &[]).await;
+        assert_eq!(
+            elements(&described, "volumeId").len(),
+            1,
+            "case {case:?}: the refused restore stores no volume beside the source, got \
+             {described}"
+        );
+        let (status, reported_tags) = op(&router, "DescribeTags", &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeTags must be served, got {status} with {reported_tags}"
+        );
+        assert!(
+            !elements(&reported_tags, "value").contains(&TAG.1.to_string()),
+            "case {case:?}: the refused restore tags nothing, got {reported_tags}"
         );
     }
 }

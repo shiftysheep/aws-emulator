@@ -398,6 +398,17 @@ const NOMINAL_COMPOUND_MODIFIER_TAGS: &[&str] = &["NOUN", "ADJ", "NUM"];
 /// accompanies (`does not like`, `has really grown`).
 const AUXILIARY_SKIPPABLE_TAGS: &[&str] = &["ADV", "PART"];
 
+/// The closed classes a FUNCTION word belongs to: the words that hold a sentence
+/// together rather than carry its content.
+///
+/// Read by [`capitals_are_evidence`]: the orthography that capitalises a line — a
+/// headline, a title-cased heading — capitalises the line's CONTENT words and leaves
+/// these in lower case, so a lower-case word of one of these classes is not evidence
+/// that the line draws a case distinction on its content words. The open classes are
+/// deliberately not among them: a lower-case noun, verb, adjective or adverb standing
+/// in a sentence is exactly that evidence.
+const FUNCTION_WORD_TAGS: &[&str] = &["AUX", "DET", "PRON", "ADP", "PART", "SCONJ", "CCONJ"];
+
 /// The connector a word can carry inside it. A token holding one is an identifier
 /// (`user_id`) rather than a word, so it is reported with the modelled `O` tag —
 /// "Other: words that are non-linguistic".
@@ -995,11 +1006,15 @@ impl Tagger {
     /// whether the sentence the token stands in draws a case distinction at all
     /// ([`capitals_are_evidence`]): where it does not, no capital of it is read as a
     /// name's, so the word is read from its own classes and its position.
+    /// `names_marked` says whether the document MARKS its names with capitals at all —
+    /// whether it writes one where the orthography does not demand it — which is what
+    /// makes the absence of a capital on this word evidence about it.
     fn readings(
         &self,
         token: &str,
         sentence_initial: bool,
         capitals_are_evidence: bool,
+        names_marked: bool,
     ) -> Readings {
         let mut readings = Readings::default();
         let mut letters = false;
@@ -1108,13 +1123,23 @@ impl Tagger {
         // [`CUE_NAME_LEXICON`] already states for the closed-class lexicon, applied to
         // the common-noun class as well, and to a form written as an English PLURAL,
         // which names a kind of thing rather than the one thing a name names.
+        //
+        // Where the document DOES mark its names with capitals (`names_marked`), a word
+        // it writes in lower case is evidence AGAINST the name reading rather than for
+        // it: the writer who capitalises the names in the text and left this word in
+        // lower case was not naming anything with it, so the word is read from its own
+        // classes and from the position it stands in, and a name list that also carries
+        // the form says nothing about THIS use of it. Reading the list there turns every
+        // ordinary word a place or given-name list happens to hold into a name of the
+        // document.
         let capital_speaks_for_a_name =
             capitals_are_evidence && (starts_uppercase(token) || is_acronym(token));
         if crate::ops::detect_entities::names_an_entity(&lower)
             && (capital_speaks_for_a_name
-                || !(readings.claimed
-                    || self.common_nouns.contains(lower.as_str())
-                    || reads_as_plural(self.lang, &lower)))
+                || (!names_marked
+                    && !(readings.claimed
+                        || self.common_nouns.contains(lower.as_str())
+                        || reads_as_plural(self.lang, &lower))))
         {
             readings.support("PROPN", CUE_NAME_LEXICON);
             capital_alone = false;
@@ -1149,6 +1174,13 @@ impl Tagger {
             readings.open_class_default = true;
         }
         readings
+    }
+
+    /// Whether a CLOSED class of the language's lexicon claims `word`, so the word
+    /// holds a sentence together rather than carrying its content
+    /// ([`FUNCTION_WORD_TAGS`]).
+    fn is_function_word(&self, word: &str) -> bool {
+        FUNCTION_WORD_TAGS.iter().any(|tag| self.claims(word, tag))
     }
 
     /// Whether a word class of [`LEXICON`] claims `word` for `tag`.
@@ -1399,6 +1431,25 @@ pub(crate) struct AnalysedToken<'a> {
     /// no noun PHRASE of the document — it takes neither a determiner nor a modifier —
     /// so it heads none.
     unbroken: bool,
+    /// Whether this token OPENS a sentence of the document: it is the first token, or
+    /// the token before it ended one — a sentence-final mark, or the line break the
+    /// document wrote ([`analyse`]).
+    ///
+    /// Read by the noun-phrase chunking: a phrase is a phrase of ONE sentence, so a run
+    /// of nominal material ends where the sentence it stands in ends, even where the
+    /// document ends that sentence with a line break, which carries no token of its own.
+    opens_a_sentence: bool,
+    /// Whether a capital this token carries is EVIDENCE of a name at all: the
+    /// language's orthography does not capitalise its common nouns
+    /// ([`lexicons::Lang::capitalises_common_nouns`]), the sentence it stands in draws a
+    /// case distinction ([`capitals_are_evidence`]), and it does not stand inside a run
+    /// of capitalised words the document wrote as a title
+    /// ([`inside_a_capitalised_run`]).
+    ///
+    /// Read by [`resolve_proper_names`]: the run of capitalised words that rule reads a
+    /// name out of presupposes that a capital marks something, so a run the document's
+    /// own orthography explains is no name run.
+    capital_is_evidence: bool,
 }
 
 impl AnalysedToken<'_> {
@@ -1430,6 +1481,12 @@ impl AnalysedToken<'_> {
     pub(crate) fn written_unbroken(&self) -> bool {
         self.unbroken
     }
+
+    /// Whether this token opens a sentence of the document. See
+    /// [`AnalysedToken::opens_a_sentence`].
+    pub(crate) fn opens_a_sentence(&self) -> bool {
+        self.opens_a_sentence
+    }
 }
 
 /// One segmented piece of a document, before its readings are collected: its span, the
@@ -1458,39 +1515,111 @@ struct SegmentedPiece<'a> {
 /// is a headline, a title-cased heading or a line set in capitals.
 const CAPITALS_THROUGHOUT_WORDS: usize = 4;
 
+/// Whether each piece stands INSIDE a run of capitalised words longer than a name is
+/// written with: a title or a heading the document sets in running text.
+///
+/// The same reading [`capitals_are_evidence`] applies to a whole line, applied to the
+/// stretch of text a line is not: English capitalises the words of a TITLE wherever it
+/// writes one — in a heading of its own or quoted inside a sentence — and a title runs
+/// on past the few words a name is written with ([`CAPITALS_THROUGHOUT_WORDS`], which
+/// states that length once for both readings). So a capital inside such a run is the
+/// writer's orthography rather than a name's, and the words of the run are read from
+/// their own classes and their positions, which is what reports the common nouns of a
+/// title as the `NOUN`s they are and its function words as the classes they belong to.
+///
+/// A run is broken by anything that is not a capitalised word: a lower-case word, a
+/// figure, a punctuation mark, and the LINE BREAK a document writes between two lines,
+/// which carries no piece of its own and is read off the piece that opens the next
+/// sentence ([`SegmentedPiece::sentence_initial`]) — a title is the orthography of ONE
+/// line. So a name of two or three words standing in running text (`Amazon Web
+/// Services`, `Main Street`) is no run, and neither is a name a mark or a line end cuts
+/// off from the name beside it.
+fn inside_a_capitalised_run(pieces: &[SegmentedPiece<'_>]) -> Vec<bool> {
+    let capitalised: Vec<bool> = pieces
+        .iter()
+        .map(|piece| piece.text.chars().any(char::is_alphabetic) && starts_uppercase(piece.text))
+        .collect();
+    // The line break a document writes between two lines carries no piece of its own, so
+    // it is read off the piece that opens the next sentence.
+    let opens_a_sentence: Vec<bool> = pieces.iter().map(|piece| piece.sentence_initial).collect();
+    let mut inside = vec![false; pieces.len()];
+    let mut run_from = 0usize;
+    for position in 0..=pieces.len() {
+        let is_capitalised = capitalised.get(position).copied().unwrap_or(false);
+        let continues_the_run = is_capitalised
+            && (position == run_from
+                || !opens_a_sentence.get(position).copied().unwrap_or(false));
+        if continues_the_run {
+            continue;
+        }
+        if position - run_from >= CAPITALS_THROUGHOUT_WORDS {
+            for word in inside.iter_mut().take(position).skip(run_from) {
+                *word = true;
+            }
+        }
+        // The word that ended the run by opening a sentence of its own opens the next
+        // run, since the break stands in front of it rather than behind it.
+        run_from = if is_capitalised {
+            position
+        } else {
+            position + 1
+        };
+    }
+    inside
+}
+
 /// Whether a capital carried by a word of each sentence is EVIDENCE of a name, by
 /// sentence.
 ///
 /// A capital says something about the use of a word only where the document DRAWS the
 /// distinction: in running English text a capital away from the start of a sentence
 /// marks a name, which is why it is read as one ([`CUE_CAPITALISATION`]) — but a
-/// sentence that writes every one of its words with a capital draws no distinction at
-/// all, so the capital is the writer's orthography (a headline, a heading, a line set
-/// in capitals) exactly as it is at the start of a sentence, and it says nothing about
-/// any one word of it. Such a sentence is then read from what its words' own classes
-/// and their positions say, which is what decides `NOUN` against `PROPN` there, rather
-/// than from a capital every word carries.
+/// sentence that writes every one of its CONTENT words with a capital draws no
+/// distinction at all, so the capital is the writer's orthography (a headline, a
+/// title-cased heading, a line set in capitals) exactly as it is at the start of a
+/// sentence, and it says nothing about any one word of it. Such a sentence is then read
+/// from what its words' own classes and their positions say, which is what decides
+/// `NOUN` against `PROPN` there, rather than from a capital every word carries.
 ///
-/// A sentence holding a word in lower case does draw the distinction, and so does a
-/// short line, which can be one name ([`CAPITALS_THROUGHOUT_WORDS`]).
-fn capitals_are_evidence(pieces: &[SegmentedPiece<'_>], sentences: usize) -> Vec<bool> {
-    let mut words = vec![0usize; sentences];
-    let mut lowercase = vec![0usize; sentences];
+/// What makes a word's lower case evidence of the distinction is that the orthography
+/// could have capitalised it and did not, which holds of a word carrying the sentence's
+/// CONTENT — a noun, a verb, an adjective, an adverb — and not of the words that hold
+/// the sentence together ([`FUNCTION_WORD_TAGS`]): title casing leaves an article, a
+/// preposition and a conjunction in lower case by convention, so `Annual Report of the
+/// Finance Committee` capitalises every content word exactly as a line set in capitals
+/// does, and the capital on `Report` is the heading's rather than a name's.
+///
+/// A sentence holding a lower-case CONTENT word does draw the distinction, and so does a
+/// sentence carrying fewer capitalised words than a title is written with
+/// ([`CAPITALS_THROUGHOUT_WORDS`]): a short line of capitals can be one name, and a
+/// clause whose only lower-case words are the ones holding it together (`Globex is in
+/// Paris.`) carries the two or three names it names rather than a heading.
+fn capitals_are_evidence(
+    pieces: &[SegmentedPiece<'_>],
+    sentences: usize,
+    tagger: &Tagger,
+) -> Vec<bool> {
+    let mut capitalised = vec![0usize; sentences];
+    let mut lowercase_content = vec![0usize; sentences];
     for piece in pieces {
         if !piece.text.chars().any(char::is_alphabetic) {
             continue;
         }
-        let Some(counted) = words.get_mut(piece.sentence) else {
+        // Both counters are allocated with one slot per sentence, so this guard covers
+        // the direct index below as well.
+        let Some(counted) = capitalised.get_mut(piece.sentence) else {
             continue;
         };
-        *counted += 1;
-        if !starts_uppercase(piece.text) {
-            lowercase[piece.sentence] += 1;
+        if starts_uppercase(piece.text) {
+            *counted += 1;
+        } else if !tagger.is_function_word(&piece.text.to_lowercase()) {
+            lowercase_content[piece.sentence] += 1;
         }
     }
     (0..sentences)
         .map(|sentence| {
-            lowercase[sentence] > 0 || words[sentence] < CAPITALS_THROUGHOUT_WORDS
+            lowercase_content[sentence] > 0
+                || capitalised[sentence] < CAPITALS_THROUGHOUT_WORDS
         })
         .collect()
 }
@@ -1621,9 +1750,39 @@ pub(crate) fn analyse<'a>(text: &'a str, lang: &'static Lang) -> Vec<AnalysedTok
 
     // PASS 2: each piece's own readings, read with what its sentence's orthography
     // leaves the capital it may carry.
-    let capitals_are_evidence = capitals_are_evidence(&pieces, sentence + 1);
+    let sentence_draws_case_distinction = capitals_are_evidence(&pieces, sentence + 1, tagger);
+    let inside_a_capitalised_run = inside_a_capitalised_run(&pieces);
+    // Whether the capital this piece carries is evidence of a NAME at all: the
+    // language's orthography does not capitalise its common nouns, the sentence the
+    // piece stands in draws a case distinction, and the piece does not stand inside a
+    // run of capitalised words the document wrote as a title.
+    let capital_is_evidence: Vec<bool> = pieces
+        .iter()
+        .enumerate()
+        .map(|(position, piece)| {
+            !lang.capitalises_common_nouns
+                && sentence_draws_case_distinction
+                    .get(piece.sentence)
+                    .copied()
+                    .unwrap_or(true)
+                && !inside_a_capitalised_run[position]
+        })
+        .collect();
+    // Whether the document MARKS its names with capitals: it writes a capital that its
+    // orthography does not demand — away from the start of a sentence, where that
+    // capital is evidence at all — so the words it leaves in lower case are the words it
+    // is not naming anything with. A document written in lower case marks nothing, and
+    // neither does one whose lines capitalise every content word, so in both a
+    // lower-case word is read from the lexicons alone.
+    let names_marked = pieces.iter().enumerate().any(|(position, piece)| {
+        capital_is_evidence[position]
+            && !piece.sentence_initial
+            && piece.text.chars().any(char::is_alphabetic)
+            && starts_uppercase(piece.text)
+    });
     let mut tokens: Vec<AnalysedToken<'_>> = Vec::with_capacity(pieces.len());
-    for piece in pieces {
+    for (position, piece) in pieces.into_iter().enumerate() {
+        let capital_is_evidence = capital_is_evidence[position];
         let readings = if piece.unbroken {
             // Nothing else reads such a word: its form decides its class, as a
             // token's Unicode categories decide punctuation's. The class is the
@@ -1640,15 +1799,8 @@ pub(crate) fn analyse<'a>(text: &'a str, lang: &'static Lang) -> Vec<AnalysedTok
             tagger.readings(
                 piece.text,
                 piece.sentence_initial,
-                // In a language whose orthography writes every common noun with a
-                // capital there is no name evidence in a capital anywhere: the writer
-                // put it there whatever the word's class, so the word is read from its
-                // own classes and its position ([`Lang::capitalises_common_nouns`]).
-                !lang.capitalises_common_nouns
-                    && capitals_are_evidence
-                        .get(piece.sentence)
-                        .copied()
-                        .unwrap_or(true),
+                capital_is_evidence,
+                names_marked,
             )
         };
 
@@ -1663,6 +1815,8 @@ pub(crate) fn analyse<'a>(text: &'a str, lang: &'static Lang) -> Vec<AnalysedTok
             predicative: false,
             verbal_reading_live: false,
             unbroken: piece.unbroken,
+            opens_a_sentence: piece.sentence_initial,
+            capital_is_evidence,
         });
     }
 
@@ -1702,10 +1856,15 @@ pub(crate) fn analyse<'a>(text: &'a str, lang: &'static Lang) -> Vec<AnalysedTok
 /// Two passes, left to right then right to left, so a name is read whichever end of it
 /// the anchor sits at (`Main Street`, `Amazon Comprehend`), and the whole run of a
 /// longer name is reached one word at a time.
+///
+/// Both readings are about a CAPITAL, so neither is read in a sentence whose own
+/// orthography put that capital there: where every content word of the line carries one
+/// (`AnalysedToken::capital_is_evidence`), the run of capitalised words is the heading's
+/// and no name is read out of it.
 fn resolve_proper_names(tokens: &mut [AnalysedToken<'_>]) {
     let capitalised: Vec<bool> = tokens
         .iter()
-        .map(|token| starts_uppercase(token.text))
+        .map(|token| starts_uppercase(token.text) && token.capital_is_evidence)
         .collect();
     // A word whose capital is the only orthographic evidence it has: it opens a
     // sentence, so the capital is the orthography's rather than the name's.

@@ -176,8 +176,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(bookmark) = bookmark else {
             return Err(GetJobBookmarkErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::job_continuation_not_found(
+                    message: Some(continuation_not_found(
                         &input.job_name,
+                        input.run_id.as_deref(),
                     )),
                     from_federation_source: None,
                 },
@@ -188,5 +189,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetJobBookmarkOutput {
             job_bookmark_entry: Some(bookmark.to_job_bookmark_entry(&input.job_name)),
         })
+    }
+}
+
+/// The miss a bookmark operation answers for a request that resolved no continuation.
+///
+/// A request that named the RUN whose continuation it addresses is told that bookmark does not
+/// exist, naming the account, the job and that run; one that named no run is told the JOB has
+/// no continuation ([`crate::state::messages::job_continuation_not_found`]). The wording is
+/// shared with the reset, which addresses the same continuation.
+pub(crate) fn continuation_not_found(job_name: &str, run_id: Option<&str>) -> String {
+    match run_id {
+        Some(run_id) => {
+            crate::state::messages::job_run_continuation_not_found(job_name, run_id)
+        }
+        None => crate::state::messages::job_continuation_not_found(job_name),
     }
 }

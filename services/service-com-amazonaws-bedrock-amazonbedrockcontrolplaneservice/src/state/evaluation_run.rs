@@ -293,9 +293,10 @@ pub fn due_model_ids(config: &EvaluationInferenceConfig) -> Vec<String> {
 /// It is the work the job was ACCEPTED for, taken ONCE
 /// ([`crate::state::EvaluationJobRecord::due_run`]) by the call that accepted it and
 /// performed BEFORE that call answers, so the job's results are saved by the time the 202
-/// goes out and the job carries the terminal status its run ended in from that moment
-/// ([`crate::state::EvaluationJobRecord::record_run`]) — a run that has ENDED leaves the job
-/// no completion for the clock to owe, so the first read a client takes reports it. No later
+/// goes out and the record carries the terminal status its run was headed for
+/// ([`crate::state::EvaluationJobRecord::record_run`]) — reached when the completion the
+/// create owed the job falls due, so a client reading it straight after the 202 is answered
+/// the running job. No later
 /// call performs it again: what a client fetched out
 /// of the output location stays what it fetched.
 ///

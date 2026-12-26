@@ -23,7 +23,26 @@
 /// The principal TYPES the policy language keys a `Principal`/`NotPrincipal` map by: an AWS
 /// account or identity, an AWS service, a web-identity or SAML provider, and an Amazon S3
 /// canonical user. A map keyed by any other name states the type of nothing.
-pub const PRINCIPAL_TYPES: [&str; 4] = ["AWS", "Service", "Federated", "CanonicalUser"];
+pub const PRINCIPAL_TYPES: [&str; 4] = [
+    AWS_PRINCIPAL_TYPE,
+    SERVICE_PRINCIPAL_TYPE,
+    FEDERATED_PRINCIPAL_TYPE,
+    CANONICAL_USER_PRINCIPAL_TYPE,
+];
+
+/// The type an AWS account, an IAM identity or the wildcard is named under.
+pub const AWS_PRINCIPAL_TYPE: &str = "AWS";
+
+/// The type an AWS service's own role-assuming principal is named under.
+pub const SERVICE_PRINCIPAL_TYPE: &str = "Service";
+
+/// The type a web-identity or SAML provider is named under — the one a federated assume's
+/// trust is written against, so a service reading that half of a document names it from here
+/// rather than spelling it again.
+pub const FEDERATED_PRINCIPAL_TYPE: &str = "Federated";
+
+/// The type an Amazon S3 canonical user id is named under.
+pub const CANONICAL_USER_PRINCIPAL_TYPE: &str = "CanonicalUser";
 
 /// The wildcard principal: the one value the language writes WITHOUT a type (`"Principal":
 /// "*"`), and the one that names every principal rather than one.

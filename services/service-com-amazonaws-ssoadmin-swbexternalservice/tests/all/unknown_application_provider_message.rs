@@ -37,7 +37,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::application_provider_published_icons::at_icon_addresses;
 use crate::ssoadmin_permission_sets::{call, error_code, router_over, seeded_instance_arn, with_store};
 
 /// Provider ARNs the published catalogue holds nothing for. SOURCE: the model's
@@ -354,8 +353,7 @@ async fn a_refused_call_leaves_the_catalogue_as_it_was() {
         "the custom application provider must still be described, got {status} {after}"
     );
     assert_eq!(
-        at_icon_addresses(&before),
-        at_icon_addresses(&after),
+        before, after,
         "a refused call must change nothing a later caller sees, got {before} then {after}"
     );
     assert_eq!(

@@ -23,8 +23,137 @@
 use std::collections::BTreeMap;
 
 use crate::ops::types::{
-    LaunchTemplateTagSpecificationRequest, RequestLaunchTemplateData, Tag, TagSpecification,
+    LaunchTemplateTagSpecificationRequest, RequestLaunchTemplateData, SpotFleetTagSpecification,
+    Tag, TagSpecification,
 };
+use crate::state::{
+    tag_bytes, tag_limit_exceeded_message, tag_size_problem, MAX_TAGS_PER_RESOURCE,
+    RESOURCE_TYPE_INSTANCE, RESOURCE_TYPE_NETWORK_INTERFACE, RESOURCE_TYPE_VOLUME,
+};
+
+/// The tags ONE launch applies to the resources it creates, read per resource type.
+///
+/// The same reading as the functions below, carried as one value so a launch made from a
+/// launch source reaches EVERY resource it creates with the tags that source named: the
+/// `instance` entries on the instance, the `volume` entries on the EBS volumes its block
+/// device mapping creates, and the `network-interface` entries on its interfaces. A launch a
+/// FLEET places from a launch-template version is such a launch, so it carries this value from
+/// the version it resolved down to the placement that creates those resources — which is what
+/// makes the tags on a fleet-launched instance the ones a `RunInstances` naming the same
+/// version would apply.
+///
+/// A `spot-instances-request` entry — the fourth type a launch template may name — tags no
+/// resource a launch CREATES: the Spot Instance request is what asks for the launch, and the
+/// one a fleet places is the fleet's own, so it is read by neither this nor the launch path.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchTags {
+    /// The tags of the `instance` entries: the launched instance's own.
+    pub instance: BTreeMap<String, String>,
+    /// The tags of the `volume` entries: those of the EBS volumes the launch creates.
+    pub volume: BTreeMap<String, String>,
+    /// The tags of the `network-interface` entries: those of the interfaces it creates.
+    pub network_interface: BTreeMap<String, String>,
+}
+
+impl LaunchTags {
+    /// What one launch-template VERSION applies to the resources a launch from it creates,
+    /// read per type through [`launch_template_resource_tags`].
+    pub fn of_launch_template(data: &RequestLaunchTemplateData) -> Self {
+        Self {
+            instance: launch_template_resource_tags(data, RESOURCE_TYPE_INSTANCE),
+            volume: launch_template_resource_tags(data, RESOURCE_TYPE_VOLUME),
+            network_interface: launch_template_resource_tags(
+                data,
+                RESOURCE_TYPE_NETWORK_INTERFACE,
+            ),
+        }
+    }
+
+    /// What a Spot Fleet's own launch specification applies to the instances its pool
+    /// launches: "the type of resource. Currently, the only resource type that is supported is
+    /// `instance`" (`SpotFleetTagSpecification$ResourceType`), so a specification names the
+    /// instance's tags and nothing else — an entry naming another type names a resource this
+    /// launch source cannot tag.
+    pub fn of_spot_fleet_launch_specification(
+        specifications: &[SpotFleetTagSpecification],
+    ) -> Self {
+        Self {
+            instance: tags_of_resource_type(
+                specifications.iter().map(|specification| {
+                    (specification.resource_type.as_deref(), &specification.tags)
+                }),
+                RESOURCE_TYPE_INSTANCE,
+            ),
+            ..Self::default()
+        }
+    }
+
+    /// These tags with the instance tags a NEARER source names written over them.
+    ///
+    /// A fleet reads two sources for the instances one pool launches — the launch-template
+    /// version the pool was resolved from, and the `instance` tag specifications the fleet's
+    /// own request carried — and the request is the nearer of the two, so a key both spell
+    /// takes the value the request gave it. The same precedence a launch another service makes
+    /// from a template applies between the version's tags and that service's own.
+    pub fn with_instance_tags(mut self, tags: &BTreeMap<String, String>) -> Self {
+        self.instance.extend(
+            tags.iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        self
+    }
+
+    /// Refuse a launch source that asks a resource to carry more tags than it may, or a tag
+    /// whose key or value is longer than EC2 documents.
+    ///
+    /// "Each resource can have up to 50 tags" ([`MAX_TAGS_PER_RESOURCE`]) and each key and
+    /// value has its own documented length ([`tag_size_problem`]) — and a launch's entries are
+    /// RETAINED by every resource it creates of their type, so a launch whose source names more
+    /// than a resource may hold would retain them on every record it mints. Asked of the launch
+    /// source wherever one is resolved, which is the same bound `RunInstances` holds a launch
+    /// to for the same version ([`crate::ops::run_instances`] asks it of the merged
+    /// specifications before it launches anything), so one version cannot be launched from two
+    /// ways.
+    pub fn validate<E>(&self) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+        self.tag_problem().map_or(Ok(()), |refusal| {
+            Err(crate::scaffolded::Scaffolded::ServiceError(refusal))
+        })
+    }
+
+    /// What is wrong with these tags, as the refusal it earns — the non-generic half of
+    /// [`Self::validate`], for the same reason [`tag_size_problem`] is one: the work is one copy
+    /// however many error channels ask for it.
+    pub fn tag_problem(&self) -> Option<crate::scaffolded::ServiceError> {
+        for tags in [&self.instance, &self.volume, &self.network_interface] {
+            if tags.len() > MAX_TAGS_PER_RESOURCE {
+                return Some(crate::scaffolded::ServiceError::tag_limit_exceeded(
+                    tag_limit_exceeded_message(),
+                ));
+            }
+            if let Some(refusal) = tags
+                .iter()
+                .find_map(|(key, value)| tag_size_problem(key, value))
+            {
+                return Some(refusal);
+            }
+        }
+        None
+    }
+
+    /// The caller-chosen bytes ONE copy of these tags holds.
+    ///
+    /// The ONE definition of that charge: a launch source's tags are retained by the Spot
+    /// Instance request a fleet places ([`crate::state::SpotInstanceRequestRecord::launch_tags`])
+    /// and by every resource the launch creates, so each path that retains a copy charges this
+    /// for it and each create asks for it before the write — a copy the byte ceiling
+    /// ([`MAX_STORED_BYTES`]) has not been told about is a copy it does not bound.
+    pub fn payload_bytes(&self) -> usize {
+        [&self.instance, &self.volume, &self.network_interface]
+            .into_iter()
+            .map(tag_bytes)
+            .fold(0usize, usize::saturating_add)
+    }
+}
 
 /// The tags `specifications` names for the resources of `resource_type`, as the stored tag
 /// map, ordered by key.

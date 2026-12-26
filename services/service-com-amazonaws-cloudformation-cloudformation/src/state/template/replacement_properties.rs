@@ -204,6 +204,11 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
             crate::state::provisioner::codeconnections_resources::CONNECTION_REPLACEMENT_PROPERTIES
         }
+        // A connection of that API's earlier endpoint keeps the same two: that endpoint publishes
+        // no update of a connection either.
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_REPLACEMENT_PROPERTIES
+        }
         // A HOST keeps the provider installed on it: `UpdateHost` carries the host's
         // `ProviderEndpoint` and `VpcConfiguration` and no member for its provider type — so a
         // declaration restating that asks for a DIFFERENT host, which CloudFormation replaces.
@@ -496,6 +501,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // resource, while the DOCUMENT itself is what `PutFileSystemPolicy` "creates or
         // replaces" in place.
         s3files_resources::S3FILES_FILE_SYSTEM_POLICY => &["FileSystemId"],
+        // An Amazon S3 BUCKET keeps the NAMESPACE it was created in: `BucketNamespace` is what
+        // `CreateBucket` takes as the namespace the bucket's name is allocated from
+        // (`smithy_query(query="shape", shape="BucketNamespace")` of the `s3` model), and Amazon
+        // S3 publishes no call that moves a bucket from one namespace to the other — a bucket's
+        // name is allocated once, when the bucket is made — so a declaration restating it asks
+        // for a DIFFERENT bucket, which CloudFormation replaces.
+        crate::state::template::S3_BUCKET => &["BucketNamespace"],
         // An Amazon S3 BUCKET POLICY is the same case: the policy IS the document on one bucket
         // — `PutBucketPolicy` "applies an Amazon S3 bucket policy to an Amazon S3 bucket",
         // `GetBucketPolicy` reads it and `DeleteBucketPolicy` removes it, each addressing it by
@@ -591,6 +603,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // the limit's amount and its period and no device at all, so a declaration naming
         // another device asks for a different limit.
         BRAKET_SPENDING_LIMIT => &["DeviceArn"],
+        // A vocabulary FILTER keeps the language its words are in: `UpdateVocabularyFilter`
+        // takes the filter's own name together with the words it is rebuilt from and takes no
+        // `LanguageCode` at all, so a declaration naming another language asks for a DIFFERENT
+        // filter. (Its NAME is in that position through [`name_is_create_only`], and every
+        // other property of the type is a member of that update. The two VOCABULARY types and
+        // the Call Analytics CATEGORY have no property in this position: each of their updates
+        // takes every property of its type but the name.)
+        crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER => {
+            &["LanguageCode"]
+        }
         // An Amazon Managed Service for Prometheus WORKSPACE keeps the customer managed key its
         // data is encrypted with: `CreateWorkspace` takes the `kmsKeyArn` and no call of that
         // service re-keys a workspace that exists, so a declaration naming another key asks for
@@ -2242,6 +2264,51 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }
+}
+
+/// The properties of this type the OWNING SERVICE cannot take back OFF a resource that already
+/// exists: a declaration that DROPS one asks for a resource the one in force cannot become — no
+/// call of that service clears it — so the deployment replaces the resource, while a declaration
+/// that states it DIFFERENTLY is a change that service's update call applies to the resource the
+/// stack has.
+///
+/// This is the other half of [`replacement_properties`], which holds the properties no NEW VALUE
+/// of which a resource can take at all: there the recreation follows from any change, here only
+/// from the property going away. A change to such a property is `Conditionally` recreating
+/// rather than `Always` — "a change to this property causes the resource to be recreated… [t]o
+/// determine the conditions for a `Conditionally` recreation, see the update behavior for that
+/// property" — the condition being that the declaration no longer states it
+/// ([`removal_replaces`]).
+///
+/// A type with no entry has no such property: each of its own is either create-only, updatable
+/// to any value, or one the owning service can clear.
+pub fn unclearable_properties(resource_type: &str) -> &'static [&'static str] {
+    match resource_type {
+        // An AWS Lambda FUNCTION cannot be UN-configured for durable execution: `DurableConfig`
+        // is "configuration settings for durable functions", and AWS Lambda publishes no call
+        // that takes that configuration off a function — an `UpdateFunctionConfiguration` that
+        // names it changes only the members it names, and one that does not name it leaves the
+        // configuration exactly where it was
+        // (`service_com_amazonaws_lambda_awsgirapiservice::state::effective_durable_config`). So
+        // a declaration that drops it asks for a function the one that exists cannot become, and
+        // CloudFormation replaces the function; a declaration that states other durability
+        // settings is applied to the function the stack already has
+        // ([`crate::state::provisioning::lambda_function::update`]).
+        "AWS::Lambda::Function" => &["DurableConfig"],
+        _ => &[],
+    }
+}
+
+/// Whether the declaration `now` asks for a resource the one `before` deployed cannot become by
+/// DROPPING a property the owning service cannot clear ([`unclearable_properties`]).
+///
+/// The ONE reading of that condition, so the deployment's replacement decision
+/// ([`crate::state::stack::declares_the_same_replacing_properties`]) and a change set's
+/// `RequiresRecreation` detail cannot disagree about it.
+pub fn removal_replaces(resource_type: &str, before: &Value, now: &Value) -> bool {
+    unclearable_properties(resource_type)
+        .iter()
+        .any(|property| before.get(property).is_some() && now.get(property).is_none())
 }
 
 /// The create-only properties of the AWS Service Catalog types, which

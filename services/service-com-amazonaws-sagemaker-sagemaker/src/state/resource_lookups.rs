@@ -49,21 +49,22 @@ impl ComAmazonawsSagemakerSagemakerState {
             .filter(|cluster| !cluster.is_released(now))
     }
 
-    /// How a cluster reference that resolved to no cluster is worded:
-    /// [`cluster_not_found`] over `identifier`.
+    /// How a cluster reference that resolved to no cluster is worded by an operation whose own
+    /// SUBJECT is the cluster: [`cluster_not_found`] over `identifier`.
     ///
-    /// The one way a handler states this fact, so the cluster readers, the delete, the
-    /// node-batch and the node-volume operations cannot disagree about
-    /// either half of the wording. The node-inventory LISTING states the ARN form's
-    /// condition alone ([`Self::listed_nodes_cluster_not_found`]).
+    /// The one way the cluster readers and the delete state this fact, so they cannot
+    /// disagree about either half of the wording. An operation whose subject is something
+    /// INSIDE the cluster — the node inventory, a node batch, a node's volume attachment —
+    /// states the ARN form's condition alone ([`Self::node_scoped_cluster_not_found`]).
     pub fn cluster_not_found(&self, identifier: &str) -> String {
         cluster_not_found(identifier)
     }
 
-    /// How the node-inventory listing words a cluster reference that resolved to nothing:
-    /// [`listed_nodes_cluster_not_found`] over `identifier`.
-    pub fn listed_nodes_cluster_not_found(&self, identifier: &str) -> String {
-        listed_nodes_cluster_not_found(identifier)
+    /// How an operation whose subject is something inside the cluster words a cluster
+    /// reference that resolved to nothing: [`node_scoped_cluster_not_found`] over
+    /// `identifier`.
+    pub fn node_scoped_cluster_not_found(&self, identifier: &str) -> String {
+        node_scoped_cluster_not_found(identifier)
     }
 
     /// The partner app whose ARN is `value`.

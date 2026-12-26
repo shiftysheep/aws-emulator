@@ -119,6 +119,15 @@ fn provider_cases() -> Vec<ProviderCase> {
             thumbprints: (5..10).map(thumbprint).collect(),
             tags: Vec::new(),
         },
+        // An issuer whose authority carries a PORT, which is the form a cluster of this
+        // emulator announces its own issuer in: "path components are allowed"
+        // (`CreateOpenIDConnectProvider$Url`) and the authority is stored as registered.
+        ProviderCase {
+            url: "https://127.0.0.1:45923/id/2B6EB643B85E6AAD92C38B3A3EF35FAE",
+            client_ids: vec!["sts.amazonaws.com".to_string()],
+            thumbprints: Vec::new(),
+            tags: Vec::new(),
+        },
     ]
 }
 
@@ -160,6 +169,19 @@ pub(crate) fn absence_message(arn: &str) -> String {
 /// sentences and how they differ.
 pub(crate) fn tagging_absence_message(arn: &str) -> String {
     format!("OpenId connect Provider {arn} cannot be found.")
+}
+
+/// The `EntityAlreadyExistsException` message IAM refuses a SECOND registration of a URL the
+/// account already holds a provider for with: its fixed text around the `Url` the request
+/// carried, remediation clause included.
+///
+/// Spelled out as a literal rather than read from the crate, so a drift in the sentence the
+/// handler builds is what this suite notices.
+pub(crate) fn duplicate_url_message(url: &str) -> String {
+    format!(
+        "An OIDC provider with the URL {url} already exists. Review the existing providers \
+         and resolve the duplicate before trying again."
+    )
 }
 
 /// The ISSUER form of a URL: the URL with its `https://` scheme removed, which is what a
@@ -414,12 +436,12 @@ async fn a_second_create_for_a_held_url_is_refused_and_changes_nothing() {
             "case {:?}: expected EntityAlreadyExists, got {body}",
             case.url
         );
-        // The same template the SAML provider create uses, over the attribute that
-        // identifies THIS kind of provider: `Provider with `, the attribute, the value
-        // the request supplied and ` already exists.`, with no provider type in it.
+        // The duplicate-provider sentence: fixed text around the `Url` the request
+        // carried, with the remediation clause that tells a client which duplicate it hit
+        // — the code `EntityAlreadyExists` alone names no resource kind.
         assert_eq!(
             element(&body, "Message"),
-            format!("Provider with url {} already exists.", case.url),
+            duplicate_url_message(case.url),
             "case {:?}: expected AWS's duplicate-provider wording, got {:?}",
             case.url,
             element(&body, "Message")

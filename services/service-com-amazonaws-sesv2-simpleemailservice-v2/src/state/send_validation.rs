@@ -360,6 +360,35 @@ pub fn attachments_defect(attachments: &[Attachment]) -> Option<String> {
     None
 }
 
+/// How many bytes of attachments THIS EMULATOR carries in one message, and the sentence a
+/// message carrying more is refused with.
+///
+/// `RawAttachmentData` states no length of its own and `Attachment$RawContent` is "the raw data
+/// of the attachment", so what bounds the files one message carries is the message-size quota
+/// Amazon SES publishes for a sent message. This is not that quota: it is the ceiling on what
+/// this emulator ASSEMBLES, which is work a request sizes — every file travels into the message
+/// document encoded, and a bulk send composes one such document per destination — so the bound
+/// is stated here, ahead of any of it, rather than left to the size of a request body. The
+/// sentence names the emulator and its bound and echoes nothing of the request, exactly as the
+/// ceiling on a rendered part does ([`crate::state::template_rendering::MAX_RENDERED_PART_BYTES`]).
+pub const MAX_ATTACHED_BYTES: usize = 10 * 1024 * 1024;
+
+/// The sentence refusing a message whose attachments total more than this emulator carries, or
+/// `None` for a message inside that bound ([`MAX_ATTACHED_BYTES`]).
+#[must_use]
+pub fn attachments_beyond_this_emulator(attachments: &[Attachment]) -> Option<String> {
+    let carried: usize = attachments
+        .iter()
+        .map(|attachment| attachment.raw_content.len())
+        .sum();
+    (carried > MAX_ATTACHED_BYTES).then(|| {
+        format!(
+            "The attachments of this message are more than the {MAX_ATTACHED_BYTES} bytes this \
+             emulator carries."
+        )
+    })
+}
+
 /// What is wrong with a media type, in the words SES's media-type reader reports it with, or
 /// `None` for a value that is one.
 ///

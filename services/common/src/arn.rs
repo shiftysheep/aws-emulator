@@ -115,6 +115,44 @@ pub const ARN_FIELDS: usize = 6;
 /// format, which is what a value has to carry to be read as one at all.
 pub const ARN_PREFIX: &str = "arn:";
 
+/// Which of an ARN's fields names the account, counting from zero.
+pub const ARN_ACCOUNT_FIELD: usize = 4;
+
+/// The ARN of a resource whose TYPE carries NO account id: `vendor`'s `resource` in `region`,
+/// with the account field EMPTY.
+///
+/// Some resource types are written that way — an Amazon EC2 snapshot
+/// (`arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}`) and an AMI
+/// (`arn:${Partition}:ec2:${Region}::image/${ImageId}`) are, being addressable across the
+/// accounts they are shared with — so a resource of THIS account is addressed by an ARN naming
+/// no account at all, and a reader that takes an empty account field for another account's
+/// would refuse every call about one ([`Arn::account`] is "empty for an account-less
+/// resource").
+///
+/// Built from the one builder every ARN of this emulator comes from
+/// (`::engine::emulator_arn`, which keeps the partition, the field order and the separators in
+/// one place) with that one FIELD cleared: the text is split on the separator and the fifth
+/// field emptied, rather than the account id edited out of the string, so a resource name that
+/// happens to carry the same digits cannot be changed with it. One builder for both sides of
+/// such a resource — the service that owns it, and a service that created it there — so two
+/// services cannot address one resource two ways.
+#[must_use]
+pub fn account_less_arn(vendor: &str, region: &str, resource: &str) -> String {
+    let canonical = ::engine::emulator_arn(vendor, region, resource);
+    let mut fields: Vec<&str> = canonical.splitn(ARN_FIELDS, ARN_SEPARATOR).collect();
+    if fields.len() != ARN_FIELDS {
+        // An ARN of another shape is one this cannot take apart, so it is answered as the
+        // canonical builder wrote it rather than edited blind.
+        return canonical;
+    }
+    fields[ARN_ACCOUNT_FIELD] = "";
+    fields.join(ARN_SEPARATOR_TEXT)
+}
+
+/// The separator between an ARN's fields, as a character and as the text a join writes.
+const ARN_SEPARATOR: char = ':';
+const ARN_SEPARATOR_TEXT: &str = ":";
+
 /// How the API GATEWAY family states that a member documented as an ARN holds a value it
 /// could not read as one: fixed text, naming neither the member nor the value.
 ///

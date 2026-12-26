@@ -14,7 +14,9 @@
 //!
 //! The cancellation table varies what the rule generalises over — the status the job is in
 //! when the request arrives (still being processed, already being cancelled, already
-//! cancelled, settled in another status). The listing table varies the status filter over the
+//! cancelled, settled in another status). The duration table varies HOW the job's processing
+//! ended, because a job reports the duration it occupied once that processing has ended
+//! however it ended. The listing table varies the status filter over the
 //! whole `ProtectedJobStatus` catalog, so the recorded case the issue cited (a listing of a
 //! membership whose job had been driven to CANCELLED) is one row among six. The refusal table
 //! varies which addressed resource the store does not hold.
@@ -426,13 +428,22 @@ async fn update_protected_job_moves_only_a_job_that_is_still_being_processed() {
                     "case {label:?}: expected status {expected}, got {updated}"
                 );
                 // A cancellation is not a failure and ran nothing, so the job carries neither
-                // an error nor a result nor statistics.
-                for absent in ["error", "result", "statistics"] {
+                // an error nor a result — but its processing has ENDED, so it does report how
+                // long it occupied (pinned over the ways a job can end in
+                // `a_job_reports_the_duration_it_occupied_once_its_processing_ended`).
+                for absent in ["error", "result"] {
                     assert!(
                         updated.get(absent).is_none(),
                         "case {label:?}: a cancelled job reports no {absent}, got {updated}"
                     );
                 }
+                assert!(
+                    updated["statistics"]["totalDurationInMillis"]
+                        .as_i64()
+                        .is_some_and(|millis| millis > 0),
+                    "case {label:?}: a cancelled job reports the duration it occupied, got \
+                     {updated}"
+                );
                 // Only the status moves: everything the start call recorded is untouched.
                 assert_eq!(
                     without_clock_moved_members(&updated),
@@ -495,6 +506,154 @@ async fn update_protected_job_moves_only_a_job_that_is_still_being_processed() {
                 );
             }
         }
+    }
+}
+
+/// How a protected job's processing came to an END — what the duration rule generalises over.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// A caller cancelled the job, abandoning the analysis it was waiting on.
+    Cancelled,
+    /// The job's own analysis ran — and raised, which is what the template this suite creates
+    /// holds.
+    Ran,
+}
+
+/// One row of the "how the processing ended" table.
+struct DurationCase {
+    label: &'static str,
+    ending: Ending,
+    /// The `ProtectedJobStatus` the job settles in once that ending has landed.
+    settles_in: &'static str,
+}
+
+/// How far back a row pushes a job's creation instant, so the duration the service reports is
+/// checked against a creation time the test KNOWS rather than against a bare "more than zero".
+const AGED_BY: Duration = Duration::from_secs(60);
+
+/// [`AGED_BY`] in milliseconds, the unit `ProtectedJobStatistics$totalDurationInMillis` reports.
+const AGED_BY_MILLIS: i64 = 60_000;
+
+/// Move this job's creation instant [`AGED_BY`] into the past, so the duration measured from it
+/// is a value no run of this test can produce by accident.
+fn age_job(emulator: &Emulator, membership_id: &str, job_id: &str) {
+    let store = emulator.store();
+    let mut store = store.lock();
+    let record = store
+        .protected_job_mut(membership_id, job_id)
+        .unwrap_or_else(|| panic!("the store holds no protected job {job_id}"));
+    record.job.create_time = cleanrooms_state::to_timestamp(SystemTime::now() - AGED_BY);
+}
+
+/// The duration a reported job carries, in milliseconds.
+fn reported_duration_millis(case: &str, job: &Value) -> i64 {
+    job["statistics"]["totalDurationInMillis"]
+        .as_i64()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected statistics.totalDurationInMillis, got {job}")
+        })
+}
+
+/// RULE: a protected job reports `statistics.totalDurationInMillis` — the milliseconds from its
+/// creation until its processing ended — on every read once that processing has ended, however
+/// it ended, and reports no statistics at all while it is still being processed. The value is
+/// measured once, so every later read of the same job reports the same duration.
+///
+/// The rows vary what the rule generalises over: HOW the processing ended — a caller cancelled
+/// the job before its analysis ran, or that analysis ran and ended in a failure — and so which
+/// status the job settles in.
+#[tokio::test]
+async fn a_job_reports_the_duration_it_occupied_once_its_processing_ended() {
+    let emulator = Emulator::new();
+    let membership_id = job_membership(&emulator, "job-duration-table").await;
+
+    let cases = [
+        DurationCase {
+            label: "cancelled before its analysis ran",
+            ending: Ending::Cancelled,
+            settles_in: cleanrooms_state::PROTECTED_JOB_STATUS_CANCELLED,
+        },
+        DurationCase {
+            label: "its analysis ran and raised",
+            ending: Ending::Ran,
+            settles_in: cleanrooms_state::PROTECTED_JOB_STATUS_FAILED,
+        },
+    ];
+
+    for case in cases {
+        let label = case.label;
+        let job_id = started_job_id(&emulator, &membership_id).await;
+        // Nothing here races the clock: the transition the job is owed is parked until the row
+        // asks for it, and the creation instant is pushed back so the duration is checked
+        // against a span this test chose.
+        defer_owed_transition(&emulator, &membership_id, &job_id);
+        age_job(&emulator, &membership_id, &job_id);
+
+        let (status, queued) = get_job(&emulator, &membership_id, &job_id).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected GetProtectedJob 200, got {status} with {queued}"
+        );
+        assert!(
+            queued["protectedJob"].get("statistics").is_none(),
+            "case {label:?}: a job the service is still processing has no duration to report, \
+             got {queued}"
+        );
+
+        // The ending itself: a cancellation ends the processing as it is accepted, so the
+        // response that accepts it already carries the duration.
+        let ended_with = match case.ending {
+            Ending::Cancelled => {
+                let (status, body) = update_job(
+                    &emulator,
+                    &membership_id,
+                    &job_id,
+                    cleanrooms_state::PROTECTED_JOB_STATUS_CANCELLED,
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: expected the cancel to succeed, got {status} with {body}"
+                );
+                let accepted = body["protectedJob"].clone();
+                assert_eq!(
+                    accepted["status"].as_str(),
+                    Some(cleanrooms_state::PROTECTED_JOB_STATUS_CANCELLING),
+                    "case {label:?}: expected the cancelling status, got {accepted}"
+                );
+                Some(reported_duration_millis(label, &accepted))
+            }
+            Ending::Ran => None,
+        };
+
+        owe_transition_now(&emulator, &membership_id, &job_id);
+        let settled =
+            poll_until_status(label, &emulator, &membership_id, &job_id, case.settles_in).await;
+        let reported = reported_duration_millis(label, &settled);
+        assert!(
+            reported >= AGED_BY_MILLIS,
+            "case {label:?}: expected a duration measured from the job's creation, so at least \
+             {AGED_BY_MILLIS} ms, got {reported} in {settled}"
+        );
+        if let Some(ended_with) = ended_with {
+            assert_eq!(
+                reported, ended_with,
+                "case {label:?}: the duration is measured once, so the read must report the \
+                 same {ended_with} ms, got {settled}"
+            );
+        }
+
+        // And it stays put: reading the settled job again reports the same duration.
+        let (status, read_again) = get_job(&emulator, &membership_id, &job_id).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected GetProtectedJob 200, got {status} with {read_again}"
+        );
+        assert_eq!(
+            reported_duration_millis(label, &read_again["protectedJob"]),
+            reported,
+            "case {label:?}: a read must not move the duration, got {read_again}"
+        );
     }
 }
 

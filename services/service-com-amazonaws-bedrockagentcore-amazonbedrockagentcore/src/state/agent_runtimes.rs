@@ -18,7 +18,7 @@
 //! this service's store ([`RuntimeSessionRecord`]) and every read of one goes through the
 //! lookups here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use super::{MAX_COMMAND_FILES, MAX_COMMAND_FILE_BYTES, MAX_COMMAND_TREE_BYTES};
@@ -44,6 +44,38 @@ const RUNTIME_ARN_RESOURCE: &str = "runtime";
 /// invocation inserts under, so without a bound a caller looping on invocations would grow
 /// this process's memory without end.
 pub const MAX_RUNTIME_SESSIONS: usize = 1_000;
+
+/// How many of a session's earlier invocations are re-delivered to rebuild the process state
+/// it keeps ([`RuntimeSessionRecord::delivered_payloads`]), and how many bytes of payload
+/// those deliveries may come to IN ALL.
+///
+/// EMULATOR ceilings: each re-delivery is work this process does inside the next invocation,
+/// so what one invocation may stand on — and what one session may hold between its calls — is
+/// bounded here rather than by how many calls a caller has already made. Neither the memory a
+/// session holds nor the work one invocation does therefore grows with the length of the
+/// session, and the number of sessions is itself bounded ([`MAX_RUNTIME_SESSIONS`]).
+pub const MAX_SESSION_INVOCATION_REPLAYS: usize = 8;
+/// See [`MAX_SESSION_INVOCATION_REPLAYS`].
+pub const MAX_SESSION_INVOCATION_REPLAY_BYTES: usize = 64 * 1024;
+
+/// How many bytes `bytes` bytes come to once base64 has encoded them: four characters per
+/// three bytes, the last group padded.
+fn base64_length(bytes: usize) -> usize {
+    bytes.div_ceil(3).saturating_mul(4)
+}
+
+/// The payload of an invocation as a session KEEPS it for re-delivery
+/// ([`RuntimeSessionRecord::record_delivery`]), and `None` for one larger than the whole
+/// per-session budget ([`MAX_SESSION_INVOCATION_REPLAY_BYTES`]).
+///
+/// The size is read BEFORE anything is encoded, so a caller sending a payload past that budget
+/// costs this process no copy of it at all: a delivery that is not kept is not re-delivered
+/// either, and the process the session keeps is the one the deliveries it DID keep left.
+#[must_use]
+pub fn recordable_delivery(payload: &[u8]) -> Option<String> {
+    (base64_length(payload.len()) <= MAX_SESSION_INVOCATION_REPLAY_BYTES)
+        .then(|| ::aws_smithy_types::base64::encode(payload))
+}
 
 /// How AWS words a runtime call that resolved no endpoint to address: neither the alias the
 /// request asked for nor the agent it asked for it on could be resolved, so the sentence
@@ -277,6 +309,30 @@ pub struct RuntimeSessionRecord {
     /// invoked there, and a file the agent wrote is one a later command finds. No call of
     /// another session can see any of it. Empty for a session nothing has written in.
     pub session_files: BTreeMap<String, String>,
+    /// The DIRECTORIES of that same filesystem, by absolute path.
+    ///
+    /// A filesystem is its directories as well as its files, so a directory one command of the
+    /// session MADE is one the next command of it resolves a path under — which is what makes
+    /// a command that organises its work in directories behave as it does in the container.
+    /// Empty for a session whose calls have made none.
+    pub session_directories: BTreeSet<String>,
+    /// The invocations this session has already DELIVERED to its agent, oldest first, each as
+    /// the base64 payload it carried.
+    ///
+    /// A runtime session keeps the PROCESS its agent runs in until a stop ends it, so what an
+    /// invocation left in that process's memory — a module-level counter, a cache the agent
+    /// built, a client it opened — is what the next invocation of the same session finds. No
+    /// interpreter is held between two calls of this emulator, so the state is rebuilt the way
+    /// the code interpreter rebuilds a session's execution context: the invocations the session
+    /// already served are DELIVERED again, in order, to the same freshly imported module before
+    /// this one is, so the module-level state this invocation finds is the state those
+    /// invocations left ([`super::run_agent`]).
+    ///
+    /// Bounded by [`MAX_SESSION_INVOCATION_REPLAYS`] and
+    /// [`MAX_SESSION_INVOCATION_REPLAY_BYTES`]: the payloads are caller-written and the
+    /// re-delivery is work this process does, so how much of a session's history one
+    /// invocation stands on is decided here, oldest given up first.
+    pub delivered_payloads: Vec<String>,
 }
 
 impl RuntimeSessionRecord {
@@ -296,6 +352,40 @@ impl RuntimeSessionRecord {
             written_at: now,
             stopped_at: None,
             session_files: BTreeMap::new(),
+            session_directories: BTreeSet::new(),
+            delivered_payloads: Vec::new(),
+        }
+    }
+
+    /// Record that this session DELIVERED an invocation carrying `payload` to its agent, so
+    /// the next invocation of the session stands on what this one left in the process's
+    /// memory.
+    ///
+    /// `payload` is one [`recordable_delivery`] has already held to the budget. The oldest
+    /// delivery gives way once the record passes either bound
+    /// ([`MAX_SESSION_INVOCATION_REPLAYS`], [`MAX_SESSION_INVOCATION_REPLAY_BYTES`]), so what
+    /// one session holds — and what one later invocation re-delivers — is proportional to a
+    /// stated ceiling rather than to the number of invocations a caller sent.
+    pub fn record_delivery(&mut self, payload: String) {
+        if payload.len() > MAX_SESSION_INVOCATION_REPLAY_BYTES {
+            // Already too large for the whole budget, so keeping it would evict every other
+            // delivery and still be dropped: the session keeps the process the deliveries it
+            // DID keep left.
+            return;
+        }
+        self.delivered_payloads.push(payload);
+        while self.delivered_payloads.len() > MAX_SESSION_INVOCATION_REPLAYS
+            || self
+                .delivered_payloads
+                .iter()
+                .map(String::len)
+                .sum::<usize>()
+                > MAX_SESSION_INVOCATION_REPLAY_BYTES
+        {
+            if self.delivered_payloads.is_empty() {
+                break;
+            }
+            self.delivered_payloads.remove(0);
         }
     }
 

@@ -97,9 +97,35 @@ pub fn assembled_message(parts: &AssembledParts<'_>) -> Vec<u8> {
         headers: parts.headers,
         text: parts.text,
         html: parts.html,
+        attachments: &attached(parts.attachments),
         composed_at: parts.composed_at,
     })
     .into_bytes()
+}
+
+/// The attachments of a send as the composer carries them: "the List of attachments to include in
+/// your email", each one the MIME part its own members declare.
+///
+/// Nothing is decided here — which file names and media types SES carries at all is settled on the
+/// request ([`super::send_validation::attachments_defect`]) before a message is composed from
+/// them — so this is the one mapping of the modelled shape onto the composer's part.
+fn attached(
+    attachments: &[crate::ops::types::Attachment],
+) -> Vec<::service_com_amazonaws_ses_simpleemailservice::state::composed_message::Attachment<'_>> {
+    use ::service_com_amazonaws_ses_simpleemailservice::state::composed_message as composing;
+
+    attachments
+        .iter()
+        .map(|attachment| composing::Attachment {
+            file_name: attachment.file_name.as_str(),
+            content_type: attachment.content_type.as_deref(),
+            content_disposition: attachment.content_disposition.as_deref(),
+            content_transfer_encoding: attachment.content_transfer_encoding.as_deref(),
+            content_id: attachment.content_id.as_deref(),
+            content_description: attachment.content_description.as_deref(),
+            raw_content: attachment.raw_content.as_slice(),
+        })
+        .collect()
 }
 
 /// The parts ONE message is assembled from ([`assembled_message`]).
@@ -125,6 +151,9 @@ pub struct AssembledParts<'a> {
     pub text: Option<&'a str>,
     /// The HTML body part.
     pub html: Option<&'a str>,
+    /// The files the send asked SES to include in the message, in the order it listed them
+    /// (`Message$Attachments`/`Template$Attachments`), and empty for a send that attached none.
+    pub attachments: &'a [crate::ops::types::Attachment],
     /// The instant the message was composed.
     pub composed_at: ::std::time::SystemTime,
 }

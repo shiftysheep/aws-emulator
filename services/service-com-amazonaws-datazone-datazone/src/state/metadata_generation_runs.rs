@@ -323,25 +323,18 @@ pub fn metadata_generation_run_types(
 pub const UNSUPPORTED_METADATA_GENERATION_TYPE_MESSAGE: &str =
     "Metadata Descriptions Generation is not supported for input asset type";
 
-/// The `ValidationException` message a run whose target asset is owned by another project
-/// is refused with: "Asset must be created and belong to the specified domain and
-/// project" (smithy_query query="doc" shape="StartMetadataGenerationRun").
+/// The `ValidationException` message a run whose target entity belongs to a project other
+/// than the one the request names as the owner is refused with: "Asset must be created and
+/// belong to the specified domain and project" (smithy_query query="doc"
+/// shape="StartMetadataGenerationRun").
 ///
-/// Fixed text around the two values read from the request and the store — the asset
-/// addressed and the project the request named.
-#[must_use]
-pub fn metadata_generation_target_not_owned_message(asset_id: &str, project_id: &str) -> String {
-    format!("Asset {asset_id} is not owned by project {project_id}")
-}
-
-/// The `ValidationException` message a run pinning an asset revision the asset has no
-/// record of is refused with.
-///
-/// Fixed text around the revision and the asset the request named.
-#[must_use]
-pub fn metadata_generation_target_revision_message(revision: &str, asset_id: &str) -> String {
-    format!("revision {revision} is not a revision of asset {asset_id}")
-}
+/// RECORDED behaviour, verbatim, and ENTIRELY fixed text: the service states the relation
+/// that fails — the target is another project's — and what to do about it, and interpolates
+/// nothing, so neither the target's identifier nor the project the request named appears in
+/// it and every cross-project start is refused with exactly this sentence.
+pub const METADATA_GENERATION_TARGET_OTHER_PROJECT_MESSAGE: &str =
+    "Target entity is in a different project from your input project, try start metadata \
+     generation run from the same project which owns the target entity";
 
 /// The `ValidationException` message a cancel of a run that is not in a cancelable status
 /// is refused with: "Runs in SUCCEEDED status cannot be cancelled" (smithy_query

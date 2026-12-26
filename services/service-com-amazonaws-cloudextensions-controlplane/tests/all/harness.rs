@@ -71,9 +71,9 @@ pub async fn call_in(
 /// [`call_in`] for a call that reached the emulator at `host` — the `Host` header a client
 /// configured with that endpoint sends.
 ///
-/// Which host a request STATES is what decides the address this service announces back for
-/// a caller to fetch (`state::announced_documentation_base`), so a suite asserting such an
-/// address drives the host rather than assuming the default one.
+/// A suite that asserts an answer does NOT depend on the endpoint a request reached — a
+/// release's published documentation link, say — drives the host rather than assuming the
+/// default one.
 pub async fn call_reaching(
     router: &MultiServiceRouter,
     region: &str,

@@ -19,10 +19,16 @@
 //! each are stated ONCE: a name one operation refuses and the other admits is the same value
 //! answered two ways.
 //!
-//! Text that states NO VALUE is not judged here at all
-//! ([`super::member_text::states_no_value`]): it names no series, which each operation
-//! answers in its own way — the per-index code for a point that names none, and a selection
-//! of nothing for a query that asks for none — so such text never reaches a constraint.
+//! An INGESTED point's name is judged here whatever text it carries: a name these constraints
+//! admit — one made of blanks included, which the modelled expression finds — is the opaque
+//! series key the point is stored under, and a name they do not admit is that point's own
+//! validation failure. So no value of that member is answered as anything other than what
+//! these constraints say about it.
+//!
+//! A QUERY's own name is where text that states NO VALUE is not judged against them
+//! ([`super::member_text::states_no_value`]): such a query asked for no series rather than
+//! breaking a bound, so it selects nothing like any other query that asks for nothing, and
+//! that text never reaches a constraint.
 
 /// `MetricName`'s modelled `@length` maximum, in CHARACTERS (a Smithy `@length` over a
 /// string counts characters), as `smithy_query(query="shape",shape="MetricName")` reports

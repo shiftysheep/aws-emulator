@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDataProduct
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDataProduct`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDataProduct::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes a stored data product — every recorded revision of it — from its domain in
+//! [`crate::state`], so the next `GetDataProduct` answers `ResourceNotFoundException` and a
+//! second `DeleteDataProduct` on the same identifier does too.
+//!
+//! The documented prerequisites (`smithy_query(query="doc",shape="DeleteDataProduct")`) are
+//! what this handler resolves: "the data product must exist" in a domain that is active —
+//! the liveness rule `GetDataProduct` and `DeleteAsset` reach a domain's contents through —
+//! and the delete addresses the product by the identifier that READS it, so an identifier
+//! this domain stores no product under names nothing to remove. A product this store holds
+//! carries no archived state and no work of its own, so nothing about it is in progress and
+//! there is nothing for the clock to settle: the removal is complete when the call returns
+//! 204. The listing a product was published into is a record of the product as it was at
+//! that instant rather than a part of the product, so it stays, exactly as it does when an
+//! asset is deleted.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +154,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDataProduct` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDataProductErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDataProduct"))
+        let _ = ctx;
+        use crate::state::{now_ms, ResourceKind};
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteDataProductErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteDataProductErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A domain already being deleted is gone as far as its contents go — the same
+        // liveness rule `GetDataProduct` reads a data product through.
+        let domain = store
+            .live_domain_mut(&input.domain_identifier)
+            .ok_or_else(|| {
+                DeleteDataProductErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+
+        // "The data product must exist": a product is stored under the `DataProductId` that
+        // IS the `identifier` addressing it, so the lookup is the one `GetDataProduct`
+        // makes — an identifier that reads a product is the identifier that deletes it, and
+        // no other. Nothing addresses ONE revision of a product here (`DeleteDataProduct`
+        // takes no `revision` member, smithy_query operation="DeleteDataProduct"), so the
+        // whole record goes, revisions and all.
+        if domain.data_products.remove(&input.identifier).is_none() {
+            return Err(DeleteDataProductErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::DataProduct.not_found_message(),
+                },
+            )
+            .into());
+        }
+        Ok(DeleteDataProductOutput {})
     }
 }

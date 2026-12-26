@@ -51,8 +51,16 @@ pub enum Addressed<'destination> {
     LogGroup(&'destination str),
     /// An Amazon Data Firehose delivery stream.
     DeliveryStream(&'destination str),
-    /// An Amazon S3 bucket, whose ARN's resource field IS the bucket's own name.
-    Bucket(&'destination str),
+    /// An Amazon S3 bucket, and the KEY PREFIX inside it the destination addressed.
+    Bucket {
+        /// The bucket Amazon S3 holds, which is the first segment of the ARN's resource
+        /// field.
+        bucket: &'destination str,
+        /// What the ARN named after the bucket, with no separator of its own: the place
+        /// inside the bucket the records are delivered under, empty for a destination
+        /// that named the bucket alone.
+        key_prefix: &'destination str,
+    },
 }
 
 /// What `configured` addresses, or `None` when it names none of the destination kinds
@@ -67,8 +75,11 @@ pub enum Addressed<'destination> {
 /// the one reading of such an ARN this tree shares
 /// ([`::service_common::cloudwatch_logs::log_group_of_arn`], which admits the group on its
 /// own and the group with everything under it); a delivery stream by the
-/// `deliverystream/<name>` resource of a `firehose` ARN; a bucket by an ARN whose resource
-/// field is the bucket's own name and nothing else.
+/// `deliverystream/<name>` resource of a `firehose` ARN; a bucket by the first segment of
+/// the resource field of an `s3` ARN, the rest of which is the KEY PREFIX the records are
+/// delivered under — a bucket destination is addressed by a bucket and, optionally, a place
+/// inside it (`arn:aws:s3:::<bucket>/<key prefix>`), so what follows the bucket is carried
+/// here rather than read as part of a bucket's name.
 pub fn addressed(configured: &str) -> Option<Addressed<'_>> {
     if let Some(log_group) = ::service_common::cloudwatch_logs::log_group_of_arn(configured) {
         return Some(Addressed::LogGroup(log_group));
@@ -77,8 +88,20 @@ pub fn addressed(configured: &str) -> Option<Addressed<'_>> {
         return ::service_common::arn::resource_id_of_type(configured, DELIVERY_STREAM_RESOURCE_TYPE)
             .map(Addressed::DeliveryStream);
     }
-    let bucket = ::service_common::arn::parse_of(configured, S3_VENDOR)?.resource;
-    (!bucket.contains(['/', ':'])).then_some(Addressed::Bucket(bucket))
+    let key_space = ::service_common::arn::parse_of(configured, S3_VENDOR)?.resource;
+    // An Amazon S3 ARN whose resource field separates segments with COLONS addresses
+    // something other than a bucket of objects, which is no destination a log file is
+    // written into.
+    if key_space.contains(':') {
+        return None;
+    }
+    let (bucket, named_prefix) = key_space
+        .split_once('/')
+        .unwrap_or((key_space, ""));
+    // The separators that delimit the prefix belong to the key the delivery composes
+    // rather than to the prefix itself.
+    let key_prefix = named_prefix.trim_matches('/');
+    (!bucket.is_empty()).then_some(Addressed::Bucket { bucket, key_prefix })
 }
 
 /// How many destinations ONE configuration is resolved against at most, which bounds the
@@ -144,7 +167,10 @@ pub async fn is_absent(
         Some(Addressed::DeliveryStream(stream)) => {
             ::service_common::firehose_client::delivery_stream_is_absent(ctx, region, stream).await
         }
-        Some(Addressed::Bucket(bucket)) => {
+        // A destination inside a bucket exists exactly when the BUCKET does: a key prefix
+        // is a place in that bucket's key space, which Amazon S3 holds nothing for until
+        // an object is written there.
+        Some(Addressed::Bucket { bucket, .. }) => {
             ::service_common::s3_client::bucket_is_absent(ctx, region, bucket).await
         }
         None => false,

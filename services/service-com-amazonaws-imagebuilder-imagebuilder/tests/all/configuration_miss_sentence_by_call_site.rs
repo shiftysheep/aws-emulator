@@ -58,18 +58,18 @@ const ACCOUNT: &str = "000000000000";
 /// The sentence the infrastructure configuration's own READ carries. Spelled out here rather
 /// than taken from the
 /// crate, so a reworded refusal fails.
-fn arn_sentence(arn: &str) -> String {
+pub(crate) fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The sentence a call that had to resolve a REQUIRED REFERENCE carries.
-fn kind_sentence(kind: &str, arn: &str) -> String {
+pub(crate) fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
 /// Assert one call was refused as a resource this service does not hold, carrying `expected`, and
 /// answer the message it carried.
-async fn assert_reports_missing(
+pub(crate) async fn assert_reports_missing(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,

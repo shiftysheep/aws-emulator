@@ -246,12 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the transit gateway attachment" (`TransitGatewayAttachmentId`): every
         // attachment kind shares one id space, so an id this account holds no attachment for
-        // names nothing this operation can configure.
+        // names nothing this operation can configure. The sentence is the one THIS operation
+        // was recorded answering — `The transit-gateway-attachment ID '<id>' does not exist`,
+        // naming the kind as the `ResourceType` enum spells it — rather than the transit
+        // gateway family's own `<Resource> <id> was deleted or does not exist.`
         if !store
             .transit_gateway_attachments
             .contains_key(&input.transit_gateway_attachment_id)
         {
-            return Err(state::transit_gateway_attachment_deleted_or_absent(
+            return Err(state::invalid_transit_gateway_attachment_id_not_found(
                 &input.transit_gateway_attachment_id,
             ));
         }

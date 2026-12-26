@@ -266,6 +266,12 @@ async fn output_document(router: &MultiServiceRouter, case: &str, job_arn: &str)
     output_object(router, case, job_arn, insights::STANDARD_OUTPUT_OBJECT).await
 }
 
+/// The key of the custom extraction of the one segment a single-blueprint job produces: its
+/// segment's index, the `custom` element, and the blueprint's own index.
+fn only_custom_object() -> String {
+    insights::custom_output_object(insights::ONLY_SEGMENT_INDEX, 0)
+}
+
 /// The values the matched blueprint's schema was answered with, from the CUSTOM output
 /// object a job wrote: one entry per field the schema asked for, the absent ones null.
 async fn inference_result(
@@ -273,7 +279,7 @@ async fn inference_result(
     case: &str,
     job_arn: &str,
 ) -> Map<String, Value> {
-    output_object(router, case, job_arn, insights::CUSTOM_OUTPUT_OBJECT)
+    output_object(router, case, job_arn, &only_custom_object())
         .await
         .get("inference_result")
         .and_then(Value::as_object)
@@ -283,11 +289,7 @@ async fn inference_result(
 
 /// Whether the job wrote a custom output object at all.
 async fn wrote_custom_output(router: &MultiServiceRouter, job_arn: &str) -> bool {
-    let key = format!(
-        "insights/{}/{}",
-        job_id_of(job_arn),
-        insights::CUSTOM_OUTPUT_OBJECT
-    );
+    let key = format!("insights/{}/{}", job_id_of(job_arn), only_custom_object());
     s3_get(router, &key).await.0 == 200
 }
 
@@ -486,13 +488,7 @@ async fn a_job_writes_the_extraction_it_derived_from_the_document() {
     // The blueprint's fields are extracted from the document's own labelled lines: a field
     // the page carries reports the value the page carries for it, and one it does not
     // carry reports none.
-    let custom = output_object(
-        &router,
-        "the first job",
-        &job_arn,
-        insights::CUSTOM_OUTPUT_OBJECT,
-    )
-    .await;
+    let custom = output_object(&router, "the first job", &job_arn, &only_custom_object()).await;
     let fields = custom
         .get("inference_result")
         .and_then(Value::as_object)
@@ -940,7 +936,7 @@ async fn a_job_can_run_under_a_published_blueprint() {
         format!(
             "s3://{BUCKET}/insights/{}/{}",
             job_id_of(&job_arn),
-            insights::CUSTOM_OUTPUT_OBJECT
+            only_custom_object()
         ),
         "the metadata must name where the custom extraction was written, got {metadata}"
     );

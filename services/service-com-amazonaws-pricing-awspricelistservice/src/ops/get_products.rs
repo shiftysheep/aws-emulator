@@ -377,9 +377,10 @@ mod published_walk {
     //!   a selection one product per page reads exactly the products a single large page
     //!   holds, in the same order, and a token comes back only while products remain
     //!   behind the page;
-    //! * that order is the catalog's: across the sizes of one instance family it opens
-    //!   with the SMALLEST size and climbs, measured by the `vcpu` and `memory` each
-    //!   product publishes for itself;
+    //! * that order is the catalog's: it opens with the SMALLEST instance the selection
+    //!   holds and climbs, whatever family each instance belongs to, measured by the
+    //!   `vcpu` and `memory` each product publishes for itself and by the normalized size
+    //!   the catalog publishes for the size in its name;
     //! * the page continued at ANY boundary of the selection holds exactly the products
     //!   behind that boundary, so a client resuming a walk reads the remainder rather
     //!   than another part of the selection.
@@ -394,6 +395,7 @@ mod published_walk {
     //! (`smithy_query(query="operation",operation="GetProducts")`), so the published
     //! catalog order is what these cases read it against.
 
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use bytes::Bytes;
@@ -730,6 +732,170 @@ mod published_walk {
                 read.len(),
                 published,
                 "case {case}: the published order holds each product of the selection once"
+            );
+        }
+    }
+
+    /// One selection that spans SEVERAL instance families: what a price lookup selects
+    /// when it pins the platform, the Region and the way the hour is bought but not the
+    /// size or the family of the instance.
+    struct Fleet {
+        /// The `instanceFamily` the selection is restricted to — a category several
+        /// families of instances are published in, not one family's name.
+        instance_family: &'static str,
+        region_code: &'static str,
+        operating_system: &'static str,
+        tenancy: &'static str,
+        capacity_status: &'static str,
+    }
+
+    impl Fleet {
+        /// How a case names this selection.
+        fn case(&self) -> String {
+            format!(
+                "{} / {} / {} / {} / {}",
+                self.instance_family,
+                self.region_code,
+                self.operating_system,
+                self.tenancy,
+                self.capacity_status
+            )
+        }
+
+        /// The `GetProducts` request this selection is read with: a published category of
+        /// instances of the current generation, pinned to one Region, platform, tenancy
+        /// and capacity status, so the selection spans the SIZES of every family in that
+        /// category.
+        fn query(&self) -> Value {
+            json!({
+                "ServiceCode": "AmazonEC2",
+                "Filters": [
+                    { "Type": "TERM_MATCH", "Field": "instanceFamily",
+                      "Value": self.instance_family },
+                    { "Type": "TERM_MATCH", "Field": "currentGeneration", "Value": "Yes" },
+                    { "Type": "TERM_MATCH", "Field": "regionCode", "Value": self.region_code },
+                    { "Type": "TERM_MATCH", "Field": "operatingSystem",
+                      "Value": self.operating_system },
+                    { "Type": "TERM_MATCH", "Field": "tenancy", "Value": self.tenancy },
+                    { "Type": "TERM_MATCH", "Field": "capacitystatus",
+                      "Value": self.capacity_status },
+                    { "Type": "TERM_MATCH", "Field": "preInstalledSw", "Value": "NA" },
+                ],
+            })
+        }
+    }
+
+    /// The multi-family selections the published order is read over. The rows differ
+    /// along what the rule generalises over: the published category (and so which
+    /// families, generations and processor vendors the selection holds), the Region —
+    /// one that prices the whole fleet and one that prices the set every Region carries
+    /// — the platform, and how the hour is bought.
+    const FLEETS: &[Fleet] = &[
+        Fleet {
+            instance_family: "General purpose",
+            region_code: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        Fleet {
+            instance_family: "Compute optimized",
+            region_code: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        Fleet {
+            instance_family: "Memory optimized",
+            region_code: "us-east-1",
+            operating_system: "Windows",
+            tenancy: "Dedicated",
+            capacity_status: "UnusedCapacityReservation",
+        },
+        Fleet {
+            instance_family: "General purpose",
+            region_code: "eu-west-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "AllocatedCapacityReservation",
+        },
+    ];
+
+    /// The family part of an instance type's name (`t3` of `t3.nano`).
+    fn family_of(instance_type: &str) -> String {
+        instance_type
+            .split_once('.')
+            .map_or(instance_type, |(family, _size)| family)
+            .to_string()
+    }
+
+    /// Where a compute product sits in the published order: the size of the instance it
+    /// prices, then that instance's own name.
+    fn published_position(instance_type: &str) -> (u64, String) {
+        (
+            crate::state::published_size_hundredths(instance_type),
+            instance_type.to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_selection_spanning_families_is_published_from_its_smallest_instance_up() {
+        let router = router();
+
+        for fleet in FLEETS {
+            let case = fleet.case();
+            let query = fleet.query();
+
+            // Read the selection WHOLE, so what is asserted below is its one published
+            // order rather than a window on it.
+            let mut body = query.clone();
+            body["MaxResults"] = json!(WHOLE_PAGE);
+            let answer = get_products(&router, &body).await;
+            assert!(
+                answer.get("NextToken").is_none(),
+                "case {case}: the selection must fit one page for its whole published \
+                 order to be read here, got {answer}"
+            );
+            let whole = price_list(&answer);
+
+            let published: Vec<(u64, String)> = whole
+                .iter()
+                .map(|text| published_position(&attribute(text, "instanceType")))
+                .collect();
+            let families: BTreeSet<String> = published
+                .iter()
+                .map(|(_, instance_type)| family_of(instance_type))
+                .collect();
+            assert!(
+                families.len() > 1 && published.len() > 3,
+                "case {case}: the selection must span several families and sizes for this \
+                 rule to read, got {} products in {families:?}",
+                published.len()
+            );
+
+            // The selection is published in ONE order: climbing by the size of the
+            // instance each product prices, and between two instances of the same size by
+            // the instance's own name.
+            let mut climbing = published.clone();
+            climbing.sort();
+            assert_eq!(
+                published, climbing,
+                "case {case}: a selection is published smallest instance first, whatever \
+                 family each instance belongs to"
+            );
+
+            // So a bounded page of it opens at the smallest instance the selection holds,
+            // rather than at the smallest of whichever family happens to be published
+            // first.
+            let mut bounded = query.clone();
+            bounded["MaxResults"] = json!(1);
+            let opening = price_list(&get_products(&router, &bounded).await);
+            assert_eq!(
+                opening.first(),
+                whole.first(),
+                "case {case}: the first page opens at the product the published order \
+                 opens at (the {:?} offer)",
+                published.first()
             );
         }
     }

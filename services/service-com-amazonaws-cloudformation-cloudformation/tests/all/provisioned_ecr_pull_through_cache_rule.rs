@@ -248,9 +248,8 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
         }
         // Nothing the declaration did not state is reported: a client reading member presence
         // as "the template set it" is never handed a value it never wrote. `upstreamRegistry`
-        // is in that list for every row, the one that declares it included — that read
-        // answers without the member for every rule, whichever way it was created
-        // (Amazon ECR's own `DescribePullThroughCacheRules`).
+        // is absent from every row, declared or not, because Amazon ECR's own read of a rule
+        // answers its upstream with `upstreamRegistryUrl` and carries that member for no rule.
         for absent in [
             "upstreamRegistry",
             "upstreamRepositoryPrefix",

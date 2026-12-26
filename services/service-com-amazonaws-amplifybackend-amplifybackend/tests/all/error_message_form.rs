@@ -408,7 +408,7 @@ struct NotTheSharedEngine;
 async fn a_failure_on_the_services_own_side_is_worded_the_same_way() {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(NotTheSharedEngine)));
+    router.register_service(EmulatedService::with_engine(Arc::new(NotTheSharedEngine)));
 
     let expected = format!("{ERROR_MESSAGE_PREFIX}{STORE_UNAVAILABLE_SENTENCE}");
     // (case, method, path, body)

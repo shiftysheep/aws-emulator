@@ -180,11 +180,43 @@ pub(crate) async fn given_the_user(
         .await;
     assert_eq!(status, 200, "CreateUser must succeed, got {status}: {body}");
 
+    let (serial_number, seed) = given_a_device(router, account, DEVICE).await;
+
+    let (status, body) = iam_call(
+        router,
+        account,
+        "CreateAccessKey",
+        &[("UserName", USER.to_string())],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateAccessKey must succeed, got {status}: {body}"
+    );
+    let long_term = Signer {
+        access_key_id: member("the user's key", &body, "AccessKeyId"),
+        secret_access_key: member("the user's key", &body, "SecretAccessKey"),
+        session_token: None,
+    };
+    (long_term, serial_number, seed)
+}
+
+/// One virtual MFA device, provisioned through IAM's own `CreateVirtualMFADevice` and enabled
+/// for the user with the two codes it emits: the device's serial number and its base32 seed.
+///
+/// A device of its OWN is what a row presenting a challenge needs: a one-time pass code
+/// authenticates once, so two rows presenting one code would be the replay the token service
+/// refuses rather than the credential the row is about.
+pub(crate) async fn given_a_device(
+    router: &MultiServiceRouter,
+    account: &Signer,
+    device_name: &str,
+) -> (String, String) {
     let (status, body) = iam_call(
         router,
         account,
         "CreateVirtualMFADevice",
-        &[("VirtualMFADeviceName", DEVICE.to_string())],
+        &[("VirtualMFADeviceName", device_name.to_string())],
     )
     .await;
     assert_eq!(
@@ -220,24 +252,7 @@ pub(crate) async fn given_the_user(
         status, 200,
         "EnableMFADevice must succeed, got {status}: {body}"
     );
-
-    let (status, body) = iam_call(
-        router,
-        account,
-        "CreateAccessKey",
-        &[("UserName", USER.to_string())],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "CreateAccessKey must succeed, got {status}: {body}"
-    );
-    let long_term = Signer {
-        access_key_id: member("the user's key", &body, "AccessKeyId"),
-        secret_access_key: member("the user's key", &body, "SecretAccessKey"),
-        session_token: None,
-    };
-    (long_term, serial_number, seed)
+    (serial_number, seed)
 }
 
 /// Write the user's inline document: `iam:GetUser` on that user alone, allowed only `when` the
@@ -359,12 +374,12 @@ async fn the_multi_factor_facts_of_the_credential_decide_an_mfa_gated_read() {
         "the fresh key must resolve to the user it was minted for, got {reported:?}"
     );
 
-    for Row {
+    for (index, Row {
         case,
         presented,
         clause,
         served,
-    } in ROWS
+    }) in ROWS.iter().enumerate()
     {
         given_the_grant(&router, &account, case, &user_arn, *clause).await;
         if *presented == Presented::MfaRoleSession {
@@ -390,6 +405,18 @@ async fn the_multi_factor_facts_of_the_credential_decide_an_mfa_gated_read() {
                 "case {case:?}: PutRolePolicy must succeed, got {status}: {body}"
             );
         }
+        // A one-time pass code authenticates ONCE, so a row that presents a challenge presents
+        // a code of a device enrolled for that row alone: a second row replaying one code
+        // would be the replay the token service refuses rather than the credential class the
+        // row is about.
+        let (serial_number, seed) = if matches!(
+            presented,
+            Presented::MfaSession | Presented::MfaRoleSession
+        ) {
+            given_a_device(&router, &account, &format!("{DEVICE}-{index}")).await
+        } else {
+            (serial_number.clone(), seed.clone())
+        };
         let signer = presented_credential(
             &router,
             &long_term,

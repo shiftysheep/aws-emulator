@@ -2672,6 +2672,191 @@ async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
     }
 }
 
+/// The length this model declares for either ARN member — `jobArn` and
+/// `profileVersionArn` both target `Arn`, `@length(min: 20, max: 2048)`
+/// (`smithy_query(query="closure", operation="GetRevocationStatus")`) — written out here
+/// so the bytes a client reads are pinned independently of the model.
+const ARN_MIN_LENGTH: usize = 20;
+
+/// The other end of that length (see [`ARN_MIN_LENGTH`]).
+const ARN_MAX_LENGTH: usize = 2048;
+
+/// The clause the published length on an ARN member earns: the value as the request
+/// carried it, the member's own path and the requirement it failed.
+fn arn_length_clause(member: &str, value: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The clause the published character class of `platformId` earns — the constraint this
+/// model declares (`@pattern` on `PlatformId`) and the control plane's copy omits.
+fn platform_class_clause(value: &str) -> String {
+    format!(
+        "Value '{value}' at 'platformId' failed to satisfy constraint: Member must satisfy \
+         regular expression pattern: ^[a-zA-Z0-9_-]+$"
+    )
+}
+
+/// RULE: every constraint the ROUTE's published contract declares is judged at the SAME
+/// boundary, so one request's violations of them are stated together in ONE envelope, each
+/// clause where the model declares its member — and that holds whichever endpoint of the
+/// route answers, including for a constraint the answering endpoint's own copy of the model
+/// omits and re-states for itself.
+///
+/// This is the combination the cross-endpoint rows above leave out: a constraint the control
+/// plane's copy OMITS (the `platformId` character class) violated beside one its copy
+/// CARRIES (the `@length` on an ARN), where that copy's boundary walk refuses the carried
+/// constraint before any handler of the route runs.
+///
+/// The rows span what the rule generalises over: WHICH carried constraint is violated beside
+/// the omitted one (each ARN member, each published bound of the length, one past it and far
+/// past it), HOW MANY of them at once, where the clauses fall in the model's member order
+/// (the omitted constraint's member is declared between the two ARNs' and before them), and
+/// the control rows either side — the carried constraint alone, and the omitted constraint
+/// alone.
+#[tokio::test]
+async fn an_omitted_constraint_is_stated_beside_a_carried_one_at_both_endpoints() {
+    let emulator = Emulator::new();
+    let hash = certificate_hash("published-contract");
+    let outside_the_class = "Not.A.Platform";
+
+    let too_short = format!("Member must have length greater than or equal to {ARN_MIN_LENGTH}");
+    let too_long = format!("Member must have length less than or equal to {ARN_MAX_LENGTH}");
+
+    // The ARN values: one character under the published floor, exactly on it, exactly on the
+    // ceiling, one past it and far past it. The ones inside the length are ARN-SHAPED, so
+    // the rules the handler takes decide them; the ones outside it are refused by the
+    // boundary walk whatever they spell.
+    let job_under_the_floor = "a".repeat(ARN_MIN_LENGTH - 1);
+    let profile_under_the_floor = "b".repeat(ARN_MIN_LENGTH - 1);
+    let job_on_the_floor = "c".repeat(ARN_MIN_LENGTH);
+    let job_on_the_ceiling = job_arn_of_length(ARN_MAX_LENGTH);
+    let job_past_the_ceiling = job_arn_of_length(ARN_MAX_LENGTH + 1);
+    let job_far_past_the_ceiling = job_arn_of_length(ARN_MAX_LENGTH * 2);
+    let well_formed_job = job_arn("published-contract");
+    let well_formed_profile = profile_version_arn("published-contract");
+
+    // (case, the platformId, the profileVersionArn, the jobArn, the whole `message` of the
+    // refusal)
+    type Row<'r> = (&'static str, &'r str, &'r str, &'r str, String);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a platformId outside the published class beside a jobArn under the published \
+             floor",
+            outside_the_class,
+            &well_formed_profile,
+            &job_under_the_floor,
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("jobArn", &job_under_the_floor, &too_short),
+            ]),
+        ),
+        (
+            "a platformId outside the published class beside a profileVersionArn under the \
+             published floor",
+            outside_the_class,
+            &profile_under_the_floor,
+            &well_formed_job,
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("profileVersionArn", &profile_under_the_floor, &too_short),
+            ]),
+        ),
+        (
+            "a platformId outside the published class beside both ARNs under the published \
+             floor",
+            outside_the_class,
+            &profile_under_the_floor,
+            &job_under_the_floor,
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("profileVersionArn", &profile_under_the_floor, &too_short),
+                arn_length_clause("jobArn", &job_under_the_floor, &too_short),
+            ]),
+        ),
+        (
+            "a platformId outside the published class beside a jobArn one past the published \
+             ceiling",
+            outside_the_class,
+            &well_formed_profile,
+            &job_past_the_ceiling,
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("jobArn", &job_past_the_ceiling, &too_long),
+            ]),
+        ),
+        (
+            "a platformId outside the published class beside a jobArn far past the published \
+             ceiling",
+            outside_the_class,
+            &well_formed_profile,
+            &job_far_past_the_ceiling,
+            constraint_envelope(&[
+                platform_class_clause(outside_the_class),
+                arn_length_clause("jobArn", &job_far_past_the_ceiling, &too_long),
+            ]),
+        ),
+        (
+            "a platformId outside the published class beside a jobArn exactly on the \
+             published ceiling",
+            outside_the_class,
+            &well_formed_profile,
+            &job_on_the_ceiling,
+            // The ARN is inside the published length, so the class is the only published
+            // constraint broken and its clause stands alone.
+            constraint_envelope(&[platform_class_clause(outside_the_class)]),
+        ),
+        (
+            "a platformId outside the published class beside a jobArn exactly on the \
+             published floor",
+            outside_the_class,
+            &well_formed_profile,
+            &job_on_the_floor,
+            constraint_envelope(&[platform_class_clause(outside_the_class)]),
+        ),
+        (
+            "a jobArn under the published floor beside a platformId the class admits",
+            PLATFORM,
+            &well_formed_profile,
+            &job_under_the_floor,
+            constraint_envelope(&[arn_length_clause(
+                "jobArn",
+                &job_under_the_floor,
+                &too_short,
+            )]),
+        ),
+    ];
+
+    for (case, platform, profile, job, expected) in &rows {
+        let request = params(
+            base_instant(),
+            platform,
+            profile,
+            job,
+            std::slice::from_ref(&hash),
+        );
+        let (status, body) = emulator.get(&request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("ValidationException", expected.as_str()),
+            "case {case:?}: expected the modelled code and {expected:?}, got {body}"
+        );
+
+        let (other_status, other_body) = emulator.get_at_control_plane(&request).await;
+        let (other_code, other_message) = error_of(&other_body, case);
+        assert_eq!(
+            (other_status, other_code.as_str(), other_message.as_str()),
+            (status, code.as_str(), message.as_str()),
+            "case {case:?}: both endpoints of the route must refuse one request alike, got \
+             {other_status} with {other_body}"
+        );
+    }
+}
+
 /// A certificate authority and the leaves it issues, as `rcgen` builds them — real
 /// X.509 material, built by something other than the code under test, so a certificate
 /// identifier the emulator resolves cannot be one this suite handed it.
@@ -2902,6 +3087,755 @@ async fn a_revoked_profiles_certificate_is_reported_at_either_endpoint() {
             other_reported, reported,
             "case {case:?}: both endpoints of the route must report one request alike, got \
              {other_status} with {other_body}"
+        );
+    }
+}
+
+/// Signer is REGIONAL: a revocation is reported only at the region that recorded it, at
+/// either endpoint of the route.
+///
+/// It is read in this crate rather than in the router's own suites because it needs only the
+/// services this crate's own test harness already mounts — this data plane and the control
+/// plane whose records it reads, which is a dependency of this crate — while the router's one
+/// integration-test target links every service crate of the workspace, so a suite that can be
+/// read here costs that binary nothing.
+///
+/// An inline module so the suite keeps its own names: it was written as a file of its own and
+/// is read here as it was written, rather than re-expressed against this file's harness, which
+/// would be a second statement of what it asks.
+///
+/// RULE under test: a revocation AWS Signer recorded belongs to the region whose endpoint
+/// recorded it, so a revocation check answers for the region the request was signed for and
+/// for no other — and the two endpoints of the one `/revocations` route read that one store
+/// the same way.
+///
+/// The rows vary what the rule generalises over: which region recorded the revocation, which
+/// region the read is signed for (its own and each of the others), and which of the two
+/// endpoints answers it. Every region carries a signing profile of the SAME name, so a
+/// cross-region row is answered by a store that does hold a profile under the name the
+/// identifier carries — the answer therefore turns on the record the identifier names, not on
+/// the name being unknown.
+mod regional_scope {
+    use std::sync::Arc;
+
+    use aws_smithy_types::date_time::Format;
+    use aws_smithy_types::DateTime;
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    /// The regions a revocation is recorded in, each a well-formed region label and each the
+    /// region of its own endpoint host and credential scope. Three, so every row has two other
+    /// regions to be asked at rather than one.
+    const REGIONS: [&str; 3] = ["us-east-1", "eu-west-1", "ap-southeast-2"];
+
+    /// AWS Signer's signing name, which is also its CONTROL plane's endpoint prefix: the key
+    /// every revoking call below is signed for.
+    const SIGNER: &str = "signer";
+
+    /// The endpoint prefix of Signer's DATA plane, which publishes the same `/revocations`
+    /// route behind its own endpoint.
+    const DATA_SIGNER: &str = "data-signer";
+
+    /// The signing profile every region creates, inside `ProfileName`'s own pattern
+    /// (`^[a-zA-Z0-9_]{2,}$`). One name in every region, so a read signed for another region
+    /// meets a store that holds that name too.
+    const PROFILE: &str = "release_profile";
+
+    /// A platform AWS Signer publishes that signs through the signing-job workflow
+    /// (`StartSigningJob`) and whose signatures can be revoked, so one profile carries both
+    /// kinds of revocation. The control plane refuses a `platformId` outside its published
+    /// catalog, so this is a published one.
+    const PLATFORM: &str = "AWSLambda-SHA384-ECDSA";
+
+    /// The instant the signature asked about was made, and the instant each profile's
+    /// revocation is made effective from — so the revocation covers that signature.
+    const SIGNED_AT_EPOCH_SECS: i64 = 1_700_000_000;
+
+    /// The status a revoking call answers with: its modelled output is `smithy.api#Unit`, so
+    /// the reply has nothing to report.
+    const NO_CONTENT_STATUS: u16 = 204;
+
+    /// A SigV4 `Authorization` header whose credential scope names `signing_name` in `region`:
+    /// the router resolves which service serves a request from that scope's service field, and
+    /// each endpoint reads the region it answers for from its region field. No signature is
+    /// verified — request authentication is off on this router.
+    fn authorization(signing_name: &str, region: &str) -> String {
+        format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/{signing_name}/\
+             aws4_request, SignedHeaders=host, Signature=not-verified"
+        )
+    }
+
+    /// One restJson1 call at the endpoint `signing_name` names in `region`, as
+    /// `(status, body)`.
+    async fn call(
+        router: &MultiServiceRouter,
+        signing_name: &str,
+        region: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let host = format!("{signing_name}.{region}.amazonaws.com");
+        let payload = match body {
+            Some(value) => bytes::Bytes::from(value.to_string()),
+            None => bytes::Bytes::new(),
+        };
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", &host)
+            .header("authorization", authorization(signing_name, region));
+        if !payload.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(payload)
+            .expect("a well-formed restJson1 request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let answered = response.into_body();
+        let parsed = if answered.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&answered).unwrap_or(Value::Null)
+        };
+        (status, parsed)
+    }
+
+    /// A string member of an answer, so an identifier a case uses is the one the SERVICE
+    /// minted rather than one built here.
+    fn string_member(body: &Value, member: &str, case: &str) -> String {
+        body.get(member)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: the answer must carry {member}, got {body}"))
+            .to_string()
+    }
+
+    /// A certificate identifier, as `certificateHashes` documents one: the subject
+    /// certificate's TBS hash in hex followed by its parent CA's. The digests are taken over
+    /// the labels rather than over certificate bytes, so the value identifies no certificate
+    /// the account holds material for — every read below carries one to prove it is answered
+    /// rather than refused.
+    fn certificate_hash(child: &str, parent: &str) -> String {
+        use sha2::Digest;
+        format!(
+            "{}{}",
+            hex::encode(sha2::Sha384::digest(child.as_bytes())),
+            hex::encode(sha2::Sha384::digest(parent.as_bytes()))
+        )
+    }
+
+    /// One `GET /revocations` request, as the query string the model binds: every member is
+    /// `@required` and `@httpQuery`, and a query carries `:` and `/` unescaped, which is how an
+    /// SDK sends an ARN and an ISO 8601 instant.
+    fn revocations_path(profile_version_arn: &str, job_arn: &str) -> String {
+        let signature_timestamp = DateTime::from_secs(SIGNED_AT_EPOCH_SECS)
+            .fmt(Format::DateTime)
+            .expect("an epoch-based instant renders as date-time");
+        format!(
+            "/revocations?signatureTimestamp={signature_timestamp}&platformId={PLATFORM}\
+             &profileVersionArn={profile_version_arn}&jobArn={job_arn}&certificateHashes={}",
+            certificate_hash("childCert", "parentCert")
+        )
+    }
+
+    /// The `revokedEntities` of a 200 answer.
+    fn revoked_entities(status: u16, body: &Value, case: &str) -> Vec<String> {
+        assert_eq!(
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} with {body}"
+        );
+        body.get("revokedEntities")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!("case {case}: the answer must carry revokedEntities, got {body}")
+            })
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: every revoked entity must be a string, got {body}")
+                    })
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// What one region's control plane recorded: the identifiers of the two revoked entities,
+    /// as that region's own answers reported them.
+    struct Recorded {
+        /// The region whose endpoint recorded them.
+        region: &'static str,
+        /// The revoked signing profile version, by the ARN the control plane minted.
+        profile_version_arn: String,
+        /// The signing job whose signature was revoked, by the ARN of the job id it minted.
+        job_arn: String,
+    }
+
+    /// Create a signing profile in `region`, start a signing job on it, and revoke both — each
+    /// through the control plane's own API at that region's endpoint, the way a client records
+    /// a revocation.
+    async fn record_revocations(router: &MultiServiceRouter, region: &'static str) -> Recorded {
+        let case = format!("recording in {region}");
+        let (status, created) = call(
+            router,
+            SIGNER,
+            region,
+            "PUT",
+            &format!("/signing-profiles/{PROFILE}"),
+            Some(json!({
+                "platformId": PLATFORM,
+                "signingMaterial": {
+                    "certificateArn": format!("arn:aws:acm:{region}:000000000000:certificate/abc"),
+                },
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: creating the signing profile must succeed, got {status} with {created}"
+        );
+        let profile_version = string_member(&created, "profileVersion", &case);
+        let profile_version_arn = string_member(&created, "profileVersionArn", &case);
+        // The ARN the control plane minted names the region that holds the profile, which is
+        // what makes one region's identifier distinguishable from another's.
+        assert!(
+            profile_version_arn.contains(&format!(":{region}:")),
+            "case {case}: the minted profile version ARN must name the region it was created \
+             in, got {profile_version_arn:?}"
+        );
+
+        let (status, started) = call(
+            router,
+            SIGNER,
+            region,
+            "POST",
+            "/signing-jobs",
+            Some(json!({
+                "source": { "s3": { "bucketName": "src", "key": "code.bin", "version": "1" } },
+                "destination": { "s3": { "bucketName": "dst" } },
+                "profileName": PROFILE,
+                "clientRequestToken": format!("token-{region}"),
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: starting the signing job must succeed, got {status} with {started}"
+        );
+        let job_id = string_member(&started, "jobId", &case);
+        let job_arn = engine::emulator_arn("signer", region, &format!("/signing-jobs/{job_id}"));
+
+        let (status, body) = call(
+            router,
+            SIGNER,
+            region,
+            "PUT",
+            &format!("/signing-jobs/{job_id}/revoke"),
+            Some(json!({ "reason": "the signing key was compromised" })),
+        )
+        .await;
+        assert_eq!(
+            status, NO_CONTENT_STATUS,
+            "case {case}: revoking the signature must succeed, got {status} with {body}"
+        );
+
+        let (status, body) = call(
+            router,
+            SIGNER,
+            region,
+            "PUT",
+            &format!("/signing-profiles/{PROFILE}/revoke"),
+            Some(json!({
+                "profileVersion": profile_version,
+                "reason": "the profile's material is no longer trusted",
+                "effectiveTime": SIGNED_AT_EPOCH_SECS,
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, NO_CONTENT_STATUS,
+            "case {case}: revoking the signing profile must succeed, got {status} with {body}"
+        );
+
+        Recorded {
+            region,
+            profile_version_arn,
+            job_arn,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_revocation_is_reported_only_at_the_region_that_recorded_it() {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // These cases exercise operation behaviour, not request signing.
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_signer_wallabyservice::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(
+            service_com_amazonaws_signerdata_signerdataplane::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+
+        let mut recorded: Vec<Recorded> = Vec::with_capacity(REGIONS.len());
+        for region in REGIONS {
+            recorded.push(record_revocations(&router, region).await);
+        }
+
+        for record in &recorded {
+            let path = revocations_path(&record.profile_version_arn, &record.job_arn);
+            for asking in REGIONS {
+                // At the region that recorded them both entities are reported, each by the
+                // identifier the request carried and in the order the input names them; at
+                // every other region the same identifiers name no record that region holds,
+                // so nothing is reported for them.
+                let expected: Vec<String> = if asking == record.region {
+                    vec![record.profile_version_arn.clone(), record.job_arn.clone()]
+                } else {
+                    Vec::new()
+                };
+                // And the two endpoints of the one route read the one store the same way, so
+                // the region a request is answered for does not depend on which of them
+                // serves it.
+                for endpoint in [SIGNER, DATA_SIGNER] {
+                    let case = format!("recorded in {}, read at {endpoint}.{asking}", record.region);
+                    let (status, body) = call(&router, endpoint, asking, "GET", &path, None).await;
+                    let reported = revoked_entities(status, &body, &case);
+                    assert_eq!(
+                        reported, expected,
+                        "case {case}: expected {expected:?}, got {reported:?} ({body})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What makes the revocation records REACHABLE, pinned from both sides — the engine that
+/// carries the service that WRITES them, and the one that does not.
+///
+/// Read in this crate for the reason [`regional_scope`] states: it needs only this data plane
+/// and the control plane whose records it reads, which is a dependency of this crate, while
+/// the router's one integration-test target links every service crate of the workspace.
+///
+/// RULE under test: Signer's DATA plane (`data-signer`) holds no revocation of its own — a
+/// revocation enters this emulator only through the CONTROL plane's `RevokeSigningProfile` /
+/// `RevokeSignature` — so its revocation check may report those records only while the service
+/// that OWNS them is answering on the engine the read runs on. A store of that service
+/// EXISTING on the engine is not that fact: the engine creates a service's store on first
+/// touch, initialising it with `Default`, so a store that exists says nothing about whether
+/// anyone ever mounted its writer. A read that cannot establish the owner is answering
+/// therefore reports that it could not reach the records (the modelled
+/// `InternalServiceErrorException`, HTTP 500), never a 200 saying nothing the request named is
+/// revoked — which on a revocation check is a fail-open answer — and as soon as the owner IS
+/// mounted on that same engine, the same read at the same endpoint reports that owner's
+/// records.
+///
+/// The rows vary what has touched the owner's store when the read arrives (nothing, one plain
+/// accessor touch, a touch after a read was already answered), the request form (its instant,
+/// its identifiers and how many certificate hashes it carries) and how many times the read is
+/// repeated, because none of those may change the answer; the last phase then mounts the owner
+/// on the same engine and asks every one of those requests again.
+mod owner_mounted {
+    use std::sync::Arc;
+
+    use aws_smithy_types::date_time::Format;
+    use aws_smithy_types::DateTime;
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use service_com_amazonaws_signer_wallabyservice::state as signer_control_plane;
+    use service_com_amazonaws_signer_wallabyservice::EmulatedService as SignerControlPlane;
+    use service_com_amazonaws_signerdata_signerdataplane::state::NO_REVOCATION_RECORDS;
+    use service_com_amazonaws_signerdata_signerdataplane::EmulatedService as SignerDataPlane;
+
+    /// The region every request below is signed for, and the one whose resources it addresses.
+    const REGION: &str = "us-east-1";
+
+    /// AWS Signer's signing name, which is also its CONTROL plane's endpoint prefix.
+    const SIGNER: &str = "signer";
+
+    /// The endpoint prefix of Signer's DATA plane, which publishes the same `/revocations`
+    /// route behind its own endpoint.
+    const DATA_SIGNER: &str = "data-signer";
+
+    /// A platform AWS Signer publishes, whose signatures can be revoked: the one the model's
+    /// own `GetRevocationStatus` example carries.
+    const PLATFORM: &str = "Notation-OCI-SHA384-ECDSA";
+
+    /// An ACM certificate ARN for a seeded profile's `signingMaterial`.
+    const CERTIFICATE_ARN: &str = "arn:aws:acm:us-east-1:000000000000:certificate/abc";
+
+    /// The signing profile the last phase records a revocation on, inside `ProfileName`'s own
+    /// pattern (`^[a-zA-Z0-9_]{2,}$`).
+    const PROFILE: &str = "mounted_later";
+
+    /// The epoch second the request forms hang their instants off: the one Signer's own
+    /// `GetRevocationStatus` example carries for `signatureTimestamp`.
+    const SIGNED_AT_EPOCH_SECS: i64 = 1_700_000_000;
+
+    /// One day in seconds, the offset the rows move a request's instant by.
+    const ONE_DAY_SECS: i64 = 86_400;
+
+    /// The status a revoking call answers with: its modelled output is `smithy.api#Unit`, so
+    /// the reply has nothing to report.
+    const NO_CONTENT_STATUS: u16 = 204;
+
+    /// A SigV4 `Authorization` header whose credential scope names `signing_name` in
+    /// [`REGION`]: the router resolves which service serves a request from that scope, and
+    /// each endpoint reads the region it answers for from it. The signature itself is never
+    /// checked — request authentication is off on these routers.
+    fn authorization(signing_name: &str) -> String {
+        format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/\
+             aws4_request, SignedHeaders=host, Signature=abc"
+        )
+    }
+
+    /// One restJson1 call at the endpoint `signing_name` names, as the status, the
+    /// `x-amzn-errortype` the answer names (the header restJson1 resolves an error shape
+    /// from) and the body parsed as JSON (`Null` for an empty body).
+    async fn call(
+        router: &MultiServiceRouter,
+        signing_name: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Option<String>, Value) {
+        let host = format!("{signing_name}.{REGION}.amazonaws.com");
+        let payload = match body {
+            Some(value) => bytes::Bytes::from(value.to_string()),
+            None => bytes::Bytes::new(),
+        };
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", &host)
+            .header("authorization", authorization(signing_name));
+        if !payload.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(payload)
+            .expect("a well-formed restJson1 request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let answered = response.into_body();
+        let parsed = if answered.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&answered).unwrap_or_else(|error| {
+                panic!(
+                    "{method} {path} answered a body that is not JSON ({error}): {:?}",
+                    String::from_utf8_lossy(&answered)
+                )
+            })
+        };
+        (status, error_type, parsed)
+    }
+
+    /// A string member of an answer, so an identifier a case uses is the one the SERVICE
+    /// minted rather than one built here.
+    fn string_member(body: &Value, member: &str, case: &str) -> String {
+        body.get(member)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: the answer must carry {member}, got {body}"))
+            .to_string()
+    }
+
+    /// The error code (`__type`) and message of a modelled error answer.
+    fn error_of(body: &Value, case: &str) -> (String, String) {
+        let code = body
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: an error body must carry __type, got {body}"))
+            // `__type` may be namespaced (`com.amazonaws.signerdata#Name`).
+            .rsplit('#')
+            .next()
+            .expect("a non-empty __type")
+            .to_string();
+        let message = body
+            .get("message")
+            .or_else(|| body.get("Message"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {case}: an error body must carry a message, got {body}")
+            })
+            .to_string();
+        (code, message)
+    }
+
+    /// The `revokedEntities` of a 200 answer.
+    fn revoked_entities(status: u16, body: &Value, case: &str) -> Vec<String> {
+        assert_eq!(
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} with {body}"
+        );
+        body.get("revokedEntities")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!("case {case}: the answer must carry revokedEntities, got {body}")
+            })
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: every revoked entity must be a string, got {body}")
+                    })
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// A well-formed signing-profile version ARN, built the way every emulated service builds
+    /// one of its own ARNs.
+    fn profile_version_arn(name: &str) -> String {
+        engine::emulator_arn("signer", REGION, &format!("/signing-profiles/{name}/v1"))
+    }
+
+    /// A well-formed signing-job ARN.
+    fn job_arn(job_id: &str) -> String {
+        engine::emulator_arn("signer", REGION, &format!("/signing-jobs/{job_id}"))
+    }
+
+    /// A certificate identifier, as `certificateHashes` documents one: the subject
+    /// certificate's TBS hash in hex followed by its parent CA's.
+    fn certificate_hash(name: &str) -> String {
+        use sha2::Digest;
+        format!(
+            "{}{}",
+            hex::encode(sha2::Sha384::digest(name.as_bytes())),
+            hex::encode(sha2::Sha384::digest(format!("{name}-parent").as_bytes()))
+        )
+    }
+
+    /// One `GET /revocations` request, as the query string the model binds: every member is
+    /// `@required` and `@httpQuery`, and a query carries `:` and `/` unescaped, which is how
+    /// an SDK sends an ARN and an ISO 8601 instant.
+    fn revocations_path(
+        signature_timestamp_secs: i64,
+        profile_version: &str,
+        job: &str,
+        certificate_hashes: &[String],
+    ) -> String {
+        let signature_timestamp = DateTime::from_secs(signature_timestamp_secs)
+            .fmt(Format::DateTime)
+            .expect("an epoch-based instant renders as date-time");
+        let mut query = format!(
+            "signatureTimestamp={signature_timestamp}&platformId={PLATFORM}\
+             &profileVersionArn={profile_version}&jobArn={job}"
+        );
+        for hash in certificate_hashes {
+            query.push_str(&format!("&certificateHashes={hash}"));
+        }
+        format!("/revocations?{query}")
+    }
+
+    /// A router carrying ONE service, on an engine the test holds: the data plane's endpoint
+    /// is reachable at every stage of that engine's life, and mounting the control plane
+    /// changes nothing about the router the reads go through.
+    fn router_with_data_plane(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(SignerDataPlane::new(Arc::clone(engine)));
+        router
+    }
+
+    /// RULE: the revocation records a read reports are reachable exactly while the service
+    /// that writes them is mounted on the engine — not when its store merely exists there,
+    /// however it came to exist — so until then the read answers the modelled 500, and from
+    /// then on it reports that service's records.
+    #[tokio::test]
+    async fn signer_revocation_records_are_absent_until_their_writer_is_mounted() {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let data_plane = router_with_data_plane(&engine);
+
+        // (case, how many plain accessor touches the control plane's store has had when the
+        // read arrives, the read's request)
+        let rows: Vec<(&str, usize, String)> = vec![
+            (
+                "no accessor has touched the writer's store",
+                0,
+                revocations_path(
+                    SIGNED_AT_EPOCH_SECS,
+                    &profile_version_arn("mounting_untouched"),
+                    &job_arn("mounting_untouched"),
+                    &[certificate_hash("mounting-a")],
+                ),
+            ),
+            (
+                "the writer's store default-created by one plain accessor touch",
+                1,
+                revocations_path(
+                    SIGNED_AT_EPOCH_SECS - ONE_DAY_SECS,
+                    &profile_version_arn("mounting_touched_once"),
+                    &job_arn("mounting_touched_once"),
+                    &[
+                        certificate_hash("mounting-b"),
+                        certificate_hash("mounting-c"),
+                        certificate_hash("mounting-d"),
+                    ],
+                ),
+            ),
+            (
+                "the writer's store touched again after a read was already answered",
+                2,
+                revocations_path(
+                    SIGNED_AT_EPOCH_SECS + ONE_DAY_SECS,
+                    &profile_version_arn("mounting_touched_again"),
+                    &job_arn("mounting_touched_again"),
+                    &[
+                        certificate_hash("mounting-e"),
+                        certificate_hash("mounting-f"),
+                    ],
+                ),
+            ),
+        ];
+
+        for (case, touches, request) in &rows {
+            // The touches this row stands for. Each one is the plain accessor a cross-service
+            // read must NOT decide on, and each one default-creates the writer's store if it
+            // is not there yet — which is exactly why it cannot answer whether anyone mounted
+            // the service that writes the records.
+            for touch in 0..*touches {
+                assert!(
+                    signer_control_plane::service_state(&*engine).is_some(),
+                    "case {case:?}: touch {touch} of the plain accessor must hand back a store, \
+                     which is why it cannot say whether the writer is mounted"
+                );
+            }
+            assert!(
+                signer_control_plane::mounted_service_state(&*engine).is_none(),
+                "case {case:?}: with the writer never mounted on this engine, its records must \
+                 read as absent whatever has touched its store"
+            );
+
+            // Asked twice, because a read may not bring the records into reach: the second
+            // answer has to be the first one again.
+            for attempt in 1..=2 {
+                let (status, error_type, body) =
+                    call(&data_plane, DATA_SIGNER, "GET", request, None).await;
+                assert_eq!(
+                    status, 500,
+                    "case {case:?} attempt {attempt}: a read that cannot reach the records must \
+                     answer HTTP 500, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_type.as_deref(),
+                    Some("InternalServiceErrorException"),
+                    "case {case:?} attempt {attempt}: expected the modelled \
+                     InternalServiceErrorException, got {error_type:?} with {body}"
+                );
+                let (code, message) = error_of(&body, case);
+                assert_eq!(
+                    code, "InternalServiceErrorException",
+                    "case {case:?} attempt {attempt}: expected the modelled error shape, got {body}"
+                );
+                assert_eq!(
+                    message, NO_REVOCATION_RECORDS,
+                    "case {case:?} attempt {attempt}: the 500 must say the revocation records are \
+                     not on this engine, got {message:?}"
+                );
+                assert!(
+                    body.get("revokedEntities").is_none(),
+                    "case {case:?} attempt {attempt}: a read that could not reach the records must \
+                     report no revokedEntities at all, got {body}"
+                );
+            }
+
+            assert!(
+                signer_control_plane::mounted_service_state(&*engine).is_none(),
+                "case {case:?}: answering the read must not have mounted anything on this engine"
+            );
+        }
+
+        // The writer, mounted on the SAME engine the reads above ran on — the one fact that
+        // was missing. The router the reads go through is not touched: it still carries only
+        // the data plane.
+        let control_plane = {
+            let mut router = MultiServiceRouter::new();
+            router.set_request_authentication(false);
+            router.register_service(SignerControlPlane::new(Arc::clone(&engine)));
+            router
+        };
+        assert!(
+            signer_control_plane::mounted_service_state(&*engine).is_some(),
+            "mounting the service that writes the revocations must make its records reachable"
+        );
+
+        // Every request that could not be answered above now reads those records, which hold
+        // no revocation of the entities those requests name.
+        for (case, _, request) in &rows {
+            let (status, _, body) = call(&data_plane, DATA_SIGNER, "GET", request, None).await;
+            assert_eq!(
+                revoked_entities(status, &body, case),
+                Vec::<String>::new(),
+                "case {case:?}: with the writer mounted, the read must report its records, got \
+                 {body}"
+            );
+        }
+
+        // And a revocation the writer records is reported through that very same data-plane
+        // router: what the read reports are the writer's records, read live.
+        let (status, _, created) = call(
+            &control_plane,
+            SIGNER,
+            "PUT",
+            &format!("/signing-profiles/{PROFILE}"),
+            Some(json!({
+                "platformId": PLATFORM,
+                "signingMaterial": { "certificateArn": CERTIFICATE_ARN },
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "creating the signing profile: got {status} with {created}"
+        );
+        let profile_version = string_member(&created, "profileVersion", "the profile");
+        let version_arn = string_member(&created, "profileVersionArn", "the profile");
+
+        let (status, _, body) = call(
+            &control_plane,
+            SIGNER,
+            "PUT",
+            &format!("/signing-profiles/{PROFILE}/revoke"),
+            Some(json!({
+                "profileVersion": profile_version,
+                "reason": "the profile's material is no longer trusted",
+                "effectiveTime": SIGNED_AT_EPOCH_SECS - ONE_DAY_SECS,
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, NO_CONTENT_STATUS,
+            "revoking the signing profile: got {status} with {body}"
+        );
+
+        let case = "a revocation recorded after the writer was mounted";
+        let request = revocations_path(
+            SIGNED_AT_EPOCH_SECS,
+            &version_arn,
+            &job_arn("mounting_untouched"),
+            &[certificate_hash("mounting-g")],
+        );
+        let (status, _, body) = call(&data_plane, DATA_SIGNER, "GET", &request, None).await;
+        assert_eq!(
+            revoked_entities(status, &body, case),
+            vec![version_arn.clone()],
+            "case {case:?}: the read must report the profile version the writer revoked, got \
+             {body}"
         );
     }
 }

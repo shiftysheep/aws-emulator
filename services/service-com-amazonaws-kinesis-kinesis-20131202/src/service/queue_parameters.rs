@@ -36,21 +36,17 @@
 //! * the QUEUE the request addresses: a `QueueARN` outside the member's own `@length` is refused
 //!   with that length requirement, the value withheld;
 //!
-//! A `QueueARN` the member's own `@pattern` excludes is answered by the OPERATION's own layer where
-//! that layer reads the queue ARN grammar, and by the modelled expression everywhere else — which
-//! of the two is the recorded answer of the operation the value arrived at, and no trait of the
-//! model states it:
-//!
-//! * on the DEAD-LETTER record operations ([`DEAD_LETTER_RECORD_OPERATIONS`]) the grammar is the
-//!   operation's own, so such a value is refused with the part of it the value breaks
-//!   ([`crate::state::queue_arn_value_refusal`]) — the same sentence the handler behind this layer
-//!   states for an ARN the expression ADMITS and no queue can be resolved by
-//!   ([`crate::state::queue_arn_form_refusal`]), so one defect reads alike whichever layer sees
-//!   it — as far as the value can be READ as an ARN of this service naming a resource;
-//! * on the live-queue record operations, and for a value no ARN of this service can be read out
-//!   of, the modelled expression is what the value broke and the refusal keeps the shared
-//!   constraint envelope ([`super::validation`]), which names the member and the expression it had
-//!   to match and nothing of the value.
+//! A `QueueARN` the member's own `@pattern` excludes is answered by this surface's OWN layer too,
+//! for the same reason every other bound of it is: these operations read the queue ARN GRAMMAR and
+//! declare no `ValidationException`, so such a value is refused with the part of that grammar the
+//! value breaks ([`crate::state::queue_arn_value_refusal`]) — the same sentence the handler behind
+//! this layer states for an ARN the expression ADMITS and no queue can be resolved by
+//! ([`crate::state::queue_arn_form_refusal`]). One defect therefore reads alike whichever of the two
+//! layers sees it, and no identifier a caller could not address a queue by is answered with an error
+//! class the operation does not declare. Which of the two layers sees one is no fact of the API: it
+//! is whether the member's published expression happens to exclude the value, and that expression
+//! generalises the grammar rather than stating it (`\S+` admits a resource segment carrying further
+//! separators, `.*` admits anything at all ahead of the resource).
 //!
 //! What is ENFORCED is still the model's and still the framework's: the violations handed here
 //! are the ones that walk found ([`super::stated_refusal`]), so this cannot refuse a request
@@ -123,21 +119,6 @@ const QUEUE_RECORD_OPERATIONS: &[&str] = &[
     "UpdateQueueRecordsVisibility",
 ];
 
-/// The operations of that surface that act on a queue's DEAD-LETTER records, whose own layer reads
-/// the queue ARN grammar where the live-queue ones leave a value the modelled expression excludes
-/// to that expression (the header).
-///
-/// Keyed by [`Operation::NAME`] like the surface itself, and checked against the MODEL by the
-/// tests below — they are exactly the queue record operations whose request shape is the
-/// dead-letter one — so an operation that joins or leaves this family is a test failure rather
-/// than a refusal silently worded by the other layer.
-const DEAD_LETTER_RECORD_OPERATIONS: &[&str] = &[
-    "AcknowledgeDeadLetterQueueRecords",
-    "ReceiveDeadLetterQueueRecords",
-    "RestoreDeadLetterQueueRecords",
-    "UpdateDeadLetterQueueRecordsVisibility",
-];
-
 /// Whether the operation `O` states the parameter errors of this surface INSTEAD of the shared
 /// constraint envelope: whether it is one of the queue record operations
 /// ([`QUEUE_RECORD_OPERATIONS`]).
@@ -161,10 +142,9 @@ pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused>
     if !states_its_own_parameter_errors::<O>() {
         return None;
     }
-    let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&O::NAME);
     let message = violations
         .iter()
-        .find_map(|violation| stated(O::INPUT_SCHEMA, violation, dead_letter))?;
+        .find_map(|violation| stated(O::INPUT_SCHEMA, violation))?;
     Some(Refused {
         code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
         message,
@@ -173,16 +153,12 @@ pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused>
 
 /// The sentence `violation` earns on an input shape of this surface, or `None` when it is about
 /// none of the bounds stated here.
-///
-/// `dead_letter` is whether the operation is one of the DEAD-LETTER family, which decides how much
-/// of the queue ARN grammar its own layer names — the one clause of this module that follows the
-/// OPERATION rather than the surface (the header).
-fn stated(input: &Schema, violation: &Violation, dead_letter: bool) -> Option<String> {
+fn stated(input: &Schema, violation: &Violation) -> Option<String> {
     batch_size(violation)
         .or_else(|| entry_receipt_handle(violation))
         .or_else(|| parameter_range(input, violation))
         .or_else(|| queue_arn_length(violation))
-        .or_else(|| queue_arn_grammar(violation, dead_letter))
+        .or_else(|| queue_arn_grammar(violation))
 }
 
 /// The sentence for a batch entry's `ReceiptHandle` the request supplies no usable value for: the
@@ -231,16 +207,15 @@ fn absent_parameter_refusal(parameter: &str) -> String {
     format!("The request must contain the parameter {parameter}.")
 }
 
-/// The sentence for a `QueueARN` the member's own `@pattern` excludes, on an operation of the
-/// DEAD-LETTER family, whose own parameter layer owns the queue ARN grammar: the part of that
-/// grammar the value breaks, with the value withheld
-/// ([`crate::state::queue_arn_value_refusal`]).
+/// The sentence for a `QueueARN` the member's own `@pattern` excludes: the part of the queue ARN
+/// grammar the value breaks, stated as the requirement it is, in the form that clause's own
+/// sentence takes ([`crate::state::queue_arn_value_refusal`]).
 ///
-/// `None` on the live-queue family, whose layer reads no queue ARN grammar at all, and `None` for
-/// a value no ARN of this service can be read out of: both keep the shared constraint envelope,
-/// which names the member and the expression it had to match.
-fn queue_arn_grammar(violation: &Violation, dead_letter: bool) -> Option<String> {
-    if !dead_letter || violation.path != path::member(QUEUE_ARN) {
+/// `None` for a value that breaks no part of that grammar — one this service could resolve a queue
+/// by in some region — which is left to the handler, the layer that knows the region the request
+/// reached (the header).
+fn queue_arn_grammar(violation: &Violation) -> Option<String> {
+    if violation.path != path::member(QUEUE_ARN) {
         return None;
     }
     if !matches!(violation.kind, ViolationKind::Pattern(_)) {
@@ -271,10 +246,10 @@ fn length_requirement(kind: &ViolationKind) -> Option<String> {
 ///
 /// The member's length is its own bound, so a value that breaks it is answered for that bound
 /// and the value is not echoed: it is the one thing about the request already known to be too
-/// long to quote. A value the member's `@pattern` excludes is answered by
-/// [`queue_arn_grammar`] on the operations whose own layer reads that grammar and keeps the shared
-/// constraint envelope on every other, while an ARN that expression admits and no queue can be
-/// resolved by is answered by the HANDLER ([`crate::state::queue_arn_form_refusal`]).
+/// long to quote. A value the member's `@pattern` excludes is answered by [`queue_arn_grammar`] for
+/// the part of the ARN grammar the value breaks, while an ARN that expression admits and no queue
+/// can be resolved by is answered by the HANDLER ([`crate::state::queue_arn_form_refusal`]) in the
+/// same words.
 fn queue_arn_length(violation: &Violation) -> Option<String> {
     if violation.path != path::member(QUEUE_ARN) {
         return None;

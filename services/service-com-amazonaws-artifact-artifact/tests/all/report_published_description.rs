@@ -132,6 +132,23 @@ const PUBLISHED: &[(&str, &str)] = &[
         ACCESSIBILITY_DESCRIPTION,
     ),
     (
+        // The recorded entry keyed `…/report/report-DqUA3nN9SgiaZDRm:1` carries this class's
+        // published description; the quotation of it is clipped, so the row carries the
+        // class's ASCII-spaced text rather than the no-break spelling one other entry of the
+        // class is published with.
+        "report-DqUA3nN9SgiaZDRm",
+        ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
+        // The recorded entry keyed `…/report/report-CBwlYI1PGW4jKnah:2` discloses this
+        // report's title and series but no description text, so this is the text the catalog
+        // states for the document that id names.
+        "report-CBwlYI1PGW4jKnah",
+        "Certificate letter issued by an independent certification body, with the scope it \
+         covers, attesting that the AWS service management system is certified against the \
+         ISO/IEC 20000-1:2018 standard for information technology service management.",
+    ),
+    (
         "report-ACMviMe3x6fbaA9b",
         "Independent service auditor's examination report on the AWS control environment \
          relevant to a customer's internal control over financial reporting, covering the \

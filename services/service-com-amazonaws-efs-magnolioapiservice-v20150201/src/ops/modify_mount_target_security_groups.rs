@@ -240,17 +240,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's own records are asked AGAIN, because the store moved on while the owner
         // of security groups was being asked: the mount target could have been deleted or
         // have left the state its interface can be changed in.
-        let mut state = state.lock();
-        state.materialize_due_transitions(now);
-        own_record_refusal(&state, &input.mount_target_id)?;
-        let Some(mount_target) = state.mount_targets.get_mut(&input.mount_target_id) else {
-            return Err(mount_target_not_found(&input.mount_target_id));
+        let network_interface_id = {
+            let mut state = state.lock();
+            state.materialize_due_transitions(now);
+            own_record_refusal(&state, &input.mount_target_id)?;
+            let Some(mount_target) = state.mount_targets.get_mut(&input.mount_target_id) else {
+                return Err(mount_target_not_found(&input.mount_target_id));
+            };
+            // "This operation replaces the security groups in effect for the network
+            // interface associated with a mount target, with the SecurityGroups provided in
+            // the request" — so the stored set is the requested one, which is what the
+            // matching read then reports.
+            mount_target.security_groups = security_groups.clone();
+            mount_target.network_interface_id.clone()
         };
-        // "This operation replaces the security groups in effect for the network interface
-        // associated with a mount target, with the SecurityGroups provided in the request\"
-        // — so the stored set is the requested one, which is what the matching read then
-        // reports.
-        mount_target.security_groups = security_groups;
+
+        // The groups are an attribute of the mount target's NETWORK INTERFACE, which is the
+        // other service's resource, so the replacement is applied there too — with this
+        // store's guard released, like every other hop above — and a client that reads the
+        // interface back through its owner sees the set this call put in effect.
+        efs::apply_mount_target_interface_groups(
+            ctx,
+            &region,
+            &network_interface_id,
+            &security_groups,
+        )
+        .await;
         Ok(ModifyMountTargetSecurityGroupsOutput)
     }
 }

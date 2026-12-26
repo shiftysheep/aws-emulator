@@ -12,10 +12,9 @@
 //! The shapes shared by those five operations live here rather than in one
 //! `ops/` file so two of them cannot report one stored terminology by different
 //! rules. For the same reason the text every translate surface answers with
-//! lives in one place too ([`translation`]): no translation model runs in this
-//! emulator, so that text says so and carries the facts of the request and the
-//! terms of the requested terminology that really do translate part of it — and
-//! `Text` and a document of the same text are answered by one rule.
+//! lives in one place too ([`translation`]): one bilingual lexicon and one
+//! scan render every text, so `Text` and a document of the same text are
+//! answered by one rule.
 //!
 //! The service's other resource is the asynchronous batch translation job
 //! `StartTextTranslationJob` submits and `DescribeTextTranslationJob` and
@@ -64,12 +63,21 @@ pub mod translation;
 /// by.
 pub mod lexicon;
 
+/// The bilingual lexicons a translation is read out of, and the lookup over
+/// them.
+pub mod bilingual;
+
+/// The bilingual lexicon for the Western European languages, as one table of
+/// English headwords.
+pub mod western_european;
+
+pub use bilingual::{no_lexicon, Dictionary};
 pub use lexicon::{
     canonical_language, is_supported_language, language_for_detector_code, SUPPORTED_LANGUAGES,
 };
 pub use translation::{
-    emulated_translation, EmulatedTranslation, Transform, EMULATED_TRANSLATION_FLOOR,
-    MAX_MATCH_COMPARISON_BYTES,
+    applied_settings, formality, profanity, Rendered, Transform, BREVITY_ON, FORMALITY_FORMAL,
+    FORMALITY_INFORMAL, MAX_MATCH_COMPARISON_BYTES, PROFANITY_GRAWLIX, PROFANITY_MASK,
 };
 
 use batch_translation::TranslationJob;

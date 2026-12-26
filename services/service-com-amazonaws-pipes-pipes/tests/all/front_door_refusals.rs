@@ -11,8 +11,9 @@
 //!   states for that class, in brackets: the regular expression and the string that did not
 //!   match it for a `@pattern`, the value and both lengths for a `@length` maximum on a
 //!   string, the property counts for one on a map, the bound and the submitted number for a
-//!   `@range` — wherever in the body that member sits, at the top level or nested inside a
-//!   structure;
+//!   `@range`, the submitted value and the whole modelled value set for a member outside the
+//!   set its shape enumerates — wherever in the body that member sits, at the top level or
+//!   nested inside a structure;
 //! * a member carried OUTSIDE the body has no body-schema clause: a `@httpQuery` value that
 //!   is EMPTY where the model requires at least one character never arrives as a parameter
 //!   at all, and the refusal names the member alone;
@@ -30,6 +31,7 @@
 
 use serde_json::{json, Value};
 
+use crate::pipe_bring_up::settled;
 use crate::pipe_lifecycle::{call, create, describe, minimal_body, router, Reply, REGION};
 use crate::pipe_tagging::{encode, pipe_arn, tag};
 use crate::pipe_update::create_body;
@@ -1184,4 +1186,288 @@ async fn a_request_at_the_edge_of_every_constraint_is_accepted() {
         "d".repeat(MAX_DESCRIPTION),
         "the accepted pipe must read back, got {described:?}"
     );
+}
+
+/// The whole value set of each enumerated type a row of the two enum tables below gets
+/// wrong, in the order the type declares its members. Source:
+/// `smithy_query(query="shape",shape="RequestedPipeState,LogLevel,S3OutputFormat,KinesisStreamStartPosition,OnPartialBatchItemFailureStreams,IncludeExecutionDataOption,PipeTargetInvocationType")`
+/// over
+/// `services/service-com-amazonaws-pipes-pipes/smithy-model/com-amazonaws-pipes-pipes.json`.
+const REQUESTED_PIPE_STATE: &[&str] = &["RUNNING", "STOPPED"];
+const LOG_LEVEL: &[&str] = &["OFF", "ERROR", "INFO", "TRACE"];
+const S3_OUTPUT_FORMAT: &[&str] = &["json", "plain", "w3c"];
+const KINESIS_START_POSITION: &[&str] = &["TRIM_HORIZON", "LATEST", "AT_TIMESTAMP"];
+const ON_PARTIAL_BATCH_ITEM_FAILURE: &[&str] = &["AUTOMATIC_BISECT"];
+const INCLUDE_EXECUTION_DATA_OPTION: &[&str] = &["ALL"];
+const TARGET_INVOCATION_TYPE: &[&str] = &["REQUEST_RESPONSE", "FIRE_AND_FORGET"];
+
+/// The message the front door states for a value outside the set its member's shape
+/// enumerates: the value the caller submitted, then every value the model declares, each
+/// double-quoted and joined by a bare comma, inside the brackets every body-schema finding
+/// is carried in.
+fn outside_the_enum(value: &str, permitted: &[&str]) -> String {
+    let quoted: Vec<String> = permitted
+        .iter()
+        .map(|admitted| format!("\"{admitted}\""))
+        .collect();
+    format!(
+        "[instance value (\"{value}\") not found in enum (possible values: [{}])]",
+        quoted.join(",")
+    )
+}
+
+/// One row of the enumerated-member tables: the body a request carries and the value the
+/// finding has to state beside the member's modelled set.
+struct Enumerated {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    source: &'static str,
+    /// The members merged into the request body, carrying the out-of-set value.
+    body: fn() -> Value,
+    value: &'static str,
+    permitted: &'static [&'static str],
+}
+
+/// RULE: a BODY member whose value is outside the set its shape enumerates is refused with
+/// the bracketed finding stating the value the caller submitted and the member's modelled
+/// value set — every value double-quoted, comma-joined and in model order — and not with the
+/// framework's own `validation error detected` sentence.
+///
+/// The rows differ along which enumerated type the member targets and so which set is
+/// stated (two values, three, four, one), along where in the body the member sits (the top
+/// level, one structure down, two down, an element of an enumerated list), along how the
+/// submitted value misses the set (a word the type does not have, a member of the set in the
+/// other case) and along which member of this model carries it.
+#[tokio::test]
+async fn a_body_member_outside_its_enum_states_the_value_and_the_modelled_set() {
+    let rows: Vec<Enumerated> = vec![
+        Enumerated {
+            case: "desiredstate",
+            source: SOURCE_SQS,
+            body: || json!({"DesiredState": "PAUSED"}),
+            value: "PAUSED",
+            permitted: REQUESTED_PIPE_STATE,
+        },
+        Enumerated {
+            // A value the set DOES hold, spelled in the other case: an enumerated type's
+            // membership is exact, so this misses the set too.
+            case: "desiredstatelowercase",
+            source: SOURCE_SQS,
+            body: || json!({"DesiredState": "running"}),
+            value: "running",
+            permitted: REQUESTED_PIPE_STATE,
+        },
+        Enumerated {
+            case: "loglevel",
+            source: SOURCE_SQS,
+            body: || json!({"LogConfiguration": {"Level": "DEBUG"}}),
+            value: "DEBUG",
+            permitted: LOG_LEVEL,
+        },
+        Enumerated {
+            // Two structures down, and a type whose own values are lower case.
+            case: "s3outputformat",
+            source: SOURCE_SQS,
+            body: || {
+                json!({"LogConfiguration": {
+                    "Level": "INFO",
+                    "S3LogDestination": {
+                        "BucketName": "pipe-log-records",
+                        "BucketOwner": "000000000000",
+                        "OutputFormat": "JSON",
+                    },
+                }})
+            },
+            value: "JSON",
+            permitted: S3_OUTPUT_FORMAT,
+        },
+        Enumerated {
+            case: "startingposition",
+            source: SOURCE_KINESIS,
+            body: || {
+                json!({"SourceParameters": {
+                    "KinesisStreamParameters": {"StartingPosition": "AT_SEQUENCE_NUMBER"},
+                }})
+            },
+            value: "AT_SEQUENCE_NUMBER",
+            permitted: KINESIS_START_POSITION,
+        },
+        Enumerated {
+            // A type with ONE value, so the set is stated as the single-entry list it is.
+            case: "partialbatchfailure",
+            source: SOURCE_KINESIS,
+            body: || {
+                json!({"SourceParameters": {"KinesisStreamParameters": {
+                    "StartingPosition": "LATEST",
+                    "OnPartialBatchItemFailure": "BISECT",
+                }}})
+            },
+            value: "BISECT",
+            permitted: ON_PARTIAL_BATCH_ITEM_FAILURE,
+        },
+        Enumerated {
+            // An ELEMENT of an enumerated list: the element breaks the set its own shape
+            // enumerates, and is stated the same way a member's whole value is.
+            case: "includeexecutiondata",
+            source: SOURCE_SQS,
+            body: || {
+                json!({"LogConfiguration": {"Level": "INFO", "IncludeExecutionData": ["PAYLOAD"]}})
+            },
+            value: "PAYLOAD",
+            permitted: INCLUDE_EXECUTION_DATA_OPTION,
+        },
+        Enumerated {
+            case: "invocationtype",
+            source: SOURCE_SQS,
+            body: || json!({"TargetParameters": {"LambdaFunctionParameters": {
+                "InvocationType": "Event",
+            }}}),
+            value: "Event",
+            permitted: TARGET_INVOCATION_TYPE,
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let refused = create(
+            &router,
+            row.case,
+            create_body(row.source, TARGET_LAMBDA, (row.body)()),
+        )
+        .await;
+        assert_refused(
+            row.case,
+            &refused,
+            &outside_the_enum(row.value, row.permitted),
+        );
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: the same finding is stated whichever operation carried the enumerated member, and a
+/// refused request writes nothing — while a value the set DOES hold is accepted and read
+/// back, so the rule is about membership and not about the member being sent.
+///
+/// The rows differ along which member `UpdatePipe` gets wrong and where it sits, and along
+/// how the submitted value misses the set; the accepted half walks every value
+/// `RequestedPipeState` declares.
+#[tokio::test]
+async fn an_enum_finding_is_the_same_whichever_operation_carried_the_member() {
+    let rows: Vec<Enumerated> = vec![
+        Enumerated {
+            case: "updatedesiredstate",
+            source: SOURCE_KINESIS,
+            body: || json!({"DesiredState": "PAUSED"}),
+            value: "PAUSED",
+            permitted: REQUESTED_PIPE_STATE,
+        },
+        Enumerated {
+            case: "updatedesiredstatestopping",
+            source: SOURCE_KINESIS,
+            body: || json!({"DesiredState": "STOPPING"}),
+            value: "STOPPING",
+            permitted: REQUESTED_PIPE_STATE,
+        },
+        Enumerated {
+            case: "updatepartialbatchfailure",
+            source: SOURCE_KINESIS,
+            body: || {
+                json!({"SourceParameters": {"KinesisStreamParameters": {
+                    "OnPartialBatchItemFailure": "MANUAL_BISECT",
+                }}})
+            },
+            value: "MANUAL_BISECT",
+            permitted: ON_PARTIAL_BATCH_ITEM_FAILURE,
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let created = create(
+            &router,
+            row.case,
+            create_body(
+                row.source,
+                TARGET_LAMBDA,
+                json!({"SourceParameters": {
+                    "KinesisStreamParameters": {"StartingPosition": "LATEST"},
+                }}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {:?}: the fixture pipe must be created, got {created:?}",
+            row.case
+        );
+
+        let mut body = (row.body)();
+        body["RoleArn"] = json!(ROLE);
+        let refused = call(
+            &router,
+            "PUT",
+            &format!("/v1/pipes/{}", row.case),
+            Some(body),
+            REGION,
+        )
+        .await;
+        assert_refused(
+            row.case,
+            &refused,
+            &outside_the_enum(row.value, row.permitted),
+        );
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            (described.status, described.string("DesiredState")),
+            (200, "RUNNING".to_string()),
+            "case {:?}: a refused UpdatePipe must leave the pipe where it was, got \
+             {described:?}",
+            row.case
+        );
+    }
+
+    // Every value the set holds is accepted on the same member, over both operations.
+    for state in REQUESTED_PIPE_STATE {
+        let router = router();
+        let name = format!("accepted{}", state.to_lowercase());
+        let created = create(
+            &router,
+            &name,
+            create_body(SOURCE_SQS, TARGET_LAMBDA, json!({"DesiredState": state})),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: {state:?} is a member of the set, so the create must be accepted, \
+             got {created:?}"
+        );
+        // The pipe has to be at rest before another lifecycle call is made of it, and the
+        // move the create owes is the clock's: wait for the pipe to come to rest rather
+        // than for a span to pass.
+        settled(&router, &name, &name).await;
+        let updated = call(
+            &router,
+            "PUT",
+            &format!("/v1/pipes/{name}"),
+            Some(json!({"RoleArn": ROLE, "DesiredState": state})),
+            REGION,
+        )
+        .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {name:?}: {state:?} is a member of the set, so the update must be accepted, \
+             got {updated:?}"
+        );
+        let described = describe(&router, &name).await;
+        assert_eq!(
+            (described.status, described.string("DesiredState")),
+            (200, (*state).to_string()),
+            "case {name:?}: the accepted state must read back, got {described:?}"
+        );
+    }
 }

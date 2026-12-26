@@ -78,7 +78,7 @@ const PUBLISHED_LADDER: [PublishedRow; 12] = [
     PublishedRow {
         case: "the narrowest size, which bursts far above what it sustains",
         instance_type: "m8a.medium",
-        ebs: (315.0, 2_500.0, 10_000.0, 40_000.0),
+        ebs: (325.0, 2_500.0, 10_000.0, 40_000.0),
         attachments: "32",
         attachment_limit: "dedicated",
         network: "Up to 12.5 Gigabit",
@@ -90,7 +90,7 @@ const PUBLISHED_LADDER: [PublishedRow; 12] = [
     PublishedRow {
         case: "the size above it, which takes one interface more",
         instance_type: "m8a.large",
-        ebs: (630.0, 3_600.0, 10_000.0, 40_000.0),
+        ebs: (650.0, 3_600.0, 10_000.0, 40_000.0),
         attachments: "32",
         attachment_limit: "dedicated",
         network: "Up to 12.5 Gigabit",
@@ -184,11 +184,11 @@ const PUBLISHED_LADDER: [PublishedRow; 12] = [
         ena_srd: "true",
     },
     PublishedRow {
-        // The one row whose two bandwidth columns name different figures: its sustained column
-        // names 60,000 Mbps and its maximum column the 40,000 its EBS card reaches.
+        // The widest row of the ladder: the size that holds a whole host carries that host's own
+        // figure in both bandwidth columns, as the bare metal size of the same width does.
         case: "the size that holds the whole host",
         instance_type: "m8a.48xlarge",
-        ebs: (60_000.0, 240_000.0, 40_000.0, 240_000.0),
+        ebs: (60_000.0, 240_000.0, 60_000.0, 240_000.0),
         attachments: "128",
         attachment_limit: "dedicated",
         network: "75 Gigabit",
@@ -216,7 +216,7 @@ const PUBLISHED_LADDER: [PublishedRow; 12] = [
         // which is the other kind of limit — on the same family, at the widest size.
         case: "the bare metal size of a whole host",
         instance_type: "m8a.metal-48xl",
-        ebs: (40_000.0, 240_000.0, 40_000.0, 240_000.0),
+        ebs: (60_000.0, 240_000.0, 60_000.0, 240_000.0),
         attachments: "79",
         attachment_limit: "shared",
         network: "75 Gigabit",
@@ -416,7 +416,12 @@ async fn cores_and_threads_are_the_published_counts() {
     let rows: [(&str, &str, i64, Option<i64>); 6] = [
         ("the narrowest size", "m8a.medium", 1, None),
         ("a size inside one domain", "m8a.2xlarge", 8, None),
-        ("the widest size inside one domain", "m8a.8xlarge", 32, None),
+        (
+            "the narrowest size whose cores sit in domains of their own",
+            "m8a.8xlarge",
+            32,
+            Some(4),
+        ),
         (
             "the first size whose cores are spread over the domains",
             "m8a.12xlarge",

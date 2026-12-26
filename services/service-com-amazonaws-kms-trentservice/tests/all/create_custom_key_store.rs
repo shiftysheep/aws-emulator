@@ -325,8 +325,11 @@ fn seed_external_key_store(
     );
 }
 
-/// A `CreateCustomKeyStore` request for a CloudHSM key store over `cluster_id`.
-fn cloud_hsm_request(name: &str, cluster_id: &str) -> Value {
+/// A `CreateCustomKeyStore` request for a CloudHSM key store over `cluster_id`: every member
+/// such a create carries, each inside what its own shape admits, so a request built on it is
+/// refused only for what the caller varies. Reached by the suites that need a whole CloudHSM
+/// create — this one and `super::refusal_clause_text` — so the fixture lives in one place.
+pub(crate) fn cloud_hsm_request(name: &str, cluster_id: &str) -> Value {
     json!({
         "CustomKeyStoreName": name,
         "CustomKeyStoreType": "AWS_CLOUDHSM",

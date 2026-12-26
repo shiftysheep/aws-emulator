@@ -315,12 +315,11 @@ pub fn announced_at(states: SystemTime, last_modified: SystemTime) -> SystemTime
 
 /// Each policy `document` carries, as `(the policy's own JSON text, the value it parses to)`.
 ///
-/// "The JSON text of the policy" (`ParameterInlinePolicy$PolicyText`) is the text the put
-/// STORED, so each entry's own bytes are carried out of the document rather than rendered
-/// again from the value they parse to: a policy document is an opaque round-trip value — the
-/// caller wrote it, the store keeps it and every read of it answers with it — so nothing about
-/// the spelling it arrived in (the spacing between its members, the order they stand in, the
-/// digits of an instant inside it) is a serializer's to choose.
+/// The text is the entry's OWN bytes, carried out of the stored document rather than rendered
+/// again: it is what names one policy among the several a parameter may carry, so what the
+/// clock acts on ([`parsed_policies`]) and what a read reports ([`super::inline_policies`])
+/// name a policy alike. What a read REPORTS for that policy is [`reported_policy_text`], which
+/// is the policy as the store holds it rather than as the caller spaced it.
 ///
 /// A document that is not a JSON array carries no policy: the put that stored one refused
 /// anything else, so the arms that give up here are backstops.
@@ -345,6 +344,95 @@ pub fn policy_entries(document: Option<&str>) -> Vec<(String, Value)> {
             Some((entry.get().to_string(), parsed))
         })
         .collect()
+}
+
+/// "The JSON text of the policy" (`ParameterInlinePolicy$PolicyText`) a read reports for the
+/// policy whose stored entry parses to `entry`: the policy as Parameter Store HOLDS it — the
+/// type it is of, the generation of the policy document it is written in and the attributes it
+/// configures — rendered as ONE compact JSON object.
+///
+/// What a read answers with is therefore the policy, not the caller's byte stream: the spacing
+/// between the members of the submitted document and the line breaks inside it are no part of
+/// the policy, so they are not reported back, and a document that stated no generation is
+/// reported in the one generation there is ([`super::POLICY_VERSION`]) — the generation its
+/// attributes were read under.
+///
+/// Each attribute states the thing it states IN THE FORM that thing has, and is reported in
+/// that form: an instant is reported as the instant it names ([`reported_timestamp`]), while a
+/// count and the unit beside it are quantities the caller stated and keep the JSON type and the
+/// spelling they arrived in — so what a read reports about what the policy configures is the
+/// policy's own content and never the caller's typography.
+///
+/// `None` for an entry that is no policy object at all, or one stating no type: the put that
+/// stored a document refused anything else, so that arm is a backstop.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-put-parameter-advanced-tier-policy-attribute-refusals` step `task#8`): the expiration
+/// policy an advanced-tier put stored is reported as one compact object carrying `Type`, the
+/// `Version` of the policy document and `Attributes`, and the instant inside it is reported
+/// without the zero sub-second part the put stated it with — the form the service's own
+/// documented example of an expiration policy is written in.
+#[must_use]
+pub fn reported_policy_text(entry: &Value) -> Option<String> {
+    let policy = entry.as_object()?;
+    let policy_type = policy.get("Type").filter(|value| value.is_string())?;
+    // A policy that states its own generation is reported in it; one that states none is
+    // reported in the generation its attributes were read under.
+    let version = policy
+        .get("Version")
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or_else(|| Value::String(super::POLICY_VERSION.to_string()));
+    // "Attributes" is what the policy configures; a policy carrying none configures nothing,
+    // which is reported as the empty attribute map it is.
+    let mut attributes = policy
+        .get("Attributes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    // The time an expiration comes due is an INSTANT, so it is reported as one.
+    if let Some(reported) = attributes
+        .get(super::POLICY_ATTRIBUTE_TIMESTAMP)
+        .and_then(Value::as_str)
+        .and_then(reported_timestamp)
+    {
+        attributes.insert(
+            super::POLICY_ATTRIBUTE_TIMESTAMP.to_string(),
+            Value::String(reported),
+        );
+    }
+    let attributes = Value::Object(attributes);
+    Some(format!(
+        "{{\"Type\":{policy_type},\"Version\":{version},\"Attributes\":{attributes}}}"
+    ))
+}
+
+/// How a read reports the instant a policy attribute STATES: the instant itself, written in
+/// ISO-8601 Extended at UTC, carrying only the sub-second digits the instant really has — so an
+/// instant stated on the second is reported on the second, and one stated with a fraction keeps
+/// it.
+///
+/// A timestamp attribute is a time and not a spelling of one: every form
+/// [`super::is_policy_timestamp`] admits states the same instant, so the one a read reports is
+/// the instant rather than whichever of those forms the put was written in. `None` for text
+/// stating no instant at all, which leaves such an attribute reported as it stands — the put
+/// that stored a policy refused one, so that arm is a backstop.
+fn reported_timestamp(stated: &str) -> Option<String> {
+    Some(policy_instant(stated)?.to_rfc3339_opts(::chrono::SecondsFormat::AutoSi, true))
+}
+
+/// The instant a policy attribute's `stated` text names, by the one reading of a policy instant
+/// this crate has ([`super::is_policy_timestamp`] admits exactly these two forms: one carrying
+/// an offset, which is the form the service documents, and one carrying none, which is read at
+/// UTC).
+fn policy_instant(stated: &str) -> Option<::chrono::DateTime<::chrono::Utc>> {
+    ::chrono::DateTime::parse_from_rfc3339(stated)
+        .map(|at| at.with_timezone(&::chrono::Utc))
+        .or_else(|_| {
+            ::chrono::NaiveDateTime::parse_from_str(stated, "%Y-%m-%dT%H:%M:%S%.f")
+                .map(|at| at.and_utc())
+        })
+        .ok()
 }
 
 /// The policies `document` carries, as `(type, attributes, the policy's own JSON text)`.
@@ -376,13 +464,7 @@ fn timestamp_attribute(attributes: &::serde_json::Map<String, Value>) -> Option<
     let stated = attributes
         .get(super::POLICY_ATTRIBUTE_TIMESTAMP)
         .and_then(Value::as_str)?;
-    let instant = ::chrono::DateTime::parse_from_rfc3339(stated)
-        .map(|at| at.with_timezone(&::chrono::Utc))
-        .or_else(|_| {
-            ::chrono::NaiveDateTime::parse_from_str(stated, "%Y-%m-%dT%H:%M:%S%.f")
-                .map(|at| at.and_utc())
-        })
-        .ok()?;
+    let instant = policy_instant(stated)?;
     let since_epoch = u64::try_from(instant.timestamp()).ok()?;
     Some(SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch))
 }

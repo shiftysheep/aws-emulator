@@ -49,7 +49,7 @@ use crate::schedule_invocation::{
 use crate::wire_harness::{account_id, error_code, error_message};
 
 /// The group a write that names none lands in.
-const DEFAULT_GROUP: &str = "default";
+pub(crate) const DEFAULT_GROUP: &str = "default";
 
 /// The error code and status every write of this service declares for an input it does not
 /// admit (`smithy_query(query="operation", operation="CreateSchedule")`: `ValidationException`,
@@ -66,7 +66,7 @@ const NOT_FOUND_STATUS: u16 = 404;
 /// How far ahead the schedules of the WRITE table state their one occurrence: far enough that
 /// no occurrence falls due while the suite writes and reads them, because what those rows
 /// assert is the write.
-const WRITE_OCCURRENCE_IN: u64 = 3_600;
+pub(crate) const WRITE_OCCURRENCE_IN: u64 = 3_600;
 
 /// How far ahead a DELIVERY row states its one occurrence: enough room for the write, the
 /// refusal and the read that follow it, so the instant is still ahead when the suite starts
@@ -80,13 +80,13 @@ const DELIVERY_PATIENCE: Duration = Duration::from_secs(60);
 /// The condition key a key policy fencing a key to one schedule is written against: the
 /// `kms:EncryptionContext:` family over the one entry this service's cryptographic operations
 /// carry.
-fn schedule_arn_condition_key() -> String {
+pub(crate) fn schedule_arn_condition_key() -> String {
     format!("kms:EncryptionContext:{SCHEDULE_ARN_CONTEXT_KEY}")
 }
 
 /// A schedule's ARN as every reader of this service reports it, which is the value the
 /// encryption context carries and the value a key policy's condition is written against.
-fn schedule_arn(group: &str, name: &str) -> String {
+pub(crate) fn schedule_arn(group: &str, name: &str) -> String {
     format!(
         "arn:aws:scheduler:{REGION}:{}:schedule/{group}/{name}",
         account_id()
@@ -102,7 +102,7 @@ fn account_principal() -> String {
 /// A key policy whose only authority is the account's own — every KMS action, as a client
 /// writes it for a key its own account administers — FENCED by one explicit `Deny` over the
 /// encryption context, which is the shape a client scopes a key to one schedule with.
-fn fenced_key_policy(condition: Value) -> String {
+pub(crate) fn fenced_key_policy(condition: Value) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [
@@ -127,7 +127,11 @@ fn fenced_key_policy(condition: Value) -> String {
 }
 
 /// Mint a key under `policy` through the mounted KMS service and answer its ARN.
-async fn given_key_with_policy(router: &MultiServiceRouter, case: &str, policy: &str) -> String {
+pub(crate) async fn given_key_with_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    policy: &str,
+) -> String {
     let (status, created) = kms(router, REGION, "CreateKey", &json!({ "Policy": policy })).await;
     assert_eq!(
         status, 200,
@@ -141,7 +145,7 @@ async fn given_key_with_policy(router: &MultiServiceRouter, case: &str, policy: 
 
 /// The schedule body a write states: one occurrence `occurrence_in` seconds ahead, the queue
 /// the suite's role may reach, the key the row is about, and the payload the target is handed.
-fn schedule_body(
+pub(crate) fn schedule_body(
     group: &str,
     queue_arn: &str,
     role_arn: &str,
@@ -164,7 +168,7 @@ fn schedule_body(
 /// A role EventBridge Scheduler may assume for a key-encrypted queue target: the permissions
 /// AWS documents for one — the target's own API, and the key the schedule's data is read back
 /// under.
-async fn given_target_role(
+pub(crate) async fn given_target_role(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -248,7 +252,7 @@ fn rows() -> Vec<Row> {
 
 /// What one write of the table answered, asserted against what the row's fence admits — and,
 /// for a refused write, that the schedule it named exists nowhere afterwards.
-async fn assert_write(
+pub(crate) async fn assert_write(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,

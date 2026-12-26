@@ -22,7 +22,10 @@
 //! query reach it through the register they ask for every resource name of a VPC
 //! ([`::service_common::vpc_resource_names`]), which this module records this store in when the
 //! service is mounted ([`register_as_the_vpc_endpoint_names`]) instead of either side holding a
-//! copy of the endpoints, their names or their interfaces' addresses.
+//! copy of the endpoints, their names or their interfaces' addresses. That register entry is
+//! this store's whole answer for a name asked inside a VPC, so it carries the OTHER name this
+//! store answers there beside the endpoints': the Amazon-provided private hostname of an instance
+//! of the VPC ([`super::vpc_instance_name_address`]).
 //!
 //! LOCK ORDER: the register is asked with no guard of the carrying component held, and this
 //! reading takes only this service's own store and releases it before answering.
@@ -152,13 +155,21 @@ impl VpcResourceNames for VpcEndpointNames {
         // register carries the IPv4 ones — so an endpoint reached over IPv6 alone answers a name
         // that EXISTS carrying no address of the family this register reports, rather than looking
         // like a name nothing publishes.
-        let addresses = vpc_endpoint_name_addresses(&store, vpc_id, name)?;
-        Some(InVpcNameAnswer::Addresses(
-            addresses
-                .iter()
-                .filter_map(|address| address.parse::<Ipv4Addr>().ok())
-                .collect(),
-        ))
+        if let Some(addresses) = vpc_endpoint_name_addresses(&store, vpc_id, name) {
+            return Some(InVpcNameAnswer::Addresses(
+                addresses
+                    .iter()
+                    .filter_map(|address| address.parse::<Ipv4Addr>().ok())
+                    .collect(),
+            ));
+        }
+        // The other name this store answers inside a VPC: the AMAZON-PROVIDED PRIVATE HOSTNAME of
+        // an instance of that VPC, which "the Amazon-provided DNS server resolves"
+        // (`Instance$PrivateDnsName`) with the instance's own private IPv4 address — the one
+        // reading of that name ([`vpc_instance_name_address`]), so a resolver answers the very
+        // name `DescribeInstances` reports, whichever hostname type gave the instance its name.
+        vpc_instance_name_address(&store, vpc_id, name)
+            .map(|address| InVpcNameAnswer::Addresses(vec![address]))
     }
 }
 

@@ -105,7 +105,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     get_snapshot_block: RequiresMembers<GetSnapshotBlock<Eng>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -113,7 +113,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// The three guarded operations are constructed from the SAME shared engine, so a
     /// request served through one of them reads and writes the one store every other
     /// operation of this service uses.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             complete_snapshot: RequiresMembers::new(

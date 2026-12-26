@@ -187,6 +187,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // A JOB is taggable too, and a job lives in the SHARED jobs store every creator of
+        // one records it in, so the tag plane is handed both stores
+        // ([`crate::state::TaggedResource::tag_set_mut`]).
+        let Some(jobs) = crate::state::job_store(&*self.engine) else {
+            return Err(ListTagsForResourceErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+            .into());
+        };
 
         // The resource's own tag set, reached through the ONE accessor the tagging
         // writes use, and nothing here writes through it: a read leaves the record
@@ -201,8 +212,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account does not hold reports the same empty set a resource carrying no tag
         // does.
         let mut store = state.lock();
+        let mut registry = jobs.lock();
         let tags = resource
-            .tag_set_mut(&mut store)
+            .tag_set_mut(&mut store, &mut registry)
             .map(|tags| tags.tags())
             .unwrap_or_default();
 

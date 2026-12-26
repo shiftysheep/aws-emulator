@@ -6,9 +6,10 @@
 //! RULE under test. A mapper segment is reported BY the network construct it was translated
 //! from and by the artifact the run wrote for it: its `name` is that construct's name joined
 //! to the block the construct covers, its `description` is what it was generated using, its
-//! `outputS3Configuration` is where the object store took the artifact and its `checksum` is
-//! the SHA-256 of the bytes stored there — so a client following the documented flow fetches
-//! the artifact from that location and verifies it against that hash. A segment of a plan
+//! `outputS3Configuration` is where the object store took the artifact — the S3 location the
+//! definition names for the migration's output — and its `checksum` is the SHA-256 of the
+//! bytes stored there, so a client following the documented flow fetches the artifact from
+//! that location and verifies it against that hash. A segment of a plan
 //! with no cross-account target names no `targetAccount` at all. A run whose artifact no
 //! object store took claims neither a location nor a hash of one, and still translates the
 //! segment.
@@ -30,8 +31,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use crate::application_lifecycle::EMULATOR_ACCOUNT;
-use crate::inventory_import::{Imports, BUCKET, REGION};
-use service_com_amazonaws_mgn_applicationmigrationservice::state::mapper_segment_artifact_bucket;
+use crate::inventory_import::{Imports, BUCKET};
 
 /// The modelled `http.uri` of each operation this suite drives
 /// (`smithy_query(query="operation",operation="…")`), without the leading slash the harness
@@ -268,9 +268,9 @@ async fn a_mapped_segment_reports_its_construct_and_the_artifact_that_was_stored
         let emulator = Imports::new().await;
         let request = definition_request("mapper-artifact-plan", exports, mappings);
         let (definition_id, execution_id) = mapped_run(&emulator, case, &request).await;
-        // The bucket this service holds its segment artifacts in, which the run creates in
-        // the object store the first time it has one to store.
-        let artifact_bucket = mapper_segment_artifact_bucket(EMULATOR_ACCOUNT, REGION);
+        // The S3 location the definition names for the migration's output, which is where
+        // the run writes the artifact of every segment it translates.
+        let artifact_bucket = BUCKET.to_string();
 
         let listed = segments(&emulator, case, &definition_id, &execution_id).await;
         assert_eq!(
@@ -306,8 +306,8 @@ async fn a_mapped_segment_reports_its_construct_and_the_artifact_that_was_stored
                     location["s3BucketOwner"].as_str(),
                 ),
                 (Some(artifact_bucket.as_str()), Some(EMULATOR_ACCOUNT)),
-                "case {case:?}: the artifact location must name the bucket this service \
-                 holds its segment artifacts in and its owner, got {item:?}"
+                "case {case:?}: the artifact location must name the bucket the definition \
+                 names for the migration's output and its owner, got {item:?}"
             );
             let key = member(case, location, "s3Key").to_string();
 
@@ -359,14 +359,14 @@ async fn a_mapped_segment_reports_its_construct_and_the_artifact_that_was_stored
             );
         }
 
-        // The bucket the DEFINITION names is the caller's: this stage's artifacts are not
-        // written into it, so a caller that empties what it put there can remove it.
+        // The bucket the DEFINITION names for the migration's output is where the artifact
+        // was written, so the object the listing points at is served out of that bucket.
         let artifact_key = member(case, &listed[0]["outputS3Configuration"], "s3Key").to_string();
         let (status, served) = emulator.object(&artifact_key).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: the bucket the definition names must hold no artifact of this \
-             service's, got {status} with {served:?}"
+            status, 200,
+            "case {case:?}: the bucket the definition names must hold the artifact this run \
+             wrote, got {status} with {served:?}"
         );
     }
 }

@@ -104,9 +104,8 @@ fn merge_request(
     Value::Object(request)
 }
 
-/// Register a developer-authenticated user of `pool_id` through the operation that writes
-/// the mappings — the first identifier mints the identity, carrying the federated logins
-/// beside it, and the rest register under the identity it minted — and answer its
+/// Register a developer-authenticated user of `pool_id` through the operations that write
+/// the mappings ([`user_in`], in this test target's default Region) and answer its
 /// `IdentityId`. `pub(crate)` so a sibling suite in this test target registers a developer
 /// user the same way rather than keeping a second copy of this.
 pub(crate) async fn user(
@@ -127,8 +126,18 @@ pub(crate) async fn user(
     .await
 }
 
-/// [`user`], registered through calls signed for `region` — for a suite whose rule is about
-/// the region the pool lives in. `pub(crate)` for the same reason.
+/// Register a developer-authenticated user of `pool_id` through the operations that write the
+/// mappings, with the calls signed for `region`: the first identifier mints the identity,
+/// carrying the federated logins beside it, and each FURTHER identifier is registered against
+/// that identity in the pool's own login index.
+///
+/// The mint is no path to the second of them: it registers ONE developer user per identity per
+/// developer provider, so an identity that already holds one takes another only through the
+/// join of the two identities their registrations stand for
+/// ([`crate::identity_pool_flow::Emulator::register_developer_user_identifier`], which leaves
+/// that state directly). `pub(crate)` so a
+/// sibling suite in this test target registers a developer user the same way rather than
+/// keeping a second copy of this.
 pub(crate) async fn user_in(
     emulator: &Emulator,
     region: &str,
@@ -151,22 +160,11 @@ pub(crate) async fn user_in(
         .expect("GetOpenIdTokenForDeveloperIdentity returns an IdentityId")
         .to_string();
     for identifier in &identifiers[1..] {
-        let linked = emulator
-            .ok_in(
-                region,
-                "GetOpenIdTokenForDeveloperIdentity",
-                &token_request(
-                    pool_id,
-                    &[(developer_provider, identifier)],
-                    Some(&identity_id),
-                    None,
-                ),
-            )
-            .await;
-        assert_eq!(
-            linked["IdentityId"],
-            json!(identity_id),
-            "{identifier:?} must register under the identity the call named, got {linked}"
+        emulator.register_developer_user_identifier(
+            pool_id,
+            developer_provider,
+            identifier,
+            &identity_id,
         );
     }
     identity_id

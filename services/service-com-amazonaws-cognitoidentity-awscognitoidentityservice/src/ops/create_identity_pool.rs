@@ -256,6 +256,8 @@ fn refuse_configuration(input: &CreateIdentityPoolInput) -> Result<(), CreateIde
             .cognito_identity_providers
             .as_ref()
             .map_or(0, Vec::len),
+        saml_provider_arns: input.saml_provider_ar_ns.as_deref(),
+        open_id_connect_provider_arns: input.open_id_connect_provider_ar_ns.as_deref(),
     };
     match configuration.refusal() {
         None => Ok(()),
@@ -273,6 +275,14 @@ fn refuse_configuration(input: &CreateIdentityPoolInput) -> Result<(), CreateIde
         Some(crate::state::pool_configuration::ConfigurationRefusal::LimitExceeded(message)) => {
             Err(
                 CreateIdentityPoolErrorModeled::LimitExceededException(LimitExceededException {
+                    message: Some(message),
+                })
+                .into(),
+            )
+        }
+        Some(crate::state::pool_configuration::ConfigurationRefusal::NotAuthorized(message)) => {
+            Err(
+                CreateIdentityPoolErrorModeled::NotAuthorizedException(NotAuthorizedException {
                     message: Some(message),
                 })
                 .into(),

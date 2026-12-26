@@ -93,15 +93,18 @@ async fn a_deleting_table_outlasts_the_callers_own_requests() {
 }
 
 /// The other transitional statuses a table can be in, over the same rule: a
-/// `DeleteTable` inside the span of a transition already in flight is a conflict with
-/// the work the clock still owes, and it leaves the table exactly where it was.
+/// `DeleteTable` inside the span of a CHANGE already in flight is a conflict with the work
+/// the clock still owes, and it leaves the table exactly where it was — while the span a
+/// table's own CREATION is still owed in is no conflict for a delete at all, because the
+/// delete discards the table rather than changing it
+/// (`tests/all/delete_table_admits_a_table_being_created.rs` holds that rule).
 ///
 /// `table_control_plane.rs` pins the `DELETING` case and `table_items.rs` the `CREATING`
 /// one; the row here that neither covers is `UPDATING` — a capacity move in flight —
 /// and the table spans all three so the rule is stated once over the whole class rather
 /// than per status.
 #[tokio::test]
-async fn a_delete_inside_any_transition_conflicts_and_changes_nothing() {
+async fn a_delete_inside_a_change_in_flight_conflicts_and_changes_nothing() {
     /// Which call puts the table into the transition a row is about.
     #[derive(Debug, Clone, Copy)]
     enum Starts {
@@ -165,15 +168,33 @@ async fn a_delete_inside_any_transition_conflicts_and_changes_nothing() {
         );
 
         let (status, body) = call(&router, "DeleteTable", json!({"TableName": name})).await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "ResourceInUseException"),
-            "case {case}: a delete inside the span is refused as a conflict, got {status} \
-             with {body}"
-        );
+        match starts {
+            // A creation still owed is no conflict for a delete: it is served, and the
+            // table it discarded goes.
+            Starts::Create => {
+                assert_eq!(
+                    (status, body["TableDescription"]["TableStatus"].clone()),
+                    (200, json!("DELETING")),
+                    "case {case}: a delete inside the span is served, got {status} with {body}"
+                );
+                let gone = table_when_gone(&router, case, name).await;
+                assert_eq!(
+                    error_code(&gone).as_str(),
+                    "ResourceNotFoundException",
+                    "case {case}: the accepted delete released the name, got {gone}"
+                );
+                continue;
+            }
+            Starts::CapacityMove | Starts::Delete => assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ResourceInUseException"),
+                "case {case}: a delete inside the span is refused as a conflict, got {status} \
+                 with {body}"
+            ),
+        }
         // The refusal changed nothing: the transition the starting call opened is still the
-        // one the clock settles, and the reader reports the status it holds — so for a create
-        // and a capacity move the table is still THERE in the transient status it was left
+        // one the clock settles, and the reader reports the status it holds — so for a
+        // capacity move the table is still THERE in the transient status it was left
         // in, and for a delete the refused retry left the accepted removal to complete, which
         // is the not-found a completed delete is observed by.
         match starts {

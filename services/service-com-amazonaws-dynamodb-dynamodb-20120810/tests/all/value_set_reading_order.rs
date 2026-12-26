@@ -344,7 +344,7 @@ async fn the_combining_member_is_read_behind_the_report_members_and_ahead_of_the
     let both = validation_envelope(&[
         capacity("Y"),
         "Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, \
-         UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]"
+         UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"
             .to_string(),
     ]);
     assert_eq!(

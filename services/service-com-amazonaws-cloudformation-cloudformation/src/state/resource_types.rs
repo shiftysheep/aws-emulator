@@ -768,6 +768,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // back from the service that is supposed to own it.)
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
+    // The same API's EARLIER namespace, which CloudFormation publishes a CONNECTION type of its
+    // own under: a connection declared there is created at that endpoint
+    // (`super::provisioner::codestarconnections_resources`), which holds its own resources. (That
+    // namespace's other published types have no entry yet, for the reason the renamed namespace's
+    // have none.)
+    crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION,
     // AWS CodeDeploy
     "AWS::CodeDeploy::Application",
     "AWS::CodeDeploy::DeploymentConfig",
@@ -1797,6 +1803,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon Timestream
     "AWS::Timestream::Database",
     "AWS::Timestream::Table",
+    // Amazon Transcribe. The custom vocabulary, the medical custom vocabulary, the vocabulary
+    // filter and the Call Analytics category are each created in the owning service
+    // (`super::provisioner::transcribe_resources`), through that service's own
+    // `CreateVocabulary`, `CreateMedicalVocabulary`, `CreateVocabularyFilter` and
+    // `CreateCallAnalyticsCategory`, and removed by its matching `Delete…`; every type name
+    // lives beside those arms.
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER,
     // AWS Transfer Family
     "AWS::Transfer::Agreement",
     "AWS::Transfer::Certificate",

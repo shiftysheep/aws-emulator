@@ -441,7 +441,7 @@ impl ComAmazonawsEc2Amazonec2State {
                     let Some(trace) = self.trace_network_insights_path(&candidate, region) else {
                         continue;
                     };
-                    if !trace.network_path_found {
+                    if trace.network_path_found != Some(true) {
                         continue;
                     }
                     outcome.findings.push(AccessScopeAnalysisFinding {

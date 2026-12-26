@@ -189,9 +189,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         domain.settle_status(now);
         let domain_status = domain.status.clone();
         let domain_arn = domain.arn.clone();
-        // The space is served under its domain's Studio host, so its address is resolved
-        // once here, on the write path, from the domain's own.
-        let url = crate::state::studio_space_url(&domain.url, &input.space_name);
         // The defaults "that apply to spaces created within a domain", read while the domain
         // is resolved so the storage the space is provisioned with can be settled below.
         let default_space_settings = domain.default_space_settings.clone();
@@ -230,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::user_profile_not_found(owner),
                 ));
             };
-            owner_user_settings = Some(owner_profile.user_settings.clone());
+            owner_user_settings = owner_profile.user_settings.clone();
         }
 
         // The store is bounded, so a caller creating space after space cannot grow it
@@ -286,7 +283,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
                 ownership_settings: input.ownership_settings,
                 space_sharing_settings: input.space_sharing_settings,
-                url,
                 tags: input.tags.unwrap_or_default(),
                 // A space comes up `Pending`, and the move out of it is the clock's: the
                 // Studio landing this space publishes serves nothing while it is not

@@ -188,6 +188,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The read the TARGET's side of an integration is waited out on: the one
+        // this request NAMES, if it is still being established, is reported from
+        // the state it comes up in (see [`st::await_provisioned`]).
+        st::await_provisioned(
+            &*self.engine,
+            &state,
+            st::Provisioning::Integration,
+            input.integration_arn.as_deref(),
+        )
+        .await;
+
         let mut store = state.lock();
         // The only write a read makes: the `creating` / `modifying` ->
         // `active` transitions the clock already owes.

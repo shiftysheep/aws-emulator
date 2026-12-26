@@ -268,6 +268,12 @@ pub use image_digest::{
     materialise_training_specification, registry_image_digest, resolved_image_digest,
 };
 
+/// The SERVED REGISTRY PATH slice: the registry path a container image a client is meant to
+/// PULL is reported at — an address this emulator answers the registry holding it at.
+/// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
+pub mod served_registry_path;
+pub use served_registry_path::served_image_path;
+
 /// The AWS-PUBLISHED CONTAINER REGISTRY slice: the Amazon ECR registries AWS itself publishes
 /// SageMaker's algorithm, framework and deep-learning containers from, by Region. Re-exported
 /// below, so a handler names them as `crate::state::…` like every other slice.

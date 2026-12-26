@@ -117,7 +117,11 @@ pub(crate) async fn poll_until_terminal(
 
 /// Create `collaboration`, join it with `membership_body` (its `collaborationIdentifier`
 /// and `queryLogStatus` are filled in here) and return the stored `Membership`.
-async fn join(emulator: &Emulator, collaboration: Value, membership_body: Value) -> Value {
+pub(crate) async fn join(
+    emulator: &Emulator,
+    collaboration: Value,
+    membership_body: Value,
+) -> Value {
     let (status, created) = emulator.create_collaboration(collaboration).await;
     assert_eq!(
         status, 200,
@@ -162,8 +166,9 @@ fn analysis_template_arn(membership_id: &str) -> String {
     )
 }
 
-/// The protected query without the two members the clock moves, so a round-trip
-/// comparison is not a race against the owed transition.
+/// The protected query without the members the clock moves, so a round-trip comparison is
+/// not a race against the owed transition: the status, what the run it owed ended with,
+/// and the duration the query occupied once it stopped being processed.
 pub(crate) fn without_settled_members(query: &Value) -> Value {
     let mut copy = query.clone();
     let members = copy
@@ -171,7 +176,17 @@ pub(crate) fn without_settled_members(query: &Value) -> Value {
         .unwrap_or_else(|| panic!("a protected query is a JSON object, got {query}"));
     members.remove("status");
     members.remove("error");
+    members.remove("statistics");
     copy
+}
+
+/// The milliseconds `query` reports as the duration it occupied, as a settled query must.
+pub(crate) fn total_duration_in_millis(case: &str, query: &Value) -> i64 {
+    query["statistics"]["totalDurationInMillis"]
+        .as_i64()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected statistics.totalDurationInMillis, got {query}")
+        })
 }
 
 /// Every state a stored protected query may legally be in: SUBMITTED with no error
@@ -202,8 +217,14 @@ fn assert_legal_state(case: &str, query: &Value) {
                 query["error"]
             );
             assert!(
-                query.get("result").is_none() && query.get("statistics").is_none(),
-                "case {case:?}: a query that never ran reports no result and no statistics, got {query}"
+                query.get("result").is_none(),
+                "case {case:?}: a query the engine refused computed no result, got {query}"
+            );
+            // The query still STOPPED being processed, so the duration it occupied is
+            // reported.
+            assert!(
+                total_duration_in_millis(case, query) > 0,
+                "case {case:?}: a settled query reports the duration it occupied, got {query}"
             );
         }
         other => panic!("case {case:?}: unexpected protected query status {other:?} in {query}"),
@@ -367,6 +388,9 @@ fn query_cases() -> Vec<QueryCase> {
                             "resultFormat": "PARQUET",
                             "bucket": "membership-default-results",
                             "keyPrefix": expected_key_prefix(membership, None),
+                            // The default a configuration that does not ask for
+                            // single-file output is written under.
+                            "singleFileOutput": cleanrooms_state::DEFAULT_SINGLE_FILE_OUTPUT,
                         },
                     },
                 }),
@@ -436,6 +460,7 @@ fn query_cases() -> Vec<QueryCase> {
                                         "resultFormat": "PARQUET",
                                         "bucket": "distributed-results",
                                         "keyPrefix": expected_key_prefix(membership, None),
+                                        "singleFileOutput": cleanrooms_state::DEFAULT_SINGLE_FILE_OUTPUT,
                                     },
                                 },
                                 { "member": { "accountId": account_id() } },
@@ -474,6 +499,7 @@ fn query_cases() -> Vec<QueryCase> {
                             "resultFormat": "CSV",
                             "bucket": "per-query-results",
                             "keyPrefix": expected_key_prefix(membership, None),
+                            "singleFileOutput": cleanrooms_state::DEFAULT_SINGLE_FILE_OUTPUT,
                         },
                     },
                 }),
@@ -1036,12 +1062,16 @@ async fn a_started_query_is_submitted_until_the_clock_runs_it_and_then_reports_t
         "the failure carries the engine's own sentence about the relation the statement \
          named, got {settled_query}"
     );
-    for absent in ["result", "statistics"] {
-        assert!(
-            settled_query.get(absent).is_none(),
-            "nothing ran, so {absent} must be absent, got {settled_query}"
-        );
-    }
+    assert!(
+        settled_query.get("result").is_none(),
+        "nothing computed a result, so it must be absent, got {settled_query}"
+    );
+    // The query stopped being processed when the run ended, so from then on it reports the
+    // duration it occupied.
+    assert!(
+        total_duration_in_millis("a statement the engine refuses", &settled_query) > 0,
+        "a settled query reports the duration it occupied, got {settled_query}"
+    );
     // Everything the start call recorded is unchanged by the transition.
     assert_eq!(
         without_settled_members(&settled_query),
@@ -1599,9 +1629,12 @@ async fn a_failed_protected_query_reports_its_category_and_whether_a_retry_might
             query["error"]
         );
         assert!(
-            query.get("result").is_none() && query.get("statistics").is_none(),
-            "case {label:?}: a query that did not run reports no result and no statistics, got \
-             {query}"
+            query.get("result").is_none(),
+            "case {label:?}: a query that did not run reports no result, got {query}"
+        );
+        assert!(
+            total_duration_in_millis(label, &query) > 0,
+            "case {label:?}: a settled query reports the duration it occupied, got {query}"
         );
 
         // Reading again reports the same failure: the error is the stored outcome of the

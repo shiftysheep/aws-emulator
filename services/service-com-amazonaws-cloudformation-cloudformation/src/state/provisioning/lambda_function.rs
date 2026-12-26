@@ -142,6 +142,7 @@ const FUNCTION_PROPERTIES: &[&str] = &[
     "CodeSigningConfigArn",
     "DeadLetterConfig",
     "Description",
+    "DurableConfig",
     "Environment",
     "EphemeralStorage",
     "FileSystemConfigs",
@@ -172,6 +173,9 @@ const CREATE_MEMBERS: &[&str] = &[
     "CodeSigningConfigArn",
     "DeadLetterConfig",
     "Description",
+    // `CreateFunction$DurableConfig` and `UpdateFunctionConfiguration$DurableConfig`, the
+    // "configuration settings for durable functions" both calls carry under this name.
+    "DurableConfig",
     "Environment",
     "EphemeralStorage",
     "FileSystemConfigs",

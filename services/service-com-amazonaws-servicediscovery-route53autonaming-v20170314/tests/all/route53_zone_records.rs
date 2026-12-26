@@ -122,7 +122,10 @@ async fn published(
 
 /// Create a namespace of `operation` and return `(namespace id, hosted zone id)` as
 /// `GetNamespace` reports them.
-async fn namespace_with_zone(
+///
+/// `pub(crate)` for the same reason as [`route53`]: a sibling suite that needs a namespace and
+/// the zone it reports drives this one round trip rather than growing a second copy of it.
+pub(crate) async fn namespace_with_zone(
     router: &MultiServiceRouter,
     operation: &str,
     body: Value,

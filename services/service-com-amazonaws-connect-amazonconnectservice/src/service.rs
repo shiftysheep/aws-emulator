@@ -53,10 +53,21 @@ pub mod wire;
 /// rest of its wire.
 mod unreadable_body;
 
+/// The data plane of the attached-file operations: the pre-signed upload and download targets
+/// `StartAttachedFileUpload` and `GetAttachedFile` publish name no modelled operation, so a
+/// request to one is served here. Its own file because it is one concern of its own.
+mod attached_file_plane;
+
 /// The requests that gateway refuses for a request PARAMETER they do not carry, which the
 /// framework's own route lookup withholds a route from. Its own file because it is one concern of
 /// its own, and the one this service answers before any operation is named.
 pub mod absent_required_query_parameter;
+
+/// The requests this SERVICE refuses for a mandatory parameter their BODY carries no value for.
+/// Its own file because it is one concern of its own: the parameter half of what is decided about
+/// a body before the operation behind it runs, where [`unreadable_body`] carries the half the
+/// gateway in front of it owns.
+mod absent_mandatory_parameter;
 
 /// The type modules this crate writes by hand rather than rendering from the model.
 ///
@@ -109,15 +120,21 @@ fn claims_modeled_path(parts: &http::request::Parts, path_segments: &[&str]) -> 
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The attached-file plane, over the SAME shared engine the generated entry threads into
+    /// every operation: a request to a published attached-file URL names no modelled operation,
+    /// so it is served by this one instead, and it must read and write the one store the
+    /// operations use rather than a second copy.
+    attached_files: attached_file_plane::AttachedFilePlane<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            attached_files: attached_file_plane::AttachedFilePlane::new(engine),
         }
     }
 }
@@ -166,6 +183,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // key names, so a key the model does not name resolves to `None` here exactly as it does
         // in the generated table and the router's routing-error path is unchanged.
         //
+        // A request to an attached-file URL this service PUBLISHED is the one exception, and it
+        // is answered first: such a path is not in the model at all — it is one element deeper
+        // than any route the attached-file operations bind — so nothing else could name an
+        // operation for it. The PATH decides, read by the one reader of that form
+        // (`crate::state::parse_attached_file_path`), so the URL this service hands out and the
+        // request it serves back cannot disagree about which file is named. Naming an OPERATION
+        // for it is also what puts the request through the router's own authentication, which is
+        // what holds a published URL to the credential it carries. See `attached_file_plane`.
+        if crate::state::parse_attached_file_path(::service_common::request_path(req.uri()))
+            .is_some()
+        {
+            return Some(&self.attached_files as &dyn ErasedOperation);
+        }
+        //
         // A body the gateway in front of these operations could not READ against the model is
         // refused FIRST, because deserialization precedes every later layer: the framework would
         // otherwise answer such a body with the codec's own prose under the validation shape,
@@ -173,6 +204,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // ([`unreadable_body`]).
         if unreadable_body::refuses(self, req) {
             return Some(&unreadable_body::UNREADABLE_BODY);
+        }
+        // A parameter the addressed operation cannot act without that the body carries NO VALUE
+        // for is this SERVICE's refusal rather than that gateway's, and it is answered before the
+        // operation runs: the codec reads what the body holds for such a member as the empty form
+        // of its modelled type, so neither the handler behind it nor the refusal seam
+        // — which is handed the violations alone — could tell it from a value the caller sent
+        // ([`absent_mandatory_parameter`]).
+        if absent_mandatory_parameter::refuses(self, req) {
+            return Some(&absent_mandatory_parameter::ABSENT_MANDATORY_PARAMETER);
         }
         // The operations whose wire this service states a fact about are answered through the
         // layer that states it (`wire`); every other request resolves through the generated

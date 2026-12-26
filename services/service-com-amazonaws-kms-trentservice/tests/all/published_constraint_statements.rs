@@ -217,11 +217,12 @@ async fn an_enumerated_clause_lists_the_values_the_front_door_offers() {
     }
 }
 
-/// A value that breaks a BOUND and an expression at once is one refusal of two clauses, the
-/// EXPRESSION stated first — whichever bound it broke, and whether the expression is one the
-/// model declares or a class the front door publishes.
+/// A value that breaks a BOUND and an expression at once is one refusal of two clauses, stated
+/// in the order the MEMBER a clause names is stated in — the expression first at most members,
+/// the bound first at an alias's target key — whichever bound it broke, and whether the
+/// expression is one the model declares or a class the front door publishes.
 #[tokio::test]
-async fn an_expression_is_stated_before_the_bound_that_measures_it() {
+async fn a_bound_and_an_expression_are_stated_in_the_members_own_order() {
     let router = router();
     let key = create_key(&router, &json!({"Description": "clause order"})).await;
     let key_id = text("setup", &key, "KeyId");
@@ -244,12 +245,12 @@ async fn an_expression_is_stated_before_the_bound_that_measures_it() {
             ],
         ),
         (
-            "an empty target key id: the published class, then the floor",
+            "an empty target key id: the floor, then the published class",
             "CreateAlias",
             json!({"AliasName": "alias/empty-target", "TargetKeyId": ""}),
             vec![
-                pattern_clause("", "targetKeyId", r"^\p{ASCII}+$"),
                 length_clause("", "targetKeyId", "length greater than or equal to 1"),
+                pattern_clause("", "targetKeyId", r"^\p{ASCII}+$"),
             ],
         ),
         (

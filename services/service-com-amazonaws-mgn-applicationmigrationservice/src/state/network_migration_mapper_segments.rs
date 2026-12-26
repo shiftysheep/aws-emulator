@@ -7,8 +7,8 @@
 //! A mapper segment is ONE logical grouping of the network resources that migrate together
 //! ("A segment groups the network constructs (such as VPCs, subnets, and security groups)
 //! that are migrated together", the model's `segmentType` doc): the mapping run translates
-//! one segment per source configuration the definition names, which is exactly the work the
-//! run's translating step reports the segment counts of
+//! one segment per network construct it maps, which is exactly the work the run's
+//! translating step reports the segment counts of
 //! ([`NetworkMigrationMappingJob::progress`]). What kind of grouping it is follows from the
 //! source environment it was translated from — a network appliance, or an inventory of
 //! workloads.
@@ -16,9 +16,15 @@
 //! A segment is translated FROM a network construct of the source network, and it is that
 //! construct it is reported by: its `name` is the construct's name joined to the network
 //! block the construct covers, and its `description` says which construct it was generated
-//! using. Both are read off the definition's own stored plan — the source configuration the
-//! segment was translated from and the block the definition maps for it — so a client can
-//! correlate the segment back to the network it came from rather than to a number.
+//! using. The constructs are read out of the source network EXPORT the definition points the
+//! run at (`super::network_migration_source_export`), and a source whose export described
+//! none is translated as the one grouping the definition's own stored plan describes for it
+//! — so a client can correlate the segment back to the network it came from rather than to a
+//! number.
+//!
+//! The artifact a run writes for a segment goes to the S3 location the definition names for
+//! the migration's output ([`mapper_segment_artifact_location`]), under the run's own key
+//! prefix, which is the location the segment reports it at.
 //!
 //! The segments are recorded WITH the run that translates them (on
 //! [`NetworkMigrationMappingJob`]), so their ids and composition are stored once and every
@@ -78,8 +84,8 @@ pub struct NetworkMigrationMapperSegmentRecord {
 /// `checksum` — finds an object at that location and bytes that hash to that value.
 #[derive(Debug, Clone)]
 pub struct MapperSegmentArtifact {
-    /// The bucket the artifact was stored in: the one this service holds the segment
-    /// artifacts of that account and Region in ([`mapper_segment_artifact_bucket`]).
+    /// The bucket the artifact was stored in: the one the definition names for the
+    /// migration's output ([`mapper_segment_artifact_location`]).
     pub s3_bucket: String,
     /// The account that bucket belongs to.
     pub s3_bucket_owner: String,
@@ -332,10 +338,11 @@ fn source_construct_name(s3_key: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The key a mapping run stores the artifact of one segment under, within the bucket this
-/// service holds its segment artifacts in: the run's own prefix — the definition, the
+/// The key a mapping run stores the artifact of one segment under, within the bucket the
+/// definition names for the migration's output: the run's own prefix — the definition, the
 /// execution and the job the segment was translated by — and the segment's id, so no two
-/// runs and no two segments write over one another's artifact.
+/// runs and no two segments write over one another's artifact, and nothing else the caller
+/// holds in that bucket is written over either.
 ///
 /// In the model's `S3KeyName` form (`^[^\x00]{1,1024}$`): every part is a minted id.
 pub fn mapper_segment_artifact_key(
@@ -347,22 +354,21 @@ pub fn mapper_segment_artifact_key(
     format!("{definition_id}/{execution_id}/{job_id}/segments/{segment_id}.json")
 }
 
-/// The bucket this service holds the segment artifacts of `account_id` in, within `region`.
+/// WHERE a mapping run stores the artifacts of the segments it translates: the S3 location
+/// the definition the run is of names for the migration's output
+/// (`NetworkMigrationDefinition$targetS3Configuration`, "S3 configuration for storing target
+/// network artifacts"), which is the bucket and the owning account a segment's
+/// `outputS3Configuration` then reports.
 ///
-/// The mapping stage's OWN artifact bucket, one per account and Region, rather than the
-/// bucket the definition names for the migration's output: the artifacts are the stage's
-/// product, written where the stage keeps them, and a definition's own bucket is the
-/// caller's to hold what the caller asked for and to empty and remove when it is done with
-/// it.
-///
-/// In the model's `S3BucketName` form (`^[a-zA-Z0-9.\-_]{1,255}$`) and in the form Amazon S3
-/// itself requires of a bucket name: lower-case letters, digits and hyphens.
-pub fn mapper_segment_artifact_bucket(account_id: &str, region: &str) -> String {
-    format!("{MAPPER_SEGMENT_ARTIFACT_BUCKET_STEM}-{account_id}-{region}")
+/// Read off the definition's own stored plan rather than composed out of the account and the
+/// Region: the segment artifacts are the migration's output, so they are written where the
+/// caller configured that output to go, and a client that fetches a segment's artifact from
+/// the location the listing reports reads it out of the bucket it configured.
+pub fn mapper_segment_artifact_location(
+    configuration: &NetworkMigrationDefinitionConfiguration,
+) -> TargetS3Configuration {
+    configuration.target_s3_configuration.clone()
 }
-
-/// What every artifact bucket's name opens with, so one is recognisable as this stage's.
-const MAPPER_SEGMENT_ARTIFACT_BUCKET_STEM: &str = "mgn-network-migration-segments";
 
 /// The media type the artifact of a segment is stored under: it is a JSON document.
 pub const MAPPER_SEGMENT_ARTIFACT_MEDIA_TYPE: &str = "application/json";
@@ -406,6 +412,31 @@ pub fn mapper_segment_artifact_hash(stored: &[u8]) -> String {
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {
+    /// WHERE every artifact the mapping runs of the definition `definition_id` names within
+    /// `account_id` wrote is held: one `(bucket, key)` per segment that carries one, in the
+    /// order the runs translated them.
+    ///
+    /// Read where the definition is REMOVED, so the objects those runs wrote under their own
+    /// prefix go with the definition they are the product of: a segment's reported location
+    /// then resolves to an object exactly while the definition it belongs to is held.
+    pub fn network_migration_mapper_segment_artifacts_of(
+        &self,
+        account_id: &str,
+        definition_id: &str,
+    ) -> Vec<(String, String)> {
+        self.network_migration_mapping_job_order
+            .iter()
+            .filter_map(|id| self.network_migration_mapping_jobs.get(id))
+            .filter(|job| {
+                job.account_id == account_id
+                    && job.network_migration_definition_id == definition_id
+            })
+            .flat_map(|job| job.segments.iter())
+            .filter_map(|segment| segment.artifact.as_ref())
+            .map(|artifact| (artifact.s3_bucket.clone(), artifact.s3_key.clone()))
+            .collect()
+    }
+
     /// Every segment the mapping runs of the execution `execution_id` names under
     /// `definition_id` within `account_id` HAVE translated by `now`, in the order the runs
     /// translated them.
@@ -432,9 +463,17 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     }
 
     /// The segments a mapping run translates for the definition `configuration` is the plan
-    /// of: one grouping per source configuration it names, of the kind that source
-    /// environment gives it, each named after the network construct it was translated from
+    /// of: one grouping per network construct it maps, of the kind the source environment
+    /// that construct came from gives it, each named after that construct
     /// ([`MappedNetworkConstruct`]).
+    ///
+    /// `exported` is what the run READ out of each source configuration's own export object,
+    /// in the order the definition names those configurations
+    /// (`super::network_migration_source_export`): the source network is what the stage maps,
+    /// so the constructs a run translates are the ones those exports describe. A source
+    /// configuration whose export described none — an object no store served, a document
+    /// that is no such export — is translated as the ONE grouping the definition itself
+    /// describes for it, named after the export object the definition points at.
     ///
     /// Called where the run is RECORDED, so the ids and the composition are stored with it:
     /// every later read of the run's segments answers the same records, and nothing is
@@ -443,22 +482,42 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     pub fn translated_mapper_segments(
         &self,
         configuration: &NetworkMigrationDefinitionConfiguration,
+        exported: &[Vec<MappedNetworkConstruct>],
     ) -> Vec<NetworkMigrationMapperSegmentRecord> {
-        let mut minted: HashSet<String> = HashSet::new();
-        configuration
-            .source_configurations
-            .iter()
-            .enumerate()
-            .map(|(index, source)| {
-                let segment_type = mapper_segment_type_of(&source.source_environment);
-                let stem = if segment_type == MAPPER_SEGMENT_TYPE_APPLIANCE {
-                    APPLIANCE_SEGMENT_STEM
-                } else {
-                    WORKLOAD_SEGMENT_STEM
-                };
-                let place = index.saturating_add(1);
-                let construct = mapped_network_construct(configuration, index, stem, place);
-                NetworkMigrationMapperSegmentRecord {
+        // Every segment id the store already holds, read ONCE: a fresh id is checked against
+        // this set rather than against a walk of every stored run per candidate, so minting
+        // the groupings of one run costs one pass over the store however many it mints.
+        let mut minted: HashSet<String> = self
+            .network_migration_mapping_jobs
+            .values()
+            .flat_map(|job| job.segments.iter())
+            .map(|segment| segment.segment_id.clone())
+            .collect();
+        // The place a segment's logical name carries is its 1-based place among the segments
+        // this run translated, so the names one run translates are distinct.
+        let mut place = 0usize;
+        let mut records: Vec<NetworkMigrationMapperSegmentRecord> = Vec::new();
+        for (index, source) in configuration.source_configurations.iter().enumerate() {
+            let segment_type = mapper_segment_type_of(&source.source_environment);
+            let stem = if segment_type == MAPPER_SEGMENT_TYPE_APPLIANCE {
+                APPLIANCE_SEGMENT_STEM
+            } else {
+                WORKLOAD_SEGMENT_STEM
+            };
+            let read = exported.get(index).cloned().unwrap_or_default();
+            let constructs = if read.is_empty() {
+                vec![mapped_network_construct(
+                    configuration,
+                    index,
+                    stem,
+                    index.saturating_add(1),
+                )]
+            } else {
+                read
+            };
+            for construct in constructs {
+                place = place.saturating_add(1);
+                records.push(NetworkMigrationMapperSegmentRecord {
                     segment_id: self.fresh_mapper_segment_id(&mut minted),
                     segment_type: segment_type.to_string(),
                     name: mapper_segment_name(&construct),
@@ -470,29 +529,24 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                     // Nothing in a mapping request names an account to deploy a segment
                     // into, so no segment this run translates is cross-account-targeted.
                     target_account: None,
-                }
-            })
-            .collect()
+                });
+            }
+        }
+        records
     }
 
     /// A fresh uuid-shaped id for a segment that neither the store nor this run's own
-    /// records already hold: the form the model's `SegmentID` pattern requires.
-    fn fresh_mapper_segment_id(&self, minted: &mut HashSet<String>) -> String {
+    /// records already hold: the form the model's `SegmentID` pattern requires. `held` is
+    /// every id already taken, which this minting adds to.
+    fn fresh_mapper_segment_id(&self, held: &mut HashSet<String>) -> String {
         loop {
             let candidate = mint_uuid_shaped_id();
-            if minted.contains(&candidate) || self.holds_mapper_segment_id(&candidate) {
+            if held.contains(&candidate) {
                 continue;
             }
-            minted.insert(candidate.clone());
+            held.insert(candidate.clone());
             return candidate;
         }
-    }
-
-    /// Whether any stored mapping run already holds `candidate` as a segment id.
-    fn holds_mapper_segment_id(&self, candidate: &str) -> bool {
-        self.network_migration_mapping_jobs
-            .values()
-            .any(|job| job.segments.iter().any(|s| s.segment_id == candidate))
     }
 }
 

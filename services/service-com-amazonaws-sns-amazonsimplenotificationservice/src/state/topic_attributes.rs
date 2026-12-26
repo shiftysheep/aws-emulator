@@ -659,12 +659,53 @@ fn maximum_message_size_refusal(
         .collect();
     ineligible.sort_unstable();
     ineligible.dedup();
-    (!ineligible.is_empty()).then(|| {
-        member.whole_sentence_refusal(&format!(
-            "{name} greater than {DEFAULT_MAXIMUM_MESSAGE_SIZE} bytes \
-             is not supported for the following protocol: [{}]",
-            ineligible.join(", ")
-        ))
+    (!ineligible.is_empty())
+        .then(|| member.whole_sentence_refusal(&large_payload_protocol_sentence(name, &ineligible)))
+}
+
+/// The sentence SNS states when a ceiling above [`DEFAULT_MAXIMUM_MESSAGE_SIZE`] meets
+/// subscriptions over `protocols`, none of which can carry a message that large.
+///
+/// One wording for both directions the pairing is broken in, because it is ONE condition:
+/// the sentence names the ceiling delivery is supported under and the protocols that
+/// cannot deliver past it. `name` is the attribute as the request named it, and the
+/// attribute itself where no request member carried it.
+fn large_payload_protocol_sentence(name: &str, protocols: &[&str]) -> String {
+    format!(
+        "{name} greater than {DEFAULT_MAXIMUM_MESSAGE_SIZE} bytes \
+         is not supported for the following protocol: [{}]",
+        protocols.join(", ")
+    )
+}
+
+/// The WHOLE `InvalidParameter` message a subscription over `protocol` to `topic` is
+/// refused with when that topic accepts messages larger than
+/// [`DEFAULT_MAXIMUM_MESSAGE_SIZE`] and the protocol cannot carry one, or `None` when the
+/// topic's messages are deliverable over it.
+///
+/// The requirement is a property of the PAIR a topic and its subscriptions make — "A topic
+/// with a MaximumMessageSize above 256 KiB must have 100 or fewer subscriptions, and each
+/// subscription must be an Amazon SQS, Amazon Data Firehose, or Lambda subscription"
+/// (`SetTopicAttributesInput$AttributeName` doc) — so it holds whichever side moves: a
+/// write raising the ceiling over a subscription that cannot carry the larger message is
+/// refused ([`maximum_message_size_refusal`]), and so is a subscription of such a protocol
+/// to a topic whose ceiling is already raised, which is this. A subscription SNS could
+/// never deliver the topic's messages over is one it does not create, so the refusal is
+/// taken before any subscription record is written.
+///
+/// The ceiling a topic accepts is the crate's one reading of it
+/// ([`super::max_message_size`]), the same one a publish is judged against, so the
+/// subscriptions a topic admits and the messages it admits move together. The sentence
+/// stands on its own under the parameter clause: no member of a `Subscribe` request
+/// carried the ceiling, so there is no member to frame it under.
+pub fn large_payload_protocol_refusal(topic: &TopicRecord, protocol: &str) -> Option<String> {
+    (super::max_message_size(topic) > DEFAULT_MAXIMUM_MESSAGE_SIZE
+        && !LARGE_PAYLOAD_PROTOCOLS.contains(&protocol))
+    .then(|| {
+        format!(
+            "Invalid parameter: {}",
+            large_payload_protocol_sentence(MAXIMUM_MESSAGE_SIZE_ATTRIBUTE, &[protocol])
+        )
     })
 }
 

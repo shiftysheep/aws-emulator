@@ -111,7 +111,8 @@ enum SourcePolicy {
     /// statement about the calls that role itself signs rather than about the reads the
     /// mapping's poller makes.
     DenyReadToRole(usize),
-    /// An explicit deny of every action of the source service, naming the role.
+    /// An explicit deny of every action of the source service this suite names, naming the
+    /// role.
     DenyEveryActionToRole,
     /// An explicit deny of one of the poller's reads, naming the role's whole ACCOUNT —
     /// which denies each of that account's principals.
@@ -159,9 +160,22 @@ impl SourcePolicy {
             Self::DenyReadToEveryPrincipal(read) => about("Deny", named(read), json!("*")),
             Self::DenyReadToEveryAwsPrincipal(read) => statement("Deny", named(read), "*"),
             Self::DenyReadToRole(read) => statement("Deny", named(read), role_arn),
-            Self::DenyEveryActionToRole => {
-                statement("Deny", vec![format!("{namespace}:*")], role_arn)
-            }
+            Self::DenyEveryActionToRole => statement(
+                "Deny",
+                // Every action of the source service this suite names, one by one: a resource
+                // policy of Amazon Kinesis may not name a wildcard action at all (that service's
+                // own suites pin the rule), so the row names the service's reads and its write
+                // rather than the whole namespace.
+                reads
+                    .iter()
+                    .map(|read| format!("{namespace}:{read}"))
+                    .chain(::std::iter::once(format!(
+                        "{namespace}:{}",
+                        kind.unrelated_action()
+                    )))
+                    .collect(),
+                role_arn,
+            ),
             Self::DenyReadToAccount(read) => {
                 statement("Deny", named(read), &account_root_of(role_arn))
             }

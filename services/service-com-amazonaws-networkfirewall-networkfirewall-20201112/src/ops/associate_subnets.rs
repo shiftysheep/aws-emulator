@@ -203,6 +203,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // region the request is signed for, exactly as `CreateFirewall` names the
         // zones of the subnets a firewall starts with.
         let region = crate::state::request_region(ctx);
+        // This association asks Amazon EC2 for the placement and then for one endpoint per
+        // subnet it adds; every one of those asks comes out of the ONE budget this request has
+        // for waiting on the rest of this emulator (`crate::state::peer_answers::Budget`), so
+        // the caller is answered after that one bound however many subnets it named.
+        let peers = crate::state::peer_answers::Budget::new();
         // "This request creates an Network Firewall firewall endpoint in each of the
         // subnets" (`AssociateSubnets`), and a firewall endpoint is a Gateway Load Balancer
         // VPC endpoint Amazon EC2 holds: the endpoints the new attachments report are
@@ -225,7 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // request named — but the VPC and the Availability Zone of each named subnet
                 // ARE read off that answer, and held to the firewall's own placement by the
                 // association below.
-                let resolved = match endpoints::resolve(ctx, &region, None, &subnet_ids).await {
+                let resolved = match endpoints::resolve(ctx, &peers, &region, None, &subnet_ids)
+                    .await
+                {
                     endpoints::Placement::SubnetsUnreachable => {
                         return Err(AssociateSubnetsErrorModeled::InvalidRequestException(
                             InvalidRequestException {
@@ -243,8 +250,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     | endpoints::Placement::Unanswered => ::std::vec::Vec::new(),
                 };
                 (
-                    endpoints::instantiate_all(ctx, &region, &vpc_id, &service_name, &subnet_ids)
-                        .await,
+                    endpoints::instantiate_all(
+                        ctx,
+                        &peers,
+                        &region,
+                        &vpc_id,
+                        &service_name,
+                        &subnet_ids,
+                    )
+                    .await,
                     resolved,
                 )
             }
@@ -257,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let attached = Self::attach(&*self.engine, &region, &input, &resolved, &mut instantiated);
         // Whatever the association answered, an endpoint no attachment took is one nothing
         // uses: it is deleted again rather than left behind in EC2.
-        endpoints::remove(ctx, &region, instantiated.into_values().collect()).await;
+        endpoints::remove(ctx, &peers, &region, instantiated.into_values().collect()).await;
         attached
     }
 }

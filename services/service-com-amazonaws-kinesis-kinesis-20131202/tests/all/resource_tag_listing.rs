@@ -30,7 +30,7 @@ use crate::channel_lifecycle::{
 };
 use crate::stream_tags::{
     active_streams_in, error_code, error_message, held_channel_arn, in_key_order, pair, pairs,
-    past_activation, reported_tags, stream_arn, tag_map, Emulator, REGION,
+    poll_until_active, poll_until_active_in, reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// One row of the read table: what the stream was created with, what successive writes
@@ -165,8 +165,8 @@ async fn the_stored_tag_set_is_reported_by_arn_in_key_order() {
     let emulator = Emulator::new();
     let rows = rows();
 
-    // Every stream is created first, so the rows share ONE wait for the transition the
-    // creates armed rather than one each.
+    // Every stream is created first, so the rows share ONE pass of looking for the transition
+    // the creates armed rather than one each.
     for row in &rows {
         let mut body = json!({ "StreamName": row.label, "ShardCount": 1 });
         if !row.created_with.is_empty() {
@@ -174,7 +174,9 @@ async fn the_stored_tag_set_is_reported_by_arn_in_key_order() {
         }
         emulator.ok(row.label, "CreateStream", &body).await;
     }
-    tokio::time::sleep(past_activation()).await;
+    for row in &rows {
+        poll_until_active(&emulator, row.label, row.label).await;
+    }
 
     for row in &rows {
         let arn = stream_arn(REGION, row.label);
@@ -284,9 +286,10 @@ async fn a_channels_stored_tag_set_is_reported_by_its_arn() {
 }
 
 /// An ARN this account and region hold no resource under names nothing to read, whatever
-/// form it takes: a stream nothing created, a stream of another region, a channel nothing
-/// created, and a channel of another region. The refusal names the resource kind the ARN
-/// names.
+/// form it takes: a stream nothing created and a channel nothing created. The refusal names the
+/// resource kind the ARN names. An ARN of another REGION is the other error class entirely — the
+/// endpoint serves one Region, so the identifier and the endpoint disagree
+/// ([`crate::resource_policy_region_targeting`] walks that rule).
 #[tokio::test]
 async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
     let emulator = Emulator::new();
@@ -298,7 +301,7 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
             &json!({ "StreamName": held, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, held, held).await;
 
     let elsewhere = "eu-west-1";
     let account = engine::EMULATOR_ACCOUNT_ID;
@@ -314,18 +317,8 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
             format!("Stream never-created under account {account} not found."),
         ),
         (
-            "a stream of another region",
-            stream_arn(elsewhere, held),
-            format!("Stream {held} under account {account} not found."),
-        ),
-        (
             "a channel nothing created",
             channel_arn(REGION, "never-created"),
-            format!("Channel never-created under account {account} not found."),
-        ),
-        (
-            "a channel of another region",
-            channel_arn(elsewhere, "never-created"),
             format!("Channel never-created under account {account} not found."),
         ),
     ];
@@ -351,6 +344,34 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
         );
     }
 
+    // The contrast: an ARN of ANOTHER Region, of either resource kind, which this endpoint
+    // cannot address a resource by at all.
+    for (case, arn) in [
+        ("a stream of another region", stream_arn(elsewhere, held)),
+        (
+            "a channel of another region",
+            channel_arn(elsewhere, "never-created"),
+        ),
+    ] {
+        let (status, response) = emulator
+            .call("ListTagsForResource", &json!({ "ResourceARN": arn }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected the modelled refusal, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidArgumentException",
+            "case {case}: expected InvalidArgumentException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!("The region specified in the ARN '{arn}' does not match the endpoint region"),
+            "case {case}: expected the Region sentence, got {response}"
+        );
+    }
+
     // The stream this account does hold is still readable, and still carries nothing.
     let read = read_tags(&emulator, "after the refusals", &stream_arn(REGION, held)).await;
     assert!(
@@ -361,7 +382,7 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
 
 /// A resource "is also scoped by Amazon Web Services Region": the read answers about the
 /// resource of the region its request was signed for, so one ARN read from another region
-/// names no resource at all.
+/// addresses no resource that endpoint could reach at all.
 #[tokio::test]
 async fn a_read_answers_about_the_region_it_was_signed_for() {
     let emulator = Emulator::new();
@@ -377,7 +398,7 @@ async fn a_read_answers_about_the_region_it_was_signed_for() {
             &json!({ "StreamName": name, "ShardCount": 1, "Tags": tag_map(&assigned) }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active_in(&emulator, name, elsewhere, name).await;
     let arn = stream_arn(elsewhere, name);
 
     let read = emulator
@@ -404,7 +425,12 @@ async fn a_read_answers_about_the_region_it_was_signed_for() {
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "case {name}: expected ResourceNotFoundException, got {response}"
+        "InvalidArgumentException",
+        "case {name}: expected InvalidArgumentException, got {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        format!("The region specified in the ARN '{arn}' does not match the endpoint region"),
+        "case {name}: expected the Region sentence, got {response}"
     );
 }

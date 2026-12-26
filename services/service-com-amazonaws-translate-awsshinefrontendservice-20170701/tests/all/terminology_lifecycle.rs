@@ -10,7 +10,6 @@
 //! validation and the handlers are all exercised. The store is the one shared
 //! engine, so what one request writes is what the next request reads.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
@@ -164,13 +163,6 @@ pub(crate) async fn import(
 /// The CSV terminology the issue's workflow imports: a header row of language
 /// codes and one term per later row.
 pub(crate) const EN_FR_CSV: &[u8] = b"en,fr\nhello,bonjour\ngoodbye,au revoir\n";
-
-/// The sentence every text this service answers with opens with.
-///
-/// No translation model runs in this emulator, so the text it answers says so
-/// and then states the facts of the request and the terms of the named
-/// terminology that occur in it — never the request's own text answered back.
-pub(crate) const UNTRANSLATED_FLOOR: &str = "No translation model runs in this emulator.";
 
 /// The key-value pairs one tag table row states, as owned strings.
 ///
@@ -698,15 +690,11 @@ async fn terminology_application_follows_the_resources_directionality() {
                 row.case
             );
         }
-        // Whatever applied, the answer says that no model translated the text
-        // and never carries the text that was sent.
-        assert!(
-            answer.starts_with(UNTRANSLATED_FLOOR),
-            "case {:?}: got {translated}",
-            row.case
-        );
-        assert!(
-            !answer.contains(row.text),
+        // Whatever applied, the answer is a RENDERING of the text: every row's
+        // text carries at least one word a stored term or the service's own
+        // lexicon holds, so none of them comes back as the text that was sent.
+        assert_ne!(
+            answer, row.text,
             "case {:?}: the text that was sent must not be answered back, got {translated}",
             row.case
         );
@@ -721,11 +709,16 @@ async fn terminology_application_follows_the_resources_directionality() {
 
 /// Amazon Translate translates between the languages it supports, and never
 /// from a language into itself. The rows span a pair neither the issue nor the
-/// workflow cites, the same-language pair, and an unsupported code on each side.
+/// workflow cites, a pair written with a regional variant, the same-language
+/// pair, and an unsupported code on each side.
 #[tokio::test]
 async fn unsupported_language_pairs_are_refused() {
     struct Row {
         case: &'static str,
+        /// The text to translate, written in the row's SOURCE language: a
+        /// translation renders the words of the text, so a row asks for one in
+        /// the language it declares.
+        text: &'static str,
         source: &'static str,
         target: &'static str,
         status: u16,
@@ -734,45 +727,63 @@ async fn unsupported_language_pairs_are_refused() {
     let rows = [
         Row {
             case: "a supported pair the workflow does not use",
+            text: "das Haus ist alt",
             source: "de",
-            target: "ja",
+            target: "it",
             status: 200,
         },
         Row {
             case: "a supported pair with a regional variant",
+            text: "a casa é pequena",
             source: "pt",
-            target: "zh-TW",
+            target: "es-MX",
             status: 200,
         },
         Row {
             case: "the same language on both sides",
+            text: "a sentence to translate",
             source: "en",
             target: "en",
             status: 400,
         },
         Row {
             case: "the same regional variant on both sides",
+            text: "a sentence to translate",
             source: "zh-TW",
             target: "zh-TW",
             status: 400,
         },
         Row {
             case: "a source language the service does not translate",
+            text: "a sentence to translate",
             source: "xx",
             target: "en",
             status: 400,
         },
         Row {
             case: "a target language the service does not translate",
+            text: "a sentence to translate",
             source: "en",
             target: "xx",
             status: 400,
         },
         Row {
             case: "auto as the target language",
+            text: "a sentence to translate",
             source: "en",
             target: "auto",
             status: 400,
+        },
+        Row {
+            // A pair Amazon Translate serves and this emulator holds no
+            // bilingual lexicon for. It is not a pair the SERVICE rejects, so
+            // it is answered as what it is — a translation nobody has written
+            // here — rather than with the text that was sent.
+            case: "a pair this emulator holds no lexicon for",
+            text: "a sentence to translate",
+            source: "en",
+            target: "ja",
+            status: 501,
         },
     ];
 
@@ -782,7 +793,7 @@ async fn unsupported_language_pairs_are_refused() {
             &router,
             "TranslateText",
             &json!({
-                "Text": "a sentence to translate",
+                "Text": row.text,
                 "SourceLanguageCode": row.source,
                 "TargetLanguageCode": row.target,
             }),
@@ -793,7 +804,24 @@ async fn unsupported_language_pairs_are_refused() {
             "case {:?}: expected HTTP {}, got {status} {body}",
             row.case, row.status
         );
-        if row.status == 400 {
+        if row.status == 501 {
+            assert_eq!(
+                error_code(&body),
+                "NotImplemented",
+                "case {:?}: got {body}",
+                row.case
+            );
+            assert_eq!(
+                message(&body),
+                format!(
+                    "this emulator holds no bilingual lexicon for {} into {}, so a \
+                     translation of that language pair is not implemented here",
+                    row.source, row.target
+                ),
+                "case {:?}: the refusal names the pair nothing is written for, got {body}",
+                row.case
+            );
+        } else if row.status == 400 {
             assert_eq!(
                 error_code(&body),
                 "UnsupportedLanguagePairException",
@@ -821,17 +849,12 @@ async fn unsupported_language_pairs_are_refused() {
                 "case {:?}: got {body}",
                 row.case
             );
-            // No translation model runs here, so the answer says so and does
-            // not answer the request's own text back as if it had been
-            // translated.
+            // The text is answered in the target language: its words as the
+            // service's lexicons write them, never the request's own text
+            // handed back as if it had been translated.
             let translated = string_at(&body, "/TranslatedText");
-            assert!(
-                translated.starts_with(UNTRANSLATED_FLOOR),
-                "case {:?}: got {body}",
-                row.case
-            );
-            assert!(
-                !translated.contains("a sentence to translate"),
+            assert_ne!(
+                translated, row.text,
                 "case {:?}: the request's own text must not be answered back, got {body}",
                 row.case
             );
@@ -902,63 +925,129 @@ async fn auto_resolves_the_source_language_from_the_text() {
 }
 
 /// The settings a request names are applied to the translation, and
-/// `AppliedSettings` reports them — a different `Settings` produces a different
-/// `TranslatedText`, and `Brevity` (which "reduces the length of the
-/// translation output") produces a shorter one.
+/// `AppliedSettings` reports the ones that were.
+///
+/// `Formality` "controls the level of formal language usage (also known as
+/// register) in the translation output", and the register these languages draw
+/// is the one between their two second persons — so a formal request writes the
+/// formal one and an informal request the other, and the two answers differ.
+/// `Profanity` masks the profane words of the output (pinned, with the words
+/// themselves, by the translation module's own tests), so a text carrying none
+/// is answered exactly as an unset request is. `Brevity` "reduces the length of
+/// the translated output" by saying the same thing in fewer words: a
+/// translation that writes one word per word of the text holds no shorter
+/// rendering of any of them, so it modifies nothing and is not reported as
+/// applied.
 #[tokio::test]
-async fn applied_settings_change_the_translation_they_are_reported_on() {
-    let router = router();
-    let text = "a sentence to translate";
+async fn applied_settings_are_the_settings_the_translation_applied() {
+    struct Row {
+        case: &'static str,
+        settings: Value,
+        /// What `AppliedSettings` must report, or `Value::Null` for a request
+        /// whose settings modified nothing.
+        applied: Value,
+        /// The text the translation must answer with.
+        expected: &'static str,
+    }
 
-    let mut rendered: Vec<(&str, String)> = Vec::new();
-    for (case, settings) in [
-        ("no settings", Value::Null),
-        ("formal", json!({"Formality": "FORMAL"})),
-        ("informal", json!({"Formality": "INFORMAL"})),
-        ("masked", json!({"Profanity": "MASK"})),
-        ("brief", json!({"Brevity": "ON"})),
-    ] {
+    // `you` is the word the register decides; everything around it is written
+    // the same way whatever the settings say.
+    let text = "you keep the parcel";
+    let informal = "tu garder le colis";
+    let formal = "vous garder le colis";
+
+    let rows = [
+        Row {
+            case: "no settings",
+            settings: Value::Null,
+            applied: Value::Null,
+            expected: informal,
+        },
+        Row {
+            case: "formal",
+            settings: json!({"Formality": "FORMAL"}),
+            applied: json!({"Formality": "FORMAL"}),
+            expected: formal,
+        },
+        Row {
+            case: "informal",
+            settings: json!({"Formality": "INFORMAL"}),
+            applied: json!({"Formality": "INFORMAL"}),
+            expected: informal,
+        },
+        Row {
+            case: "masked",
+            settings: json!({"Profanity": "MASK"}),
+            applied: json!({"Profanity": "MASK"}),
+            expected: informal,
+        },
+        Row {
+            case: "brief",
+            settings: json!({"Brevity": "ON"}),
+            applied: Value::Null,
+            expected: informal,
+        },
+        Row {
+            case: "brevity beside a formality",
+            settings: json!({"Brevity": "ON", "Formality": "FORMAL"}),
+            applied: json!({"Formality": "FORMAL"}),
+            expected: formal,
+        },
+    ];
+
+    let router = router();
+    for row in &rows {
         let mut body = json!({
             "Text": text,
             "SourceLanguageCode": "en",
             "TargetLanguageCode": "fr",
         });
-        if !settings.is_null() {
-            body["Settings"] = settings.clone();
+        if !row.settings.is_null() {
+            body["Settings"] = row.settings.clone();
         }
         let (status, answered) = call(&router, "TranslateText", &body).await;
-        assert_eq!(status, 200, "case {case:?}: TranslateText answered {answered}");
+        assert_eq!(
+            status, 200,
+            "case {:?}: TranslateText answered {answered}",
+            row.case
+        );
         assert_eq!(
             answered.get("AppliedSettings"),
-            if settings.is_null() {
+            if row.applied.is_null() {
                 None
             } else {
-                Some(&settings)
+                Some(&row.applied)
             },
-            "case {case:?}: AppliedSettings must report the settings applied, got {answered}"
+            "case {:?}: AppliedSettings must report the settings applied, got {answered}",
+            row.case
         );
-        rendered.push((case, string_at(&answered, "/TranslatedText")));
+        assert_eq!(
+            string_at(&answered, "/TranslatedText"),
+            row.expected,
+            "case {:?}: expected {:?}, got {answered}",
+            row.case,
+            row.expected
+        );
     }
 
-    let distinct: BTreeSet<&String> = rendered.iter().map(|(_, text)| text).collect();
+    // A target language that draws no register distinction "will ignore the
+    // formality setting", so nothing is reported as applied for it.
+    let (status, answered) = call(
+        &router,
+        "TranslateText",
+        &json!({
+            "Text": text,
+            "SourceLanguageCode": "fr",
+            "TargetLanguageCode": "en",
+            "Settings": {"Formality": "FORMAL"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "TranslateText answered {answered}");
     assert_eq!(
-        distinct.len(),
-        rendered.len(),
-        "each setting must change the translation it is reported on, got {rendered:?}"
-    );
-    let baseline = rendered
-        .iter()
-        .find(|(case, _)| *case == "no settings")
-        .map(|(_, text)| text.len())
-        .unwrap_or_default();
-    let brief = rendered
-        .iter()
-        .find(|(case, _)| *case == "brief")
-        .map(|(_, text)| text.len())
-        .unwrap_or_default();
-    assert!(
-        brief < baseline,
-        "brevity must shorten the output: expected fewer than {baseline} bytes, got {brief}"
+        answered.get("AppliedSettings"),
+        None,
+        "a target language with no register of its own ignores the formality, got {answered}"
     );
 }
 

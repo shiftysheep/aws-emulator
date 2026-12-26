@@ -463,7 +463,7 @@ async fn a_listing_reports_an_empty_history_as_an_empty_list() {
     let ran = start(&router, &submission("SELECT 1 AS one", busy, "listing")).await;
 
     // (case, the request, the ids it must report). The rows differ along whether the
-    // workgroup has a history at all, and along a page that asks for no ids.
+    // workgroup has a history at all, and along the smallest page the listing returns.
     let cases: Vec<(&str, Value, Vec<String>)> = vec![
         (
             "a workgroup in which nothing ran",
@@ -476,9 +476,9 @@ async fn a_listing_reports_an_empty_history_as_an_empty_list() {
             vec![ran.clone()],
         ),
         (
-            "a page that asks for no ids at all",
-            json!({ "WorkGroup": busy, "MaxResults": 0 }),
-            Vec::new(),
+            "a page that asks for a single id",
+            json!({ "WorkGroup": busy, "MaxResults": 1 }),
+            vec![ran.clone()],
         ),
     ];
 

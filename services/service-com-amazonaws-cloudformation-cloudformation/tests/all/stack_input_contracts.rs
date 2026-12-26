@@ -745,14 +745,16 @@ fn property_cases() -> Vec<PropertyCase> {
             admitted: "String, StringList",
         },
         PropertyCase {
-            case: "a canned ACL Amazon S3 does not publish",
-            logical_id: "Data",
-            resource_type: "AWS::S3::Bucket",
-            properties: r#"{"BucketName":"validated-bucket","AccessControl":"EverybodyRead"}"#,
-            property: "AccessControl",
-            admitted: "AuthenticatedRead, AwsExecRead, BucketOwnerFullControl, \
-                       BucketOwnerRead, LogDeliveryWrite, Private, PublicRead, \
-                       PublicReadWrite",
+            // The canned ACL an `AWS::S3::Bucket` declares is NOT a row of this table: that
+            // type's registry schema states its admitted set as an `enum`, so both the set and
+            // the sentence a value outside it is refused with are the schema's
+            // (`bucket_schema_and_security_controls.rs` asserts that stage's own wording).
+            case: "an instance tenancy the resource type does not publish",
+            logical_id: "Net",
+            resource_type: "AWS::EC2::VPC",
+            properties: r#"{"CidrBlock":"10.0.0.0/16","InstanceTenancy":"shared"}"#,
+            property: "InstanceTenancy",
+            admitted: "default, dedicated, host",
         },
     ]
 }

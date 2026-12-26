@@ -188,7 +188,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut remaining = state
             .channels
-            .range::<str, _>((first, ::std::ops::Bound::Unbounded));
+            .range::<str, _>((first, ::std::ops::Bound::Unbounded))
+            // A channel whose deletion has come due is no longer one of the
+            // account's channels this operation produces a list of, so the
+            // listing leaves it out, exactly as a deleted input drops out of
+            // `ListInputs` and a deleted group out of
+            // `ListInputSecurityGroups` (`crate::ops::list_inputs`,
+            // `crate::ops::list_input_security_groups`, where the same cut point
+            // is recorded). Its record stays in the store, so
+            // `DescribeChannel` goes on reporting the terminal `DELETED` state —
+            // which is what an SDK waiter polling for that state reads — and the
+            // two views deliberately disagree: a listing reports the account's
+            // current channels, not every channel it ever held.
+            //
+            // The cut is the TERMINAL state alone: a channel whose delete has
+            // been accepted but not yet settled is still one the account holds,
+            // in the transient `DELETING` state its enum models, so it is still
+            // reported.
+            .filter(|(_, channel)| !channel.is_deleted());
 
         let channels: Vec<ChannelSummary> = remaining
             .by_ref()

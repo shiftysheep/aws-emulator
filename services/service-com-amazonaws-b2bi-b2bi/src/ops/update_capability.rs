@@ -269,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration keeps the stored one and asks object storage nothing.
         if let Some(configuration) = input.configuration.as_ref() {
             for bucket in crate::ops::create_capability::configured_buckets(configuration) {
-                if !crate::state::owns_bucket(ctx, &region, bucket).await {
+                if !crate::state::owns_bucket(ctx.callback(), &region, bucket).await {
                     return Err(buckets_not_owned());
                 }
             }

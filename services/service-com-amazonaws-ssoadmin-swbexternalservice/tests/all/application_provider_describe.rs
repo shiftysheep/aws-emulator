@@ -23,7 +23,6 @@
 use serde_json::json;
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 
-use crate::application_provider_published_icons::at_icon_addresses;
 use crate::application_providers::{assert_display_data, assert_resource_server_config};
 use crate::ssoadmin_permission_sets::{call, error_code, router};
 
@@ -278,20 +277,18 @@ async fn describing_a_provider_changes_nothing() {
 
     let (_, first) = call(&router, "DescribeApplicationProvider", &request).await;
     let (_, second) = call(&router, "DescribeApplicationProvider", &request).await;
-    // The entry's members and the ADDRESS of its icon are what the catalog decides
-    // ([`at_icon_addresses`]); the signing window each read presigns for itself is a fact of
-    // WHEN that read happened, so two reads either side of a second carry different ones and
-    // comparing those would read the verdict off how fast the host ran. That the address is
-    // still presigned at all is asserted here, so the comparison cannot pass on an unsigned one.
+    // Every member a read reports is what the catalog decides, the icon address included: it
+    // is a plain, unsigned address of the entry's own asset, so two reads report the identical
+    // record. That the address carries no signing window at all is asserted here, so the
+    // comparison cannot pass on an address that merely happened to be signed in one second.
     assert!(
         first["DisplayData"]["IconUrl"]
             .as_str()
-            .is_some_and(|url| url.contains("X-Amz-Signature=")),
-        "the icon URL a provider reports is presigned, got {first}"
+            .is_some_and(|url| !url.contains('?')),
+        "the icon URL a provider reports carries no query string, got {first}"
     );
     assert_eq!(
-        at_icon_addresses(&first),
-        at_icon_addresses(&second),
+        first, second,
         "two describes of one provider must report the identical record, got {first} \
          then {second}"
     );

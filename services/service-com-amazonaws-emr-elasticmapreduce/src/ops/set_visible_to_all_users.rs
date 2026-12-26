@@ -162,7 +162,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        let now = ::std::time::SystemTime::now();
 
         // CHOSEN by analogy, not documented for this operation: EMR's `TerminateJobFlows`
         // publishes "The maximum number of clusters allowed is 10" for the same kind of
@@ -184,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut store = state.lock();
+        let store = state.lock();
 
         // Resolve every id BEFORE changing anything, so a request naming one unknown id
         // changes no cluster at all. This operation models no client error, so the refusal
@@ -200,18 +199,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // "Sets the Cluster$VisibleToAllUsers value for an Amazon EMR cluster" (this
-        // operation's doc): what this call writes is what a described cluster reports.
-        // `RunJobFlow$VisibleToAllUsers` is the member whose doc states that "setting it to
-        // false now has no effect", which is why a launch always records `true`; nothing in
-        // this operation's contract drops the value it is handed — its deprecation note
-        // says the setting no longer restricts access, for which an IAM policy is the
-        // replacement.
-        for job_flow_id in &input.job_flow_ids {
-            if let Some(cluster) = store.cluster_mut(job_flow_id, now) {
-                cluster.visible_to_all_users = input.visible_to_all_users;
-            }
-        }
+        // "The SetVisibleToAllUsers parameter is no longer supported. Your cluster may be
+        // visible to all users in your account" (this operation's doc), and the member the
+        // launch carries for the same setting states what became of it:
+        // "`VisibleToAllUsers` … is no longer supported. By default, the value is set to
+        // `true`. Setting it to `false` now has no effect"
+        // (`RunJobFlow$VisibleToAllUsers` doc). So Amazon EMR no longer moves
+        // `Cluster$VisibleToAllUsers` off `true` for anybody: a launch records `true`
+        // whatever it asked for, and this call — whose whole content is that same
+        // parameter — leaves the value where the launch put it, which is what a described
+        // cluster reports afterwards. The batch is still RESOLVED above, because a call
+        // naming a job flow of no cluster is refused rather than accepted as a no-op.
         drop(store);
 
         Ok(SetVisibleToAllUsersOutput)

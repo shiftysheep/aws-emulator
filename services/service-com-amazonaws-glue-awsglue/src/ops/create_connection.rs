@@ -100,6 +100,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The member a connection type outside the set this account can use is refused at, spelled
+/// the way the boundary's own walk spells a member of the submitted definition
+/// ([`crate::service::connection_types`]).
+const CONNECTION_TYPE_MEMBER_PATH: &str = "connectionInput.connectionType";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -187,6 +192,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        // The connection types a connection may be created with are a LARGER set than the
+        // model declares — the custom types this account registered are part of it — so
+        // `ConnectionType` is judged here rather than at the boundary (`skip_validation` on
+        // `ConnectionInput`), against the set this account can use
+        // ([`crate::service::connection_types`]). The member path is the one the boundary's
+        // walk spells for a member of the submitted definition.
+        if let Some(message) = crate::service::connection_types::connection_type_refusal(
+            &state.lock(),
+            CONNECTION_TYPE_MEMBER_PATH,
+            &input.connection_input.connection_type,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // An id that is no Data Catalog id at all is refused on its spelling, ahead of the
         // authorization decision below (see `crate::state::invalid_data_catalog_id`).
         if let Some(message) = crate::state::invalid_data_catalog_id(&catalog_id) {
@@ -337,7 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store's guard is taken for the write alone and released before anything else:
         // the outcome says what is left to do once it is, because a guard is never held
         // across a call to another service.
-        let stored: Result<Option<String>, CreateConnectionErrorModeled> = {
+        let stored: Result<(), CreateConnectionErrorModeled> = {
             let mut store = state.lock();
             // The guard was released while the secret was minted, so the name is checked
             // once more: a create that lost the race leaves the store as it found it, and
@@ -361,9 +379,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // bounded too, not just what each one holds.
                 match store.catalog_mut_for_create(&catalog_id) {
                     Some(catalog) => {
-                        let status = entry.definition.status.clone();
                         catalog.connections.insert(name.clone(), entry);
-                        Ok(status)
+                        Ok(())
                     }
                     None => Err(
                         CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
@@ -378,8 +395,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
-        let status = match stored {
-            Ok(status) => status,
+        match stored {
+            Ok(()) => {}
             Err(refusal) => {
                 // Nothing was stored, so a secret minted for this create reports to nothing:
                 // it is retired rather than left behind holding credentials.
@@ -407,10 +424,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The status of the connection creation request. The request can take some time
             // for certain authentication types, for example when creating an OAuth connection
             // with token exchange over VPC." Writing a connection DEFINITION is synchronous
-            // and nothing here exchanges a token, so this create is complete when it answers,
-            // and the status it reports is the one the stored connection now carries rather
-            // than a second reading of the same progress.
-            create_connection_status: status,
+            // and nothing here exchanges a token, so this create is complete when it answers
+            // and reports the request READY, whatever KIND of connection it wrote — this is the
+            // progress of the CREATE, where `Connection$Status` is the validation state the
+            // service tracks for the kinds it validates
+            // ([`crate::state::ConnectionEntry::from_input`]).
+            create_connection_status: Some(
+                crate::state::CONNECTION_STATUS_READY.to_string(),
+            ),
         })
     }
 }

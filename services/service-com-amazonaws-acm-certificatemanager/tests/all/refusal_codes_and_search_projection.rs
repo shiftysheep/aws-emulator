@@ -360,14 +360,10 @@ async fn updating_the_options_of_a_certificate_that_is_not_issued_is_refused_per
     let (router, engine) = router_with_engine();
     let arn = request_certificate(
         &router,
-        &json!({
-            "DomainName": "revoked.classify.example.com",
-            "ValidationMethod": "DNS",
-            "CertificateAuthorityArn": PRIVATE_CA_ARN,
-        }),
+        &crate::certificate_revocation::revocable_request("revoked.classify.example.com", &[]),
     )
     .await;
-    make_validation_due_now(&engine);
+    crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &arn);
     let (status, response) =
         update_options(&router, &arn, &json!({ "ValidationMethod": "EMAIL" })).await;
     assert_eq!(

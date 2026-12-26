@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSourceLocation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSourceLocation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSourceLocation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: removes the source location named by `SourceLocationName` from
+//! [`crate::state`], with everything keyed to it, and succeeds for a name the account
+//! holds no source location under (the call is `@idempotent`). This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -66,11 +61,12 @@ use super::types::*;
 // `DeleteSourceLocationError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `DeleteSourceLocationError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
+/// This operation's modelled failures.
+///
+/// The model lists no error on `DeleteSourceLocation`, and the call is
+/// `@idempotent`: a name the account holds no source location under is nothing
+/// left to delete, which is a success rather than a refusal. So this operation
+/// has no modelled failure of its own.
 #[smithy_macros::operation_error("com.amazonaws.mediatailor#DeleteSourceLocation")]
 #[derive(Debug)]
 pub enum DeleteSourceLocationErrorModeled {
@@ -125,20 +121,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSourceLocation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSourceLocationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSourceLocation"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one
+            // `InMemoryEngine` and hands it to every operation. Without the
+            // store nothing can be removed, so answer the scaffold's 501 rather
+            // than report a deletion that did not happen.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteSourceLocation",
+            ));
+        };
+
+        let mut store = state.lock();
+        // The resource's tags go with the resource: they are keyed by its ARN,
+        // so leaving them behind would hand the next source location created
+        // under the same name the deleted one's tags, and would leave the tag
+        // store holding an ARN that addresses nothing.
+        if let Some(record) = store
+            .source_locations
+            .remove(&input.source_location_name)
+        {
+            store.tags_by_arn.remove(&record.arn);
+            // The alerts held against the source location are keyed by its ARN
+            // too, so they go with it for the same reason: an alert of a
+            // resource that no longer exists would be held against an ARN
+            // addressing nothing.
+            store.alerts.remove(&record.arn);
+        }
+
+        Ok(DeleteSourceLocationOutput {})
     }
 }

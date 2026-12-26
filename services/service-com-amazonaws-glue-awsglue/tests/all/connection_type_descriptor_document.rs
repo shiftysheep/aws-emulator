@@ -95,9 +95,9 @@ const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsServiceManagedAuthorization",
 ];
 
-/// The capability flag published for a connector a REST CONFIGURATION drives — a type an
-/// account registered, or one the catalog publishes as a REST integration — and for no
-/// catalogued connector of the service's own and no brief.
+/// The capability flag stating whether the connector RETRIEVES the resources of its source,
+/// which a READ of one type publishes for a connector a REST CONFIGURATION drives — a type an
+/// account registered, or one the catalog publishes as a REST integration.
 const READ_ONLY_CAPABILITY_FLAG: &str = "SupportsResourceRetrieval";
 
 /// The asset every type the catalog publishes no logo of its own for resolves to.
@@ -620,7 +620,7 @@ const LABEL_ROWS: &[LabelRow] = &[
         member: "ConnectionProperties",
         key: "JDBC_ENFORCE_SSL",
         display_name: "Jdbc Enforce SSL",
-        data_type: "BOOLEAN",
+        data_type: "STRING",
     },
     LabelRow {
         case: "a stream property whose values are the boolean literals",
@@ -628,13 +628,13 @@ const LABEL_ROWS: &[LabelRow] = &[
         member: "ConnectionProperties",
         key: "KAFKA_SSL_ENABLED",
         display_name: "Kafka SSL Enabled",
-        data_type: "BOOLEAN",
+        data_type: "STRING",
     },
 ];
 
-/// A property's label is composed from its own name and the type of its value from the
-/// values it admits, so the key a request sends a value under and the label a console
-/// renders can never name different properties.
+/// A property's label is composed from its own name, and the type of its value is the text
+/// type every value of this document is carried as, so the key a request sends a value under
+/// and the label a console renders can never name different properties.
 #[tokio::test]
 async fn a_propertys_label_and_data_type_are_composed_from_its_name_and_values() {
     let router = emulator();

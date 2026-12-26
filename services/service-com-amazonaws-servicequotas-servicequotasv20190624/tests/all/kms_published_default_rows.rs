@@ -134,6 +134,17 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
         description: "Maximum GetPublicKey requests per second. When you reach this quota, KMS \
                       rejects requests for this operation for the remainder of the interval.",
     },
+    // One more row of the per-operation class, under the code the recorded listing states
+    // for it: a policy READ, metered by its own call count like every other operation's.
+    PublishedRow {
+        quota_code: "L-A2A30EC6",
+        quota_name: "GetKeyPolicy request rate",
+        value: 1000.0,
+        adjustable: true,
+        throttled_api: Some("GetKeyPolicy"),
+        description: "Maximum GetKeyPolicy requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
     PublishedRow {
         quota_code: "L-FB1A2EEA",
         quota_name: "RotateKeyOnDemand request rate",
@@ -258,34 +269,40 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
     // The rate SHARED by every request that uses an RSA KMS key for a cryptographic
     // operation: its name parenthesises the KEY KIND rather than one operation, and the
     // series its call count is published under names that kind's cryptographic operations
-    // rather than an API, so the per-operation class checks do not hold over it.
+    // rather than an API, so the per-operation class checks do not hold over it. Its sentence
+    // states what the quota bounds twice over and words the keys as CMKs.
     PublishedRow {
         quota_code: "L-2AC98190",
         quota_name: "Cryptographic operations (RSA) request rate",
         value: 1000.0,
         adjustable: true,
         throttled_api: Some("CryptographicOperationsRsa"),
-        description: "Maximum requests per second for cryptographic operations with RSA KMS \
-                      keys. This shared quota applies to Encrypt, Decrypt, ReEncrypt, Sign and \
-                      Verify requests with RSA KMS keys. When you reach this quota, KMS rejects \
+        description: "Maximum requests for cryptographic operations with RSA CMKs per second. \
+                      This shared quota applies to Encrypt, Decrypt, ReEncrypt, Sign, and \
+                      Verify requests using RSA CMKs. When you reach this quota, KMS rejects \
                       this type of request for the remainder of the interval.",
     },
     // The same class for ECC and SM2 keys, and the data-key-pair rate of a second key spec:
     // two codes the recorded listing states a quota under, each the second row of its class.
+    // The shared cryptographic row's sentence names the operations EACH of its two key kinds
+    // admits, and its call count is published under the ECC series.
     PublishedRow {
         quota_code: "L-DC14942D",
         quota_name: "Cryptographic operations (ECC & SM2) request rate",
         value: 1000.0,
         adjustable: true,
-        throttled_api: Some("CryptographicOperationsEccSm2"),
-        // The recorded listing states no sentence for this row, and the operations a shared
-        // quota's sentence names are the key kind's own, so the row publishes none.
-        description: UNPUBLISHED_SENTENCE,
+        throttled_api: Some("CryptographicOperationsEcc"),
+        description: "Maximum DeriveSharedSecret, Sign, and Verify requests with ECC KMS keys \
+                      and Decrypt, DeriveSharedSecret, Encrypt, Sign, and Verify requests with \
+                      SM2 (China Regions only) KMS keys per second. When you reach this quota, \
+                      KMS rejects this type of request for the remainder of the interval.",
     },
+    // KMS publishes the larger key spec at a LOWER rate than the RSA_3072 row above, so this
+    // row's limit is its own rather than its class's.
     PublishedRow {
         quota_code: "L-FCE4492D",
         quota_name: "GenerateDataKeyPair (RSA_4096) request rate",
-        value: 4.0,
+        value: 1.0,
         adjustable: true,
         throttled_api: Some("GenerateDataKeyPair-RSA_4096"),
         description: "Maximum requests per second to generate RSA_4096 data key pairs. This \

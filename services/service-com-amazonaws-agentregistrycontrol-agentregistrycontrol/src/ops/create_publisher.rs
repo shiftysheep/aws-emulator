@@ -155,6 +155,11 @@ impl From<CreatePublisherErrorModeled> for CreatePublisherError {
     }
 }
 
+/// The input member this operation carries the publisher identifier at, as the model names it
+/// (`smithy_query(query="operation", operation="CreatePublisher")`): the first segment of the
+/// member path a clause refusing that identifier's value names.
+const IDENTIFIER_MEMBER: &str = "value";
+
 /// The `CreatePublisher` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -194,6 +199,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A publisher is a GLOBAL resource: its ARN carries no region, so nothing of this
         // operation is derived from the request's credential scope.
         let _ = ctx;
+        // The identifier the request names is held to the constraints the model declares for
+        // the member it set — the `@length` bounds and the expression `DomainName` carries —
+        // before any state is read or written, because a value outside one is a fact about the
+        // REQUEST. The framework's own walk applies none of them: the member sits inside a
+        // union, whose generated member schema carries no constraint traits at all (see
+        // [`crate::service::union_member_constraints`]).
+        if let Some(message) = crate::service::union_member_constraints::identifier_refusal(
+            Self::INPUT_SCHEMA,
+            IDENTIFIER_MEMBER,
+            &input.value,
+        ) {
+            return Err(CreatePublisherErrorModeled::ValidationException(ValidationException {
+                message,
+                reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            })
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreatePublisherErrorModeled::InternalServerException(
                 InternalServerException {

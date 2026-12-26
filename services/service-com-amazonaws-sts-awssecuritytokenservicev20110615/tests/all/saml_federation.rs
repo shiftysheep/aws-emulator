@@ -51,7 +51,10 @@ const IAM_API_VERSION: &str = "2010-05-08";
 /// The endpoint a SAML authentication response for AWS is addressed to, which is the
 /// `Recipient` an assertion names and therefore the `saml:aud` a trust policy decides on
 /// (AWS "Configuring SAML assertions for the authentication response").
-const AWS_SAML_ENDPOINT: &str = "https://signin.aws.amazon.com/saml";
+///
+/// `pub(crate)` because the suite beside this one presents responses addressed to the same
+/// endpoint, so one value is what the two of them state.
+pub(crate) const AWS_SAML_ENDPOINT: &str = "https://signin.aws.amazon.com/saml";
 
 /// The session the responses below name.
 const SESSION_NAME: &str = "saml-federated";
@@ -155,7 +158,10 @@ impl IdentityProvider {
     }
 
     /// `signed` signed with this provider's key, as the base64 an XML signature carries.
-    fn sign(&self, signed: &[u8]) -> String {
+    ///
+    /// `pub(crate)` because the suite beside this one signs its own responses with a provider
+    /// minted here: one signer, so no suite of this crate can sign differently.
+    pub(crate) fn sign(&self, signed: &[u8]) -> String {
         let random = ring::rand::SystemRandom::new();
         let pair = ring::signature::EcdsaKeyPair::from_pkcs8(
             &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -174,7 +180,7 @@ impl IdentityProvider {
     /// signing and encryption key descriptors, the name identifier formats it supports and
     /// its endpoints, which is what carries a real document past
     /// `SAMLMetadataDocumentType`'s 1000-character minimum.
-    fn metadata(&self) -> String {
+    pub(crate) fn metadata(&self) -> String {
         let document = format!(
             "<EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\" \
              entityID=\"{entity}\">\

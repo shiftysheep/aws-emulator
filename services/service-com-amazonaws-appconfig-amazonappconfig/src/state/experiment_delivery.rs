@@ -25,6 +25,12 @@ use super::{Application, ExperimentDefinition};
 /// configuration the experiment varies, whatever has happened to that deployment since
 /// ([`super::Environment::latest_deployment_of`]). An environment the application no longer
 /// holds has taken none, so a definition scoped to it cannot deliver either.
+///
+/// The sentence is AppConfig's own for this rule, and it is a BAD REQUEST rather than a
+/// conflict: no work has to finish for this start to be served — a deployment the caller has
+/// yet to make does — so there is nothing for a retry of the same request to wait for. Its
+/// one variable part is the ENVIRONMENT the definition targets; the configuration-profile
+/// slot of the sentence is the fixed token AppConfig words it with, which names no profile.
 pub fn undelivered_configuration(
     application: &Application,
     definition: &ExperimentDefinition,
@@ -38,10 +44,9 @@ pub fn undelivered_configuration(
         .is_some();
     (!deployed).then(|| {
         format!(
-            "Configuration profile {} has not been deployed to environment {}. The \
-             configuration must be deployed to the environment before an experiment run can \
-             be started.",
-            definition.configuration_profile_id, definition.environment_id
+            "There must be an existing deployment for configuration profile null in environment \
+             {} in order to create an experiment run.",
+            definition.environment_id
         )
     })
 }

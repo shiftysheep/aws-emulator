@@ -295,6 +295,35 @@ impl Emulator {
         .expect("no other request holds this pool's write claim")
     }
 
+    /// Register `identifier` as ONE MORE developer user identifier of `identity_id` in
+    /// `pool_id`'s login index, so the pool resolves it to that identity.
+    ///
+    /// The state this leaves is the one an identity standing for SEVERAL of the backend's
+    /// users is in, which the service itself reaches by JOINING the identities their
+    /// registrations stand for (`MergeDeveloperIdentities`): the mint registers ONE developer
+    /// user per identity per developer provider, so it is no path to this state. Written
+    /// straight into the store because a suite whose rule is about what such an identity
+    /// ANSWERS is not a suite about how it came to be one; nothing else of the record is
+    /// touched.
+    pub(crate) fn register_developer_user_identifier(
+        &self,
+        identity_pool_id: &str,
+        developer_provider: &str,
+        identifier: &str,
+        identity_id: &str,
+    ) {
+        let state = service_com_amazonaws_cognitoidentity_awscognitoidentityservice::state::service_state(
+            &*self.engine,
+        )
+        .expect("the identity-pool store is on this engine");
+        state.lock().link_login(
+            identity_pool_id,
+            developer_provider,
+            identifier,
+            identity_id,
+        );
+    }
+
     /// A pool whose two roles are configured and seeded: the shape a pool has to be in for
     /// it to be able to vend credentials at all. Answers its `IdentityPoolId`.
     pub(crate) async fn pool_with_roles(&self, name: &str, allow_unauthenticated: bool) -> String {

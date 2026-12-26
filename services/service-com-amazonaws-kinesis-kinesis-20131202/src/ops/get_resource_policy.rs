@@ -233,6 +233,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_argument(stated));
         }
+        // And an ARN of another Region addresses no resource this request could reach: a
+        // Kinesis resource "is also scoped by Amazon Web Services Region", so the ARN's own
+        // region segment is compared to the endpoint's ahead of the lookup
+        // ([`crate::state::arn_region_refusal`]) rather than resolved inside this endpoint's
+        // own Region and reported missing.
+        if let Some(stated) =
+            crate::state::arn_region_refusal(&region, input.resource_arn.as_str())
+        {
+            return Err(invalid_argument(stated));
+        }
 
         // The resource's own state gates the read, ahead of any policy lookup: a resource
         // this operation is not available for is refused for THAT reason, rather than

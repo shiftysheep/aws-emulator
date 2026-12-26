@@ -227,7 +227,7 @@ fn scoped_tagged_resource(region: &str, arn: &str) -> Option<TaggedResource> {
     .then_some(resource)
 }
 
-/// Whether a sub-resource whose delete has already been ACCEPTED still resolves —
+/// Whether an UPLOADED LIST whose delete has already been ACCEPTED still resolves —
 /// the ONE way the two halves of the tagging surface differ, named here so it is the
 /// only thing either half decides for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,8 +243,8 @@ enum DeletedSubResources {
 impl DeletedSubResources {
     /// Whether a record resolves under this rule, given whether its delete has
     /// been accepted ([`IpSetRecord::is_deleting`],
-    /// [`ThreatIntelSetRecord::is_deleting`], [`EntitySetRecord::is_deleting`]) —
-    /// asked only of the families that retain such a record at all.
+    /// [`ThreatIntelSetRecord::is_deleting`]) — asked only of the UPLOADED LISTS, the
+    /// families whose own `Get` still reports such a record.
     fn resolves(self, is_deleting: bool) -> bool {
         matches!(self, Self::Resolved) || !is_deleting
     }
@@ -297,15 +297,19 @@ macro_rules! tagged_resource_tags_of {
                 .$get(id)
                 .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
+            // An ENTITY SET a delete has taken is gone from its own `Get`
+            // ([`EntitySetRecord::is_deleting`]), so nothing resolves it here either: a
+            // report of its tags would name a resource no read of this service answers
+            // for.
             TaggedSubResource::TrustedEntitySet => detector
                 .trusted_entity_sets
                 .$get(id)
-                .filter(|s| deleted.resolves(s.is_deleting()))
+                .filter(|s| !s.is_deleting())
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::ThreatEntitySet => detector
                 .threat_entity_sets
                 .$get(id)
-                .filter(|s| deleted.resolves(s.is_deleting()))
+                .filter(|s| !s.is_deleting())
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::PublishingDestination => detector
                 .publishing_destinations

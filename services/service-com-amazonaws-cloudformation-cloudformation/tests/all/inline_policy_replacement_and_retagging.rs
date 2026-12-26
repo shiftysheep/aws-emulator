@@ -409,7 +409,7 @@ fn retagged_template(stack: &str) -> String {
 /// The logical ids the stack recorded an UPDATE event for, each once, in logical-id order —
 /// the per-resource account of what an update touched. The stack's own events are left out:
 /// what a client reads to learn which RESOURCES changed is keyed by their logical ids.
-async fn updated_logical_ids(
+pub(crate) async fn updated_logical_ids(
     router: &MultiServiceRouter,
     case: &str,
     stack: &str,

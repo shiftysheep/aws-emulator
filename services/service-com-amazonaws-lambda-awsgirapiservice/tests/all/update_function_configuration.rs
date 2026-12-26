@@ -204,6 +204,16 @@ fn create_zip_request(name: &str) -> Value {
     })
 }
 
+/// Create one `Zip`-package function that is DURABLE from the moment it exists, because
+/// durability is settled at creation: "You cannot add a durable configuration to a function
+/// that was originally created with no durable configuration", so the row that CHANGES a
+/// durable configuration starts from a function that has one.
+fn create_durable_zip_request(name: &str) -> Value {
+    let mut request = create_zip_request(name);
+    request["DurableConfig"] = json!({ "RetentionPeriodInDays": 1, "ExecutionTimeout": 600 });
+    request
+}
+
 /// The container image every `Image`-package function of this suite is created on. It is
 /// pushed to the registry first ([`seed_image`]), because a create RESOLVES its reference
 /// there.
@@ -226,6 +236,7 @@ fn create_image_request(name: &str) -> Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Package {
     Zip,
+    DurableZip,
     Image,
 }
 
@@ -530,7 +541,7 @@ fn cases(
         },
         Case {
             label: "durable-config-set",
-            package: Package::Zip,
+            package: Package::DurableZip,
             patch: json!({
                 "DurableConfig": { "RetentionPeriodInDays": 30, "ExecutionTimeout": 3600 },
             }),
@@ -591,6 +602,7 @@ async fn a_named_setting_is_replaced_and_every_other_setting_is_left_alone() {
         let name = case.label;
         let create = match case.package {
             Package::Zip => create_zip_request(name),
+            Package::DurableZip => create_durable_zip_request(name),
             Package::Image => create_image_request(name),
         };
         let (status, body) = call(&router, "POST", FUNCTIONS_URI, &create).await;

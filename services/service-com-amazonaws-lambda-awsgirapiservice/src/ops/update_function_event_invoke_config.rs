@@ -231,6 +231,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // A DURABLE function takes no asynchronous-invocation destination, for the reason the
+        // put states it (see [`crate::state::durable_destination_refusal`]): the rule belongs
+        // to both writes on this resource, so neither leaves a configuration behind that a
+        // read would then report.
+        if let Some(message) = crate::state::durable_destination_refusal(
+            record
+                .config_of(&qualifier)
+                .and_then(|config| config.durable_config.as_ref()),
+            input.destination_config.as_ref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         // The same gates the put passes through, on the destinations THIS request names: a
         // resource of a service no record is delivered to, a FIFO queue or FIFO topic, and an
         // Amazon S3 bucket in the on-success slot are none of them a destination an

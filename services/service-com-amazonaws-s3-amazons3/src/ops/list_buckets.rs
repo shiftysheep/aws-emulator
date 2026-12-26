@@ -332,10 +332,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     token,
                 )
                 .ok_or_else(|| {
-                    crate::scaffolded::Scaffolded::unmodeled(
-                        "InvalidArgument",
-                        400,
-                        "The continuation token provided is incorrect",
+                    // A token no listing of this service issued names no position to resume
+                    // from, which is an `InvalidArgument` naming the parameter it arrived on
+                    // ([`crate::state::CONTINUATION_TOKEN_ARGUMENT`]): the sentence states the
+                    // rule and nothing about the token, so the field is the only part of the
+                    // document that says what the caller must fix. The same refusal the object
+                    // listings answer such a token with
+                    // ([`crate::state::INVALID_CONTINUATION_TOKEN_MESSAGE`]), read from the one
+                    // place both are worded, so no two listings of this service word it
+                    // differently.
+                    crate::scaffolded::Scaffolded::invalid_argument(
+                        crate::state::CONTINUATION_TOKEN_ARGUMENT,
+                        None,
+                        crate::state::INVALID_CONTINUATION_TOKEN_MESSAGE,
                     )
                 })?,
             ),

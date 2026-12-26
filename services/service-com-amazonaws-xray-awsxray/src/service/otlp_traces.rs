@@ -23,10 +23,12 @@
 //!   caller whose identity-based policies do not grant that action is refused
 //!   `AccessDeniedException` (HTTP 403) here, before anything is read or written
 //!   ([`crate::service::authorization`], the one decision every operation of this service is
-//!   served behind). An export that NAMES a destination log group performs CloudWatch Logs'
-//!   own ingestion into it besides, so the actions that ingestion asks for are decided against
-//!   the same policies before the export is taken ([`OtlpTraces::may_write_spans`]) and an
-//!   export the caller may not write there is refused as a bad request;
+//!   served behind). An export authenticated by an API KEY asks for the use of that key
+//!   besides, which is its own action ([`BEARER_TOKEN_ACTION`]), and an export that NAMES a
+//!   destination log group performs CloudWatch Logs' own ingestion into it, so the actions
+//!   that ingestion asks for are decided against the same policies before the export is taken
+//!   ([`OtlpTraces::may_write_spans`]) and an export the caller may not write there is refused
+//!   as a bad request;
 //! * it answers in the PROTOCOL's own terms: HTTP 200 with an `ExportTraceServiceResponse`,
 //!   carrying the partial success an exporter reconciles its batch against when some of the
 //!   spans were refused — the count of spans the ingest did not take, which is what the OTLP
@@ -38,6 +40,33 @@
 //!   Both messages are written through CloudWatch Logs' own OTLP encoding
 //!   (`state::open_telemetry`), which is where this tree already states them, so the two
 //!   endpoints that serve this protocol cannot answer it two ways.
+//!
+//! # WHO an export speaks for
+//!
+//! An export carries either of the two credentials this endpoint takes ([`Credential`]).
+//!
+//! A BEARER credential is an X-Ray API key, which is a long-term service-specific credential
+//! IAM issued for this service's own principal
+//! ([`crate::state::destination_switch::XRAY_SERVICE_PRINCIPAL`]) — the key an OpenTelemetry
+//! exporter is configured with to export spans without signing. IAM holds the verifier of
+//! every such credential's secret, so the account itself answers whether the presented token
+//! is one it issued and still holds `Active` and unexpired, and WHICH IAM user it was created
+//! for (`iam::state::…::service_specific_credential_for_secret`): this service holds no second
+//! copy of that credential and invents no token of its own. WHAT that user may then do is its
+//! own identity-based policies' answer, taken through the same decision every operation of
+//! this service is served behind ([`crate::service::authorization`]). A request presenting no
+//! bearer credential this account issued, or one it no longer holds `Active`, authenticates
+//! nobody and is refused.
+//!
+//! A SIGV4 SIGNATURE is the other, and it authenticates an export exactly as it authenticates
+//! every modelled operation of this service: the SIGNATURE is verified by the one front door
+//! every signed request of this emulator passes through, never here (a service never checks
+//! signatures itself), and WHO it speaks for is the principal the request's access key id
+//! resolves to.
+//!
+//! Because a bearer-presented export carries no SigV4 credential scope, nothing about it names
+//! a target service to the front door, so this endpoint's path is claimed by the service
+//! itself ([`claims_parts`]) exactly as every other emulated data plane claims its own traffic.
 //!
 //! The span-to-segment reading is the one X-Ray documents for a W3C trace id: "a W3C trace ID
 //! 4efaaf4d1e8720b39541901950019ee5 should be formatted as 1-4efaaf4d-1e8720b39541901950019ee5
@@ -71,6 +100,20 @@ const EXPORT_PATH: &str = "/v1/traces";
 /// The action an export asks for: the ingest it performs.
 const EXPORT_ACTION: &str = "PutTraceSegments";
 
+/// The action an export authenticated by an API KEY asks for BESIDES the ingest: the use of
+/// the bearer token itself.
+///
+/// Calling an endpoint with a long-term API key is a permission of its own, held by the IAM
+/// user the key was issued to and spelled under this service's own action prefix; a signed
+/// request presents no such key and asks for nothing of the sort.
+const BEARER_TOKEN_ACTION: &str = "CallWithBearerToken";
+
+/// The actions an export asks for, in the order the call performs them: the use of the bearer
+/// token (asked for only by an export an API key authenticated, so it is the one the signed
+/// dispatch skips) and then the ingest the export performs. The ORDER is what makes a refusal
+/// name the permission actually missing rather than the first one listed.
+const ASKED_ACTIONS: [&str; 2] = [BEARER_TOKEN_ACTION, EXPORT_ACTION];
+
 /// The media type an OTLP/HTTP export and its answer are carried in.
 const PROTOBUF_CONTENT_TYPE: &str = "application/x-protobuf";
 
@@ -97,6 +140,58 @@ const SUBSEGMENT_TYPE: &str = "subsegment";
 #[must_use]
 pub fn is_export(req: &RtRequest) -> bool {
     req.method().eq_ignore_ascii_case(EXPORT_METHOD) && path_of(req) == EXPORT_PATH
+}
+
+/// Whether the request these parts came from addresses the protocol's trace export.
+///
+/// The claim is the METHOD and the PATH, which are this endpoint's own: an export presenting a
+/// BEARER credential carries no SigV4 credential scope, so the front door can resolve no target
+/// service from it and would answer that no service serves it. A request of another method to
+/// the same path is no export at all and is left to the framework's own routing refusal.
+#[must_use]
+pub fn claims_parts(parts: &::smithy_server_runtime::http::request::Parts) -> bool {
+    parts.method == EXPORT_METHOD && parts.uri.path() == EXPORT_PATH
+}
+
+/// WHICH credential a dispatch of this endpoint authenticates, which is the one thing the two
+/// differ in: an export presenting either is served by the dispatch that takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credential {
+    /// An X-Ray API key, presented as a bearer token and verified here.
+    BearerApiKey,
+    /// A SigV4 signature, verified by the front door before this dispatch is reached.
+    SigV4,
+}
+
+/// The bearer token `req` presents, or `None` when it presents no bearer credential.
+///
+/// STRICT: a credential presented to this endpoint is a bearer credential or nothing — a
+/// request under any other scheme presents no credential this endpoint can authenticate. The
+/// scheme itself is compared case-insensitively, as RFC 7235 §2.1 defines it, through the
+/// tree's own spelling of it.
+fn presented_token(req: &RtRequest) -> Option<&str> {
+    let credential = req.headers().get("authorization")?.trim();
+    let (scheme, token) = credential.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case(::service_common::jwt::BEARER_SCHEME)
+        .then(|| token.trim())
+        .filter(|token| !token.is_empty())
+}
+
+/// Whether an export is SIGV4-SIGNED: it presents a SigV4 credential in either of the two
+/// presentations that protocol defines.
+///
+/// Read through the tree's one reading of a SigV4 presentation
+/// (`service_common::sigv4_presentation`), which is the same reading the front door's own
+/// refusal layer asks about a request — this one decides which dispatch serves the export, and
+/// the front door then verifies the signature of a request this one called signed, so the two
+/// cannot disagree about what was presented.
+#[must_use]
+pub fn presents_sigv4(req: &RtRequest) -> bool {
+    ::service_common::sigv4_presentation::presents_a_credential(
+        req.headers().get("authorization"),
+        req.uri().split_once('?').map(|(_, query)| query),
+    )
 }
 
 /// The path `req` addresses, without a query string.
@@ -145,14 +240,18 @@ fn decoded_export(req: &RtRequest) -> Option<ExportTraceServiceRequest> {
 /// `PutTraceSegments`, reached through the routing table.
 pub struct OtlpTraces<Eng> {
     engine: ::std::sync::Arc<Eng>,
+    /// The credential this dispatch authenticates ([`Credential`]).
+    credential: Credential,
     served: PhantomData<Eng>,
 }
 
 impl<Eng> OtlpTraces<Eng> {
-    /// The one export endpoint a service holds, built from the shared engine.
-    pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
+    /// The one export endpoint a service holds for an export presenting `credential`, built
+    /// from the shared engine.
+    pub fn new(engine: ::std::sync::Arc<Eng>, credential: Credential) -> Self {
         Self {
             engine,
+            credential,
             served: PhantomData,
         }
     }
@@ -166,21 +265,60 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // WHO the export speaks for, before anything of its body is read: a BEARER
+            // credential is an API key this account issued to an IAM user and is verified here,
+            // naming that user; a SIGNED export was already verified by the front door, and the
+            // principal its access key id resolves to is read with the decision below.
+            let presented = match self.credential {
+                Credential::BearerApiKey => {
+                    // An export under no credential at all, or under a scheme this endpoint
+                    // does not take, presented nothing to authenticate; one that presented a
+                    // bearer token the account holds no active key for presented a credential
+                    // that authenticates nobody. The two are different facts about the
+                    // request, so each is stated as what it is.
+                    let Some(token) = presented_token(req) else {
+                        return refused(
+                            ACCESS_DENIED_STATUS,
+                            Some(ACCESS_DENIED_EXCEPTION),
+                            NO_CREDENTIAL_MESSAGE,
+                        );
+                    };
+                    let Some(identity) = self.api_key_identity(token) else {
+                        return refused(
+                            ACCESS_DENIED_STATUS,
+                            Some(ACCESS_DENIED_EXCEPTION),
+                            UNAUTHENTICATED_KEY_MESSAGE,
+                        );
+                    };
+                    Some(identity)
+                }
+                Credential::SigV4 => None,
+            };
+
             // The decision AWS takes in front of the ingest: an export is an ingest, so the
-            // action it asks for is the ingest's. A refused export reads and writes nothing,
-            // and is told so in the protocol's own rejection message.
+            // action it asks for is the ingest's, and an export authenticated by an API KEY
+            // asks for the use of that key besides. Every action the call performs is decided
+            // against the SAME identity-based policies, in the order the call performs them, so
+            // the refusal names the permission actually missing. A refused export reads and
+            // writes nothing, and is told so in the protocol's own rejection message.
             let addressed = crate::service::authorization::Addressed::no_resource();
-            if let Err(denial) = crate::service::authorization::authorize(
-                &*self.engine,
-                ctx,
-                EXPORT_ACTION,
-                &addressed,
-            ) {
-                return refused(
-                    ACCESS_DENIED_STATUS,
-                    Some(ACCESS_DENIED_EXCEPTION),
-                    &denial.message,
-                );
+            let prefix = crate::service::authorization::action_prefix(ctx);
+            // The use of the bearer token is asked for only by an export an API KEY
+            // authenticated; a signed export presents no key and asks for the ingest alone.
+            let asked = ASKED_ACTIONS
+                .iter()
+                .skip(usize::from(presented.is_none()));
+            for name in asked {
+                let action = format!("{prefix}:{name}");
+                if let Err(denial) =
+                    self.authorize(ctx, presented.as_deref(), &action, &addressed)
+                {
+                    return refused(
+                        ACCESS_DENIED_STATUS,
+                        Some(ACCESS_DENIED_EXCEPTION),
+                        &denial.message,
+                    );
+                }
             }
 
             // An export that NAMES a destination log group has the caller's spans written into
@@ -189,7 +327,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
             // every action a call performs.
             let destination = destination_log_group(req);
             if let Some(destination) = &destination {
-                if !self.may_write_spans(ctx, destination) {
+                if !self.may_write_spans(ctx, presented.as_deref(), destination) {
                     return refused(
                         BAD_REQUEST_STATUS,
                         Some(INVALID_REQUEST_EXCEPTION),
@@ -276,7 +414,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
                     .collect();
                 crate::state::span_delivery::deliver_to(
                     &*self.engine,
-                    &crate::state::request_region(ctx.parts()),
+                    &self.destination_region(ctx, &destination),
                     &destination.log_group,
                     &destination.log_stream,
                     &accepted,
@@ -295,11 +433,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         // This endpoint is no operation of the model, so there is nothing to read schemes
-        // from: `None` leaves the request to be verified by whichever registered
-        // authenticator recognises it, which for a SigV4-signed export is the SigV4 one. It
-        // does NOT leave the request unsigned — an empty list would, and the framework reads
-        // that as "served unsigned".
-        None
+        // from. The dispatch that takes an API KEY declares NO scheme, which is what the
+        // router reads as "served unsigned": such an export authenticates with a bearer
+        // credential rather than with a SigV4 signature, and this endpoint is what verifies it
+        // ([`OtlpTraces::api_key_identity`]). The dispatch that takes a SIGNED export
+        // overrides nothing, which leaves the request to be verified by whichever registered
+        // authenticator recognises it, the SigV4 one; it does NOT leave the request unsigned.
+        match self.credential {
+            Credential::BearerApiKey => Some(&[]),
+            Credential::SigV4 => None,
+        }
     }
 }
 
@@ -527,11 +670,17 @@ impl<Eng: Send + Sync + 'static> OtlpTraces<Eng> {
     ///
     /// An engine carrying no CloudWatch Logs store holds no stream, so such an export is
     /// decided as the creation it would have to make.
-    fn may_write_spans(&self, ctx: &OperationContext<'_>, destination: &Destination) -> bool {
+    fn may_write_spans(
+        &self,
+        ctx: &OperationContext<'_>,
+        presented: Option<&str>,
+        destination: &Destination,
+    ) -> bool {
         use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
 
-        let region = crate::state::request_region(ctx.parts());
-        let stream_arn = logs::log_stream_arn(&region, &destination.log_group, &destination.log_stream);
+        let region = self.destination_region(ctx, destination);
+        let stream_arn =
+            logs::log_stream_arn(&region, &destination.log_group, &destination.log_stream);
         let addressed = crate::service::authorization::Addressed {
             resource: stream_arn.clone(),
             stated: Some(stream_arn),
@@ -541,14 +690,72 @@ impl<Eng: Send + Sync + 'static> OtlpTraces<Eng> {
             actions.push(logs::log_stream_creation::CREATE_LOG_STREAM_ACTION);
         }
         actions.into_iter().all(|action| {
-            crate::service::authorization::authorize_action(
-                &*self.engine,
+            self.authorize(
                 ctx,
+                presented,
                 &logs::identity_authorization::action_for(action),
                 &addressed,
             )
             .is_ok()
         })
+    }
+
+    /// IAM's decision about `action` on `addressed` for the principal this export speaks for:
+    /// the IAM user a presented API KEY was issued to, or the principal the request's own
+    /// credential scope resolves to for a signed export.
+    ///
+    /// The two differ only in how the principal is NAMED; the documents read and the sentence a
+    /// refusal carries are the same decision either way
+    /// ([`crate::service::authorization::authorize_action`]).
+    fn authorize(
+        &self,
+        ctx: &OperationContext<'_>,
+        presented: Option<&str>,
+        action: &str,
+        addressed: &crate::service::authorization::Addressed,
+    ) -> Result<(), crate::service::authorization::Denial> {
+        match presented {
+            Some(identity) => crate::service::authorization::authorize_action_as_identity(
+                &*self.engine,
+                identity,
+                action,
+                addressed,
+            ),
+            None => crate::service::authorization::authorize_action(
+                &*self.engine,
+                ctx,
+                action,
+                addressed,
+            ),
+        }
+    }
+
+    /// The IAM USER a presented token speaks for: the ARN of the user holding the X-Ray API key
+    /// whose secret is `token`, where the account issued one it still holds `Active` and
+    /// unexpired. `None` for a token the account never issued, one it no longer holds, or one
+    /// of another service's credentials — none of which authenticates anything here.
+    ///
+    /// Asked of IAM's own store, which holds the verifier of every service-specific
+    /// credential's secret and the user that holds it: this service keeps no copy of a
+    /// credential and cannot mint one. An export on an engine carrying no IAM store presents a
+    /// credential nothing issued, so it authenticates nobody.
+    fn api_key_identity(&self, token: &str) -> Option<String> {
+        use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
+
+        let iam = iam_store::service_state(&*self.engine)?;
+        let store = iam.lock();
+        let credential = store.service_specific_credential_for_secret(
+            crate::state::destination_switch::XRAY_SERVICE_PRINCIPAL,
+            token,
+            crate::state::now_epoch_secs(),
+        )?;
+        // The principal is the USER the credential was created for, named by the ARN the
+        // account holds that user under; a credential whose user the account no longer holds
+        // speaks for nobody.
+        store
+            .users
+            .get(&iam_store::name_key(&credential.user_name))
+            .map(|user| user.arn.clone())
     }
 
     /// Whether the account already holds the stream `destination` names, read through the store
@@ -563,6 +770,28 @@ impl<Eng: Send + Sync + 'static> OtlpTraces<Eng> {
                 .get(&destination.log_group)
                 .is_some_and(|group| group.streams.contains_key(&destination.log_stream))
         })
+    }
+
+    /// The Region the destination log group lives in: the one the OWNING service holds that
+    /// group under, read off the ARN it reports for it, else the Region this request's own
+    /// credential scope names.
+    ///
+    /// A grant is written against the group's ARN, and an export authenticated by an API KEY
+    /// carries no credential scope to read a Region from — so the Region is taken from the
+    /// resource rather than from the request wherever the account already holds it, which is
+    /// the same reading an authorization decision of this service takes for a resource a
+    /// request names by name ([`crate::service::authorization`]). A group the account does not
+    /// hold yet is created by the delivery itself, in the Region the request names.
+    fn destination_region(&self, ctx: &OperationContext<'_>, destination: &Destination) -> String {
+        use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
+
+        let held = logs::service_state(&*self.engine).and_then(|state| {
+            let store = state.lock();
+            let group = store.log_groups.get(&destination.log_group)?;
+            ::service_common::arn::region_of(&group.log_group_arn, logs::LOGS_ARN_VENDOR)
+                .map(str::to_string)
+        });
+        held.unwrap_or_else(|| crate::state::request_region(ctx.parts()))
     }
 }
 
@@ -586,6 +815,24 @@ const INVALID_REQUEST_EXCEPTION: &str = "InvalidRequestException";
 /// at.
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// What an export whose BEARER credential authenticated nobody is refused with: no API key
+/// this account issued and still holds was presented, so there is no identity to decide the
+/// export for.
+///
+/// The whole sentence is fixed text for this class — it quotes nothing of the credential that
+/// was presented, and says only that it did not authenticate, never whether the account ever
+/// issued such a key, so a client learns nothing about another account's keys from it.
+const UNAUTHENTICATED_KEY_MESSAGE: &str =
+    "The bearer token presented is not an active X-Ray API key of this account";
+
+/// What an export presenting NO credential this endpoint takes is refused with: neither a
+/// bearer token nor a SigV4 signature was presented, so there is nothing to authenticate.
+///
+/// A different fact about the request from a token that authenticated nobody, and stated as
+/// one: the sentence asserts no presentation, and quotes nothing of the request.
+const NO_CREDENTIAL_MESSAGE: &str =
+    "The request presented no credential this endpoint can authenticate";
 
 /// What an export naming a destination log group its caller may not write to is refused with.
 ///

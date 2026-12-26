@@ -208,6 +208,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::messages::parameter_value_not_valid(VERSIONS_MEMBER),
             ));
         };
+        // A span wider than [`MAX_VERSIONS_PER_CALL`] versions is more than one call deletes,
+        // so the whole request is refused and nothing is deleted — answered before the schema
+        // set is even resolved, because how many versions a span covers is a verdict on the
+        // REQUEST and holds for every schema set.
+        if highest.saturating_sub(lowest).saturating_add(1) > MAX_VERSIONS_PER_CALL {
+            return Err(invalid_input(
+                crate::state::messages::version_span_over_the_ceiling(MAX_VERSIONS_PER_CALL),
+            ));
+        }
 
         let mut store = state.lock();
         let Some(schema) = store.schema_mut(&registry_name, &schema_name) else {
@@ -247,6 +256,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Hard delete: "Hard deletes will be enforced on the database", so the versions
         // the span names leave the schema set rather than being marked.
         let held_before = schema.versions.len();
+        // "The error details for an operation on a schema version": the span names version
+        // NUMBERS, and a number the set holds no version under is one this call could not
+        // delete — reported per version, in the span's own order, rather than silently
+        // counted as deleted. Collected BEFORE the delete, so the versions this call itself
+        // removes are not reported as absent.
+        let absent: Vec<i64> = (lowest..=highest)
+            .filter(|number| {
+                !schema
+                    .versions
+                    .iter()
+                    .any(|version| version.version_number == *number)
+            })
+            .collect();
         schema
             .versions
             .retain(|version| !(lowest..=highest).contains(&version.version_number));
@@ -264,19 +286,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // `SchemaVersionErrors` reports "the error details for an operation on a schema
-        // version". Every version the span named was either deleted or was already absent,
-        // and an absent version is nothing to report an error about, so this answer carries
-        // no per-version failure — an EMPTY list of them rather than none at all, so a
-        // client that inspects per-version errors reads zero errors instead of having to
-        // tell an absent member from an unparsed response.
+        // version": one entry per version the span named that the schema set does not hold, so
+        // a caller that asked for a wider span than the set holds reads exactly which of the
+        // versions it named were not there. A span every version of which was deleted carries
+        // an EMPTY list rather than none at all, so a client that inspects per-version errors
+        // reads zero errors instead of having to tell an absent member from an unparsed
+        // response.
         Ok(DeleteSchemaVersionsOutput {
-            schema_version_errors: Some(Vec::new()),
+            schema_version_errors: Some(
+                absent
+                    .into_iter()
+                    .map(|version_number| SchemaVersionErrorItem {
+                        version_number: Some(version_number),
+                        error_details: Some(ErrorDetails {
+                            error_code: Some(VERSION_MISS_ERROR_CODE.to_string()),
+                            // The same sentence a READ of a version the set does not hold
+                            // answers, over the ADDRESS this item is about: the schema set the
+                            // request named, member for member, and the version number of this
+                            // entry ([`crate::state::schema_version_miss`]).
+                            error_message: Some(crate::state::schema_version_miss(
+                                &input.schema_id,
+                                &SchemaVersionNumber {
+                                    latest_version: false,
+                                    version_number: Some(version_number),
+                                },
+                            )),
+                        }),
+                    })
+                    .collect(),
+            ),
         })
     }
 }
 
 /// The member a malformed version span is refused on, spelled as the model spells it.
 const VERSIONS_MEMBER: &str = "Versions";
+
+/// The `ErrorCode` a per-version entry reports a version the schema set does not hold under:
+/// the catalog's own absent-entity code, which is the class a request addressing a version it
+/// holds none of earns wherever this API answers one.
+const VERSION_MISS_ERROR_CODE: &str = "EntityNotFoundException";
+
+/// The most versions ONE call may name.
+///
+/// RECORDED: the service serves a `Versions` span of at most this many versions and refuses a
+/// wider one, whatever the member's own `@length` admits — the member carries up to 100000
+/// characters, which is a bound on the TEXT and not on how many versions the span covers.
+const MAX_VERSIONS_PER_CALL: i64 = 25;
 
 /// This operation's modelled refusal for a request member it cannot act on: "The input
 /// provided was not valid."

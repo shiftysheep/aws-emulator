@@ -7,7 +7,9 @@
 //! placed by the rule-based recogniser below, mentions that name the same entity are
 //! grouped, and each mention's sentiment comes from the VADER sentiment engine
 //! applied to the words of its clause that BEAR ON THAT MENTION ([`bearing_span`]), so
-//! two mentions of one clause are not reported with one distribution. Every reported
+//! two mentions of one clause are not reported with one distribution, and a predicate
+//! that states what its subject FEELS is read over what the feeling is about rather
+//! than over the one holding it ([`ATTITUDE_PREDICATES`]). Every reported
 //! offset, surface form, type and score is therefore computed from the submitted text
 //! — nothing is matched out of the request or returned as a constant response.
 //!
@@ -29,7 +31,17 @@
 //! typed, and its rules fire over the parts of a compound name independently, so a
 //! recognition that covers only part of the name the document writes neither cuts the
 //! mention short nor leaves the rest of that name to open a mention — or an entity
-//! group — of its own. See [`place_mentions`].
+//! group — of its own, and a recognition that reaches back over the modifier belonging
+//! to the name reports that modifier with it (`next Friday` is the date the document
+//! names; `Friday` is a different one). See [`place_mentions`].
+//!
+//! One nominal is not always one mention. `ATTRIBUTE` is the modelled class of "a
+//! property of something rather than a thing", and English writes such a property as a
+//! compound whose head names it and whose nouns in front of it name what HAS it
+//! (`product quality`): the compound identifies the property and, separately, the
+//! thing the property is of, so each is a mention of its own with its own group — while
+//! a nominal whose head names a thing stays one mention over the whole compound
+//! (`flight crew` is a crew). See [`nominal_mentions`].
 //!
 //! What is GROUPED rather than placed: a document mentions one entity in more than one
 //! way, and every such mention belongs to that entity's group instead of opening a
@@ -558,6 +570,35 @@ fn common_noun_type(word: &str) -> &'static str {
     }
     "OTHER"
 }
+
+/// The English words that predicate an ATTITUDE of the subject they are said of.
+///
+/// `MentionSentiment` is the sentiment expressed ABOUT the mention it is reported on.
+/// A predicate built on a form of `be` and one of these words does not say what the
+/// document feels about its SUBJECT: it says what that subject feels, and what the
+/// feeling is about is the predicate's own complement (`I was disappointed with the
+/// delivery` is negative about the delivery, not about the writer). So the words of
+/// such a predicate are read over the thing the attitude is held about and not over
+/// the one holding it — see [`attitude_predicate_of`] — while a predicate that
+/// EVALUATES its subject (`the staff were helpful`, `the room was lovely`) says what
+/// the document thinks of the subject and is read over it as usual.
+///
+/// Source: English's experiencer-subject emotion words, the participles and
+/// adjectives that name a state of mind the subject is IN rather than a property the
+/// clause ascribes to it; written in the form the predicate carries, since English
+/// does not inflect them there. The class is closed for this purpose — a word not
+/// listed leaves the predicate read as an evaluation of its subject, which is the
+/// reading every other predicate gets.
+const ATTITUDE_PREDICATES: &[&str] = &[
+    "disappointed", "pleased", "delighted", "satisfied", "dissatisfied", "happy",
+    "unhappy", "glad", "sad", "angry", "annoyed", "irritated", "upset", "frustrated",
+    "furious", "thrilled", "impressed", "unimpressed", "disgusted", "shocked",
+    "appalled", "horrified", "surprised", "amazed", "astonished", "excited",
+    "worried", "concerned", "anxious", "afraid", "scared", "grateful", "thankful",
+    "sorry", "proud", "ashamed", "embarrassed", "relieved", "confused", "offended",
+    "bored", "content", "comfortable", "uncomfortable", "devastated", "dismayed",
+    "overjoyed", "sceptical", "skeptical",
+];
 
 /// English determiners: the words that open a noun phrase, so the content words
 /// after one are that phrase and its head is a mention.
@@ -1180,6 +1221,12 @@ struct Mention {
     sentence: usize,
     /// What the mention can refer to, when it is a pronoun.
     pronoun: Option<PronounClass>,
+    /// The ATTRIBUTE EXPRESSION this mention is one part of, as that expression's own
+    /// byte range, when the document writes it inside one ([`nominal_mentions`]). The
+    /// parts of one expression name a property and what bears it, and the document
+    /// describes them with the SAME words, so [`bearing_span`] does not cut one part's
+    /// words off at the next.
+    expression: Option<(usize, usize)>,
 }
 
 impl Mention {
@@ -1206,6 +1253,7 @@ impl Mention {
             score,
             sentence,
             pronoun,
+            expression: None,
         }
     }
 }
@@ -1282,6 +1330,58 @@ fn head_noun_mention(
     );
     mention.typed = recognised_type.is_some();
     mention
+}
+
+/// The mentions a noun phrase's nominal is reported as: ONE for a nominal that names a
+/// thing, and the PARTS of an attribute expression where it writes one.
+///
+/// `ATTRIBUTE` is the modelled class of "a property of something rather than a thing",
+/// and English writes a property of a thing as a compound whose head names the property
+/// and whose nouns in front of it name what has it (`product quality`, `battery life`,
+/// `hotel price`). Such a compound therefore does not identify ONE entity: it identifies
+/// the property and, separately, the thing the property is of, and a caller reading a
+/// target's sentiment asks about each of them — so each is a mention over its OWN
+/// characters, in its own entity group, rather than one mention over the whole compound.
+/// A nominal whose head names a THING is one mention over the whole compound, because
+/// there what stands in front of the head qualifies what is named rather than naming a
+/// second thing (`flight crew` is a crew, not a crew and a flight).
+///
+/// The part that names the bearer is typed by what IT denotes, and where no named class
+/// holds that word, by the class the expression it stands in denotes: `OTHER` is the
+/// residual class of a span nothing at all is known about, and a noun the document
+/// writes as the bearer of a named property is not one.
+fn nominal_mentions(
+    text: &str,
+    document: &Characters,
+    entities: &[Recognition],
+    words: &[Word<'_>],
+    head: &Word<'_>,
+    begin: usize,
+) -> Vec<Mention> {
+    let whole = head_noun_mention(text, document, entities, head, begin);
+    // Only a compound can be an attribute expression: a bare property noun (`the price
+    // was reasonable`) names the property alone, and there is nothing in front of it for
+    // the document to name as its bearer.
+    if whole.entity_type != "ATTRIBUTE" || begin >= head.start {
+        return vec![whole];
+    }
+    // The nominal's nouns in front of the head, read as the sub-nominal the nearest of
+    // them closes — the bearer is itself a compound where the document writes one.
+    let Some(bearer) = words
+        .iter()
+        .rfind(|word| word.start >= begin && word.end <= head.start)
+    else {
+        return vec![whole];
+    };
+    let mut borne = head_noun_mention(text, document, entities, bearer, begin);
+    if borne.entity_type == "OTHER" {
+        borne.entity_type = whole.entity_type;
+    }
+    let mut property = head_noun_mention(text, document, entities, head, head.start);
+    let expression = Some((whole.start, whole.end));
+    borne.expression = expression;
+    property.expression = expression;
+    vec![borne, property]
 }
 
 /// Place every mention the rules find, in document order and without overlap.
@@ -1380,7 +1480,9 @@ fn place_mentions(
             index += 1;
             if POSSESSIVE_PRONOUNS.contains(&lower.as_str()) {
                 if let Some((next, head, nominal)) = noun_phrase_head(words, tags, index) {
-                    found.push(head_noun_mention(text, document, entities, &head, nominal));
+                    found.extend(nominal_mentions(
+                        text, document, entities, words, &head, nominal,
+                    ));
                     index = next;
                 }
             }
@@ -1416,13 +1518,17 @@ fn place_mentions(
             let opening = span
                 .iter()
                 .find_map(|word| placed_entity(entities, word.start, word.end));
-            // The first word a recognition reached is where the name opens, so a
-            // recognition the recogniser read as starting before this run — already
-            // reported by the mention that run opened — cannot pull the mention back
-            // over it.
+            // The first word a recognition reached is where the name opens, and a
+            // recognition that reached BACK over the words in front of the run opens
+            // it there: what identifies the entity is the whole mention the recogniser
+            // read, modifier included (`next Friday` is the date, `Friday` is not), and
+            // the words in front of the run are part of this mention rather than of a
+            // mention of their own. The one thing it cannot do is reach back over
+            // characters a mention already placed REPORTS, which are that mention's.
+            let reported_to = found.iter().map(|mention| mention.end).max().unwrap_or(0);
             let begin = opening
                 .as_ref()
-                .map_or(run_start, |(span, _, _)| span.start.max(run_start));
+                .map_or(run_start, |(span, _, _)| span.start.max(reported_to));
             let mut end = run_end;
             if let Some(reach) = entities
                 .iter()
@@ -1497,7 +1603,9 @@ fn place_mentions(
                                 .contains(&before.text.to_lowercase().as_str())
                     });
                 if !predicative {
-                    found.push(head_noun_mention(text, document, entities, &head, nominal));
+                    found.extend(nominal_mentions(
+                        text, document, entities, words, &head, nominal,
+                    ));
                 }
                 index = next;
                 continue;
@@ -1913,6 +2021,15 @@ fn clause_of(text: &str, words: &[Word<'_>], sentences: &[(usize, usize)], at: u
 /// the mention's own clause ([`clause_of`]) cut at the mentions either side of it, and
 /// it always covers the mention itself: a clause naming one entity is read whole, and
 /// two mentions of one clause are read over different words.
+///
+/// Two cuts the rule above does NOT make. The parts of one attribute expression
+/// ([`nominal_mentions`]) are described by the same words — `the bad product quality`
+/// says `bad` of the quality AND of the product whose quality it is — so neither part
+/// cuts the other's span. And the predicate of an ATTITUDE
+/// ([`ATTITUDE_PREDICATES`]) says what its subject FEELS rather than what the document
+/// says about that subject, so a mention standing as its subject is not read over it:
+/// the span ends where the predicate begins, leaving the attitude to be read over what
+/// it is held about.
 fn bearing_span(
     text: &str,
     words: &[Word<'_>],
@@ -1923,16 +2040,71 @@ fn bearing_span(
 ) -> (usize, usize) {
     let mention = &mentions[index];
     let (from, to) = clause_of(text, words, sentences, mention.start);
-    let after_previous = index
+    // The run of mentions that is ONE attribute expression is read as one: the walk
+    // either way steps over the parts of this mention's own expression.
+    let mut first = index;
+    while first > 0 && shares_expression(&mentions[first - 1], mention) {
+        first -= 1;
+    }
+    let mut last = index;
+    while mentions
+        .get(last + 1)
+        .is_some_and(|next| shares_expression(next, mention))
+    {
+        last += 1;
+    }
+    let after_previous = first
         .checked_sub(1)
         .map_or(from, |previous| mentions[previous].end.max(from));
     let before_next = mentions
-        .get(index + 1)
+        .get(last + 1)
         .map_or(to, |next| phrase_start(text, words, tags, next).min(to));
+    let before_next = attitude_predicate_of(words, tags, mention)
+        .map_or(before_next, |predicate| before_next.min(predicate));
     (
         after_previous.min(mention.start),
         before_next.max(mention.end),
     )
+}
+
+/// Whether two mentions are parts of ONE attribute expression.
+fn shares_expression(one: &Mention, other: &Mention) -> bool {
+    one.expression.is_some() && one.expression == other.expression
+}
+
+/// Where the ATTITUDE predicate `mention` stands as the subject of begins, when the
+/// document writes one behind it.
+///
+/// The shape is a form of `be` followed by one of [`ATTITUDE_PREDICATES`], with the
+/// degree adverbs English grades such a word with (`very`, `quite`) read over: the
+/// clause then states what its subject feels rather than what is thought of its
+/// subject, so those words bear on what the attitude is held ABOUT and not on the one
+/// holding it.
+fn attitude_predicate_of(
+    words: &[Word<'_>],
+    tags: &HashMap<usize, &'static str>,
+    mention: &Mention,
+) -> Option<usize> {
+    let mut behind = words.iter().skip_while(|word| word.start < mention.end);
+    let copula = behind.next()?;
+    if copula.sentence != mention.sentence
+        || !crate::ops::detect_syntax::COPULA_FORMS
+            .contains(&copula.text.to_lowercase().as_str())
+    {
+        return None;
+    }
+    for word in behind {
+        if word.sentence != mention.sentence {
+            return None;
+        }
+        if tags.get(&word.start).copied().unwrap_or_default() == "ADV" {
+            continue;
+        }
+        return ATTITUDE_PREDICATES
+            .contains(&word.text.to_lowercase().as_str())
+            .then_some(copula.start);
+    }
+    None
 }
 
 /// The indices into one entity's `Mentions` that "provide the best name for the

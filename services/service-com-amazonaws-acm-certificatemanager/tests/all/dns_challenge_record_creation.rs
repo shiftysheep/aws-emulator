@@ -38,7 +38,8 @@ use crate::certificate_lifecycle::{
 };
 
 /// The `ValidationChallenge` the configuration IN EFFECT publishes for `domain` — asserting
-/// on the way that the configuration merely REQUESTED publishes no record of its own.
+/// on the way that the configuration merely REQUESTED names the same arm and carries none of
+/// the evidence ACM minted for it.
 async fn challenge(router: &MultiServiceRouter, case: &str, arn: &str, domain: &str) -> Value {
     let (list, _next) = summaries(router, &json!({ "CertificateArn": arn })).await;
     let summary = list
@@ -53,8 +54,8 @@ async fn challenge(router: &MultiServiceRouter, case: &str, arn: &str, domain: &
     assert_eq!(
         summary[CONFIGURATION_MEMBER]["ValidationChallenge"],
         json!({ "DnsValidationChallenge": {} }),
-        "case {case}: the requested configuration names the DNS arm and publishes no record, \
-         got {summary}"
+        "case {case}: the requested configuration names the arm the request stated and carries \
+         no evidence in it, got {summary}"
     );
     summary[ACTIVE_CONFIGURATION_MEMBER]["ValidationChallenge"].clone()
 }

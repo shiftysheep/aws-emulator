@@ -204,6 +204,39 @@ pub fn judge_protected_resource_arn(arn: &str) -> Result<(), WAFInvalidParameter
     Err(invalid_arn_exception(arn))
 }
 
+/// Whether the protected resource `resource_arn` names is served somewhere a web ACL
+/// addressed by `web_acl_arn` could never be put in front of it.
+///
+/// A REGIONAL web ACL belongs to ONE Region and ONE partition — its own ARN carries both
+/// ([`resource_arn`]) — and it inspects only the traffic of resources served there, so a
+/// `ResourceArn` naming another Region or another partition names a resource that web ACL
+/// can never front. That is a reference the request cannot use at all, which is the
+/// invalid-ARN refusal ([`invalid_arn_exception`]) and not the transient
+/// "couldn't retrieve the resource, retry" one: no retry makes a resource of another
+/// Region resolvable here.
+///
+/// `false` for a web ACL of the GLOBAL namespace, which belongs to no Region: the edge
+/// serves the traffic of resources wherever they are provisioned, so there is no Region
+/// to compare against — and `false` for a value that is no protected resource ARN, which
+/// is the reading [`judge_protected_resource_arn`] makes. The ACCOUNT segment is not
+/// compared here: some of the forms a web ACL can front carry none at all (an API Gateway
+/// stage is `arn:<partition>:apigateway:<region>::/restapis/…`), and whether the resource
+/// belongs to this caller is the owning service's own resolution.
+pub fn protected_resource_outside_web_acl_region(web_acl_arn: &str, resource_arn: &str) -> bool {
+    if arn_scope(web_acl_arn) != Some(SCOPE_REGIONAL) {
+        return false;
+    }
+    // Both ARNs are read by the ONE parse this tree shares, so the two sides of the
+    // comparison are read the same way.
+    let (Some(web_acl), Some(resource)) = (
+        ::service_common::arn::parse(web_acl_arn),
+        ::service_common::arn::parse(resource_arn),
+    ) else {
+        return false;
+    };
+    resource.partition != web_acl.partition || resource.region != web_acl.region
+}
+
 /// `Ok(())` when the members a request identifies its target by resolve to a resource ARN
 /// at all, else the refusal WAF answers for a reference it cannot resolve
 /// ([`unresolvable_arn_exception`]).

@@ -195,15 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Open and click tracking is configured per set; a set that configures no
             // custom redirect domain carries no `TrackingOptions` member at all.
             tracking_options: record.tracking_options.clone(),
-            // The delivery configuration email sent through this set is delivered under.
-            // Every existing set is read back with the structure — a set is always delivered
-            // under some delivery configuration, so the structure is there from the moment
-            // the set exists (recorded response) — carrying the members a write configured
-            // and the mode the set is delivered under, which a set that configured none
-            // takes from the account. The stored member IS that configuration — every write
-            // of it goes through one shared projection
+            // The delivery behaviour this set is read back with, which every set has: the
+            // configuration it overrides delivery with, or the account's own behaviour it
+            // follows. The stored member IS that configuration — every write of it
+            // goes through one shared projection
             // (`state::configuration_set_delivery_options`) — so the read reports it as it
-            // stands.
+            // stands, stating the shared-pool delivery mode the set is delivered under, which
+            // a configuration that states none takes from the account.
             delivery_options: Some(record.reported_delivery_options()),
             // The reputation and sending views always exist: each is a per-set switch
             // whose modelled default every set carries from the moment it is created.

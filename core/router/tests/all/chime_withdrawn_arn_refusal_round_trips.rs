@@ -28,6 +28,10 @@
 //! plus a request that names no family host at all. Every row's refusal is compared to the
 //! OWNER's own answer for the same ARN, and the owner's answer is itself pinned against that
 //! owner's rule, so a row cannot pass by two members agreeing on a wrong refusal.
+//!
+//! The same comparison is made for the other way an ARN can name no resource its owner holds: one
+//! the owner NEVER minted, which no delete can have withdrawn and which the owner therefore speaks
+//! for by publishing the resource KINDS it mints.
 
 use std::sync::Arc;
 
@@ -654,6 +658,74 @@ async fn a_withdrawn_arn_earns_the_owners_whole_refusal_from_every_member_that_s
                     served.refusal,
                     owner.refusal,
                     "case {case:?} ({operation} at {host}, resource deleted): expected the \
+                     owner's whole refusal from whichever member serves the call, got {} {:?}",
+                    served.refusal.status,
+                    served.body
+                );
+            }
+        }
+    }
+}
+
+/// RULE, for the ARNs no delete can speak for: an ARN of a resource kind a member MINTS that the
+/// member holds NOTHING under earns that member's own refusal from whichever member serves the
+/// tagging call — the owner states the kinds it mints as it is mounted, so a client that created
+/// nothing is not told a never-created resource is a live, untagged one.
+///
+/// The rows span both kinds Chime SDK Messaging mints and the ways an ARN of one of them can name
+/// nothing it holds: an id it never minted, an app instance it holds nothing under, and another
+/// Region. Each is compared to the OWNER's own answer for the same ARN, which is pinned first, so a
+/// row cannot pass by two members agreeing on a refusal neither should serve.
+#[tokio::test]
+async fn an_arn_its_owner_never_minted_earns_that_owners_refusal_from_every_member() {
+    let instance = "arn:aws:chime:us-east-1:111122223333:app-instance/ai-unminted";
+    let rows = [
+        (
+            "a channel id Chime SDK Messaging never minted",
+            format!("{instance}/channel/never-made"),
+        ),
+        (
+            "a channel flow id Chime SDK Messaging never minted",
+            format!("{instance}/channel-flow/never-made"),
+        ),
+        (
+            "a channel of an app instance with nothing under it",
+            "arn:aws:chime:us-east-1:111122223333:app-instance/other/channel/c1".to_string(),
+        ),
+        (
+            "a channel in another Region",
+            "arn:aws:chime:eu-west-1:111122223333:app-instance/ai-unminted/channel/c1".to_string(),
+        ),
+    ];
+
+    for (case, arn) in rows {
+        // Nothing is created: this is the state a client that has called no create is in.
+        let router = router();
+        for (operation, method, route, body) in tagging_routes(&arn) {
+            let owner = call(&router, method, MESSAGING_HOST, &route, body.as_ref()).await;
+            assert!(
+                owner.refusal.status >= 400,
+                "case {case:?} ({operation} at the owner {MESSAGING_HOST}): expected the owner to \
+                 refuse an ARN it holds nothing under, got {} {:?}",
+                owner.refusal.status,
+                owner.body
+            );
+            assert!(
+                owner
+                    .refusal
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| !message.is_empty()),
+                "case {case:?} ({operation} at the owner): expected a worded refusal, got {:?}",
+                owner.body
+            );
+
+            for host in SERVING_HOSTS {
+                let served = call(&router, method, host, &route, body.as_ref()).await;
+                assert_eq!(
+                    served.refusal,
+                    owner.refusal,
+                    "case {case:?} ({operation} at {host}, nothing ever created): expected the \
                      owner's whole refusal from whichever member serves the call, got {} {:?}",
                     served.refusal.status,
                     served.body

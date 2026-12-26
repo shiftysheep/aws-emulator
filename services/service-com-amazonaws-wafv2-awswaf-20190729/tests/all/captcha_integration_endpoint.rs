@@ -576,7 +576,7 @@ async fn the_integration_serves_the_entry_points_a_page_loads_it_by() {
 /// over the address the read was answered at and served there.
 #[tokio::test]
 async fn a_web_acl_read_publishes_the_same_served_integration() {
-    let case = "a web ACL that has WAF inject the challenge SDK";
+    let case = "a web ACL running a managed rule group that integrates with the application";
     let emulator = Emulator::served_at(SERVED_BASE);
     let name = "served-integration-acl";
     let host = SERVED_AUTHORITY;
@@ -589,10 +589,12 @@ async fn a_web_acl_read_publishes_the_same_served_integration() {
                 "Scope": "REGIONAL",
                 "DefaultAction": { "Allow": {} },
                 "VisibilityConfig": visibility(name),
-                "Rules": [],
-                "AssociationConfig": {
-                    "ChallengeJavascriptSdkInjection": { "API_GATEWAY": {} },
-                },
+                // A web ACL integrates with its application either by having WAF inject the
+                // SDK — which only a global-namespace web ACL may ask for
+                // (`crate::challenge_sdk_injection_qualifying_rule`) — or by running a
+                // managed rule group that integrates that way, which is what this row does
+                // so the read stays in one Region.
+                "Rules": crate::web_acl_application_integration::targeted_bot_control_rules(),
             }),
             host,
             &[],

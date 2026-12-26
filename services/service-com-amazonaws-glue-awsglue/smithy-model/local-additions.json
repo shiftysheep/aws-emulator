@@ -1202,7 +1202,10 @@
     },
 
     "com.amazonaws.glue#OrchestrationNameString": { "type": "string" },
-    "com.amazonaws.glue#Generic512CharString": { "type": "string" },
+    "com.amazonaws.glue#Generic512CharString": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 512 } }
+    },
     "com.amazonaws.glue#GenericString": { "type": "string" },
     "com.amazonaws.glue#CatalogNameString": { "type": "string" },
     "com.amazonaws.glue#LastActiveDefinition": { "type": "structure", "members": {} },
@@ -1254,8 +1257,122 @@
         "ExecutionRoleSessionPolicy": {
           "target": "com.amazonaws.glue#OrchestrationPolicyJsonString"
         },
-        "ExecutionArguments": { "target": "com.amazonaws.glue#GenericMap" }
+        "ExecutionArguments": { "target": "com.amazonaws.glue#GenericMap" },
+        "UpgradeAnalysisMetadata": {
+          "target": "com.amazonaws.glue#UpgradeAnalysisMetadata"
+        }
       }
+    },
+    "com.amazonaws.glue#UpgradeAnalysisMetadata": {
+      "type": "structure",
+      "members": {
+        "AnalysisId": { "target": "com.amazonaws.glue#IdString" },
+        "GlueVersion": { "target": "com.amazonaws.glue#GlueVersionString" },
+        "ScriptLocation": { "target": "com.amazonaws.glue#GenericString" }
+      }
+    },
+    "com.amazonaws.glue#Job": {
+      "type": "structure",
+      "members": {
+        "Name": { "target": "com.amazonaws.glue#NameString" },
+        "JobMode": { "target": "com.amazonaws.glue#JobMode" },
+        "JobRunQueuingEnabled": { "target": "com.amazonaws.glue#NullableBoolean" },
+        "Description": { "target": "com.amazonaws.glue#DescriptionString" },
+        "LogUri": { "target": "com.amazonaws.glue#UriString" },
+        "Role": { "target": "com.amazonaws.glue#RoleString" },
+        "CreatedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "LastModifiedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "ExecutionProperty": { "target": "com.amazonaws.glue#ExecutionProperty" },
+        "Command": { "target": "com.amazonaws.glue#JobCommand" },
+        "DefaultArguments": { "target": "com.amazonaws.glue#GenericMap" },
+        "NonOverridableArguments": { "target": "com.amazonaws.glue#GenericMap" },
+        "Connections": { "target": "com.amazonaws.glue#ConnectionsList" },
+        "MaxRetries": {
+          "target": "com.amazonaws.glue#MaxRetries",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "AllocatedCapacity": {
+          "target": "com.amazonaws.glue#IntegerValue",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "Timeout": { "target": "com.amazonaws.glue#Timeout" },
+        "MaxCapacity": { "target": "com.amazonaws.glue#NullableDouble" },
+        "WorkerType": { "target": "com.amazonaws.glue#WorkerType" },
+        "NumberOfWorkers": { "target": "com.amazonaws.glue#NullableInteger" },
+        "SecurityConfiguration": { "target": "com.amazonaws.glue#NameString" },
+        "NotificationProperty": { "target": "com.amazonaws.glue#NotificationProperty" },
+        "GlueVersion": { "target": "com.amazonaws.glue#GlueVersionString" },
+        "CodeGenConfigurationNodes": {
+          "target": "com.amazonaws.glue#CodeGenConfigurationNodes"
+        },
+        "ExecutionClass": { "target": "com.amazonaws.glue#ExecutionClass" },
+        "SourceControlDetails": { "target": "com.amazonaws.glue#SourceControlDetails" },
+        "MaintenanceWindow": { "target": "com.amazonaws.glue#MaintenanceWindow" },
+        "ProfileName": { "target": "com.amazonaws.glue#NameString" },
+        "AutoUpgradeMetadata": { "target": "com.amazonaws.glue#AutoUpgradeMetadata" },
+        "CurrentGlueVersion": { "target": "com.amazonaws.glue#GlueVersionString" }
+      }
+    },
+    "com.amazonaws.glue#SourceControlDetails": {
+      "type": "structure",
+      "members": {
+        "Provider": { "target": "com.amazonaws.glue#SourceControlProvider" },
+        "Repository": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "Owner": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "Branch": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "Folder": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "LastCommitId": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "AuthStrategy": { "target": "com.amazonaws.glue#SourceControlAuthStrategy" },
+        "AuthToken": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "LastSyncTimestamp": { "target": "com.amazonaws.glue#TimestampValue" }
+      }
+    },
+    "com.amazonaws.glue#SourceControlProvider": {
+      "type": "enum",
+      "members": {
+        "GITHUB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "GITHUB" } },
+        "GITLAB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "GITLAB" } },
+        "BITBUCKET": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BITBUCKET" }
+        },
+        "AWS_CODE_COMMIT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_CODE_COMMIT" }
+        }
+      }
+    },
+    "com.amazonaws.glue#SourceControlAuthStrategy": {
+      "type": "enum",
+      "members": {
+        "PERSONAL_ACCESS_TOKEN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PERSONAL_ACCESS_TOKEN" }
+        },
+        "AWS_SECRETS_MANAGER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_SECRETS_MANAGER" }
+        }
+      }
+    },
+    "com.amazonaws.glue#RoleString": { "type": "string" },
+    "com.amazonaws.glue#MaxRetries": {
+      "type": "integer",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.glue#ExecutionProperty": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#JobCommand": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#AutoUpgradeMetadata": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#CodeGenConfigurationNode": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#NodeId": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^[A-Za-z0-9_-]*$" }
+    },
+    "com.amazonaws.glue#CodeGenConfigurationNodes": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#NodeId" },
+      "value": { "target": "com.amazonaws.glue#CodeGenConfigurationNode" },
+      "traits": { "smithy.api#sensitive": {} }
     },
     "com.amazonaws.glue#IdString": {
       "type": "string",

@@ -13,8 +13,11 @@
 //! naming that same catalog id, so this operation reads the table GLUE persisted and
 //! projects it through [`crate::state::to_table_metadata`] — the same projection the
 //! listing of that database serves, so a client that reads one table is told exactly what
-//! the listing tells it about that table. A registered catalog of any other type reads
-//! through an external Hive metastore or a connector function this emulator does not
+//! the listing tells it about that table. A registered `LAMBDA` catalog names the CONNECTOR
+//! FUNCTION its metadata is served by: this read invokes that function and reports the table
+//! it describes, and a table it does not describe is the connector's own refusal
+//! ([`crate::state::federated_metadata`]). A registered catalog of any other type reads
+//! through an external Hive metastore this emulator does not
 //! host, and a `CatalogName` nothing registered is refused with
 //! `InvalidRequestException`. A database or a table the catalog does not hold is the
 //! METASTORE's answer, so it is refused with `MetadataException` — and because that answer
@@ -180,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The modelled `@pattern` every `CatalogNameString` carries, which the framework's
         // boundary declares and cannot apply: a value the MODEL excludes names no catalog and
@@ -194,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this read's metadata comes from is decided by the catalog the request
         // names and the registry this account holds, exactly as it is for the listing of
         // that database.
-        let catalog_id = {
+        let source = {
             let Some(state) = crate::state::service_state(&*self.engine) else {
                 return Err(GetTableMetadataErrorModeled::InternalServerException(
                     InternalServerException {
@@ -206,27 +209,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The registry's lock is taken and released here, before the catalog's own
             // store is reached, so no two stores are ever held at once.
             let store = state.lock();
-            let source =
-                crate::state::metadata_source(&store.data_catalogs, &input.catalog_name);
-            match source {
-                crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
-                crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
-                    return Err(metadata_exception(crate::state::metastore_unreachable(
-                        &input.catalog_name,
-                        &catalog_type,
-                    )));
-                }
-                crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
-                    return Err(metadata_exception(crate::state::foreign_glue_catalog(
-                        &input.catalog_name,
-                        &catalog_id,
-                    )));
-                }
-                crate::state::MetadataSource::Unregistered => {
-                    return Err(invalid_request(crate::state::metadata_catalog_not_found(
-                        &input.catalog_name,
-                    )));
-                }
+            crate::state::metadata_source(&store.data_catalogs, &input.catalog_name)
+        };
+        let catalog_id = match source {
+            crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
+            // A catalog whose own parameters name a connector function is served by
+            // INVOKING that function: the table's metadata is the one the connector
+            // describes, and a table it does not describe is its own refusal.
+            crate::state::MetadataSource::ConnectorFunction(connector) => {
+                let reader = crate::state::federated_metadata::ConnectorMetadata::new(
+                    &*self.engine,
+                    ctx,
+                    connector,
+                );
+                return match reader.table(&input.database_name, &input.table_name).await {
+                    Ok(table_metadata) => Ok(GetTableMetadataOutput {
+                        table_metadata: Some(table_metadata),
+                    }),
+                    Err(relayed) => Err(metadata_exception(relayed)),
+                };
+            }
+            crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
+                return Err(metadata_exception(crate::state::metastore_unreachable(
+                    &input.catalog_name,
+                    &catalog_type,
+                )));
+            }
+            crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
+                return Err(metadata_exception(crate::state::foreign_glue_catalog(
+                    &input.catalog_name,
+                    &catalog_id,
+                )));
+            }
+            crate::state::MetadataSource::Unregistered => {
+                return Err(invalid_request(crate::state::metadata_catalog_not_found(
+                    &input.catalog_name,
+                )));
             }
         };
 

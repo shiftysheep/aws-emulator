@@ -7,9 +7,10 @@
 //! refused create is answered 400 in the modelled error class the fault it SETTLED belongs to,
 //! with that fault's own sentence — a value the service cannot READ is a value this service
 //! cannot take, so it is reported as `ValidationException` in its own requirement; a create
-//! under a `promptRouterName` another LIVE router of the account and region holds collides
-//! with a router that already exists, so it is `ConflictException` in the already-exists
-//! sentence naming the name asked for and the id of the router holding it; and
+//! under a `promptRouterName` another LIVE router of the account and region holds asks for a
+//! name a router that already exists has taken, so it is the resource-state `ConflictException`,
+//! in the
+//! already-exists sentence naming the name asked for and the id of the router holding it; and
 //! a `tags`
 //! list longer than one resource may hold is the tag quota rather
 //! than a value, so it is reported as `TooManyTagsException` in this service's one sentence
@@ -108,10 +109,10 @@ enum Fault {
 
 impl Fault {
     /// The modelled error class this fault is settled in: the tag quota is the bound
-    /// `TooManyTagsException` itself documents, a value this service cannot take — a criteria
-    /// it cannot read, a missing target model — is the validation class, and a name another
-    /// router of the account and region holds is the resource-state conflict with that
-    /// router.
+    /// `TooManyTagsException` itself documents, and both a value this service cannot take — a
+    /// criteria it cannot read, a missing target model — and a name another router of the
+    /// account and region already holds are reported in the validation class, each in its own
+    /// sentence.
     fn class(self) -> &'static str {
         match self {
             Fault::TagQuota => "TooManyTagsException",
@@ -337,7 +338,10 @@ async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_bel
             Fault::QualityStep => quality_step_message(),
             Fault::EmptyModels => EMPTY_MODELS_MESSAGE.to_string(),
             Fault::TagQuota => request_list_sentence(),
-            Fault::HeldName => already_exists(&name, &held_arn),
+            Fault::HeldName => already_exists(
+                &name,
+                crate::prompt_router_name_collision_is_a_conflict::router_id(&held_arn),
+            ),
         };
         let stated = reply
             .body

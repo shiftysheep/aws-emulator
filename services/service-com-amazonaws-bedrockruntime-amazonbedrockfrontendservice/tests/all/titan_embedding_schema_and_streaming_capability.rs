@@ -156,6 +156,107 @@ async fn a_titan_embedding_body_outside_the_published_request_object_is_refused(
     }
 }
 
+/// RULE: the published character bound of `inputText` is INCLUSIVE — a text of exactly the
+/// published maximum is embedded, as one of a single character is — and a body naming no
+/// vector size is answered the invoked model's own published size, as a unit vector reported
+/// under the floating-point representation and the top level alike, which the same text
+/// answers again on every call.
+///
+/// The rows are the published range's own ends; the lengths OUTSIDE it (none, and one
+/// character past the maximum) are the refusal rows of
+/// [`a_titan_embedding_body_outside_the_published_request_object_is_refused`], so the two
+/// together read the bound from both sides.
+#[tokio::test]
+async fn the_published_character_bound_is_inclusive_and_the_default_size_answer_is_stable() {
+    let router = emulator();
+    // The values the model's own vector carries when a request names no size ("Amazon Titan
+    // Text Embeddings": 1 024 for V2).
+    const PUBLISHED_DIMENSIONS: usize = 1_024;
+    // (case, the text, the characters it carries). The longest row is one term rather than a
+    // prose text: the published character maximum is far above what the model's own context
+    // window holds in WORDS, and a text past that window is a different rule's refusal.
+    let rows: [(&str, String, usize); 3] = [
+        ("a text of the published minimum length", "l".to_string(), 1),
+        (
+            "a text well inside the published bounds",
+            "lantern on the quay ".repeat(100),
+            2_000,
+        ),
+        (
+            "a text of exactly the published maximum",
+            "a".repeat(MAX_INPUT_CHARACTERS),
+            MAX_INPUT_CHARACTERS,
+        ),
+    ];
+    for (case, text, characters) in rows {
+        assert_eq!(
+            text.chars().count(),
+            characters,
+            "case {case:?}: the row's own text carries {characters} characters"
+        );
+        let body = json!({"inputText": text, "normalize": true});
+        let call = post_json(
+            &router,
+            &format!("/model/{}/invoke", encode_path(TITAN_V2)),
+            &body,
+        )
+        .await;
+        assert_eq!(
+            call.status,
+            200,
+            "case {case:?}: expected the embedding to be served, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        let answered = call.json();
+        let vector = answered["embedding"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a vector, got {answered}"))
+            .clone();
+        assert_eq!(
+            vector.len(),
+            PUBLISHED_DIMENSIONS,
+            "case {case:?}: expected the model's own {PUBLISHED_DIMENSIONS} values, got {}",
+            vector.len()
+        );
+        assert!(
+            vector
+                .iter()
+                .all(|value| value.as_f64().is_some_and(|value| (-1.0..=1.0).contains(&value))),
+            "case {case:?}: expected every value of a unit vector to lie in -1..=1, got {answered}"
+        );
+        assert_eq!(
+            answered["embeddingsByType"]
+                .as_object()
+                .map(|by_type| by_type.keys().cloned().collect::<Vec<String>>()),
+            Some(vec!["float".to_string()]),
+            "case {case:?}: expected the floating-point representation alone, got {answered}"
+        );
+        assert_eq!(
+            answered["embeddingsByType"]["float"], answered["embedding"],
+            "case {case:?}: expected the floating-point representation to be the top-level \
+             vector, got {answered}"
+        );
+        assert!(
+            answered["inputTextTokenCount"].as_i64().is_some_and(|count| count >= 1),
+            "case {case:?}: expected the input's token count to be reported, got {answered}"
+        );
+        // The same text answers the same vector, which is what a client that stored a vector
+        // for a text relies on.
+        let again = post_json(
+            &router,
+            &format!("/model/{}/invoke", encode_path(TITAN_V2)),
+            &body,
+        )
+        .await;
+        assert_eq!(
+            again.json()["embedding"],
+            answered["embedding"],
+            "case {case:?}: expected the same text to answer the same vector"
+        );
+    }
+}
+
 /// RULE: the answer reports the vector under every published representation the request
 /// asked for, and the top-level `embedding` carries the floating-point one alone — a request
 /// that asked only for the quantized vector is answered only that vector.

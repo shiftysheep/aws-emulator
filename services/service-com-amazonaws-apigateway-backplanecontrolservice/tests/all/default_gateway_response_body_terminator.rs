@@ -6,12 +6,14 @@
 //! THE RULE UNDER TEST, one level above any one api:
 //!
 //! > The body of a refusal the endpoint rendered ITSELF from a gateway RESPONSE TYPE's own
-//! > default template is that document and nothing more — no byte terminates it — whichever
-//! > type the refusal is answered through and whatever status the api answers that type under;
-//! > a body a `responseTemplates` entry the api declared rendered, and an integration's own
-//! > answer, are likewise sent exactly as written. The `Content-Length` the answer announces is
-//! > the body's own byte count, so a client that compares the bytes, hashes them or reads the
-//! > length off the response sees what the endpoint sent.
+//! > default template is that document followed by whatever terminates THAT type's own default
+//! > body — a single line feed for the class a request carrying no placeable credential or
+//! > route is answered through, and no byte at all for every other type — whatever status the
+//! > api answers that type under; a body a `responseTemplates` entry the api declared
+//! > rendered, and an integration's own answer, are sent exactly as written, with nothing
+//! > appended to either. The `Content-Length` the answer announces is the body's own byte
+//! > count, so a client that compares the bytes, hashes them or reads the length off the
+//! > response sees what the endpoint sent.
 //!
 //! Why it matters: a refusal body is a requirement, and a client that compares it byte for
 //! byte, appends to it, or trusts the length it announced cannot take back a byte the service
@@ -53,16 +55,21 @@ const STAGE: &str = "term";
 /// is answered through.
 const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 
-/// The document that response type's own default template renders, which the endpoint serves as
-/// the whole body. Recorded behaviour of the `execute-api` data
+/// The document that response type's own default template renders. Recorded behaviour of the
+/// `execute-api` data
 /// plane, which no Smithy model covers (`smithy_query(query="shape",
 /// shape="com.amazonaws.apigateway#GatewayResponseType")` carries the type's values only, and
 /// nothing of any body).
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
+/// What TERMINATES that one response type's own default body: the single line feed the
+/// endpoint sends after the document, which the OTHER default bodies below carry none of.
+/// Recorded behaviour of the same plane, per response type.
+const REFUSED_TERMINATOR: &str = "\n";
+
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
-/// — under the same compact rendering, ending at the document just as that one does.
+/// — under the same compact rendering, which is the whole body for those two types.
 const FORBIDDEN_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
 
 /// The body the served `MOCK` routes answer from their own response template.
@@ -118,11 +125,18 @@ impl Declared {
     /// The status and body the refusals of that type earn under this declaration.
     fn refusal(self) -> (u16, String) {
         match self {
-            Self::Nothing => (DEFAULT_STATUS, REFUSED_DOCUMENT.to_string()),
+            Self::Nothing => (
+                DEFAULT_STATUS,
+                format!("{REFUSED_DOCUMENT}{REFUSED_TERMINATOR}"),
+            ),
             // A developer's own template is rendered and NOTHING is appended to it.
             Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
-            // A status alone leaves the type's own default body in force.
-            Self::StatusOnly => (STATUS_ONLY_STATUS, REFUSED_DOCUMENT.to_string()),
+            // A status alone leaves the type's own default body — terminator included — in
+            // force.
+            Self::StatusOnly => (
+                STATUS_ONLY_STATUS,
+                format!("{REFUSED_DOCUMENT}{REFUSED_TERMINATOR}"),
+            ),
         }
     }
 }

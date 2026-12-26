@@ -13,18 +13,23 @@
 //! `parameterTemplate` entry per input parameter the definition declares (for a create that
 //! supplied no template of its own), each with the description the definition documents and
 //! whether the input may be left out, and, as `statusMessage`, the SUMMARY of the definition
-//! the read went through: the entry-point document's own name on the first line and one
-//! four-space-indented `workflow <name>` line per workflow that document declares, closed by a
-//! newline — structure, never prose about what was parsed — beside the two members every such
-//! read carries whatever the create said: the storage selection, which is the service's
-//! default for a create that named none, and a `tags` map, EMPTY rather than absent.
+//! the read went through: the entry-point document's own name on the first line, then one
+//! four-space-indented `workflow <name>` line per workflow that document declares, an
+//! eight-space-indented `call <name>` line for each call that workflow makes, and a
+//! four-space-indented `task <name>` line per task the document declares, closed by a newline —
+//! structure, never prose about what was parsed — and, for a definition declaring no input
+//! parameter at all, the service's fixed sentence about that a single SPACE in front of the
+//! whole outline. Beside it, the two members every such read carries whatever the create said:
+//! the storage selection, which is the service's default for a create that named none, and a
+//! `tags` map, EMPTY rather than absent.
 //!
 //! The rows differ along what the rule generalises over: how many inputs the definition
 //! declares and none at all, each form that makes an input optional, whether the definition
 //! documents its parameters, where the entry point sits and whether the create names it,
-//! whether the definition's tasks name container images, whether the archive carries a second
-//! document declaring a workflow of its own, whether the document parses, and whether there is
-//! any definition content to read at all.
+//! whether the definition's tasks name container images, how many calls the workflow makes and
+//! whether they are aliased or stated inside a `scatter` or an `if` block, whether the archive
+//! carries a second document declaring a workflow of its own, whether the document parses, and
+//! whether there is any definition content to read at all.
 
 use std::io::Write;
 
@@ -48,15 +53,24 @@ const NO_INPUT_PARAMETERS: &str = "No input parameters found in the workflow def
      template to define the workflow parameters.";
 
 /// The definition summary a read must carry for an archive entered at `entry` whose entry-point
-/// document declares the one workflow every definition below declares and the tasks named in
-/// `tasks`: the document's own name, then one four-space-indented line per declaration, then
-/// the closing newline.
-fn summary(entry: &str, tasks: &[&str]) -> String {
+/// document declares the one workflow every definition below declares, making the calls named in
+/// `calls`, and the tasks named in `tasks`: the document's own name, then the workflow's own
+/// four-space-indented line, then one eight-space-indented line per call that workflow makes,
+/// then one four-space-indented line per task the document declares, then the closing newline.
+fn summary(entry: &str, calls: &[&str], tasks: &[&str]) -> String {
     let mut summary = format!("{entry}\n    workflow {WORKFLOW_NAME}\n");
+    for called in calls {
+        summary.push_str(&format!("        call {called}\n"));
+    }
     for task in tasks {
         summary.push_str(&format!("    task {task}\n"));
     }
     summary
+}
+
+/// A WDL task declaration named `name`, with the command the language requires of one.
+fn task_document(name: &str) -> String {
+    format!("task {name} {{\n  command <<<\n    echo {name}\n  >>>\n}}\n")
 }
 
 /// A definition archive: each entry a path and the document it carries, built with the
@@ -153,9 +167,75 @@ fn cases() -> Vec<Case> {
             supplied_template: None,
             expected: json!({ "main": "main.wdl", "storageType": "DYNAMIC", "tags": {} }),
             absent: vec!["parameterTemplate"],
-            // The fixed sentence opens the report, on its own line, and the summary of what
-            // the read went through still follows it.
-            exact_message: Some(format!("{NO_INPUT_PARAMETERS}\n{}", summary("main.wdl", &[]))),
+            // The fixed sentence opens the report, a single space in front of the summary of
+            // what the read went through.
+            exact_message: Some(format!(
+                "{NO_INPUT_PARAMETERS} {}",
+                summary("main.wdl", &[], &[])
+            )),
+            message_holds: vec![],
+        },
+        // A definition declaring no input whose workflow is entered through a call: the
+        // sentence, a single space, and then the outline of what the read went through — the
+        // workflow, the call it makes one level deeper, and the task the document declares.
+        Case {
+            case: "no-inputs-with-a-call",
+            documents: vec![(
+                "main.wdl",
+                format!(
+                    "version 1.1\n\n\
+                     workflow {WORKFLOW_NAME} {{\n  call counted\n}}\n\n{}",
+                    task_document("counted"),
+                ),
+            )],
+            main: None,
+            supplied_template: None,
+            expected: json!({ "main": "main.wdl", "storageType": "DYNAMIC", "tags": {} }),
+            absent: vec!["parameterTemplate"],
+            exact_message: Some(format!(
+                "{NO_INPUT_PARAMETERS} {}",
+                summary("main.wdl", &["counted"], &["counted"])
+            )),
+            message_holds: vec![],
+        },
+        // Calls stated every way the language states one: on its own, under an alias, and
+        // inside a `scatter` and an `if` block. Each is a call the workflow makes, so each is
+        // one line of the outline, naming the task it calls — the alias is the workflow's own
+        // name for the call's outputs, not part of the outline — in the order the document
+        // states them.
+        Case {
+            case: "aliased-and-nested-calls",
+            documents: vec![(
+                "main.wdl",
+                format!(
+                    "version 1.1\n\n\
+                     workflow {WORKFLOW_NAME} {{\n  \
+                       input {{\n    Boolean flag = true\n  }}\n  \
+                       call alpha\n  \
+                       call beta as renamed\n  \
+                       scatter (each in [1, 2]) {{\n    call gamma\n  }}\n  \
+                       if (flag) {{\n    call delta\n  }}\n\
+                     }}\n\n{}{}{}{}",
+                    task_document("alpha"),
+                    task_document("beta"),
+                    task_document("gamma"),
+                    task_document("delta"),
+                ),
+            )],
+            main: None,
+            supplied_template: None,
+            expected: json!({
+                "main": "main.wdl",
+                "parameterTemplate": { "flag": { "description": "", "optional": true } },
+                "storageType": "DYNAMIC",
+                "tags": {},
+            }),
+            absent: vec![],
+            exact_message: Some(summary(
+                "main.wdl",
+                &["alpha", "beta", "gamma", "delta"],
+                &["alpha", "beta", "gamma", "delta"],
+            )),
             message_holds: vec![],
         },
         // One input with no default and a non-optional type: a run must supply it.
@@ -174,7 +254,7 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("main.wdl", &[])),
+            exact_message: Some(summary("main.wdl", &[], &[])),
             message_holds: vec![],
         },
         // The two forms that make an input optional — a default value, and an optional type —
@@ -203,7 +283,7 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("main.wdl", &[])),
+            exact_message: Some(summary("main.wdl", &[], &[])),
             message_holds: vec![],
         },
         // An entry point the create names, sitting under a directory beside another document:
@@ -226,7 +306,7 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("workflow/entry.wdl", &[])),
+            exact_message: Some(summary("workflow/entry.wdl", &[], &[])),
             message_holds: vec![],
         },
         // A definition whose tasks name container images: each task the document declares is one
@@ -262,7 +342,7 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("main.wdl", &["speak", "repeat"])),
+            exact_message: Some(summary("main.wdl", &["speak", "repeat"], &["speak", "repeat"])),
             message_holds: vec![],
         },
         // A second document in the archive declaring a workflow of its own: the summary lists
@@ -290,7 +370,7 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("main.wdl", &[])),
+            exact_message: Some(summary("main.wdl", &[], &[])),
             message_holds: vec![],
         },
         // A template the create supplied: "To override these service generated default
@@ -315,7 +395,7 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("main.wdl", &[])),
+            exact_message: Some(summary("main.wdl", &[], &[])),
             message_holds: vec![],
         },
         // A document of no language: nothing is derived from it, and the read says the

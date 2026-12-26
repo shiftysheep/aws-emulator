@@ -11,6 +11,8 @@
 //! * the operation reports the versions this service offers for the proxy type the request
 //!   names — one summary per version, each of the modelled `^\d+\.\d+$` form, in version
 //!   order and never twice;
+//! * what it reports is EXACTLY the catalogue the service publishes for that type — every
+//!   published version and no version the service does not offer;
 //! * every version it reports is one `CreateProxy` accepts and every later read reports, so
 //!   the list is the set a caller may really choose from;
 //! * `maxResults` is honoured inside the range the model publishes and refused outside it;
@@ -364,6 +366,97 @@ async fn every_offered_version_creates_a_proxy_that_reports_it() {
             summary.version
         );
     }
+}
+
+/// Every proxy version this service publishes, as `(ProxyType, ProxyVersion)` pairs in
+/// version order — the catalogue a caller may choose from, pinned here so the operation is
+/// read against what the service offers rather than against itself. The types are the values
+/// `ProxyType` carries (`smithy_query(query="shape",shape="ProxyType")` — values:
+/// `["envoy"]`); the versions are the ones this service offers for each of them, one for the
+/// only type it carries.
+const PUBLISHED_VERSIONS: &[(&str, &str)] = &[("envoy", "1.40")];
+
+/// A proxy type the model does not carry, used to check that the catalogue is reported per
+/// type rather than as one undifferentiated table.
+const UNMODELLED_PROXY_TYPE: &str = "nginx";
+
+/// RULE: the operation reports EXACTLY the versions this service publishes for the type the
+/// request names — every published one and no version the service does not offer — so a
+/// caller enumerating the catalogue is never handed a version it cannot deploy.
+///
+/// Asserted over each accepted page size as well as an absent one: every accepted page size
+/// (`@range 50..100`) exceeds the published catalogue, so each page must carry all of it and
+/// nothing more.
+#[tokio::test]
+async fn the_reported_catalogue_is_exactly_what_the_service_publishes() {
+    let emulator = Emulator::new();
+
+    for max_results in [None, Some(50), Some(75), Some(100)] {
+        let case = format!("type {PROXY_TYPE:?}, maxResults {max_results:?}");
+        let answered = emulator.list_versions(PROXY_TYPE, max_results, None).await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: expected HTTP 200, got {} with body {}",
+            answered.status,
+            answered.render()
+        );
+        let page = answered.output::<ListProxyVersionsOutput>(&case);
+        let reported: Vec<(String, String)> = page
+            .items
+            .iter()
+            .map(|summary| (summary.r#type.clone(), summary.version.clone()))
+            .collect();
+        let published: Vec<(String, String)> = PUBLISHED_VERSIONS
+            .iter()
+            .filter(|(proxy_type, _)| *proxy_type == PROXY_TYPE)
+            .map(|(proxy_type, version)| ((*proxy_type).to_string(), (*version).to_string()))
+            .collect();
+        assert_eq!(
+            reported, published,
+            "case {case:?}: expected exactly the published catalogue {published:?}, got \
+             {reported:?}"
+        );
+        assert_eq!(
+            page.next_token, None,
+            "case {case:?}: the whole catalogue fits in one page, so expected no nextToken, \
+             got {:?}",
+            page.next_token
+        );
+    }
+}
+
+/// RULE: the catalogue belongs to the type the request names, so a type this service
+/// publishes no version for is answered with no version of another type — never with the
+/// whole table.
+#[tokio::test]
+async fn a_type_the_service_publishes_nothing_for_is_offered_nothing() {
+    let emulator = Emulator::new();
+    let case = format!("type {UNMODELLED_PROXY_TYPE:?}");
+    let answered = emulator
+        .list_versions(UNMODELLED_PROXY_TYPE, None, None)
+        .await;
+
+    // `ProxyType` carries one value, so a request naming another is refused at the boundary
+    // rather than answered from the table of another type's versions.
+    assert_eq!(
+        answered.status,
+        400,
+        "case {case:?}: expected HTTP 400, got {} with body {}",
+        answered.status,
+        answered.render()
+    );
+    assert!(
+        answered.mentions("ValidationException"),
+        "case {case:?}: expected a ValidationException, got body {}",
+        answered.render()
+    );
+    assert!(
+        !answered.mentions(PUBLISHED_VERSIONS[0].1),
+        "case {case:?}: expected no version published for another type in the answer, got body \
+         {}",
+        answered.render()
+    );
 }
 
 /// RULE: `maxResults` is honoured inside the range the model publishes for it

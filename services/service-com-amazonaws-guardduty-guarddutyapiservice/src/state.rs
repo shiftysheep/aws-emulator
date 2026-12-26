@@ -17,6 +17,9 @@
 //! child module beside it. Each operation builds its own modelled output in its
 //! own `src/ops/<op>.rs`.
 
+/// The detector the account's GuardDuty enablement gives a Region, and the record
+/// that keeps one Region's enablement settled.
+mod account_enablement;
 /// What an uploaded list's `Location` reads back as: the URI the create or the update
 /// stored, reported as it was given.
 mod announced_list_location;
@@ -83,6 +86,7 @@ mod threat_intel_sets;
 // Every child module's items are part of this module's surface: `crate::state::X`
 // resolves whichever child holds `X`, so an operation names the state it reads
 // without knowing which file it lives in.
+pub use account_enablement::*;
 pub use announced_list_location::*;
 pub use custom_detection_rules::*;
 pub use detectors::*;
@@ -125,6 +129,24 @@ pub struct ComAmazonawsGuarddutyGuarddutyapiserviceState {
     /// [`THREAT_ENTITY_SETS_PER_DETECTOR`]), so the whole map is finite whatever a
     /// caller sends.
     pub detectors: HashMap<String, Detector>,
+    /// `region` -> the `DetectorId` of the detector a `CreateDetector` enabled that
+    /// Region's GuardDuty with ([`Self::record_account_detector`]).
+    ///
+    /// An entry means a detector was ENABLED in that Region, not that the store still
+    /// holds it: the entry is never removed, so the Region keeps the partition it
+    /// already occupied once the account deletes its detector again.
+    ///
+    /// BOUNDED at [`MAX_DETECTOR_REGIONS`] entries, by the one guard that bounds the
+    /// detector store's partitions ([`Self::detector_regions_exhausted`]): that guard
+    /// COUNTS the entries of this map beside the Regions holding a detector, and
+    /// every write to either map is preceded by it — the create refuses past it
+    /// before it records anything. The key is
+    /// request-chosen (the Region of a credential scope), and an entry deliberately
+    /// outlives the detector it names, so counting live detectors alone would let a
+    /// create-then-delete cycle over invented Region strings add one entry per cycle
+    /// for ever; counting the entries themselves is what makes the map finite
+    /// whatever a caller sends.
+    pub account_detector_ids: BTreeMap<String, String>,
     /// `ClientToken` -> the detector a `CreateDetector` minted under it, so a
     /// replayed create returns that detector instead of refusing or minting a second
     /// one. Keyed by `(region, token)`: an idempotency token is scoped to the
@@ -985,8 +1007,7 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     }
 
     /// Would a detector created through `region`'s endpoint partition the detector
-    /// store into one Region more than it will hold
-    /// ([`MAX_DETECTOR_REGIONS`])?
+    /// store into one Region more than it will hold ([`MAX_DETECTOR_REGIONS`])?
     ///
     /// "One detector per account per Region" bounds each PARTITION to a single
     /// detector, but the Region is read from the request's credential scope
@@ -995,10 +1016,22 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     /// one detector — and everything it owns — per distinct Region string. A Region
     /// the store already holds a detector for is never refused by it, so this bound
     /// is invisible to a caller using the Regions AWS runs.
+    ///
+    /// The partitions counted are the Regions a detector was ENABLED in
+    /// ([`Self::account_detector_ids`]) together with the Regions holding a detector,
+    /// not the latter alone: such a Region keeps its entry after its detector is
+    /// deleted, so counting only live detectors would let a create-then-delete cycle
+    /// over invented Region strings add an entry per cycle for ever. Counting the
+    /// settled Regions makes this one guard bound BOTH maps — every write to either
+    /// one is preceded by it — so neither can grow past [`MAX_DETECTOR_REGIONS`]
+    /// partitions whatever a caller sends.
     pub fn detector_regions_exhausted(&self, region: &str) -> bool {
         let mut regions: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for detector in self.detectors.values() {
             regions.insert(detector.region.as_str());
+        }
+        for settled in self.account_detector_ids.keys() {
+            regions.insert(settled.as_str());
         }
         !regions.contains(region) && regions.len() >= MAX_DETECTOR_REGIONS
     }

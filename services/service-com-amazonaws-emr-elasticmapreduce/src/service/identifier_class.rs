@@ -60,7 +60,9 @@
 //! ([`crate::state::is_session_id_shaped`]), the editor surface
 //! ([`crate::state::is_editor_id_shaped`]) and the legacy job-flow surface each word a value
 //! of their own id their own way, and the instance-group surface answers for the group it
-//! resolves none of — so no value is judged twice or worded two ways.
+//! resolves none of — so no value is judged twice or worded two ways. For that reading to be
+//! REACHED, the expression the member's modelled target happens to declare may not be stated
+//! over it first ([`read_by_the_surface_that_resolves_it`]).
 //!
 //! ## Why a seam in front of the walk
 //!
@@ -85,6 +87,7 @@
 //! in ([`IdentifierMember::quoted`]).
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
+use ::smithy_server_runtime::{Violation, ViolationKind};
 
 // The member a request names a cluster by, as the wire spells it: the member a session's
 // cluster arrives on, and the member a tag operation only SCOPES by, named once for every
@@ -376,9 +379,137 @@ fn member_as_sent(object: &::serde_json::Value, member: &str) -> String {
         )
 }
 
+/// Whether `violation` refuses a value for the `@pattern` the member carrying it declares,
+/// at a member whose SURFACE reads the whole shape of the ids it resolves itself
+/// ([`READ_BY_THEIR_SURFACE`]) — the one class of refusal this service states from that
+/// reading rather than from the expression's own counted envelope.
+///
+/// Why it is asked at all: the expression a member's modelled target declares is applied in
+/// front of every handler ([`super::declared_patterns`]), so a value outside the class of ids
+/// a member carries would be refused there — in the counted envelope, under the refusing
+/// operation's own error code — before the surface that resolves that id ever read it, and
+/// the SAME class of value would then be worded one way on an operation whose member targets
+/// a shape that declares the expression and another way on an operation whose member targets
+/// one that declares none. Leaving such a value to the surface is what makes the class's
+/// CHARACTER half one sentence wherever the member is carried, which is the sentence Amazon
+/// EMR is recorded answering for it.
+///
+/// `false` for every other violation: another class of requirement on the same member, which
+/// keeps its refusal, and the same expression at a member of a structure the body NESTS,
+/// which no surface of this service resolves an id from and which is recorded being refused
+/// in the counted envelope naming the position the validating walk reports.
+#[must_use]
+pub fn read_by_the_surface_that_resolves_it(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::Pattern(_))
+        && READ_BY_THEIR_SURFACE
+            .iter()
+            .any(|member| super::structure_steps(&violation.path) == [*member])
+}
+
+/// Every identifier member whose SURFACE reads the whole shape of the ids it resolves, as a
+/// validator member path spells it.
+///
+/// Both carry an id of the CLUSTER class and both are read against it where they are
+/// resolved ([`crate::state::is_cluster_id_shaped`]): the `ClusterId` a cluster-scoped
+/// operation names its cluster by, and the `JobFlowId` the legacy surface names the same
+/// cluster by. The members a request carries an id of another class on are not here: the
+/// notebook-execution and persistent-application-UI ids are read by this module itself
+/// ([`IdentifierMember::judges_characters`]), and the editor id a notebook-execution listing
+/// filters by is already left to its own surface by the seam that serves a request past a
+/// requirement Amazon EMR applies to no value of it ([`super::unenforced_constraints`]).
+const READ_BY_THEIR_SURFACE: &[&str] = &["clusterId", "jobFlowId"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One violation at `path` of class `kind`, as the seam that applies a declared
+    /// expression builds one.
+    fn violation(path: &str, kind: ViolationKind) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind,
+            value: Some("no\u{1f}go".to_string()),
+            sensitive: false,
+        }
+    }
+
+    /// RULE: the refusal of a value for the `@pattern` its member declares is left to the
+    /// SURFACE that resolves the id exactly where that surface reads the whole shape of its
+    /// ids itself — the cluster id a cluster-scoped operation names its cluster by and the
+    /// job flow id the legacy surface names the same cluster by — so that one class of value
+    /// draws one sentence whatever shape the member's target happens to be.
+    ///
+    /// The rows span both members, another class of requirement on the same members, the
+    /// neighbouring identifier members whose own surface reads no shape of their ids, the
+    /// same expression one step DEEPER (a member of a structure the body nests, and an
+    /// element of a collection), and a member that names no resource at all.
+    #[test]
+    fn only_a_resolved_clusters_expression_is_left_to_the_surface_that_resolves_it() {
+        let expression = || ViolationKind::Pattern("[ -~]*".to_string());
+        // (case, the violation, whether the surface that resolves the id states it)
+        let rows: Vec<(&str, Violation, bool)> = vec![
+            (
+                "the cluster id a cluster-scoped operation resolves",
+                violation("clusterId", expression()),
+                true,
+            ),
+            (
+                "the job flow id the legacy surface resolves the same cluster by",
+                violation("jobFlowId", expression()),
+                true,
+            ),
+            (
+                "the cluster id past the maximum length its target declares",
+                violation("clusterId", ViolationKind::MaxLength(256)),
+                false,
+            ),
+            (
+                "the persistent application UI id, read by the class seam itself",
+                violation("persistentAppUIId", expression()),
+                false,
+            ),
+            (
+                "the notebook execution id, read by the class seam itself",
+                violation("notebookExecutionId", expression()),
+                false,
+            ),
+            (
+                "the editor id a notebook-execution listing filters by",
+                violation("editorId", expression()),
+                false,
+            ),
+            (
+                "the id of a group an instance-group modification nests",
+                violation("instanceGroups.1.member.instanceGroupId", expression()),
+                false,
+            ),
+            (
+                "the bid price of a group an instance-group addition nests",
+                violation("instanceGroups.2.member.bidPrice", expression()),
+                false,
+            ),
+            (
+                "a job flow id carried as the element of a collection",
+                violation("jobFlowIds.1.member", expression()),
+                false,
+            ),
+            (
+                "a member that names no resource",
+                violation("name", expression()),
+                false,
+            ),
+        ];
+
+        for (case, refused, expected) in &rows {
+            let actual = read_by_the_surface_that_resolves_it(refused);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected read_by_the_surface_that_resolves_it == {expected}, \
+                 got {actual}"
+            );
+        }
+    }
 
     /// The sentence a refusal of `member` carrying `value` on `operation` states, read
     /// through the whole reading rather than through its parts. The resource a tag operation

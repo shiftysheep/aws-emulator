@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op EnableFramework
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `EnableFramework`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`EnableFramework::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: records that the project the request names assesses against the custom
+//! framework VERSION it names, in the store in [`crate::state`], so `DeleteFramework` refuses
+//! that version while the enablement stands and `DisableFramework` is what takes it back. An
+//! environment, a framework version or a project no create minted is the modelled
+//! `ResourceNotFoundException`, and a framework version nobody published is refused in the
+//! modelled `ValidationException`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -170,20 +167,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `EnableFramework` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(EnableFrameworkErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("EnableFramework"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            EnableFrameworkErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The instant this call enabled the framework, read before the store is locked so the
+        // lock is held for no longer than the write needs.
+        let enabled_at = crate::state::now();
+        let mut store = state.lock();
+
+        // A framework is enabled FOR A PROJECT of one environment, so the environment is
+        // resolved first: neither the framework nor the project exists outside one.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                EnableFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+        let environment_id = environment.id().to_string();
+
+        // `frameworkVersion` is the one member of a framework's identity this operation does
+        // not require, so a call that named none is about the newest version of that name the
+        // environment holds.
+        let version = match input.framework_version {
+            Some(version) => version,
+            None => environment
+                .latest_framework_version(&input.framework)
+                .ok_or_else(|| {
+                    EnableFrameworkErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::framework_not_found_message(&input.framework),
+                        },
+                    )
+                })?
+                .to_string(),
+        };
+
+        // What the framework version is and whether it may be enabled at all, read out of the
+        // record before the project is reached for the write: "You can enable only ACTIVE
+        // frameworks on an environment"
+        // (`smithy_query(query="doc",shape="PublishFramework")`), so a version nobody published
+        // is refused as a request about a framework that is not ready to assess with, rather
+        // than enabled as a draft.
+        let stored = environment
+            .framework(&input.framework, &version)
+            .ok_or_else(|| {
+                EnableFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_version_not_found_message(
+                        &input.framework,
+                        &version,
+                    ),
+                })
+            })?;
+        let framework_type = stored.framework.r#type.clone();
+        if stored.framework.status.as_deref() != Some(crate::state::STATUS_ACTIVE) {
+            return Err(EnableFrameworkErrorModeled::ValidationException(ValidationException {
+                message: crate::state::framework_not_published_message(&input.framework, &version),
+            })
+            .into());
+        }
+
+        let project = environment
+            .projects
+            .get_mut(&input.project)
+            .ok_or_else(|| {
+                EnableFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::project_not_found_message(&input.project),
+                })
+            })?;
+
+        // "The default is SCHEDULED" (`EnableFrameworkInput$assessmentMode`), so a call that
+        // named no mode enables the framework in that one.
+        let assessment_mode = input
+            .assessment_mode
+            .unwrap_or_else(|| crate::state::DEFAULT_ASSESSMENT_MODE.to_string());
+
+        // The pair (name, version) is what one enablement is held under, so enabling the same
+        // version again states how its assessments run from now on rather than minting a second
+        // enablement: the instant the first one was made is kept and the change is the update.
+        project
+            .enabled_frameworks
+            .entry((input.framework.clone(), version.clone()))
+            .and_modify(|enablement| {
+                enablement.assessment_mode = Some(assessment_mode.clone());
+                enablement.updated_at = enabled_at;
+            })
+            .or_insert_with(|| crate::state::FrameworkEnablement {
+                assessment_mode: Some(assessment_mode.clone()),
+                created_at: enabled_at,
+                // An enablement nobody has changed was last updated when it was made, so both
+                // timestamps are that one instant.
+                updated_at: enabled_at,
+            });
+
+        // Reported from what was just written: the environment this project belongs to, the
+        // framework version the enablement is held under, and the mode its assessments run in.
+        Ok(EnableFrameworkOutput {
+            environment: environment_id,
+            framework: input.framework,
+            framework_version: Some(version),
+            project: input.project,
+            r#type: framework_type,
+            assessment_mode: Some(assessment_mode),
+        })
     }
 }

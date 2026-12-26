@@ -79,9 +79,10 @@ pub struct ApiAccess {
 ///
 /// `registrationWithSeller` names "[t]he URL of the seller's software registration landing
 /// page" — the same page a SaaS option's `fulfillmentUrl` names, which this emulator serves
-/// itself ([`super::saas_fulfillment`]) — so it is stored as that page's PATH and announced
-/// on the answering request's own authority ([`FulfillmentOptionRecord::announced`]). Every
-/// option this catalog holds is registered for, so every one of them publishes it.
+/// itself ([`super::saas_fulfillment`]) — so the record STORES that page's path and the read
+/// that reports it stamps the answering request's own authority on it
+/// ([`FulfillmentOptionRecord::announced`]). Every option this catalog holds is registered
+/// for, so every one of them publishes it.
 ///
 /// `agenticCommerce` is published only by an option that accepts a payment protocol. Its
 /// `publicKeySource` is "[t]he public key that verifies the seller's signed payment quotes",
@@ -180,12 +181,6 @@ pub fn api_option(
             access_models: api_access_models(id, access),
         },
     ))
-    // The registration landing page its `registrationWithSeller` access model names is
-    // served by this emulator, exactly as a SaaS option's is.
-    .serving(SaasServedPages {
-        registration: true,
-        launch: false,
-    })
 }
 
 /// The payment protocols one fulfillment option accepts: those of its agentic-commerce access

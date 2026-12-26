@@ -248,14 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = marked_page(matching, &resume_after, page_size as usize)
             .map_err(ListHostedZonesErrorModeled::InvalidInput)?;
         let is_truncated = page.is_truncated();
-        // The hosted-zone projection the account-wide listing reports a zone as
-        // ([`crate::state::StoredZone::to_listed_hosted_zone`]): the zone, with
-        // the public-DNS fallback posture it is in inside its `Features`
-        // container. Made for the records this page SERVES and no others.
+        // The ONE hosted-zone projection every read of a zone shares
+        // ([`crate::state::StoredZone::to_hosted_zone`]), so a row of this listing
+        // reports the same zone, member for member, as that zone's own read does.
+        // Made for the records this page SERVES and no others.
         let hosted_zones = page
             .items
             .into_iter()
-            .map(crate::state::StoredZone::to_listed_hosted_zone)
+            .map(crate::state::StoredZone::to_hosted_zone)
             .collect();
 
         Ok(ListHostedZonesOutput {

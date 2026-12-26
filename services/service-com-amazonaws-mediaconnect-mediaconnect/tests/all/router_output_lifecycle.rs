@@ -426,8 +426,8 @@ async fn delete_router_output_reports_and_completes_the_deletion_of_the_stored_o
             let (status, code, deleted) = delete_router_output(&emulator, &arn).await;
             assert_eq!(
                 (status, code.as_deref()),
-                (200, None),
-                "case {case:?} (attempt {attempt}): DeleteRouterOutput answers 200, got \
+                (202, None),
+                "case {case:?} (attempt {attempt}): DeleteRouterOutput answers 202 Accepted, got \
                  {status} {code:?} with {deleted:?}"
             );
             assert_eq!(

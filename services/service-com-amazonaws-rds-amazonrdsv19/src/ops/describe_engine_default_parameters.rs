@@ -920,6 +920,11 @@ pub(crate) const fn parameter(
         data_type,
         allowed_values,
         default_value,
+        // These tables write "the published list pins no value for this parameter" as the EMPTY
+        // default column — a parameter the engine autosizes at startup, or whose value a
+        // connection settles — so an entry carrying a value is one the list pins
+        // (`ClusterParameterSpec::published_default`).
+        publishes_default: !default_value.is_empty(),
         is_modifiable,
         minimum_engine_version,
         description,

@@ -377,6 +377,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             redirect_uris,
             grant_types,
             issuer_url: input.issuer_url.clone(),
+            // The application the registration is entitled by is recorded as given, like
+            // every other member of that metadata: the ARN names a resource of IAM
+            // Identity Center's own control plane, which this service resolves where it
+            // lives at the moment the restriction it carries is applied, so a registration
+            // is not refused here for an application this service never has to resolve.
+            entitled_application_arn: input.entitled_application_arn.clone(),
             client_id_issued_at,
             client_secret_expires_at,
         };

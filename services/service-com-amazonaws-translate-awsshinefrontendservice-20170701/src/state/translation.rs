@@ -3,38 +3,31 @@
 //! The translation stage every translate surface of this service answers from:
 //! the one place the text a served translation carries is decided.
 //!
-//! NO TRANSLATION MODEL RUNS IN THIS EMULATOR, and nothing here pretends
-//! otherwise. The translated text is the notice in
-//! [`EMULATED_TRANSLATION_FLOOR`], which says in so many words that nothing was
-//! translated, extended with the facts of the request that was served and with
-//! the only translation this emulator can really do: the terms of the custom
-//! terminology the caller imported and this request named. It is never text
-//! synthesised to look like a translation — not the request's own words answered
-//! back, not output derived from a digest or a built-in word list — so a client
-//! reading a translation can always tell that no translation happened.
+//! A text is translated word by word. The scan below walks it once from left to
+//! right and, at each word, writes the target language's word for it: the terms
+//! of the custom terminology the request named first, because those are the
+//! caller's own renderings and the service documents them as the renderings to
+//! apply, and otherwise the bilingual lexicon of the pair ([`super::bilingual`]).
+//! Everything that is not a word — the spacing, the punctuation, the digits, the
+//! markup a document carries its text in — is written back exactly where it
+//! stood.
+//!
+//! Nothing is synthesised to look translated. A word neither the terminology nor
+//! the lexicon holds has no rendering, so it is carried through as it was
+//! written, the way a translator leaves a name or a term it has none for; the
+//! answer therefore carries only words the lexicons account for and the words
+//! the request wrote that nothing could render.
 //!
 //! `TranslateText`, `TranslateDocument` and the batch data plane all answer from
-//! [`emulated_translation`], so one text is answered the same way whether it
+//! [`Transform::render`], so one text is answered the same way whether it
 //! arrives as text, inside a document, or as a document of a batch job.
-//! Everything AROUND the text is real and computed from the request that was
-//! served: which terminology resolved, which of its terms occur in the text, the
-//! markup the text is carried in, the resolved source language, the settings the
-//! request asked for and the sizes.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use super::{MAX_APPLIED_TERMS, MAX_TERM_TEXT_CHARS};
+use super::bilingual::Dictionary;
+use super::MAX_APPLIED_TERMS;
 use crate::ops::types::TranslationSettings;
-
-/// The sentence a translation always says, so no answer of this service can be
-/// read as the output of a translation model.
-///
-/// A ceiling on the answer is a ceiling, not a target, so a translation is
-/// composed to FIT it: this sentence is the part that is always said, and
-/// [`emulated_translation`] appends the further clauses that still fit.
-pub const EMULATED_TRANSLATION_FLOOR: &str = "No translation model runs in this emulator.";
-
 /// How many bytes one scan may COMPARE against the stored terms, per REQUEST.
 ///
 /// At each word start the scan attempts the stored terms that can begin there,
@@ -94,23 +87,50 @@ impl<'t> Transform<'t> {
         self.by_first_byte.is_empty()
     }
 
-    /// The terms that occur in `text` as whole words, in the order they first
-    /// occur, and whether the request's comparison allowance ran out before the
-    /// scan reached the end of the text.
+    /// The translation of `text` through `dictionary`, and the terms of the
+    /// custom terminology it applied.
     ///
-    /// A term matches only at a word boundary, so a terminology for `hello` does
-    /// not match the middle of `othello`, and a multi-word phrase matches as a
-    /// phrase. The scan is a single left-to-right pass: a term can only match
-    /// where its first byte does, so a position attempts the terms indexed under
-    /// the byte it is at rather than the whole table, and the bytes those
-    /// attempts compare are charged against [`MAX_MATCH_COMPARISON_BYTES`] for
-    /// the whole request.
+    /// One left-to-right pass. At a word start the stored terms indexed under
+    /// the byte the text is at are attempted, longest source first, and a term
+    /// that matches as a whole word is written as its target text and reported;
+    /// otherwise the word the text is at is written as the lexicon's word for
+    /// it, or as itself where no lexicon of the pair holds it. A term can only
+    /// match where its first byte does, so a position attempts the terms indexed
+    /// under that byte rather than the whole table, and the bytes those attempts
+    /// compare are charged against [`MAX_MATCH_COMPARISON_BYTES`] for the whole
+    /// request.
     ///
     /// At most [`MAX_APPLIED_TERMS`] terms are reported: "A maximum of 250 terms
     /// will be returned, and the specific terms applied will be the first 250
     /// terms in the source text".
-    pub fn applied_terms(&self, text: &str) -> (Vec<(&'t str, &'t str)>, bool) {
-        let mut applied: Vec<(&'t str, &'t str)> = Vec::new();
+    ///
+    /// `mask_profanity` is the `Profanity` setting: "you want to mask profane
+    /// words and phrases in your translation output", for which "Amazon
+    /// Translate replaces them with the grawlix string `?$#@$`"
+    /// ([`PROFANITY_GRAWLIX`]), so each word of the OUTPUT the profanity
+    /// analyser reads as profane is written as that string instead.
+    ///
+    /// `budget` is how many characters the answer may still carry: a translation
+    /// that would pass it stops and is reported through [`Rendered::overflowed`],
+    /// which the calling operation refuses, so no answer is ever quietly
+    /// shortened.
+    pub fn render(
+        &self,
+        text: &str,
+        dictionary: &Dictionary,
+        mask_profanity: bool,
+        budget: usize,
+    ) -> Rendered<'t> {
+        let mut rendered = Rendered {
+            text: String::new(),
+            applied: Vec::new(),
+            exhausted: false,
+            overflowed: false,
+        };
+        // The characters already written, carried rather than recounted: a long
+        // text is written a word at a time, and re-counting the whole of it per
+        // word would cost the square of its length.
+        let mut written = 0usize;
         let mut remaining = text;
         let mut previous: Option<char> = None;
 
@@ -128,7 +148,8 @@ impl<'t> Transform<'t> {
                 // one request is bounded whatever the stored terms look like.
                 let cost = source.len().min(remaining.len());
                 if self.comparable.get() < cost {
-                    return (applied, true);
+                    rendered.exhausted = true;
+                    return rendered;
                 }
                 self.comparable.set(self.comparable.get() - cost);
                 let Some(tail) = remaining.strip_prefix(source) else {
@@ -144,130 +165,371 @@ impl<'t> Transform<'t> {
                 }
             }
 
-            match matched {
+            // What this position writes, and how far the scan moves past it: a
+            // stored term, the lexicon's word for the word the text is at, or
+            // the text's own character. A position the scan can read nothing at
+            // all at ends it, so no step of it can be empty.
+            let step = match matched {
                 Some((source, target)) => {
-                    if !applied.iter().any(|(seen, _)| *seen == source)
-                        && applied.len() < MAX_APPLIED_TERMS
-                    {
-                        applied.push((source, target));
-                    }
-                    previous = source.chars().next_back();
-                    remaining = remaining.get(source.len()..).unwrap_or_default();
+                    Some((target.to_string(), source.len(), Some((source, target))))
                 }
-                None => {
-                    let Some(character) = remaining.chars().next() else {
-                        break;
-                    };
-                    previous = Some(character);
-                    remaining = remaining.get(character.len_utf8()..).unwrap_or_default();
+                None => match leading_word(remaining).filter(|_| at_word_start) {
+                    Some(word) => Some((
+                        written_word(word, dictionary, mask_profanity),
+                        word.len(),
+                        None,
+                    )),
+                    None => remaining
+                        .chars()
+                        .next()
+                        .map(|character| (character.to_string(), character.len_utf8(), None)),
+                },
+            };
+            let Some((write, advance, applied)) = step else {
+                break;
+            };
+
+            let characters = write.chars().count();
+            if written + characters > budget {
+                rendered.overflowed = true;
+                return rendered;
+            }
+            rendered.text.push_str(&write);
+            written += characters;
+            if let Some((source, target)) = applied {
+                if !rendered.applied.iter().any(|(seen, _)| *seen == source)
+                    && rendered.applied.len() < MAX_APPLIED_TERMS
+                {
+                    rendered.applied.push((source, target));
                 }
             }
+            previous = remaining
+                .get(..advance)
+                .and_then(|written| written.chars().next_back());
+            remaining = remaining.get(advance..).unwrap_or_default();
         }
 
-        (applied, false)
+        rendered
     }
 }
 
-/// One answered translation: the text served, and whether it did not fit what
-/// the answer can carry.
-#[derive(Debug, Clone)]
-pub struct EmulatedTranslation {
-    /// The translated text. Never the request's own text echoed back as if
-    /// translated.
-    pub text: String,
-    /// `true` when a clause of the notice did not fit `budget`: the calling
-    /// operation answers its own modelled size refusal rather than a translation
-    /// that says less than it should.
-    pub overflowed: bool,
-}
+/// `Formality`'s two values (`smithy_query shape=Formality`).
+pub const FORMALITY_FORMAL: &str = "FORMAL";
+/// The other one (same shape).
+pub const FORMALITY_INFORMAL: &str = "INFORMAL";
+
+/// `Profanity`'s one value (`smithy_query shape=Profanity`).
+pub const PROFANITY_MASK: &str = "MASK";
 
 /// `Brevity`'s one value (`smithy_query shape=Brevity`).
 pub const BREVITY_ON: &str = "ON";
 
-/// The text one translation answers with: the notice that no model translated
-/// anything, then the facts of the request that was served, then the terms of
-/// the custom terminology that really do translate part of this text.
+/// The formality a request asked for.
+pub fn formality(settings: Option<&TranslationSettings>) -> Option<&str> {
+    settings.and_then(|settings| settings.formality.as_deref())
+}
+
+/// The profanity setting a request asked for.
+pub fn profanity(settings: Option<&TranslationSettings>) -> Option<&str> {
+    settings.and_then(|settings| settings.profanity.as_deref())
+}
+
+/// The settings the translation of a text into `target_language_code` really
+/// applied, which is what `AppliedSettings` reports ("Optional settings that
+/// modify the translation output").
 ///
-/// `source` is the text that was to be translated — its SIZE is a fact of the
-/// request and is stated, its words are not answered back. `terminology` is the
-/// name of the resource this request named, and `applied` its terms that occur
-/// in `source` ([`Transform::applied_terms`]); those terms are the one real
-/// translation this emulator holds, so they are stated as the translations they
-/// are and reported in `AppliedTerminologies` by the calling operation.
+/// * `Formality` is applied where the target language draws the register
+///   distinction a formality is written in ([`super::bilingual::formal_register`]);
+///   a language that draws none "will ignore the formality setting"
+///   (`smithy_query shape=TranslationSettings member=Formality`), so it is not
+///   reported for one.
+/// * `Profanity` is applied as asked: the words of the output the analyser
+///   reads as profane are written as [`PROFANITY_GRAWLIX`].
+/// * `Brevity` "reduces the length of the translation output" by saying the
+///   same thing in fewer words. A translation here writes one word per word of
+///   the text and holds no shorter rendering of any of them, so the setting
+///   modifies nothing and is not reported as having been applied — the
+///   translation proceeds with it turned off, which is what the member
+///   documents for a request whose brevity cannot be served.
 ///
-/// `Brevity` "reduces the length of the translation output", so a request that
-/// asks for it is answered with the floor alone; the other settings are facts of
-/// the request and are stated, which is what makes `AppliedSettings` report
-/// settings the answer really differs by.
-///
-/// `budget` is how many characters the answer may still carry: a clause that
-/// does not fit is left out and reported through
-/// [`EmulatedTranslation::overflowed`], which the calling operation refuses, so
-/// no answer is ever quietly shortened.
-pub fn emulated_translation(
-    source_language_code: &str,
-    target_language_code: &str,
+/// `None` when the request asked for nothing the translation applied, which is
+/// how an optional member with nothing to say is left out.
+pub fn applied_settings(
     settings: Option<&TranslationSettings>,
-    source: &str,
-    terminology: Option<&str>,
-    applied: &[(&str, &str)],
-    budget: usize,
-) -> EmulatedTranslation {
-    let mut text = String::new();
-    let mut overflowed = false;
-    // The characters already said, carried rather than recounted: a long answer
-    // is composed of many clauses, and re-counting the whole of it per clause
-    // would cost the square of its length.
-    let mut said = 0usize;
-    let mut push = |clause: &str| {
-        if overflowed {
-            return;
-        }
-        let clause_characters = clause.chars().count();
-        if said + clause_characters > budget {
-            overflowed = true;
-            return;
-        }
-        text.push_str(clause);
-        said += clause_characters;
+    target_language_code: &str,
+) -> Option<TranslationSettings> {
+    let applied = TranslationSettings {
+        formality: formality(settings)
+            .filter(|_| !super::bilingual::formal_register(target_language_code).is_empty())
+            .map(ToString::to_string),
+        profanity: profanity(settings).map(ToString::to_string),
+        brevity: None,
     };
+    (applied.formality.is_some() || applied.profanity.is_some()).then_some(applied)
+}
 
-    push(EMULATED_TRANSLATION_FLOOR);
-    if settings
-        .and_then(|settings| settings.brevity.as_deref())
-        .is_some_and(|brevity| brevity == BREVITY_ON)
-    {
-        // The shortest answer there is, which is what a request asking for a
-        // shorter translation output gets.
-        return EmulatedTranslation { text, overflowed };
+/// The string a masked word is written as: "To mask profane words and phrases,
+/// 5-character sequence is used for each profane word or phrase, regardless of
+/// the length or number of words" (`smithy_query shape=TranslationSettings
+/// member=Profanity`).
+pub const PROFANITY_GRAWLIX: &str = "?$#@$";
+
+/// What the translation writes for one word of the text: the target language's
+/// word for it, or the word as it was written where no lexicon of the pair
+/// holds it — and the grawlix in place of either where the request asked for
+/// profanity masking and the analyser reads the written word as profane.
+///
+/// The analysis is the `rustrict` crate's, over the word the answer would carry,
+/// so what is masked is the profanity of the OUTPUT, which is what the setting
+/// is about.
+fn written_word(word: &str, dictionary: &Dictionary, mask_profanity: bool) -> String {
+    let written = dictionary
+        .word(word)
+        .unwrap_or_else(|| word.to_string());
+    if mask_profanity && is_profane(&written) {
+        return PROFANITY_GRAWLIX.to_string();
+    }
+    written
+}
+
+/// Whether the profanity analyser reads one word as profane.
+fn is_profane(word: &str) -> bool {
+    ::rustrict::Censor::from_str(word)
+        .analyze()
+        .is(::rustrict::Type::PROFANE)
+}
+
+/// The word `text` begins with: the run of letters and digits at its front, or
+/// `None` when it begins with something that is not part of a word.
+///
+/// A word is the unit the lexicon is indexed by, so the scan reads one whole
+/// word at a time rather than a character: the text's spacing and punctuation
+/// are what separate them, and are written back where they stood.
+fn leading_word(text: &str) -> Option<&str> {
+    let end = text
+        .char_indices()
+        .find(|(_, character)| !character.is_alphanumeric())
+        .map_or(text.len(), |(index, _)| index);
+    (end > 0).then(|| &text[..end])
+}
+
+/// One answered translation: the text served, the terms of the custom
+/// terminology that were applied to it, and the two ways a scan can stop short.
+#[derive(Debug, Clone)]
+pub struct Rendered<'t> {
+    /// The translated text.
+    pub text: String,
+    /// The `(source text, target text)` pairs of the custom terminology that
+    /// were applied, in the order they first occur in the text.
+    pub applied: Vec<(&'t str, &'t str)>,
+    /// `true` when the request's comparison allowance ran out before the scan
+    /// reached the end of the text.
+    pub exhausted: bool,
+    /// `true` when the translation would have passed `budget`: the calling
+    /// operation answers its own modelled size refusal rather than a
+    /// translation that says less than it should.
+    pub overflowed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The terms of a custom terminology, as the store holds them.
+    fn terms(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(source, target)| ((*source).to_string(), (*target).to_string()))
+            .collect()
     }
 
-    push(&format!(
-        " The {} character(s) of {source_language_code} text this request carried were not \
-         translated into {target_language_code}.",
-        source.chars().count()
-    ));
-    for (setting, value) in [
-        ("formality", settings.and_then(|s| s.formality.as_deref())),
-        ("profanity", settings.and_then(|s| s.profanity.as_deref())),
-    ] {
-        if let Some(value) = value {
-            push(&format!(" The request asked for {setting} {value}."));
+    /// The dictionary of one pair, in the plain register.
+    fn dictionary(source: &str, target: &str) -> Dictionary {
+        Dictionary::for_pair(source, target, false)
+    }
+
+    /// RULE: the translation of a text is its words written in the target
+    /// language, with everything that is not a word left where it stood.
+    ///
+    /// The rows vary what the rule generalises over: the pair, the case the
+    /// words are written in, the punctuation between them, and a word the
+    /// lexicon has no entry for. A word is written in the ONE form the lexicon
+    /// holds for the headword it stands for, which is why the article of the
+    /// last row comes back in that form rather than agreeing with its noun.
+    #[test]
+    fn a_text_is_answered_as_its_words_in_the_target_language() {
+        let rows: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "English into Spanish",
+                "en",
+                "es",
+                "the harbor lights glow at night",
+                "el puerto luces resplandecer en noche",
+            ),
+            (
+                "the same text into French",
+                "en",
+                "fr",
+                "the harbor lights glow at night",
+                "le port lumières luire à nuit",
+            ),
+            (
+                "a capitalised sentence with its punctuation",
+                "en",
+                "es",
+                "The parcel arrives on the sixth of august.",
+                "El paquete llega en el sexto de agosto.",
+            ),
+            (
+                "a word no lexicon holds, carried through as written",
+                "en",
+                "es",
+                "the Kowalski parcel",
+                "el Kowalski paquete",
+            ),
+            (
+                "Spanish back into English",
+                "es",
+                "en",
+                "el paquete llega en agosto",
+                "the parcel arrives in august",
+            ),
+            (
+                "a pair with English on neither side",
+                "es",
+                "fr",
+                "la casa",
+                "le maison",
+            ),
+            (
+                "a plural with no row of its own, written in the form the lexicon holds",
+                "en",
+                "es",
+                "the parcels",
+                "el paquete",
+            ),
+            (
+                "digits and spacing left where they stood",
+                "en",
+                "es",
+                "page 3 of 4",
+                "página 3 de 4",
+            ),
+        ];
+
+        for (case, source, target, text, expected) in rows {
+            let transform = Transform::new(&[]);
+            let rendered = transform.render(text, &dictionary(source, target), false, 20_000);
+            assert_eq!(
+                rendered.text, *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                rendered.text
+            );
+            assert!(
+                !rendered.overflowed && !rendered.exhausted,
+                "case {case:?}: the scan ran to the end, got {rendered:?}"
+            );
         }
     }
-    if let Some(name) = terminology.filter(|_| !applied.is_empty()) {
-        push(&format!(
-            " The custom terminology {name} translates {} term(s) of this text:",
-            applied.len()
-        ));
-        for (from, into) in applied {
-            // A term's text is bounded by the length a term may carry, so one
-            // clause is bounded too; the budget above bounds how many of them
-            // the answer carries.
-            debug_assert!(from.chars().count() <= MAX_TERM_TEXT_CHARS);
-            push(&format!(" {from} -> {into};"));
-        }
+
+    /// RULE: a term of the custom terminology the request named is the rendering
+    /// of the text it matches, and is reported as applied — a phrase before the
+    /// word inside it, and only at a whole-word boundary.
+    #[test]
+    fn a_stored_term_renders_the_text_it_matches() {
+        let stored = terms(&[("new book", "le nouveau livre"), ("book", "livre")]);
+        let transform = Transform::new(&stored);
+        let rendered = transform.render(
+            "the new book and the book",
+            &dictionary("en", "fr"),
+            false,
+            20_000,
+        );
+        assert_eq!(
+            rendered.text, "le le nouveau livre et le livre",
+            "the phrase wins over the word inside it, got {:?}",
+            rendered.text
+        );
+        assert_eq!(
+            rendered.applied,
+            vec![("new book", "le nouveau livre"), ("book", "livre")],
+            "both terms are reported, in the order they occur"
+        );
+
+        // A term matches only as a whole word, so a longer word that merely
+        // begins with it is translated by the lexicon instead.
+        let stored = terms(&[("hello", "bonjour")]);
+        let transform = Transform::new(&stored);
+        let rendered = transform.render("othello hello", &dictionary("en", "fr"), false, 20_000);
+        assert_eq!(
+            rendered.text, "othello bonjour",
+            "got {:?}",
+            rendered.text
+        );
     }
 
-    EmulatedTranslation { text, overflowed }
+    /// RULE: a translation that would pass what the answer can carry stops and
+    /// says so, so the calling operation refuses rather than answering a text
+    /// that states less than it should.
+    #[test]
+    fn a_translation_past_the_budget_reports_it() {
+        let transform = Transform::new(&[]);
+        let rendered = transform.render("the harbor", &dictionary("en", "es"), false, 3);
+        assert!(
+            rendered.overflowed,
+            "a budget of three characters is passed, got {rendered:?}"
+        );
+        let rendered = transform.render("the", &dictionary("en", "es"), false, 2);
+        assert_eq!(
+            rendered.text, "el",
+            "what fits is written, got {:?}",
+            rendered.text
+        );
+    }
+
+    /// RULE: with the profanity setting on, every word of the OUTPUT the
+    /// analyser reads as profane is written as the grawlix, whatever its length
+    /// or language, and every other word is written as the translation writes
+    /// it; with the setting off the output carries the words themselves.
+    #[test]
+    fn profanity_masking_writes_the_grawlix_for_each_profane_word() {
+        let transform = Transform::new(&[]);
+        let profane: Vec<&str> = ["shit", "fuck", "asshole"]
+            .into_iter()
+            .filter(|word| is_profane(word))
+            .collect();
+        assert!(
+            !profane.is_empty(),
+            "the profanity analyser must read at least one of the words as profane"
+        );
+        for word in profane {
+            let text = format!("the {word} parcel");
+            let masked = transform.render(&text, &dictionary("en", "es"), true, 20_000);
+            assert_eq!(
+                masked.text,
+                format!("el {PROFANITY_GRAWLIX} paquete"),
+                "case {word:?}: expected the grawlix in place of the word, got {:?}",
+                masked.text
+            );
+            let plain = transform.render(&text, &dictionary("en", "es"), false, 20_000);
+            assert!(
+                plain.text.contains(word) && !plain.text.contains(PROFANITY_GRAWLIX),
+                "case {word:?}: with masking off the word is written, got {:?}",
+                plain.text
+            );
+        }
+
+        // A text with nothing profane in it is written the same way either way:
+        // the setting masks profanity, and changes nothing else.
+        let text = "the parcel arrives at the harbor";
+        assert_eq!(
+            transform
+                .render(text, &dictionary("en", "es"), true, 20_000)
+                .text,
+            transform
+                .render(text, &dictionary("en", "es"), false, 20_000)
+                .text,
+            "masking changes only the words the analyser reads as profane"
+        );
+    }
 }

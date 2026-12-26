@@ -476,6 +476,11 @@ async fn a_stage_is_protected_by_its_web_acl_through_every_addressing() {
 /// RULE, from the other side: the ARN names the Region the api was CREATED in, so a web
 /// ACL bound by the same stage's ARN written in ANOTHER Region is in front of nothing and
 /// the stage answers as it did with no WAF at all.
+///
+/// A regional web ACL protects only resources served in its own Region, so WAF refuses the
+/// association outright rather than writing a binding nothing resolves — the refusal names
+/// the `ResourceArn` it could not use — and the stage behind the mis-written ARN is
+/// therefore in front of nothing either way.
 #[tokio::test]
 async fn a_binding_written_in_another_region_protects_nothing() {
     let edge = Edge::new();
@@ -491,15 +496,35 @@ async fn a_binding_written_in_another_region_protects_nothing() {
         let stage = format!("w{index}");
         let api = deploy(&edge, created_in, &format!("wrong-region-{index}"), &stage).await;
         let web_acl = blocking_web_acl(&edge, created_in, &format!("wrong-{index}")).await;
-        edge.waf_ok(
-            created_in,
-            "AssociateWebACL",
-            json!({
-                "WebACLArn": web_acl,
-                "ResourceArn": stage_arn(bound_in, &api, &stage),
-            }),
-        )
-        .await;
+        let mis_written = stage_arn(bound_in, &api, &stage);
+        let (status, refusal) = edge
+            .waf_call(
+                created_in,
+                "AssociateWebACL",
+                json!({
+                    "WebACLArn": web_acl,
+                    "ResourceArn": &mis_written,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: a stage of another Region is no resource this web ACL can front, \
+             so the association must be refused, got {status} with {refusal}"
+        );
+        assert_eq!(
+            (
+                refusal["__type"].as_str().unwrap_or_default(),
+                refusal["Field"].as_str(),
+                refusal["Parameter"].as_str(),
+            ),
+            (
+                "WAFInvalidParameterException",
+                Some("RESOURCE_ARN"),
+                Some(mis_written.as_str()),
+            ),
+            "case {case}: the refusal must name the ARN it could not use, got {refusal}"
+        );
 
         let served = edge
             .invoke(

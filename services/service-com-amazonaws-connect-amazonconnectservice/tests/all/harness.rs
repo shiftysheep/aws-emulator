@@ -30,6 +30,20 @@ pub(crate) struct Answer {
     pub(crate) body: Value,
 }
 
+/// What a request to a URL this emulator PUBLISHED answered: the status, the raw body, the
+/// `content-type` and `content-disposition` it was served under, and the error code a refusal
+/// of the plane names.
+pub(crate) struct Followed {
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
+    #[allow(dead_code)]
+    pub(crate) content_type: Option<String>,
+    #[allow(dead_code)]
+    pub(crate) content_disposition: Option<String>,
+    #[allow(dead_code)]
+    pub(crate) error_code: String,
+}
+
 /// The mounted emulator a suite sends requests to.
 pub(crate) struct Connect {
     router: MultiServiceRouter,
@@ -112,20 +126,54 @@ impl Connect {
     /// client that was handed that address would — the host the URL names and nothing of
     /// this fixture's own addressing.
     pub(crate) async fn fetch(&self, url: &str) -> (u16, Vec<u8>) {
+        let answered = self.follow("GET", url, &[], Vec::new()).await;
+        (answered.status, answered.body)
+    }
+
+    /// One request to an ABSOLUTE url this emulator published, exactly as a client holding it
+    /// would send it: the URL as signed, carrying no `Authorization` header of its own, plus
+    /// `headers` — which is how the headers a published upload target states are sent back.
+    pub(crate) async fn follow(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Followed {
         let host = url
             .split_once("://")
             .and_then(|(_, rest)| rest.split('/').next())
             .unwrap_or_default()
             .to_string();
-        let request = http::Request::builder()
-            .method("GET")
+        let mut builder = http::Request::builder()
+            .method(method)
             .uri(url)
-            .header("host", host)
-            .body(Bytes::new())
+            .header("host", host);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let request = builder
+            .body(Bytes::from(body))
             .expect("a well-formed test request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        (status, response.into_body().to_vec())
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_type = header("content-type");
+        let content_disposition = header("content-disposition");
+        let error_code = header("x-amzn-errortype").unwrap_or_default();
+        Followed {
+            status,
+            body: response.into_body().to_vec(),
+            content_type,
+            content_disposition,
+            error_code,
+        }
     }
 
     pub(crate) fn new() -> Self {

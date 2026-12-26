@@ -7,13 +7,13 @@
 //!
 //! The registry API uploads a blob through a SESSION: a `POST /v2/<name>/blobs/uploads/`
 //! opens one and is answered `202 Accepted` naming it — the `Location` the session is
-//! addressed at, the `Docker-Upload-UUID` it is identified by and the smallest non-final
-//! chunk it accepts (`OCI-Chunk-Min-Length`) — a `PATCH` of that location appends the next
-//! consecutive run of the blob's bytes and is answered the `Range` the session now holds,
-//! and a `PUT` of it carrying `?digest=<digest>` closes the session, registering the
-//! assembled bytes under the digest the registry computed over them. A client that sends
-//! both the bytes and their digest in the opening `POST` pushes the whole blob in that one
-//! request.
+//! addressed at, the `Docker-Upload-UUID` it is identified by, the byte `Range` it will take
+//! next and the smallest non-final chunk it accepts (`OCI-Chunk-Min-Length`) — a `PATCH` of
+//! that location appends the next consecutive run of the blob's bytes and is answered the
+//! `Range` the session now holds, and a `PUT` of it carrying `?digest=<digest>` closes the
+//! session, registering the assembled bytes under the digest the registry computed over
+//! them. A client that sends both the bytes and their digest in the opening `POST` pushes
+//! the whole blob in that one request.
 //!
 //! That is the same push as the control plane's `InitiateLayerUpload` / `UploadLayerPart` /
 //! `CompleteLayerUpload` sequence, and it is served from the same state
@@ -53,18 +53,23 @@ pub(super) const SESSION_METHODS: &str = "PATCH, PUT";
 pub(super) const UPLOADS_METHODS: &str = "POST";
 
 /// The body of a refusal naming an upload session this registry does not hold.
-const BLOB_UPLOAD_UNKNOWN_MESSAGE: &str = "blob upload unknown to registry";
+pub(super) const BLOB_UPLOAD_UNKNOWN_MESSAGE: &str = "blob upload unknown to registry";
 
 /// The body of a refusal of a chunk this upload cannot take.
 const BLOB_UPLOAD_INVALID_MESSAGE: &str = "blob upload invalid";
 
-/// The body of a refusal whose claimed digest is not the digest of the content the registry
-/// received.
-const DIGEST_INVALID_MESSAGE: &str = "provided digest did not match uploaded content";
+/// The code a refusal whose claimed digest is not the digest of the content the registry
+/// received carries.
+///
+/// RECORDED: a close that claims a digest the assembled bytes are not is refused
+/// `BLOB_UPLOAD_INVALID` rather than the distribution spec's `DIGEST_INVALID` — the session
+/// received the bytes it was sent and the CLAIM about them is what does not hold, which is
+/// an upload this registry will not take.
+const DIGEST_CLAIM_CODE: &str = "BLOB_UPLOAD_INVALID";
 
-/// The body of a refusal whose declared range spans a different number of bytes than the
-/// request carried.
-const SIZE_INVALID_MESSAGE: &str = "provided length did not match content length";
+/// The body of such a refusal: the sentence the SAME refusal carries on the control plane's
+/// own `CompleteLayerUpload` (`crate::state::LAYER_DIGEST_MISMATCH_MESSAGE`).
+const DIGEST_INVALID_MESSAGE: &str = crate::state::LAYER_DIGEST_MISMATCH_MESSAGE;
 
 /// Open a blob upload session against `repository`, or take the whole blob when the request
 /// carries the digest of what it is sending.
@@ -85,7 +90,7 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
         let Some(content) = req.body().bytes() else {
             return unreadable_push();
         };
-        return store_pushed_blob(engine, state, repository, path_name, &claimed, content);
+        return store_pushed_blob(engine, state, req, repository, path_name, &claimed, content);
     }
     let mut store = state.lock();
     if store
@@ -100,7 +105,7 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
         .repository(repository.region, repository.name)
         .is_err()
     {
-        return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE);
+        return name_unknown(repository.name);
     }
     // The one open this registry makes whichever plane the push arrives on, which mints the
     // id the session is addressed by and is bounded by how many in-flight uploads this
@@ -115,8 +120,17 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
     drop(store);
 
     let mut response = empty_registry_response(202);
-    set_header(&mut response, "location", session_path(path_name, &upload_id));
+    set_header(
+        &mut response,
+        "location",
+        session_url(req, path_name, &upload_id),
+    );
     set_header(&mut response, UPLOAD_UUID_HEADER, upload_id);
+    // The byte range the session will take NEXT, which is what a chunking client reads to
+    // size its first `Content-Range`: from the blob's first byte to the largest chunk this
+    // registry accepts, which is the part size it publishes for either plane
+    // (`InitiateLayerUpload`'s `partSize`).
+    set_header(&mut response, "range", acceptable_range());
     // The smallest non-final chunk the session accepts is the part size this registry asks
     // a client to send layer parts in, which is the one figure it publishes for either
     // plane (`InitiateLayerUpload`'s `partSize`).
@@ -165,17 +179,24 @@ pub(super) fn append_chunk(
         let first = upload.next_part_first_byte();
         (first, first.saturating_add(carried).saturating_sub(1))
     });
+    // Where the session STANDS, which is where the chunk had to begin: read before the
+    // chunk is offered, so a refusal names the offset a resuming client continues from.
+    let expected_first = upload.next_part_first_byte();
     let received = match upload.receive_part(first, last, content) {
         Ok(received) => received,
-        Err(rejection) => return refused_chunk(rejection),
+        Err(rejection) => return refused_chunk(rejection, first, last, expected_first, content),
     };
     drop(store);
 
     let mut response = empty_registry_response(201);
-    set_header(&mut response, "location", session_path(path_name, upload_id));
+    set_header(
+        &mut response,
+        "location",
+        session_url(req, path_name, upload_id),
+    );
     set_header(&mut response, UPLOAD_UUID_HEADER, upload_id.to_string());
     // What the session HOLDS, which is where a client's next chunk carries on from.
-    set_header(&mut response, "range", format!("0-{received}"));
+    set_header(&mut response, "range", received_range(received));
     response
 }
 
@@ -213,7 +234,7 @@ pub(super) fn finish_upload<Eng: Send + Sync + 'static>(
         let first = upload.next_part_first_byte();
         let last = first.saturating_add(carried).saturating_sub(1);
         if let Err(rejection) = upload.receive_part(first, last, content) {
-            return refused_chunk(rejection);
+            return refused_chunk(rejection, first, last, first, content);
         }
     }
     let assembled = ::std::mem::take(&mut upload.received_bytes);
@@ -230,7 +251,7 @@ pub(super) fn finish_upload<Eng: Send + Sync + 'static>(
         if let Some(upload) = store.upload_mut(repository.region, repository.name, upload_id) {
             upload.received_bytes = assembled;
         }
-        return registry_error(400, "DIGEST_INVALID", DIGEST_INVALID_MESSAGE);
+        return registry_error(400, DIGEST_CLAIM_CODE, DIGEST_INVALID_MESSAGE);
     }
     let registered = match store.register_layer_blob(
         repository.region,
@@ -239,14 +260,14 @@ pub(super) fn finish_upload<Eng: Send + Sync + 'static>(
         assembled,
     ) {
         Ok(registered) => registered,
-        Err(_fault) => return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE),
+        Err(_fault) => return name_unknown(repository.name),
     };
     // The session is closed whichever way the registration went: its bytes have been
     // accounted for, so its id addresses nothing afterwards.
     store.uploads.remove(upload_id);
     drop(store);
     wrap_stored_object(engine, state, registered, repository, &digest);
-    answered_registration(registered, repository, path_name, &digest)
+    answered_registration(registered, req, repository, path_name, &digest)
 }
 
 /// Store a blob a client pushed in ONE request, under the digest it claimed for it.
@@ -257,6 +278,7 @@ pub(super) fn finish_upload<Eng: Send + Sync + 'static>(
 fn store_pushed_blob<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &Store,
+    req: &RtRequest,
     repository: &AddressedRepository<'_>,
     path_name: &str,
     claimed: &str,
@@ -267,7 +289,7 @@ fn store_pushed_blob<Eng: Send + Sync + 'static>(
     }
     let digest = crate::state::content_digest(content);
     if claimed != digest {
-        return registry_error(400, "DIGEST_INVALID", DIGEST_INVALID_MESSAGE);
+        return registry_error(400, DIGEST_CLAIM_CODE, DIGEST_INVALID_MESSAGE);
     }
     let mut store = state.lock();
     if store
@@ -288,11 +310,11 @@ fn store_pushed_blob<Eng: Send + Sync + 'static>(
         content.to_vec(),
     ) {
         Ok(registered) => registered,
-        Err(_fault) => return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE),
+        Err(_fault) => return name_unknown(repository.name),
     };
     drop(store);
     wrap_stored_object(engine, state, registered, repository, &digest);
-    answered_registration(registered, repository, path_name, &digest)
+    answered_registration(registered, req, repository, path_name, &digest)
 }
 
 /// Wrap the object a push of this plane stored under a data key drawn from the key its
@@ -331,6 +353,7 @@ fn wrap_stored_object<Eng: Send + Sync + 'static>(
 /// these bytes, and a client re-pushing a layer has the blob it asked for either way.
 fn answered_registration(
     registered: crate::state::BlobRegistration,
+    req: &RtRequest,
     repository: &AddressedRepository<'_>,
     path_name: &str,
     digest: &str,
@@ -354,25 +377,44 @@ fn answered_registration(
     set_header(
         &mut response,
         "location",
-        format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/blobs/{digest}"),
+        registry_url(
+            req,
+            &format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/blobs/{digest}"),
+        ),
     );
     set_header(&mut response, CONTENT_DIGEST_HEADER, digest.to_string());
     response
 }
 
 /// The refusal a chunk this upload could not take is answered with.
-fn refused_chunk(rejection: crate::state::LayerPartRejection) -> RtResponse {
+///
+/// Each message is the one the SAME refusal carries on the control plane's own layer upload
+/// sequence (`crate::state::layer_part_size_mismatch_message`,
+/// `crate::state::layer_part_not_consecutive_message`), because it is one rule about one
+/// upload: a client told where its chunk had to begin reads the same two offsets whichever
+/// plane it pushes on.
+fn refused_chunk(
+    rejection: crate::state::LayerPartRejection,
+    first: i64,
+    last: i64,
+    expected_first: i64,
+    content: &[u8],
+) -> RtResponse {
     match rejection {
         // The declared range spans a different number of bytes than the request carried, so
         // the length it states is not the length of its content.
-        crate::state::LayerPartRejection::PartSizeMismatch => {
-            registry_error(400, "SIZE_INVALID", SIZE_INVALID_MESSAGE)
-        }
+        crate::state::LayerPartRejection::PartSizeMismatch => registry_error(
+            400,
+            "SIZE_INVALID",
+            &crate::state::layer_part_size_mismatch_message(first, last, content.len()),
+        ),
         // The chunk does not carry on from where the session stands: a range this upload
         // cannot take, which is what a 416 says.
-        crate::state::LayerPartRejection::NonConsecutivePart => {
-            registry_error(416, "BLOB_UPLOAD_INVALID", BLOB_UPLOAD_INVALID_MESSAGE)
-        }
+        crate::state::LayerPartRejection::NonConsecutivePart => registry_error(
+            416,
+            "BLOB_UPLOAD_INVALID",
+            &crate::state::layer_part_not_consecutive_message(first, expected_first),
+        ),
         // Past the bytes one upload may accumulate: the request is well formed and this
         // registry will not hold that much.
         crate::state::LayerPartRejection::UploadTooLarge => {
@@ -411,9 +453,27 @@ fn declared_chunk_range(req: &RtRequest) -> Option<(i64, i64)> {
     ))
 }
 
+/// The byte range a freshly opened session will take: `bytes=0-<part size>`, the largest
+/// chunk this registry accepts counted from the blob's first byte — the one figure it
+/// publishes for either plane ([`crate::state::REPORTED_LAYER_PART_SIZE`]).
+fn acceptable_range() -> String {
+    format!("bytes=0-{}", crate::state::REPORTED_LAYER_PART_SIZE)
+}
+
+/// The bytes a session HOLDS, as the registry states them to a client resuming a chunked
+/// push: the closed range from the blob's first byte to `last`, which is the offset the next
+/// chunk carries on from.
+fn received_range(last: i64) -> String {
+    format!("0-{last}")
+}
+
 /// The address an opened session is published at, beneath the repository as the request
-/// spelled it.
-fn session_path(path_name: &str, upload_id: &str) -> String {
-    format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/blobs/uploads/{upload_id}")
+/// spelled it: an absolute URL on the registry authority the request reached, which is what
+/// a client that appends to the value verbatim has to be handed ([`registry_url`]).
+fn session_url(req: &RtRequest, path_name: &str, upload_id: &str) -> String {
+    registry_url(
+        req,
+        &format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/blobs/uploads/{upload_id}"),
+    )
 }
 

@@ -9,6 +9,10 @@
 //! entity already associated with the share is left as it stands, so repeating the
 //! call neither duplicates it nor moves its timestamps.
 //!
+//! Only a resource of the account that owns the share reaches it: an ARN naming another
+//! owner is refused with `OperationNotPermittedException`
+//! ([`crate::state::unowned_resource_rejection`]) and nothing is stored for it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -224,6 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MalformedArnException { message: why },
             )
             .into());
+        }
+        // A share carries the resources of the account that owns it, so a resource
+        // another account owns is refused rather than put into this account's share.
+        if let Some(why) = crate::state::unowned_resource_rejection(&resource_arns) {
+            return Err(
+                AssociateResourceShareErrorModeled::OperationNotPermittedException(
+                    OperationNotPermittedException { message: why },
+                )
+                .into(),
+            );
         }
         if let Some(why) = crate::state::entity_value_rejection("principals", &principals)
             .or_else(|| crate::state::entity_value_rejection("sources", &sources))

@@ -499,9 +499,11 @@ fn association(
 /// smithy_query(query="doc",shape="DescribeTransitGatewayAttachmentsRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
 /// ```
 ///
-/// That member lists these nine — and, unlike the peering attachment's own describe, no tag
-/// filter at all, so a `tag:` name is as undocumented here as any other. Every entry must be
-/// answered by [`filter_values`].
+/// That member lists these nine, beside the tag filter family every EC2 describe of a taggable
+/// resource answers whether or not its own `Filters` member enumerates it — an attachment
+/// carries tags (`TransitGatewayAttachment$Tags`), so the crate's one resolver
+/// ([`crate::state::is_tag_filter_name`]) accepts and reads them. Every entry must be answered
+/// by [`filter_values`].
 const ATTACHMENT_FILTERS: [&str; 9] = [
     "association.state",
     "association.transit-gateway-route-table-id",
@@ -517,9 +519,11 @@ const ATTACHMENT_FILTERS: [&str; 9] = [
 /// The name [`filter_values`] answers for the filter the request called `name`, or `None`
 /// when this operation documents no such filter.
 ///
-/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact.
+/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact — and the
+/// tag filter family is resolved by the crate's one resolver, where a `tag:` prefix with no key
+/// names no tag and so is as undocumented as any other misspelling.
 fn canonical_filter_name(name: &str) -> Option<&str> {
-    ATTACHMENT_FILTERS.contains(&name).then_some(name)
+    (crate::state::is_tag_filter_name(name) || ATTACHMENT_FILTERS.contains(&name)).then_some(name)
 }
 
 /// The values the EC2 filter `name` compares against this reported attachment.
@@ -528,6 +532,14 @@ fn canonical_filter_name(name: &str) -> Option<&str> {
 /// so it selects nothing — the same answer AWS gives for any attribute a resource holds no
 /// value for. `name` is a name [`canonical_filter_name`] resolved.
 fn filter_values<'a>(attachment: &'a TransitGatewayAttachment, name: &str) -> Vec<Cow<'a, str>> {
+    // The tag filter family, read off the attachment's own tags by the crate's one reader of
+    // it, so a `tag:<key>`, `tag-key` or `tag-value` filter selects here exactly as it does on
+    // every other describe of a taggable resource.
+    if let Some(values) =
+        state::tag_filter_values(name, attachment.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
     let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
         value.map(Cow::Borrowed).into_iter().collect()
     };

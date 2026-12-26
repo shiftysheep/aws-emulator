@@ -17,7 +17,7 @@
 //! Every case drives the service over a real `restJson1` request and asserts on the
 //! response body alone, so a handler reporting a location it did not persist fails here.
 
-use crate::harness::Emulator;
+use crate::harness::{Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 use crate::subscription_request_decisions::publish_asset_listing;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -26,6 +26,9 @@ use std::sync::Arc;
 /// user: the producing project is handed to it so every ask made here awaits a decision,
 /// which is what lets a case take one.
 const ANOTHER_OWNER: &str = "d4e5f6a7-8b9c-4d1e-8f2a-3b4c5d6e7f80";
+
+/// The DataZone user every call here is made as, read from the service's own constant.
+const CALLER: &str = service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID;
 
 /// One `defaultSubscribedLocation` a request may be asked with, and the label a failing
 /// assertion names it by.
@@ -86,6 +89,10 @@ async fn catalog(dz: &Emulator, engine: &Arc<engine::InMemoryEngine>, name: &str
     let producer = dz.project(&domain, "producer").await;
     let consumer = dz.project(&domain, "consumer").await;
     crate::harness::attribute_project_to(engine, &domain, &producer, ANOTHER_OWNER);
+    // The caller still holds a non-owner MEMBERSHIP in the producing project, which is who
+    // a decision over what that project publishes is taken by.
+    dz.add_member(&domain, &producer, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+        .await;
     (domain, producer, consumer)
 }
 

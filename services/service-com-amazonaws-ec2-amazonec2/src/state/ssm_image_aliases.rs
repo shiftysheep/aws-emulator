@@ -32,18 +32,46 @@
 //!
 //! A READ throughout: resolving an alias reads a parameter and writes nothing, so a launch
 //! that resolves one changes nothing a later caller of either service sees.
+//!
+//! WHICH parameters such a reference may stand on is the other half of the ask: the value
+//! behind the reference has to be an AMI id at every launch that reads it, so a parameter of
+//! the ACCOUNT's own is taken only where it DECLARES that it holds one
+//! ([`SSM_IMAGE_DATA_TYPE`]) and is otherwise refused
+//! ([`unsupported_image_parameter_data_type`]) — while the parameters AWS itself publishes,
+//! which belong to no account and which no account can write, resolve with whatever data type
+//! their publisher recorded ([`admits_the_data_type`]).
 
 use ::aws_sdk_ssm::error::ProvideErrorMetadata;
 
 use crate::scaffolded::Scaffolded;
 
-use super::{ComAmazonawsEc2Amazonec2State, invalid_ssm_image_aliases};
+use super::{ComAmazonawsEc2Amazonec2State, SSM_INVALID_PARAMETER, invalid_ssm_image_aliases};
 
 /// The error codes the in-process TRANSPORT answers when this emulator holds no Systems
 /// Manager at the endpoint that was called, or when more than one of its services claims that
 /// request. Either way the call reached no Parameter Store, so it says nothing about the
 /// parameter.
 const TRANSPORT_REFUSALS: [&str; 2] = ["UnknownService", "AmbiguousService"];
+
+/// Whether `code` is one of [`TRANSPORT_REFUSALS`] — the answer of an emulator assembled
+/// WITHOUT a Systems Manager, as opposed to a refusal Parameter Store itself worded.
+///
+/// The one reading of that difference in this crate, so every ask this crate makes of that
+/// service tells "there is no Parameter Store here" from "Parameter Store refused this".
+pub(super) fn names_no_parameter_store(code: Option<&str>) -> bool {
+    code.is_some_and(|code| TRANSPORT_REFUSALS.contains(&code))
+}
+
+/// The `DataType` a parameter whose value is an AMI id is DECLARED to hold: "when you create a
+/// String parameter and specify `aws:ec2:image`, Amazon Web Services Systems Manager validates
+/// the parameter value is in the required format … and that the specified AMI is available in
+/// your Amazon Web Services account"
+/// (`smithy_query(query="doc",shape="PutParameterRequest",member="DataType",model_path="services/service-com-amazonaws-ssm-amazonssm/smithy-model/com-amazonaws-ssm-amazonssm.json")`).
+///
+/// It is the declaration an `ImageId` reference stands on: the value behind such a reference
+/// has to BE an AMI id at every later launch, and that is what this data type — and only this
+/// one — says about a parameter ([`admits_the_data_type`]).
+pub const SSM_IMAGE_DATA_TYPE: &str = "aws:ec2:image";
 
 /// What the service that owns parameters answered about one `resolve:ssm:` reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +81,45 @@ pub enum AliasResolution {
     /// Parameter Store produced no value for the reference: nothing of that name at this
     /// endpoint, or a selector the parameter does not carry.
     Unresolved,
+    /// The parameter is the ACCOUNT's own and is not declared to hold an AMI id: its
+    /// `DataType` is not [`SSM_IMAGE_DATA_TYPE`], so nothing says the value behind the
+    /// reference is an image id ([`admits_the_data_type`]).
+    UnsupportedDataType,
     /// Nothing was said about the parameter at all, because no Systems Manager answered.
     Unknown,
+}
+
+/// The FIXED text EC2 states for a reference to a parameter that is not declared to hold an
+/// AMI id, which names the data types it takes and carries no variable part.
+pub const UNSUPPORTED_IMAGE_DATA_TYPE_MESSAGE: &str =
+    "Unsupported data type. The following parameter data types are supported: aws:ec2:image";
+
+/// Refuse a request whose `ImageId` names a parameter of the account's own whose data type is
+/// not [`SSM_IMAGE_DATA_TYPE`]: HTTP 400 [`SSM_INVALID_PARAMETER`] — the class every refusal
+/// ABOUT the parameter a reference names travels with — stating
+/// [`UNSUPPORTED_IMAGE_DATA_TYPE_MESSAGE`].
+pub fn unsupported_image_parameter_data_type<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        SSM_INVALID_PARAMETER,
+        400,
+        UNSUPPORTED_IMAGE_DATA_TYPE_MESSAGE,
+    )
+}
+
+/// Whether the parameter an answer describes is one an `ImageId` reference may stand on: it
+/// declares [`SSM_IMAGE_DATA_TYPE`], or it is a parameter AWS itself PUBLISHES.
+///
+/// `arn` is the `Parameter$ARN` the owning service answered. A parameter AWS publishes belongs
+/// to no account — AWS publishes it in every account and Region alike and no account can write
+/// it — so its ARN names none, which is what tells the two apart. AWS validates the data type
+/// of a parameter THE ACCOUNT wrote, which is the only kind the declaration is a caller's to
+/// make; the published AMI aliases resolve with whatever data type their publisher recorded.
+fn admits_the_data_type(arn: Option<&str>, data_type: Option<&str>) -> bool {
+    if data_type == Some(SSM_IMAGE_DATA_TYPE) {
+        return true;
+    }
+    arn.and_then(::service_common::arn::parse)
+        .is_some_and(|arn| arn.account.is_empty())
 }
 
 /// The value the Systems Manager parameter `reference` names in `region`, asked of the
@@ -71,16 +136,29 @@ pub async fn resolved_image_alias(
 ) -> AliasResolution {
     let client = ::service_common::ssm_client::ssm_client(ctx.callback(), region);
     match client.get_parameter().name(reference).send().await {
-        Ok(answer) => match answer
-            .parameter()
-            .and_then(|parameter| parameter.value())
-            .filter(|value| !value.is_empty())
-        {
-            Some(value) => AliasResolution::Value(value.to_string()),
-            // A parameter with no value at all resolves to no AMI, which is the same answer
-            // as no parameter: there is nothing behind the reference either way.
-            None => AliasResolution::Unresolved,
-        },
+        Ok(answer) => {
+            let parameter = answer.parameter();
+            match parameter
+                .and_then(|parameter| parameter.value())
+                .filter(|value| !value.is_empty())
+            {
+                // A parameter the account wrote without DECLARING that it holds an AMI id
+                // says nothing about the value behind the reference, whatever that value
+                // happens to look like today ([`admits_the_data_type`]).
+                Some(_)
+                    if !admits_the_data_type(
+                        parameter.and_then(|parameter| parameter.arn()),
+                        parameter.and_then(|parameter| parameter.data_type()),
+                    ) =>
+                {
+                    AliasResolution::UnsupportedDataType
+                }
+                Some(value) => AliasResolution::Value(value.to_string()),
+                // A parameter with no value at all resolves to no AMI, which is the same
+                // answer as no parameter: there is nothing behind the reference either way.
+                None => AliasResolution::Unresolved,
+            }
+        }
         Err(error) => {
             let Some(code) = error.code() else {
                 // No answer was reached at all, so nothing is known about the parameter.
@@ -90,7 +168,7 @@ pub async fn resolved_image_alias(
                 );
                 return AliasResolution::Unknown;
             };
-            if TRANSPORT_REFUSALS.contains(&code) {
+            if names_no_parameter_store(Some(code)) {
                 ::tracing::debug!(
                     code,
                     "no Systems Manager answered this image reference, so the published \
@@ -129,6 +207,11 @@ pub fn resolved_image_alias_id<E>(
     match resolution {
         AliasResolution::Value(value) => Ok(value),
         AliasResolution::Unresolved => Err(invalid_ssm_image_aliases([reference])),
+        // The parameter IS there and resolves to something; what it is not is a parameter
+        // declared to hold an AMI id, which is a different thing from a reference nothing
+        // resolves and earns its own sentence
+        // ([`unsupported_image_parameter_data_type`]).
+        AliasResolution::UnsupportedDataType => Err(unsupported_image_parameter_data_type()),
         AliasResolution::Unknown => store
             .public_ssm_parameter_image_ids(::engine::emulator_account_id())
             .remove(reference)

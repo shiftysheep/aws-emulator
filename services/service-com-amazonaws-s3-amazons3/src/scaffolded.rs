@@ -1850,6 +1850,7 @@ impl ErrorDetail {
             | crate::state::IntegrityRejection::MultipleChecksumTypes
             | crate::state::IntegrityRejection::DeclaredAlgorithmWithoutChecksum
             | crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm
+            | crate::state::IntegrityRejection::ChecksumAlgorithmUnmatchedByValue
             | crate::state::IntegrityRejection::ObjectLockWithoutIntegrityCheck => None,
         }
     }

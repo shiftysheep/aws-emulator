@@ -199,10 +199,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ArchiveRule`'s archive-tier retention — states exactly one of them
         // and states it completely, the retention is at least as much as the
         // schedule's other rules require, a cron-driven creation rule states a
-        // schedule interval within the domain its own member publishes, and a
+        // schedule interval within the domain its own member publishes, a
         // schedule that archives the
         // snapshots it creates creates them at least as rarely as the
-        // `ArchiveRule` requires. They run BEFORE the store is touched, so a
+        // `ArchiveRule` requires, and each variable tag a schedule collects
+        // carries one of the two values `VariableTags` enumerates. They run
+        // BEFORE the store is touched, so a
         // refused update leaves the stored policy exactly as it was.
         if let Some(refusal) =
             crate::state::schedule_rule_violation(input.policy_details.as_ref())

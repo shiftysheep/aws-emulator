@@ -200,9 +200,11 @@ const ROWS: &[Row] = &[
     )
     .fixed(),
     // The ALLOCATION plane of ONE pool: a code this report did not cite, published with the
-    // name and limit the recorded listing states for it, and the wording of its class for a
-    // sentence no source available here states.
-    row("ec2-ipam", "L-BE3D23C2", "Allocations per IPAM pool", 550_000.0),
+    // name and limit the recorded listing states for it and with the sentence it states under
+    // the code, which words the container the allocations are held IN rather than taking the
+    // `per <container>` form of this service's per-IPAM class.
+    row("ec2-ipam", "L-BE3D23C2", "Allocations per IPAM pool", 550_000.0)
+        .describe("The maximum number of allocations you can have in an IPAM pool."),
 ];
 
 /// The per-REGION class, resource by resource: `(QuotaCode, the resource counted, limit)`.

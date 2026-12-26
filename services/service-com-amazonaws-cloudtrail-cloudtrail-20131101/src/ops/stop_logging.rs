@@ -238,16 +238,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StopLogging<Eng> 
                 }
                 Ok(StopLoggingOutput {})
             }
-            crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
-                Err(StopLoggingErrorModeled::InvalidHomeRegionException(
-                    InvalidHomeRegionException {
-                        message: Some(crate::state::invalid_home_region_message(
-                            &region, &addressed,
-                        )),
-                    },
-                )
-                .into())
-            }
             crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
                 Err(StopLoggingErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {

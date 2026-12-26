@@ -157,7 +157,11 @@ pub struct OutputEncryption {
 
 /// The `EncryptionMode` of a job whose writes are "server-side encryption with keys managed
 /// by KMS" (model: `Job$EncryptionMode`, one of `SSE-KMS` and `SSE-S3`).
-const SSE_KMS_ENCRYPTION_MODE: &str = "SSE-KMS";
+///
+/// Public because the mode is also what decides whether a job write is probed against the
+/// key it names ([`super::job_encryption`]): the two readings of that mode must not drift
+/// apart.
+pub const SSE_KMS_ENCRYPTION_MODE: &str = "SSE-KMS";
 
 /// The `EncryptionMode` of a job whose writes are "server-side encryption with keys managed
 /// by Amazon S3" (same member).

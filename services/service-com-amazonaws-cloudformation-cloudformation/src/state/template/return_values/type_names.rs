@@ -2711,15 +2711,26 @@ pub(super) const ECR_REPOSITORY_CREATION_TEMPLATE_ATTRIBUTES: &[&str] =
 /// `awsService.cloudFormationName: CodeBuild`). This is the type `super::provisioning`
 /// creates in CodeBuild itself, through that service's own `CreateReportGroup`.
 ///
-/// Its physical resource id is the report group's NAME — that type's published return
-/// value ("Ref returns the report group name"), which is also the `Name` property a
-/// declaration states it under ([`physical_name`]) and the one value
-/// `CreateReportGroup` takes to key the group by. [`return_values`] carries its one
-/// published attribute, `Arn`: the ARN CodeBuild forms for a report group is that
-/// service's own `report-group/<name>` path under the single account id this emulator
-/// mints, so the value computed here and the one the create answers with are the same
-/// ARN — the position [`SNS_TOPIC`] is in.
+/// Its physical resource id is the report group's ARN — the identifier CodeBuild addresses a
+/// report group by (`BatchGetReportGroups(reportGroupArns)`, `ReportGroup$arn`), which is what
+/// this resource's provider publishes, so `Ref` and the type's one published attribute, `Arn`,
+/// both resolve to it and a template consumer hands CodeBuild a value that service can
+/// resolve. The ARN is that service's own [`CODEBUILD_REPORT_GROUP_ARN_PATH`] path over the
+/// NAME the declaration states it under ([`physical_name`]) — the one value
+/// `CreateReportGroup` takes to key the group by — under the single account id this emulator
+/// mints, so the value computed here and the one the create answers with are the same ARN: the
+/// position [`SNS_TOPIC`] is in, whose id is likewise the ARN its owning service keys the
+/// resource by.
 pub const CODEBUILD_REPORT_GROUP: &str = "AWS::CodeBuild::ReportGroup";
+
+/// The RESOURCE PATH an ARN of a CodeBuild report group carries ahead of the group's name,
+/// which is how that service spells one (`report_group_arn` in its own state module).
+///
+/// One constant, because both halves of this resource's identity read it: the ARN its return
+/// values compute for a declared name, and the NAME the provisioner reads back out of that ARN
+/// to make the call CodeBuild keys the group by
+/// ([`crate::state::provisioner::codebuild_report_group_name`]).
+pub const CODEBUILD_REPORT_GROUP_ARN_PATH: &str = "report-group/";
 
 /// An AWS CodeBuild build project's resource type, under that same namespace. This is the
 /// type `super::provisioning` creates in CodeBuild itself, through that service's own

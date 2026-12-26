@@ -160,8 +160,8 @@ fn published_catalog() -> Vec<PublishedTemplate> {
             parameters: &[
                 PublishedParameter {
                     name: "dependencies",
-                    description: "DNS domain names for cross-Region dependencies to block. \
-                                  Auto-populated from dependency discovery if enabled.",
+                    description: "DNS domain names in the other Region to block. Auto-populated \
+                                  from dependency discovery if enabled.",
                     kind: "STRING_LIST",
                     required: false,
                     max_values: Some(40),
@@ -169,7 +169,7 @@ fn published_catalog() -> Vec<PublishedTemplate> {
                 },
                 PublishedParameter {
                     name: "destinationRegion",
-                    description: "Choose the Region to block connectivity to during the test.",
+                    description: "Choose the Region to block connectivity to.",
                     kind: "STRING",
                     required: true,
                     max_values: Some(1),
@@ -186,8 +186,7 @@ fn published_catalog() -> Vec<PublishedTemplate> {
                 },
                 PublishedParameter {
                     name: "isolatedRegion",
-                    description: "Choose the Region in your service to isolate during the \
-                                  test.",
+                    description: "Choose the Region to test for independent operation.",
                     kind: "STRING",
                     required: true,
                     max_values: Some(1),
@@ -442,6 +441,66 @@ async fn each_published_template_reports_the_content_it_publishes() {
     }
 }
 
+/// RULE: the service-owned catalog text is published content, so it is served as the sentence
+/// it is published as — one run of single-spaced words with no wrapping, indentation or
+/// padding of the crate's own introduced into it. A row whose literal is continued over source
+/// lines is where that mangling happens, so this spans every published template's parameter and
+/// action descriptions rather than the rows a recording happened to read.
+#[tokio::test]
+async fn published_catalog_text_is_served_as_published_prose() {
+    let router = emulator();
+
+    for row in published_catalog() {
+        let case = row.case;
+        let arn = template_arn(&router, row.resource_id).await;
+        let template = read_template(&router, case, &arn).await;
+
+        let served = template["parameters"]
+            .as_array()
+            .into_iter()
+            .chain(template["actions"].as_array())
+            .flatten()
+            .map(|entry| {
+                let what = entry["name"]
+                    .as_str()
+                    .or_else(|| entry["actionId"].as_str())
+                    .unwrap_or("<unnamed>")
+                    .to_string();
+                let text = entry["description"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: {what} carries no description in {entry:?}")
+                    })
+                    .to_string();
+                (what, text)
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !served.is_empty(),
+            "case {case:?}: no published content in {template:?}"
+        );
+
+        for (what, text) in served {
+            assert_eq!(
+                text.trim(),
+                text,
+                "case {case:?}: {what} is served with padding around its text, got {text:?}"
+            );
+            assert!(
+                !text.is_empty(),
+                "case {case:?}: {what} is served with empty text"
+            );
+            assert!(
+                !text.contains("  ")
+                    && !text.contains('\n')
+                    && !text.contains('\t')
+                    && !text.contains('\r'),
+                "case {case:?}: {what} is served with wrapping inside its text, got {text:?}"
+            );
+        }
+    }
+}
+
 /// One row of the per-template facet table: a parameter NAME more than one published template
 /// accepts, the facet of it those templates publish DIFFERENTLY, and the value each of them
 /// publishes for that facet.
@@ -491,8 +550,8 @@ const PER_TEMPLATE_FACETS: &[PerTemplateFacet] = &[
             ),
             (
                 MULTI_REGION_ISOLATION_TEMPLATE,
-                "DNS domain names for cross-Region dependencies to block. Auto-populated from \
-                 dependency discovery if enabled.",
+                "DNS domain names in the other Region to block. Auto-populated from dependency \
+                 discovery if enabled.",
             ),
             (
                 MULTI_REGION_RECOVERY_TEMPLATE,

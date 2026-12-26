@@ -622,9 +622,10 @@ async fn synthesize_speech_answers_every_output_format() {
     let polly = Polly::new();
     let text = "Hello world, this is a sentence.";
     // The mapping is `SynthesizeSpeechOutput$ContentType`'s own documentation; the
-    // signature is the format's real framing.
+    // signature is the format's real framing — `mp3` opens with the ID3v2 tag that
+    // carries what the speech says, ahead of its MPEG frames.
     let table: [(&str, &str, Option<&[u8]>); 6] = [
-        ("mp3", "audio/mpeg", Some(&[0xFF])),
+        ("mp3", "audio/mpeg", Some(b"ID3")),
         ("ogg_opus", "audio/ogg", Some(b"OggS")),
         ("ogg_vorbis", "audio/ogg", Some(b"OggS")),
         ("pcm", "audio/pcm", None),

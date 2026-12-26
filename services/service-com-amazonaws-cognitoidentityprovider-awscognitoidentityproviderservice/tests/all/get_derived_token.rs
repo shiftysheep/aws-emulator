@@ -1101,3 +1101,152 @@ async fn an_exchange_the_stored_state_does_not_authorize_is_refused() {
         );
     }
 }
+
+/// The token type URI of an OAuth 2.0 access token (RFC 8693 §3, "Token Type
+/// Identifiers").
+const ACCESS_TOKEN_TYPE_URI: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+/// The token type URI of an OpenID Connect ID Token (RFC 8693 §3).
+const ID_TOKEN_TYPE_URI: &str = "urn:ietf:params:oauth:token-type:id_token";
+
+/// One row of the actor table: which token the intermediary presents and which token the
+/// exchange is asked for.
+#[derive(Clone, Copy, Debug)]
+struct ActorCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The app client the exchange is requested by.
+    client: ClientConfiguration,
+    /// The `ActorTokenType` the delegation presents the intermediary's token as, beside
+    /// the token type URI the `act` claim must then state; `None` for an exchange that
+    /// presents no `ActorToken` at all.
+    actor: Option<(&'static str, &'static str)>,
+    /// The `RequestedTokenType` the exchange asks for, and `None` for a request that asks
+    /// for no type at all.
+    requested_token_type: Option<&'static str>,
+}
+
+/// The `AuthenticationResult` member carrying a token of type `actor_token_type`.
+fn token_member_of(actor_token_type: &str) -> &'static str {
+    match actor_token_type {
+        "ID_TOKEN" => "IdToken",
+        _ => "AccessToken",
+    }
+}
+
+#[tokio::test]
+async fn the_act_claim_names_the_actor_token_the_delegation_presented() {
+    // "The act claim value is a JSON object and members in the JSON object are claims that
+    // identify the actor", and those claims "pertain only to the identity of the current
+    // actor" (RFC 8693 §4.1): the acting party is identified by the token presented for
+    // it, so the claim states that token's subject, the issuer that vouched for it and the
+    // token type URI of the type it was presented as. The rows differ along what the rule
+    // generalises over: which token of the intermediary's sign-in is presented, which
+    // token the exchange is asked to issue, whether the requesting app client is
+    // confidential, and whether an intermediary is named at all.
+    let rows: &[ActorCase] = &[
+        ActorCase {
+            case: "a delegation presenting the intermediary's access token",
+            client: DELEGATING_CLIENT,
+            actor: Some(("ACCESS_TOKEN", ACCESS_TOKEN_TYPE_URI)),
+            requested_token_type: None,
+        },
+        ActorCase {
+            case: "a delegation presenting the intermediary's identity token",
+            client: DELEGATING_CLIENT,
+            actor: Some(("ID_TOKEN", ID_TOKEN_TYPE_URI)),
+            requested_token_type: None,
+        },
+        ActorCase {
+            case: "a delegation that asks for an identity token",
+            client: DELEGATING_CLIENT,
+            actor: Some(("ACCESS_TOKEN", ACCESS_TOKEN_TYPE_URI)),
+            requested_token_type: Some("ID_TOKEN"),
+        },
+        ActorCase {
+            case: "a delegation requested by a confidential app client",
+            client: ClientConfiguration {
+                confidential: true,
+                ..DELEGATING_CLIENT
+            },
+            actor: Some(("ID_TOKEN", ID_TOKEN_TYPE_URI)),
+            requested_token_type: Some("ACCESS_TOKEN"),
+        },
+        ActorCase {
+            case: "an impersonation exchange presenting no actor token",
+            client: IMPERSONATING_CLIENT,
+            actor: None,
+            requested_token_type: None,
+        },
+    ];
+
+    for row in rows {
+        let ActorCase {
+            case,
+            client,
+            actor,
+            requested_token_type,
+        } = *row;
+        let Emulator { engine, router } = emulator();
+        let _ = &engine;
+        let user_pool_id = pool(&router, "actor-claim-pool").await;
+        confirmed_user(&router, &user_pool_id, USER).await;
+        let client_id = app_client(&router, &user_pool_id, "actor-claim-client", client).await;
+        let subject = sign_in(&router, &client_id, USER, client.confidential).await;
+
+        let mut body = Map::new();
+        body.insert("ClientId".to_string(), json!(client_id));
+        if client.confidential {
+            body.insert("ClientSecret".to_string(), json!(CLIENT_SECRET));
+        }
+        body.insert(
+            "SubjectToken".to_string(),
+            json!(token_of(&subject, "AccessToken")),
+        );
+        body.insert("SubjectTokenType".to_string(), json!("ACCESS_TOKEN"));
+        if let Some(requested) = requested_token_type {
+            body.insert("RequestedTokenType".to_string(), json!(requested));
+        }
+
+        // The `act` claim the issued token must carry, read off the ACTOR TOKEN the
+        // delegation presents — the intermediary's own sign-in, a second user of the same
+        // pool — rather than off anything this exchange made up.
+        let mut expected_act = None;
+        if let Some((actor_token_type, expected_token_type_uri)) = actor {
+            confirmed_user(&router, &user_pool_id, INTERMEDIARY).await;
+            let intermediary = sign_in(&router, &client_id, INTERMEDIARY, client.confidential).await;
+            let actor_token = token_of(&intermediary, token_member_of(actor_token_type));
+            let actor_claims = claims(case, &actor_token);
+            expected_act = Some(json!({
+                "sub": actor_claims["sub"],
+                "iss": actor_claims["iss"],
+                "token_type": expected_token_type_uri,
+            }));
+            body.insert("ActorToken".to_string(), json!(actor_token));
+            body.insert("ActorTokenType".to_string(), json!(actor_token_type));
+        }
+
+        let answered = ok(&router, EXCHANGE, &Value::Object(body)).await;
+        let issued = answered["IssuedToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: an issued token, got {answered}"))
+            .to_string();
+        let issued_claims = claims(case, &issued);
+
+        assert_eq!(
+            issued_claims.get("act"),
+            expected_act.as_ref(),
+            "case {case:?}: expected the act claim {expected_act:?}, got {issued_claims}"
+        );
+        // The claim identifies the ACTOR, so it names the intermediary rather than the
+        // subject the issued token stands for.
+        if let Some(expected) = expected_act.as_ref() {
+            assert_ne!(
+                expected.get("sub"),
+                issued_claims.get("sub"),
+                "case {case:?}: the act claim names the intermediary rather than the \
+                 subject, got {issued_claims}"
+            );
+        }
+    }
+}

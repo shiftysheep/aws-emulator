@@ -163,17 +163,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The catalog is one published set of releases for the whole partition (the
         // `Extension` resource is annotated `noRegion`), so nothing here depends on the
-        // region this request is signed for.
+        // region this request is signed for — nor on anything else about the request beyond
+        // the release it addresses: every member reported below, the release's documentation
+        // link included, is published content read out of the catalog record.
         //
-        // `ctx` is read for one thing: the base every address this emulator announces for a
-        // caller to FETCH is rooted at, which a release's documentation link is one of
-        // (`crate::state::announced_documentation_base`), read before the store is locked so
-        // no address is composed while the store is held.
-        let announced_base = crate::state::announced_documentation_base(ctx);
         // `extensionVersion` is this service's own to judge: see `GetProfile` for why the
         // refusal is the modelled `ValidationException` and not the centralized walk's. The
         // `identifier` label is judged by the CATALOG below instead — it addresses a release
@@ -228,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: crate::state::extension_arn(&extension.id),
             version: release.version.clone(),
             overview: release.overview.clone(),
-            documentation_link: release.documentation_link(&announced_base),
+            documentation_link: release.documentation_link.clone(),
             release_notes: release.release_notes.clone(),
             released_at: crate::state::timestamp(release.released_at_millis),
             description: extension.description.clone(),

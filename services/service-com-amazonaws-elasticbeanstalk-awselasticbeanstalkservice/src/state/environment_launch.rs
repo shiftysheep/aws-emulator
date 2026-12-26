@@ -179,6 +179,10 @@ impl Environment {
             // round the load balancer spreads its traffic over starts at its
             // first instance ([`Environment::next_served_instance`]).
             served_instance_cursor: 0,
+            // A launch deletes nothing: the queues a termination releases are
+            // recorded when the clock completes that termination
+            // ([`Environment::materialize_due`]).
+            released_queues: Vec::new(),
             // "This number increases by one each time that you deploy source
             // code or change instance configuration settings": the launch is
             // this environment's first deployment, which is what its instances
@@ -232,5 +236,247 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         self.environments
             .insert(environment.environment_id.clone(), environment);
         self.record_activity_start(request_id, operation_name, subject);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The store scope the processes of these environments are keyed by
+    /// ([`ProcessIdentity::of_generation`]). Named for this suite, so a start
+    /// recorded here is a start of no other suite's process.
+    const SCOPE: &str = "the launch-settling suite's own store";
+
+    /// A launch of `environment_name` as an operation hands one over, with
+    /// everything the rule does not turn on left at what a request that states
+    /// none resolves to.
+    fn launched(
+        environment_id: &str,
+        environment_name: &str,
+        tier: Option<EnvironmentTier>,
+        version_label: Option<&str>,
+    ) -> Environment {
+        Environment::launching(EnvironmentLaunch {
+            environment_id: environment_id.to_string(),
+            environment_name: environment_name.to_string(),
+            sequence: 1,
+            region: "us-west-2",
+            cname_prefix: environment_name.to_string(),
+            cname_prefix_stated: false,
+            application_name: "the launch-settling application",
+            version_label: version_label.map(str::to_string),
+            solution_stack_name: None,
+            platform_arn: None,
+            template_name: None,
+            description: None,
+            tier,
+            option_settings: Vec::new(),
+            operations_role: None,
+            tags: Vec::new(),
+            environment_links: Vec::new(),
+            request_id: "the launch-settling request",
+        })
+    }
+
+    /// One shape of launch, and whether the application it deploys has been asked
+    /// to start on the instances without having come up.
+    struct Row<'a> {
+        case: &'a str,
+        environment_id: &'a str,
+        environment_name: &'a str,
+        /// The tier the launch names, `None` for the web tier a request that
+        /// states none takes ("if the tier is not specified, the default is
+        /// WebServer").
+        tier: Option<EnvironmentTier>,
+        /// The release the launch deploys, `None` for one that deploys the
+        /// platform's sample application.
+        version_label: Option<&'a str>,
+        /// Whether a start of this environment's process is OUTSTANDING when the
+        /// clock settles the launch: the state an application that has not come
+        /// up on the instances leaves behind
+        /// ([`process_start_outstanding`]).
+        start_outstanding: bool,
+    }
+
+    /// The tier a worker environment names, as the model spells it.
+    fn worker_tier() -> EnvironmentTier {
+        EnvironmentTier {
+            name: Some("Worker".to_string()),
+            r#type: Some("SQS/HTTP".to_string()),
+            version: Some("1.0".to_string()),
+        }
+    }
+
+    /// RULE: a launch settles on the CLOCK alone. An environment a launch created
+    /// reports `Launching` ("Environment is in the process of initial
+    /// deployment") until one [`STATUS_TRANSITION_SPAN`] has passed and reports
+    /// `Ready` ("Environment is available to have an action performed on it")
+    /// from then on — whatever the application deployed on its instances is
+    /// doing, since the launch waits for no process of this emulator's to come up
+    /// ([`PendingStatus::waits_for_the_application`], which only a DEPLOYMENT to
+    /// instances an environment already runs carries). So a client that polls a
+    /// launch is answered `Ready` within that span, and the guards that turn on a
+    /// running environment — the refusal `DeleteApplication` answers with, driven
+    /// end to end in `tests/all/application_lifecycle_guard.rs` — become
+    /// reachable.
+    #[test]
+    fn a_launch_settles_on_the_clock_alone_whatever_its_application_does() {
+        // The rows span what the rule generalises over: the tier the launch names,
+        // whether it deploys a release of its own or the sample application, and
+        // whether the application it deploys has come up on the instances at all.
+        let rows = [
+            Row {
+                case: "a web-tier launch deploying the sample application",
+                environment_id: "e-settles-web",
+                environment_name: "settles-web",
+                tier: None,
+                version_label: None,
+                start_outstanding: false,
+            },
+            Row {
+                case: "a web-tier launch deploying a release of its own",
+                environment_id: "e-settles-release",
+                environment_name: "settles-release",
+                tier: Some(environment_tier_with_defaults(None)),
+                version_label: Some("v1"),
+                start_outstanding: false,
+            },
+            Row {
+                case: "a worker-tier launch",
+                environment_id: "e-settles-worker",
+                environment_name: "settles-worker",
+                tier: Some(worker_tier()),
+                version_label: Some("v1"),
+                start_outstanding: false,
+            },
+            Row {
+                case: "a launch whose application has not come up on the instances",
+                environment_id: "e-settles-stalled-start",
+                environment_name: "settles-stalled",
+                tier: None,
+                version_label: Some("v1"),
+                start_outstanding: true,
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let mut environment = launched(
+                row.environment_id,
+                row.environment_name,
+                row.tier.clone(),
+                row.version_label,
+            );
+            if row.start_outstanding {
+                // The application the launch deploys has been ASKED to start and
+                // has not come up, which is the state that would hold a
+                // deployment back ([`process_start_outstanding`]). It is recorded
+                // under the generation a wait CONSULTS — the process a deployment
+                // is putting on the instances, which is the one past the
+                // generation they are running
+                // ([`Environment::waits_for_the_application_at`]) — so the row is
+                // really in the state that would stall the settling, rather than
+                // in one no wait would look at.
+                let starting = ProcessIdentity::of_generation(
+                    &environment,
+                    SCOPE,
+                    environment.app_process_generation.saturating_add(1),
+                );
+                record_process_start_requested(&starting);
+                assert!(
+                    process_start_outstanding(&starting),
+                    "case {case:?}: the row needs an outstanding start, the register reports \
+                     none"
+                );
+            }
+
+            // What the launching call itself answers with, and what it owes.
+            assert_eq!(
+                environment.status, STATUS_LAUNCHING,
+                "case {case:?}: expected the launch to report {STATUS_LAUNCHING:?}, got {:?}",
+                environment.status
+            );
+            assert_eq!(
+                environment.health, HEALTH_GREY,
+                "case {case:?}: expected the default health of a new environment, got {:?}",
+                environment.health
+            );
+            assert_eq!(
+                environment.health_status.as_deref(),
+                Some(HEALTH_STATUS_PENDING),
+                "case {case:?}: expected a pending health status, got {:?}",
+                environment.health_status
+            );
+            let waits = environment
+                .pending_status
+                .as_ref()
+                .is_some_and(|pending| pending.waits_for_the_application);
+            assert!(
+                !waits,
+                "case {case:?}: a launch must wait for nothing but the clock, its pending \
+                 change is {:?}",
+                environment.pending_status
+            );
+
+            // The span is never zero: a caller reading the environment straight
+            // after the call still sees the status the launch is in.
+            let accepted = Instant::now();
+            let settled = environment.materialize_due(accepted, SCOPE);
+            assert!(
+                settled.is_none(),
+                "case {case:?}: the launch must not be settled before its span has passed, it \
+                 completed with {settled:?}"
+            );
+            assert_eq!(
+                environment.status, STATUS_LAUNCHING,
+                "case {case:?}: expected the environment to still report {STATUS_LAUNCHING:?}, \
+                 got {:?}",
+                environment.status
+            );
+
+            // And once the clock has made the move due — read at that instant
+            // rather than waited out — the environment is available, reporting
+            // the health of one that is, and the launch's completion is the
+            // event it records.
+            let due = accepted + STATUS_TRANSITION_SPAN;
+            let completed = environment.materialize_due(due, SCOPE);
+            let completed = completed.unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the launch to settle once its span had passed, the \
+                     environment reports {:?}",
+                    environment.status
+                )
+            });
+            assert_eq!(
+                environment.status, STATUS_READY,
+                "case {case:?}: expected {STATUS_READY:?}, got {:?}",
+                environment.status
+            );
+            assert_eq!(
+                environment.health, HEALTH_GREEN,
+                "case {case:?}: expected {HEALTH_GREEN:?}, got {:?}",
+                environment.health
+            );
+            assert_eq!(
+                environment.health_status.as_deref(),
+                Some(HEALTH_STATUS_OK),
+                "case {case:?}: expected {HEALTH_STATUS_OK:?}, got {:?}",
+                environment.health_status
+            );
+            assert_eq!(
+                completed.message,
+                format!(
+                    "Successfully launched environment: {}",
+                    row.environment_name
+                ),
+                "case {case:?}: unexpected completion event message"
+            );
+            assert_eq!(
+                completed.severity, SEVERITY_INFO,
+                "case {case:?}: expected the completion to be informational, got {:?}",
+                completed.severity
+            );
+        }
     }
 }

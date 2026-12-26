@@ -211,10 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pull_request = store.pull_request_mut(pull_request_id).ok_or_else(|| {
             UpdatePullRequestStatusErrorModeled::PullRequestDoesNotExistException(
                 PullRequestDoesNotExistException {
-                    message: Some(crate::state::pull_request_does_not_exist_message(
+                    // This operation words a withdrawn id with nothing — the refusal
+                    // carries the code and no `message` member at all — which is why
+                    // the wording it gives each arm comes from the state helper that
+                    // holds the per-operation split rather than from here.
+                    message: crate::state::status_update_pull_request_does_not_exist_message(
                         &input.pull_request_id,
                         id_was_minted,
-                    )),
+                    ),
                 },
             )
         })?;

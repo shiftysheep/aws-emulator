@@ -3,8 +3,10 @@
 //! @op DeleteControlGroup
 //! IMPLEMENTED: removes the control group the request names from the framework version that
 //! holds it, in the store in [`crate::state`], so a later `GetControlGroup` of it reports the
-//! modelled `ResourceNotFoundException`. An environment, a framework version or a group the
-//! store does not hold is that same not-found.
+//! modelled `ResourceNotFoundException`. A group that still holds child controls is refused
+//! with the modelled `ConflictException` and left exactly as it was; a group the framework
+//! version no longer holds is this operation's empty success, and an environment or a framework
+//! version the store does not hold is the modelled not-found.
 //!
 //! ## Shape of an operation
 //!
@@ -180,17 +182,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // A group the framework version does not hold is the modelled not-found rather than a
-        // confirmed deletion — the same answer a read of it gives, so the two agree about what
-        // the version holds.
-        if framework.remove_control_group(&input.control_id).is_none() {
-            return Err(DeleteControlGroupErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::control_group_not_found_message(&input.control_id),
-                },
-            )
+        // "The group must be empty (no child controls) before you delete it": a group that
+        // still holds leaf controls is refused as a conflict, BEFORE anything is removed, so a
+        // caller told it may not delete the group keeps both the group and the controls under
+        // it.
+        if framework.group_holds_controls(&input.control_id) {
+            return Err(DeleteControlGroupErrorModeled::ConflictException(ConflictException {
+                message: crate::state::control_group_not_empty_message(),
+            })
             .into());
         }
+
+        // The group is REMOVED. A group this framework version no longer holds is answered the
+        // same way rather than as a not-found: this operation is `@idempotent` and its output
+        // reports nothing about what it removed, so the state a repeat leaves behind — no group
+        // under that identifier — is exactly the state the delete that removed it left, and the
+        // empty success states that state. The OWNERS the request names are a different
+        // question, answered above: a request addressed at an environment or a framework version
+        // the store does not hold names nothing this call could delete from.
+        framework.remove_control_group(&input.control_id);
 
         Ok(DeleteControlGroupOutput {})
     }

@@ -475,7 +475,9 @@ async fn a_bucket_a_stack_declares_carries_the_lifecycle_configuration_it_declar
         ReportedRule {
             id: "PruneNoncurrent".to_string(),
             status: "Enabled".to_string(),
-            scope: scope(None, &[], None, (Some(1024), None), false),
+            // A scope that narrows by an object SIZE travels as the conjunction, which states a
+            // prefix either way: the declared one, or the empty prefix every key begins with.
+            scope: scope(Some(""), &[], None, (Some(1024), None), true),
             expiration_days: None,
             expiration_date: None,
             transitions: Vec::new(),
@@ -486,7 +488,7 @@ async fn a_bucket_a_stack_declares_carries_the_lifecycle_configuration_it_declar
         ReportedRule {
             id: "ExpireSizedOnADate".to_string(),
             status: "Enabled".to_string(),
-            scope: scope(None, &[], None, (Some(2048), Some(8192)), true),
+            scope: scope(Some(""), &[], None, (Some(2048), Some(8192)), true),
             expiration_days: None,
             // The instant the declaration fixed, in the fixed-width form every instant of an
             // Amazon S3 document is written in — the stored date is reported the way that

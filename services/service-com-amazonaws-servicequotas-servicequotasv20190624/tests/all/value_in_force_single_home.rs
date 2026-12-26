@@ -35,7 +35,8 @@ use service_com_amazonaws_servicequotas_servicequotasv20190624::service::refusal
 // has carried it where the case needs it. Declared `pub(crate)` in `quota_workflow` for
 // sibling suites to reuse.
 use crate::quota_workflow::{
-    await_report_completion, await_value_in_force, client, emulator, walk_pages, Client,
+    await_report_completion, await_value_in_force, client, emulator, quota_plane_services,
+    walk_pages, Client,
 };
 
 /// How much an approved increase raises a quota by, so the value in force differs from
@@ -56,12 +57,8 @@ fn key_of(quota: &Value) -> (String, String) {
 /// Both listings are walked to their end: the catalog is several hundred quotas across
 /// several dozen services, so one page is not all of it.
 async fn catalog_quotas(client: &Client) -> Vec<Value> {
-    let services = walk_pages(client, "ListServices", &json!({}), "Services", None).await;
     let mut quotas = Vec::new();
-    for service in &services {
-        let service_code = service["ServiceCode"]
-            .as_str()
-            .expect("a listed service reports its ServiceCode");
+    for service_code in quota_plane_services(client).await {
         quotas.extend(
             walk_pages(
                 client,

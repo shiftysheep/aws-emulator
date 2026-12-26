@@ -22,6 +22,11 @@
 //! The replacement is part of the create, not work that settles later, so no row waits for
 //! it: the read right after the create already reports the replaced revision parked.
 //!
+//! Whatever was APPLYING the replaced revision is parked with it: a thing-group revision's
+//! IoT job reaches the terminal `CANCELED` in the plane that owns jobs while the revision now
+//! being applied carries the one job still `IN_PROGRESS` for that target, which is the half of
+//! the rule only the two services together can show.
+//!
 //! Rows differ along what the rule generalises over: the target FORM (a thing and a thing
 //! group), how many revisions the target has (two, three, five), whether the revision being
 //! replaced was still being applied or had already reached a terminal status, and — in the
@@ -41,7 +46,7 @@ use serde_json::{json, Value};
 use crate::cloudfront_key_value_store_handshake::segment as percent_encode;
 use crate::greengrass_deployment_iot_job::{
     thing_arn, thing_group_arn, Emulator, DEPLOYMENT_ACTIVE, DEPLOYMENT_CANCELED,
-    DEPLOYMENT_INACTIVE,
+    DEPLOYMENT_INACTIVE, JOB_CANCELED, JOB_IN_PROGRESS,
 };
 
 /// One row: a target, how many revisions are created for it in turn, and which of those
@@ -54,10 +59,12 @@ struct SupersedeCase {
 }
 
 /// Every revision recorded for one target, in creation order, with the `deploymentStatus`
-/// each must report at the point the rows read it.
+/// each must report at the point the rows read it, and the `iotJobId` each reported (empty
+/// for a revision of a THING target, which carries no IoT job at all).
 struct History {
     ids: Vec<String>,
     statuses: Vec<String>,
+    job_ids: Vec<String>,
 }
 
 /// The status a replaced revision settles in: one still being applied leaves the applied
@@ -103,6 +110,7 @@ async fn roll_out(emulator: &Emulator, case: &SupersedeCase) -> History {
     let mut history = History {
         ids: Vec::new(),
         statuses: Vec::new(),
+        job_ids: Vec::new(),
     };
 
     for revision in 1..=case.revisions {
@@ -164,7 +172,38 @@ async fn roll_out(emulator: &Emulator, case: &SupersedeCase) -> History {
                 after.body
             );
             history.statuses[position] = settled;
+
+            // …and so does whatever was APPLYING it: a replaced revision's IoT job reaches
+            // the terminal `CANCELED` in the plane that owns jobs, while the revision now
+            // being applied carries the one job still `IN_PROGRESS` for this target. A
+            // revision of a THING target has no job to stop.
+            let replaced_job = history.job_ids[position].clone();
+            if !replaced_job.is_empty() {
+                let stopped = emulator.describe_job(&replaced_job).await;
+                assert_eq!(
+                    (stopped.status, stopped.text("/job/status")),
+                    (200, JOB_CANCELED.to_string()),
+                    "case {label:?} revision {revision}: expected the replaced revision's job \
+                     to read 200 {JOB_CANCELED}, got {} {:?}",
+                    stopped.status,
+                    stopped.body
+                );
+            }
         }
+
+        let job_id = created.text("/iotJobId");
+        if !job_id.is_empty() {
+            let applying = emulator.describe_job(&job_id).await;
+            assert_eq!(
+                (applying.status, applying.text("/job/status")),
+                (200, JOB_IN_PROGRESS.to_string()),
+                "case {label:?} revision {revision}: expected the new revision's job to read \
+                 200 {JOB_IN_PROGRESS}, got {} {:?}",
+                applying.status,
+                applying.body
+            );
+        }
+        history.job_ids.push(job_id);
 
         history.ids.push(id.clone());
         history.statuses.push(DEPLOYMENT_ACTIVE.to_string());

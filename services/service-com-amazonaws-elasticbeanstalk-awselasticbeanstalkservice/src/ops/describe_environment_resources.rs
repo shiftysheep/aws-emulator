@@ -76,6 +76,7 @@ use super::types::*;
 /// none, and reports every list empty rather than the resources it used to run
 /// on.
 fn environment_resource_description(
+    store: &crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     environment: &crate::state::Environment,
 ) -> EnvironmentResourceDescription {
     let resources = environment.resources.as_ref();
@@ -124,12 +125,19 @@ fn environment_resource_description(
         // "The LoadBalancers in use by this environment" — the one a
         // load-balanced web-server environment sits behind; a single-instance
         // or a worker environment has none.
+        //
+        // An environment configured with one of the Elastic Load Balancing v2
+        // families sits behind a load balancer THAT service holds, and is
+        // reported by the ARN it minted for it — the value its own
+        // `DescribeLoadBalancers` resolves. One behind the CLASSIC balancer is
+        // reported by the name the environment's stack gave it
+        // ([`crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::reported_environment_load_balancer`]).
         load_balancers: Some(
-            resources
-                .and_then(|resources| resources.load_balancer.as_ref())
+            store
+                .reported_environment_load_balancer(&environment.environment_id, resources)
                 .map(|name| {
                     vec![LoadBalancer {
-                        name: Some(name.clone()),
+                        name: Some(name),
                     }]
                 })
                 .unwrap_or_default(),
@@ -304,7 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeEnvironmentResourcesOutput {
             // "A list of EnvironmentResourceDescription" — the model binds a
             // single description, of the one environment the request named.
-            environment_resources: Some(environment_resource_description(environment)),
+            environment_resources: Some(environment_resource_description(&store, environment)),
         })
     }
 }

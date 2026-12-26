@@ -517,6 +517,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // "An identifier that you provide to ensure the idempotency of the request ... Up to
+        // 64 characters are allowed": a token longer than the bound THIS member publishes is
+        // refused before any task is placed
+        // ([`crate::state::member_length_violation`], the one rule every member whose length
+        // its own operation publishes is held by).
+        if let Some(message) = crate::state::member_length_violation(
+            crate::state::CLIENT_TOKEN_MEMBER,
+            input.client_token.as_deref(),
+            crate::state::MAX_RUN_TASK_CLIENT_TOKEN_LENGTH,
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // "An optional tag specified when a task is started ... Up to 128 letters (uppercase
+        // and lowercase), numbers, hyphens (-), forward slash (/), and underscores (_) are
+        // allowed": the tag a client later filters `ListTasks` by, bounded at the length this
+        // operation's own member publishes and refused before any task is placed.
+        if let Some(message) = crate::state::member_length_violation(
+            crate::state::STARTED_BY_MEMBER,
+            input.started_by.as_deref(),
+            crate::state::MAX_RUN_TASK_STARTED_BY_LENGTH,
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A caller-supplied tag may not write into the namespace Amazon Web Services keeps
         // for its own tags, whichever operation carries the `tags` list.
         if let Some(message) =
@@ -662,9 +697,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // cannot accept, so it is the bad parameter it is; a reference that
                 // resolves to nothing names an identifier the store knows nothing about,
                 // which stays a client fault.
-                let message = Some(refusal.message().to_string());
+                let message = Some(refusal.message());
                 return Err(match refusal {
-                    crate::state::TaskDefinitionRefusal::Inactive => {
+                    crate::state::TaskDefinitionRefusal::Unusable(_) => {
                         RunTaskErrorModeled::InvalidParameterException(InvalidParameterException {
                             message,
                         })

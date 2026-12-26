@@ -235,6 +235,18 @@ pub const TRANSFORMER_JOB_FAILED: &str = "failed";
 /// emulator's process lifetime never reaches, so the bound is a count rather than an age.
 pub const MAX_TRANSFORMER_JOBS: usize = 1_000;
 
+/// The most dropped objects an ingestion remembers having taken in.
+///
+/// What the memory is for: a file dropped in a capability's input location is transformed
+/// exactly once, however many times the watcher looks at that location
+/// ([`ComAmazonawsB2biB2biState::claim_ingested_object`]). It is held per object key, so
+/// without a ceiling a partner dropping files for good would grow it for good — and a claim
+/// is never FORGOTTEN, because forgetting one would transform its file a second time on the
+/// next look: past this bound the watcher stops taking files in instead
+/// ([`crate::ops::start_transformer_job::ingestion`]), so what gives way is the watching and
+/// never the guarantee.
+pub const MAX_INGESTED_OBJECTS: usize = 1_000;
+
 /// What one `StartTransformerJob` run did, as `GetTransformerJob` reports it.
 ///
 /// The run itself is performed by the call that starts it — the input object is read, the
@@ -264,11 +276,15 @@ pub struct TransformerJob {
 }
 
 impl TransformerJob {
-    /// The `outputFiles` a read reports: the files the run wrote, and nothing at all for a
-    /// run that wrote none — the member is absent rather than an empty list, because a
-    /// caller has no path to follow.
+    /// The `outputFiles` a read reports: the files the run wrote — as an EMPTY LIST for a
+    /// run that wrote none, never as an absent member.
+    ///
+    /// `GetTransformerJob$outputFiles` is the list of "the location for the output files",
+    /// and a job that wrote none wrote an empty list of them: a client reads the member and
+    /// counts what it holds, so a run whose outcome is "no output file at all" answers that
+    /// count rather than leaving the client asking whether the member is there.
     pub fn reported_output_files(&self) -> Option<Vec<S3Location>> {
-        (!self.output_files.is_empty()).then(|| self.output_files.clone())
+        Some(self.output_files.clone())
     }
 }
 
@@ -350,6 +366,20 @@ pub struct ComAmazonawsB2biB2biState {
     /// The order [`idempotency`](Self::idempotency)'s keys were recorded in, so the
     /// oldest is the one evicted once the map is full.
     pub idempotency_order: VecDeque<String>,
+    /// Whether a task is already WATCHING the input locations of the capabilities this
+    /// account's partnerships trade under, so the files a trading partner drops there are
+    /// taken in exactly once ([`crate::ops::start_transformer_job::ingestion`]). Claimed
+    /// under this guard, so of any number of calls exactly one starts the watching.
+    pub ingestion_watcher_running: bool,
+    /// The task doing that watching, kept so it stays ABORTABLE for as long as it runs: it
+    /// ends by itself once no partnership is left to trade under, and a holder of this state
+    /// can stop it before then.
+    pub ingestion_watcher: Option<::tokio::task::JoinHandle<()>>,
+    /// The objects an ingestion has already taken in, as `<bucket>/<key>`: a file is
+    /// transformed ONCE however many times the watcher looks at the location it was
+    /// dropped in. Bounded by [`MAX_INGESTED_OBJECTS`]; nothing is ever removed, because a
+    /// forgotten claim is a file transformed twice.
+    pub ingested_objects: HashSet<String>,
 }
 
 impl ComAmazonawsB2biB2biState {
@@ -469,6 +499,23 @@ impl ComAmazonawsB2biB2biState {
                 self.transformer_jobs.remove(&oldest);
             }
         }
+    }
+
+    /// CLAIM the dropped object `bucket`/`key` for the ingestion about to transform it:
+    /// `true` when this call took the claim, `false` when the file was already taken in or
+    /// this emulator remembers as many files as it holds.
+    ///
+    /// ONE atomic check-and-insert under the state guard, so a file a trading partner drops
+    /// is transformed exactly once however many times the location it sits in is looked at.
+    /// Bounded by [`MAX_INGESTED_OBJECTS`], and a claim already held is never given up: past
+    /// the bound this answers `false` for a file it has not seen, which is the watcher's own
+    /// signal to stop taking files in, rather than forgetting a claim and transforming its
+    /// file again.
+    pub fn claim_ingested_object(&mut self, bucket: &str, key: &str) -> bool {
+        if self.ingested_objects.len() >= MAX_INGESTED_OBJECTS {
+            return false;
+        }
+        self.ingested_objects.insert(format!("{bucket}/{key}"))
     }
 
     /// The tags stored on the resource `arn` names, or `None` when this service holds
@@ -1195,10 +1242,13 @@ pub const MAX_EDI_OBJECT_BYTES: usize = 250 * 1024;
 ///
 /// The callback is the framework's documented seam for calling another emulated service:
 /// it routes in process, so no network client is configured here and this crate names no
-/// other service's crate. `region` is the request's own signing region, so an object is
+/// other service's crate. A handler hands over its own `ctx.callback()`, and work this
+/// service does outside a request — the ingestion a capability's input location is watched
+/// by — its own clone of that same handle, so an object is read and written in exactly one
+/// way. `region` is the signing region of the request the work came from, so an object is
 /// read and written where the caller's own S3 requests go.
 pub fn s3_client(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_s3::Client {
     let config = ::aws_sdk_s3::Config::builder()
@@ -1209,8 +1259,8 @@ pub fn s3_client(
         // bucket name is not a host this emulator resolves, so every request addresses
         // its bucket in the path.
         .force_path_style(true)
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
+        .credentials_provider(callback.aws_credentials_provider())
+        .http_client(callback.http_client())
         // The transport is in-process: there is nothing to retry, time out or watch for a
         // stalled stream, and each of those would need a sleep implementation this client
         // is not given. The same goes for caching the identity: the credentials are handed
@@ -1238,14 +1288,14 @@ pub fn s3_client(
 /// which asks the other question of the same client — WHICH Region holds the bucket — and
 /// collapses every non-Region answer into `None`.
 pub async fn owns_bucket(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     bucket: &str,
 ) -> bool {
     if bucket.is_empty() {
         return false;
     }
-    match s3_client(ctx, region)
+    match s3_client(callback, region)
         .head_bucket()
         .bucket(bucket)
         .send()
@@ -1283,11 +1333,11 @@ pub const UNCONSTRAINED_BUCKET_REGION: &str = "us-east-1";
 /// not locate for this caller — because none of those put the bucket in the caller's own
 /// Region either.
 pub async fn bucket_region(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     bucket: &str,
 ) -> Option<String> {
-    let located = s3_client(ctx, region)
+    let located = s3_client(callback, region)
         .get_bucket_location()
         .bucket(bucket)
         .send()
@@ -1372,13 +1422,13 @@ pub fn object_path(location: &S3Location, member: &str) -> Result<(String, Strin
 /// Refuses an object past [`MAX_EDI_OBJECT_BYTES`] and one whose bytes are not UTF-8
 /// text: an EDI interchange is text, so bytes that are not text hold no interchange.
 pub async fn read_edi_object(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     location: &S3Location,
     member: &str,
 ) -> Result<String, ObjectError> {
     let (bucket, key) = object_path(location, member)?;
-    let object = s3_client(ctx, region)
+    let object = s3_client(callback, region)
         .get_object()
         .bucket(&bucket)
         .key(&key)
@@ -1435,14 +1485,14 @@ pub async fn read_edi_object(
 /// Write `body` to `bucket`/`key` through the emulator's own S3 service, answering the
 /// reason it could not be written.
 pub async fn write_object(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     bucket: &str,
     key: &str,
     content_type: &str,
     body: String,
 ) -> Result<(), String> {
-    s3_client(ctx, region)
+    s3_client(callback, region)
         .put_object()
         .bucket(bucket)
         .key(key)

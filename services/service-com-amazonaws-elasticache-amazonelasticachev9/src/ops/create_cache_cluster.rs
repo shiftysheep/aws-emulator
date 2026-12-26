@@ -1085,6 +1085,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.record_cluster_event(&cache_cluster_id, None, "Cache cluster created", now);
         (cache_cluster_id, cache_cluster, restored)
         };
+        // The cluster's presence in the account's VPC: a node of a cluster placed
+        // in a cache subnet group holds a requester-managed network interface in
+        // one of that group's subnets, which is an Amazon VPC record, so it is
+        // created where `ec2:DescribeNetworkInterfaces` answers from
+        // (`crate::state::ec2_cache_node_interfaces`). It is placed BEFORE the
+        // socket below, because a node of such a cluster is addressable before it
+        // is available: the address its interface holds there is one the plane
+        // records as its own, so a client inside the VPC that resolves the
+        // published name reaches this node.
+        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // The cluster's own data plane: the address `DescribeCacheClusters`
         // publishes for it has to be one a client can reach, so the socket is
         // opened here and its address written onto the record
@@ -1100,12 +1110,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             restored,
         )
         .await;
-        // The cluster's presence in the account's VPC: a node of a cluster placed
-        // in a cache subnet group holds a requester-managed network interface in
-        // one of that group's subnets, which is an Amazon VPC record, so it is
-        // created where `ec2:DescribeNetworkInterfaces` answers from
-        // (`crate::state::ec2_cache_node_interfaces`).
-        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // Read back once the socket is open, so this answer publishes the address
         // the cluster really answers on rather than the one its record carried
         // before it was served.

@@ -394,6 +394,60 @@ pub(super) fn cluster_configuration_authorities(
     )
 }
 
+/// The ADDRESS one node of a cache placed in a VPC of the account answers at, beside the names
+/// above: the private address the interface this service placed for it holds there
+/// ([`super::CacheNodeRecord::private_address`], the reading this service keeps of Amazon EC2's
+/// own record), at `port`.
+///
+/// That is the address this VPC's resolver answers the node's published NAME with, so a client
+/// inside the VPC that resolved the endpoint it was handed and dialled the answer is dialling
+/// this — which is why it is recorded as an address the node's plane answers at
+/// ([`super::cache_data_plane`]) exactly as the name is.
+///
+/// Empty for a cache in no VPC of the account, for a node holding no address there yet, for the
+/// configuration endpoint of a cluster and for a serverless cache's roles (neither of which is a
+/// node and both of which are reached at the pair their own sockets answer at), and for a port no
+/// socket could carry.
+#[must_use]
+pub(super) fn node_address_authorities(
+    store: &ComAmazonawsElasticacheAmazonelasticachev9State,
+    identity: &super::CacheIdentity,
+    port: i32,
+) -> Vec<String> {
+    use super::CacheIdentity;
+    let (cache_cluster_id, cache_node_id) = match identity {
+        CacheIdentity::ReplicationGroupMember {
+            cache_cluster_id, ..
+        }
+        | CacheIdentity::CacheCluster { cache_cluster_id } => (cache_cluster_id.as_str(), None),
+        CacheIdentity::CacheClusterNode {
+            cache_cluster_id,
+            cache_node_id,
+        } => (cache_cluster_id.as_str(), Some(cache_node_id.as_str())),
+        // The CONFIGURATION endpoint of a cluster is an endpoint of the CLUSTER and holds no
+        // interface of its own: its name answers the addresses of the cluster's NODES, each of
+        // which is the address of that node's own plane, so a client resolving the
+        // configuration endpoint and dialling an answer reaches a node of the cluster — which
+        // is what AWS's own configuration endpoint resolves to.
+        _ => return Vec::new(),
+    };
+    let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
+        return Vec::new();
+    };
+    if cluster.cache_subnet_group_name.is_none() {
+        return Vec::new();
+    }
+    // A socket of ONE node answers at that node's own address; a socket of the CLUSTER — the one
+    // every node of a group member or of a Valkey/Redis OSS cluster is served by — answers at the
+    // addresses of the nodes it serves.
+    let addresses = cluster
+        .nodes
+        .iter()
+        .filter(|node| cache_node_id.is_none_or(|wanted| node.cache_node_id == wanted))
+        .filter_map(|node| node.private_address.clone());
+    authorities_at(addresses, port)
+}
+
 /// The record of a STANDALONE cache cluster placed in a VPC of the account, which is the only
 /// cluster this service answers names for: `None` for a cluster in no VPC of it, for one no
 /// record of this store holds, and for a member of a replication group, whose names sit under

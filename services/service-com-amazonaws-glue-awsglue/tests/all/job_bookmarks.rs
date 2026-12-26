@@ -11,26 +11,31 @@
 //! operations answer it with `EntityNotFoundException`, and a `RunId` naming no run of the
 //! job, as well as a `JobName` the Region holds no job under, are that same miss: the
 //! surface addresses a CONTINUATION point rather than the job, so every input that resolves
-//! no bookmark is refused with the one message, naming the `JobName` the request sent. Once
-//! a run has written it, the read reports it, each further run advances it, and a reset
-//! clears the position the next run would have resumed from while leaving the entry
-//! readable. The read never writes it: only a run and a reset do.
+//! no bookmark is refused — a request naming no run naming the `JobName` it sent, and one
+//! that addressed a RUN's continuation naming the account, the job and that run. Once
+//! a run has written it, the read reports it, each further run advances both of its counters,
+//! and a reset advances them again while clearing the position the next run would have
+//! resumed from, leaving the entry readable. The read never writes it: only a run and a reset
+//! do.
 //!
 //! The rows below differ along what the rule generalises over: whether the job exists, how
 //! many runs it has taken, whether a `RunId` is named and whether that id is one of the
 //! job's runs.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::messages::job_continuation_not_found;
+use service_com_amazonaws_glue_awsglue::state::messages::{
+    job_continuation_not_found, job_run_continuation_not_found,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::job_runs::{job_body, start_run};
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
 /// The continuation miss as Glue words it, written out here as a literal rather than read
 /// from the service's own helper, so this suite pins the WORDING instead of restating it:
 /// the fixed text around the one variable part, the `JobName` the request sent, with no
-/// trailing full stop.
+/// trailing full stop — and, for a request that addressed one RUN's continuation, the same
+/// frame around the detail naming the bookmark resource, the account, the job and the run.
 #[test]
 fn the_continuation_miss_is_worded_as_glue_words_it() {
     // The rows differ along the JobName the message is built from — the shape the recorded
@@ -47,6 +52,18 @@ fn the_continuation_miss_is_worded_as_glue_words_it() {
             format!("Continuation for job {name} not found"),
             "case {name:?}: unexpected continuation-miss wording"
         );
+        // And the form a request that named the run gets, over the same names: the detail
+        // names the resource that was looked for, in the account this emulator serves.
+        for run_id in ["jr_0000000000000000", "jr_abc123"] {
+            assert_eq!(
+                job_run_continuation_not_found(name, run_id),
+                format!(
+                    "Continuation for job JobBookmark for accountId={ACCOUNT_ID}, \
+                     jobName={name}, runId={run_id} does not exist. not found"
+                ),
+                "case {name:?}/{run_id:?}: unexpected run continuation-miss wording"
+            );
+        }
     }
 }
 
@@ -148,7 +165,8 @@ async fn a_job_that_has_never_run_has_no_bookmark() {
 /// is the SAME miss as a job that has never run — the bookmark surface addresses the
 /// continuation point, not the job definition.
 ///
-/// The rows differ along the form of the unknown name and whether a `RunId` is named.
+/// The rows differ along the form of the unknown name and whether a `RunId` is named, which
+/// is what decides which of the two continuations the request addressed.
 #[tokio::test]
 async fn a_job_that_does_not_exist_is_the_same_continuation_miss() {
     let router = emulator();
@@ -186,7 +204,10 @@ async fn a_job_that_does_not_exist_is_the_same_continuation_miss() {
             );
             assert_eq!(
                 error_message(&body),
-                job_continuation_not_found(job),
+                match run_id {
+                    Some(run_id) => job_run_continuation_not_found(job, run_id),
+                    None => job_continuation_not_found(job),
+                },
                 "case {case}: {operation} must report the continuation miss naming the \
                  JobName the request sent, got {body}"
             );
@@ -245,9 +266,9 @@ async fn each_run_advances_the_bookmark() {
         );
         assert_eq!(
             entry["Version"].as_i64(),
-            Some(1),
-            "round {round}: no reset has happened, so the bookmark is still its first \
-             version, got {body}"
+            Some(i64::from(round)),
+            "round {round}: every write of the bookmark advances its version with its run \
+             count, got {body}"
         );
         assert_eq!(
             entry["RunId"].as_str(),
@@ -320,8 +341,8 @@ async fn a_reset_clears_the_bookmark_and_leaves_it_readable() {
     );
     assert_eq!(
         entry["Version"].as_i64(),
-        Some(2),
-        "the reset starts the next version of the bookmark, got {reset}"
+        Some(3),
+        "the reset advances the version the same way, got {reset}"
     );
     assert!(
         entry["RunId"].is_null() && entry["PreviousRunId"].is_null(),
@@ -349,8 +370,8 @@ async fn a_reset_clears_the_bookmark_and_leaves_it_readable() {
     );
     assert_eq!(
         resumed["JobBookmarkEntry"]["Version"].as_i64(),
-        Some(2),
-        "the run after a reset writes into the version the reset started, got {resumed}"
+        Some(4),
+        "the run after a reset advances the version the reset left, got {resumed}"
     );
 }
 
@@ -404,9 +425,9 @@ async fn a_run_id_the_job_does_not_hold_is_a_miss() {
             );
             assert_eq!(
                 error_message(&body),
-                job_continuation_not_found("etl_job"),
-                "case {case}: {operation} must report the continuation miss of the job the \
-                 request named, got {body}"
+                job_run_continuation_not_found("etl_job", unknown),
+                "case {case}: {operation} must report the continuation miss of the run the \
+                 request addressed, got {body}"
             );
         }
     }

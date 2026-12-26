@@ -263,6 +263,19 @@ pub fn parse(template: &str) -> Result<Vec<Node>, String> {
     parse_with_position(template).map_err(|(why, _)| why)
 }
 
+/// Whether a quoted string the template spells carries anything to RENDER — a reference or a
+/// directive.
+///
+/// It is what tells the two string literals of the language apart: a DOUBLE-quoted string
+/// carrying one is a template of its own, whose references are resolved against the call
+/// ([`Expr::Interpolated`]), where a single-quoted string is always the text it spells. The one
+/// statement of that reading, so every renderer in this tree reads a double-quoted string the
+/// same way.
+#[must_use]
+pub fn carries_a_rendering(literal: &str) -> bool {
+    literal.contains('$') || literal.contains('#')
+}
+
 /// Parse a whole template, reporting WHERE the parse stopped beside why it did: the index, in
 /// CHARACTERS, the cursor had reached when the text stopped being a template.
 ///
@@ -1056,7 +1069,7 @@ impl Parse<'_> {
             Some('"') => {
                 let text = self.quoted('"')?;
                 // A double-quoted string carries references, so it renders as a template.
-                if text.contains('$') || text.contains('#') {
+                if carries_a_rendering(&text) {
                     let nested: Vec<char> = text.chars().collect();
                     let mut parse = Parse::at(&nested, 0);
                     parse.nesting = self.nesting;

@@ -4,21 +4,34 @@
 
 use super::*;
 
-/// The sentence this service publishes for a plane counted on ONE PART of a bot definition,
-/// with what the plane counts and the part it is counted on named in it.
+/// The sentence this service publishes for a plane counted on ONE PART of a bot definition
+/// that a caller may HOLD, with what the plane counts and the part it is counted on named in
+/// it.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which words the custom
 /// slot type values and the sample-utterance characters of a bot definition as exactly this
 /// sentence around that plane's own counted phrase and its own scope — a plane of the account
-/// in the current Region, counted per part of the bot. The sentence published under the
-/// SLOT, SAMPLE-UTTERANCE and VERSION codes is not among the data available here, so those
-/// rows carry this class form around the plane and the scope their own names state — marked
-/// at each of them — and are replaced the moment their own sentence can be sourced (see the
-/// module header).
+/// in the current Region, counted per part of the bot. The rows this service publishes with
+/// the CREATE voice instead take [`per_bot_part_created_description`], and a row whose own
+/// sentence is in neither voice among the data available here carries this one around the
+/// plane and the scope its own name states, marked where it is built (see the module header).
 fn per_bot_part_description(counted: &str, scope: &str) -> String {
     format!(
         "The maximum number of {counted} that you can have per {scope} in this account in the \
          current Region."
+    )
+}
+
+/// The same sentence for a plane this service words by what a caller may CREATE.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the SLOT,
+/// SAMPLE-UTTERANCE and VERSION planes in exactly this voice. Which of the two voices a plane
+/// is published in is a fact of the code rather than of the class, so each row names the one
+/// its own listing states: `create` bounds what may be added, `have` what may stand.
+fn per_bot_part_created_description(counted: &str, scope: &str) -> String {
+    format!(
+        "The maximum number of {counted} that you can create per {scope} in this account in \
+         the current Region."
     )
 }
 
@@ -32,15 +45,16 @@ fn per_bot_part_description(counted: &str, scope: &str) -> String {
 /// adjustability and the sentence published under it.
 ///
 /// The rows this catalog publishes are the ones that evidence binds to a code: the CUSTOM
-/// SLOT TYPE values and synonyms one bot locale may carry (`L-824BBA1D`), the SLOTS one bot
-/// locale may carry (`L-9030FC28`), the CHARACTERS one sample utterance may carry
-/// (`L-4F321B43`), the SAMPLE UTTERANCES one intent may carry (`L-ED50DA7C`) and the VERSIONS
-/// one bot may have (`L-BCD96794`) — the hard limits of a bot definition, which AWS publishes
-/// as not adjustable — and the BOTS the account may hold (`L-36FA8BD2`), which AWS publishes
-/// as adjustable and words by what the account may CREATE. The rest of this service's
-/// published catalog names no code this catalog can cite for the quota it publishes, so it is
-/// left to the default-quota-set gap rather than published under a code this catalog would be
-/// guessing at.
+/// SLOT TYPE values and synonyms one bot locale may carry (`L-824BBA1D`), the values and
+/// synonyms of ONE custom slot type (`L-52297D95`), the CUSTOM SLOT TYPES one bot locale may
+/// carry (`L-3D56827F`), the SLOTS one bot locale may carry (`L-9030FC28`), the CHARACTERS
+/// one sample utterance may carry (`L-4F321B43`) and the VERSIONS one bot may have
+/// (`L-BCD96794`) — the hard limits of a bot definition, which AWS publishes as not
+/// adjustable — beside the SAMPLE UTTERANCES one intent may carry (`L-ED50DA7C`) and the BOTS
+/// the account may hold (`L-36FA8BD2`), which AWS publishes as adjustable. The rest of this
+/// service's published catalog names no code this catalog can cite for the quota it
+/// publishes, so it is left to the default-quota-set gap rather than published under a code
+/// this catalog would be guessing at.
 pub(in crate::state) fn lex_quotas() -> Vec<QuotaRow> {
     vec![
         quota(
@@ -56,10 +70,9 @@ pub(in crate::state) fn lex_quotas() -> Vec<QuotaRow> {
         quota("Slots per bot locale (V2)", 2000.0)
             .code("L-9030FC28")
             .fixed()
-            .describe(&per_bot_part_description("slots", "locale per bot")),
-        // The BOTS of the account, the one row of this catalog AWS publishes as adjustable:
-        // its sentence words the plane by what the account may CREATE rather than by what one
-        // part of a bot may hold.
+            .describe(&per_bot_part_created_description("slots", "locale per bot")),
+        // The BOTS of the account: its sentence words the plane by what the account may
+        // CREATE rather than by what one part of a bot may hold, and names no part at all.
         quota("Bots per account (V2)", 100.0)
             .code("L-36FA8BD2")
             .describe("The maximum number of bots that you can create in this account in the current Region."),
@@ -70,18 +83,40 @@ pub(in crate::state) fn lex_quotas() -> Vec<QuotaRow> {
                 "characters",
                 "intent or slot sample utterance",
             )),
-        // The SAMPLE UTTERANCES one intent may carry and the VERSIONS one bot may have, at the
-        // limits the recorded listing states for the rows: hard limits of a bot definition,
-        // like the three above, so both are published as not adjustable. Their own sentences
-        // are not among the data available here, so each carries this service's per-part class
-        // sentence around the plane and the scope its own name states.
+        // The SAMPLE UTTERANCES one intent may carry, the one plane of a bot definition AWS
+        // publishes as ADJUSTABLE: an increase can be asked for it where the other parts of
+        // the definition are hard limits.
         quota("Sample utterances per intent (V2)", 1500.0)
             .code("L-ED50DA7C")
-            .fixed()
-            .describe(&per_bot_part_description("sample utterances", "intent")),
+            .describe(&per_bot_part_created_description(
+                "sample utterances",
+                "intent",
+            )),
         quota("Versions per bot (V2)", 100.0)
             .code("L-BCD96794")
             .fixed()
-            .describe(&per_bot_part_description("versions", "bot")),
+            .describe(&per_bot_part_created_description("versions", "bot")),
+        // The values and synonyms of ONE custom slot type and the custom slot TYPES one bot
+        // locale may carry, at the limits the recorded listing states for their codes: hard
+        // limits of a bot definition, like the planes above. Neither row's own sentence is
+        // among the data available here, so each carries the voice its own plane's sourced
+        // sibling is published in — the HOLD voice of the custom-slot-type values beside it,
+        // and the CREATE voice of the slots of a locale per bot — around the plane and the
+        // scope its own name states, and is replaced the moment its own sentence can be
+        // sourced (see the module header).
+        quota("Values and synonyms per custom slot type (V2)", 10_000.0)
+            .code("L-52297D95")
+            .fixed()
+            .describe(&per_bot_part_description(
+                "values and synonyms",
+                "custom slot type",
+            )),
+        quota("Custom slot types per bot locale (V2)", 100.0)
+            .code("L-3D56827F")
+            .fixed()
+            .describe(&per_bot_part_created_description(
+                "custom slot types",
+                "locale per bot",
+            )),
     ]
 }

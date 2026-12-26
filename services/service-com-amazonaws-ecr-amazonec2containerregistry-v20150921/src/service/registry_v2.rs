@@ -11,8 +11,9 @@
 //! is published at and what `GetAuthorizationToken` reports as its `proxyEndpoint`: a
 //! request to `/v2/<name>/manifests/<reference>`
 //! carrying the `docker login` credential answers the manifest that repository holds for
-//! the reference, and one to `/v2/<name>/blobs/<digest>` answers the blob's own bytes. That
-//! endpoint is what a pull IS — the control-plane operations (`BatchGetImage`,
+//! the reference, one to `/v2/<name>/tags/list` answers the tags it holds, and one to
+//! `/v2/<name>/blobs/<digest>` redirects to the address the blob's bytes are fetched from.
+//! That endpoint is what a pull IS — the control-plane operations (`BatchGetImage`,
 //! `GetDownloadUrlForLayer`) are the API spelling of the same reads — so a registry that
 //! does not serve it cannot be pulled from by any Docker-compatible client.
 //!
@@ -59,6 +60,11 @@
 //! document, `{"errors":[{"code":…,"message":…}]}` with the code and status the Docker
 //! Registry HTTP API V2 error-code table states for that condition, and every response
 //! carries the API version header a client reads to discover that this endpoint speaks V2.
+//! The one refusal that is not that document is the refusal of a request presenting NO
+//! credential at all: ECR answers that with its own plain sentence
+//! ([`NOT_AUTHORIZED_BODY`]). A credential this registry cannot read as one of its own is a
+//! request to CORRECT rather than to authenticate, so it is refused as the bad request it is
+//! while a credential of its own whose window has closed is challenged again.
 
 use super::*;
 
@@ -144,9 +150,10 @@ const METHOD_SEPARATOR: &str = ", ";
 /// client at.
 fn served_methods(target: &RegistryV2Target) -> &'static str {
     match target {
-        RegistryV2Target::Version | RegistryV2Target::Blob { .. } | RegistryV2Target::Unserved => {
-            REGISTRY_READ_METHODS
-        }
+        RegistryV2Target::Version
+        | RegistryV2Target::Blob { .. }
+        | RegistryV2Target::Tags { .. }
+        | RegistryV2Target::Unserved => REGISTRY_READ_METHODS,
         // A manifest is READ by a pull and WRITTEN by the push that completes one, which is
         // the request that creates an image in this registry.
         RegistryV2Target::Manifest { .. } => manifest_push::MANIFEST_METHODS,
@@ -176,6 +183,12 @@ pub(super) enum RegistryV2Target {
         /// The digest addressing it.
         digest: String,
     },
+    /// `/v2/<name>/tags/list`: every tag the repository holds, which is how a client that
+    /// holds no tag enumerates one.
+    Tags {
+        /// The repository whose tags are listed.
+        repository_name: String,
+    },
     /// `/v2/<name>/blobs/uploads/`: the endpoint a push opens a blob upload session at.
     BlobUploads {
         /// The repository the blob is pushed into.
@@ -191,8 +204,8 @@ pub(super) enum RegistryV2Target {
         upload_id: String,
     },
     /// An endpoint the registry API DEFINES beneath a repository name that this registry
-    /// does not serve — a tag listing, a referrers query — or one of the endpoints it does
-    /// serve, addressed by a path carrying no repository name or no reference. It is this
+    /// does not serve — a referrers query — or one of the endpoints it does serve,
+    /// addressed by a path carrying no repository name or no reference. It is this
     /// registry's to refuse as an unsupported registry operation rather than to leave to
     /// service discovery.
     Unserved,
@@ -292,10 +305,10 @@ fn presents_a_registry_client_credential(parts: &::http::request::Parts) -> bool
 /// percent-decoded, the way the layer download plane reads one
 /// (`crate::state::parse_layer_download_path`).
 ///
-/// The endpoint names are the Docker Registry HTTP API V2's own: `manifests` and `blobs`,
-/// which this registry serves — the `blobs/uploads` a push goes through among them — plus
-/// `tags` and `referrers`, which it does not. A path naming none of them is no registry
-/// endpoint at all, whatever it is.
+/// The endpoint names are the Docker Registry HTTP API V2's own: `manifests`, `blobs` and
+/// `tags`, which this registry serves — the `blobs/uploads` a push goes through among them —
+/// plus `referrers`, which it does not. A path naming none of them is no registry endpoint at
+/// all, whatever it is.
 pub(super) fn registry_v2_target(path: &str) -> Option<RegistryV2Target> {
     let rest = path.strip_prefix(REGISTRY_V2_PATH_PREFIX)?;
     if rest.is_empty() || rest == "/" {
@@ -344,6 +357,10 @@ pub(super) fn registry_v2_target(path: &str) -> Option<RegistryV2Target> {
         ("blobs", [digest]) if addressed && !digest.is_empty() => RegistryV2Target::Blob {
             repository_name: decoded(),
             digest: ::smithy_server_runtime::percent_decode(digest),
+        },
+        // The tag listing is the one endpoint the `tags` segment carries.
+        ("tags", ["list"]) if addressed => RegistryV2Target::Tags {
+            repository_name: decoded(),
         },
         // An endpoint of this API this registry does not serve, and a served one addressed
         // by a path that names no repository or no reference.
@@ -396,6 +413,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             .split(METHOD_SEPARATOR)
             .any(|served| served == req.method())
         {
+            // Upload CANCELLATION is not an endpoint this registry serves at all: a `DELETE`
+            // of an upload session finds nothing to cancel rather than a method the session
+            // declines, so the session is left exactly as it stood and its bytes become no
+            // blob of the repository.
+            if req.method() == "DELETE" && matches!(target, RegistryV2Target::BlobUploadSession { .. })
+            {
+                return not_found();
+            }
             return registry_unsupported(served_methods);
         }
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -411,23 +436,43 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let addressed = request_authority(req).to_string();
         let dialled = crate::state::dialled_registry_region(&addressed);
 
-        // The credential this registry minted, or the challenge a client answers by
-        // fetching one. The expiries the clock has already made due are written down
-        // first: they fall due whether or not anybody presents a credential, so
-        // materialising them changes nothing a later caller sees.
-        let Some(password) = presented_password(req) else {
-            return unauthorized(req);
+        // The credential this registry minted, or the refusal a client that presents
+        // something else earns. The expiries the clock has already made due are written
+        // down after the presented credential has been read against them: they fall due
+        // whether or not anybody presents a credential, so materialising them changes
+        // nothing a later caller sees.
+        let password = match presented_credential(req) {
+            PresentedCredential::Password(password) => password,
+            PresentedCredential::Absent => return unauthorized(req),
+            PresentedCredential::Malformed => return malformed_credential(),
         };
-        let (principal_arn, region) = {
+        let (principal, region) = {
             let mut store = state.lock();
-            store.reclaim_expired_registry_credentials(now);
             let dialled = dialled.or_else(|| store.region_served_at(&addressed));
-            match store.honoured_registry_credential(&password, now) {
-                Some(honoured) => (
-                    honoured.principal_arn.clone(),
-                    dialled.unwrap_or_else(|| honoured.region.clone()),
+            // A credential this registry RECORDED is its own, and whether its window is
+            // still open is the only question left about it; a password it has no record of
+            // is no credential of this registry's at all, which is a different answer.
+            let recorded = store.recorded_registry_credential(&password).map(|held| {
+                (
+                    held.principal_arn.clone(),
+                    held.entity_arn.clone(),
+                    held.region.clone(),
+                    held.has_expired(now),
+                )
+            });
+            store.reclaim_expired_registry_credentials(now);
+            match recorded {
+                Some((principal, entity, issued_for, false)) => (
+                    CredentialPrincipal {
+                        arn: principal,
+                        entity_arn: entity,
+                    },
+                    dialled.unwrap_or(issued_for),
                 ),
-                None => return unauthorized(req),
+                // Its window has closed, so the client fetches another one.
+                Some((_principal, _entity, _issued_for, true)) => return unauthorized(req),
+                // No credential of this registry's.
+                None => return malformed_credential(),
             }
         };
 
@@ -456,7 +501,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                         now,
                     );
                 }
-                self.serve_manifest(&state, req, &addressed, reference, &principal_arn, now)
+                self.serve_manifest(&state, req, &addressed, reference, &principal, now)
             }
             RegistryV2Target::Blob {
                 repository_name,
@@ -471,6 +516,18 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                         name: &name,
                     },
                     digest,
+                    now,
+                )
+            }
+            RegistryV2Target::Tags { repository_name } => {
+                let (region, name) = addressed_repository(region, repository_name);
+                serve_tags(
+                    &state,
+                    req,
+                    &AddressedRepository {
+                        region: &region,
+                        name: &name,
+                    },
                 )
             }
             RegistryV2Target::BlobUploads { repository_name } => {
@@ -522,6 +579,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// makes for the same stored image (`crate::state::negotiated_manifest`), so the API
     /// and the registry endpoint cannot answer two different documents for one pull.
     ///
+    /// WHETHER the pull is served at all is the repository's own question: a manifest read
+    /// is `ecr:BatchGetImage` on that repository, so a policy the repository shares itself
+    /// with that explicitly DENIES this principal refuses the pull here exactly as it does
+    /// through the API (`crate::state::registry_pull::denied_manifest_pull`) — a registry
+    /// endpoint that served what the repository's policy denies would be a way around that
+    /// policy.
+    ///
     /// A `GET` of a reference under a registered pull through cache rule's prefix is the
     /// pull that CACHES the upstream image, through the one import this registry makes
     /// whichever plane the pull arrives on
@@ -536,9 +600,19 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         req: &RtRequest,
         repository: &AddressedRepository<'_>,
         reference: &str,
-        principal_arn: &str,
+        principal: &CredentialPrincipal,
         now: ::std::time::SystemTime,
     ) -> RtResponse {
+        // Decided before this store is locked, because the decision reads the policy the
+        // repository shares itself with.
+        if let Some(denied) = crate::state::registry_pull::denied_manifest_pull(
+            &*self.engine,
+            repository.region,
+            repository.name,
+            &principal.pulling(),
+        ) {
+            return registry_error(403, "DENIED", &denied);
+        }
         let identifier = addressed_image(reference);
         let accepted = accepted_media_types(req);
         let served = {
@@ -566,7 +640,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 );
             }
             let Ok(repo) = store.repository(repository.region, repository.name) else {
-                return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE);
+                return name_unknown(repository.name);
             };
             let Ok(image) = repo.lookup_image(&identifier) else {
                 return registry_error(404, "MANIFEST_UNKNOWN", MANIFEST_UNKNOWN_MESSAGE);
@@ -595,7 +669,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 repository.region,
                 repository.name,
                 &image_digest,
-                principal_arn,
+                &principal.named_by(),
                 now,
             );
             // Published with no store lock held, into the CloudWatch store rather than
@@ -615,6 +689,39 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
+/// The principal a presented registry credential speaks for.
+///
+/// Both spellings, because a pull is decided and recorded for the one principal under both:
+/// what AWS REPORTS for a call (the session, for a credential a role assumed) and the IAM
+/// ENTITY whose documents and exclusions are in force on it
+/// (`crate::state::RegistryCredential`).
+struct CredentialPrincipal {
+    /// What a refusal names, as `sts:GetCallerIdentity` spells it.
+    arn: String,
+    /// The IAM entity behind it.
+    entity_arn: String,
+}
+
+impl CredentialPrincipal {
+    /// This principal as the pull gate takes one: the entity whose documents decide the
+    /// pull, and the session a refusal names where the two differ.
+    fn pulling(&self) -> crate::state::registry_pull::PullPrincipal<'_> {
+        crate::state::registry_pull::PullPrincipal {
+            role_arn: &self.entity_arn,
+            session_arn: (self.arn != self.entity_arn).then_some(self.arn.as_str()),
+        }
+    }
+
+    /// Every spelling this principal is named by, for a list keyed by principal.
+    fn named_by(&self) -> Vec<&str> {
+        let mut names = vec![self.arn.as_str()];
+        if self.entity_arn != self.arn {
+            names.push(self.entity_arn.as_str());
+        }
+        names
+    }
+}
+
 /// The repository a registry request addresses: the name its path names, in the registry of
 /// the Region the request resolved to (the endpoint it dialled, else the Region the
 /// credential it presents was issued for).
@@ -629,8 +736,15 @@ struct AddressedRepository<'a> {
 ///
 /// A blob is in a repository because a layer upload against it was COMPLETED, which is the
 /// record this reads (`crate::state::Repo::layer_blobs`) and the same record the layer
-/// download plane serves the bytes from. A pure READ: following the same address twice
-/// answers the same bytes and changes nothing a later caller sees.
+/// download plane serves the bytes from.
+///
+/// A `GET` is answered the way ECR answers one: a `307` naming the address the bytes are
+/// fetched FROM, which is the pre-signed download URL this registry mints for exactly that
+/// layer (`GetDownloadUrlForLayer`'s `downloadUrl`, the API spelling of the same answer) —
+/// so the bytes come off the download plane rather than off the registry host, and both
+/// planes hand out one capability per fetch. A `HEAD` is a client asking whether the blob
+/// is there — containerd's existence probe — and is answered where it stands, with the
+/// length and the digest of what a fetch would bring back.
 fn serve_blob(
     state: &::engine::ServiceState<
         crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State,
@@ -638,22 +752,189 @@ fn serve_blob(
     req: &RtRequest,
     repository: &AddressedRepository<'_>,
     digest: &str,
+    now: ::std::time::SystemTime,
 ) -> RtResponse {
-    let store = state.lock();
+    let mut store = state.lock();
     let Ok(repo) = store.repository(repository.region, repository.name) else {
-        return registry_error(404, "NAME_UNKNOWN", NAME_UNKNOWN_MESSAGE);
+        return name_unknown(repository.name);
     };
     // A digest this repository holds no blob under addresses no content here, whether it
     // is a digest of another repository's layer or not a content digest at all.
-    let Some(blob) = repo.layer_blobs.get(digest) else {
-        return registry_error(404, "BLOB_UNKNOWN", BLOB_UNKNOWN_MESSAGE);
+    let held = repo
+        .layer_blobs
+        .get(digest)
+        .map(|blob| (blob.digest.clone(), blob.content.len()));
+    let Some((held_digest, held_length)) = held else {
+        return registry_error(
+            404,
+            BLOB_ABSENT_CODE,
+            blob_push::BLOB_UPLOAD_UNKNOWN_MESSAGE,
+        );
     };
-    content_response(
-        &blob.content,
-        BLOB_CONTENT_TYPE,
-        &blob.digest,
-        req.method() == "GET",
+    // What the blob IS, is stated by the descriptor of the manifest that references it
+    // rather than read off its bytes (`crate::state::Repo::layer_media_type`); a blob no
+    // stored manifest references is the opaque content a registry takes it for.
+    let media_type = repo
+        .layer_media_type(digest)
+        .unwrap_or_else(|| BLOB_CONTENT_TYPE.to_string());
+    if req.method() != "GET" {
+        return blob_probe(&held_digest, &media_type, held_length);
+    }
+    // The capability the redirect leads to: one grant per fetch, exactly as the control
+    // plane's own `GetDownloadUrlForLayer` mints one per call, signed over the endpoint
+    // this request reached so the holder can follow it back here.
+    let Some((token, grant)) =
+        store.issue_layer_download_grant(repository.region, repository.name, &held_digest, now)
+    else {
+        return registry_error(429, "TOOMANYREQUESTS", TOO_MANY_REQUESTS_MESSAGE);
+    };
+    let download = crate::state::layer_download_url(
+        crate::state::honoured_endpoint_host(request_authority(req)),
+        repository.region,
+        &token,
+        &grant,
+    );
+    drop(store);
+    blob_redirect(&download, &held_digest, &media_type)
+}
+
+/// What a `HEAD` of a blob reports: that the registry holds it, under the media type the
+/// manifests referencing it state and with the length of the bytes a `GET` of the same
+/// address would lead to.
+fn blob_probe(digest: &str, media_type: &str, length: usize) -> RtResponse {
+    let mut response = RtResponse::new(status(200), SdkBody::empty());
+    registry_headers(&mut response);
+    set_header(&mut response, "content-type", media_type.to_string());
+    set_header(&mut response, "content-length", length.to_string());
+    set_header(&mut response, CONTENT_DIGEST_HEADER, digest.to_string());
+    response
+}
+
+/// The redirect a blob `GET` is answered with: the address the bytes are fetched from, the
+/// digest of the content it leads to and the media type that content is.
+fn blob_redirect(download: &str, digest: &str, media_type: &str) -> RtResponse {
+    let mut response = empty_registry_response(307);
+    set_header(&mut response, "location", download.to_string());
+    set_header(&mut response, CONTENT_DIGEST_HEADER, digest.to_string());
+    set_header(&mut response, "content-type", media_type.to_string());
+    response
+}
+
+/// Serve the tag listing of `repository`.
+///
+/// `GET /v2/<name>/tags/list` answers `{"name":…,"tags":[…]}` — the repository the request
+/// named and every tag it holds, which is the one tag index `ListImages` and
+/// `DescribeImages` report from, so the registry endpoint and the API cannot enumerate two
+/// different repositories. The tags are in lexical order, as that API states a listing in,
+/// which is the order the index itself holds them in.
+///
+/// The listing is PAGINATED the way the distribution API paginates one: `n` is the most
+/// entries a page carries and `last` the tag the page carries on AFTER, so a client walks a
+/// repository of any size one page at a time, and a page that does not exhaust the index
+/// names the next one in `Link` (`rel="next"`, the relation that API states a continuation
+/// under). A request naming no `n` is answered the whole index, which is what a client that
+/// asks for no page wants.
+///
+/// A pure READ: following the same address twice answers the same listing and changes
+/// nothing a later caller sees.
+fn serve_tags(
+    state: &::engine::ServiceState<
+        crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State,
+    >,
+    req: &RtRequest,
+    repository: &AddressedRepository<'_>,
+) -> RtResponse {
+    let page = requested_page(req);
+    let store = state.lock();
+    let Ok(repo) = store.repository(repository.region, repository.name) else {
+        return name_unknown(repository.name);
+    };
+    // The index is ordered, so the page a request asks for is the run of tags after the one
+    // it carried on from, cut to the size it asked for.
+    let after = page.last.clone().unwrap_or_default();
+    let following: Vec<&str> = repo
+        .tag_index
+        .keys()
+        .map(String::as_str)
+        .filter(|tag| page.last.is_none() || *tag > after.as_str())
+        .collect();
+    let size = page.size.unwrap_or(following.len());
+    let tags = &following[..size.min(following.len())];
+    let listing = ::serde_json::json!({ "name": repository.name, "tags": tags }).to_string();
+    // The page the client walks on to, which exists only where this one left tags behind it.
+    let next = tags
+        .last()
+        .filter(|_| following.len() > tags.len())
+        .map(|last| next_page_link(req, repository.name, size, last));
+    drop(store);
+    let mut response = content_listing(listing.as_bytes(), req.method() == "GET");
+    if let Some(next) = next {
+        set_header(&mut response, "link", next);
+    }
+    response
+}
+
+/// The page of a listing a request asks for.
+struct RequestedPage {
+    /// `n`, the most entries the page may carry; `None` for a request that asks for the
+    /// whole listing.
+    size: Option<usize>,
+    /// `last`, the entry the page carries on after; `None` for the first page.
+    last: Option<String>,
+}
+
+/// The page `req` asks for, read off the query parameters the distribution API paginates a
+/// listing with.
+///
+/// Both values are a CALLER's: a size that is not a count this registry pages by is no
+/// request for a page at all, and it is capped at the entries one repository holds
+/// (`crate::state::MAX_TAGS_PER_REPOSITORY`), so one request cannot ask this registry to
+/// render more than it could ever hold.
+fn requested_page(req: &RtRequest) -> RequestedPage {
+    let query = ::service_common::request_query(req.uri());
+    let stated = |name: &str| {
+        query.and_then(|query| ::service_common::bound_query_parameter(query, name))
+    };
+    RequestedPage {
+        size: stated("n")
+            .and_then(|size| size.parse::<usize>().ok())
+            .map(|size| size.min(crate::state::MAX_TAGS_PER_REPOSITORY)),
+        last: stated("last").filter(|last| !last.is_empty()),
+    }
+}
+
+/// The `Link` header a page that left entries behind it names the next one in: the same
+/// listing address, asked for with the size this page was and carrying on after the last
+/// entry it served.
+///
+/// The continuation is the TAG itself, which is written in the tag grammar a reference
+/// carries (letters, digits and `_.-`) and so needs no escaping to travel in a query; a
+/// value the HTTP layer will not take leaves the header off the response altogether
+/// ([`set_header`]) rather than announcing a page a client cannot follow.
+fn next_page_link(req: &RtRequest, repository_name: &str, size: usize, last: &str) -> String {
+    format!(
+        "<{}>; rel=\"next\"",
+        registry_url(
+            req,
+            &format!("{REGISTRY_V2_PATH_PREFIX}/{repository_name}/tags/list?n={size}&last={last}")
+        )
     )
+}
+
+/// One served registry listing: its bytes under the API's own document type, and its length.
+/// `with_body` is false for a `HEAD`, which reports what a `GET` would answer without
+/// transferring it.
+fn content_listing(listing: &[u8], with_body: bool) -> RtResponse {
+    let body = if with_body {
+        SdkBody::from(listing.to_vec())
+    } else {
+        SdkBody::empty()
+    };
+    let mut response = RtResponse::new(status(200), body);
+    registry_headers(&mut response);
+    set_header(&mut response, "content-type", REGISTRY_JSON_CONTENT_TYPE);
+    set_header(&mut response, "content-length", listing.len().to_string());
+    response
 }
 
 /// `media_type` when it is one this plane may state in a `Content-Type`, and the generic
@@ -722,8 +1003,18 @@ fn accepted_media_types(req: &RtRequest) -> Option<Vec<String>> {
     (!accepted.is_empty()).then_some(accepted)
 }
 
-/// The `docker login` password a request presents, or `None` when it presents no Basic
-/// credential this plane can read one out of.
+/// What the `Authorization` header of a registry request carries.
+enum PresentedCredential {
+    /// The `docker login` password the request presents.
+    Password(String),
+    /// No credential of this plane's scheme at all — no header, or one in another scheme.
+    Absent,
+    /// A Basic credential this plane cannot read a `user:password` pair out of: the token
+    /// is CORRUPT rather than merely unaccepted.
+    Malformed,
+}
+
+/// The `docker login` password a request presents, or why it presents none.
 ///
 /// The header is `Basic <base64 of user:password>`, which is the authorization token ECR
 /// issues read back: the token IS that base64 (`AuthorizationData$authorizationToken`), so
@@ -734,22 +1025,38 @@ fn accepted_media_types(req: &RtRequest) -> Option<Vec<String>> {
 /// own `basic_password`; neither service's private helper is reachable from the other, and
 /// the shared home for it, if a third needs one, is `services/common`.
 ///
-/// The decode is bounded ([`MAX_CREDENTIAL_HEADER_BYTES`]) and total: a header that is not
-/// base64, or whose bytes are not text, carries no credential rather than failing the
-/// request some other way.
-fn presented_password(req: &RtRequest) -> Option<String> {
-    let presented = req.headers().get(::http::header::AUTHORIZATION.as_str())?;
+/// A header this plane cannot read a pair out of is told from one that carries no
+/// credential at all, because the two are not the same refusal: a token whose payload does
+/// not decode is a request to correct, while a request presenting nothing is one to
+/// authenticate ([`PresentedCredential`]).
+///
+/// The decode is bounded ([`MAX_CREDENTIAL_HEADER_BYTES`]) and total: a header longer than
+/// any credential this registry mints is read no further.
+fn presented_credential(req: &RtRequest) -> PresentedCredential {
+    let Some(presented) = req.headers().get(::http::header::AUTHORIZATION.as_str()) else {
+        return PresentedCredential::Absent;
+    };
     if presented.len() > MAX_CREDENTIAL_HEADER_BYTES {
-        return None;
+        return PresentedCredential::Malformed;
     }
-    let (scheme, credential) = presented.split_once(' ')?;
+    let Some((scheme, credential)) = presented.split_once(' ') else {
+        return PresentedCredential::Absent;
+    };
     if !scheme.eq_ignore_ascii_case(BASIC_SCHEME) {
-        return None;
+        return PresentedCredential::Absent;
     }
-    let decoded = ::aws_smithy_types::base64::decode(credential.trim()).ok()?;
-    let pair = String::from_utf8(decoded).ok()?;
-    let (_user, password) = pair.split_once(':')?;
-    (!password.is_empty()).then(|| password.to_string())
+    let Ok(decoded) = ::aws_smithy_types::base64::decode(credential.trim()) else {
+        return PresentedCredential::Malformed;
+    };
+    let Ok(pair) = String::from_utf8(decoded) else {
+        return PresentedCredential::Malformed;
+    };
+    match pair.split_once(':') {
+        Some((_user, password)) if !password.is_empty() => {
+            PresentedCredential::Password(password.to_string())
+        }
+        _ => PresentedCredential::Malformed,
+    }
 }
 
 /// The version check `/v2/` answers: a 200 whose body is the empty JSON document, which is
@@ -798,26 +1105,58 @@ fn content_response(
     response
 }
 
-/// The body of a refusal that found no such repository in this registry.
-const NAME_UNKNOWN_MESSAGE: &str = "repository name not known to registry";
-
-/// The body of a refusal that found no manifest for the reference.
-const MANIFEST_UNKNOWN_MESSAGE: &str = "manifest unknown";
-
 /// The body of a refusal that found no blob under the digest.
-const BLOB_UNKNOWN_MESSAGE: &str = "blob unknown to registry";
+///
+/// RECORDED: a blob address this registry holds nothing at is refused as an upload it holds
+/// nothing for — `BLOB_UPLOAD_UNKNOWN` rather than the distribution spec's `BLOB_UNKNOWN` —
+/// which a client reads as "nothing of this content is here, pushed or in flight". The
+/// sentence is the one the push half of this plane states for the same fact
+/// ([`blob_push::BLOB_UPLOAD_UNKNOWN_MESSAGE`]).
+const BLOB_ABSENT_CODE: &str = "BLOB_UPLOAD_UNKNOWN";
 
-/// The body of a refusal that was presented no credential this registry honours.
-const UNAUTHORIZED_MESSAGE: &str = "authentication required";
+/// The body of a refusal that found no manifest for the reference, as ECR words one: a
+/// reference the repository answers to no image with names no image of this registry.
+const MANIFEST_UNKNOWN_MESSAGE: &str = "Requested image not found";
+
+/// The refusal a request naming a repository this registry does not hold is answered with:
+/// the registry API's own code for it, carrying the sentence ECR states for a repository
+/// that is not in a registry (`crate::state::repository_not_found_message`, the one wording
+/// of that fact in this service) — so a client refused on this plane and one refused through
+/// the API are told the same thing about the same repository.
+fn name_unknown(repository_name: &str) -> RtResponse {
+    registry_error(
+        404,
+        "NAME_UNKNOWN",
+        &crate::state::repository_not_found_message(repository_name),
+    )
+}
 
 /// The body of a refusal to a registry operation this registry does not serve.
 const UNSUPPORTED_MESSAGE: &str = "the operation is unsupported";
 
-/// The challenge a request presenting no honoured credential is refused with: a `401`
-/// naming the scheme and the realm a client fetches a credential from, which is how
+/// The body a refusal of a request presenting NO credential carries, as ECR words one.
+///
+/// RECORDED: an unauthenticated `/v2` request is answered this sentence rather than the
+/// registry API's error document.
+const NOT_AUTHORIZED_BODY: &str = "Not Authorized\n";
+
+/// The body an address this registry registers no route for answers with, as ECR words one.
+const NOT_FOUND_BODY: &str = "404 page not found\n";
+
+/// The media type those bodies are documents of.
+const NOT_AUTHORIZED_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
+
+/// The message a refusal of a credential this registry cannot read as one of its own
+/// carries: the same words ECR refuses an unauthenticated request with
+/// ([`NOT_AUTHORIZED_BODY`]), stated about the credential that WAS presented — this registry
+/// says only that it will not authorise the request, never what is wrong with the token.
+const DENIED_MESSAGE: &str = "Not Authorized";
+
+/// The challenge a request presenting no credential this registry honours is refused with: a
+/// `401` naming the scheme and the realm a client fetches a credential from, which is how
 /// `docker login` discovers where to authenticate.
 fn unauthorized(req: &RtRequest) -> RtResponse {
-    let mut response = registry_error(401, "UNAUTHORIZED", UNAUTHORIZED_MESSAGE);
+    let mut response = not_authorized();
     // The realm is the registry endpoint this request reached, because this emulator is
     // what serves it: a client that follows the challenge has to reach the registry it was
     // challenged by. The value is a CALLER's, so only an endpoint this registry may
@@ -830,6 +1169,44 @@ fn unauthorized(req: &RtRequest) -> RtResponse {
     response
         .headers_mut()
         .insert(::http::header::WWW_AUTHENTICATE.as_str(), challenge);
+    response
+}
+
+/// The refusal of a request whose credential is CORRUPT rather than unaccepted: a token this
+/// registry cannot read, or one carrying a password it never minted.
+///
+/// A `400`, and no challenge: there is nothing to authenticate with that a fresh credential
+/// would fix until the one presented is corrected, so a client is told to correct it rather
+/// than sent round the refresh loop a `401` starts. The refusal is stated in the registry
+/// API's own error document, because the request DID present a credential for this registry
+/// to answer about.
+fn malformed_credential() -> RtResponse {
+    registry_error(400, "DENIED", DENIED_MESSAGE)
+}
+
+/// The document ECR refuses a request presenting no credential at all with.
+fn not_authorized() -> RtResponse {
+    plain_refusal(401, NOT_AUTHORIZED_BODY)
+}
+
+/// The answer an address beneath `/v2` that this registry registers NO route for gives.
+///
+/// RECORDED: a `DELETE` of an upload session — upload cancellation, which ECR does not serve
+/// — is answered `404` with a plain-text body rather than with the registry API's error
+/// document, which is what tells a client that a route the API defines is one this registry
+/// never registered rather than a request it modelled and rejected. The sentence is the one
+/// an HTTP server's own default handler writes for a path nothing is registered at.
+fn not_found() -> RtResponse {
+    plain_refusal(404, NOT_FOUND_BODY)
+}
+
+/// One plain-text answer of this plane: its sentence, its length and the registry API
+/// version header every answer states.
+fn plain_refusal(status_code: u16, body: &'static str) -> RtResponse {
+    let mut response = RtResponse::new(status(status_code), SdkBody::from(body));
+    registry_headers(&mut response);
+    set_header(&mut response, "content-type", NOT_AUTHORIZED_CONTENT_TYPE);
+    set_header(&mut response, "content-length", body.len().to_string());
     response
 }
 
@@ -869,6 +1246,20 @@ fn error_document(status_code: u16, code: &str, message: &str) -> RtResponse {
         .insert("content-type", REGISTRY_JSON_CONTENT_TYPE);
     response.headers_mut().insert("content-length", length);
     response
+}
+
+/// The address a resource of this plane is published at: an absolute URL on the registry
+/// authority the request reached, which is what the registry API's `Location` names — a
+/// client that follows the value verbatim rather than joining it against the request's own
+/// URL has to reach this registry.
+///
+/// The authority is a CALLER's, so it goes through the one filter every address this
+/// service announces goes through (`crate::state::honoured_endpoint_host`).
+fn registry_url(req: &RtRequest, path: &str) -> String {
+    format!(
+        "https://{}{path}",
+        crate::state::honoured_endpoint_host(request_authority(req))
+    )
 }
 
 /// The headers every answer of this plane carries: the registry API version a client reads

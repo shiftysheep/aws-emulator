@@ -419,6 +419,75 @@ pub fn declared_required_properties(type_name: &str) -> Option<&'static [&'stati
         .map(|(_, required)| *required)
 }
 
+/// The keyword a resource provider schema states a CHOICE of subschemas under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositionKeyword {
+    /// `oneOf`: a model satisfies EXACTLY ONE of the subschemas.
+    OneOf,
+    /// `anyOf`: a model satisfies AT LEAST ONE of them.
+    AnyOf,
+}
+
+impl CompositionKeyword {
+    /// The member a schema states this composition under, which is the key the registry
+    /// publishes it as.
+    #[must_use]
+    pub fn member(self) -> &'static str {
+        match self {
+            Self::OneOf => "oneOf",
+            Self::AnyOf => "anyOf",
+        }
+    }
+}
+
+/// One composition a resource type's schema states at its ROOT, beside the keywords of its own
+/// object: the keyword the choice is stated under and the subschemas it is between.
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredComposition {
+    /// The keyword the schema states the choice under, which decides how many of the
+    /// subschemas a model has to satisfy.
+    pub keyword: CompositionKeyword,
+    /// One entry per subschema, carrying the properties that subschema declares `required` —
+    /// which is what a model taking that branch of the choice carries. A model satisfies a
+    /// subschema when it names every one of them.
+    pub subschemas: &'static [&'static [&'static str]],
+}
+
+/// The compositions each catalogued resource type's schema states at its ROOT: the choices a
+/// model of the type has to make BESIDE the keywords of the schema's own object.
+///
+/// Catalog source: the `oneOf`/`anyOf` members of each type's published resource provider
+/// definition schema, which state a choice between sets of properties rather than a constraint
+/// on any one of them. `AWS::CloudFormation::StackSet` states one: a stack set is created from
+/// a template given EITHER inline or by URL, which its schema spells as a `oneOf` between the
+/// two subschemas requiring `TemplateBody` and `TemplateURL`.
+///
+/// Two readers, so it lives here once, exactly as the required list above does: the registry
+/// REPORTS the member as part of the type's schema — a client reads it to learn which of two
+/// properties a model of the type has to carry — and Cloud Control API JUDGES a model by it.
+/// Held apart, a client could read one choice off the registry and have that API judge its
+/// model by another.
+///
+/// Deliberately PARTIAL: a type with no row states no root composition, so a model of it is
+/// judged by the schema's own keywords alone.
+const DECLARED_ROOT_COMPOSITIONS: &[(&str, &[DeclaredComposition])] = &[(
+    "AWS::CloudFormation::StackSet",
+    &[DeclaredComposition {
+        keyword: CompositionKeyword::OneOf,
+        subschemas: &[&["TemplateBody"], &["TemplateURL"]],
+    }],
+)];
+
+/// The compositions `type_name`'s schema states at its root
+/// ([`DECLARED_ROOT_COMPOSITIONS`]) — the empty slice for a type that states none.
+#[must_use]
+pub fn declared_root_compositions(type_name: &str) -> &'static [DeclaredComposition] {
+    DECLARED_ROOT_COMPOSITIONS
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map_or(&[], |(_, compositions)| *compositions)
+}
+
 /// The object DEFINITIONS a resource provider schema publishes for the ITEMS of a property that
 /// carries a list of them: the property, the definition its items are of, and the members that
 /// definition declares `required`.
@@ -710,6 +779,65 @@ mod tests {
                 actual, *expected,
                 "case {type_name:?}: expected the required properties {expected:?}, got \
                  {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the root-composition catalogue names each type once, every composition it states
+    /// is a choice between at least two subschemas, each naming at least one property, and a
+    /// type with no row states no composition at all.
+    #[test]
+    fn the_root_composition_catalogue_states_one_choice_set_per_type() {
+        let mut seen: Vec<&str> = Vec::new();
+        for (type_name, compositions) in DECLARED_ROOT_COMPOSITIONS {
+            assert!(
+                !seen.contains(type_name),
+                "case {type_name:?}: the root-composition catalogue carries it twice"
+            );
+            seen.push(type_name);
+            assert!(
+                !compositions.is_empty(),
+                "case {type_name:?}: a row states the compositions the schema declares, so an \
+                 empty one must be no row at all"
+            );
+            for composition in *compositions {
+                assert!(
+                    composition.subschemas.len() > 1,
+                    "case {type_name:?}: a choice between {} subschemas is no choice, got {:?}",
+                    composition.subschemas.len(),
+                    composition.subschemas
+                );
+                for required in composition.subschemas {
+                    assert!(
+                        !required.is_empty(),
+                        "case {type_name:?}: a subschema states the properties a model taking \
+                         it carries, got none"
+                    );
+                }
+            }
+        }
+        // The rows differ along whether the type states a composition at all: one that does,
+        // one whose required list is recorded while no composition is, and a name the
+        // catalogue does not record.
+        let stack_set = declared_root_compositions("AWS::CloudFormation::StackSet");
+        assert_eq!(
+            stack_set.len(),
+            1,
+            "case \"a type whose schema states one choice\": expected one composition, got \
+             {stack_set:?}"
+        );
+        assert_eq!(
+            stack_set[0].keyword,
+            CompositionKeyword::OneOf,
+            "case \"a type whose schema states one choice\": expected it under {:?}, got {:?}",
+            CompositionKeyword::OneOf.member(),
+            stack_set[0].keyword.member()
+        );
+        for type_name in ["AWS::CloudFormation::Stack", "AWS::SQS::Queue", ""] {
+            let stated = declared_root_compositions(type_name);
+            assert!(
+                stated.is_empty(),
+                "case {type_name:?}: expected no root composition, got {stated:?}"
             );
         }
     }

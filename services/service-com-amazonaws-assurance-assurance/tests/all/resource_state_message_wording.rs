@@ -105,7 +105,13 @@ fn at_end(
 }
 
 /// Assert `answer` is a failure at `status` whose whole message is `expected`.
-fn assert_worded(case: &str, answer: &Answer, status: u16, class: &str, expected: &str) {
+pub(crate) fn assert_worded(
+    case: &str,
+    answer: &Answer,
+    status: u16,
+    class: &str,
+    expected: &str,
+) {
     assert_eq!(
         answer.status,
         status,
@@ -514,7 +520,7 @@ fn no_wording_about_a_resources_existence_carries_prose_around_the_identifier() 
         ),
         (
             "a control group that is not found",
-            state::control_group_not_found_message("A.1"),
+            state::control_group_not_found_message("iso.27001", "A.1"),
             "A.1".to_string(),
         ),
         (

@@ -64,3 +64,19 @@ pub fn arn_or_bare_resource_id(value: &str) -> &str {
         None => arn_field(value, 5).unwrap_or(value),
     }
 }
+
+/// The resource TYPE `value` names, whether it was given as an ARN or as a bare id — `None` for
+/// a value that names no resource type at all.
+///
+/// The counterpart of [`arn_or_bare_resource_id`] for the other half of the same pair: an ARN
+/// names its type in its resource field, and a bare id names it through its own prefix
+/// ([`crate::service::addressed_resources::resource_type_of`], this crate's one reading of what
+/// an EC2 id's prefix says a value is). A refusal that names the KIND of resource a value named
+/// rather than the value itself is worded from this, so the kind it states is the one that
+/// resource's own ARN spells.
+pub fn named_resource_type(value: &str) -> Option<&str> {
+    if let Some((resource_type, named)) = arn_resource(value) {
+        return (!resource_type.is_empty() && !named.is_empty()).then_some(resource_type);
+    }
+    crate::service::addressed_resources::resource_type_of(value)
+}

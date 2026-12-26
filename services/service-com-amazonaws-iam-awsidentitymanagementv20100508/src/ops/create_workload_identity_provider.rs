@@ -240,18 +240,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`$WorkloadIdentityDomain`). Read through the one reading of that pair this crate
         // holds (`crate::state::workload_identity_domain_refusal`) and before anything is
         // written, so no provider is created.
+        //
+        // The model declares no error shape for this rule — it states it in the member's own
+        // documentation — so the refusal is this service's own value refusal, which carries
+        // the code IAM names every value it will not accept with
+        // (`crate::scaffolded::Scaffolded::validation_error`) rather than the
+        // `InvalidInput` the modelled `InvalidInputException` renders: a client branches on
+        // the code, so one logical failure cannot answer under two of them.
         if let Some(message) = crate::state::workload_identity_domain_refusal(
             &input.scheme,
             input.workload_identity_domain.as_deref(),
         ) {
-            return Err(
-                CreateWorkloadIdentityProviderErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(message),
-                    },
-                )
-                .into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
 
         // "If any one of the tags is invalid or if you exceed the allowed maximum number of

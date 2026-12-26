@@ -47,25 +47,56 @@ pub const REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
 /// carries.
 pub const REASON_NOT_AUTHORIZED: &str = "NOT_AUTHORIZED";
 
-/// `ValidationException$message` for a request whose own members failed validation:
-/// how MANY of them did, and nothing else.
+/// `ValidationException$message` for a request whose own members broke the constraints the
+/// MODEL declares of them: how MANY of them did, and nothing else.
 ///
 /// The detail of each one belongs to `fieldList` — "the request members that failed
 /// validation. This member is populated when `reason` is `FIELD_VALIDATION_FAILED`" —
 /// so no member name and no submitted value appears in the message.
+///
+/// The count word is PARENTHESISED here whatever the count, which is how the layer that
+/// checks a request against the model's own constraints words it; a refusal this service's
+/// OWN check of a member states opens with the same sentence inflected
+/// ([`validation_errors_counted`]), as AWS's validation envelope words it. The two layers
+/// each word their own refusal, and the text of each is the tree's
+/// ([`service_common::validation_message`]) rather than spelled here.
 pub fn validation_errors_detected(members: usize) -> String {
-    format!("{members} validation error(s) detected")
+    ::service_common::validation_message::validation_error_count_with_fixed_plural(members)
 }
 
-/// `ValidationException` for the members that failed validation: the count in the
-/// message, the modelled reason, and one `fieldList` entry per member.
+/// `ValidationException$message` for the members THIS SERVICE'S OWN check refused: the same
+/// count, with the count word agreeing in number — the sentence every AWS validation refusal
+/// opens with, taken from the tree's single home for it
+/// ([`service_common::validation_message::validation_error_count`]).
+///
+/// The empty string for no failed member is unreachable: a refusal is stated only for the
+/// members that failed, and it names at least one.
+pub fn validation_errors_counted(members: usize) -> String {
+    ::service_common::validation_message::validation_error_count(members).unwrap_or_default()
+}
+
+/// `ValidationException` for the members that broke a constraint the MODEL declares: the
+/// count in the message, the modelled reason, and one `fieldList` entry per member.
 ///
 /// `fields` is `(the member's path from the request root, the requirement it failed)`,
 /// which is what `ValidationExceptionField` carries — "the name of the request member
 /// that failed validation" and "a description of why this member failed validation".
 pub fn field_validation_failed(fields: &[(String, String)]) -> ValidationException {
+    members_failing(validation_errors_detected(fields.len()), fields)
+}
+
+/// `ValidationException` for the members THIS SERVICE'S OWN check of what a value has to BE
+/// refused — the same entries, under that layer's own count sentence
+/// ([`validation_errors_counted`]).
+pub fn members_failing_their_own_rule(fields: &[(String, String)]) -> ValidationException {
+    members_failing(validation_errors_counted(fields.len()), fields)
+}
+
+/// The one body behind both: `message`, the modelled reason, and one entry per member, so the
+/// two layers' refusals differ in nothing but the sentence each opens with.
+fn members_failing(message: String, fields: &[(String, String)]) -> ValidationException {
     ValidationException {
-        message: validation_errors_detected(fields.len()),
+        message,
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(
             fields
@@ -102,16 +133,32 @@ pub fn enum_value_set<T: ::std::fmt::Display>(declared: &[T]) -> String {
     )
 }
 
-/// `ValidationException$message` when a request names both ways of identifying a
-/// financial record, or neither.
+/// `ValidationExceptionField$message` on each of the two members when a request names
+/// both ways of identifying a financial record, or neither.
 ///
 /// Both `GetFinancialRecord` and the `FinancialRecordKey` union state the same rule:
 /// "specify exactly one member: the ID that Amazon Web Services Payments issued, in
 /// `identifier`, or the invoice ID that Amazon Web Services Invoicing issued, in
 /// `invoiceIdentifier`. If you specify both or neither, the request fails with
-/// `ValidationException`."
+/// `ValidationException`." The rule is about the TWO of them together, so each one's
+/// entry states it, naming both members and how many of them a request sets — and
+/// nothing of what the request carried.
 pub const EXACTLY_ONE_IDENTIFIER: &str =
-    "Specify exactly one of identifier or invoiceIdentifier.";
+    "Exactly one of identifier or invoiceIdentifier must be set";
+
+/// `ValidationExceptionField$message` for a member that names one of this service's
+/// resources by EITHER its ARN or its bare id — the whole requirement of such a member in
+/// one sentence, naming what the value has to be.
+///
+/// `resource` is the resource the member addresses, as this service's own ARNs name it
+/// with its words separated ([`crate::service::validation`] reads it off the member's
+/// modelled expression). Such a member's constraints — that it be present, that it be
+/// within its length bounds, and that it match the ARN-or-id expression — are one rule
+/// about one value, so the sentence states that rule rather than whichever half of it a
+/// particular value happened to break.
+pub fn valid_arn_or_id(resource: &str) -> String {
+    format!("Member must be a valid {resource} ARN or id")
+}
 
 /// `GetFinancialRecordRequest$identifier` / `FinancialRecordKey$identifier`, as a
 /// `ValidationExceptionField$name` names it.

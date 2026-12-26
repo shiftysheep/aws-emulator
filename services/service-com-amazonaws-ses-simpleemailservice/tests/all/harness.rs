@@ -227,6 +227,213 @@ pub async fn stored_topic_policy(
         .unwrap_or_default()
 }
 
+/// A router holding this service beside the services that own what a Firehose event
+/// destination names — AWS Identity and Access Management for the role it publishes under,
+/// Amazon Data Firehose for the delivery stream, and Amazon S3 for the bucket that stream
+/// delivers to — over ONE shared engine.
+///
+/// Here rather than in one suite because every suite about what a Firehose event destination
+/// is held to needs those same services on one engine, mounted exactly as the assembled
+/// router mounts them.
+pub fn emulator_with_firehose() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // Verifying signatures is the emulator's concern, not this service's; the awsQuery calls
+    // these suites make sign nothing, so the check is off and the scope header is read for
+    // routing only.
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_firehose_firehose_20150804::EmulatedService::new(Arc::clone(&engine)),
+    );
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router
+}
+
+/// The in-process callback into `router`, which every peer-service client a suite builds goes
+/// over, so nothing leaves this process.
+pub fn callback(router: &MultiServiceRouter) -> smithy_server_runtime::EmbeddedEmulator {
+    smithy_server_runtime::EmbeddedEmulator::from_router(router.clone())
+}
+
+/// A trust policy carrying `statements`, as the document IAM stores for a role.
+pub fn trust(statements: &str) -> String {
+    format!("{{\"Version\":\"2012-10-17\",\"Statement\":[{statements}]}}")
+}
+
+/// One statement granting `service` the assume of the role, with no condition on it.
+pub fn allow_assume(service: &str) -> String {
+    format!(
+        "{{\"Effect\":\"Allow\",\"Principal\":{{\"Service\":\"{service}\"}},\
+         \"Action\":\"sts:AssumeRole\"}}"
+    )
+}
+
+/// One statement granting `service` the assume of the role only `when` — the condition block,
+/// as the JSON text of a `Condition` element.
+pub fn allow_assume_when(service: &str, condition: &str) -> String {
+    format!(
+        "{{\"Effect\":\"Allow\",\"Principal\":{{\"Service\":\"{service}\"}},\
+         \"Action\":\"sts:AssumeRole\",\"Condition\":{condition}}}"
+    )
+}
+
+/// Create the role `name` with `document` as its trust policy, through IAM's own `CreateRole`,
+/// and answer the ARN IAM minted for it.
+pub async fn create_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    document: &str,
+) -> String {
+    let created = ::service_common::iam_client::iam_client_through(&callback(router), REGION)
+        .create_role()
+        .role_name(name)
+        .assume_role_policy_document(document)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: creating the role {name}: {error:?}"));
+    let arn = created
+        .role()
+        .map(|role| role.arn().to_string())
+        .unwrap_or_default();
+    assert!(
+        arn.ends_with(&format!(":role/{name}")),
+        "case {case:?}: CreateRole must answer the ARN it minted, got {arn:?}"
+    );
+    arn
+}
+
+/// Embed `document` in the role `role_name` as the inline permissions policy `policy_name`,
+/// through IAM's own `PutRolePolicy`, so what the role may do is what IAM itself holds.
+pub async fn put_role_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    role_name: &str,
+    policy_name: &str,
+    document: &str,
+) {
+    ::service_common::iam_client::iam_client_through(&callback(router), REGION)
+        .put_role_policy()
+        .role_name(role_name)
+        .policy_name(policy_name)
+        .policy_document(document)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: embedding {policy_name} in the role {role_name}: {error:?}")
+        });
+}
+
+/// An identity policy allowing `actions` on `resources`, as the document IAM embeds in a role.
+pub fn allow_on(actions: &[&str], resources: &[&str]) -> String {
+    let list = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| format!("\"{value}\""))
+            .collect::<Vec<String>>()
+            .join(",")
+    };
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\"Action\":[{}],\
+         \"Resource\":[{}]}}]}}",
+        list(actions),
+        list(resources)
+    )
+}
+
+/// The ARN of the Amazon Data Firehose delivery stream `name` of this account in [`REGION`],
+/// which is the published form of a delivery stream ARN
+/// (`arn:<partition>:firehose:<region>:<account>:deliverystream/<name>`).
+pub fn stream_arn(name: &str) -> String {
+    format!("arn:aws:firehose:{REGION}:{}:deliverystream/{name}", account())
+}
+
+/// Create the delivery stream `name` through Amazon Data Firehose's own
+/// `CreateDeliveryStream`, delivering to a bucket the suite creates through Amazon S3 under
+/// the role `delivery_role`, and answer the ARN Firehose minted for it.
+pub async fn create_delivery_stream(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    delivery_role: &str,
+) -> String {
+    let bucket = format!("{name}-objects");
+    ::service_common::s3_client::s3_client(&callback(router), REGION)
+        .create_bucket()
+        .bucket(&bucket)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: creating the bucket {bucket}: {error:?}"));
+    let destination = ::aws_sdk_firehose::types::ExtendedS3DestinationConfiguration::builder()
+        .role_arn(delivery_role)
+        .bucket_arn(format!("arn:aws:s3:::{bucket}"))
+        .build()
+        .unwrap_or_else(|error| panic!("case {case:?}: the S3 destination builds: {error:?}"));
+    let created = ::service_common::firehose_client::firehose_client(&callback(router), REGION)
+        .create_delivery_stream()
+        .delivery_stream_name(name)
+        .delivery_stream_type(::aws_sdk_firehose::types::DeliveryStreamType::DirectPut)
+        .extended_s3_destination_configuration(destination)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: creating the stream {name}: {error:?}"));
+    let arn = created.delivery_stream_arn().unwrap_or_default().to_string();
+    assert_eq!(
+        arn,
+        stream_arn(name),
+        "case {case:?}: Amazon Data Firehose must mint the published form of the stream's ARN"
+    );
+    arn
+}
+
+/// `CreateConfigurationSet`.
+pub async fn given_configuration_set(router: &MultiServiceRouter, case: &str, name: &str) {
+    let (status, body) = call(
+        router,
+        "CreateConfigurationSet",
+        &[field("ConfigurationSet.Name", name)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the configuration set {name}: expected 200, got {status} with {body}"
+    );
+}
+
+/// The ARN of the configuration set `name` of this account in [`REGION`], which is the
+/// resource Amazon SES assumes an event destination's role FOR.
+pub fn configuration_set_arn(name: &str) -> String {
+    format!("arn:aws:ses:{REGION}:{}:configuration-set/{name}", account())
+}
+
+/// The Query API code of `InvalidFirehoseDestinationException`, which is the error every half
+/// of the Firehose destination rule is reported with.
+pub const INVALID_FIREHOSE_DESTINATION: &str = "InvalidFirehoseDestination";
+
+/// The refusal Amazon SES words for a role it could not assume.
+pub fn unassumable_role_message(role_arn: &str) -> String {
+    format!("Could not assume IAM role <{role_arn}>.")
+}
+
+/// The refusal Amazon SES words for a delivery stream Amazon Data Firehose holds nothing
+/// under.
+pub fn stream_not_found_message(arn: &str) -> String {
+    format!("Kinesis Firehose Stream <{arn}> not found.")
+}
+
+/// The refusal Amazon SES words for a stream the role it would publish under cannot reach.
+pub fn inaccessible_stream_message(stream_arn: &str, role_arn: &str) -> String {
+    format!("Could not access Kinesis Firehose Stream <{stream_arn}> using IAM role <{role_arn}>")
+}
+
 /// The store as it stands once the clock has carried every requested
 /// verification through to `Success`.
 ///

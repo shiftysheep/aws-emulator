@@ -641,12 +641,14 @@ async fn the_action_refused_on_is_the_one_the_owning_service_publishes() {
     .await;
 
     // (case, the resource addressed, the action its owner publishes for putting a web ACL in
-    // front of it, or `None` for a kind this catalogue carries none for)
-    let rows: &[(&str, String, Option<&str>)] = &[
+    // front of it, or `None` for a kind this catalogue carries none for, and whether this
+    // catalogue carries what that owner ANSWERS a refusal with)
+    let rows: &[(&str, String, Option<&str>, bool)] = &[
         (
             "an API Gateway REST API stage",
             stage_arn(REGION, "a1b2c3d4e5", "prod"),
             Some(SET_WEB_ACL),
+            false,
         ),
         (
             "an Application Load Balancer",
@@ -655,20 +657,23 @@ async fn the_action_refused_on_is_the_one_the_owning_service_publishes() {
                  50dc6c495c0c9188"
             ),
             None,
+            false,
         ),
         (
             "an AppSync GraphQL API",
             format!("arn:aws:appsync:{REGION}:123456789012:apis/abcdefghijklmnopqrstuvwxyz"),
             None,
+            false,
         ),
         (
             "a Cognito user pool",
             format!("arn:aws:cognito-idp:{REGION}:123456789012:userpool/{REGION}_aBcDeFgHi"),
             Some(ASSOCIATE_WEB_ACL_ON_A_USER_POOL),
+            true,
         ),
     ];
 
-    for (case, resource_arn, published) in rows {
+    for (case, resource_arn, published, relayed) in rows {
         let (status, body) = waf
             .call_as(
                 &principal.access_key_id,
@@ -678,16 +683,31 @@ async fn the_action_refused_on_is_the_one_the_owning_service_publishes() {
             .await;
         if let Some(action) = published {
             assert_access_denied(case, status, &body);
-            assert_eq!(
-                body["Message"].as_str().unwrap_or_default(),
-                not_authorized(
-                    &principal.arn,
-                    action,
-                    resource_arn,
-                    &no_policy_allows(action)
-                ),
-                "case {case:?}: expected IAM's sentence naming {action}, got {body}"
+            let sentence = not_authorized(
+                &principal.arn,
+                action,
+                resource_arn,
+                &no_policy_allows(action),
             );
+            let message = body["Message"].as_str().unwrap_or_default();
+            // A kind whose owner's answer this service carries is refused in that owner's
+            // own words, relayed (`crate::relayed_owner_refusal`); one whose it does not is
+            // refused in the sentence as it was worded.
+            if *relayed {
+                crate::relayed_owner_refusal::assert_relayed(
+                    case,
+                    message,
+                    &sentence,
+                    crate::relayed_owner_refusal::COGNITO_RELAY_SERVICE,
+                    crate::relayed_owner_refusal::COGNITO_RELAY_STATUS,
+                    crate::relayed_owner_refusal::COGNITO_RELAY_CODE,
+                );
+            } else {
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected IAM's sentence naming {action}, got {body}"
+                );
+            }
         } else {
             assert_eq!(
                 status, 200,

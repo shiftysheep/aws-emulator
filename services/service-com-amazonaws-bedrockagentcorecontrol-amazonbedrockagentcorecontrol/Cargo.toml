@@ -119,6 +119,12 @@ cedar-policy = "4"
 # how deeply the text nests is bounded before the parse
 # (`service_common::yaml_nesting`).
 yaml-rust2 = { version = "0.10", default-features = false }
+# Amazon EC2, whose store OWNS the compute an AgentCore Instances capacity provider runs a
+# runtime session on: the managed instance a session is provisioned is a real instance of the
+# account's own EC2 store, launched and terminated there through that service's own writers
+# (src/state/capacity_provider_session_instances.rs), so `DescribeInstances` answers for it.
+# Only its `state` accessors are used.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -142,7 +148,9 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 service-com-amazonaws-kms-trentservice = { workspace = true }
 # Mounted beside this service in the VPC-placement suite, so the subnets and security
-# groups a create resolves are ones the emulator's own EC2 really holds.
+# groups a create resolves are ones the emulator's own EC2 really holds. It is also a
+# normal dependency of this crate (a capacity provider session's managed instance is
+# launched in its store); this entry only states that the harness mounts it.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # Mounted beside this service in the JWT-authorizer-discovery suite, so the provider an
 # inbound authorizer's `discoveryUrl` names is a user pool the emulator's own identity
@@ -166,6 +174,10 @@ service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda = { workspace = true }
 service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice = { workspace = true }
 service-com-amazonaws-s3vectors-s3vectors = { workspace = true }
+# Mounted beside this service in the gateway-inference suite, so a completion a gateway's
+# inference target forwards is answered by the emulator's own Amazon Bedrock runtime
+# rather than by anything this crate composes.
+service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice = { workspace = true }
 # Generates the credential-provider names the API-key-credential-provider deletion
 # suite drives its idempotence property over, from a seed it reports.
 rand = "0.9"

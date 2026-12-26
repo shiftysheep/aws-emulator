@@ -600,18 +600,26 @@ async fn a_retried_update_carrying_the_same_token_completes_once() {
         );
     }
 
-    // The same token with DIFFERENT input is an error, and changes nothing.
+    // The same token with DIFFERENT input is a conflict with the idempotency record AppFlow
+    // kept for it, and changes nothing.
     let conflicting = call(&router, "/update-flow", &definition(other_tasks.clone(), "update-token-1")).await;
     assert_eq!(
-        conflicting.status, 400,
+        conflicting.status, 409,
         "expected a reused token with different input to be refused, got {} {:?}",
         conflicting.status,
         conflicting.body
     );
     assert_eq!(
-        conflicting.error, "ValidationException",
-        "expected ValidationException for a reused token, got {:?}",
+        conflicting.error, "ConflictException",
+        "expected ConflictException for a reused token, got {:?}",
         conflicting.error
+    );
+    assert_eq!(
+        conflicting.string("message"),
+        "Conflict executing request: The request body hash values of the idempotency record \
+         and the request do not match or the idempotency record has expired.",
+        "expected the idempotency-record conflict sentence, got {:?}",
+        conflicting.get("message")
     );
     let after_conflict = call(&router, "/describe-flow", &json!({ "flowName": flow_name })).await;
     assert_eq!(

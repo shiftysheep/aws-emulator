@@ -437,7 +437,7 @@ async fn a_stop_is_refused_while_another_state_change_is_in_flight() {
         let (status, _, deleted) = delete_router_output(&emulator, &arn).await;
         assert_eq!(
             (status, state_of(&deleted)),
-            (200, mc::ROUTER_OUTPUT_STATE_DELETING),
+            (202, mc::ROUTER_OUTPUT_STATE_DELETING),
             "case {case:?}: the delete reports DELETING, got {status} with {deleted:?}"
         );
         let (status, code, refused) = stop_router_output(&emulator, &arn).await;

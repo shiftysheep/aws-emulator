@@ -3339,6 +3339,16 @@ pub fn package_group_pattern_requirement(pattern: &str) -> Option<std::borrow::C
     }
 }
 
+/// Whether `requirement` is one of those about the identifier's SIZE rather than its SHAPE,
+/// which is what decides where a clause stating it sits among the member's other clauses
+/// (`crate::service::request_validation`): a requirement about the size restates the bound the
+/// model declares and is stated behind it, while one about the shape says what the value IS
+/// and opens the member's clauses.
+#[must_use]
+pub fn package_group_requirement_states_a_length(requirement: &str) -> bool {
+    requirement == package_group_length_requirement()
+}
+
 /// The refusal a caller-supplied `packageGroup` owes when it breaks one of those requirements,
 /// or `None` when it breaks none — for a handler reached because the request satisfied every
 /// constraint the MODEL declares, so this requirement is the only one the envelope states.

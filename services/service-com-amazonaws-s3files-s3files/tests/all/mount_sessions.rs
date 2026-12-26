@@ -5,24 +5,27 @@
 //!
 //! Every case drives the service the way a client does — one restJson1 HTTP request per call,
 //! through the same `MultiServiceRouter` the emulator boots. Amazon EC2 is mounted beside it
-//! on the SAME engine, because every endpoint a session reports belongs to a mount target and
-//! a mount target is placed in a subnet EC2 owns: every zone and address asserted below is
-//! compared against what EC2 itself answers for that subnet, never against a value written
-//! out here.
+//! on the SAME engine, because the Availability Zones of a Region belong to the service that
+//! owns the account's zone inventory: every zone id asserted below is compared against what
+//! EC2 itself reports for the Region, never against a value written out here.
 //!
 //! The rules under test, each stated once and then exercised over a SET of inputs:
 //!
-//! 1. A session reports ONE endpoint per mount target of the file system that serves, carrying
-//!    that mount target's own address and Availability Zone — the very values `GetMountTarget`
-//!    and `ListMountTargets` report — plus the port the protocol answers on and a mount token.
+//! 1. A file system the service reports `available` is mountable: a session over it reports
+//!    one endpoint per Availability Zone of its Region — each with its own IPv4 address, the
+//!    port the protocol answers on, a mount token and the time it was issued — WITHOUT the
+//!    caller creating anything else first, in particular without a mount target. The same
+//!    endpoints are reported by every later session, and no two file systems are given the
+//!    same address.
 //! 2. `preferredAvailabilityZoneId` is a preference, not a filter: it orders the endpoints so
 //!    the preferred zone's come first, the set of endpoints is the same whatever it names, and
-//!    a zone the file system has no endpoint in still answers with the endpoints it has.
+//!    a zone the request names that nothing matches still answers with the endpoints there are.
 //! 3. Every endpoint carries its own mount token, and no two endpoints — in one session or
 //!    across two — are issued the same one.
-//! 4. The endpoints follow the stored state: a file system no mount target serves has no
-//!    session to issue, and that is what a caller is told once its last mount target is
-//!    deleted.
+//! 4. A mount target is no precondition of a session and no source of its endpoints: a file
+//!    system with one reports the same endpoints as one without, and deleting it changes
+//!    nothing. The one state a session is refused in is a file system the service has not
+//!    finished configuring, which is the transient conflict a client retries.
 //! 5. A file system this service does not hold is not found, a value that is neither an id nor
 //!    an ARN is refused, and either form of the id names the same file system.
 //! 6. `EXTERNAL_NETWORK` connections are refused; `AWS_NETWORK` is the origin served.
@@ -34,12 +37,13 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::file_system_lifecycle::{
-    call, created_file_system_id, encoded, file_system_arn_prefix, Answer,
+    call, created_file_system_id, encoded, file_system_arn_prefix, Answer, REGION,
 };
-use crate::mount_targets::{
-    created_mount_target, network, settled_status, Network, SubnetFacts, POLL_INTERVAL,
-    SETTLE_DEADLINE,
-};
+use crate::mount_targets::{created_mount_target, network, settled_status, Network, POLL_INTERVAL, SETTLE_DEADLINE};
+
+/// The sentence a session is refused with while the file system is still being configured —
+/// the one conflict this operation answers, which a client retries until it clears.
+const STILL_CONFIGURING: &str = "The file system is still being configured. Please try again later.";
 
 /// `CreateMountSession` for `label` (an id or an ARN) with `request` as its body.
 async fn create_mount_session(
@@ -52,6 +56,17 @@ async fn create_mount_session(
         "POST",
         &format!("/file-systems/{}/mount-sessions", encoded(label)),
         Some(request),
+    )
+    .await
+}
+
+/// `GetFileSystem`, which is what says whether the service has finished configuring it.
+async fn get_file_system(router: &MultiServiceRouter, file_system_id: &str) -> Answer {
+    call(
+        router,
+        "GET",
+        &format!("/file-systems/{}", encoded(file_system_id)),
+        None,
     )
     .await
 }
@@ -104,44 +119,39 @@ fn endpoints(case: &str, answered: &Answer) -> Vec<Endpoint> {
         .collect()
 }
 
-/// A file system with a mount target in each of `zones` (indexes into the account's subnets),
-/// every one of them waited for until it is no longer `creating`: the set of endpoints a
-/// session is then issued over.
-async fn file_system_with_mount_targets(
-    network: &Network,
-    bucket: &str,
-    zones: &[usize],
-) -> (String, Vec<SubnetFacts>) {
-    let router = &network.router;
-    let file_system_id = created_file_system_id(router, bucket, None).await;
-    let mut placed: Vec<SubnetFacts> = Vec::new();
-    for index in zones {
-        let subnet = network.subnets[*index].clone();
-        let created = created_mount_target(router, &file_system_id, &subnet.subnet_id).await;
-        let mount_target_id = created.text("mountTargetId");
-        let status = settled_status(router, &mount_target_id).await;
-        assert_eq!(
-            status, "available",
-            "setup: mount target {mount_target_id} in {} must become available, got \
-             {status:?}",
-            subnet.subnet_id
-        );
-        placed.push(subnet);
-    }
-    (file_system_id, placed)
+/// The zone IDS the Region has, as EC2 — the owner of the account's zone inventory — reports
+/// them. Every zone a session reports is compared against this set.
+async fn region_zone_ids(network: &Network) -> BTreeSet<String> {
+    let described = network
+        .ec2
+        .describe_availability_zones()
+        .send()
+        .await
+        .expect("EC2 must report the Region's Availability Zones");
+    described
+        .availability_zones()
+        .iter()
+        .filter(|zone| zone.region_name() == Some(REGION))
+        .filter_map(|zone| zone.zone_id().map(str::to_string))
+        .collect()
 }
 
-/// The session `label` is issued, looked for again until it is issued or
-/// [`SETTLE_DEADLINE`] passes: the file system itself has a `creating` -> `available`
-/// transition the clock owes, and only an available file system is mountable, so the
-/// condition is what is waited on rather than a span of time.
-async fn issued_session(router: &MultiServiceRouter, label: &str, request: Value) -> Answer {
+/// A file system of `bucket`, waited for until `GetFileSystem` no longer reports it
+/// `creating`: the state a client mounts from. Nothing sleeps for the transition — the
+/// condition is what is waited on.
+async fn available_file_system(router: &MultiServiceRouter, bucket: &str) -> String {
+    let file_system_id = created_file_system_id(router, bucket, None).await;
     let started = Instant::now();
     loop {
-        let answered = create_mount_session(router, label, request.clone()).await;
-        if answered.status == 200 || started.elapsed() > SETTLE_DEADLINE {
-            return answered;
+        let read = get_file_system(router, &file_system_id).await;
+        let status = read.text("status");
+        if status == "available" {
+            return file_system_id;
         }
+        assert!(
+            status == "creating" && started.elapsed() <= SETTLE_DEADLINE,
+            "setup: file system {file_system_id} must become available, and reported {status:?}"
+        );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
@@ -155,28 +165,53 @@ fn epoch_second_now() -> i64 {
         .unwrap_or_default()
 }
 
-/// Rule 1: every endpoint is one of the file system's own mount targets, member for member.
+/// Rule 1: an available file system is mountable at one endpoint per zone of its Region, with
+/// nothing else created for it.
 ///
-/// The rows differ along how many zones the file system is reachable in — one, two and three
-/// — because that is what the rule generalises over: the endpoint set is the serving mount
-/// targets, whatever their number.
+/// The rows differ along what the rule generalises over: how a file system was set up before
+/// the session was asked for — one created and left alone (the documented flow), one that has
+/// also been given an access point, and one asked for its session by ARN — because none of
+/// that is what the endpoints come from.
 #[tokio::test]
-async fn a_session_reports_one_endpoint_per_serving_mount_target() {
+async fn an_available_file_system_is_mountable_without_a_mount_target() {
     let network = network().await;
     let router = &network.router;
+    let zones = region_zone_ids(&network).await;
+    assert!(
+        zones.len() >= 3,
+        "setup: EC2 must report the Region's zones, got {zones:?}"
+    );
 
-    // (case, which of the account's subnets the file system has a mount target in)
-    let rows: [(&str, &[usize]); 3] = [
-        ("one zone", &[0]),
-        ("two zones", &[0, 1]),
-        ("three zones", &[0, 1, 2]),
+    // (case, whether the session names the file system by its ARN)
+    let rows = [
+        ("a file system created and left alone", false),
+        ("a file system asked for by ARN", true),
     ];
-    for (case, zones) in rows {
-        let bucket = format!("arn:aws:s3:::s3files-session-{}", zones.len());
-        let (file_system_id, placed) =
-            file_system_with_mount_targets(&network, &bucket, zones).await;
+    let mut addresses_seen: BTreeSet<String> = BTreeSet::new();
+    for (index, (case, by_arn)) in rows.into_iter().enumerate() {
+        let file_system_id =
+            available_file_system(router, &format!("arn:aws:s3:::s3files-session-{index}")).await;
+        let label = match by_arn {
+            true => format!("{}{file_system_id}", file_system_arn_prefix()),
+            false => file_system_id.clone(),
+        };
+        // NOTHING else is created for the file system: no mount target, no access point.
+        let listed = call(
+            router,
+            "GET",
+            &format!("/mount-targets?fileSystemId={file_system_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            listed.field("mountTargets").as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: the file system must have no mount target, got {:?}",
+            listed.body
+        );
+
         let before = epoch_second_now();
-        let answered = issued_session(router, &file_system_id, json!({})).await;
+        let answered = create_mount_session(router, &label, json!({})).await;
         assert_eq!(
             answered.status, 200,
             "case {case:?}: expected 200, got {} / {:?}",
@@ -197,70 +232,30 @@ async fn a_session_reports_one_endpoint_per_serving_mount_target() {
         let reported = endpoints(case, &answered);
         assert_eq!(
             reported.len(),
-            placed.len(),
-            "case {case:?}: expected one endpoint per serving mount target, got {reported:?}"
+            zones.len(),
+            "case {case:?}: expected one endpoint per zone of the Region ({zones:?}), got \
+             {reported:?}"
         );
-
-        // What the control plane says about each mount target of this file system, asked
-        // through the reader rather than compared against anything written out here.
-        let listed = call(
-            router,
-            "GET",
-            &format!("/mount-targets?fileSystemId={file_system_id}"),
-            None,
-        )
-        .await;
-        let described = listed
-            .field("mountTargets")
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a mountTargets list"))
-            .clone();
-        let addresses: BTreeSet<String> = described
-            .iter()
-            .map(|row| row["ipv4Address"].as_str().unwrap_or_default().to_string())
-            .collect();
-        let zones_reported: BTreeSet<String> = described
-            .iter()
-            .map(|row| {
-                row["availabilityZoneId"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
-
+        let mut in_this_session: BTreeSet<String> = BTreeSet::new();
         for endpoint in &reported {
             assert!(
-                addresses.contains(&endpoint.ipv4_address),
-                "case {case:?}: endpoint {endpoint:?} must report an address the control \
-                 plane reports for a mount target, which are {addresses:?}"
+                zones.contains(&endpoint.availability_zone_id),
+                "case {case:?}: endpoint {endpoint:?} must stand in a zone of the Region, \
+                 which are {zones:?}"
             );
             assert!(
-                zones_reported.contains(&endpoint.availability_zone_id),
-                "case {case:?}: endpoint {endpoint:?} must report a zone one of the file \
-                 system's mount targets stands in, which are {zones_reported:?}"
+                in_this_session.insert(endpoint.ipv4_address.clone()),
+                "case {case:?}: endpoint {endpoint:?} repeats an address another endpoint of \
+                 the same session reports"
             );
-            // The subnet EC2 placed the mount target in holds the address, so the endpoint is
-            // an address of the caller's own network rather than one composed here.
-            let subnet = placed
-                .iter()
-                .find(|subnet| subnet.availability_zone_id == endpoint.availability_zone_id)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: endpoint {endpoint:?} names a zone outside {placed:?}")
-                });
             assert!(
-                subnet.holds(&endpoint.ipv4_address),
-                "case {case:?}: endpoint {endpoint:?} must lie inside the subnet's block {:?}",
-                subnet.cidr_block
+                endpoint.ipv4_address.parse::<std::net::Ipv4Addr>().is_ok(),
+                "case {case:?}: endpoint {endpoint:?} must report an IPv4 address"
             );
-            // A mount target created without `ipAddressType` is IPV4_ONLY, so it reports no
-            // IPv6 address and neither does its endpoint.
             assert_eq!(
                 endpoint.ipv6_address, None,
-                "case {case:?}: endpoint {endpoint:?} must report no IPv6 address for an \
-                 IPv4-only mount target"
+                "case {case:?}: endpoint {endpoint:?} reports no IPv6 address"
             );
-            // The endpoint the client connects to, and when it was issued.
             assert_eq!(
                 endpoint.port, 2049,
                 "case {case:?}: expected the NFS port 2049, got {}",
@@ -272,8 +267,38 @@ async fn a_session_reports_one_endpoint_per_serving_mount_target() {
                  the call was made in ({before})"
             );
             assert!(
-                !endpoint.mount_token.is_empty(),
-                "case {case:?}: endpoint {endpoint:?} must carry a mount token"
+                (1..=4096).contains(&endpoint.mount_token.len()),
+                "case {case:?}: endpoint {endpoint:?} must carry a mount token of 1..4096 \
+                 characters"
+            );
+        }
+
+        // The endpoints are the file system's own provisioned state, so a second session
+        // reports the same places — and no other file system was given one of its addresses.
+        let again = create_mount_session(router, &label, json!({})).await;
+        let repeated: Vec<(String, String)> = endpoints(case, &again)
+            .into_iter()
+            .map(|endpoint| (endpoint.availability_zone_id, endpoint.ipv4_address))
+            .collect();
+        let first: Vec<(String, String)> = reported
+            .iter()
+            .map(|endpoint| {
+                (
+                    endpoint.availability_zone_id.clone(),
+                    endpoint.ipv4_address.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            repeated, first,
+            "case {case:?}: a second session must report the same endpoints, got {repeated:?}"
+        );
+        // Each row creates its own file system, so no address can be one another file
+        // system's endpoint already holds.
+        for (_, address) in first {
+            assert!(
+                addresses_seen.insert(address.clone()),
+                "case {case:?}: the address {address} was already given to another file system"
             );
         }
     }
@@ -284,14 +309,16 @@ async fn a_session_reports_one_endpoint_per_serving_mount_target() {
 async fn the_zone_preference_orders_the_endpoints_and_never_refuses() {
     let network = network().await;
     let router = &network.router;
-    let (file_system_id, placed) = file_system_with_mount_targets(
-        &network,
-        "arn:aws:s3:::s3files-session-preference",
-        &[0, 1, 2],
-    )
-    .await;
+    let zones = region_zone_ids(&network).await;
+    let file_system_id =
+        available_file_system(router, "arn:aws:s3:::s3files-session-preference").await;
 
-    let unpreferred = issued_session(router, &file_system_id, json!({})).await;
+    let unpreferred = create_mount_session(router, &file_system_id, json!({})).await;
+    assert_eq!(
+        unpreferred.status, 200,
+        "setup: an available file system must be mountable, got {} / {:?}",
+        unpreferred.status, unpreferred.body
+    );
     // The endpoints an unpreferred session reports, as a set and in the order it reported
     // them: a preference re-orders that set, and a preference matching nothing leaves the
     // order as it is.
@@ -302,36 +329,17 @@ async fn the_zone_preference_orders_the_endpoints_and_never_refuses() {
     let baseline: BTreeSet<String> = baseline_order.iter().cloned().collect();
 
     // The rows differ along what the rule generalises over: a preference for each zone the
-    // file system IS reachable in (including the one its first mount target is already in),
-    // a zone of the Region it is reachable in but has no endpoint in, and a zone id no
-    // Region has.
-    let mut rows: Vec<(String, String, bool)> = placed
+    // Region has (so each one gets to be the preferred one), and a zone id no Region has.
+    let mut rows: Vec<(String, String, bool)> = zones
         .iter()
-        .map(|subnet| {
+        .map(|zone| {
             (
-                format!("a zone the file system has an endpoint in: {}", subnet.availability_zone_id),
-                subnet.availability_zone_id.clone(),
+                format!("a zone the file system has an endpoint in: {zone}"),
+                zone.clone(),
                 true,
             )
         })
         .collect();
-    rows.extend(
-        network
-            .subnets
-            .iter()
-            .find(|subnet| {
-                !placed
-                    .iter()
-                    .any(|held| held.availability_zone_id == subnet.availability_zone_id)
-            })
-            .map(|subnet| {
-                (
-                    "a zone of the Region the file system has no endpoint in".to_string(),
-                    subnet.availability_zone_id.clone(),
-                    false,
-                )
-            }),
-    );
     rows.push((
         "a zone id no Region has".to_string(),
         "nowhere-az9".to_string(),
@@ -378,7 +386,8 @@ async fn the_zone_preference_orders_the_endpoints_and_never_refuses() {
             );
         } else {
             // Nothing to prefer: the endpoints the file system has are answered in the order
-            // an unpreferred session reports them, which is the mount targets' own order.
+            // an unpreferred session reports them, which is the order they were provisioned
+            // in.
             let order: Vec<String> = reported
                 .iter()
                 .map(|endpoint| endpoint.ipv4_address.clone())
@@ -397,21 +406,19 @@ async fn the_zone_preference_orders_the_endpoints_and_never_refuses() {
 async fn every_endpoint_is_issued_its_own_mount_token() {
     let network = network().await;
     let router = &network.router;
-    let (file_system_id, _placed) = file_system_with_mount_targets(
-        &network,
-        "arn:aws:s3:::s3files-session-tokens",
-        &[0, 1, 2],
-    )
-    .await;
+    let zones = region_zone_ids(&network).await;
+    let file_system_id =
+        available_file_system(router, "arn:aws:s3:::s3files-session-tokens").await;
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
     // Two sessions over the same file system: a token is issued per endpoint per session, so
     // a repeat never hands back one already given out.
     for round in ["the first session", "the second session"] {
-        let answered = issued_session(router, &file_system_id, json!({})).await;
+        let answered = create_mount_session(router, &file_system_id, json!({})).await;
         let reported = endpoints(round, &answered);
-        assert!(
-            reported.len() >= 3,
+        assert_eq!(
+            reported.len(),
+            zones.len(),
             "case {round:?}: expected an endpoint per zone, got {reported:?}"
         );
         for endpoint in reported {
@@ -424,39 +431,149 @@ async fn every_endpoint_is_issued_its_own_mount_token() {
     }
 }
 
-/// Rules 4, 5 and 6: what a caller is told when there is no session to issue.
+/// Rule 4: a mount target neither enables a session nor sources its endpoints, and the one
+/// refusal is the transient one while the file system is still being configured.
 #[tokio::test]
-async fn a_session_is_refused_when_nothing_serves_or_the_request_is_not_one() {
+async fn a_mount_target_is_no_precondition_and_configuring_is_the_one_conflict() {
     let network = network().await;
     let router = &network.router;
-    let (file_system_id, placed) = file_system_with_mount_targets(
-        &network,
-        "arn:aws:s3:::s3files-session-refusals",
-        &[0],
-    )
-    .await;
-    let served = issued_session(router, &file_system_id, json!({})).await;
+    let file_system_id =
+        available_file_system(router, "arn:aws:s3:::s3files-session-mount-target").await;
+
+    let before = create_mount_session(router, &file_system_id, json!({})).await;
+    let without: Vec<(String, String)> = endpoints("no mount target", &before)
+        .into_iter()
+        .map(|endpoint| (endpoint.availability_zone_id, endpoint.ipv4_address))
+        .collect();
+
+    // The rows differ along what the file system has in the account's network when the
+    // session is asked for: nothing, a mount target EC2 placed in one of its subnets, and
+    // that mount target deleted again.
+    let subnet = network.subnets[0].clone();
+    let created = created_mount_target(router, &file_system_id, &subnet.subnet_id).await;
+    let mount_target_id = created.text("mountTargetId");
+    let status = settled_status(router, &mount_target_id).await;
     assert_eq!(
-        served.status, 200,
-        "setup: the file system must be mountable first, got {} / {:?}",
-        served.status, served.body
+        status, "available",
+        "setup: mount target {mount_target_id} must become available, got {status:?}"
+    );
+    let with = create_mount_session(router, &file_system_id, json!({})).await;
+    assert_eq!(
+        with.status, 200,
+        "case \"with a mount target\": expected 200, got {} / {:?}",
+        with.status, with.body
+    );
+    let with_endpoints: Vec<(String, String)> = endpoints("with a mount target", &with)
+        .into_iter()
+        .map(|endpoint| (endpoint.availability_zone_id, endpoint.ipv4_address))
+        .collect();
+    assert_eq!(
+        with_endpoints, without,
+        "case \"with a mount target\": a mount target is no source of a session's endpoints, \
+         expected {without:?}, got {with_endpoints:?}"
+    );
+    // The mount target reports an address of the caller's subnet; a session reports the
+    // service's own endpoints, so the two sets are disjoint.
+    let mount_target_address = created.text("ipv4Address");
+    assert!(
+        !with_endpoints
+            .iter()
+            .any(|(_, address)| *address == mount_target_address),
+        "case \"with a mount target\": expected the session's endpoints to be the service's \
+         own, got the mount target's address {mount_target_address} among {with_endpoints:?}"
     );
 
-    // Either form of the id names the same file system (rule 5), and the session names the
-    // file system by its id whichever form was asked with.
-    let arn = format!("{}{file_system_id}", file_system_arn_prefix());
-    let by_arn = create_mount_session(router, &arn, json!({})).await;
+    let deleted = call(
+        router,
+        "DELETE",
+        &format!("/mount-targets/{mount_target_id}"),
+        None,
+    )
+    .await;
     assert_eq!(
-        by_arn.status, 200,
-        "case {:?}: expected 200 for the ARN form, got {} / {:?}",
-        arn, by_arn.status, by_arn.body
+        deleted.status, 204,
+        "setup: DeleteMountTarget({mount_target_id}) must succeed, got {} / {:?}",
+        deleted.status, deleted.body
     );
+    let after = create_mount_session(router, &file_system_id, json!({})).await;
     assert_eq!(
-        by_arn.text("fileSystemId"),
-        file_system_id,
-        "case {arn:?}: expected the session to name the file system's id, got {:?}",
-        by_arn.body
+        after.status, 200,
+        "case \"the mount target deleted\": a session does not depend on one, got {} / {:?}",
+        after.status, after.body
     );
+    let after_endpoints: Vec<(String, String)> = endpoints("the mount target deleted", &after)
+        .into_iter()
+        .map(|endpoint| (endpoint.availability_zone_id, endpoint.ipv4_address))
+        .collect();
+    assert_eq!(
+        after_endpoints, without,
+        "case \"the mount target deleted\": expected the same endpoints {without:?}, got \
+         {after_endpoints:?}"
+    );
+
+    // The one refusal: a file system the service has not finished configuring. The session is
+    // asked for before the file system is read back, and a status only ever moves forward, so
+    // a read that still reports `creating` says the session was asked for while it was being
+    // configured.
+    let fresh = created_file_system_id(router, "arn:aws:s3:::s3files-session-fresh", None).await;
+    let configuring = create_mount_session(router, &fresh, json!({})).await;
+    let status_after = get_file_system(router, &fresh).await.text("status");
+    if status_after == "creating" {
+        assert_eq!(
+            configuring.status, 409,
+            "case \"still being configured\": expected 409, got {} / {:?}",
+            configuring.status, configuring.body
+        );
+        assert_eq!(
+            configuring.error_type, "ConflictException",
+            "case \"still being configured\": expected a ConflictException, got {:?}",
+            configuring.body
+        );
+        assert_eq!(
+            configuring.text("message"),
+            STILL_CONFIGURING,
+            "case \"still being configured\": expected the transient sentence, got {:?}",
+            configuring.body
+        );
+        assert_eq!(
+            configuring.text("resourceId"),
+            fresh,
+            "case \"still being configured\": the conflict names the file system, got {:?}",
+            configuring.body
+        );
+        assert_eq!(
+            configuring.text("resourceType"),
+            "FileSystem",
+            "case \"still being configured\": the conflict names the resource type, got {:?}",
+            configuring.body
+        );
+    } else {
+        // The provisioning span had already elapsed, so the file system was available when
+        // the session was asked for: then it is issued.
+        assert_eq!(
+            configuring.status, 200,
+            "case \"configured by then\": an available file system is mountable, got {} / {:?}",
+            configuring.status, configuring.body
+        );
+    }
+    // Whatever the status was then, the file system settles and becomes mountable.
+    let settled = available_file_system(router, "arn:aws:s3:::s3files-session-settled").await;
+    let issued = create_mount_session(router, &settled, json!({})).await;
+    assert_eq!(
+        issued.status, 200,
+        "case \"configured\": expected 200 once the file system is available, got {} / {:?}",
+        issued.status, issued.body
+    );
+}
+
+/// Rules 5 and 6: what a caller is told when the request names no file system of this service
+/// or asks for a connection it does not serve.
+#[tokio::test]
+async fn a_session_is_refused_when_the_request_names_nothing_served() {
+    let network = network().await;
+    let router = &network.router;
+    let file_system_id =
+        available_file_system(router, "arn:aws:s3:::s3files-session-refusals").await;
 
     // Rule 6: the connection the model documents as unsupported, and the one that is served.
     let served_origin = create_mount_session(
@@ -508,64 +625,8 @@ async fn a_session_is_refused_when_nothing_serves_or_the_request_is_not_one() {
         );
     }
 
-    // Rule 4: the last mount target goes, so nothing serves the file system any more.
-    let listed = call(
-        router,
-        "GET",
-        &format!("/mount-targets?fileSystemId={file_system_id}"),
-        None,
-    )
-    .await;
-    let mount_target_id = listed.field("mountTargets")[0]["mountTargetId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected the file system's mount target in {:?}", listed.body))
-        .to_string();
-    let deleted = call(
-        router,
-        "DELETE",
-        &format!("/mount-targets/{mount_target_id}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        deleted.status, 204,
-        "setup: DeleteMountTarget({mount_target_id}) must succeed, got {} / {:?}",
-        deleted.status, deleted.body
-    );
-    let unserved = create_mount_session(router, &file_system_id, json!({})).await;
-    assert_eq!(
-        unserved.status, 409,
-        "case \"no mount target left\": expected 409, got {} / {:?}",
-        unserved.status, unserved.body
-    );
-    assert_eq!(
-        unserved.error_type, "ConflictException",
-        "case \"no mount target left\": expected a ConflictException, got {:?}",
-        unserved.body
-    );
-    assert_eq!(
-        unserved.text("resourceId"),
-        file_system_id,
-        "case \"no mount target left\": the conflict names the file system, got {:?}",
-        unserved.body
-    );
-    assert_eq!(
-        unserved.text("resourceType"),
-        "FileSystem",
-        "case \"no mount target left\": the conflict names the resource type, got {:?}",
-        unserved.body
-    );
-
-    // A file system that never had a mount target is told the same thing.
-    let bare = created_file_system_id(router, "arn:aws:s3:::s3files-session-bare", None).await;
-    let never_served = create_mount_session(router, &bare, json!({})).await;
-    assert_eq!(
-        never_served.status, 409,
-        "case \"no mount target ever\": expected 409, got {} / {:?}",
-        never_served.status, never_served.body
-    );
-
-    // Rule 5: an id this service holds nothing under, and a value that is neither form.
+    // Rule 5: a well-formed id this service holds nothing under is not found — the refusal a
+    // caller reaches whether or not anything else was created for any file system.
     let unknown = format!("fs-{}", "0".repeat(17));
     let not_found = create_mount_session(router, &unknown, json!({})).await;
     assert_eq!(
@@ -578,6 +639,13 @@ async fn a_session_is_refused_when_nothing_serves_or_the_request_is_not_one() {
         "case {unknown:?}: expected a ResourceNotFoundException, got {:?}",
         not_found.body
     );
+    assert_eq!(
+        not_found.text("message"),
+        "File system does not exist.",
+        "case {unknown:?}: expected the file-system not-found sentence, got {:?}",
+        not_found.body
+    );
+    // A value that is neither form of a file system id names no file system at all.
     for malformed in ["fs-not-hex", "fsmt-0123456789abcdef0"] {
         let refused = create_mount_session(router, malformed, json!({})).await;
         assert_eq!(
@@ -591,12 +659,4 @@ async fn a_session_is_refused_when_nothing_serves_or_the_request_is_not_one() {
             refused.body
         );
     }
-
-    // Nothing above moved the zone the surviving placement named: the endpoints a session
-    // reports are read, not consumed.
-    assert_eq!(
-        placed.len(),
-        1,
-        "setup: this case places exactly one mount target, got {placed:?}"
-    );
 }

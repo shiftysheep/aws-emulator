@@ -18,6 +18,13 @@
 //!   `ResourceArnValidationException` and `ErrorMessage` `Unsupported resource
 //!   ARN`, recording and dropping no membership for it, while the rest of the same
 //!   request is applied;
+//! * an ARN that addresses a class the group DOES admit still records no membership
+//!   unless the service that owns that class holds a resource under it: a Capacity
+//!   Reservation ARN is reported in `Failed` under `ResourceGroupsValidationException`
+//!   while Amazon EC2 holds no reservation of it — which here is always, since this
+//!   emulator mounts Resource Groups alone. The positive half of that rule, a
+//!   reservation Amazon EC2 really minted, needs both services and is asserted in
+//!   the router's own `resource_groups_capacity_reservation_membership` suite;
 //! * a membership the group already holds is still removable whatever the
 //!   configuration in effect by then admits, since replacing a configuration
 //!   carries the memberships nowhere;
@@ -41,6 +48,18 @@ const UNSUPPORTED_CODE: &str = "ResourceArnValidationException";
 /// The `FailedResource$ErrorMessage` reported beside [`UNSUPPORTED_CODE`]. Fixed
 /// text for the class: the entry's own `ResourceArn` names the resource.
 const UNSUPPORTED_MESSAGE: &str = "Unsupported resource ARN";
+
+/// The `FailedResource$ErrorCode` a static-membership call reports for an ARN that
+/// ADDRESSES a resource class but names no resource of it. Fixed text for that
+/// class, which is a different failure from [`UNSUPPORTED_CODE`]: the group holds
+/// the class, and the account holds no such resource.
+const VALIDATION_CODE: &str = "ResourceGroupsValidationException";
+
+/// The CloudFormation-style type of an Amazon EC2 Capacity Reservation — the one
+/// class of this table whose EXISTENCE this service resolves, by asking the service
+/// that owns reservations. This emulator mounts Resource Groups alone, so that
+/// service holds no reservation here and no ARN of the table names one.
+const CAPACITY_RESERVATION: &str = "AWS::EC2::CapacityReservation";
 
 /// The service-configuration parameter that names the resource types a group's
 /// members may have — "the types of resources that you can add to this group" in
@@ -226,6 +245,17 @@ fn unsupported(resource_arn: &str) -> (String, String, String) {
     )
 }
 
+/// The one `Failed` report expected for a Capacity Reservation ARN the account
+/// holds no reservation under: the fixed wording of that class around the ARN the
+/// request carried.
+fn unheld_reservation(resource_arn: &str) -> (String, String, String) {
+    (
+        resource_arn.to_string(),
+        VALIDATION_CODE.to_string(),
+        format!("Capacity Reservation ARN '{resource_arn}' is not valid"),
+    )
+}
+
 /// Create `name` with `configuration`.
 async fn created_with(emulator: &Emulator, name: &str, configuration: &Value) {
     emulator
@@ -262,7 +292,11 @@ async fn group_resources_admits_only_the_resource_types_the_configuration_names(
             let admits = group
                 .admitted
                 .is_none_or(|types| types.contains(&resource_type));
-            let expected_members = if admits {
+            // A Capacity Reservation ARN names a reservation only while the service
+            // that owns reservations holds one under it; nothing holds one here, so
+            // a group that admits the class still records no membership for it.
+            let names_a_resource = resource_type != CAPACITY_RESERVATION;
+            let expected_members = if admits && names_a_resource {
                 vec![resource_arn.to_string()]
             } else {
                 Vec::new()
@@ -272,10 +306,10 @@ async fn group_resources_admits_only_the_resource_types_the_configuration_names(
                 expected_members,
                 "case {case:?}: expected Succeeded to be {expected_members:?}, got {answered}",
             );
-            let expected_failed = if admits {
-                Vec::new()
-            } else {
-                vec![unsupported(resource_arn)]
+            let expected_failed = match (admits, names_a_resource) {
+                (true, true) => Vec::new(),
+                (true, false) => vec![unheld_reservation(resource_arn)],
+                (false, _) => vec![unsupported(resource_arn)],
             };
             assert_eq!(
                 failed_reports(&case, &answered),
@@ -335,19 +369,26 @@ async fn a_request_is_applied_to_the_resources_the_group_supports_and_reports_th
         .await;
     assert_eq!(
         succeeded(case, &answered),
-        sorted([host, reservation]),
+        sorted([host]),
         "case {case:?}: expected the supported resources in Succeeded, got {answered}",
     );
+    // Two failure classes in one answer: the resources whose TYPE this group does
+    // not admit, and the Capacity Reservation the account holds none of — each in
+    // the order the request named them.
     assert_eq!(
         failed_reports(case, &answered),
-        vec![unsupported(queue), unsupported(bucket)],
-        "case {case:?}: expected one report per unsupported resource, in request order, \
-         got {answered}",
+        vec![
+            unsupported(queue),
+            unsupported(bucket),
+            unheld_reservation(reservation),
+        ],
+        "case {case:?}: expected one report per resource the group cannot hold, in \
+         request order, got {answered}",
     );
     let stored = listed_members(&emulator, case, name).await;
     assert_eq!(
         stored,
-        sorted([host, reservation]),
+        sorted([host]),
         "case {case:?}: expected only the supported resources to be recorded, got {stored:?}",
     );
 
@@ -364,14 +405,18 @@ async fn a_request_is_applied_to_the_resources_the_group_supports_and_reports_th
         .await;
     assert_eq!(
         succeeded(case, &answered),
-        sorted([host, reservation]),
+        sorted([host]),
         "case {case:?}: expected the memberships this call dropped in Succeeded, got {answered}",
     );
     assert_eq!(
         failed_reports(case, &answered),
-        vec![unsupported(bucket), unsupported(queue)],
-        "case {case:?}: expected one report per unsupported resource, in request order, \
-         got {answered}",
+        vec![
+            unsupported(bucket),
+            unheld_reservation(reservation),
+            unsupported(queue),
+        ],
+        "case {case:?}: expected one report per resource the group cannot hold, in \
+         request order, got {answered}",
     );
     let stored = listed_members(&emulator, case, name).await;
     assert!(

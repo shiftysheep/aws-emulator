@@ -183,45 +183,57 @@ async fn a_usage_profile_walk_resumes_after_its_cursor_against_the_current_store
 /// A page that lands past the end of the listing is an EMPTY page, not a refusal and not a
 /// missing member, and it ends the walk: nothing remains after it, so it reports no token.
 ///
-/// The rows differ along how far past the end the cursor lands and how much the store holds:
-/// the last stored name, a name sorting after every stored name of a four-profile listing, a
-/// name sorting after the only stored name, and an account holding no profile at all.
+/// The cursor such a page is asked from is one the listing ISSUED — a token is an opaque
+/// handle this store minted for one position, so the only way to ask from the end of a listing
+/// is to walk to it. The rows differ along how much the store holds and how far the walk got.
 #[tokio::test]
 async fn a_usage_profile_page_past_the_end_of_the_listing_is_empty_and_final() {
-    // (case, profiles to store, the cursor to ask from)
-    let cases: Vec<(&str, Vec<&str>, &str)> = vec![
+    // (case, profiles to store, the page size the walk is taken with)
+    let cases: Vec<(&str, Vec<&str>, i32)> = vec![
+        ("the walk stops on the last stored profile", SEEDED.to_vec(), 1),
         (
-            "the cursor names the last stored profile",
+            "a page exactly as wide as the listing",
             SEEDED.to_vec(),
-            "delta-profile",
+            SEEDED.len() as i32 - 1,
         ),
-        (
-            "the cursor sorts after every stored profile",
-            SEEDED.to_vec(),
-            "zeta-profile",
-        ),
-        (
-            "the cursor sorts after the only stored profile",
-            vec!["alpha-profile"],
-            "bravo-profile",
-        ),
-        (
-            "the account holds no profile at all",
-            vec![],
-            "alpha-profile",
-        ),
+        ("the only stored profile", vec!["alpha-profile"], 1),
     ];
 
-    for (case, stored, cursor) in cases {
+    for (case, stored, page_size) in cases {
         let router = emulator();
         for name in &stored {
             given_usage_profile(&router, name, None).await;
         }
 
+        // Walk to the LAST page that still reports a token: the position it names is the one
+        // past which nothing remains.
+        let mut cursor: Option<String> = None;
+        let mut last_token: Option<String> = None;
+        loop {
+            let (_, token) = page_of(&router, Some(page_size), cursor.as_deref()).await;
+            match token {
+                Some(token) => {
+                    last_token = Some(token.clone());
+                    cursor = Some(token);
+                }
+                None => break,
+            }
+        }
+        let Some(token) = last_token else {
+            // A listing whose whole set fits one page issues no token at all, which is the
+            // same statement that nothing remains.
+            continue;
+        };
+
+        // Everything the token named has since been deleted, so the page it continues is past
+        // the end of the listing.
+        for name in &stored {
+            delete_usage_profile(&router, name).await;
+        }
         let (status, page) = call(
             &router,
             "ListUsageProfiles",
-            &json!({ "NextToken": cursor }),
+            &json!({ "NextToken": token }),
         )
         .await;
         assert_eq!(
@@ -231,7 +243,7 @@ async fn a_usage_profile_page_past_the_end_of_the_listing_is_empty_and_final() {
         assert_eq!(
             names_in(&page, "Profiles"),
             Vec::<String>::new(),
-            "case {case}: nothing is stored after {cursor:?}, so the page must be empty, got \
+            "case {case}: nothing is stored after that position, so the page must be empty, got \
              {page}"
         );
         assert_eq!(
@@ -251,7 +263,7 @@ async fn a_usage_profile_page_past_the_end_of_the_listing_is_empty_and_final() {
 ///
 /// The rows differ along how the page size relates to the stored count: equal to it, one
 /// below it, the smallest page the model admits against one stored profile, the same smallest
-/// page against two, and the largest page the model admits, which is past the stored count.
+/// page against two, and the largest page the SERVICE serves, which is past the stored count.
 #[tokio::test]
 async fn a_usage_profile_page_reports_a_token_only_while_profiles_remain() {
     // (case, number of profiles stored, page size, the names the first page reports, whether
@@ -261,7 +273,7 @@ async fn a_usage_profile_page_reports_a_token_only_while_profiles_remain() {
         ("the page stops one short of the end", 4, 3, 3, true),
         ("the smallest page the model admits", 1, 1, 1, false),
         ("the smallest page over two profiles", 2, 1, 1, true),
-        ("the largest page the model admits", 4, 200, 4, false),
+        ("the largest page the service serves", 4, 25, 4, false),
     ];
 
     for (case, stored, page_size, expected_len, expects_token) in cases {

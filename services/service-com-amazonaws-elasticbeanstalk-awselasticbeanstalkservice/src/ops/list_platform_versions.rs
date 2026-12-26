@@ -223,6 +223,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|version| terms.iter().all(|term| term.matches(version)))
             .collect();
 
+        // What a caller may LIST is what IAM lets it act on. A listing addresses no
+        // single platform version: it asks for the WHOLE collection of them in this
+        // Region, so that collection is the resource the action is decided against —
+        // and a caller whose grant covers only some platform ARNs is not allowed the
+        // action on the collection, so the listing reports nothing rather than the
+        // catalog. A caller the gate does not bound (the account's own credential) is
+        // allowed it, which is how an unscoped client still reads the catalog.
+        let gate = crate::service::authorization::Gate::new(&*self.engine, ctx);
+        let conditions = crate::service::authorization::RequestConditions::new();
+        let matching: Vec<ListedPlatformVersion> = match gate.permits_operation(
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::every_platform_version_resource(&region),
+            &conditions,
+        ) {
+            true => matching,
+            false => Vec::new(),
+        };
+
         // The page boundary is the ARN of the first platform version of the
         // next page — stable under the order above, and the only value in a
         // summary that identifies one version.

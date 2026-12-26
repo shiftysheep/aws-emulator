@@ -6,14 +6,16 @@
 //! RULE: a vended token is the issuer's signed STATEMENT about the identity it was minted
 //! for, so the claims it carries are exactly the ones this issuer asserts and no others:
 //! `iss` (the service's own issuer), `aud` (the identity pool), `sub` (the identity), `amr`
-//! (what authenticated it) and the validity window `iat`/`exp`. Nothing is added beside
+//! (what authenticated it), the validity window `iat`/`exp`, and — for an issue that carries
+//! principal tags — the tags claim those tags travel in. Nothing is added beside
 //! them — in particular no per-CALL identifier (RFC 7519 §4.1.7's `jti`), because the token
 //! is distinguished by what it asserts and not by a discriminator minted next to it. Two
 //! consequences, both asserted below:
 //!
 //! * the claim NAMES of a vended token are that set exactly, whichever operation minted it,
-//!   whatever the request named beside the identity (a longer `Logins` map, a `TokenDuration`,
-//!   `PrincipalTags`) and whichever Region's key signed it; and
+//!   whatever the request named beside the identity (a longer `Logins` map, a `TokenDuration`)
+//!   and whichever Region's key signed it — with the tags claim present exactly for an issue
+//!   that asked for `PrincipalTags`; and
 //! * two issuances for one identity are the SAME token exactly while they state the same
 //!   window, and differ exactly when the window has moved — an issuance carries no value that
 //!   makes it distinct from another statement of the same claims.
@@ -37,6 +39,11 @@ use crate::identity_pool_flow::Emulator;
 /// `amr` authentication-methods reference. Spelled out here, sorted, so the wire-visible set
 /// is pinned by the test rather than read back out of the code under test.
 const CLAIM_NAMES: &[&str] = &["amr", "aud", "exp", "iat", "iss"];
+
+/// The claim the PRINCIPAL TAGS of an issue travel in, which a token minted for a call that
+/// asked for none does not carry at all. The AWS-namespaced name, spelled out for the same
+/// reason.
+const TAGS_CLAIM: &str = "https://aws.amazon.com/tags";
 
 /// The subject claim, kept out of [`CLAIM_NAMES`] only so a row can assert it names the
 /// identity the call was answered for.
@@ -232,12 +239,12 @@ async fn a_vended_token_states_the_issuers_claims_and_no_other_member() {
         ),
     ];
 
-    let mut expected_names: Vec<String> = CLAIM_NAMES
+    let mut registered_names: Vec<String> = CLAIM_NAMES
         .iter()
         .map(|name| (*name).to_string())
         .chain([SUBJECT_CLAIM.to_string()])
         .collect();
-    expected_names.sort();
+    registered_names.sort();
 
     for (index, (region, mint)) in rows.into_iter().enumerate() {
         let case = format!("{mint:?} in {region}");
@@ -249,6 +256,19 @@ async fn a_vended_token_states_the_issuers_claims_and_no_other_member() {
         let (header, claims) = jws_header_and_claims(&case, &token);
         assert_signed_header(&case, &header);
 
+        // The tags claim is carried by exactly the issue that asked for principal tags, and by
+        // no other.
+        let mut expected_names = registered_names.clone();
+        if matches!(
+            mint,
+            Mint::Developer {
+                principal_tags: true,
+                ..
+            }
+        ) {
+            expected_names.push(TAGS_CLAIM.to_string());
+            expected_names.sort();
+        }
         assert_eq!(
             claim_names(&case, &claims),
             expected_names,

@@ -24,7 +24,10 @@
 //!   the call conflicts with the state it stands in (409 `ConflictException`);
 //! * a resource's whole tag set stays inside the per-resource user-tag quota, so a merge
 //!   that would leave it holding more tags than that quota admits is refused (400
-//!   `ValidationException`) and stores NOTHING of it.
+//!   `ValidationException`) and stores NOTHING of it;
+//! * a removal request outside one of the bounds its key list publishes is refused WHOLE, so
+//!   the resource keeps every tag it held — including the keys that request named which were
+//!   inside every bound — and one inside all of them removes exactly the keys it names.
 //!
 //! What a resource HOLDS is read back through both operations that report it — the tagging
 //! surface's own `ListTags` and the resource's `GetAppliance` — so a set this suite asserts
@@ -908,5 +911,147 @@ async fn the_user_tag_quota_bounds_the_set_a_resource_would_end_up_holding() {
                 "case {case:?}: a refused call must store nothing, got {reported:?}"
             );
         }
+    }
+}
+
+/// How many keys one `TagKeys` list carries, as `TagKeyList`'s own `@length(max: 200)`
+/// publishes it (`smithy_query(query="shape",shape="TagKeyList")`).
+const MAX_TAG_KEYS: usize = 200;
+
+/// The most characters one tag key carries, as the list's element target `TagKey` publishes it
+/// (`@length(min: 1, max: 128)`, `smithy_query(query="shape",shape="TagKey")`).
+const MAX_TAG_KEY_LENGTH: usize = 128;
+
+#[tokio::test]
+async fn an_untag_outside_the_modelled_bounds_removes_no_tag() {
+    // RULE: a removal request held outside one of the bounds `TagKeys` publishes is refused
+    // WHOLE — the resource keeps every tag it held, including the keys that request named
+    // which were inside every bound — and one inside all of them is accepted and removes
+    // exactly the keys it names. The rows differ along what those bounds generalise over: how
+    // many keys the list carries, how long one key is, and which characters it carries, each
+    // at its published bound and one past it.
+    //
+    // The TEXT each refusal carries is `tests/all/boundary_refusal_wording.rs`'s rule, and the
+    // requirement set a key is held to is shared with it, so one sentence is stated once.
+    use crate::boundary_refusal_wording::TAG_KEY_REQUIREMENTS;
+
+    let held = tags(&[
+        ("Application", "backup"),
+        ("CostCentre", "4711"),
+        ("Environment", "staging"),
+        ("Owner", "platform"),
+        // Every character class the key charset admits, so a row can remove one.
+        ("team:a/b=c+d-e@f.g h_1", "every admitted class"),
+    ]);
+
+    // `TagKeyList` is `@uniqueItems`, so every generated key is distinct: one key the resource
+    // holds beside as many absent ones as the list still admits, and that list plus one.
+    let at_the_list_bound: Vec<String> = ::std::iter::once("Owner".to_string())
+        .chain((1..MAX_TAG_KEYS).map(|index| format!("absent-{index}")))
+        .collect();
+    let past_the_list_bound: Vec<String> = at_the_list_bound
+        .iter()
+        .cloned()
+        .chain(::std::iter::once(format!("absent-{MAX_TAG_KEYS}")))
+        .collect();
+
+    let list_length_refusal = format!(
+        "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: Member \
+         must have length less than or equal to {MAX_TAG_KEYS}"
+    );
+    let element_refusal = format!(
+        "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+         {TAG_KEY_REQUIREMENTS}"
+    );
+
+    // (case, the keys the call names, the sentence it is refused with, or None when accepted).
+    let rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
+        (
+            "as many keys as the list admits",
+            at_the_list_bound,
+            None,
+        ),
+        (
+            "one key more than the list admits",
+            past_the_list_bound,
+            Some(list_length_refusal),
+        ),
+        (
+            "a key at the length maximum, beside a held one",
+            vec!["k".repeat(MAX_TAG_KEY_LENGTH), "Owner".to_string()],
+            None,
+        ),
+        (
+            "a key one past the length maximum, beside a held one",
+            vec!["k".repeat(MAX_TAG_KEY_LENGTH + 1), "Owner".to_string()],
+            Some(element_refusal.clone()),
+        ),
+        (
+            "an empty key, one short of the length minimum, beside a held one",
+            vec![String::new(), "Owner".to_string()],
+            Some(element_refusal.clone()),
+        ),
+        (
+            "a key outside the admitted charset, beside a held one",
+            vec!["cost#centre".to_string(), "Owner".to_string()],
+            Some(element_refusal),
+        ),
+        (
+            "a key of every character class the charset admits",
+            vec!["team:a/b=c+d-e@f.g h_1".to_string()],
+            None,
+        ),
+    ];
+
+    for (case, named, refusal) in rows {
+        // A fresh emulator per row, so no row is measured against another's resource.
+        let emulator = Emulator::new();
+        let arn = emulator.create_appliance(case).await;
+        emulator.tag_ok(case, &arn, &held).await;
+
+        let keys: Vec<&str> = named.iter().map(String::as_str).collect();
+        let answer = emulator.untag(&arn, &keys).await;
+
+        let expected: TagSet = match &refusal {
+            Some(message) => {
+                answer.expect_status(case, 400);
+                assert_eq!(
+                    answer.error_code(),
+                    "ValidationException",
+                    "case {case:?}: got {}",
+                    answer.document
+                );
+                assert_eq!(
+                    answer.message(),
+                    *message,
+                    "case {case:?}: expected {message:?}, got {:?}",
+                    answer.message()
+                );
+                // The refusal is of the WHOLE request: not one of the keys it named goes,
+                // however well formed that key was on its own.
+                held.clone()
+            }
+            None => {
+                answer.expect_status(case, 200);
+                held.iter()
+                    .filter(|(key, _)| !named.contains(key))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            }
+        };
+
+        let reported = emulator.tags_held(case, &arn).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the stored set {expected:?}, got {reported:?}"
+        );
+
+        // And the set is PERSISTED: a read after the clock has moved on reports the same one.
+        emulator.settle();
+        let later = emulator.tags_held(case, &arn).await;
+        assert_eq!(
+            later, expected,
+            "case {case:?}: expected the stored set {expected:?} on a later read, got {later:?}"
+        );
     }
 }

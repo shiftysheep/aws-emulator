@@ -145,34 +145,12 @@ async fn seed_domain_name(
     );
 }
 
-/// Create one HTTP api with one stage and answer `(ApiId, StageName)` — the reference a rule's
-/// `invokeApi` action names.
+/// Create one REST api of API Gateway's other control plane with one stage and answer
+/// `(RestApiId, StageName)` — the reference a rule's `invokeApi` action names, since a matched
+/// request is routed to a REST api alone.
 async fn seed_api(emulator: &MultiServiceRouter, name: &str) -> (String, String) {
-    let (status, body) = call(
-        emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": name, "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding api {name:?}: expected 201 from CreateApi, got {status} {body}"
-    );
-    let api_id = as_str(&body, "apiId");
     let stage = "prod".to_string();
-    let (status, created) = call(
-        emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/stages"),
-        Some(json!({ "stageName": stage })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding stage {stage:?} of api {name:?}: expected 201 from CreateStage, \
-         got {status} {created}"
-    );
+    let api_id = crate::api_lifecycle::routing_rule_target_api(emulator, name, &[&stage]).await;
     (api_id, stage)
 }
 

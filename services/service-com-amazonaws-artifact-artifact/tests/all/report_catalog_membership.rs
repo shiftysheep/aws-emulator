@@ -63,6 +63,7 @@ const SERIES: &[(&str, Class)] = &[
     ("SOC 1", Class::Programme),
     ("SOC 2", Class::Programme),
     ("PCI DSS", Class::Programme),
+    ("ISO", Class::Programme),
 ];
 
 /// Which class of the published inventory a series belongs to.

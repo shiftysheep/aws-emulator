@@ -119,14 +119,25 @@ impl<Eng: Send + Sync + 'static> RequestPipeline<Eng> {
         key: &str,
         body: &dyn ServerHttpProtocol,
         req: &RtRequest,
+        ctx: &OperationContext<'_>,
     ) -> Option<&'pipeline dyn ErasedOperation> {
         // A request the model's own tag contract refuses is claimed so that the refusal
         // is stated in the class the tagging front end of this API states its own in —
-        // which, for the entry-count ceiling of a `tags` map, is every operation that
-        // carries one, and is why this layer runs BEFORE the precedence layer: the
-        // count is the request's own, so it is answered ahead of the cluster that
-        // layer would resolve (see [`tag_contract`]).
-        if tag_contract::refusal_for(key, body, req).is_some() {
+        // which, for the rules that front end decides about a `tags` map alone, is every
+        // operation that carries one, and is why this layer runs BEFORE the precedence
+        // layer: those rules are the request's own, so they are answered ahead of the
+        // cluster that layer would resolve (see [`tag_contract`]). Whether the reserved
+        // tag namespace is open to this request is a fact about WHO is calling, which is
+        // read off the request the same way every other caller fact is
+        // ([`tag_contract::system_tags_permitted`]).
+        if tag_contract::refusal_for(
+            key,
+            body,
+            req,
+            tag_contract::system_tags_permitted(ctx.parts()),
+        )
+        .is_some()
+        {
             return Some(&self.refused_tag_request as &dyn ErasedOperation);
         }
         // A request sent to an operation that answers its own addressing (the
@@ -182,7 +193,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
                     Some(key) => {
                         match self.authorization_refusal(key, body, req, ctx, definition) {
                             Some(response) => Ok(response),
-                            None => match self.contract(key, body, req) {
+                            None => match self.contract(key, body, req, ctx) {
                                 Some(operation) => Err(operation),
                                 // A page size outside its published bounds on one of the
                                 // reads that state their own sentence for it, which only a

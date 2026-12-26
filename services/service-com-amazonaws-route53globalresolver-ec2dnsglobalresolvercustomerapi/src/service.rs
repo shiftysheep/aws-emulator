@@ -128,11 +128,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     list_access_sources: access_source_listing::ListAccessSourcesFromQuery<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             deny_unnamed_resource: resource_arn_authorization::DenyUnnamedResource,
@@ -155,7 +155,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
@@ -191,11 +191,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         let key = self.entry.protocol().routing_key(req).ok()?;
         if key
-            == core_network_endpoint_listing::ListCoreNetworkEndpointsFromQuery::<Eng>::routing_key()
+            == core_network_endpoint_listing::ListCoreNetworkEndpointsFromQuery::<
+                ::engine::InMemoryEngine,
+            >::routing_key()
         {
             return Some(&self.list_core_network_endpoints as &dyn ErasedOperation);
         }
-        (key == access_source_listing::ListAccessSourcesFromQuery::<Eng>::routing_key())
+        (key
+            == access_source_listing::ListAccessSourcesFromQuery::<::engine::InMemoryEngine>::routing_key())
             .then_some(&self.list_access_sources as &dyn ErasedOperation)
     }
 

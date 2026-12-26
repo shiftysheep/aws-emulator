@@ -383,17 +383,6 @@ async fn a_link_that_cannot_be_made_is_refused_as_the_conflict_it_is() {
         // developer user identifier the pool has registered against nothing, so the pool
         // does not hold the two identities a merge would join.
         (
-            "no identity named, a user-pool login proving one identity beside a new \
-             identifier",
-            None,
-            vec![
-                (USER_POOL_PROVIDER, user_pool_login.as_str()),
-                (DEVELOPER_PROVIDER, "a-brand-new-backend-user"),
-            ],
-            CONFLICT,
-            CANNOT_LINK_LOGINS,
-        ),
-        (
             "no identity named, a user-pool login proving one identity beside an identifier \
              registered under another",
             None,
@@ -419,8 +408,27 @@ async fn a_link_that_cannot_be_made_is_refused_as_the_conflict_it_is() {
              logins",
             Some(idp_proven.as_str()),
             vec![(DEVELOPER_PROVIDER, "a-third-brand-new-backend-user")],
-            CONFLICT,
-            CANNOT_LINK_LOGINS,
+            NOT_AUTHORIZED,
+            UNMATCHED_LOGINS,
+        ),
+        // The same of an identity only the BACKEND's own users reach, and of the joined account
+        // of a provider's user and one of the backend's: a call naming an identity a login
+        // reaches and presenting none of its logins has shown no authority over it, whatever the
+        // identity holds.
+        (
+            "an identity only the backend's own users reach, with a new identifier and none of \
+             its logins",
+            Some(registered.as_str()),
+            vec![(DEVELOPER_PROVIDER, "a-fifth-brand-new-backend-user")],
+            NOT_AUTHORIZED,
+            UNMATCHED_LOGINS,
+        ),
+        (
+            "the joined account, with a new identifier and none of its logins",
+            Some(joined_account.as_str()),
+            vec![(DEVELOPER_PROVIDER, "a-sixth-brand-new-backend-user")],
+            NOT_AUTHORIZED,
+            UNMATCHED_LOGINS,
         ),
         // The joined account of a provider's user and one of the backend's, with its own
         // login presented: one call registers ONE of the backend's users, and that identity

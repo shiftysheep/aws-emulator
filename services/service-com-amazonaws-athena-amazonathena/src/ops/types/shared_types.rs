@@ -56,27 +56,9 @@ pub struct PreparedStatement {
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#QueryExecution")]
-#[derive(Debug, Clone, Default)]
-pub struct QueryExecution {
-    pub query_execution_id: Option<String>,
-    pub query: Option<String>,
-    pub statement_type: Option<String>,
-    pub managed_query_results_configuration: Option<ManagedQueryResultsConfiguration>,
-    pub result_configuration: Option<ResultConfiguration>,
-    pub result_reuse_configuration: Option<ResultReuseConfiguration>,
-    pub query_execution_context: Option<QueryExecutionContext>,
-    pub status: Option<QueryExecutionStatus>,
-    pub statistics: Option<QueryExecutionStatistics>,
-    pub work_group: Option<String>,
-    pub engine_version: Option<EngineVersion>,
-    pub execution_parameters: Option<Vec<String>>,
-    pub substatement_type: Option<String>,
-    pub query_results_s3_access_grants_configuration: Option<QueryResultsS3AccessGrantsConfiguration>,
-    pub engine_configuration: Option<EngineConfiguration>,
-    pub compatibility_result: Option<CompatibilityResult>,
-    pub compatibility_context: Option<CompatibilityContext>,
-}
+// `QueryExecution` is declared in `types::query_execution_wire` rather than here: the wire
+// carries a member on it that the on-disk model does not declare, so it cannot be rendered
+// through the derive. See that module's own note.
 
 // `ManagedQueryResultsConfiguration` is declared in `types::managed_query_results_wire`
 // rather than here: the wire carries a member on it that the on-disk model does not

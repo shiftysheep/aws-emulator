@@ -209,7 +209,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::attribute_refusal_spelling(&key),
                 )));
             }
-            if let Err(refusal) =
+            if key == crate::state::STICKINESS_TYPE {
+                // The sticky-session kind is judged against the set this group's own FAMILY
+                // admits rather than against the whole value set the catalog states for the
+                // attribute, and the refusal is the one that family earns
+                // ([`crate::state::check_stickiness_type`], which subsumes the domain check for
+                // this key).
+                if let Err(refusal) = crate::state::check_stickiness_type(
+                    group.family(),
+                    group.protocol.as_deref(),
+                    &value,
+                ) {
+                    return Err(refuse(refusal));
+                }
+            } else if let Err(refusal) =
                 spec.domain
                     .check(crate::state::AttributeOwner::TargetGroup, &key, &value)
             {
@@ -219,19 +232,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // under the code this API answers an input it cannot accept with, in the
                 // words it refuses that class of value with.
                 return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
-            }
-            // And a value every target group admits ON ITS OWN may still be one no group of
-            // THIS family can carry: `stickiness.type` brackets each of its values to one
-            // family, which the value set cannot express
-            // ([`crate::state::check_stickiness_type`]). That is a combination rather than a
-            // bad value, so it answers under the modelled refusal.
-            if key == crate::state::STICKINESS_TYPE {
-                crate::state::check_stickiness_type(
-                    group.family(),
-                    group.protocol.as_deref(),
-                    &value,
-                )
-                .map_err(invalid_configuration)?;
             }
             writes.push((key, value));
         }
@@ -250,13 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|(_, value)| value.clone())
                 .or_else(|| group.effective_attribute(key))
         };
-        crate::state::check_target_group_attribute_combination(
-            written_or_carried(crate::state::LOAD_BALANCING_ALGORITHM).as_deref(),
-            written_or_carried(crate::state::SLOW_START_DURATION).as_deref(),
-            written_or_carried(crate::state::ANOMALY_MITIGATION).as_deref(),
-            written_or_carried(crate::state::STICKINESS_ENABLED).as_deref(),
-        )
-        .map_err(invalid_configuration)?;
+        crate::state::check_target_group_attribute_combination(&written_or_carried)
+            .map_err(refuse)?;
 
         for (key, value) in &writes {
             group.attributes.insert(key.clone(), value.clone());

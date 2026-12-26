@@ -294,10 +294,10 @@ pub(super) fn expected_satisfied(
 /// every write that carries the map: `Expected` is the member a write states its CONDITION
 /// through, and the envelope follows that member. A refusal about the EXPECTATION it states
 /// (`Value` beside `Exists`, the two members an entry expects an attribute to exist and to hold
-/// something through) is a refusal of the parameter's SEMANTICS and is counted in that very
-/// envelope too, on every write that carries the map: `Expected` is one member, so one
-/// defective entry of it is one counted violation whichever write handed it over. The same
-/// clauses, raised by the same checks about the legacy filter of a READ, are stated bare
+/// something through) is a refusal of the parameter's SEMANTICS and is stated BARE on every
+/// surface, write and read alike: it reports no member the model constrains, so there is
+/// nothing for that envelope to count. The same clauses, raised by the same checks about the
+/// legacy filter of a READ, are stated bare
 /// ([`legacy_parameter_refusal`]). The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
@@ -367,9 +367,14 @@ pub(super) fn expected_entry_satisfied(
     }
     // What the entry EXPECTS, read off the two members an expectation is stated through. These
     // are refusals of the parameter's SEMANTICS rather than of a modelled constraint on a
-    // member, and they are counted in the same envelope every other clause about this map is
-    // ([`legacy_parameter_refusal`] words the sentence, which is the same on every write).
-    let expectation_refusal = shape_refusal;
+    // member, so they are stated BARE, outside the `<N> validation error(s) detected: `
+    // envelope: that envelope counts what the request VALIDATOR found about the members the
+    // model constrains, and an `Expected` entry that states an expectation this service cannot
+    // check breaks no modelled constraint ([`legacy_parameter_refusal`] words the sentence,
+    // which is the same on every write). The refusals about the COMPARISON an entry names, and
+    // about the member PAIRS it may not state together, keep the envelope the checks above
+    // give them.
+    let expectation_refusal = legacy_parameter_refusal;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
         // — the attribute must be there AND match.

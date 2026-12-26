@@ -995,6 +995,232 @@ async fn the_unauthenticated_identity_flow_is_not_judged_on_iam_policies() {
     );
 }
 
+/// The ARN of a policy AWS PUBLISHES whose document this emulator does not carry: the
+/// catalog of AWS-managed policies this tree holds names the entry and holds no text for it
+/// (`iam::AWS_MANAGED_POLICIES`), so a principal holding it carries a grant this emulator
+/// cannot read — the one attachment the decision cannot be taken against.
+const UNREADABLE_ATTACHMENT_ARN: &str = "arn:aws:iam::aws:policy/AmazonCognitoPowerUser";
+
+/// A document that only DENIES `action` on `resource`, with no `Allow` of its own.
+fn deny_on(action: &str, resource: &str) -> String {
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Deny\",\
+         \"Action\":\"{action}\",\"Resource\":\"{resource}\"}}]}}"
+    )
+}
+
+/// RULE: the `@optionalAuth` identity flow is the credential exchange a client performs
+/// BEFORE it holds any AWS credential, so it is not judged on the identity-based policies of
+/// whatever credential happened to sign it — a caller whose policies EXPLICITLY deny this
+/// service's actions is served exactly as an unsigned guest is.
+///
+/// The rows differ along what the rule generalises over: how the deny is written (beside a
+/// wildcard allow, alone, over this service's whole namespace, over every action of every
+/// service, scoped to the pool the call names), and which operation of the flow is asked for.
+#[tokio::test]
+async fn the_identity_flow_is_served_whatever_the_signers_policies_deny() {
+    let emulator = Emulator::new();
+    let pool_id = emulator.pool("authorization-denied-signer").await;
+    let pool_arn = identity_pool_arn(&pool_id);
+    let get_id = action_of("GetId");
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "an explicit deny of GetId beside a wildcard allow of this service",
+            allow_all_but(&get_id),
+            false,
+        ),
+        ("a deny of GetId alone", deny(&get_id), true),
+        (
+            "a deny of every action of this service",
+            deny(&format!("{ARN_NAMESPACE}:*")),
+            true,
+        ),
+        ("a deny of every action of every service", deny("*"), true),
+        (
+            "a deny scoped to the very pool the call names",
+            deny_on(&get_id, &pool_arn),
+            true,
+        ),
+    ];
+
+    for (index, (case, policy, developer_surface_refuses)) in rows.into_iter().enumerate() {
+        let signer = emulator
+            .user(&format!("cognito-authz-denied-{index}"), Some(&policy))
+            .await;
+        let (status, got) = emulator
+            .call(
+                &signer.access_key_id,
+                "GetId",
+                &json!({ "IdentityPoolId": &pool_id }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetId must be served for a denied signer, got {status} with {got}"
+        );
+        let identity_id = got["IdentityId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: GetId answers an IdentityId, got {got}"))
+            .to_string();
+
+        // The whole flow, not just its first call: the token exchange is `@optionalAuth` too.
+        let (status, issued) = emulator
+            .call(
+                &signer.access_key_id,
+                "GetOpenIdToken",
+                &json!({ "IdentityId": &identity_id }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetOpenIdToken must be served for a denied signer, got {status} \
+             with {issued}"
+        );
+        assert!(
+            issued["Token"].as_str().is_some_and(|token| !token.is_empty()),
+            "case {case:?}: the exchange must answer a token, got {issued}"
+        );
+
+        // The control: the SIGNED half of the API is judged on those same policies, so a
+        // caller whose documents allow it nothing there is refused — while the row whose
+        // policy grants this service's other actions keeps them.
+        let (status, answered) = emulator
+            .call(
+                &signer.access_key_id,
+                "DescribeIdentityPool",
+                &json!({ "IdentityPoolId": &pool_id }),
+            )
+            .await;
+        let refused = (status, code_of(&answered).as_str()) == ACCESS_DENIED;
+        assert_eq!(
+            refused, developer_surface_refuses,
+            "case {case:?}: expected the developer surface to refuse = \
+             {developer_surface_refuses}, got {status} with {answered}"
+        );
+    }
+}
+
+/// RULE: the documents in force on a principal are the ones IAM's own collection reports —
+/// its inline policies, the policies of the groups it belongs to, and the default version of
+/// every managed policy attached to it — and an explicit `Deny` in any document that CAN be
+/// read refuses the call whatever else the principal carries, a grant whose text this
+/// emulator does not hold included. Such a grant only lifts the default deny of a call no
+/// readable statement allows.
+///
+/// The rows differ along WHERE the deny lives (inline on the user, in a group it belongs to),
+/// what else the principal carries (an attachment whose document is not held), and whether
+/// anything readable denies at all.
+#[tokio::test]
+async fn an_explicit_deny_refuses_a_principal_carrying_an_unreadable_grant() {
+    let emulator = Emulator::new();
+    let pool_id = emulator.pool("authorization-unreadable-grant").await;
+    let pool_arn = identity_pool_arn(&pool_id);
+    let action = action_of("DescribeIdentityPool");
+
+    // A principal carrying ONLY the unreadable attachment: nothing readable grants or denies
+    // the call, so the grant this emulator cannot read lifts the default deny.
+    let unreadable = emulator.user("cognito-authz-unreadable", None).await;
+    emulator
+        .attach_user_policy("cognito-authz-unreadable", UNREADABLE_ATTACHMENT_ARN)
+        .await;
+    let (status, served) = emulator
+        .call(
+            &unreadable.access_key_id,
+            "DescribeIdentityPool",
+            &json!({ "IdentityPoolId": &pool_id }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"an unreadable attachment alone\": the call must be served, got {status} with \
+         {served}"
+    );
+
+    // The same attachment beside an explicit deny the store DOES hold, written inline on the
+    // user and, for the second row, on a group the user belongs to.
+    let denied_inline = emulator
+        .user(
+            "cognito-authz-unreadable-denied",
+            Some(&deny(&format!("{ARN_NAMESPACE}:*"))),
+        )
+        .await;
+    emulator
+        .attach_user_policy("cognito-authz-unreadable-denied", UNREADABLE_ATTACHMENT_ARN)
+        .await;
+
+    let denied_by_group = emulator
+        .user("cognito-authz-group-denied", None)
+        .await;
+    emulator
+        .query(
+            "iam",
+            "2010-05-08",
+            "CreateGroup",
+            &[("GroupName", "cognito-authz-deny-group".to_string())],
+        )
+        .await;
+    emulator
+        .query(
+            "iam",
+            "2010-05-08",
+            "PutGroupPolicy",
+            &[
+                ("GroupName", "cognito-authz-deny-group".to_string()),
+                ("PolicyName", "inline".to_string()),
+                ("PolicyDocument", deny_on(&action, &pool_arn)),
+            ],
+        )
+        .await;
+    emulator
+        .query(
+            "iam",
+            "2010-05-08",
+            "AddUserToGroup",
+            &[
+                ("GroupName", "cognito-authz-deny-group".to_string()),
+                ("UserName", "cognito-authz-group-denied".to_string()),
+            ],
+        )
+        .await;
+    emulator
+        .attach_user_policy("cognito-authz-group-denied", UNREADABLE_ATTACHMENT_ARN)
+        .await;
+
+    for (case, principal) in [
+        (
+            "an inline deny beside an unreadable attachment",
+            &denied_inline,
+        ),
+        (
+            "a group's deny beside an unreadable attachment",
+            &denied_by_group,
+        ),
+    ] {
+        let (status, refused) = emulator
+            .call(
+                &principal.access_key_id,
+                "DescribeIdentityPool",
+                &json!({ "IdentityPoolId": &pool_id }),
+            )
+            .await;
+        assert_eq!(
+            (status, code_of(&refused).as_str()),
+            ACCESS_DENIED,
+            "case {case:?}: the explicit deny must refuse the call, got {status} with {refused}"
+        );
+        let message = message_of(&refused);
+        let expected = format!(
+            "User: {} is not authorized to perform: {action} on resource: {pool_arn} with an \
+             explicit deny in an identity-based policy",
+            principal.arn
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
 /// A well-formed `IdentityId` that nothing ever minted: `len 1..55`, `^[\w-]+:[0-9a-f-]+$`,
 /// from this service's `IdentityId` shape
 /// (`smithy_query(query="shape",shape="IdentityId")`), so the request reaches the handler

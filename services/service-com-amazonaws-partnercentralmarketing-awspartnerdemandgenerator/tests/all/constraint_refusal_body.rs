@@ -33,21 +33,33 @@
 //! Every pattern, bound and value set asserted here is read off the model
 //! (`smithy_query(query="operation",operation="GetCampaignAssetExportTask,GetCampaignTemplate,\
 //! ListCampaigns,StartCampaignAssetExportTask,DeactivateCampaignAsset,\
-//! BatchCreateCampaignAsset,TagResource")`), and the rows span the classes the rule
+//! BatchCreateCampaignAsset,TagResource,CreateCampaign,GetCampaign,GetCampaignAsset,\
+//! UpdateCampaign,DeleteCampaign,DeleteCampaignAsset,DeleteSocialConnection,\
+//! ListTagsForResource,UntagResource")`), and the rows span the classes the rule
 //! generalises over: `@pattern` on a top-level member and on one nested inside a list
 //! element, an enumerated value set, both ends of a `@range`, and a `@length` floor.
+//!
+//! The rows also span the OPERATION a refused request named, because the three members are
+//! a fact of the exception shape rather than of the operation: a read, a create, an update,
+//! a delete and a tagging call each state the whole body. The same holds for a member whose
+//! `@pattern` admits a bare id OR that resource's ARN, and for an identifier that is both
+//! off its pattern and under its length floor, which is stated with both clauses.
 
 use ciborium::value::Value as CborValue;
 
 use service_com_amazonaws_partnercentralmarketing_awspartnerdemandgenerator::ops::types::{
     BatchCreateCampaignAssetEntry, BatchCreateCampaignAssetInput, DeactivateCampaignAssetInput,
-    GetCampaignAssetExportTaskInput, GetCampaignTemplateInput, ListCampaignsInput,
-    ListSocialConnectionsInput, SearchCampaignTemplatesInput, StartCampaignAssetExportTaskInput,
-    Tag, TagResourceInput, BATCH_CREATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
-    DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA, GET_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
+    DeleteCampaignAssetInput, DeleteSocialConnectionInput, GetCampaignAssetExportTaskInput,
+    GetCampaignAssetInput, GetCampaignTemplateInput, ListCampaignsInput, ListSocialConnectionsInput,
+    ListTagsForResourceInput, SearchCampaignTemplatesInput, StartCampaignAssetExportTaskInput, Tag,
+    TagResourceInput, UntagResourceInput, UpdateCampaignInput,
+    BATCH_CREATE_CAMPAIGN_ASSET_INPUT_SCHEMA, DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    DELETE_CAMPAIGN_ASSET_INPUT_SCHEMA, DELETE_SOCIAL_CONNECTION_INPUT_SCHEMA,
+    GET_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA, GET_CAMPAIGN_ASSET_INPUT_SCHEMA,
     GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA, LIST_CAMPAIGNS_INPUT_SCHEMA,
-    LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA, SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
-    START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA, TAG_RESOURCE_INPUT_SCHEMA,
+    LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA, LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA, START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
+    TAG_RESOURCE_INPUT_SCHEMA, UNTAG_RESOURCE_INPUT_SCHEMA,
     VALIDATION_EXCEPTION_FIELD_CODE_VALUES, VALIDATION_EXCEPTION_REASON_VALUES,
 };
 
@@ -59,7 +71,7 @@ use crate::campaign_lifecycle::{
 /// The `ValidationExceptionReason` a refusal of the request's own members states — a value
 /// of the modelled enum (asserted against the model-derived
 /// `VALIDATION_EXCEPTION_REASON_VALUES` below).
-const REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+pub(crate) const REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
 
 /// A well-formed `CampaignId`, so a row about ANOTHER member of the same request carries
 /// no second violation.
@@ -67,10 +79,10 @@ const WELL_FORMED_CAMPAIGN: &str = "camp-A1b2C3d4E5f6G";
 
 /// One entry of a refusal's `FieldList`, as the body carries it.
 #[derive(Debug, PartialEq, Eq)]
-struct Field {
-    name: String,
-    message: String,
-    code: Option<String>,
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) message: String,
+    pub(crate) code: Option<String>,
 }
 
 /// The modelled `ValidationException` a refused request was answered with, read back out
@@ -81,10 +93,10 @@ struct Field {
 /// what a client sees, and reading it here is what proves each member reached the wire
 /// under the name the model declares.
 #[derive(Debug)]
-struct Refusal {
-    message: String,
-    reason: Option<String>,
-    field_list: Option<Vec<Field>>,
+pub(crate) struct Refusal {
+    pub(crate) message: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) field_list: Option<Vec<Field>>,
 }
 
 /// One member of a CBOR map, by the key the model declares for it.
@@ -127,9 +139,16 @@ fn clause(member: &str, requirement: &str) -> String {
     format!("Value at '{member}' failed to satisfy constraint: {requirement}")
 }
 
+/// What the envelope over `count` violations opens with, as AWS words it: the plural sits
+/// on the noun, so one failure reads "1 validation error detected: ".
+pub(crate) fn envelope_head(count: usize) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} validation error{plural} detected: ")
+}
+
 /// The envelope one violation is stated in.
 fn one(clause: &str) -> String {
-    format!("1 validation error detected: {clause}")
+    format!("{}{clause}", envelope_head(1))
 }
 
 /// The requirement a value outside a `@pattern` broke, quoting the expression as the
@@ -140,7 +159,7 @@ fn pattern(expression: &str) -> String {
 
 /// Require `answered` to be the modelled `ValidationException` at HTTP 400, and read the
 /// exception back out of the body.
-fn refused(case: &str, answered: &Answer) -> Refusal {
+pub(crate) fn refused(case: &str, answered: &Answer) -> Refusal {
     assert_eq!(
         answered.status,
         400,
@@ -507,6 +526,165 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 )
                 .await,
         ),
+        (
+            Row {
+                // A CREATE: the same body on an operation that mints a resource
+                // (`CampaignTemplateId` @length 18..18 @pattern ^tmpl-[0-9a-z]{13}$, so an
+                // 18-character value breaks the expression alone).
+                case: "a CampaignTemplateId outside its pattern on a create",
+                operation: "CreateCampaign",
+                member: "CampaignTemplateId",
+                requirement: pattern("tmpl-[0-9a-z]{13}"),
+                code: Some("PATTERN_MISMATCH"),
+            },
+            emulator
+                .create(&create_input(
+                    "off the template pattern",
+                    "tmpl-A1B2C3D4E5F6G",
+                ))
+                .await,
+        ),
+        (
+            Row {
+                // A member whose expression admits a bare id OR that resource's ARN: the
+                // clause advertises the whole alternation, unanchored, rather than either
+                // branch of it.
+                case: "a CampaignIdentifier that is neither an id nor a campaign ARN",
+                operation: "GetCampaign",
+                member: "CampaignIdentifier",
+                requirement: pattern(
+                    "(arn:[a-z-]+:partnercentral:[a-z0-9-]+:[0-9]{12}:catalog/[A-Za-z]+\
+                     /campaign/)?camp-[A-Za-z0-9]{13}",
+                ),
+                code: Some("PATTERN_MISMATCH"),
+            },
+            // 19 characters, so the @length 18..200 floor is met and only the expression
+            // is broken.
+            emulator.get(CATALOG, "camp-not-a-valid-id").await,
+        ),
+        (
+            Row {
+                // An UPDATE, and a member whose expression states a calendar form rather
+                // than a resource id (`UtcDate` @pattern ^\d{4}-\d{2}-\d{2}$, no @length).
+                case: "a StartOn outside the calendar-date pattern",
+                operation: "UpdateCampaign",
+                member: "StartOn",
+                requirement: pattern("\\d{4}-\\d{2}-\\d{2}"),
+                code: Some("PATTERN_MISMATCH"),
+            },
+            emulator
+                .update(&UpdateCampaignInput {
+                    catalog: CATALOG.to_string(),
+                    campaign_identifier: WELL_FORMED_CAMPAIGN.to_string(),
+                    start_on: Some("2026/04/01".to_string()),
+                    ..Default::default()
+                })
+                .await,
+        ),
+        (
+            Row {
+                // A DELETE of a child resource: 17 characters, so the @length 17..17 bound
+                // is met and the expression alone is broken.
+                case: "a CampaignAssetIdentifier outside its pattern on a delete",
+                operation: "DeleteCampaignAsset",
+                member: "CampaignAssetIdentifier",
+                requirement: pattern("ast-[0-9a-z]{13}"),
+                code: Some("PATTERN_MISMATCH"),
+            },
+            emulator
+                .call(
+                    "DeleteCampaignAsset",
+                    DELETE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+                    &DeleteCampaignAssetInput {
+                        catalog: CATALOG.to_string(),
+                        campaign_identifier: WELL_FORMED_CAMPAIGN.to_string(),
+                        campaign_asset_identifier: "ast-A1B2C3D4E5F6G".to_string(),
+                    },
+                )
+                .await,
+        ),
+        (
+            Row {
+                // The enumerated value set on a DELETE: the accepted values are the whole
+                // point of the clause, whatever the operation.
+                case: "a Catalog off the enumerated value set on a delete",
+                operation: "DeleteCampaign",
+                member: "Catalog",
+                requirement: "Member must satisfy enum value set: [Sandbox, AWS]".to_string(),
+                code: Some("INVALID_VALUE"),
+            },
+            emulator.delete("sandbox", WELL_FORMED_CAMPAIGN).await,
+        ),
+        (
+            Row {
+                // A TAGGING read, which names its resource by ARN alone.
+                case: "a ResourceArn that is not a campaign ARN on a tag read",
+                operation: "ListTagsForResource",
+                member: "ResourceArn",
+                requirement: pattern(
+                    "arn:[\\w+=/,.@-]+:partnercentral:[\\w+=/,.@-]*:[0-9]{12}:catalog/\
+                     ([a-zA-Z]+)/campaign/[\\w+=,.@-]+",
+                ),
+                code: Some("PATTERN_MISMATCH"),
+            },
+            emulator
+                .call(
+                    "ListTagsForResource",
+                    LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+                    &ListTagsForResourceInput {
+                        resource_arn: "arn:aws:s3:::not-a-campaign".to_string(),
+                    },
+                )
+                .await,
+        ),
+        (
+            Row {
+                // A REQUIRED collection under its own size floor (`TagKeyList` @length
+                // 1..50): the clause names the list member itself, with no element
+                // position, and the ARN beside it breaks nothing.
+                case: "an empty TagKeys list",
+                operation: "UntagResource",
+                member: "TagKeys",
+                requirement: "Member must have length greater than or equal to 1".to_string(),
+                code: Some("VALUE_TOO_SHORT"),
+            },
+            emulator
+                .call(
+                    "UntagResource",
+                    UNTAG_RESOURCE_INPUT_SCHEMA,
+                    &UntagResourceInput {
+                        resource_arn: expected_arn(CATALOG, WELL_FORMED_CAMPAIGN),
+                        tag_keys: Vec::new(),
+                    },
+                )
+                .await,
+        ),
+        (
+            Row {
+                // Another id-or-ARN alternation, on another resource and another
+                // operation (`SocialConnectionIdentifier` @length 16..200): 17 characters,
+                // so the floor is met.
+                case: "an Identifier that is neither an id nor a social-connection ARN",
+                operation: "DeleteSocialConnection",
+                member: "Identifier",
+                requirement: pattern(
+                    "(arn:[a-z-]+:partnercentral:[a-z0-9-]+:[0-9]{12}:catalog/[A-Za-z]+\
+                     /social-connection/)?sc-[0-9a-z]{13}",
+                ),
+                code: Some("PATTERN_MISMATCH"),
+            },
+            emulator
+                .call(
+                    "DeleteSocialConnection",
+                    DELETE_SOCIAL_CONNECTION_INPUT_SCHEMA,
+                    &DeleteSocialConnectionInput {
+                        catalog: CATALOG.to_string(),
+                        identifier: "sc-NOT-A-VALID-ID".to_string(),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
     ];
 
     for (row, answered) in &rows {
@@ -543,7 +721,7 @@ async fn a_request_breaking_two_constraints_states_both() {
     assert!(
         exception
             .message
-            .starts_with("2 validation errors detected: "),
+            .starts_with(&envelope_head(2)),
         "case {case:?}: expected the plural envelope, got {:?}",
         exception.message
     );
@@ -579,7 +757,7 @@ async fn a_request_breaking_two_constraints_states_both() {
 /// The envelope two violations are stated in, the clauses joined the way the shared
 /// rendering joins them.
 fn two(first: &str, second: &str) -> String {
-    format!("2 validation errors detected: {first}; {second}")
+    format!("{}{first}; {second}", envelope_head(2))
 }
 
 /// One member broken twice over — outside its `@pattern` AND outside one of its `@length`
@@ -690,6 +868,28 @@ async fn one_member_outside_its_pattern_and_a_length_bound_states_the_pattern_fi
                         catalog: CATALOG.to_string(),
                         campaign_identifier: WELL_FORMED_CAMPAIGN.to_string(),
                         campaign_asset_identifier: "ast-NOPE".to_string(),
+                    },
+                )
+                .await,
+        ),
+        (
+            DoubleFailure {
+                // A READ of a child resource, broken the same two ways: the body states
+                // both clauses whatever operation the request named.
+                case: "a CampaignAssetIdentifier under its length floor on a read",
+                member: "CampaignAssetIdentifier",
+                expression: "ast-[0-9a-z]{13}",
+                bound: "Member must have length greater than or equal to 17",
+                bound_code: "VALUE_TOO_SHORT",
+            },
+            emulator
+                .call(
+                    "GetCampaignAsset",
+                    GET_CAMPAIGN_ASSET_INPUT_SCHEMA,
+                    &GetCampaignAssetInput {
+                        catalog: CATALOG.to_string(),
+                        campaign_identifier: WELL_FORMED_CAMPAIGN.to_string(),
+                        campaign_asset_identifier: "ast-SHORT".to_string(),
                     },
                 )
                 .await,

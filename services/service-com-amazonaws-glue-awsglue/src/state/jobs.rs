@@ -688,13 +688,11 @@ pub struct JobEntry {
     /// (`GetJobUpgradeAnalysis`/`StopJobUpgradeAnalysis` both take `JobName`), so an analysis
     /// is reclaimed with the definition it observes.
     pub upgrade_analyses: Vec<JobUpgradeAnalysis>,
-    /// The instant the service's own assessment of this definition is DUE to begin, and `None`
-    /// while none is owed — a definition off the channel, and one already being assessed
-    /// ([`JOB_UPGRADE_ANALYSIS_BEGINS_AFTER`]).
-    pub upgrade_analysis_due_at: Option<SystemTime>,
     /// The release this definition was on when the write that put it on the channel was made,
-    /// which the assessment that write owes reports as the version it came from
-    /// (`AutoUpgradeMetadata$SourceVersion`), and `None` for a definition created on it.
+    /// which the assessment that write began reports as the version it came from
+    /// (`AutoUpgradeMetadata$SourceVersion`) and which such a definition keeps RUNNING on until
+    /// an upgrade has been carried out ([`JobEntry::current_glue_version`]); `None` for a
+    /// definition created on the channel.
     pub upgrade_analysis_source_version: Option<String>,
 }
 
@@ -704,12 +702,11 @@ pub struct JobEntry {
 /// stored under ([`JobEntry::bookmark`]).
 #[derive(Debug, Clone, Default)]
 pub struct JobBookmarkState {
-    /// "The version of the job" the bookmark is of: 1 for the bookmark a job's first run
-    /// wrote, advanced by each reset, which starts a new version of the bookmark the next
-    /// run continues.
+    /// "The version of the job" the bookmark is of: advanced by every write of this bookmark —
+    /// each run of the job that the bookmark tracks, and each reset — so the version a read
+    /// reports is the number of points this job's bookmark has been through.
     pub version: i32,
-    /// "The run ID number": how many runs of the job have written into this version of the
-    /// bookmark.
+    /// "The run ID number": how many runs of the job have written into this bookmark.
     pub run: i32,
     /// "The attempt ID number" of the run that last wrote the bookmark.
     pub attempt: i32,
@@ -726,8 +723,8 @@ pub struct JobBookmarkState {
 }
 
 impl JobBookmarkState {
-    /// The bookmark version a job's first run writes. Advanced by each reset, so a reset
-    /// leaves the next run continuing a version of its own.
+    /// The bookmark version a job's first run writes. Every further write of the bookmark
+    /// advances it, so a read reports as many versions as the bookmark has been written.
     pub const FIRST_VERSION: i32 = 1;
 
     /// Record that `run_id` ran: the bookmark advances to that run, keeping the run it
@@ -736,14 +733,20 @@ impl JobBookmarkState {
     /// Called by the only thing that writes a bookmark, the START of a run — whether a
     /// caller started it or the job's retry policy owed it — so a bookmark never moves
     /// because something was read, only because a further run of the job began.
+    ///
+    /// RECORDED: the two counters move TOGETHER. A run of the job advances the run number and
+    /// the version alike, so a job whose second tracked run has begun reads back under the
+    /// second version at the second run — the version is the point the bookmark has reached
+    /// rather than a generation only a reset begins.
     pub fn record_run(&mut self, run_id: &str, attempt: i32) {
         self.previous_run_id = self.run_id.take();
         self.run_id = Some(run_id.to_string());
         self.attempt = attempt;
         self.run = self.run.saturating_add(1);
-        if self.version < Self::FIRST_VERSION {
-            self.version = Self::FIRST_VERSION;
-        }
+        self.version = self
+            .version
+            .saturating_add(1)
+            .max(Self::FIRST_VERSION);
     }
 
     /// Record the position a run's own COMMIT left: "The bookmark itself" — the point a
@@ -754,8 +757,19 @@ impl JobBookmarkState {
     /// it — so this is called for a run whose script committed, with the position that run's
     /// own reads reached ([`super::job_script`]). A run that committed nothing leaves the
     /// position where it is, and a reset is what drops it ([`Self::reset`]).
+    ///
+    /// RECORDED: a commit is a WRITE of the bookmark, so it advances the two counters the way
+    /// every other write does — the start of a tracked run records the run, and the commit that
+    /// run's script leaves records the point it reached, so a job whose one tracked run has
+    /// committed reads back at the second run under the second version. The run the bookmark
+    /// names does not change: the same run wrote both.
     pub fn record_commit(&mut self, position: String) {
         self.job_bookmark = Some(position);
+        self.run = self.run.saturating_add(1);
+        self.version = self
+            .version
+            .saturating_add(1)
+            .max(Self::FIRST_VERSION);
     }
 
     /// Reset this bookmark: "Resets a bookmark entry" (`ResetJobBookmark`), so the
@@ -814,6 +828,11 @@ pub fn source_control_details_over(
         last_commit_id: named.last_commit_id.clone().or(stored.last_commit_id),
         auth_strategy: named.auth_strategy.clone().or(stored.auth_strategy),
         auth_token: named.auth_token.clone().or(stored.auth_token),
+        // The instant of the last SYNCHRONIZATION, which a call's own coordinates never carry:
+        // the synchronization that is running stamps it afterwards
+        // ([`JobEntry::synchronize_source_control`]), so the one the job already carries
+        // survives a call that laid other coordinates over it.
+        last_sync_timestamp: named.last_sync_timestamp.or(stored.last_sync_timestamp),
     }
 }
 
@@ -885,7 +904,6 @@ impl JobEntry {
             // assessment: there is no upgrade for one to be of
             // ([`JobEntry::reconcile_upgrade_analysis`]).
             upgrade_analyses: Vec::new(),
-            upgrade_analysis_due_at: None,
             upgrade_analysis_source_version: None,
         };
         // The relation between a definition and its assessment is reconciled in ONE place, so a
@@ -946,7 +964,6 @@ impl JobEntry {
         // assessments either. Which of them is still OBSERVING follows the release this update
         // leaves the definition on, which is reconciled once the record is written below.
         let upgrade_analyses = ::std::mem::take(&mut self.upgrade_analyses);
-        let upgrade_analysis_due_at = self.upgrade_analysis_due_at.take();
         let upgrade_analysis_source_version = self.upgrade_analysis_source_version.take();
         let was_on = ::std::mem::take(&mut self.glue_version);
         *self = Self {
@@ -988,7 +1005,6 @@ impl JobEntry {
             runs,
             bookmark,
             upgrade_analyses,
-            upgrade_analysis_due_at,
             upgrade_analysis_source_version,
         };
         // "Set `GlueVersion` to `auto` to turn on automatic version upgrades for the job": an
@@ -1008,11 +1024,17 @@ impl JobEntry {
     /// the repository the synchronization ran against and every coordinate it left out keeps
     /// what this job's own `SourceControlDetails` already named — a job configured with a
     /// repository once is synchronized again by naming nothing but the job.
+    ///
+    /// The call also leaves WHEN it ran on the configuration (`LastSyncTimestamp`): a
+    /// synchronization is the moment the job and its repository were brought into agreement, so
+    /// the instant is the service's own record of this call and every later read of the job
+    /// reports it, until a further synchronization replaces it. Both directions record it here,
+    /// so a push and a pull cannot disagree about what the member means.
     pub fn synchronize_source_control(&mut self, named: &SourceControlDetails, now: SystemTime) {
-        self.source_control_details = Some(source_control_details_over(
-            self.source_control_details.as_ref(),
-            named,
-        ));
+        let mut synchronized =
+            source_control_details_over(self.source_control_details.as_ref(), named);
+        synchronized.last_sync_timestamp = Some(to_date_time(now));
+        self.source_control_details = Some(synchronized);
         self.last_modified_on = now;
     }
 
@@ -1232,7 +1254,6 @@ impl JobEntry {
         // compared against the assessment this record already carries rather than against the
         // fresh one building the candidate began.
         candidate.upgrade_analyses = self.upgrade_analyses.clone();
-        candidate.upgrade_analysis_due_at = self.upgrade_analysis_due_at;
         candidate
             .upgrade_analysis_source_version
             .clone_from(&self.upgrade_analysis_source_version);
@@ -1282,12 +1303,24 @@ impl JobEntry {
             profile_name: None,
             // "The auto-upgrade assessment information for a job configured with
             // glueVersion=auto. This field is null when the job is not configured to auto":
-            // the assessment is the one OBSERVING this definition, which exists for exactly as
-            // long as the definition sits on that channel
-            // ([`JobEntry::reconcile_upgrade_analysis`]).
+            // the assessment a job ON that channel reports is the latest one of it, in
+            // whatever status it has reached — `AutoUpgradeStatus` names the statuses an ended
+            // assessment is in (`STOPPED`, `UPGRADE_SUCCEEDED`, `UPGRADE_FAILED`), which a job
+            // could never report if the record went away with the assessment's own end — and
+            // nothing at all once the definition is off the channel
+            // ([`JobEntry::reported_upgrade_analysis`]).
             auto_upgrade_metadata: self
-                .live_upgrade_analysis()
+                .reported_upgrade_analysis()
                 .map(JobUpgradeAnalysis::to_auto_upgrade_metadata),
+            // The release this definition RUNS ON, which a definition on the automatic release
+            // channel names no runtime of its own for: `auto` is the channel, and the version
+            // the job is actually running is the one the assessment of its upgrade has reached
+            // ([`JobEntry::current_glue_version`]). A definition pinned to a release reports
+            // that release under `GlueVersion` and nothing beside it, exactly as it reports no
+            // assessment.
+            current_glue_version: self
+                .is_on_auto_glue_version()
+                .then(|| self.current_glue_version().to_string()),
         }
     }
 }
@@ -1741,6 +1774,22 @@ pub struct JobRunEntry {
     pub execution_class: Option<String>,
     pub maintenance_window: Option<String>,
     pub execution_role_session_policy: Option<String>,
+    /// The `AnalysisId` of the auto-upgrade assessment this run was OBSERVED under, and `None`
+    /// for a run of a job no assessment was observing when it began.
+    ///
+    /// A job on the automatic release channel is assessed while it runs
+    /// ([`super::job_upgrade_analysis`]), so a run started while an assessment is in progress
+    /// is part of what that assessment observes and every read of the run reports it
+    /// (`JobRun$UpgradeAnalysisMetadata`). It is recorded at the START, so a run carries the
+    /// assessment that was observing the job while it ran rather than whichever one a later
+    /// read happens to find.
+    pub upgrade_analysis_id: Option<String>,
+    /// The `JobCommand$ScriptLocation` this run executed, resolved when the run started.
+    ///
+    /// A run reports it as part of the assessment it was observed under — the code the
+    /// assessment judged the upgrade against — so it is held with the run rather than read off
+    /// the definition later, which a further write could have moved.
+    pub script_location: Option<String>,
 }
 
 impl JobRunEntry {
@@ -1852,8 +1901,8 @@ impl JobRunEntry {
                 .or_else(|| job.notification_property.clone()),
             // `GlueVersion` is not a `StartJobRun` member: a run uses its job's — and a job on
             // the automatic release channel names no runtime of its own, so the run reports
-            // the RELEASE it really ran on ([`effective_glue_version`]).
-            glue_version: effective_glue_version(&job.glue_version).to_string(),
+            // the RELEASE it really ran on ([`JobEntry::current_glue_version`]).
+            glue_version: job.current_glue_version().to_string(),
             // Which log group the run writes under follows from the job's command and the
             // security configuration the run ends up with, so it is resolved here, once.
             log_group_name: job_run_log_group(
@@ -1874,6 +1923,15 @@ impl JobRunEntry {
             // Nor is `MaintenanceWindow`.
             maintenance_window: job.maintenance_window.clone(),
             execution_role_session_policy: input.execution_role_session_policy.clone(),
+            // A run of a job the service is ASSESSING for an automatic upgrade is part of what
+            // that assessment observes, so the run records the assessment that was in progress
+            // when it began ([`JobEntry::live_upgrade_analysis`]), and a run of a job nothing
+            // is assessing records none.
+            upgrade_analysis_id: job
+                .live_upgrade_analysis()
+                .map(|analysis| analysis.analysis_id.clone()),
+            // The code this run executed, as the definition pointed at it when the run began.
+            script_location: job.command.script_location.clone(),
         }
     }
 
@@ -2215,11 +2273,14 @@ impl JobRunEntry {
             completed_on: self.completed_on.map(to_date_time),
             job_run_state: Some(self.state.clone()),
             arguments: self.arguments.clone(),
-            // `JobRun$ExecutionArguments` is the same map, reported whatever it holds: a run
-            // started with no arguments carries the EMPTY map rather than no member at all,
-            // so a client that reads the arguments a run was started with reads them off
-            // every run.
-            execution_arguments: Some(self.arguments.clone().unwrap_or_default()),
+            // `JobRun$ExecutionArguments` is what the run was EXECUTED with: the job's
+            // `DefaultArguments` with this run's own applied over them and its
+            // `NonOverridableArguments` on top ([`effective_job_run_arguments`]) — the same
+            // resolution the run's script resolves its arguments off, so a client reading a run
+            // sees the arguments that run really ran with rather than only the overrides its
+            // start sent. It is reported whatever it holds: a run of a job that carries no
+            // arguments at all reports the EMPTY map rather than no member.
+            execution_arguments: Some(self.effective_arguments.clone()),
             error_message: self.error_message.clone(),
             // "A job run that was used in the predicate of a conditional trigger that
             // triggered this job run" (`Predecessor`): the runs that preceded this one, which
@@ -2241,10 +2302,13 @@ impl JobRunEntry {
             log_group_name: Some(self.log_group_name.clone()),
             notification_property: self.notification_property.clone(),
             glue_version: Some(self.glue_version.clone()),
-            // "The total time each executor ran during the lifecycle of a job run in
-            // seconds, multiplied by a DPU factor": the script runs in this process rather
-            // than on allocated DPUs, so no executor ran for a figure to be of.
-            dpu_seconds: None,
+            // "The total time each executor ran during the lifecycle of a job run in seconds,
+            // multiplied by a DPU factor (1 for `G.1X`, 2 for `G.2X`, or 0.25 for `G.025X`
+            // workers)": the resources this run consumed, which is the time it spent consuming
+            // them ([`JobRunEntry::execution_time_seconds`]) over the DPUs it was given. It is
+            // reported for every run, as the consumption figure the run has reached: a run that
+            // has consumed nothing yet reports none consumed rather than no figure at all.
+            dpu_seconds: Some(self.dpu_seconds()),
             execution_class: self.execution_class.clone(),
             maintenance_window: self.maintenance_window.clone(),
             // `ProfileName` names a usage profile, which neither `CreateJob` nor
@@ -2257,6 +2321,35 @@ impl JobRunEntry {
             state_detail: (self.state == JOB_RUN_STATE_WAITING)
                 .then(|| JOB_RUN_QUEUED_STATE_DETAIL.to_string()),
             execution_role_session_policy: self.execution_role_session_policy.clone(),
+            // The auto-upgrade assessment this run was observed under, for a run of a job on
+            // the automatic release channel: the assessment's own id, the release this run ran
+            // on and the code it ran ([`JobRunEntry::upgrade_analysis_id`]). A run of a job
+            // nothing was assessing carries none, exactly as such a job reports no assessment.
+            upgrade_analysis_metadata: self.upgrade_analysis_id.as_ref().map(|analysis_id| {
+                UpgradeAnalysisMetadata {
+                    analysis_id: Some(analysis_id.clone()),
+                    glue_version: Some(self.glue_version.clone()),
+                    script_location: self.script_location.clone(),
+                }
+            }),
         }
+    }
+
+    /// `JobRun$DPUSeconds`: "the total time each executor ran during the lifecycle of a job run
+    /// in seconds, multiplied by a DPU factor (1 for `G.1X`, 2 for `G.2X`, or 0.25 for `G.025X`
+    /// workers)".
+    ///
+    /// The factor summed over the run's executors is the capacity the run was given, which is
+    /// what `MaxCapacity` holds in DPUs ("a DPU is a relative measure of processing power",
+    /// `JobRun$MaxCapacity`, and a worker type "maps to" that many of them,
+    /// `CreateJob$WorkerType` — see [`dpu_per_worker`]). So the figure is the seconds this run
+    /// consumed resources for ([`JobRunEntry::execution_time_seconds`]) over those DPUs, read
+    /// the way the sibling interactive SESSION reads its own
+    /// ([`super::SessionEntry::to_session`]).
+    ///
+    /// A run that has consumed nothing yet — one no executor ran for, and one that has not
+    /// finished — reports zero, so no consumption is ever reported for work nothing ran.
+    pub(super) fn dpu_seconds(&self) -> f64 {
+        f64::from(self.execution_time_seconds()) * self.max_capacity.unwrap_or_default()
     }
 }

@@ -173,6 +173,13 @@ pub const RECEIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// reached it draws the next records once the ones it holds are acknowledged.
 pub const MAX_TRACKED_RECORDS_PER_QUEUE: usize = 10_000;
 
+/// How many of the receipt handles it has ISSUED one queue remembers, so a handle whose delivery
+/// is over, or whose record has been acknowledged, is still known to be one of this queue's
+/// ([`Queue::issued_handles`]). The emulator's OWN ceiling, not a modelled limit: the memory
+/// grows by one value per delivery, so the oldest handle is dropped once a queue has issued this
+/// many and the store one queue occupies stays bounded.
+pub const MAX_REMEMBERED_RECEIPT_HANDLES_PER_QUEUE: usize = MAX_TRACKED_RECORDS_PER_QUEUE;
+
 /// How many bytes of the digest a `RecordId` carries, hex-encoded — 32 lowercase hexadecimal
 /// characters, inside the member's modelled `@length` of 1..64 and its `^[a-z0-9]+$` pattern.
 const RECORD_ID_DIGEST_BYTES: usize = 16;
@@ -225,7 +232,7 @@ pub enum RecordEntry {
     /// ([`receipt_handle_of_the_other_path_message`]).
     OnTheOtherPath(QueueRecordPath),
     /// No record of this queue is held under that handle at all
-    /// ([`receipt_handle_not_valid_message`]).
+    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
     HandleNotValid,
 }
 
@@ -242,9 +249,13 @@ pub enum RecordEntry {
 pub enum VisibilityChange {
     /// The record the entry named is in flight for the timeout it asked for.
     Changed,
-    /// The receipt handle the entry carried names no record of this queue at all
-    /// ([`receipt_handle_not_valid_message`]).
+    /// The receipt handle the entry carried names no record of this queue at all, and is none
+    /// this queue ever issued ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
     HandleNotValid,
+    /// The handle IS one this queue issued ([`Queue::issued_handle`]) and the record it named is
+    /// no longer one a visibility change can reach — it was acknowledged, or the delivery the
+    /// handle was issued for is over ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]).
+    RecordNotAvailable,
     /// The handle names a record of this queue that is on its other record path
     /// ([`receipt_handle_of_the_other_path_message`]).
     OnTheOtherPath(QueueRecordPath),
@@ -344,6 +355,12 @@ pub struct Queue {
     /// The delivery state of every record this queue has drawn and not yet acknowledged,
     /// oldest first.
     pub tracked: Vec<QueueDelivery>,
+    /// The receipt handles this queue has ISSUED, oldest first and bounded by
+    /// [`MAX_REMEMBERED_RECEIPT_HANDLES_PER_QUEUE`]: a handle leaves [`Self::tracked`] as soon as
+    /// the delivery it was issued for ends or the record it named is acknowledged, and this is
+    /// what still tells a handle of this queue's own minting from one it never issued
+    /// ([`Self::issued_handle`]).
+    pub issued_handles: ::std::collections::VecDeque<String>,
 }
 
 impl Queue {
@@ -626,7 +643,33 @@ impl Queue {
             }
             served.push(delivery.deliver(&arn, now, visibility_timeout, path));
         }
+        // Every handle a delivery was issued under is remembered past that delivery, so a later
+        // entry carrying it is known to be presenting a handle of THIS queue rather than a value
+        // this queue never minted ([`Self::issued_handle`]).
+        for record in &served {
+            self.remember_issued_handle(record.receipt_handle.clone());
+        }
         served
+    }
+
+    /// Remember `handle` as one of the receipt handles this queue issued, dropping the oldest it
+    /// remembers once it holds [`MAX_REMEMBERED_RECEIPT_HANDLES_PER_QUEUE`] of them.
+    fn remember_issued_handle(&mut self, handle: String) {
+        if handle.is_empty() || self.issued_handle(&handle) {
+            return;
+        }
+        while self.issued_handles.len() >= MAX_REMEMBERED_RECEIPT_HANDLES_PER_QUEUE {
+            self.issued_handles.pop_front();
+        }
+        self.issued_handles.push_back(handle);
+    }
+
+    /// Whether `handle` is one of the receipt handles THIS queue issued, whatever became of the
+    /// record it named: "A new receipt handle is issued each time the record is received"
+    /// (`QueueRecord$ReceiptHandle`), so a handle stops naming a record once its delivery ends or
+    /// the record is acknowledged, while still being one of this queue's own.
+    pub fn issued_handle(&self, handle: &str) -> bool {
+        self.issued_handles.iter().any(|issued| issued == handle)
     }
 
     /// Acknowledge the record `handle` names on `path`: "After a record is acknowledged, the
@@ -666,6 +709,12 @@ impl Queue {
     /// record the queue can act on — its own range first, then what it would make of the
     /// record's total time in flight. One place for both paths, so the live and the dead-letter
     /// batch cannot order them differently.
+    ///
+    /// A handle that names no record of this queue is read ONE step further than the
+    /// acknowledgements read it, because the two faults a consumer has to tell apart here are
+    /// different facts: a handle this queue never issued is an invalid value, while one it DID
+    /// issue whose record has been acknowledged or whose delivery is over names a record that is
+    /// no longer available for a visibility change ([`Self::issued_handle`]).
     pub fn change_visibility_on(
         &mut self,
         path: QueueRecordPath,
@@ -674,9 +723,11 @@ impl Queue {
         now: SystemTime,
     ) -> VisibilityChange {
         let timeout = visibility_timeout(visibility_timeout_seconds);
+        let issued_here = self.issued_handle(handle);
         let delivery = match self.delivery_on_path_mut(path, handle, now) {
             Ok(delivery) => delivery,
             Err(RecordEntry::OnTheOtherPath(on)) => return VisibilityChange::OnTheOtherPath(on),
+            Err(_) if issued_here => return VisibilityChange::RecordNotAvailable,
             Err(_) => return VisibilityChange::HandleNotValid,
         };
         if !(MIN_VISIBILITY_TIMEOUT_SECONDS..=MAX_VISIBILITY_TIMEOUT_SECONDS)

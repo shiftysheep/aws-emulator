@@ -52,6 +52,15 @@
 //! `S3LogDestination` names as gzipped newline-delimited JSON, under
 //! `<Prefix>/AWSLogs/<account-id>/PipesLogs/<region>/<pipe-name>/` with keys ending
 //! `.log.gz`.
+//!
+//! The fourth table ([`the_marker_reads_back_for`]) is about READING those records back the
+//! way CloudWatch Logs is read: `FilterLogEvents` through a pattern for a term the SOURCE
+//! RECORD itself carries reports the records whose own `payload` field carries that record —
+//! which a pipe writes exactly when its `Level` is above `OFF` and its `IncludeExecutionData`
+//! contains `ALL` — so the record a client finds that way names the executing pipe, carries
+//! the one execution id its execution's records share, and that id reads the rest of them
+//! back, among them one at the finest level the pipe's `Level` admits. A term the pipe never
+//! moved reports nothing.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -1774,6 +1783,340 @@ async fn a_pipe_whose_logging_is_off_delivers_no_object() {
         prefix: Some("pipe-logs"),
         group_too: false,
         expect: &[],
+    })
+    .await;
+}
+
+/// How the one SOURCE RECORD of a row of the READ-BACK table below is written.
+///
+/// The term a client searches a group by travels inside whatever the client sent, so the form
+/// of that body is one of the things the rule generalises over: a JSON document carrying the
+/// term under a member of its own, and the term as the whole of an unstructured body.
+#[derive(Clone, Copy, Debug)]
+enum Body {
+    /// `{"marker": "<term>"}`.
+    Document,
+    /// The term alone.
+    Text,
+}
+
+/// One row of the READ-BACK table: how the pipe is configured to log and what form its source
+/// record took, against what a client filtering the configured group for a term of that
+/// record then reads.
+struct ReadBack {
+    /// Also the pipe's, the queues' and the group's name, so every row is independent.
+    case: &'static str,
+    /// `LogConfiguration.Level`.
+    level: &'static str,
+    /// Whether `IncludeExecutionData` carries `ALL`.
+    execution_data: bool,
+    /// The form the one source record is sent in.
+    body: Body,
+    /// Whether the group holds any record of the execution at all.
+    logged: bool,
+    /// Whether a client filtering the group for the term the source record carries reads a
+    /// record back.
+    found: bool,
+    /// Whether the records of that execution include one at `TRACE`.
+    traced: bool,
+}
+
+/// Watch `group` for the whole of [`QUIET`], failing the row at the first look that reads a
+/// record back through a pattern for `marker`.
+///
+/// A record that is never written is an invariant rather than something to wait for, so it is
+/// LOOKED FOR repeatedly across the span instead of once at the end of a sleep.
+async fn no_record_carrying(router: &MultiServiceRouter, case: &str, group: &str, marker: &str) {
+    let pattern = format!("\"{marker}\"");
+    let deadline = Instant::now() + QUIET;
+    loop {
+        let (status, matched) = filtered(router, group, Some(&pattern)).await;
+        assert!(
+            matched.is_empty(),
+            "case {case:?}: expected no record of {group} to carry {marker:?} (FilterLogEvents \
+             answered {status}), got {matched:?}"
+        );
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// RULE: the records a RUNNING pipe writes are READ BACK the way CloudWatch Logs is read —
+/// `FilterLogEvents` through a pattern for a term the SOURCE RECORD itself carries reports the
+/// records whose own `payload` field carries that record, which a pipe writes exactly when its
+/// `Level` is above `OFF` and its `IncludeExecutionData` contains `ALL`. Such a record names
+/// the executing pipe in `resourceArn` and carries the one `executionId` its execution's
+/// records share; asking by that id reports that execution's records, among them one at the
+/// finest level the pipe's `Level` admits. A term the pipe never moved reports nothing.
+///
+/// One row is asserted per test, so the rows run beside each other and no one of them waits
+/// out another's pipe.
+async fn the_marker_reads_back_for(row: ReadBack) {
+    let router = emulator();
+    let (source_url, source_arn) = given_queue(&router, &format!("{}-source", row.case)).await;
+    let (target_url, target_arn) = given_queue(&router, &format!("{}-target", row.case)).await;
+    let group = format!("/aws/vendedlogs/pipes/{}", row.case);
+    let group_arn = given_log_group(&router, &group).await;
+    let role_arn = given_role_stating(
+        &router,
+        &format!("{}-role", row.case),
+        SERVICE_PRINCIPAL,
+        json!([
+            {
+                "Effect": "Allow",
+                "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
+                "Resource": source_arn,
+            },
+            { "Effect": "Allow", "Action": "sqs:SendMessage", "Resource": target_arn },
+            {
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": format!("{group_arn}:*"),
+            },
+        ]),
+    )
+    .await;
+    let mut log_configuration = json!({
+        "CloudwatchLogsLogDestination": { "LogGroupArn": group_arn },
+        "Level": row.level,
+    });
+    if row.execution_data {
+        log_configuration["IncludeExecutionData"] = json!(["ALL"]);
+    }
+    let created = call(
+        &router,
+        "POST",
+        &format!("/v1/pipes/{}", row.case),
+        Some(json!({
+            "Source": source_arn,
+            "Target": target_arn,
+            "RoleArn": role_arn,
+            "SourceParameters": { "SqsQueueParameters": { "BatchSize": 1 } },
+            "LogConfiguration": log_configuration,
+            "DesiredState": "RUNNING",
+        })),
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {:?}: CreatePipe answered {} {}",
+        row.case, created.status, created.body
+    );
+    let pipe_arn = created.string("Arn");
+
+    // The term the client searches by: carried by the one record this pipe moves and by
+    // nothing else — it EXTENDS the names of the pipe, the queues and the group, so a search
+    // for it never matches a record that merely names them.
+    let marker = format!("{}-nonce", row.case);
+    let body = match row.body {
+        Body::Document => json!({ "marker": marker }).to_string(),
+        Body::Text => marker.clone(),
+    };
+    send(&router, &source_url, std::slice::from_ref(&body)).await;
+
+    // The delivery is the EVIDENCE that the execution happened, so every read of the group
+    // below is about a pipe that has already run.
+    let delivered = collect_at_least(&router, &target_url, 1, BUDGET).await;
+    assert_eq!(
+        delivered.len(),
+        1,
+        "case {:?}: expected the target to hold the one record the pipe moved, got {delivered:?}",
+        row.case
+    );
+    assert!(
+        delivered[0].contains(&marker),
+        "case {:?}: expected the delivered record to carry the source record {body:?}, got {}",
+        row.case,
+        delivered[0]
+    );
+
+    if !row.logged {
+        stays_empty(&router, row.case, &group, QUIET).await;
+        no_record_carrying(&router, row.case, &group, &marker).await;
+        return;
+    }
+
+    // What the group holds about that execution, once the pipe has written it.
+    let held = records_carrying(&router, &group, &[EXECUTION_STARTED, EXECUTION_SUCCEEDED]).await;
+    let levels: BTreeSet<&str> = held
+        .iter()
+        .filter_map(|record| record["logLevel"].as_str())
+        .collect();
+    assert_eq!(
+        levels.contains("TRACE"),
+        row.traced,
+        "case {:?}: expected a record at TRACE in {group}: {}, got the levels {levels:?} from \
+         {held:?}",
+        row.case,
+        row.traced
+    );
+
+    if !row.found {
+        no_record_carrying(&router, row.case, &group, &marker).await;
+        for record in &held {
+            assert!(
+                record.get("payload").is_none(),
+                "case {:?}: expected no record to carry the execution data, got {record}",
+                row.case
+            );
+        }
+        return;
+    }
+
+    // Read back the way a client reads it: `FilterLogEvents` through a pattern for the term
+    // the source record carries.
+    let record = record_carrying(&router, row.case, &group, &marker).await;
+    assert!(
+        record["payload"]
+            .as_str()
+            .is_some_and(|payload| payload.contains(&marker)),
+        "case {:?}: expected the record read back to carry the source record {body:?} in its \
+         own payload field, got {record}",
+        row.case
+    );
+    assert_eq!(
+        record["resourceArn"],
+        json!(pipe_arn),
+        "case {:?}: expected the record read back to name the executing pipe, got {record}",
+        row.case
+    );
+    let execution = record["executionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !execution.is_empty(),
+        "case {:?}: expected the record read back to carry an executionId, got {record}",
+        row.case
+    );
+
+    // And that id is what the rest of that execution's records are asked by.
+    let of_execution = records_in(&router, &group, Some(&format!("\"{execution}\""))).await;
+    assert!(
+        !of_execution.is_empty(),
+        "case {:?}: expected the records of execution {execution} to be readable by its id, got \
+         none",
+        row.case
+    );
+    let of_execution_levels: BTreeSet<&str> = of_execution
+        .iter()
+        .filter_map(|record| record["logLevel"].as_str())
+        .collect();
+    assert_eq!(
+        of_execution_levels.contains("TRACE"),
+        row.traced,
+        "case {:?}: expected the records of execution {execution} to include one at TRACE: {}, \
+         got {of_execution_levels:?} from {of_execution:?}",
+        row.case,
+        row.traced
+    );
+    for reported in &of_execution {
+        assert_eq!(
+            reported["executionId"],
+            json!(execution),
+            "case {:?}: expected only the records of execution {execution}, got {reported}",
+            row.case
+        );
+    }
+
+    // A term the pipe never moved reads back nothing: it extends the one it did move, so no
+    // record of this group carries it.
+    let (status, never_sent) = filtered(
+        &router,
+        &group,
+        Some(&format!("\"{marker}-never-sent\"")),
+    )
+    .await;
+    assert!(
+        never_sent.is_empty(),
+        "case {:?}: expected a marker the pipe never moved to read back no record \
+         (FilterLogEvents answered {status}), got {never_sent:?}",
+        row.case
+    );
+}
+
+/// The row the report is about: the finest level with the execution data asked for, over the
+/// JSON document a client sends — the payload-bearing record is read back by a pattern for the
+/// document's own marker, and that execution's records include one at `TRACE`.
+#[tokio::test]
+async fn a_trace_pipes_payload_record_reads_back_by_the_source_records_own_marker() {
+    the_marker_reads_back_for(ReadBack {
+        case: "payload-read-back-at-trace",
+        level: "TRACE",
+        execution_data: true,
+        body: Body::Document,
+        logged: true,
+        found: true,
+        traced: true,
+    })
+    .await;
+}
+
+/// The same configuration over an UNSTRUCTURED body: the payload is the record as the source
+/// held it whichever form that was, so the term reads back just the same.
+#[tokio::test]
+async fn a_trace_pipes_payload_record_reads_back_for_an_unstructured_body() {
+    the_marker_reads_back_for(ReadBack {
+        case: "payload-read-back-for-text",
+        level: "TRACE",
+        execution_data: true,
+        body: Body::Text,
+        logged: true,
+        found: true,
+        traced: true,
+    })
+    .await;
+}
+
+/// One level coarser: the payload still reads back, because `IncludeExecutionData` governs the
+/// data and `Level` governs which records carry it — but no record of that execution is at
+/// `TRACE`, which is the level's own effect.
+#[tokio::test]
+async fn an_info_pipes_payload_record_reads_back_without_a_trace_record() {
+    the_marker_reads_back_for(ReadBack {
+        case: "payload-read-back-at-info",
+        level: "INFO",
+        execution_data: true,
+        body: Body::Document,
+        logged: true,
+        found: true,
+        traced: false,
+    })
+    .await;
+}
+
+/// The finest level WITHOUT the execution data: the execution is logged in full, down to its
+/// `TRACE` records, and carries none of the source record — so a client searching for the
+/// record's own term reads nothing back.
+#[tokio::test]
+async fn a_trace_pipe_asked_for_no_execution_data_reads_back_no_marker() {
+    the_marker_reads_back_for(ReadBack {
+        case: "payload-read-back-without-data",
+        level: "TRACE",
+        execution_data: false,
+        body: Body::Document,
+        logged: true,
+        found: false,
+        traced: true,
+    })
+    .await;
+}
+
+/// Logging turned off: the execution data was asked for and there is no record to carry it, so
+/// the group holds nothing for the term to match.
+#[tokio::test]
+async fn a_pipe_whose_logging_is_off_reads_back_no_marker() {
+    the_marker_reads_back_for(ReadBack {
+        case: "payload-read-back-with-logging-off",
+        level: "OFF",
+        execution_data: true,
+        body: Body::Document,
+        logged: false,
+        found: false,
+        traced: false,
     })
     .await;
 }

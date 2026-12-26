@@ -4,15 +4,17 @@
 //! with, driven end to end.
 //!
 //! The rule under test: `Expected` is the member this write states its CONDITION through, so
-//! every refusal about one of its entries — the EXPECTATION it states (`Value` beside `Exists`)
-//! as much as the COMPARISON it names (that it has operands at all, how many it takes and of
-//! which types) — is COUNTED in the `<N> validation error(s) detected: ` envelope, exactly as it
-//! is on every other write that carries the map.
+//! every refusal about the COMPARISON one of its entries names (that it has operands at all,
+//! how many it takes and of which types) is COUNTED in the
+//! `<N> validation error(s) detected: ` envelope, exactly as it is on every other write that
+//! carries the map — while a refusal about the EXPECTATION an entry states (`Value` beside
+//! `Exists`) reports no member the model constrains and is stated BARE, on this write as on
+//! every other.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
 //! * both families — the members an expectation is stated through, and the operands of a
-//!   comparison it named — so one form is read over both in one emulator;
+//!   comparison it named — so the two forms are read side by side in one emulator;
 //! * every clause of each family, each keyed by its own attribute name, so a clause that
 //!   hard-codes one name or drops the envelope on one branch fails;
 //! * and the CONTROLS: the same operand list inside a READ's legacy filter earns the same
@@ -75,8 +77,9 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns — the expectation family and
-/// the comparison family alike — is counted in this write's validation envelope.
+/// RULE: the clauses a `DeleteItem` request's `Expected` map earns about the COMPARISON an
+/// entry names are counted in this write's validation envelope, and those about what an entry
+/// EXPECTS are stated bare.
 #[tokio::test]
 async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() {
     let router = seeded().await;
@@ -89,7 +92,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() 
             "alpha",
             json!({"Exists": true}),
             format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
+                "{INVALID}: Value must be provided when Exists is true for Attribute: \
                  alpha"
             ),
         ),
@@ -98,7 +101,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() 
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!(
-                "{ENVELOPE}{INVALID}: Value cannot be used when Exists is false for Attribute: \
+                "{INVALID}: Value cannot be used when Exists is false for Attribute: \
                  bravo"
             ),
         ),
@@ -107,7 +110,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() 
             "charlie",
             json!({}),
             format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
+                "{INVALID}: Value must be provided when Exists is null for Attribute: \
                  charlie"
             ),
         ),

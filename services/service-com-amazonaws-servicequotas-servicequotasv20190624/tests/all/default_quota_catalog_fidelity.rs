@@ -295,6 +295,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // the recorded default-quota listing of `appconfig` carries on its resource planes.
     ("appconfig", "AppConfig"),
     ("appconfig", "AWS AppConfig"),
+    // `AWS/Usage` publishes AWS Assurance's API call counts under the service's own one-word
+    // display name, which is the dimension value the recorded default-quota listing of
+    // `assurance` carries on its throttle rows.
+    ("assurance", "Assurance"),
     ("athena", "Athena"),
     ("autoscaling", "AutoScaling"),
     // AWS MCP publishes the session count of an account under the service's own display
@@ -322,6 +326,11 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // models it counts are a CloudWatch resource: `AWS/Usage` publishes their count
     // under the CloudWatch display name rather than under the plane's code.
     ("cloudwatchpredictions", "CloudWatch"),
+    // The PROFILES plane is listed under its own `ServiceCode`, while the series its rates are
+    // measured on are CloudWatch's: `AWS/Usage` publishes their call counts under the
+    // CloudWatch display name rather than under the plane's code, which is the dimension value
+    // the recorded default-quota listing of `cloudwatchprofiles` carries on its rate rows.
+    ("cloudwatchprofiles", "CloudWatch"),
     ("ebs", "EBS"),
     // The EBS DIRECT APIs publish their call counts as a service of their own rather than
     // under the control plane's display name, which is the dimension value the recorded
@@ -340,6 +349,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // without the `Amazon` prefix, which is the dimension value the recorded default-quota
     // listing of `emr-serverless` carries on its concurrency row.
     ("emr-serverless", "EMR Serverless"),
+    // `AWS/Usage` publishes AWS End User Messaging's resource counts under the service's
+    // display name without its `AWS` prefix, which is the dimension value the recorded
+    // default-quota listing of `end-user-messaging` carries on its counted planes.
+    ("end-user-messaging", "End User Messaging"),
     ("events", "EventBridge"),
     // `AWS/Usage` publishes Amazon Elastic VMware Service's resource counts under the
     // service's full display name, which is the dimension value the recorded default-quota
@@ -368,9 +381,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("kms", "KMS"),
     ("lambda", "Lambda"),
     // `AWS/Usage` publishes Amazon CloudWatch Logs's API call counts under the service's own
-    // two-word display name, without the `Amazon` prefix the integrated-service inventory
-    // reports for the code.
-    ("logs", "CloudWatch Logs"),
+    // short name, which is the dimension value the recorded default-quota listing of `logs`
+    // carries on its metered throttle row — neither the `ServiceCode` nor the two-word display
+    // name the integrated-service inventory reports for the code.
+    ("logs", "Logs"),
     ("monitoring", "CloudWatch"),
     ("rds", "RDS"),
     ("redshift-serverless", "RedshiftServerless"),

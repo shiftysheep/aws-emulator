@@ -266,6 +266,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(violation) = crate::state::threat_model_inputs_violation(&assets, &scope_docs) {
             return Err(invalid(violation));
         }
+        // The agent reads the documents a request points it at by assuming the role that
+        // request names, so an update supplying documents names the role beside them: the
+        // same rule the create enforces through its `@required` `serviceRole` (see
+        // `crate::state::documents_require_service_role`), stated against the request rather
+        // than against the stored record, and in the same place in the walk — so an update
+        // and a create of one configuration are refused for the same reason.
+        if let Some(violation) = crate::state::documents_require_service_role(
+            input.assets.as_ref(),
+            input.scope_docs.as_deref(),
+            input.service_role.as_deref(),
+        ) {
+            return Err(invalid(violation));
+        }
 
         // The write goes to the record the reads are answered from, so there is no second
         // copy of a threat model for an update to drift from.
@@ -314,6 +327,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: projected.created_at,
             updated_at: projected.updated_at,
             report_destination: projected.report_destination,
+            owner_id: projected.owner_id,
+            agent_instance_id: projected.agent_instance_id,
         })
     }
 }

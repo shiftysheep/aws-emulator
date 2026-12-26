@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The lifecycle of a configuration set's delivery options, end to end over HTTP: the
-//! structure a read reports before anything configured it, what a write puts inside it, that
-//! a send through the set leaves it alone, and what a later write that states one member
-//! leaves of the members an earlier one stored.
+//! The lifecycle of a configuration set's delivery options, end to end over HTTP: what a read
+//! reports before anything configured it, what a write puts inside it, that a send through the
+//! set leaves it alone, and what a later write that states one member leaves of the members an
+//! earlier one stored.
 //!
-//! The rule these cases pin, in one sentence: a read of an existing configuration set always
-//! reports its `DeliveryOptions` structure, carrying the members a write configured and the
-//! shared-pool delivery mode the set is delivered under — the one a write stated, or the
-//! `ACCOUNT` value the member documents for a set that states none — so a set nothing
-//! configured delivery for reads back under that defaulted mode and with no `TlsPolicy` inside
-//! it, and a later write that states one member leaves the members an earlier write stored
-//! absent rather than retaining them.
+//! The rule these cases pin, in one sentence: a read of a configuration set reports the
+//! `DeliveryOptions` structure only for a set that carries a delivery configuration of its
+//! own, carrying the members a write configured and the shared-pool delivery mode the set is
+//! delivered under — the one a write stated, or the `ACCOUNT` value the member documents for a
+//! configuration that states none — so a set nothing configured delivery for reads back with
+//! no such member at all, and a later write that states one member leaves the members an
+//! earlier write stored absent rather than retaining them.
 //!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with this service
 //! registered — through the shared harness in the sibling [`crate::configuration_sets`]
@@ -155,7 +155,7 @@ fn rows() -> Vec<Row> {
             reported: reported_delivery_options(json!({"TlsPolicy": "OPTIONAL"})),
         },
         Row {
-            case: "a write that states no member leaves the set on the account's mode",
+            case: "a write that states no member leaves the set following the account",
             set: "lifecycle-none",
             written: json!({}),
             reported: reported_delivery_options(json!({})),
@@ -184,21 +184,21 @@ async fn a_sets_delivery_options_are_reported_at_every_stage_of_its_lifecycle() 
             created.message()
         );
 
-        // Nothing has configured the set's delivery: the read reports the structure, stating
-        // the mode such a set is delivered under and nothing else — the TLS policy included,
-        // which no write has stated.
+        // Nothing has configured the set's delivery: the set overrides no delivery behaviour,
+        // so the read reports no such member at all — and nothing inside it either, the TLS
+        // policy included, which no write has stated.
         let fresh = reported(&ses, case, set).await;
-        let defaulted = reported_delivery_options(json!({}));
         assert_eq!(
-            fresh, defaulted,
-            "case {case:?}: a freshly created set must report the delivery structure \
-             {defaulted:?}, got {fresh:?}"
+            fresh,
+            reported_delivery_options(json!({})),
+            "case {case:?}: a freshly created set must report no DeliveryOptions member, got \
+             {fresh:?}"
         );
         assert_eq!(
             fresh.get("TlsPolicy"),
             None,
-            "case {case:?}: no write has stated a TLS policy, so the structure must carry \
-             none, got {fresh:?}"
+            "case {case:?}: no write has stated a TLS policy, so the read must report none, \
+             got {fresh:?}"
         );
 
         // A write of the policy is read back inside the structure.

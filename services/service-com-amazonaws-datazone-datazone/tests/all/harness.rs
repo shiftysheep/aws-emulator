@@ -530,7 +530,49 @@ impl Emulator {
         );
         created.s("id")
     }
+
+    /// Give the DataZone user `member` the designation `designation` in the project
+    /// `project` of `domain`, through the wire call that records a membership.
+    ///
+    /// Shared by every suite that needs a caller holding something in a project it does not
+    /// own: a decision over what a project publishes is admitted from the project's MEMBERS,
+    /// so a case that takes one as a user other than the project's owner has to record that
+    /// user's membership first. Not a fixture seam — `CreateProjectMembership` is served, so
+    /// this is the service's own call.
+    pub(crate) async fn add_member(
+        &self,
+        domain: &str,
+        project: &str,
+        member: &str,
+        designation: &str,
+    ) {
+        let added = self
+            .call(
+                "POST",
+                &format!("/v2/domains/{domain}/projects/{project}/createMembership"),
+                Some(json!({
+                    "member": { "userIdentifier": member },
+                    "designation": designation,
+                })),
+            )
+            .await;
+        assert_eq!(
+            added.status, 201,
+            "adding {member:?} to {project} as {designation}: expected 201, got {} {:?}",
+            added.status, added.body
+        );
+    }
 }
+
+/// The `UserDesignation` a project member that contributes to a project holds, without
+/// owning it (smithy_query shape="UserDesignation": PROJECT_OWNER | PROJECT_CONTRIBUTOR |
+/// PROJECT_CATALOG_VIEWER | PROJECT_CATALOG_CONSUMER | PROJECT_CATALOG_STEWARD |
+/// USER_CREATED_DESIGNATION).
+///
+/// What a suite gives the calling identity in a PRODUCING project it does not own: enough to
+/// review what that project publishes, not enough to own it — so an ask made against its
+/// listings still awaits a decision.
+pub(crate) const DESIGNATION_PROJECT_CONTRIBUTOR: &str = "PROJECT_CONTRIBUTOR";
 
 /// Attribute the stored project `project` of `domain` to the DataZone user
 /// `user_profile_id`, as though that user had created it.

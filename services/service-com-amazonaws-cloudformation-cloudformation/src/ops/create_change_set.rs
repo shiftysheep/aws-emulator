@@ -702,6 +702,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             _ => Vec::new(),
         };
+        // The OTHER half of the PRE-DEPLOYMENT validation stage, and the one asked FIRST: the
+        // property documents the plan would deploy, each judged against what its resource
+        // type's own contract requires and admits
+        // ([`crate::state::property_validation`]). A declaration CloudFormation already knows
+        // cannot be deployed makes the change set settle FAILED with nothing offered for
+        // execution — exactly as it fails a `CreateStack` before anything is provisioned — so
+        // a plan over a template the real service refuses is never handed back as executable.
+        //
+        // The documents are the ones the EXECUTION would deploy, computed by the one naming
+        // and resolution pipeline a deployment uses
+        // ([`early_validation::resolved_declarations`]), over the template this change set
+        // would deploy: the submitted body, or the stack's own revision where the request
+        // reuses it. `DisableValidation` turns the stage off, exactly as it does for the
+        // existence check below.
+        let property_failures = match (&declared_in_force, input.disable_validation) {
+            (Some(declared), validation) if validation != Some(true) => {
+                crate::state::property_validation::failures(
+                    &early_validation::declarations_to_validate(
+                        declared,
+                        crate::state::template::StackScope {
+                            region: &region,
+                            stack_name: &input.stack_name,
+                            stack_id: &stack_id_in_force,
+                            notification_arns: topics_in_force,
+                        },
+                        addressed_values.as_ref().unwrap_or(&supplied),
+                    ),
+                )
+            }
+            _ => Vec::new(),
+        };
         // The PRE-DEPLOYMENT validation stage: a resource the change set would CREATE under
         // an identifier the service that owns it ALREADY holds cannot be created, so the plan
         // is not one that could be executed — and CloudFormation establishes that while
@@ -1026,6 +1057,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // ...and so is the acknowledgement the templates BELOW it require: capabilities are
+        // acknowledged for the whole stack hierarchy a change set is created for, so a child
+        // template that declares a resource requiring one this request did not carry leaves
+        // the plan unexecutable. That requirement is found while the change set is being
+        // created — the child templates are read for the hierarchy, not by the call that
+        // submits the root — so it is not this call's to refuse: the change set SETTLES
+        // `FAILED` with the same refusal as its reason (below), and no execution can carry a
+        // plan that would create an un-acknowledged resource. It is read across the WHOLE
+        // hierarchy at once, so the reason names the acknowledgement that lets every level go
+        // ahead rather than only the first level's
+        // ([`crate::state::template::missing_capabilities_across`]).
+        let nested_capabilities = {
+            let missing = crate::state::template::missing_capabilities_across(
+                nested_children.values().map(|child| &child.declared),
+                input.capabilities.as_deref().unwrap_or_default(),
+            );
+            (!missing.is_empty())
+                .then(|| crate::state::template::insufficient_capabilities_message(&missing))
+        };
         // The macro acknowledgement (`CAPABILITY_AUTO_EXPAND`) that `CreateStack` and
         // `UpdateStack` hold a transform-declaring template to is deliberately NOT asked
         // for here: "this capacity doesn't apply to creating change sets, and specifying it
@@ -1420,7 +1470,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // turned the stage off is held to nothing here, whatever the reads above answered for
         // the adoption the request asked for — which is what the `validating` term states: the
         // reads are taken for either purpose, so only the stage being ON makes this a verdict.
-        let conflicting = (validating && managed_elsewhere.is_none())
+        //
+        // A plan the PROPERTY half of the stage already refused is not held to this check
+        // either: the stage runs the property documents first, and its errors are then the
+        // operation's whole diagnosis — the same order `CreateStack` evaluates the two halves
+        // in.
+        let conflicting = (validating && managed_elsewhere.is_none() && property_failures.is_empty())
             .then(|| early_validation::failing_addition(&changes, &taken_names).cloned())
             .flatten();
         let change_set_id = crate::state::new_change_set_id(&region, &input.change_set_name);
@@ -1492,6 +1547,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // failed on, carrying what is wrong with it — which identifier of which type is
         // already taken — so a client reading the stack's events finds the resource rather
         // than only the summary the change set reports.
+        //
+        // The PROPERTY half of the stage reports the same way, one event per error it found:
+        // the resource the declaration failed on, the validation's name and status, what is
+        // wrong with the property and the path of the member it was applied at — recorded LAST
+        // ERROR FIRST, so the operation's own event stream reads the errors in the order the
+        // stage found them, as `CreateStack` records them.
+        for failure in property_failures.iter().rev() {
+            if let Some(stack) = store.resolve_mut(&region, &stack_id) {
+                stack.record_validation_failure(
+                    now,
+                    &failure.logical_id,
+                    &failure.resource_type,
+                    crate::state::StoredValidationFailure {
+                        name: crate::state::property_validation::PROPERTY_VALIDATION.to_string(),
+                        status: early_validation::VALIDATION_FAILED.to_string(),
+                        reason: failure.reason.clone(),
+                        path: failure.path.clone(),
+                    },
+                    Some(operation_id.clone()),
+                    input.client_token.clone(),
+                );
+            }
+        }
         if let Some(conflicting) = &conflicting {
             if let Some(stack) = store.resolve_mut(&region, &stack_id) {
                 stack.record_validation_failure(
@@ -1568,6 +1646,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "The template's transforms could not be applied: {reason}"
                 )),
             ),
+            // A capability a template of the hierarchy requires and this request did not
+            // acknowledge: the plan is not offered for execution, with the refusal naming
+            // what was withheld as its reason.
+            None if nested_capabilities.is_some() => (
+                change_set_status::FAILED,
+                execution_status::UNAVAILABLE,
+                nested_capabilities.clone(),
+            ),
             // A name this plan would ADOPT that another stack already manages is not this
             // plan's to take: the change set fails naming the stack that holds the resource,
             // and that stack keeps it.
@@ -1586,7 +1672,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A plan the pre-deployment validation did not pass is not offered for
             // execution: the change set fails with the validation's own reason, and the
             // stack it was created for keeps the status it had — a CREATE change set's stack
-            // stays in review with nothing provisioned.
+            // stays in review with nothing provisioned. The PROPERTY half of the stage is
+            // asked first, so a declaration its catalogues refuse fails the change set with
+            // the summary over its errors, each of which is on the operation's own events.
+            None if !property_failures.is_empty() => (
+                change_set_status::FAILED,
+                execution_status::UNAVAILABLE,
+                Some(crate::state::property_validation::validation_failure_summary(
+                    &property_failures,
+                )),
+            ),
             None if conflicting.is_some() => (
                 change_set_status::FAILED,
                 execution_status::UNAVAILABLE,

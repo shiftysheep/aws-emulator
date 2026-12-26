@@ -158,6 +158,14 @@ pub fn spot_fleet_template_pools<E>(
             let pool_price = over.and_then(|over| over.spot_price.clone());
             validate_hourly_price("spotPrice", pool_price.as_deref())?;
             let launch = spot_fleet_launch_from_template(&launch_data, over);
+            // "The tags to apply to the resources that are created during instance launch"
+            // (`RequestLaunchTemplateData$TagSpecifications`): every launch this pool places is
+            // a launch from this version, so it applies the version's tags to the instance, the
+            // volume and the interfaces it creates — read per resource type through the one
+            // reading of them ([`LaunchTags`]), and held to the bounds a resource's tags are
+            // held to before anything retains a copy of them.
+            let launch_tags = LaunchTags::of_launch_template(&launch_data);
+            launch_tags.validate()?;
             // The type this pool's instances are PLACED as has to be one the catalog holds.
             // An override names it on the request, where the model's own value set holds it to
             // the catalog, but a type the pool took from the template VERSION reached here
@@ -171,6 +179,7 @@ pub fn spot_fleet_template_pools<E>(
             }
             pools.push(SpotFleetPoolPlacement {
                 launch,
+                launch_tags,
                 weighted_capacity: spot_fleet_pool_weighted_capacity(
                     over.and_then(|over| over.weighted_capacity),
                 )?,

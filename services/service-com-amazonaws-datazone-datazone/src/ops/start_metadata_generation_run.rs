@@ -196,10 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             accepted_run, caller_user_id, generates_metadata_for, metadata_generation_run_types,
-            metadata_generation_target_not_owned_message,
-            metadata_generation_target_revision_message, now_ms, IdempotencyKey, ResourceKind,
-            DOMAIN_STATUS_AVAILABLE, MAX_METADATA_GENERATION_RUNS_PER_DOMAIN,
-            METADATA_GENERATION_RUN_SETTLE_MS, UNSUPPORTED_METADATA_GENERATION_TYPE_MESSAGE,
+            now_ms, IdempotencyKey, ResourceKind, DOMAIN_STATUS_AVAILABLE,
+            MAX_METADATA_GENERATION_RUNS_PER_DOMAIN,
+            METADATA_GENERATION_RUN_SETTLE_MS,
+            METADATA_GENERATION_TARGET_OTHER_PROJECT_MESSAGE,
+            UNSUPPORTED_METADATA_GENERATION_TYPE_MESSAGE,
         };
         let _ = ctx;
 
@@ -311,30 +312,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // The other half of that prerequisite: the asset the run names has to be the
         // specified project's, which is a fact about the stored asset rather than about
-        // whether it exists.
+        // whether it exists. The refusal states the relation that fails and nothing of
+        // what the request carried (`METADATA_GENERATION_TARGET_OTHER_PROJECT_MESSAGE`),
+        // so no identifier of an entity the caller may not reach appears in it.
         if asset.owning_project_id != input.owning_project_identifier {
             return Err(StartMetadataGenerationRunErrorModeled::ValidationException(
                 ValidationException {
-                    message: metadata_generation_target_not_owned_message(
-                        &asset.id,
-                        &input.owning_project_identifier,
-                    ),
+                    message: METADATA_GENERATION_TARGET_OTHER_PROJECT_MESSAGE.to_string(),
                 },
             )
             .into());
         }
         // "The revision of the asset for which metadata was generated" (smithy_query
         // shape="MetadataGenerationRunTarget" member="revision"): a pinned revision has
-        // to be one the asset has a record of, or the run would name a revision nothing
-        // can be read at.
+        // to be one the asset has a record of, and one it has no record of names no
+        // stored resource at all — so it is the asset's own not-found, the way `GetAsset`
+        // and a data product item pinning such a revision report one, rather than bad
+        // input.
         if let Some(revision) = input.target.revision.as_deref() {
             if asset.revision(revision).is_none() {
-                return Err(StartMetadataGenerationRunErrorModeled::ValidationException(
-                    ValidationException {
-                        message: metadata_generation_target_revision_message(revision, &asset.id),
-                    },
-                )
-                .into());
+                return Err(
+                    StartMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: ResourceKind::Asset.not_found_message(),
+                        },
+                    )
+                    .into(),
+                );
             }
         }
         // "Asset type must be supported for metadata generation": the rule is

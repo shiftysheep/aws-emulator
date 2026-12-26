@@ -40,9 +40,9 @@ fn storeless_router() -> MultiServiceRouter {
     // This suite exercises operation behaviour, not request signing.
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_arcregionswitch_arcregionswitch::EmulatedService::new(Arc::new(
-            StorelessEngine,
-        )),
+        service_com_amazonaws_arcregionswitch_arcregionswitch::EmulatedService::with_engine(
+            Arc::new(StorelessEngine),
+        ),
     );
     router
 }

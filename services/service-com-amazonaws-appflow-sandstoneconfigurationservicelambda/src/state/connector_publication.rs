@@ -76,6 +76,13 @@ const ERROR_TYPE_MEMBER: &str = "errorType";
 /// refused the ask.
 const NO_REPORTED_DETAIL: &str = "the connector did not serve the configuration request";
 
+/// How AppFlow joins the code the connector classified its failure under to the message it
+/// worded for it, inside the detail it quotes ([`reported_detail`]).
+///
+/// FIXED text, down to the comma that opens it and the space after the colon; the code itself
+/// is the connector's own, and the clause is closed by a period.
+const ERROR_CODE_CLAUSE: &str = ", ErrorCode: ";
+
 /// What the connector's provisioning Lambda answered when AppFlow asked it, while registering
 /// the connector, for the connector's own configuration.
 #[derive(Debug, Clone)]
@@ -262,6 +269,11 @@ fn read_publication(connector_label: &str, payload: &[u8]) -> ConnectorPublicati
 /// is stated: inside the details member for a connector that answered, at the top level for a
 /// document a raised run left. An answer that carries neither says nothing about itself, so
 /// what is quoted is that the ask was not served ([`NO_REPORTED_DETAIL`]).
+///
+/// The two are joined the way AppFlow joins them: the message, then the fixed
+/// [`ERROR_CODE_CLAUSE`] carrying the code the connector classified the failure under, and the
+/// period that closes the clause. An answer that classified its failure under no code at all
+/// has no clause to close, so what is quoted is the message alone.
 fn reported_detail(payload: &[u8]) -> String {
     let Ok(reported) = ::serde_json::from_slice::<::serde_json::Value>(payload) else {
         return NO_REPORTED_DETAIL.to_string();
@@ -278,9 +290,9 @@ fn reported_detail(payload: &[u8]) -> String {
         stated(ERROR_MESSAGE_MEMBER),
         stated(ERROR_CODE_MEMBER).or_else(|| stated(ERROR_TYPE_MEMBER)),
     ) {
-        (Some(message), Some(code)) => format!("{message} (Error Code: {code})"),
+        (Some(message), Some(code)) => format!("{message}{ERROR_CODE_CLAUSE}{code}."),
         (Some(message), None) => message,
-        (None, Some(code)) => format!("{NO_REPORTED_DETAIL} (Error Code: {code})"),
+        (None, Some(code)) => format!("{NO_REPORTED_DETAIL}{ERROR_CODE_CLAUSE}{code}."),
         (None, None) => NO_REPORTED_DETAIL.to_string(),
     }
 }
@@ -391,7 +403,7 @@ mod tests {
                 "a message and a code inside the details",
                 r#"{"isSuccess":false,"errorDetails":{"errorCode":"InvalidCredentials",
                     "errorMessage":"the credentials are not valid"}}"#,
-                "the credentials are not valid (Error Code: InvalidCredentials)",
+                "the credentials are not valid, ErrorCode: InvalidCredentials.",
             ),
             (
                 "a message alone",
@@ -401,13 +413,13 @@ mod tests {
             (
                 "a code alone",
                 r#"{"errorDetails":{"errorCode":"InvalidCredentials"}}"#,
-                "the connector did not serve the configuration request (Error Code: \
-                 InvalidCredentials)",
+                "the connector did not serve the configuration request, ErrorCode: \
+                 InvalidCredentials.",
             ),
             (
                 "the error document a raised handler left",
                 r#"{"errorMessage":"KeyError: 'type'","errorType":"KeyError"}"#,
-                "KeyError: 'type' (Error Code: KeyError)",
+                "KeyError: 'type', ErrorCode: KeyError.",
             ),
             (
                 "an answer that says nothing about the failure",

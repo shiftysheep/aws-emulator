@@ -212,6 +212,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // This is the read a client WAITS on: a cluster this service is still
+        // bringing up is reported from the state it comes up in, because the
+        // bring-up span is the emulator's own and a client has only the calls it
+        // makes to spend on it. The wait is for the cluster this request NAMES
+        // (see [`st::await_provisioned`]).
+        st::await_provisioned(
+            &*self.engine,
+            &state,
+            st::Provisioning::Cluster,
+            input.cluster_identifier.as_deref(),
+        )
+        .await;
+
         let mut store = state.lock();
         // The clock already owed these transitions at this instant, so applying
         // them here shows nothing a later caller could not already have seen.

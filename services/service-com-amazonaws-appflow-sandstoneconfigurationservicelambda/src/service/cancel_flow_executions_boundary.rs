@@ -35,9 +35,18 @@
 //! ([`missing_in_request_body`]) — rather than in the modelled `ValidationException` the
 //! framework's walk would word. A member the body OMITS and one it sends EMPTY are one and
 //! the same to that door: each is a request that carries no value
-//! for it ([`CARRIES_NO_FLOW_NAME`]). A member sent as JSON `null` is not one of them: such
-//! a body does not READ as this input at all, so the codec refuses it in the framework's own
-//! envelope, which is the conservative reading of evidence that covers the omitted member.
+//! for it ([`CARRIES_NO_FLOW_NAME`]).
+//!
+//! The other half of that door is a body it cannot READ into this operation's modelled input
+//! at all — a member sent as a JSON value no reading of the modelled type states (a list
+//! where a string belongs, a string where a list belongs, `null`), or bytes that are no JSON
+//! — which names no values to judge, so there is nothing to resolve or classify. AppFlow
+//! answers that at the same door: HTTP 400 with the same error code and the fixed sentence
+//! [`UNREADABLE_REQUEST`], which names neither the member nor the value, rather than the
+//! modelled `ValidationException` carrying the codec's own diagnostic. The two refusals are
+//! ordered the way the body is read: absence is what the codec reports about a body it
+//! otherwise READ, so a required member with no value is answered as that, and only a body
+//! no reading of this input survives is answered as unparseable.
 //!
 //! # Why a layer in front of the framework's sequence
 //!
@@ -96,6 +105,14 @@ const FLOW_NAME: &str = "flowName";
 pub(super) fn missing_in_request_body(member: &str) -> String {
     format!("Missing {member} in request body")
 }
+
+/// The sentence AppFlow's front door states for a request body it could not read into the
+/// operation's modelled input.
+///
+/// Wholly FIXED: it states that the request could not be parsed and nothing else — no member,
+/// no expression and nothing of the value the body carried — because a body that does not
+/// parse has named no member to report on.
+pub(super) const UNREADABLE_REQUEST: &str = "Request can't be parsed";
 
 /// The operations of this service served through [`PastTheValueChecks`], keyed by the
 /// routing key the protocol resolves — the key the generated table is keyed by, read off the
@@ -169,20 +186,30 @@ impl<O: Operation> PastTheValueChecks<O> {
     /// How `req` is served: refused in the front door's words, handed to the framework's
     /// sequence, or served past the walk.
     ///
-    /// A request the codec cannot read at all yields no violation and so falls through to the
-    /// framework's sequence, which answers it in this service's own envelope.
+    /// A request the codec cannot read into this operation's input at all names no values to
+    /// judge, so it is the front door's unparseable-body refusal; a body it DID read that
+    /// carries no value for a required member is the door's other refusal, which comes first
+    /// because absence is what the codec reports about a body it otherwise read.
     ///
     /// The protocol is read, used and dropped inside this one function, so nothing borrowed
     /// from the service definition is held across the caller's await: `&dyn
     /// ErasedServiceDefinition` is not `Sync`.
     fn judged(&self, svc: &dyn Service, req: &RtRequest) -> Judgement<O::Input> {
-        let protocol = svc.definition().protocol();
+        // The codec the request is SERVED in, resolved the way the framework's own dispatch
+        // resolves it: this service replaces the model-derived one with the model's own
+        // protocol reading a body member as AppFlow reads it
+        // (`crate::service::body_scalar_text`), so a door reading the request with the
+        // generated codec instead would find a body unreadable that the operation behind it
+        // reads perfectly well.
+        let protocol = svc
+            .override_protocol()
+            .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
         let violations: Vec<Violation> = refusing_violations::<O>(protocol, req);
         // A required BODY member the request carries no value for is the front door's
-        // refusal, and it comes first: the body is what that door stands in front of. Which
-        // members travel in the body is read off this operation's own input schema, through
-        // the shared rule, so a member bound to the URI is left to the layers behind the
-        // door.
+        // refusal, and it comes first: the body is what that door stands in front of, and
+        // absence is what the codec reports about a body it otherwise read. Which members
+        // travel in the body is read off this operation's own input schema, through the
+        // shared rule, so a member bound to the URI is left to the layers behind the door.
         let absent = violations.iter().find(|violation| {
             !decided_by_the_store(violation) && binds_to_body(O::INPUT_SCHEMA, &violation.path)
         });
@@ -190,9 +217,9 @@ impl<O: Operation> PastTheValueChecks<O> {
             return Judgement::Refused(Box::new(self.front_door(svc, req, &absent.path)));
         }
         let Some(input) = read_input::<O>(protocol, req) else {
-            // A body no codec can read names no values to judge: the framework's sequence
-            // answers it in this service's own envelope.
-            return Judgement::TheFrameworksSequence;
+            // A body no codec can read names no values to judge: the front door answers it
+            // as a request that could not be parsed.
+            return Judgement::Refused(Box::new(self.unreadable(svc, req)));
         };
         if let Some(member) = (self.carries_no_value_for)(&input) {
             return Judgement::Refused(Box::new(self.front_door(svc, req, member)));
@@ -202,6 +229,20 @@ impl<O: Operation> PastTheValueChecks<O> {
         } else {
             Judgement::ServedPastTheWalk(Box::new(input))
         }
+    }
+
+    /// The front door's answer to a body it could not read into this operation's input: the
+    /// same code every refusal of that door names, with the sentence that states nothing but
+    /// that the request could not be parsed ([`UNREADABLE_REQUEST`]).
+    ///
+    /// No violation is stated with it, because none was found: the body named no member for
+    /// the walk to judge.
+    fn unreadable(&self, svc: &dyn Service, req: &RtRequest) -> RtResponse {
+        let chosen = Refused {
+            code: BAD_REQUEST_EXCEPTION.to_string(),
+            message: UNREADABLE_REQUEST.to_string(),
+        };
+        worded_rejection(svc, req, Vec::new(), chosen)
     }
 
     /// The front door's answer to a body that carries no value for `member`.

@@ -271,17 +271,28 @@ async fn a_type_serves_the_core_counts_published_for_it() {
             PublishedCores::EveryCountUpTo(1),
         ),
         (
-            "a size whose cores are taken one at a time",
+            "the widest size of the ladder that still takes them one at a time",
             "c8a.2xlarge",
             PublishedCores::EveryCountUpTo(8),
         ),
         (
-            "the widest size of the ladder that still takes them one at a time",
-            "c8a.8xlarge",
-            PublishedCores::EveryCountUpTo(32),
+            "the narrowest size whose cores sit in domains of their own",
+            "c8a.4xlarge",
+            PublishedCores::InDomainsOf {
+                cores: 16,
+                domain: 2,
+            },
         ),
         (
-            "the narrowest size whose cores sit in several memory domains",
+            "the size above it, whose domains are twice as wide",
+            "c8a.8xlarge",
+            PublishedCores::InDomainsOf {
+                cores: 32,
+                domain: 4,
+            },
+        ),
+        (
+            "the narrowest size whose cores sit in SIX-core domains",
             "c8a.12xlarge",
             PublishedCores::InDomainsOf {
                 cores: 48,
@@ -391,15 +402,14 @@ async fn a_size_serves_the_ebs_figures_of_its_own_published_row() {
             (30_000.0, 120_000.0, 30_000.0, 120_000.0),
         ),
         (
-            "the size that holds the whole host, whose sustained figure is its row's own rather \
-             than that row's maximum",
+            "the size that holds the whole host, which sustains that host's own figure",
             "c8a.48xlarge",
-            (60_000.0, 240_000.0, 40_000.0, 240_000.0),
+            (60_000.0, 240_000.0, 60_000.0, 240_000.0),
         ),
         (
-            "the bare metal size of the same width, which sustains exactly its maximum",
+            "the bare metal size of the same width, which IS that host and publishes its row",
             "c8a.metal-48xl",
-            (40_000.0, 240_000.0, 40_000.0, 240_000.0),
+            (60_000.0, 240_000.0, 60_000.0, 240_000.0),
         ),
     ];
 

@@ -143,6 +143,12 @@ pub const RDS_REASON_CPU_UNDERPROVISIONED: &str = "CPUUnderprovisioned";
 ///
 /// Reads only: the Amazon RDS inventory and the CloudWatch series are another service's state,
 /// and this never writes to either, nor to this service's own store.
+///
+/// Two bounded passes, each under ONE store's lock: WHICH databases this endpoint analyses and
+/// what each of them is configured as is snapshotted from the Amazon RDS store, then what was
+/// published for each is read from the metric store. What this service itself holds for the
+/// account was copied out of its store before the call ([`AnalysisInputs`]), so none of those
+/// locks is taken while this service's own is held.
 pub fn analysed_databases<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &AnalysisInputs,
@@ -185,17 +191,92 @@ pub fn analysed_databases<Eng: Send + Sync + 'static>(
     ) else {
         return rows;
     };
-    let inventory = inventory.lock();
-    let observations = observations.lock();
     // A database the catalog already holds a recorded analysis for is reported from that row
-    // and not analysed a second time, so one database is one element of the answer.
+    // and not analysed a second time, so one database is one element of the answer. Taken from
+    // the copy of THIS service's store, before any other store is locked.
     let recorded: BTreeSet<String> = rows
         .iter()
         .map(|resource| resource.arn_resource.clone())
         .collect();
-    // One region's ordered range, never the whole inventory, so the work under the lock does
-    // not grow with what other regions hold: Compute Optimizer is regional, and the databases
-    // this endpoint analyses are its own region's.
+    // Pass one, under the Amazon RDS store's lock alone: WHICH databases this endpoint analyses
+    // and what each of them is configured as. The lock is released before the metric store is
+    // read.
+    let candidates = analysed_candidates(&inventory.lock(), &recorded, region);
+    // Pass two, under the metric store's lock alone: what was published for each of them.
+    let observations = observations.lock();
+    rows.extend(
+        candidates
+            .iter()
+            .filter_map(|candidate| analysed_database(store, &observations, candidate, region, now)),
+    );
+    // The rows appended above are in identifier order among themselves, the inventory being
+    // walked in that order; this puts the whole answer in it, recorded rows included.
+    rows.sort_by(|left, right| left.arn_resource.cmp(&right.arn_resource));
+    rows
+}
+
+/// One DB instance this endpoint analyses, as the Amazon RDS inventory describes it: the parts
+/// of the record the analysis reads, taken while that store's lock is held so the lock is not
+/// held while the metric store is read.
+#[derive(Debug, Clone)]
+struct AnalysedCandidate {
+    /// The DB instance identifier, which is the dimension its `AWS/RDS` series is published
+    /// under and the name its region-free identity is built from.
+    identifier: String,
+    /// That region-free identity (`db:<identifier>`), which is what a recorded row is selected
+    /// by and what the ARN a reader reports is built from.
+    arn_resource: String,
+    /// `DBInstanceClass`, the class the analysis sizes the database against.
+    db_instance_class: String,
+    /// `Engine` and `EngineVersion`, as the inventory holds them: the engine is what publishes
+    /// the classes a recommendation may move the database to.
+    engine: String,
+    /// See [`AnalysedCandidate::engine`].
+    engine_version: Option<String>,
+    /// `DBClusterIdentifier` for a cluster member, `None` for a standalone instance.
+    db_cluster_identifier: Option<String>,
+    /// The storage the inventory holds for the instance, as `DBStorageConfiguration` states it.
+    allocated_storage: Option<i32>,
+    /// See [`AnalysedCandidate::allocated_storage`].
+    storage_type: String,
+    /// See [`AnalysedCandidate::allocated_storage`].
+    iops: Option<i32>,
+    /// See [`AnalysedCandidate::allocated_storage`].
+    max_allocated_storage: Option<i32>,
+    /// See [`AnalysedCandidate::allocated_storage`].
+    storage_throughput: i32,
+    /// `MultiAZ`, which is what a Multi-AZ deployment's cost is charged for
+    /// ([`rds_instance_monthly_cost`]).
+    multi_az: bool,
+    /// Its tags, as the inventory holds them.
+    tags: Vec<Tag>,
+}
+
+/// How many databases ONE analysis builds a row for, whatever the Amazon RDS inventory holds:
+/// the ceiling of the sweep itself, so the work behind a read — the rows snapshotted from that
+/// inventory and the series read for each of them — is bounded by a number THIS service states
+/// rather than by how many DB instances a caller created.
+///
+/// Stated as a multiple of the largest page any reader of this service hands out
+/// ([`MAX_PAGE_SIZE`]) rather than as a figure of its own, so the bound can never cut a page
+/// short; past it the sweep stops rather than growing with the inventory. The same bound the
+/// Amazon EC2 instance, Lambda and Amazon EBS volume sweeps of this service take
+/// ([`MAX_ANALYSED_VOLUMES`], [`MAX_ANALYSED_INSTANCES`]).
+pub const MAX_ANALYSED_DATABASES: usize = 2 * MAX_PAGE_SIZE;
+
+/// The DB instances of `region` this analysis builds a row for, in DB instance identifier
+/// order: the ones the findings catalog holds no recorded row for, whose engine is up, up to
+/// [`MAX_ANALYSED_DATABASES`].
+///
+/// One region's ordered range, never the whole inventory, so the work under the lock does not
+/// grow with what other regions hold: Compute Optimizer is regional, and the databases this
+/// endpoint analyses are its own region's.
+fn analysed_candidates(
+    inventory: &rds::state::ComAmazonawsRdsAmazonrdsv19State,
+    recorded: &BTreeSet<String>,
+    region: &str,
+) -> Vec<AnalysedCandidate> {
+    let mut candidates = Vec::new();
     for (key, record) in inventory
         .db_instances
         .range((region.to_string(), String::new())..)
@@ -203,42 +284,63 @@ pub fn analysed_databases<Eng: Send + Sync + 'static>(
         if key.0 != region {
             break;
         }
+        // The ceiling of the sweep: the inventory is walked in DB instance identifier order —
+        // the order a reader pages these databases in — so once this many rows are held the
+        // walk stops rather than growing with the inventory, and the rows KEPT are the lowest
+        // identifiers, exactly as they are for the sibling sweeps.
+        if candidates.len() >= MAX_ANALYSED_DATABASES {
+            break;
+        }
         let arn_resource = format!("{RDS_DB_RESOURCE_KIND}:{}", record.identifier);
         if recorded.contains(&arn_resource) {
             continue;
         }
-        if let Some(analysed) =
-            analysed_database(store, &observations, record, arn_resource, region, now)
-        {
-            rows.push(analysed);
+        // Compute Optimizer analyses the workload a database is RUNNING, so an instance whose
+        // engine is not up — one still being created, stopped, or on its way out — is not one
+        // the analysis has a workload for. The status is the Amazon RDS store's own, settled by
+        // that service's clock; this only reads it.
+        if record.status != rds::state::DB_INSTANCE_STATUS_AVAILABLE {
+            continue;
         }
+        candidates.push(AnalysedCandidate {
+            identifier: record.identifier.clone(),
+            arn_resource,
+            db_instance_class: record.db_instance_class.clone(),
+            engine: record.engine.clone(),
+            engine_version: record.engine_version.clone(),
+            db_cluster_identifier: record.db_cluster_identifier.clone(),
+            allocated_storage: record.allocated_storage,
+            storage_type: record.storage_type.clone(),
+            iops: record.iops,
+            max_allocated_storage: record.max_allocated_storage,
+            storage_throughput: record.storage_throughput,
+            multi_az: record.multi_az,
+            tags: record
+                .tags
+                .iter()
+                .map(|tag| Tag {
+                    key: tag.key.clone(),
+                    value: tag.value.clone(),
+                })
+                .collect(),
+        });
     }
-    // The rows appended above are in identifier order among themselves, the inventory being
-    // walked in that order; this puts the whole answer in it, recorded rows included.
-    rows.sort_by(|left, right| left.arn_resource.cmp(&right.arn_resource));
-    rows
+    candidates
 }
 
 /// One DB instance of the account's Amazon RDS inventory as an analysed resource, or `None`
 /// for one the analysis has nothing to compute a finding from (see [`analysed_databases`]).
 ///
-/// `arn_resource` is the instance's REGION-FREE identity (`db:<identifier>`), which the
-/// caller already holds because it is what it selects a recorded row by.
+/// The instance is the snapshot [`analysed_candidates`] took of it under the Amazon RDS store's
+/// lock, so nothing of that store is read here while the metric store is held.
 fn analysed_database(
     store: &AnalysisInputs,
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
-    record: &rds::state::DbInstanceRecord,
-    arn_resource: String,
+    record: &AnalysedCandidate,
     region: &str,
     now: f64,
 ) -> Option<AnalysedResource> {
-    // Compute Optimizer analyses the workload a database is RUNNING, so an instance whose
-    // engine is not up — one still being created, stopped, or on its way out — is not one
-    // the analysis has a workload for. The status is the Amazon RDS store's own, settled by
-    // that service's clock; this only reads it.
-    if record.status != rds::state::DB_INSTANCE_STATUS_AVAILABLE {
-        return None;
-    }
+    let arn_resource = record.arn_resource.clone();
     let account_id = ::engine::emulator_account_id();
     let resource_arn = resource_arn_in(RDS_ARN_NAMESPACE, region, account_id, &arn_resource);
     // The look-back period in force for THIS database, by the one scope precedence this
@@ -248,7 +350,13 @@ fn analysed_database(
         .effective_preferences_for(&resource_arn, SOURCE_TYPE_RDS_DB_INSTANCE, account_id)
         .look_back_period;
     let oldest = now - look_back_period_in_days(&look_back_period) * SECONDS_PER_DAY;
-    let utilization_metrics = observed_utilization(observations, record, oldest, now);
+    let utilization_metrics = observed_utilization(
+        observations,
+        &record.identifier,
+        record.allocated_storage,
+        oldest,
+        now,
+    );
     // "Compute Optimizer generates recommendations for ... databases that meet a specific set
     // of requirements": the utilization of the instance over the look-back period is the
     // analysis's input, so a database the account published none for has no finding at all.
@@ -372,7 +480,8 @@ fn analysed_database(
 /// reports is the figure CloudWatch itself would report for the window.
 fn observed_utilization(
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
-    record: &rds::state::DbInstanceRecord,
+    identifier: &str,
+    allocated_storage: Option<i32>,
     oldest: f64,
     now: f64,
 ) -> Vec<RDSDBUtilizationMetric> {
@@ -388,7 +497,7 @@ fn observed_utilization(
         .filter_map(|(published, reported)| {
             let value = observed_statistic(
                 observations,
-                &record.identifier,
+                identifier,
                 published,
                 METRIC_STATISTIC_MAXIMUM,
                 oldest,
@@ -403,14 +512,14 @@ fn observed_utilization(
         .collect();
     let free_space = observed_statistic(
         observations,
-        &record.identifier,
+        identifier,
         RDS_FREE_STORAGE_SPACE_METRIC,
         METRIC_STATISTIC_MINIMUM,
         oldest,
         now,
     );
     if let Some(value) = free_space
-        .zip(record.allocated_storage)
+        .zip(allocated_storage)
         .and_then(|(free_bytes, allocated)| storage_space_utilization(free_bytes, allocated))
     {
         metrics.push(RDSDBUtilizationMetric {

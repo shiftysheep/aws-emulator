@@ -424,6 +424,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // blob is encrypted under the public half of the key pair THIS launch named, so it is
         // minted where the launch is recorded ([`Self::mint_windows_password_data`]).
         self.mint_windows_password_data(&instance_id);
+        // And the public key of that same key pair, installed on the machine's own storage as
+        // the `authorized_keys` file of the guest's login user — the way a launch that names a
+        // key pair comes up with that key able to log in
+        // ([`Self::install_launch_authorized_key`]).
+        self.install_launch_authorized_key(&instance_id);
         // And the other Amazon EBS volumes the launch's own block device mapping names, by
         // the same rule and in the same place ([`Self::mint_launched_data_volumes`]).
         self.mint_launched_data_volumes(&instance_id);
@@ -1950,8 +1955,10 @@ impl ComAmazonawsEc2Amazonec2State {
                     record.view.status_message = None;
                     // "Indicates whether the destination is reachable from the source"
                     // (`$NetworkPathFound`), with the components the trace walked and the
-                    // explanation of a packet that stopped at one of them.
-                    record.view.network_path_found = Some(trace.network_path_found);
+                    // explanation of a packet that stopped at one of them — and nothing at all
+                    // for a trace that reached no verdict about either end
+                    // (`crate::state::reachability_trace`, which says which path that is).
+                    record.view.network_path_found = trace.network_path_found;
                     record.view.forward_path_components = Some(trace.forward_path_components);
                     record.view.explanations = Some(trace.explanations);
                 }
@@ -2576,37 +2583,19 @@ impl ComAmazonawsEc2Amazonec2State {
         for (endpoint_id, moved_to) in due_endpoint_moves {
             // The move is applied once; nothing is owed on this endpoint any more.
             self.vpc_endpoint_moves.remove(&endpoint_id);
-            let unpublished_names = self
-                .vpc_endpoints
-                .get(&endpoint_id)
-                .map(|endpoint| {
-                    endpoint
-                        .dns_entries
-                        .iter()
-                        .flatten()
-                        .filter(|entry| {
-                            entry.hosted_zone_id.as_deref() == Some(HOSTED_ZONE_ID_PENDING)
-                        })
-                        .count()
-                })
-                .unwrap_or_default();
-            let published_zones: Vec<String> = if moved_to == VPC_ENDPOINT_STATE_AVAILABLE {
-                (0..unpublished_names)
-                    .map(|_| self.mint_hosted_zone_id())
-                    .collect()
-            } else {
-                Vec::new()
-            };
             if let Some(endpoint) = self.vpc_endpoints.get_mut(&endpoint_id) {
-                endpoint.state = Some(moved_to);
-                let mut zones = published_zones.into_iter();
-                for entry in endpoint.dns_entries.iter_mut().flatten() {
-                    if entry.hosted_zone_id.as_deref() == Some(HOSTED_ZONE_ID_PENDING) {
-                        if let Some(zone) = zones.next() {
-                            entry.hosted_zone_id = Some(zone);
-                        }
-                    }
-                }
+                endpoint.state = Some(moved_to.clone());
+            }
+            if moved_to == VPC_ENDPOINT_STATE_AVAILABLE {
+                // An endpoint in service HAS the private hosted zones its private DNS names are
+                // answered by — one zone per name the service publishes, through the one home of
+                // those ids ([`Self::publish_endpoint_private_hosted_zones`]) — and the entries it
+                // announces for those names carry the zone that answers each of them
+                // ([`Self::apply_endpoint_private_hosted_zones`]). An endpoint serving no
+                // interface announces no name at all and still has the zones, the zone being what
+                // its setting associated with the VPC.
+                let _ = self.publish_endpoint_private_hosted_zones(&endpoint_id);
+                self.apply_endpoint_private_hosted_zones(&endpoint_id);
             }
         }
         // The outcome of a verification a `StartVpcEndpointServicePrivateDnsVerification`

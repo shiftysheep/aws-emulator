@@ -7,12 +7,13 @@
 //!
 //! The rules under test:
 //!
-//! * a connection definition is written synchronously, so the connection is `READY` the
-//!   moment it is stored — which is both what `CreateConnection` reports in
-//!   `CreateConnectionStatus` ("the status of the connection creation request") and what a
-//!   read reports in `Connection$Status` ("the status of the connection. Can be one of:
-//!   `READY`, `IN_PROGRESS`, or `FAILED`"); nothing reached the data source, so no
-//!   `StatusReason` and no `LastConnectionValidationTime` is reported beside it;
+//! * a connection definition is written synchronously, so `CreateConnection` reports the
+//!   creation request `READY` ("the status of the connection creation request") the moment it
+//!   is stored; a read reports a validation state (`Connection$Status` — "the status of the
+//!   connection. Can be one of: `READY`, `IN_PROGRESS`, or `FAILED`") only for a connection the
+//!   service VALIDATES, which is a unified connection, and none at all for a legacy kind
+//!   nothing validates; nothing reached the data source either way, so no `StatusReason` and no
+//!   `LastConnectionValidationTime` is reported beside it;
 //! * `Connection$AuthenticationConfiguration` is the configuration the create stated, or —
 //!   for a type the service reaches with the caller's own identity alone, which leaves a
 //!   create nothing to state — the one the service supplies for that type;
@@ -72,6 +73,10 @@ struct ConnectionRow {
     authentication_type: Option<&'static str>,
     /// The `ConnectionSchemaVersion` the stored definition must report.
     schema_version: i64,
+    /// Whether the service VALIDATES a connection of this kind — a unified connection, whose
+    /// creation it tracks and whose credentials `TestConnection` tests — which is what decides
+    /// whether a read reports a validation state for it at all (`Connection$Status`).
+    validated: bool,
     /// The `CompatibleComputeEnvironments` the stored definition must report, written out
     /// rather than read back from the catalog so a row pins the list rather than comparing
     /// the catalog against itself.
@@ -98,6 +103,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 2,
+            validated: true,
             compute_environments: SPARK,
             test_status: 200,
         },
@@ -113,6 +119,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 2,
+            validated: true,
             compute_environments: SPARK,
             test_status: 200,
         },
@@ -128,6 +135,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 2,
+            validated: true,
             compute_environments: SPARK,
             test_status: 200,
         },
@@ -144,6 +152,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 1,
+            validated: false,
             // Published for the federated catalog ALONE, so that is the one environment a
             // connection of it is usable from and the one it reports.
             compute_environments: FEDERATED_CATALOG_ONLY,
@@ -163,6 +172,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: None,
             schema_version: 1,
+            validated: false,
             compute_environments: SPARK,
             test_status: 400,
         },
@@ -177,6 +187,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: None,
             schema_version: 2,
+            validated: false,
             compute_environments: SPARK,
             test_status: 400,
         },
@@ -194,6 +205,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("OAUTH2"),
             schema_version: 2,
+            validated: true,
             compute_environments: SPARK,
             test_status: 400,
         },
@@ -207,6 +219,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: None,
             schema_version: 2,
+            validated: true,
             compute_environments: SPARK,
             test_status: 400,
         },
@@ -308,11 +321,15 @@ async fn a_created_connection_carries_the_state_its_definition_implies() {
         );
 
         let connection = read_connection(&router, row.name).await;
+        // A connection the service VALIDATES carries a validation state, and one of a legacy
+        // kind — validated by nothing, since `TestConnection` refuses it on the kind — carries
+        // none at all.
         assert_eq!(
             connection.get("Status").and_then(Value::as_str),
-            Some(READY),
-            "case {:?}: the create's status is the connection's own, got {connection}",
-            row.case
+            row.validated.then_some(READY),
+            "case {:?}: expected Status {:?}, got {connection}",
+            row.case,
+            row.validated.then_some(READY)
         );
         for member in ["StatusReason", "LastConnectionValidationTime"] {
             assert!(

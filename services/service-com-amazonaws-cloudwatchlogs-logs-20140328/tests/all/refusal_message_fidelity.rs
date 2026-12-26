@@ -278,7 +278,6 @@ async fn a_policy_document_in_the_wrong_json_form_states_the_malformed_text() {
         ("not JSON at all", "not a policy".to_string()),
         ("a JSON array rather than the object", json!(["Fields"]).to_string()),
         ("a JSON string rather than the object", json!("Fields").to_string()),
-        ("an empty object", json!({}).to_string()),
         ("Fields written as a string", json!({"Fields": "requestId"}).to_string()),
         ("Fields written as an object", json!({"Fields": {"a": 1}}).to_string()),
         (
@@ -323,6 +322,11 @@ async fn a_policy_document_in_the_wrong_json_form_states_the_malformed_text() {
             json!({"Fields": []}).to_string(),
             "at least 1 field",
         ),
+        // An object carrying no member states the same thing as an empty `Fields` array, and so
+        // does a document with nothing in it: no field index, rather than a form the service
+        // could not read.
+        ("an empty object", json!({}).to_string(), "at least 1 field"),
+        ("nothing at all", String::new(), "at least 1 field"),
         (
             "a type outside the index types",
             json!({"FieldsV2": {"RequestId": {"type": "SORT_KEY"}}}).to_string(),

@@ -1179,25 +1179,30 @@ fn is_load_balancer_arn(value: &str, type_code: &str, name: &str) -> bool {
         .is_some_and(is_elb_id)
 }
 
-/// Whether `value` is an address a client on this machine can DIAL as it stands: what a load
-/// balancer publishes as its `DNSName`, whatever its `Scheme`, carrying the port of the listener
-/// this emulator opened for it — "the public DNS name of the load balancer" is the address a
-/// client reaches it at, and this emulator serves that traffic itself. The host is one this
-/// machine resolves to the interface the core binds on: an address of it, or a name in the zone
-/// RFC 6761 reserves for it.
+/// Whether `value` is a value a client on this machine reaches the load balancer by: what it
+/// publishes as its `DNSName` — the NAME this emulator's own resolvers answer for a load balancer
+/// every client of which is one inside the emulated network, which carries no port, and the
+/// `host:port` of the listener this emulator opened for one reached from outside this process.
+/// Either way the host is one this machine resolves to the interface the core binds on: an
+/// address of it, or a name in the zone RFC 6761 reserves for it — never a host in a zone Amazon
+/// Web Services publishes its own endpoints in.
 fn is_published_address(value: &str) -> bool {
-    let Some((host, port)) = value.rsplit_once(':') else {
-        return false;
+    let (host, port) = match value.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (value, None),
     };
-    if !port.parse::<u16>().is_ok_and(|port| port > 0) {
-        return false;
+    if let Some(port) = port {
+        if !port.parse::<u16>().is_ok_and(|port| port > 0) {
+            return false;
+        }
     }
     let host = host
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        return address.is_loopback();
+        // An address literal names no load balancer of its own, so it is reached on a port.
+        return port.is_some() && address.is_loopback();
     }
     host == "localhost" || host.ends_with(".localhost")
 }
@@ -1321,7 +1326,7 @@ fn cases() -> Vec<Case> {
                 ),
                 form(
                     "LoadBalancerDnsName",
-                    "the host:port of the listener the emulator opened for the load balancer",
+                    "the value a client of this emulator reaches the load balancer by",
                     is_published_address,
                 ),
                 form("LoadBalancerFullName", "app/shop-alb/<id>", |value| {
@@ -1381,7 +1386,7 @@ fn cases() -> Vec<Case> {
                 ),
                 form(
                     "LoadBalancerDnsName",
-                    "<the address this emulator serves the load balancer at>",
+                    "<the value a client of this emulator reaches the load balancer by>",
                     is_published_address,
                 ),
                 value("LoadBalancerName", "warehouse-internal".to_string()),

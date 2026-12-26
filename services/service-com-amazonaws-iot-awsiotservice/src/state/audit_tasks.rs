@@ -465,12 +465,26 @@ pub fn mint_audit_task_id(store: &ComAmazonawsIotAwsiotserviceState) -> Option<S
 
 /// A fresh audit task id: [`AUDIT_TASK_ID_BYTES`] bytes of the system random source,
 /// hex-encoded, so the id is [`AUDIT_TASK_ID_LENGTH`] characters of lowercase hexadecimal.
-///
-/// `None` when the random source cannot be read at all — the id is never completed from
-/// anything less, which is the same answer certificate material gives
-/// ([`super::certificates`]).
 fn fresh_audit_task_id() -> Option<String> {
-    let mut drawn = [0u8; AUDIT_TASK_ID_BYTES];
+    fresh_device_defender_id(AUDIT_TASK_ID_BYTES)
+}
+
+/// A fresh identifier of the form the DEVICE DEFENDER plane mints its own in: `bytes` bytes
+/// of the system random source, hex-encoded, so the identifier is `2 * bytes` characters of
+/// hyphen-free lowercase hexadecimal.
+///
+/// This is the form this plane's generated identifiers take — an audit task's `taskId`
+/// ([`AUDIT_TASK_ID_LENGTH`]) and a mitigation action's `actionId`
+/// ([`super::mitigation_actions::MITIGATION_ACTION_ID_LENGTH`]) alike — and not the
+/// canonical hyphenated UUID the thing registry publishes its resource ids in
+/// ([`super::ComAmazonawsIotAwsiotserviceState::mint_thing_id`]), so the two planes are
+/// told apart by the ids they hand back exactly as AWS's own are.
+///
+/// `None` when the random source cannot be read at all — an identifier is never completed
+/// from anything less, which is the same answer certificate material gives
+/// ([`super::certificates`]).
+pub fn fresh_device_defender_id(bytes: usize) -> Option<String> {
+    let mut drawn = vec![0u8; bytes];
     ::aws_lc_rs::rand::fill(&mut drawn).ok()?;
     Some(::hex::encode(drawn))
 }

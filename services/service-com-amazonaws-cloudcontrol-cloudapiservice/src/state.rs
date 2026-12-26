@@ -2680,6 +2680,13 @@ const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         &["Name", "ReplicateTo"],
     ),
     ("AWS::CloudFormation::Stack", &["StackName"]),
+    // A stack set's NAME is its identity in its Region and its PERMISSION MODEL decides which
+    // roles its operations run under: `cloudformation:UpdateStackSet` carries a member for
+    // neither, so a patch that would change one asks for a different stack set.
+    (
+        "AWS::CloudFormation::StackSet",
+        &["StackSetName", "PermissionModel"],
+    ),
     ("AWS::CloudWatch::Alarm", &["AlarmName"]),
     ("AWS::DynamoDB::Table", &["TableName", "KeySchema"]),
     // A key pair's material is settled when Amazon EC2 makes it: the name the pair answers to,

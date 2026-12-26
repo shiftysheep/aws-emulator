@@ -26,11 +26,11 @@
 //!    `crate::captcha_integration_endpoint` is the one reading of.
 //!
 //! Each rule is asserted over a TABLE spanning the class rather than the one request that
-//! exposed it: the association rows differ in WHICH resource types the injection names, in
-//! how many, in whether the configuration also carries `RequestBody`, in the empty map that
-//! names no resource type at all, and in the web ACL's scope; the integration-URL rows are
-//! the WHOLE published managed-rule-group catalogue, one row per group, so the groups no
-//! recorded request mentions are covered beside the one it does.
+//! exposed it: the association rows differ in WHICH setting the configuration carries, in
+//! whether it also carries `RequestBody`, in the empty injection map that names no resource
+//! type at all, and in the web ACL's scope; the integration-URL rows are the WHOLE published
+//! managed-rule-group catalogue, one row per group, so the groups no recorded request
+//! mentions are covered beside the one it does.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
@@ -69,14 +69,20 @@ struct AssociationRow {
     integrates: bool,
 }
 
-/// The rows: no `AssociationConfig` at all, one carrying only `RequestBody`, injection for
-/// one resource type and for several, and injection beside `RequestBody`.
+/// The rows: no `AssociationConfig` at all, one carrying only `RequestBody`, the SDK
+/// injection on its own and beside `RequestBody`.
 ///
 /// An injection map that names NO resource type is not among them: the model bounds
 /// `ChallengeJavascriptSdkInjection` at `length(min 1)`
 /// (`smithy_query(query="shape",shape="ChallengeJavascriptSdkInjection")`), so a save
 /// carrying one is refused rather than stored
-/// ([`an_injection_map_naming_no_resource_type_is_refused`]).
+/// ([`an_injection_map_naming_no_resource_type_is_refused`]). Neither is one keyed for any
+/// other resource type, or written on a regional web ACL: "you can configure this setting
+/// only for CloudFront distributions, using the `CLOUDFRONT` map key… the setting is not
+/// available for regional resources"
+/// (`smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`),
+/// which the sibling suite `crate::challenge_sdk_injection_qualifying_rule` is the reading
+/// of.
 ///
 /// The resource-type keys come from `AssociatedResourceType`
 /// (`smithy_query(query="shape",shape="AssociatedResourceType")` → `CLOUDFRONT`,
@@ -101,7 +107,15 @@ fn association_rows() -> Vec<AssociationRow> {
             integrates: false,
         },
         AssociationRow {
-            case: "SDK injection for one resource type, CLOUDFRONT scope",
+            case: "an AssociationConfig carrying only RequestBody, CLOUDFRONT scope",
+            scope: "CLOUDFRONT",
+            association_config: Some(json!({
+                "RequestBody": { "CLOUDFRONT": { "DefaultSizeInspectionLimit": "KB_32" } },
+            })),
+            integrates: false,
+        },
+        AssociationRow {
+            case: "SDK injection for the one resource type it may name",
             scope: "CLOUDFRONT",
             association_config: Some(json!({
                 "ChallengeJavascriptSdkInjection": { "CLOUDFRONT": {} },
@@ -109,24 +123,12 @@ fn association_rows() -> Vec<AssociationRow> {
             integrates: true,
         },
         AssociationRow {
-            case: "SDK injection for several resource types",
-            scope: "REGIONAL",
-            association_config: Some(json!({
-                "ChallengeJavascriptSdkInjection": {
-                    "API_GATEWAY": {},
-                    "COGNITO_USER_POOL": {},
-                    "APP_RUNNER_SERVICE": {},
-                },
-            })),
-            integrates: true,
-        },
-        AssociationRow {
             case: "SDK injection beside a RequestBody limit",
-            scope: "REGIONAL",
+            scope: "CLOUDFRONT",
             association_config: Some(json!({
-                "ChallengeJavascriptSdkInjection": { "VERIFIED_ACCESS_INSTANCE": {} },
+                "ChallengeJavascriptSdkInjection": { "CLOUDFRONT": {} },
                 "RequestBody": {
-                    "VERIFIED_ACCESS_INSTANCE": { "DefaultSizeInspectionLimit": "KB_64" },
+                    "CLOUDFRONT": { "DefaultSizeInspectionLimit": "KB_64" },
                 },
             })),
             integrates: true,
@@ -167,6 +169,25 @@ fn managed_rule(name: &str, statement: Value) -> Value {
         "OverrideAction": { "None": {} },
         "VisibilityConfig": visibility(name),
     })
+}
+
+/// The rule list that QUALIFIES a web ACL for challenge SDK injection: one rule running the
+/// Bot Control managed rule group at `InspectionLevel` `TARGETED`, which the setting
+/// requires of the web ACL that carries it
+/// (`service_…::state::challenge_sdk_injection_refusal`).
+pub(crate) fn targeted_bot_control_rules() -> Value {
+    json!([managed_rule(
+        "targeted-bot-control",
+        json!({
+            "ManagedRuleGroupStatement": {
+                "VendorName": "AWS",
+                "Name": "AWSManagedRulesBotControlRuleSet",
+                "ManagedRuleGroupConfigs": [{
+                    "AWSManagedRulesBotControlRuleSet": { "InspectionLevel": "TARGETED" }
+                }],
+            }
+        })
+    )])
 }
 
 /// The web ACL and its lock token, as `GetWebACL` answers them, together with the
@@ -239,7 +260,19 @@ async fn an_association_config_reads_back_as_it_was_saved() {
         let created = waf
             .ok(
                 "CreateWebACL",
-                create_request(&name, row.scope, row.association_config.as_ref(), json!([])),
+                create_request(
+                    &name,
+                    row.scope,
+                    row.association_config.as_ref(),
+                    // A web ACL that has WAF inject the SDK has to carry the rule the
+                    // setting requires, which is the same set of rows the integration URL
+                    // is reported for.
+                    if row.integrates {
+                        targeted_bot_control_rules()
+                    } else {
+                        json!([])
+                    },
+                ),
             )
             .await;
         let id = created["Summary"]["Id"]
@@ -283,14 +316,19 @@ async fn a_read_modify_write_keeps_the_sdk_injection_setting() {
     let case = "GetWebACL then UpdateWebACL with what was read";
     let waf = Waf::new();
     let name = "read-modify-write-acl";
-    let scope = "REGIONAL";
+    let scope = "CLOUDFRONT";
     let association_config = json!({
-        "ChallengeJavascriptSdkInjection": { "API_GATEWAY": {}, "COGNITO_USER_POOL": {} },
+        "ChallengeJavascriptSdkInjection": { "CLOUDFRONT": {} },
     });
     let created = waf
         .ok(
             "CreateWebACL",
-            create_request(name, scope, Some(&association_config), json!([])),
+            create_request(
+                name,
+                scope,
+                Some(&association_config),
+                targeted_bot_control_rules(),
+            ),
         )
         .await;
     let id = created["Summary"]["Id"].as_str().expect("Summary.Id").to_string();
@@ -303,7 +341,12 @@ async fn a_read_modify_write_keeps_the_sdk_injection_setting() {
 
     // The write a client makes from what it read: the configuration it was answered,
     // unchanged, together with the lock token that read reported.
-    let mut update = create_request(name, scope, Some(&read["WebACL"]["AssociationConfig"]), json!([]));
+    let mut update = create_request(
+        name,
+        scope,
+        Some(&read["WebACL"]["AssociationConfig"]),
+        targeted_bot_control_rules(),
+    );
     update["Id"] = json!(id);
     update["LockToken"] = read["LockToken"].clone();
     update["Description"] = json!("reconciled from what the read answered");
@@ -385,7 +428,7 @@ async fn a_web_acl_integration_url_addresses_this_emulator() {
     let case = "an emulator served at its own base address";
     let waf = Waf::served_at(SERVED_BASE);
     let name = "served-integration-acl";
-    let scope = "REGIONAL";
+    let scope = "CLOUDFRONT";
     let created = waf
         .ok(
             "CreateWebACL",
@@ -393,9 +436,9 @@ async fn a_web_acl_integration_url_addresses_this_emulator() {
                 name,
                 scope,
                 Some(&json!({
-                    "ChallengeJavascriptSdkInjection": { "API_GATEWAY": {} },
+                    "ChallengeJavascriptSdkInjection": { "CLOUDFRONT": {} },
                 })),
-                json!([]),
+                targeted_bot_control_rules(),
             ),
         )
         .await;
@@ -419,9 +462,9 @@ async fn a_web_acl_integration_url_addresses_this_emulator() {
                 name,
                 scope,
                 Some(&json!({
-                    "ChallengeJavascriptSdkInjection": { "API_GATEWAY": {} },
+                    "ChallengeJavascriptSdkInjection": { "CLOUDFRONT": {} },
                 })),
-                json!([]),
+                targeted_bot_control_rules(),
             ),
         )
         .await;

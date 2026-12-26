@@ -9,10 +9,11 @@
 //! 1. A slot authored with `multipleValuesSetting.allowMultipleValues` "may return more than
 //!    one value in a response", so the values heard for it are held as a `List` whose `values`
 //!    carry them — whatever their number, one included — while a slot of the same intent
-//!    authored without it stays the one value it may hold, carried under `value` alone
+//!    authored without it stays the one value it may hold, carried under `value` as a `Scalar`
 //!    (`smithy_query(query="shape",shape="Shape")` on the runtime's model: Scalar | List |
-//!    Composite; every member of `Slot` is optional, and the shape says which member the
-//!    values are in, so a slot holding a single value names none).
+//!    Composite; every member of `Slot` is optional, and the shape says WHICH member the value
+//!    is in, so every slot that holds one names its shape — `Scalar` on a single value and on
+//!    each entry of a `List`, which is a slot holding one value of its own).
 //! 2. How many values a slot holds is the bot author's decision and not a function's: a slot a
 //!    code hook returns shaped as a `List` for a slot that can hold only one value is kept as
 //!    that one value.
@@ -384,6 +385,9 @@ def handler(event, context):
                 (entry.get("value") or {{}}).get("interpretedValue")
                 for entry in (slot.get("values") or [])
             ],
+            # The shape of each entry of a list, which a hook branching on it reads the same
+            # way it reads the slot's own.
+            "valueShapes": [entry.get("shape") for entry in (slot.get("values") or [])],
         }}
     # A LIST-shaped answer for a slot the bot authored as single-valued: how many values a
     # slot holds is the bot's decision, so Amazon Lex V2 keeps the one value of it.
@@ -515,21 +519,33 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
             heard, *expected,
             "case {case:?}: expected the values heard for the slot, got {seen}"
         );
+        let entry_shapes: Vec<&str> = seen["Toppings"]["valueShapes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            entry_shapes,
+            vec!["Scalar"; expected.len()],
+            "case {case:?}: each entry of the list holds one value, so it reaches the hook as a \
+             Scalar of its own, got {seen}"
+        );
         assert_eq!(
             (
                 seen["Base"]["shape"].clone(),
                 seen["Base"]["values"].clone(),
                 seen["Base"]["value"].is_string(),
             ),
-            (Value::Null, json!([]), true),
+            (json!("Scalar"), json!([]), true),
             "case {case:?}: the single-valued slot of the same intent reaches the hook as the one \
-             value it holds, with no shape and no list of values, got {seen}"
+             value it holds, a Scalar with no list of values, got {seen}"
         );
 
         // And what the TURN reports for the same two slots, read back through the session the
         // turn left behind: the hook answered the single-valued slot with a List, and what the
-        // bot authored for it is one value, so one value — carried under `value`, with no
-        // `values` list and no shape to describe one — is what it holds.
+        // bot authored for it is one value, so one value — carried under `value` as the
+        // `Scalar` that says so, with no `values` list — is what it holds.
         let read = dispatch(&router, "GET", &fixture.session_path(&session), "").await;
         assert_eq!(
             read.status, 200,
@@ -544,7 +560,7 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
                     base["shape"].clone(),
                     base["values"].clone(),
                 ),
-                (Some("rowboat"), Value::Null, Value::Null),
+                (Some("rowboat"), json!("Scalar"), Value::Null),
                 "case {case:?} at {door}: a List reply for a single-valued slot keeps the one \
                  value, got {base}"
             );

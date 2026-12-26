@@ -38,10 +38,15 @@
 //! ## What each one does
 //!
 //! * **token** (`POST`): the grants an app client of the pool may exchange. `refresh_token`
-//!   answers a new access and id token for the sign-in the presented refresh token names and
-//!   issues NO new refresh token — the one the caller holds stays in force, which is the same
-//!   reading `InitiateAuth`'s refresh flow applies
-//!   ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::refresh_tokens`]).
+//!   answers a new access and id token for the sign-in the presented refresh token names, and
+//!   the refresh token the caller holds from here: an app client that ROTATES its refresh
+//!   tokens is answered the replacement and the submitted token stops authorizing a refresh
+//!   once its retry grace period lapses, while one that does not rotate is answered NO new
+//!   refresh token and the one the caller holds stays in force — the same two readings
+//!   `GetTokensFromRefreshToken` applies
+//!   ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::issue_rotated_tokens`]
+//!   and
+//!   [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::refresh_tokens`]).
 //!   `client_credentials` answers the machine-to-machine access token of the app client
 //!   itself, carrying the scopes the grant authorizes
 //!   ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::issue_client_token`]).
@@ -608,7 +613,9 @@ fn token(
         return error(400, INVALID_REQUEST);
     };
     match grant {
-        REFRESH_TOKEN_GRANT => refresh_grant(state, user_pool_id, &client_id, fields, now),
+        REFRESH_TOKEN_GRANT => {
+            refresh_grant(state, user_pool_id, &client_id, fields, credentials, now)
+        }
         CLIENT_CREDENTIALS_GRANT => {
             client_credentials_grant(state, user_pool_id, &client_id, fields, now)
         }
@@ -713,7 +720,8 @@ fn authorization_code_grant(
 }
 
 /// The `refresh_token` grant: new ID and access tokens for the sign-in the presented refresh
-/// token names, and no new refresh token.
+/// token names, plus the refresh token that REPLACES it on an app client that rotates its
+/// refresh tokens, and none on one that does not.
 ///
 /// The token is resolved by the store's own shared reading of a refresh
 /// ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::resolve_refresh_token`]),
@@ -721,11 +729,25 @@ fn authorization_code_grant(
 /// service never issued, one issued for another app client, one revoked, one expired and one a
 /// rotation has replaced are all `invalid_grant` here, since none of them authorizes the
 /// request.
+///
+/// Whether the exchange ROTATES is the app client's own standing configuration —
+/// `RefreshTokenRotationType` is "the configuration of your app client for refresh token
+/// rotation" (this service's model), where rotation "issues a new refresh token and invalidates
+/// the original refresh token after an optional grace period"
+/// (`GetTokensFromRefreshToken` in this service's model) and `RetryGracePeriodSeconds` is how
+/// long "the original refresh token that you're rotating out can remain valid ... [to] allow for
+/// client-side retries" (`RefreshTokenRotationType` in this service's model). It is a property
+/// of the client rather than of one operation, so this grant renews a rotating client's session
+/// exactly as that operation does — RFC 6749 §6 has the authorization server issue the
+/// replacement refresh token in this response, and the client "MUST discard the old refresh
+/// token and replace it with the new refresh token" — while a client that does not rotate leaves
+/// the submitted token in force and is answered no refresh token at all.
 fn refresh_grant(
     state: &mut State,
     user_pool_id: &str,
     client_id: &str,
     fields: &[(String, String)],
+    credentials: &::emulator_server::CredentialStore,
     now: ::std::time::SystemTime,
 ) -> RtResponse {
     let Some(refresh_token) = field(fields, REFRESH_TOKEN_FIELD) else {
@@ -740,14 +762,53 @@ fn refresh_grant(
     // before the router's own request walk, so the tokens carry the claims the pool's stored
     // configuration states and nothing a function would have overridden.
     let overrides = crate::state::lambda_triggers::TokenOverrides::default();
-    let Some(result) = state.refresh_tokens(
-        user_pool_id,
-        client_id,
-        &username,
-        now,
-        refresh_token,
-        &overrides,
-    ) else {
+    // The grace period the app client's rotation leaves the submitted token valid for, and
+    // `None` for a client that does not rotate its refresh tokens at all
+    // ([`crate::state::UserPoolClient::refresh_token_rotation_grace`]).
+    let rotation_grace = state
+        .pool(user_pool_id)
+        .and_then(|pool| pool.clients.get(client_id))
+        .and_then(crate::state::UserPoolClient::refresh_token_rotation_grace);
+    let result = match rotation_grace {
+        Some(grace) => {
+            // The submitted token is rotated out BEFORE the new triple is minted: minting
+            // sweeps and evicts token records, so a record marked after it could be a record
+            // that is no longer there, leaving the rotated-out token still usable.
+            let Some(invalid_from) = now.checked_add(grace) else {
+                return error(500, "server_error");
+            };
+            // A refresh made with a token an earlier rotation ALREADY rotated out is the
+            // client-side retry the grace period exists for: the token that earlier attempt
+            // issued is one nobody holds, so the token this retry issues replaces it and it
+            // is superseded here and now, leaving ONE refresh token of the sign-in in force.
+            if let Some(lineage) = state
+                .token(refresh_token)
+                .filter(|record| record.rotated_out_at.is_some())
+                .map(|record| record.origin.clone())
+            {
+                state.supersede_refresh_token_lineage(&lineage, refresh_token, now);
+            }
+            state.rotate_out_refresh_token(refresh_token, invalid_from);
+            state.issue_rotated_tokens(
+                user_pool_id,
+                client_id,
+                &username,
+                now,
+                refresh_token,
+                credentials,
+                &overrides,
+            )
+        }
+        None => state.refresh_tokens(
+            user_pool_id,
+            client_id,
+            &username,
+            now,
+            refresh_token,
+            &overrides,
+        ),
+    };
+    let Some(result) = result else {
         return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();
@@ -756,6 +817,11 @@ fn refresh_grant(
     }
     if let Some(id_token) = result.id_token {
         answered.insert("id_token".to_string(), id_token.into());
+    }
+    // The replacement a rotation issued, which the client holds from here; a client that does
+    // not rotate is answered none, since the token it already holds stays in force.
+    if let Some(refresh_token) = result.refresh_token {
+        answered.insert("refresh_token".to_string(), refresh_token.into());
     }
     answered.insert("token_type".to_string(), BEARER_TOKEN_TYPE.into());
     answered.insert("expires_in".to_string(), result.expires_in.into());
@@ -823,7 +889,13 @@ fn client_credentials_grant(
         }
         narrowed
     };
-    let Some(result) = state.issue_client_token(user_pool_id, client_id, &scopes, now) else {
+    // No pre-token-generation trigger is fired here: this seam is answered synchronously,
+    // before the router's own request walk, so the token carries the claims the pool's stored
+    // configuration states and nothing a function would have overridden. `GetClientToken`
+    // serves the same grant through the modelled plane, where the invocation can be awaited.
+    let overrides = crate::state::lambda_triggers::TokenOverrides::default();
+    let Some(result) = state.issue_client_token(user_pool_id, client_id, &scopes, now, &overrides)
+    else {
         return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();

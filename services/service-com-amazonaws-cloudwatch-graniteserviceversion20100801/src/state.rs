@@ -1643,6 +1643,20 @@ pub struct StoredAlarm {
     /// ([`alarm_actions::ActionInvocation`]) — which is what a scaling service driving its own
     /// policies from the alarm state reads to tell one invocation from the next.
     pub action_invocation: Option<alarm_actions::ActionInvocation>,
+    /// The newest instant, in epoch seconds, of a datapoint this alarm has DECIDED its state
+    /// over; `None` for an alarm whose state rests on no measurement of the series at all — one
+    /// a caller forced, one its missing-data treatment decided, and one no evaluation has graded
+    /// yet.
+    ///
+    /// What makes a later evaluation of the same state a fresh decision is the DATA: an
+    /// evaluation that graded nothing newer than this has found nothing out, and one that graded
+    /// a newer datapoint has found the state to hold of the series again, which is what invokes
+    /// the actions of that state afresh ([`alarm_evaluation`]). Kept beside the invocation
+    /// rather than read out of it, because an alarm decides its state over the series whether or
+    /// not that decision invoked anything: an alarm whose actions are switched off grades and
+    /// decides exactly as one with them on, so what it has already decided is not forgotten when
+    /// the switch comes back on.
+    pub decided_over_measurement_secs: Option<f64>,
 }
 
 /// One CONTRIBUTOR of a multi-time-series alarm, as the evaluation that graded it left it: the

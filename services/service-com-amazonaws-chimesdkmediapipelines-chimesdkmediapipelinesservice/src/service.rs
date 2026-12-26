@@ -75,11 +75,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     gated: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Which resource KINDS this service mints is a fact about the service, not about what a
         // caller has done with it, so it is stated in the family's shared tag directory as the
         // service is mounted rather than by the first create. The family's generic tagging
@@ -91,7 +91,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             crate::state::tag_directory::publish_owned_resource_kinds(&directory);
         }
         Self {
-            gated: gated_table::<Eng>(&engine),
+            gated: gated_table::<::engine::InMemoryEngine>(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -235,7 +235,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service PUBLISHES for the violated member's shape, which is the model's own text
         // for almost every shape of this model, the bare grammar — the text without either
         // anchor — for the shapes it publishes that way, and that text less its CLOSING
-        // anchor for the name grammar both of its name shapes declare. Which form a shape
+        // anchor for the grammars published that way (the name grammar both of its name
+        // shapes declare, and the PII entity type grammar). Which form a shape
         // takes cannot be read off the text, so it is reference data kept in
         // [`published_patterns`], whose drops are the shared
         // `service_common::validation::unanchored` and `unanchored_at_the_close`; the CHECK

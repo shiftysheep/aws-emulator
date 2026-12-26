@@ -333,6 +333,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             feature_name: input.feature_name,
             status: Some(crate::state::DB_CLUSTER_ROLE_STATUS_ACTIVE.to_string()),
         });
+        // Recorded where a GRAPH cluster's own data plane reads it, under the lock order the
+        // directory's doc fixes (this store first, the directory second): that plane reaches
+        // another AWS service on the caller's behalf only through a role the cluster holds,
+        // and this call is what makes it hold one. A no-op for every cluster the directory
+        // holds no record of.
+        let graph_cluster = cluster.identifier.clone();
+        crate::state::record_graph_cluster_roles(&*self.engine, &graph_cluster, cluster);
         Ok(AddRoleToDBClusterOutput)
     }
 }

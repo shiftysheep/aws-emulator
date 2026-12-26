@@ -351,14 +351,16 @@ async fn every_action_entry_publishes_the_properties_its_schema_defines() {
         // document it describes is this device's OWN parameters document: it defaults the
         // document's schema header to that device's parameters schema and requires the
         // paradigm parameters a program's register is stated in, rather than admitting
-        // every document alike.
+        // every document alike. It is a schema EXPORTED from that model, so it states the
+        // model it describes (its title) and no JSON Schema dialect.
         let parameters = document
             .get("deviceParameters")
             .unwrap_or_else(|| panic!("case device {arn}: no deviceParameters: {document}"));
         assert!(
-            parameters.get("$schema").and_then(Value::as_str).is_some()
-                && parameters.get("type").and_then(Value::as_str) == Some("object"),
-            "case device {arn}: expected deviceParameters to be a JSON Schema object, \
+            parameters.get("title").and_then(Value::as_str).is_some()
+                && parameters.get("type").and_then(Value::as_str) == Some("object")
+                && parameters.get("$schema").is_none(),
+            "case device {arn}: expected deviceParameters to be an exported model schema, \
              got {parameters}"
         );
         assert!(
@@ -1017,7 +1019,7 @@ async fn a_published_status_reason_is_the_same_reason_after_a_restart() {
     );
 }
 
-/// The operations Amazon Braket accepts in a gate-model program, in the names its
+/// The operations Amazon Braket accepts in an OPENQASM program, in the names its
 /// device-action schemas publish them under.
 ///
 /// Source: the `supportedOperations` property of the Braket gate-model device-action
@@ -1065,12 +1067,70 @@ const PROGRAM_OPERATIONS: &[&str] = &[
     "ms",
 ];
 
+/// The operations Amazon Braket accepts in a program of the LEGACY JAQCD IR.
+///
+/// Source: the instruction set of the `braket.ir.jaqcd.program` schema, whose program is a
+/// list of instructions: it names the same gates as an OpenQASM program, it names a matrix
+/// the program supplies as the instruction `unitary` (an OpenQASM program asks for one with
+/// a pragma instead), and it has no counterpart for the OpenQASM `barrier` statement.
+/// Written out here, independently of the service, for the same reason
+/// [`PROGRAM_OPERATIONS`] is.
+const LEGACY_PROGRAM_OPERATIONS: &[&str] = &[
+    "ccnot",
+    "cnot",
+    "cphaseshift",
+    "cphaseshift00",
+    "cphaseshift01",
+    "cphaseshift10",
+    "cswap",
+    "cy",
+    "cz",
+    "ecr",
+    "h",
+    "i",
+    "iswap",
+    "pswap",
+    "phaseshift",
+    "rx",
+    "ry",
+    "rz",
+    "s",
+    "si",
+    "swap",
+    "t",
+    "ti",
+    "unitary",
+    "v",
+    "vi",
+    "x",
+    "xx",
+    "xy",
+    "y",
+    "yy",
+    "z",
+    "zz",
+    "gpi",
+    "gpi2",
+    "ms",
+];
+
+/// The operations a program of `action_type`'s own language names, as the entry for that
+/// action publishes them.
+fn language_operations(action_type: &str) -> &'static [&'static str] {
+    if action_type == ACTION_JAQCD {
+        LEGACY_PROGRAM_OPERATIONS
+    } else {
+        PROGRAM_OPERATIONS
+    }
+}
+
 /// What a gate-model program expresses WITHOUT naming an operation, so no published
 /// `supportedOperations` carries it: the statements that measure, reset or globally
-/// phase a register, the standard gate library's general single-qubit unitary the named
-/// gates are built out of, and a caller-supplied matrix — which a program asks for with
-/// a pragma, not by naming a gate.
-const NOT_PUBLISHED_AS_OPERATIONS: &[&str] = &["measure", "reset", "gphase", "u", "unitary"];
+/// phase a register, and the standard gate library's general single-qubit unitary the
+/// named gates are built out of. What only ONE of the two program languages names as an
+/// operation is checked against that language's own catalog instead
+/// ([`language_operations`]).
+const NOT_PUBLISHED_AS_OPERATIONS: &[&str] = &["measure", "reset", "gphase", "u"];
 
 /// The pragmas that apply a matrix the PROGRAM supplies: an arbitrary unitary, and the
 /// rotation into the basis a measurement is taken in.
@@ -1116,14 +1176,16 @@ fn native_gate_set(document: &Value, case: &str) -> Vec<String> {
 }
 
 /// RULE: a gate-model action entry publishes the operations the service ACCEPTS in a
-/// program for that device — the catalog of operations Braket compiles for a gate-model
-/// device, plus the gates the device runs natively — and nothing a program expresses in
-/// any other way, because `supportedOperations` is what a client builds a submittable
-/// program out of.
+/// program written in THAT action's language — the catalog of operations Braket compiles
+/// for a gate-model device in that language, plus the gates the device runs natively — and
+/// nothing a program of that language expresses in any other way, because
+/// `supportedOperations` is what a client builds a submittable program out of.
 ///
 /// The table is the whole inventory, whose rows differ in device type, provider, native
 /// gate set (empty, and three different hardware sets) and action family, so the rule is
-/// checked on entries the catalog publishes for every family rather than on one device.
+/// checked on entries the catalog publishes for every family rather than on one device; the
+/// devices that accept both gate-model languages are checked once per language, so an entry
+/// that publishes the OTHER language's catalog fails here.
 #[tokio::test]
 async fn a_gate_model_entry_publishes_the_operations_the_service_accepts() {
     let braket = Braket::new();
@@ -1131,6 +1193,7 @@ async fn a_gate_model_entry_publishes_the_operations_the_service_accepts() {
 
     let mut checked_entries = 0usize;
     let mut with_native_gates = 0usize;
+    let mut legacy_entries = 0usize;
     let mut beyond_the_catalog: Vec<String> = Vec::new();
 
     for summary in &inventory {
@@ -1142,15 +1205,19 @@ async fn a_gate_model_entry_publishes_the_operations_the_service_accepts() {
         for (action_type, entry) in gate_model_entries(&document, &case) {
             let case = format!("device {arn} action {action_type}");
             checked_entries += 1;
+            if action_type == ACTION_JAQCD {
+                legacy_entries += 1;
+            }
+            let catalog = language_operations(&action_type);
             let published = string_array(&entry, "supportedOperations", &case);
 
             for operation in &published {
                 assert!(
-                    PROGRAM_OPERATIONS.contains(&operation.as_str())
-                        || natives.contains(operation),
+                    catalog.contains(&operation.as_str()) || natives.contains(operation),
                     "case {case}: {operation:?} is neither an operation Braket accepts \
-                     in a program ({PROGRAM_OPERATIONS:?}) nor a gate this device runs \
-                     natively ({natives:?}), so it must not be published, got {published:?}"
+                     in a program of this language ({catalog:?}) nor a gate this device \
+                     runs natively ({natives:?}), so it must not be published, got \
+                     {published:?}"
                 );
             }
             for statement in NOT_PUBLISHED_AS_OPERATIONS {
@@ -1166,16 +1233,16 @@ async fn a_gate_model_entry_publishes_the_operations_the_service_accepts() {
                     "case {case}: the device runs {native:?} natively, so a program may \
                      name it, got {published:?}"
                 );
-                if !PROGRAM_OPERATIONS.contains(&native.as_str()) {
+                if !catalog.contains(&native.as_str()) {
                     beyond_the_catalog.push(native.clone());
                 }
             }
             if natives.is_empty() {
                 let published: Vec<&str> = published.iter().map(String::as_str).collect();
                 assert_eq!(
-                    published, PROGRAM_OPERATIONS,
+                    published, catalog,
                     "case {case}: a device with no native gate layer publishes exactly \
-                     the catalog Braket compiles for it, got {published:?}"
+                     the catalog Braket compiles for it in this language, got {published:?}"
                 );
             } else {
                 with_native_gates += 1;
@@ -1184,10 +1251,11 @@ async fn a_gate_model_entry_publishes_the_operations_the_service_accepts() {
     }
 
     assert!(
-        checked_entries >= 2 && with_native_gates >= 1,
+        checked_entries >= 2 && with_native_gates >= 1 && legacy_entries >= 1,
         "case the published catalog: the table must span devices with and without a \
-         native gate layer, got {checked_entries} gate-model entries of which \
-         {with_native_gates} publish native gates"
+         native gate layer and both gate-model languages, got {checked_entries} \
+         gate-model entries of which {with_native_gates} publish native gates and \
+         {legacy_entries} are legacy entries"
     );
     assert!(
         !beyond_the_catalog.is_empty(),

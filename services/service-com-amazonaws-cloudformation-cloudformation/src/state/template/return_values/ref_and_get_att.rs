@@ -104,6 +104,10 @@ mod emr_serverless;
 /// The three Security Hub V2 rows — the subscription, the aggregator and the automation rule
 /// — carried in a file of their own for the same reason.
 mod securityhub_v2_rows;
+/// The four Amazon Transcribe CUSTOM-INPUT rows — the custom vocabulary, the medical custom
+/// vocabulary, the vocabulary filter and the Call Analytics category — carried in a file of
+/// their own for the same reason.
+mod transcribe;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.

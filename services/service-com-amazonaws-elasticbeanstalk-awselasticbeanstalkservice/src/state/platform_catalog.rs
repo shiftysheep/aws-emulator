@@ -2509,7 +2509,11 @@ pub fn platform_branch_named<'a>(
 /// `PlatformLifecycleState` is reported on every summary
 /// ([`reported_platform_lifecycle_state`]): [`PLATFORM_LIFECYCLE_RECOMMENDED`]
 /// on each branch's NEWEST release and empty on the release it superseded, which
-/// the catalog publishes beside it ([`SolutionStack::published_versions`]). A
+/// the catalog publishes beside it ([`SolutionStack::published_versions`]) — the
+/// member documents "Possible values: `recommended` | empty" for exactly that
+/// case, "the platform version is supported but isn't the recommended one for its
+/// branch".
+/// A
 /// stack whose branch the store does not hold is not published: a version of a
 /// branch nobody can see is not available to the account either.
 pub fn managed_platform_listings(

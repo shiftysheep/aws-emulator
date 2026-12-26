@@ -356,6 +356,10 @@ async fn a_listing_pages_through_every_api_page_exactly_once() {
 
 /// A product id the store cannot resolve is the modelled 404 naming the product, on every
 /// form such an id can take.
+///
+/// Every row names the caller's OWN account's products, whether it supplies the
+/// resource-owner scope or not: a read scoped to another account never reaches the resource
+/// at all, since that scope is authorized ahead of the read (`resource_owner_scope.rs`).
 #[tokio::test]
 async fn a_listing_under_an_unresolvable_product_names_the_product() {
     let emulator = Emulator::new();
@@ -397,14 +401,9 @@ async fn a_listing_under_an_unresolvable_product_names_the_product() {
             String::new(),
         ),
         (
-            "a product said to belong to another account",
-            held.clone(),
-            "resourceOwnerAccountId=111111111111".to_string(),
-        ),
-        (
-            "an unknown product in another account",
+            "an unknown product read under this account's own scope",
             "p000000999".to_string(),
-            "resourceOwnerAccountId=111111111111".to_string(),
+            format!("resourceOwnerAccountId={ACCOUNT_ID}"),
         ),
     ];
 

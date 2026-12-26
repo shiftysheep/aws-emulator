@@ -31,15 +31,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::microvm_lifecycle::{
     as_uri_value, call_for_error_type, emulator, expected_image_arn, image_body, poll_until,
-    ACCOUNT, REGION,
+    ACCOUNT, ERROR_TYPE_LOCATOR, REGION,
 };
-
-/// The locator this service's wire qualifies every error shape with: the separator, the
-/// service stack's locator root, and the namespace that declares this service's shapes
-/// (`crate::service::error_type_locator::SHAPE_NAMESPACE`, which is the service stack's own
-/// namespace and not the Smithy model's `com.amazonaws.lambdamicrovms`). Written out here so
-/// the expectation is the recorded wire value rather than whatever the crate computes.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
 
 /// One row of the table below: one request this service refuses, and the answer the rule
 /// fixes for it.
@@ -119,7 +112,7 @@ fn assert_refusal(
         Some(shape),
         "case {case:?}: expected the body to name {shape:?}, got {body}"
     );
-    let expected = format!("{shape}{LOCATOR}");
+    let expected = format!("{shape}{ERROR_TYPE_LOCATOR}");
     assert_eq!(
         error_type, &expected,
         "case {case:?}: expected x-amzn-errortype {expected:?}, got {error_type:?}"
@@ -174,8 +167,8 @@ async fn an_absent_own_account_image_version_is_not_found() {
     // is NAMED `major.minor`, so each label below is one this read addresses and must answer
     // for. The rows differ in form within it: the initial generation, a later one, one below
     // the first, and the initial generation written with a wider minor. A label in no
-    // `major.minor` form is the read's own bad request instead, which `version_label_form`
-    // owns.
+    // `major.minor` form is an address like any other, answered the same way, which
+    // `version_label_form` owns.
     let versions = [FIRST_IMAGE_VERSION, "2.0", "0.1", "1.000"];
 
     for (case, identifier) in &identifiers {

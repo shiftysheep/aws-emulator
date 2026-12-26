@@ -364,6 +364,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::annotation_name(&rejection));
         }
 
+        // Removing an annotation ALTERS the stored record of the version addressed — the
+        // annotation is part of it, and no new version is created — which S3 Object Lock is what
+        // bars: a version under a legal hold or a retention period that has not expired keeps
+        // the record it carries ([`crate::state::Object::object_lock_protects_at`] is the one
+        // reading of that, the facts a permanent delete of the version is judged by too). This
+        // request carries no `BypassGovernanceRetention` member at all, so there is nothing a
+        // caller could ask to override, and nothing is removed.
+        if object.object_lock_protects_at(::std::time::SystemTime::now()) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                crate::state::OBJECT_LOCK_ACCESS_DENIED_MESSAGE,
+            ));
+        }
+
         // "The version ID of the object that the annotation was deleted from"
         // (`DeleteObjectAnnotationOutput$ObjectVersionId`), read off the stored version
         // before the removal rather than invented, so it is reported exactly when that

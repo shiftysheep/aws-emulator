@@ -32,8 +32,9 @@ use crate::ops::types::{
 };
 
 use super::{
-    resolved_documents, stopped_by_user, timestamp, ThreatModelRecord, JOB_SETTLE_AFTER,
-    JOB_STATUS_COMPLETED, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED, JOB_STATUS_STOPPING,
+    resolved_documents, scoped_documents, stopped_by_user, timestamp, ThreatModelRecord,
+    JOB_SETTLE_AFTER, JOB_STATUS_COMPLETED, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED,
+    JOB_STATUS_STOPPING,
 };
 
 /// The prefix every `threatModelJobId` this service hands out carries.
@@ -238,7 +239,9 @@ impl ThreatModelJobRecord {
             source_code: Some(self.source_code.clone().unwrap_or_default()),
             integrated_repositories: Some(self.integrated_repositories.clone().unwrap_or_default()),
             documents: Some(resolved_documents(self.documents.as_ref())),
-            scope_docs: Some(resolved_documents(self.scope_docs.as_ref())),
+            // The SCOPED documents carry, beside where each lives, what it is there for (see
+            // `super::scoped_document`).
+            scope_docs: Some(scoped_documents(self.scope_docs.as_ref())),
             // Why the job ended, when something ended it: the store's own record of the
             // stop, never a result of an analysis.
             error_information: self.error_information.clone(),

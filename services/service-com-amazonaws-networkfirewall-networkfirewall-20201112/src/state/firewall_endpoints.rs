@@ -47,9 +47,14 @@
 //!
 //! Nothing here holds this service's store: every function takes the values it needs and is
 //! awaited with no guard held, so an endpoint can never be created or deleted behind a lock.
-//! Every ask below is awaited under the one bound this crate puts on an ask of another service
-//! ([`crate::state::peer_answers`]), so an ask that does not come back is read as the
-//! unanswered ask it is and the operation that made it still answers its own caller.
+//! Every ask below is awaited on the one budget this crate gives the request that made it
+//! ([`crate::state::peer_answers::Budget`], created once by the handler and passed in here),
+//! so an ask that does not come back is read as the unanswered ask it is and the operation
+//! that made it still answers its own caller — after one bound however many asks it makes,
+//! because one request's asks share that budget rather than each getting a bound of its own.
+//! A pass that asks about one resource after another ([`instantiate_all`],
+//! [`settle_placements`]) therefore cannot multiply that bound by the number of Availability
+//! Zones a firewall spans: it stops once the budget is spent.
 
 /// The `VpcEndpointType` a firewall endpoint is created as: a Gateway Load Balancer
 /// endpoint, the one type a route can name as its `VpcEndpointId` target ("The ID of a VPC
@@ -138,6 +143,7 @@ pub enum Placement {
 /// which hold a request to one subnet per Availability Zone before they reach here.
 pub async fn resolve(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     vpc_id: Option<&str>,
     subnet_ids: &[String],
@@ -147,7 +153,7 @@ pub async fn resolve(
         return Placement::Unanswered;
     };
     if let Some(vpc_id) = vpc_id {
-        let Some(answer) = super::peer_answers::answered(
+        let Some(answer) = budget.answered(
             "the VPC a firewall's endpoints would be instantiated in",
             client.describe_vpcs().vpc_ids(vpc_id).send(),
         )
@@ -171,7 +177,7 @@ pub async fn resolve(
     if subnet_ids.is_empty() {
         return Placement::Reachable(Vec::new());
     }
-    let Some(answer) = super::peer_answers::answered(
+    let Some(answer) = budget.answered(
         "the subnets a firewall's endpoints would be instantiated in",
         client
             .describe_subnets()
@@ -346,6 +352,7 @@ pub fn placed_zones(
 /// AWS is instantiating the endpoint there.
 pub async fn instantiate(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     vpc_id: &str,
     subnet_id: &str,
@@ -355,7 +362,7 @@ pub async fn instantiate(
         unasked(subnet_id, "there is no Amazon EC2 in this process to ask");
         return None;
     };
-    let answer = super::peer_answers::answered(
+    let answer = budget.answered(
         "the firewall endpoint of a firewall subnet",
         client
             .create_vpc_endpoint()
@@ -420,6 +427,7 @@ fn unasked(subnet_id: &str, why: &str) {
 /// of this module is.
 pub async fn place_in_subnet(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     endpoint_id: &str,
     subnet_id: &str,
@@ -428,7 +436,7 @@ pub async fn place_in_subnet(
         unplaced(subnet_id, "there is no Amazon EC2 in this process to ask");
         return false;
     };
-    let answer = super::peer_answers::answered(
+    let answer = budget.answered(
         "the subnet a firewall endpoint is instantiated in",
         client
             .modify_vpc_endpoint()
@@ -482,11 +490,12 @@ const ENDPOINT_AVAILABLE: &str = "available";
 /// has been put in — or `None` where EC2 answered nothing about it (see the module docs).
 async fn endpoint_placement(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     endpoint_id: &str,
 ) -> Option<(String, Vec<String>)> {
     let client = ec2_client(ctx, region)?;
-    let answer = super::peer_answers::answered(
+    let answer = budget.answered(
         "the state of a firewall's own endpoint",
         client
             .describe_vpc_endpoints()
@@ -505,8 +514,9 @@ async fn endpoint_placement(
     ))
 }
 
-/// Instantiate, in Amazon EC2, the firewall endpoints of every attachment whose instantiation
-/// the clock has already made due, and settle the attachments whose endpoint is in service.
+/// Instantiate, in Amazon EC2, the firewall endpoints of ONE firewall's attachments whose
+/// instantiation the clock has already made due, and settle the attachments whose endpoint is
+/// in service.
 ///
 /// The materialisation pass of [`crate::state::SyncStateRecord::placed_in_subnet`]: an
 /// attachment that has been `CREATING` for its firewall's provisioning span is owed its
@@ -517,49 +527,65 @@ async fn endpoint_placement(
 /// network traffic"). A firewall is the composite of its attachments, so it takes one span for
 /// its own provisioning and one for its endpoints' to be in service.
 ///
+/// `key` is the firewall the calling operation REPORTS, and the only one asked about: the
+/// change being materialised here is the one that firewall's own reader was owed, and the peer
+/// asks it costs are the price of answering that reader. Scoping them to it is what keeps the
+/// work one call does bounded — at most two asks per attachment, so at most two per
+/// Availability Zone the firewall spans ([`crate::state::MAX_AVAILABILITY_ZONES`]) — rather
+/// than growing with the number of firewalls the account happens to hold, each of which would
+/// add its own asks under the one bound an ask of a peer is awaited for
+/// ([`crate::state::peer_answers`]). Every other firewall's reader drives its own pass, so
+/// nothing is left unsettled.
+///
 /// Holds no store guard across a hop: what is due is read under the guard, the asks are made
 /// with none held, and what EC2 answered is written back under it again. Nothing is refused
 /// here — an ask EC2 does not answer leaves the attachment `CREATING`, the state it was
 /// already in.
 pub async fn settle_placements<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     engine: &Eng,
     region: &str,
+    key: &str,
 ) {
     let Some(state) = crate::state::service_state(engine) else {
         return;
     };
     let now = ::std::time::SystemTime::now();
-    let due: Vec<(String, String, String)> = {
+    let due: Vec<(String, String)> = {
         let state = state.lock();
         state
             .firewalls
-            .iter()
-            .flat_map(|(key, record)| {
-                record
-                    .attachments_awaiting_placement(now)
-                    .into_iter()
-                    .map(|(subnet_id, endpoint_id)| (key.clone(), subnet_id, endpoint_id))
-            })
-            .collect()
+            .get(key)
+            .map(|record| record.attachments_awaiting_placement(now))
+            .unwrap_or_default()
     };
-    for (key, subnet_id, endpoint_id) in due {
+    // One pass over the attachments, held as a whole to the budget this request waits on peers
+    // with ([`super::peer_answers::Budget`]): a healthy pass asks about every attachment in
+    // well under a millisecond, and a pass whose asks are not coming back stops instead of
+    // making the caller wait that bound once per Availability Zone the firewall spans. An
+    // attachment the pass did not reach is left `CREATING`, the state it was already in, and
+    // the next read settles it.
+    for (subnet_id, endpoint_id) in due {
+        if budget.spent() {
+            break;
+        }
         let Some((endpoint_state, placed_in)) =
-            endpoint_placement(ctx, region, &endpoint_id).await
+            endpoint_placement(ctx, budget, region, &endpoint_id).await
         else {
             continue;
         };
         if !placed_in.iter().any(|named| named == &subnet_id) {
             // The endpoint is not in its subnet yet: ask for it, and leave the attachment
             // `CREATING` until EC2 reports it in service there.
-            place_in_subnet(ctx, region, &endpoint_id, &subnet_id).await;
+            place_in_subnet(ctx, budget, region, &endpoint_id, &subnet_id).await;
             continue;
         }
         if endpoint_state != ENDPOINT_AVAILABLE {
             continue;
         }
         let mut state = state.lock();
-        if let Some(record) = state.firewalls.get_mut(&key) {
+        if let Some(record) = state.firewalls.get_mut(key) {
             record.placed_in_subnet(&subnet_id);
             record.settle(::std::time::SystemTime::now());
         }
@@ -578,6 +604,7 @@ pub async fn settle_placements<Eng: ::std::marker::Send + ::std::marker::Sync + 
 /// growth site rather than a second refusal.
 pub async fn instantiate_all(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     vpc_id: &str,
     service_name: &str,
@@ -587,8 +614,17 @@ pub async fn instantiate_all(
     if subnet_ids.len() > crate::state::MAX_AVAILABILITY_ZONES {
         return created;
     }
+    // One pass, held as a whole to the budget this request waits on peers with, for the reason
+    // [`super::peer_answers::Budget::spent`] states: a subnet this pass stopped before is a
+    // subnet no endpoint was asked for, which is the unanswered-ask case the module docs
+    // already state — its attachment falls back to a minted id.
     for subnet_id in subnet_ids {
-        if let Some(endpoint_id) = instantiate(ctx, region, vpc_id, subnet_id, service_name).await
+        if budget.spent() {
+            unasked(subnet_id, "this request had already spent the bound it waits on peers with");
+            break;
+        }
+        if let Some(endpoint_id) =
+            instantiate(ctx, budget, region, vpc_id, subnet_id, service_name).await
         {
             created.insert(subnet_id.clone(), endpoint_id);
         }
@@ -621,6 +657,7 @@ const ROUTE_GATEWAY_FILTER: &str = "route.gateway-id";
 /// about not at all rather than turned into an unbounded filter.
 pub async fn still_routed(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     endpoint_ids: &[String],
 ) -> Vec<String> {
@@ -635,7 +672,7 @@ pub async fn still_routed(
         .name(ROUTE_GATEWAY_FILTER)
         .set_values(Some(endpoint_ids.to_vec()))
         .build();
-    let answer = super::peer_answers::answered(
+    let answer = budget.answered(
         "the route tables that still send traffic to a firewall's endpoints",
         client.describe_route_tables().filters(filter).send(),
     )
@@ -704,6 +741,7 @@ pub fn still_routed_message(endpoint_ids: &[String]) -> String {
 /// endpoint, which takes nothing away — the same discipline the module docs state.
 pub async fn held_for_service(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     service_name: &str,
 ) -> Vec<String> {
@@ -715,7 +753,7 @@ pub async fn held_for_service(
         .name(ENDPOINT_SERVICE_FILTER)
         .values(service_name)
         .build();
-    let answer = super::peer_answers::answered(
+    let answer = budget.answered(
         "the firewall endpoints Amazon EC2 holds for a firewall",
         client.describe_vpc_endpoints().filters(filter).send(),
     )
@@ -763,12 +801,13 @@ fn unheld(why: &str) {
 /// is there.
 pub async fn removable(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     service_name: &str,
     recorded: Vec<String>,
 ) -> Vec<String> {
     let mut endpoint_ids = recorded;
-    for held in held_for_service(ctx, region, service_name).await {
+    for held in held_for_service(ctx, budget, region, service_name).await {
         // The list is bounded the way every other list of endpoint ids here is — one per
         // Availability Zone a firewall can span ([`crate::state::MAX_AVAILABILITY_ZONES`]) —
         // so an answer naming more endpoints than a firewall can have asks for no more work
@@ -792,6 +831,7 @@ pub async fn removable(
 /// the delete that owns it.
 pub async fn remove(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     endpoint_ids: Vec<String>,
 ) {
@@ -804,7 +844,7 @@ pub async fn remove(
         );
         return;
     };
-    let answer = super::peer_answers::answered(
+    let answer = budget.answered(
         "the firewall endpoints of a removed attachment",
         client
             .delete_vpc_endpoints()

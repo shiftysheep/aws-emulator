@@ -4,11 +4,12 @@
 //! answered with, driven end to end over the same `MultiServiceRouter` the emulator boots.
 //!
 //! RULE under test: **a create asking for a name the account already holds in the region is
-//! refused with HTTP 400 `ConflictException`, naming the name asked for and the id of the
-//! router that holds it** (`smithy_query(query="operation",operation="CreatePromptRouter")`
+//! refused with HTTP 400 `ConflictException`, naming the name asked for and the router holding
+//! it**
+//! (`smithy_query(query="operation",operation="CreatePromptRouter")`
 //! declares `ConflictException` with `@httpError 400`, documented "Error occurred because of a
-//! conflict while performing an operation"): the name is taken by a router that is already
-//! there, so the create collides with it whatever else the request carries.
+//! conflict while performing an operation"): the name is taken by a router that
+//! is already there, so the create cannot have it whatever else the request carries.
 //! `promptRouterName` "must be
 //! unique within your
 //! Amazon Web Services account in the current region"
@@ -125,7 +126,8 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
         );
         assert!(
             stated.contains(&held_by),
-            "case {name:?}: that sentence names the router holding the name, got {stated:?}"
+            "case {name:?}: that sentence names the router holding the name, got \
+             {stated:?}"
         );
 
         // The refused create changed nothing: the router holding the name still reads back.

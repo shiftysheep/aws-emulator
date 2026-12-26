@@ -272,7 +272,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a refusal rather than an empty page. A request that names none lists the
         // account's filters across every log group.
         if let Some(name) = input.log_group_name.as_deref() {
-            if !store.log_groups.contains_key(name) {
+            // A log group's CLASS decides which features it supports, and metric extraction
+            // from ingested events is outside the subset the classes other than Standard
+            // support ("Log classes", `CreateLogGroup$logGroupClass`). The feature is
+            // unavailable on such a group as a whole rather than only unconfigurable on it, so
+            // the read of a group's metric filters is refused the way the put of one is
+            // ([`crate::ops::put_metric_filter`]): with this service's one sentence for a
+            // feature only the Standard class supports
+            // ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]), through the
+            // validation channel this operation's own error set declares nothing for
+            // ([`crate::scaffolded::Scaffolded::validation`]).
+            //
+            // Only a read SCOPED TO A LOG GROUP names such a group: an enumeration across the
+            // account's groups (one that names a `filterNamePrefix` alone, or neither member)
+            // names none, so it reports the filters the account holds whatever class each
+            // group that holds them is in.
+            let Some(group) = store.log_groups.get(name) else {
                 return Err(
                     DescribeMetricFiltersErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
@@ -281,15 +296,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
+            };
+            if group.log_group_class != crate::state::METRIC_FILTER_LOG_GROUP_CLASS {
+                return Err(DescribeMetricFiltersError::validation(
+                    crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
+                ));
             }
-            // A log group's CLASS decides which features it supports, and metric extraction
-            // from ingested events is outside the subset the classes other than Standard
-            // support ("Log classes", `CreateLogGroup$logGroupClass`) — but this operation
-            // REPORTS the filters a group holds rather than configuring one, so a group of a
-            // class that cannot carry a metric filter holds none and the read is answered with
-            // the empty page that states exactly that. What the class refuses is the PUT
-            // ([`crate::ops::put_metric_filter`]), the same way the subscription filter's read
-            // and put divide ([`crate::ops::describe_subscription_filters`]).
         }
 
         let cursor = match input.next_token.as_deref() {

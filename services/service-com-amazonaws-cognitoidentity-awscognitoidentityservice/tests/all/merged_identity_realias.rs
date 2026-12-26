@@ -335,8 +335,13 @@ async fn naming_a_merged_away_identity_serves_the_surviving_identity() {
 
 /// RULE (its boundary): an identity reached through NO login of its own is one no call can
 /// prove and nothing can be linked into, so a call naming one and presenting a developer user
-/// identifier of another account — or one the pool has registered nothing against at all — is
-/// refused with the logins-don't-match sentence, and writes nothing.
+/// identifier of another account is
+/// refused with the logins-don't-match sentence, and writes nothing. Where the identifier is one
+/// the pool has registered against nothing, a MERGED-AWAY identity still names the account its
+/// survivor stands for and is refused the same way, while an identity an UNLINK left linked to
+/// nothing names no account at all: that call is served as the call naming no identity it is,
+/// which is the other half of this rule and the suite that owns it
+/// (`developer_unlink_disables_the_identity`).
 #[tokio::test]
 async fn an_identity_no_login_reaches_refuses_a_login_of_no_account_of_its_own() {
     let emulator = Emulator::new();
@@ -393,11 +398,6 @@ async fn an_identity_no_login_reaches_refuses_a_login_of_no_account_of_its_own()
             "an identity an unlink left linked to nothing, with another account's identifier",
             unlinked.as_str(),
             "user-third",
-        ),
-        (
-            "an identity an unlink left linked to nothing, with an unregistered identifier",
-            unlinked.as_str(),
-            "fresh-user",
         ),
         (
             "a merged-away identity, with an unmerged account's identifier",

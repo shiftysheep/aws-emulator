@@ -941,8 +941,9 @@ async fn a_delete_removes_the_session_and_always_reports_deleted() {
     }
 }
 
-/// A delete removes a session only for the user it belongs to: `userId` "must match the
-/// session's userId", so a request naming another user is refused and the session stays.
+/// A delete removes a session only for the user it belongs to: a session is addressed within
+/// the user it was opened for, so a request naming another user addresses no session of that
+/// user — the plane's not-found refusal, with the session left exactly as it was.
 #[tokio::test]
 async fn a_delete_naming_another_users_session_is_refused() {
     let Fixture {
@@ -996,25 +997,20 @@ async fn a_delete_naming_another_users_session_is_refused() {
         }
 
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with {answer:?}"
+            status, 404,
+            "case {case:?}: expected HTTP 404, got {status} with {answer:?}"
         );
         assert_eq!(
             error_code(&answer),
-            "ValidationException",
-            "case {case:?}: expected a ValidationException, got {answer:?}"
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException, got {answer:?}"
         );
         assert_eq!(
             message(&answer),
-            "userId must match the session's userId",
-            "case {case:?}: expected the sentence stating the rule the member failed, got {:?}",
+            format!("Payment session not found: {session_id}"),
+            "case {case:?}: expected the plane's not-found sentence naming the session the \
+             request addressed, got {:?}",
             message(&answer)
-        );
-        assert_eq!(
-            answer["fieldList"][0]["name"].as_str().unwrap_or_default(),
-            "userId",
-            "case {case:?}: expected the refusal to name the member that failed, got {:?}",
-            answer["fieldList"]
         );
         // The refused delete removed nothing, and the session is still readable.
         assert_eq!(

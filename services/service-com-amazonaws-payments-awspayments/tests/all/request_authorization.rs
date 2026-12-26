@@ -686,20 +686,20 @@ async fn the_decision_comes_before_validation_and_before_the_pagination_token() 
     assert_failed_members(
         "a record type outside the declared set",
         &undeclared_type,
-        // The path a nested member is named by, as the model states it: "for a member nested
-        // inside another member, the name is a path from the request root, with the segments
-        // separated by periods".
-        &["types.1.member"],
+        // The REQUEST member the list belongs to: `name` is "a path from the request root",
+        // and the position the validating walk steps into an element by is a member of the
+        // list shape rather than of the request.
+        &["types"],
     );
-    let listed = field_message(&undeclared_type, "types.1.member");
+    let listed = field_message(&undeclared_type, "types");
     assert!(
-        listed.starts_with("Member must satisfy enum value set: [")
+        listed.starts_with("Member must satisfy constraint: [Member must satisfy enum value set: [")
             && ["INVOICE", "CREDIT_MEMO"]
                 .iter()
                 .all(|declared| listed.contains(declared))
             && !listed.contains("RECEIPT"),
-        "case \"a record type outside the declared set\": expected the declared set and no \
-         submitted value, got {listed:?}"
+        "case \"a record type outside the declared set\": expected the element set the member's \
+         own elements declare and no submitted value, got {listed:?}"
     );
 
     let absent = aws

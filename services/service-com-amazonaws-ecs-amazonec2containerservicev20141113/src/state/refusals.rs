@@ -2641,9 +2641,11 @@ pub fn task_set_id_from_reference(reference: &str) -> String {
 
 /// Why a `clientToken` a request carries cannot be stored, or `None` when it can.
 ///
-/// Every such member's doc: "It must be unique and is case sensitive. Up to 36 ASCII
-/// characters in the range of 33-126 (inclusive) are allowed." Shared by every operation
-/// that takes one, so a token one of them refuses is refused by the others too.
+/// The member's doc on the creates that take one: "It must be unique and is case sensitive. Up
+/// to 36 ASCII characters in the range of 33-126 (inclusive) are allowed" — the length
+/// ([`MAX_CLIENT_TOKEN_LENGTH`]) and the character range in one sentence, which is how those
+/// operations state the refusal too. Shared by every create that takes one, so a token one of
+/// them refuses is refused by the others too.
 pub fn client_token_violation(token: &str) -> Option<String> {
     let legal = token.len() <= MAX_CLIENT_TOKEN_LENGTH
         && !token.is_empty()
@@ -2655,6 +2657,50 @@ pub fn client_token_violation(token: &str) -> Option<String> {
         "clientToken must be up to {MAX_CLIENT_TOKEN_LENGTH} ASCII characters in the \
          range 33-126; got {token:?}"
     ))
+}
+
+/// The longest a `RunTask$clientToken` may be: that member's own doc — "Up to 64 characters
+/// are allowed. The valid characters are characters in the range of 33-126, inclusive."
+pub const MAX_RUN_TASK_CLIENT_TOKEN_LENGTH: usize = 64;
+
+/// The member a placement carries its idempotency token in, as that operation's refusal spells
+/// it.
+pub const CLIENT_TOKEN_MEMBER: &str = "clientToken";
+
+/// The longest a `RunTask$startedBy` may be: that member's own doc — "Up to 128 letters
+/// (uppercase and lowercase), numbers, hyphens (-), forward slash (/), and underscores (_) are
+/// allowed."
+pub const MAX_RUN_TASK_STARTED_BY_LENGTH: usize = 128;
+
+/// The longest a `StartTask$startedBy` may be: the same sentence on that operation's own
+/// member, which publishes a shorter one — "Up to 36 letters (uppercase and lowercase),
+/// numbers, hyphens (-), forward slash (/), and underscores (_) are allowed."
+pub const MAX_START_TASK_STARTED_BY_LENGTH: usize = 36;
+
+/// The member a placement carries the tag a task is started with in, as its refusal spells it.
+pub const STARTED_BY_MEMBER: &str = "startedBy";
+
+/// `InvalidParameterException$message` for a member carrying more characters than that member
+/// documents: the member in its own spelling and the number of characters it publishes, in the
+/// terse form the placements state such a bound in. The value is not echoed — the caller has
+/// it, and the member and the bound are what say what to change.
+pub fn member_length_message(member: &str, max: usize) -> String {
+    format!("{member} longer than {max}.")
+}
+
+/// The refusal a member's text earns for carrying more characters than the member the request
+/// sent it in documents, or `None` when it carries no more (and for a request that sends none).
+///
+/// `max` is the bound THAT member publishes, so the same rule covers the members whose length
+/// is stated per operation — `startedBy` is "an optional tag specified when a task is started
+/// ... You can then identify which tasks belong to that job by filtering the results of a
+/// `ListTasks` call with the `startedBy` value", bounded at
+/// [`MAX_RUN_TASK_STARTED_BY_LENGTH`] on the run and [`MAX_START_TASK_STARTED_BY_LENGTH`] on the
+/// start, and a placement's `clientToken` at [`MAX_RUN_TASK_CLIENT_TOKEN_LENGTH`]. The count is
+/// of CHARACTERS, which is what each of those members states its bound in.
+pub fn member_length_violation(member: &str, text: Option<&str>, max: usize) -> Option<String> {
+    let text = text?;
+    (text.chars().count() > max).then(|| member_length_message(member, max))
 }
 
 /// `InvalidParameterException$message` for a `serviceName` the cluster already holds a

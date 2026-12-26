@@ -211,37 +211,6 @@ pub fn single_sign_on_members_not_allowed(members: &[&str]) -> String {
     )
 }
 
-/// `AutoMountHomeEFS`'s value for a user profile whose write path named none of its own:
-/// the member's own doc states that this value "is only supported for user profiles. Do not
-/// use the `DefaultAsDomain` value when setting this parameter for a domain" — so it is the
-/// value that says "this profile follows the domain's setting", which is exactly what a
-/// profile that states nothing of its own does.
-pub const AUTO_MOUNT_HOME_EFS_DEFAULT_AS_DOMAIN: &str = "DefaultAsDomain";
-
-/// A user profile's `UserSettings` as the CREATE resolves them, i.e. what every reader of a
-/// profile created with them reports: the settings the create carried, with the one member the
-/// service resolves a value for filled in — the profile-level counterpart of
-/// [`resolved_default_user_settings`], which does the same for a domain.
-///
-/// That member is `AutoMountHomeEFS`, whose [`AUTO_MOUNT_HOME_EFS_DEFAULT_AS_DOMAIN`] value
-/// exists for a profile that defers to its domain. A reader of a profile reports the
-/// configuration the profile CARRIES rather than the subset of it the request happened to
-/// mention, so a profile that named no auto-mount setting — including one whose create carried
-/// no settings at all — reports the value that states what it does: it follows its domain.
-/// Every value the create DID carry is kept exactly as it was sent: this fills a gap and
-/// overrides nothing.
-///
-/// The CREATE resolves it, and only the create: `UpdateUserProfile` REPLACES the stored
-/// collection with the one its request carried, and a reader then reports those settings and
-/// nothing beside them.
-pub fn resolved_user_profile_settings(settings: Option<UserSettings>) -> UserSettings {
-    let mut settings = settings.unwrap_or_default();
-    settings
-        .auto_mount_home_efs
-        .get_or_insert_with(|| AUTO_MOUNT_HOME_EFS_DEFAULT_AS_DOMAIN.to_string());
-    settings
-}
-
 /// A Studio user profile created by `CreateUserProfile`, as `DescribeUserProfile` replays
 /// it.
 ///
@@ -275,16 +244,17 @@ pub struct UserProfile {
     pub name: String,
     pub single_sign_on_user_identifier: Option<String>,
     pub single_sign_on_user_value: Option<String>,
-    /// The `UserSettings` this profile carries: the ones its CREATE carried as the service
-    /// resolves them ([`resolved_user_profile_settings`]), or — once an update has replaced
-    /// the collection — exactly the ones that update sent.
+    /// The `UserSettings` this profile carries: exactly the collection its CREATE carried,
+    /// or — once an update has replaced it — exactly the one that update sent. `None` for a
+    /// profile no write path ever gave settings.
     ///
-    /// One member is resolved for a profile at create time — `AutoMountHomeEFS`, to the
-    /// [`AUTO_MOUNT_HOME_EFS_DEFAULT_AS_DOMAIN`] value that exists for a profile deferring to
-    /// its domain — so a reader reports the configuration the profile CARRIES rather than the
-    /// subset of it the request mentioned, the way a domain's own settings do
-    /// ([`resolved_default_user_settings`]).
-    pub user_settings: UserSettings,
+    /// Nothing is resolved into it. `UserSettings` and every member under it is an optional
+    /// input the CALLER states, and the model gives none of them a default, so a reader
+    /// reports the collection the profile was given and omits the member entirely where it
+    /// was given none. (A DOMAIN's `DefaultUserSettings` is a different member: it is
+    /// required on that create, and the members SageMaker resolves for a domain are resolved
+    /// there — [`resolved_default_user_settings`].)
+    pub user_settings: Option<UserSettings>,
     /// The POSIX identity this profile's home directory in the domain's EFS volume is owned
     /// by, i.e. the `HomeEfsFileSystemUid` a reader reports. Allocated once by the create out
     /// of the domain's own counter ([`Domain::allocate_home_efs_uid`]) and never changed, so

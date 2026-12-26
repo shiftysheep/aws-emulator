@@ -75,11 +75,7 @@ impl Imports {
     /// object store holds [`BUCKET`].
     pub(crate) async fn new() -> Self {
         let emulator = Self::fresh().await;
-        let (status, body) = emulator.call("InitializeService", &json!({})).await;
-        assert_eq!(
-            status, 204,
-            "InitializeService: expected 204, got {status} with {body:?}"
-        );
+        emulator.initialize().await;
         emulator
     }
 
@@ -188,13 +184,29 @@ impl Imports {
 
     /// `PutObject` of an inventory sheet, through the object store's own front door.
     pub(crate) async fn stage(&self, key: &str, sheet: &str) {
-        let status = self
-            .s3("PUT", &format!("/{BUCKET}/{key}"), sheet.as_bytes())
-            .await;
+        self.stage_bytes(key, sheet.as_bytes()).await;
+    }
+
+    /// The same staging for an object whose bytes are not text — the ZIP archive a source
+    /// network export is (`network_migration_mapper_segments_from_source_export.rs`) among
+    /// them.
+    pub(crate) async fn stage_bytes(&self, key: &str, body: &[u8]) {
+        let status = self.s3("PUT", &format!("/{BUCKET}/{key}"), body).await;
         assert_eq!(
             status, 200,
             "staging s3://{BUCKET}/{key}: expected PutObject 200, got {status}"
         );
+    }
+
+    /// `DeleteObject` through the object store's own front door: the status it answered.
+    pub(crate) async fn remove_object(&self, key: &str) -> u16 {
+        self.s3("DELETE", &format!("/{BUCKET}/{key}"), &[]).await
+    }
+
+    /// `DeleteBucket` of [`BUCKET`], likewise: what the store answers a caller that is done
+    /// with the bucket it staged its objects in.
+    pub(crate) async fn remove_bucket(&self) -> u16 {
+        self.s3("DELETE", &format!("/{BUCKET}"), &[]).await
     }
 
     /// `StartImport` of the object at `key`, with `extra` merged into the request.
@@ -314,6 +326,17 @@ impl Imports {
         assert!(
             stored,
             "registering {source_server_id:?} must store it (the store bound was not reached)"
+        );
+    }
+
+    /// Record the onboarding of the account this emulator serves through the client's own
+    /// `InitializeService` call — the ONE seam every suite of this target onboards an account
+    /// with, and the call `Self::new` makes for the emulators it hands back.
+    pub(crate) async fn initialize(&self) {
+        let (status, body) = self.call("InitializeService", &json!({})).await;
+        assert_eq!(
+            status, 204,
+            "InitializeService: expected 204, got {status} with {body:?}"
         );
     }
 

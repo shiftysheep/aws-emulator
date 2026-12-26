@@ -408,9 +408,18 @@ impl DialablePlanes {
     /// reading of that question), because the listener was opened on one of them and all of
     /// them name it: the port is what picks the plane out, and an address on another host
     /// resolves only as itself.
+    ///
+    /// The address this emulator's own interface is reached at from INSIDE A VPC
+    /// (`crate::data_plane_addressing::names_the_in_vpc_served_address`) is one more spelling of
+    /// that interface: it is what the resolver of a VPC answers a client there for an endpoint
+    /// this emulator published (`crate::in_vpc_published_endpoint`), so a client that dials what
+    /// it resolved reaches the very plane it was answered for.
     #[must_use]
     pub fn dialable(&self, host: &str, port: u16) -> Option<Dialed> {
-        let names_this_machine = crate::data_plane_addressing::names_the_loopback_interface;
+        let names_this_machine = |host: &str| {
+            crate::data_plane_addressing::names_the_loopback_interface(host)
+                || crate::data_plane_addressing::names_the_in_vpc_served_address(host)
+        };
         let asked = crate::data_plane_addressing::host_port_authority(host, port);
         let held = self.0.lock();
         let found = held.open.get_key_value(&key(&asked)).or_else(|| {
@@ -541,7 +550,9 @@ mod tests {
     /// The rows span what the reading generalises over: the address shapes a core listener is
     /// published at (an IPv4 literal, a bracketed IPv6 one), the case a client writes one in,
     /// the other spellings of the SAME loopback interface — including a name a service
-    /// ANNOUNCED under the loopback zone, which RFC 6761 reserves for that interface — two
+    /// ANNOUNCED under the loopback zone, which RFC 6761 reserves for that interface, and the
+    /// address that interface is reached at from inside a VPC, which the resolver of a VPC
+    /// answers a client there — two
     /// planes of two services on one engine, and the addresses that resolve to nothing
     /// (another port of the same host, a routable host nothing was opened at).
     #[tokio::test]
@@ -551,6 +562,9 @@ mod tests {
         let plane = served_in_process(Arc::new(Answering), None);
         let held = planes.opening(["127.0.0.1:37333"], "rds", &plane);
         let elsewhere = planes.opening(["[::1]:40127", "LOCALHOST:8443"], "elasticache", &plane);
+        // The address this emulator's own interface is reached at from inside a VPC, which is
+        // what a resolver there answers for a plane published on that interface.
+        let in_vpc = crate::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string();
         let rows: &[(&str, &str, u16, Option<&str>)] = &[
             ("the endpoint as published", "127.0.0.1", 37333, Some("127.0.0.1:37333")),
             ("an IPv6 listener", "::1", 40127, Some("[::1]:40127")),
@@ -566,6 +580,18 @@ mod tests {
             (
                 "an announced name on a port nothing was opened on",
                 "db.cluster-abcdefghijkl.us-west-2.rds.localhost",
+                37334,
+                None,
+            ),
+            (
+                "the address this emulator is reached at from inside a VPC",
+                in_vpc.as_str(),
+                37333,
+                Some("127.0.0.1:37333"),
+            ),
+            (
+                "that address on a port nothing was opened on",
+                in_vpc.as_str(),
                 37334,
                 None,
             ),

@@ -12,7 +12,7 @@
 //! > DescribeTable action to check the table status" — the `CreateTable` doc) and reports a
 //! > table `DELETING` until its removal falls due ("the specified table is in the DELETING
 //! > state until DynamoDB completes the deletion" — the `DeleteTable` doc). That window is
-//! > the contract: every call gated on a settled table is refused inside it, with the error
+//! > the contract: every call that CHANGES the table is refused inside it, with the error
 //! > ITS OWN model declares and the whole sentence AWS words for that refusal.
 //!
 //! What this adds to the suites beside it:
@@ -102,10 +102,12 @@ fn gated_body(operation: &str, name: &str) -> Value {
 ///
 /// `CreateBackup` and `UpdateContinuousBackups` reach the table through the backup path,
 /// which holds nothing under a name whose table is still being created, so both report the
-/// `TableNotFoundException` they model. `UpdateTable` and `DeleteTable` both model
-/// `ResourceInUseException` — "You tried to delete a table currently in the CREATING state"
-/// — and answer the in-use sentence this service states, naming the table the request
-/// addressed.
+/// `TableNotFoundException` they model. `UpdateTable` models `ResourceInUseException` — "You
+/// tried to update a resource that was already being updated" — and answers the in-use
+/// sentence this service states, naming the table the request addressed. `DeleteTable` is not
+/// among them: it discards the table rather than changing it, so a creation still in flight is
+/// no conflict for it and it is SERVED
+/// (`tests/all/delete_table_admits_a_table_being_created.rs` holds that rule).
 fn refusals_while_creating(name: &str) -> Vec<(&'static str, &'static str, String)> {
     vec![
         (
@@ -120,14 +122,6 @@ fn refusals_while_creating(name: &str) -> Vec<(&'static str, &'static str, Strin
         ),
         (
             "UpdateTable",
-            "ResourceInUseException",
-            format!(
-                "Attempt to change a resource which is still in use: Table is being created: \
-                 {name}"
-            ),
-        ),
-        (
-            "DeleteTable",
             "ResourceInUseException",
             format!(
                 "Attempt to change a resource which is still in use: Table is being created: \

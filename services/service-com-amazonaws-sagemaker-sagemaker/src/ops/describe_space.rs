@@ -200,7 +200,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             space_settings: space.space_settings.clone(),
             ownership_settings: space.ownership_settings.clone(),
             space_sharing_settings: space.space_sharing_settings.clone(),
-            url: Some(space.url.clone()),
+            // The Studio landing this space publishes: a space is reached THROUGH its domain,
+            // so the address is its domain's own landing address for THIS request
+            // (`crate::state::studio_domain_url`) with the space's name on it. Composed on
+            // every read rather than replayed off the record, so the `Url` names the address
+            // the caller being answered reaches this emulator on.
+            url: Some(crate::state::studio_space_url(
+                &crate::state::studio_domain_url(ctx, &space.domain_id),
+                &space.name,
+            )),
             // SageMaker allocates a POSIX identity per USER PROFILE in the domain's home EFS
             // volume (`crate::state::home_efs`), which is the home directory a space's apps
             // mount; a space is not given an identity of its own here, so there is none to

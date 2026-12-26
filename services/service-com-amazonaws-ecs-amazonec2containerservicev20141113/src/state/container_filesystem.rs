@@ -118,6 +118,35 @@ pub const DEFAULT_WORKING_DIRECTORY: &str = ROOT;
 /// a listing reports for the files it creates.
 const DEFAULT_OWNER: &str = "root";
 
+/// The user id of that same default, which is the SUPERUSER: a container runtime runs a
+/// container's process as root unless `ContainerDefinition$user` names another user, and the
+/// superuser's writes are admitted by every permission on a filesystem.
+const SUPERUSER_ID: i64 = 0;
+
+/// The directories of an image's own root filesystem that are WORLD-WRITABLE, which is what
+/// makes them the directories a process of any user may create an entry in.
+///
+/// The Filesystem Hierarchy Standard's temporary directories: `/tmp` ("temporary files"),
+/// `/var/tmp` ("temporary files preserved between system reboots") and the POSIX shared-memory
+/// directory a distribution mounts at `/dev/shm` — each shipped with mode `1777` by every
+/// distribution, which is what lets an unprivileged process write in them. Every other
+/// directory the image ships belongs to root with the mode a system directory carries
+/// ([`DIRECTORY_IS_ROOTS`]).
+const WORLD_WRITABLE_DIRECTORIES: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
+
+/// The directories of an image's root filesystem that belong to ROOT, as the paths they are at.
+///
+/// The top-level directories of the Filesystem Hierarchy Standard — the ones a distribution's
+/// base image ships — each owned by `root` with a mode that admits no other user's writes
+/// (`0755`, `/root` itself `0700`). A process running as another user therefore creates nothing
+/// directly in them, which is the refusal the kernel answers with
+/// ([`FileRefusal::PermissionDenied`]), while the directories UNDER them are the image's and the
+/// workload's own and are not decided here.
+const DIRECTORY_IS_ROOTS: &[&str] = &[
+    ROOT, "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt", "/opt",
+    "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var",
+];
+
 /// How many bytes the writable layers of EVERY container this store holds may come to AT ONCE.
 ///
 /// THIS NUMBER IS THE EMULATOR'S, and it is the bound on the PRODUCT the per-layer ceiling above
@@ -474,12 +503,38 @@ pub struct ContainerFilesystem {
     /// program reads: read-only to the container, and held beside the trees it may write
     /// ([`super::container_procfs::published_proc_files`]).
     published: BTreeMap<String, String>,
+    /// What the container's IMAGE provides at a path its own layer holds nothing at, each as the
+    /// whole file a program reads — the release metadata a base operating-system image publishes
+    /// about its distribution ([`super::container_servers::image_release_files`]).
+    ///
+    /// Held beside the layer rather than in it, because that is where those files are: a
+    /// container's filesystem is the union of its own writable layer over the image's layers, and
+    /// the image's layers are READ-ONLY. This emulator performs no copy-up, so a write to a path
+    /// the image provides and the layer holds nothing at is refused as the write to a read-only
+    /// filesystem it is ([`FileRefusal::ReadOnly`]) rather than silently becoming a file of the
+    /// container's own; a read answers what the image carries, and a path the layer DOES hold is
+    /// the layer's, which is what the union mount shows.
+    provided: BTreeMap<String, String>,
     /// `ContainerDefinition$workingDirectory`, which a relative path is resolved against.
     working_directory: String,
     /// Where the bytes this filesystem reads and writes for the container are accounted for
     /// ([`super::container_consumption`]) — the accounting of the container's RUN, which the
     /// collections that report its storage sample.
     accounting: Arc<ContainerConsumption>,
+    /// Whether the container's ROOT FILESYSTEM is mounted read-only:
+    /// `ContainerDefinition$readonlyRootFilesystem` is "when this parameter is true, the
+    /// container is given read-only access to its root file system ... the `--read-only` option
+    /// to docker run". Every write outside a volume mounted into the container is then the write
+    /// of a read-only filesystem ([`FileRefusal::ReadOnly`]), whatever user the process runs as,
+    /// while a volume mounted writable into it stays writable — the option mounts the root
+    /// filesystem read-only, not the volumes over it.
+    read_only_root: bool,
+    /// The USER the container's process acts as, as the id its `ContainerDefinition$user` names
+    /// ([`super::container_process`]) — [`SUPERUSER_ID`] for a container nothing narrows — and
+    /// `None` for one whose user is named by a NAME, whose id is in the image's own user database
+    /// and so is not known here. Whether a write is permitted at all is decided against it
+    /// ([`Self::may_write_in`]).
+    user_id: Option<i64>,
 }
 
 impl Default for ContainerFilesystem {
@@ -552,7 +607,34 @@ impl ContainerFilesystem {
             published,
             working_directory,
             accounting: Arc::new(ContainerConsumption::new()),
+            provided: BTreeMap::new(),
+            read_only_root: false,
+            user_id: Some(SUPERUSER_ID),
         }
+    }
+
+    /// This filesystem with what the container's IMAGE provides under its own layer
+    /// ([`Self::provided`]).
+    #[must_use]
+    pub fn providing(mut self, provided: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.provided = provided.into_iter().collect();
+        self
+    }
+
+    /// This filesystem with its container's ROOT FILESYSTEM mounted read-only, which is what
+    /// `ContainerDefinition$readonlyRootFilesystem` asks for ([`Self::read_only_root`]).
+    #[must_use]
+    pub fn read_only_root(mut self) -> Self {
+        self.read_only_root = true;
+        self
+    }
+
+    /// This filesystem as the process of a container running as `user_id` reaches it: the user
+    /// whose permissions every write is decided against ([`Self::user_id`]).
+    #[must_use]
+    pub fn as_user(mut self, user_id: Option<i64>) -> Self {
+        self.user_id = user_id;
+        self
     }
 
     /// This filesystem accounting the bytes it reads and writes into `accounting` — the
@@ -648,6 +730,33 @@ impl ContainerFilesystem {
     fn is_published_directory(&self, path: &str) -> bool {
         self.resolve(path).as_deref() == Some(PROC_DIRECTORY)
             && !self.mounts.iter().any(|mount| mount.holds(PROC_DIRECTORY))
+    }
+
+    /// What the container's IMAGE provides at `path`, and `None` for a path it provides nothing
+    /// at — including one the container's own layer or a mounted volume holds something at,
+    /// which is the entry the union mount shows ([`Self::provided`]).
+    fn image_provided(&self, path: &str) -> Option<&String> {
+        let resolved = self.resolve(path)?;
+        if self.mounts.iter().any(|mount| mount.holds(&resolved)) {
+            return None;
+        }
+        if self
+            .in_tree(path, |files, path| files.exists(path))
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        self.provided.get(&resolved)
+    }
+
+    /// Whether `path` is a DIRECTORY the image provides files under, which a program can list
+    /// and — for a container whose layer holds nothing there — nothing can write in.
+    fn is_provided_directory(&self, path: &str) -> bool {
+        let Some(resolved) = self.resolve(path) else {
+            return false;
+        };
+        let under = format!("{}/", resolved.trim_end_matches('/'));
+        self.provided.keys().any(|path| path.starts_with(&under))
     }
 
     /// Hand the TREE of the container's own writable layer to `run` and put back what it answers
@@ -763,6 +872,73 @@ impl ContainerFilesystem {
             .saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
         self.layer.admits(would_hold)
     }
+
+    /// The refusal a CHANGE to `path` earns from the container's own root filesystem, before
+    /// anything is written — and `None` for a change that filesystem admits.
+    ///
+    /// Two refusals, in the order the kernel answers them in. A container whose root filesystem
+    /// is mounted read-only refuses every change to it, whatever the process may otherwise do
+    /// ([`Self::read_only_root`]) — the filesystem is checked before the permissions on the entry
+    /// are, so such a container is told its filesystem is read-only rather than that it may not
+    /// write. Otherwise the PERMISSIONS decide: a process running as a user other than the
+    /// superuser changes nothing in a directory of the image's own root filesystem that belongs
+    /// to root ([`DIRECTORY_IS_ROOTS`]), while the world-writable temporary directories
+    /// ([`WORLD_WRITABLE_DIRECTORIES`]) and every directory under the image's or the workload's
+    /// own tree admit it.
+    ///
+    /// A path inside a VOLUME mounted into the container is not decided here: the volume is its
+    /// own filesystem, mounted read-only or not as the mount point declares
+    /// ([`Self::in_writable_tree`]), and the identity its files belong to is the mount's.
+    fn root_filesystem_refusal(&self, path: &str) -> Option<FileRefusal> {
+        if self.locate(path).is_some_and(|located| located.mount.is_some()) {
+            return None;
+        }
+        if self.read_only_root {
+            return Some(FileRefusal::ReadOnly);
+        }
+        let resolved = self.resolve(path)?;
+        let directory = parent_path(&resolved).unwrap_or_else(|| ROOT.to_string());
+        if self.may_write_in(&directory) {
+            return None;
+        }
+        Some(FileRefusal::PermissionDenied)
+    }
+
+    /// Whether the user this container's process runs as may create or remove an entry in the
+    /// directory `directory` of the container's own root filesystem.
+    ///
+    /// The superuser may, and so may a process whose user this emulator holds no id for — the
+    /// `user` such a container names is a NAME, whose id is in the image's own user database, so
+    /// nothing is known about the permissions it has. Every other user may write in the
+    /// world-writable directories and under them, and in the directories the image or the
+    /// workload made, but not in a directory of the image's own tree that belongs to root.
+    fn may_write_in(&self, directory: &str) -> bool {
+        let Some(user_id) = self.user_id else {
+            return true;
+        };
+        if user_id == SUPERUSER_ID {
+            return true;
+        }
+        if WORLD_WRITABLE_DIRECTORIES
+            .iter()
+            .any(|writable| directory == *writable || directory.starts_with(&format!("{writable}/")))
+        {
+            return true;
+        }
+        !DIRECTORY_IS_ROOTS.contains(&directory)
+    }
+
+    /// Make `path` a directory of the tree it lands in, with every directory above it, with no
+    /// permission decided: the one place those entries are really created
+    /// ([`ShellFiles::make_directories`] is what decides whether the program may).
+    fn create_directories(&mut self, path: &str) -> Result<(), FileRefusal> {
+        let made = self.in_writable_tree(path, |files, path| files.make_directories(path))?;
+        if made {
+            Ok(())
+        } else {
+            Err(FileRefusal::NoSpace)
+        }
+    }
 }
 
 /// The container's filesystem AS A SESSION REACHES IT
@@ -779,6 +955,13 @@ impl ShellFiles for ContainerFilesystem {
             let published = published.clone();
             self.accounting.record_storage_read(published.len());
             return Ok(published);
+        }
+        // And what its IMAGE provides at a path nothing of the container's own holds, which is
+        // the file the union mount shows there ([`Self::provided`]).
+        if let Some(provided) = self.image_provided(path) {
+            let provided = provided.clone();
+            self.accounting.record_storage_read(provided.len());
+            return Ok(provided);
         }
         if self.is_directory(path) {
             return Err(FileRefusal::IsADirectory);
@@ -815,6 +998,11 @@ impl ShellFiles for ContainerFilesystem {
         if self.published(path).is_some() || self.is_published_directory(path) {
             return Err(FileRefusal::ReadOnly);
         }
+        // Neither is a file the IMAGE provides: the image's own layers are read-only and this
+        // emulator copies none of them up into the container's layer ([`Self::provided`]).
+        if self.image_provided(path).is_some() {
+            return Err(FileRefusal::ReadOnly);
+        }
         if self.is_directory(path) {
             return Err(FileRefusal::IsADirectory);
         }
@@ -828,8 +1016,17 @@ impl ShellFiles for ContainerFilesystem {
                 if located.mount.is_some() {
                     return Err(FileRefusal::NotFound);
                 }
-                self.make_directories(&parent)?;
+                // The directories above the write are the ones the IMAGE provides, made with
+                // it (see this method's own note): they are not entries the program asked for,
+                // so the permission on the write itself is the one decided below.
+                self.create_directories(&parent)?;
             }
+        }
+        // What the container's own root filesystem makes of this write: a read-only root, or a
+        // directory the user the process runs as may not write in
+        // ([`Self::root_filesystem_refusal`]).
+        if let Some(refusal) = self.root_filesystem_refusal(path) {
+            return Err(refusal);
         }
         if located.mount.is_none() && !self.layer_admits(path, text, append) {
             // The layers of this store hold as much as they may between them
@@ -858,18 +1055,16 @@ impl ShellFiles for ContainerFilesystem {
         if self.is_directory(path) {
             return Ok(());
         }
-        let made = self.in_writable_tree(path, |files, path| files.make_directories(path))?;
-        if made {
-            Ok(())
-        } else {
-            Err(FileRefusal::NoSpace)
+        if let Some(refusal) = self.root_filesystem_refusal(path) {
+            return Err(refusal);
         }
+        self.create_directories(path)
     }
 
     /// Remove the file at `path`.
     fn remove_file(&mut self, path: &str) -> Result<(), FileRefusal> {
         // Neither is it the container's to remove, for the same reason.
-        if self.published(path).is_some() {
+        if self.published(path).is_some() || self.image_provided(path).is_some() {
             return Err(FileRefusal::ReadOnly);
         }
         if self.is_directory(path) {
@@ -877,6 +1072,11 @@ impl ShellFiles for ContainerFilesystem {
         }
         if !self.is_file(path) {
             return Err(FileRefusal::NotFound);
+        }
+        // Removing an entry CHANGES the directory holding it, so it is the same decision a
+        // write is ([`Self::root_filesystem_refusal`]).
+        if let Some(refusal) = self.root_filesystem_refusal(path) {
+            return Err(refusal);
         }
         let removed = self.in_writable_tree(path, |files, path| files.remove_file(path))?;
         if removed {
@@ -894,13 +1094,16 @@ impl ShellFiles for ContainerFilesystem {
         if self.published(path).is_some() || self.is_published_directory(path) {
             return true;
         }
+        if self.image_provided(path).is_some() || self.is_provided_directory(path) {
+            return true;
+        }
         self.in_tree(path, |files, path| files.exists(path))
             .unwrap_or(false)
     }
 
     /// Whether `path` is a regular file of this filesystem.
     fn is_file(&self, path: &str) -> bool {
-        if self.published(path).is_some() {
+        if self.published(path).is_some() || self.image_provided(path).is_some() {
             return true;
         }
         self.in_tree(path, |files, path| files.is_file(path))
@@ -915,15 +1118,32 @@ impl ShellFiles for ContainerFilesystem {
         if self.published(path).is_some() {
             return false;
         }
-        self.in_tree(path, |files, path| files.is_directory(path))
+        if self.image_provided(path).is_some() {
+            return false;
+        }
+        if self
+            .in_tree(path, |files, path| files.exists(path))
             .unwrap_or(false)
+        {
+            return self
+                .in_tree(path, |files, path| files.is_directory(path))
+                .unwrap_or(false);
+        }
+        self.is_provided_directory(path)
     }
 
     /// Whether a write to `path` would be performed at all, which is what `test -w` asks:
-    /// false for a path on a read-only mount, one a directory holds, and one inside a mount
-    /// whose own directory the volume does not hold.
+    /// false for a path on a read-only mount, one a directory holds, one inside a mount
+    /// whose own directory the volume does not hold, one the image provides, and one the
+    /// container's own root filesystem refuses ([`Self::root_filesystem_refusal`]).
     fn writable(&self, path: &str) -> bool {
         if self.published(path).is_some() || self.is_published_directory(path) {
+            return false;
+        }
+        if self.image_provided(path).is_some() {
+            return false;
+        }
+        if self.root_filesystem_refusal(path).is_some() {
             return false;
         }
         let Some(located) = self.locate(path) else {
@@ -967,6 +1187,17 @@ impl ShellFiles for ContainerFilesystem {
                 group: DEFAULT_OWNER.to_string(),
             });
         }
+        // A file the IMAGE provides belongs to the user the image's own layers were built as,
+        // which is root, and holds the bytes that image carries.
+        if let Some(provided) = self.image_provided(path) {
+            return Some(FileEntry {
+                kind: EntryKind::File,
+                size: provided.len(),
+                modified: ::std::time::SystemTime::now(),
+                user: DEFAULT_OWNER.to_string(),
+                group: DEFAULT_OWNER.to_string(),
+            });
+        }
         let located = self.locate(path)?;
         let (facts, owner) = match located.mount {
             Some(index) => {
@@ -998,8 +1229,25 @@ impl ShellFiles for ContainerFilesystem {
                 .map(str::to_string)
                 .collect();
         }
-        self.in_tree(path, |files, path| files.entry_names(path))
-            .unwrap_or_default()
+        let mut names = self
+            .in_tree(path, |files, path| files.entry_names(path))
+            .unwrap_or_default();
+        // And what the IMAGE provides directly under it, which a listing of that directory names
+        // beside the container's own entries ([`Self::provided`]).
+        if let Some(resolved) = self.resolve(path) {
+            let under = format!("{}/", resolved.trim_end_matches('/'));
+            for provided in self.provided.keys() {
+                let Some(rest) = provided.strip_prefix(&under) else {
+                    continue;
+                };
+                let name = rest.split('/').next().unwrap_or(rest).to_string();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names.sort();
+        }
+        names
     }
 }
 

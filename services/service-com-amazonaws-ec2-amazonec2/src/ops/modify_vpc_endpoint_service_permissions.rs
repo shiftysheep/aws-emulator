@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpcEndpointServicePermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpcEndpointServicePermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpcEndpointServicePermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -65,6 +56,14 @@
 //!   without actually making the request, and provides an error response. If you have the
 //!   required permissions, the error response is DryRunOperation. Otherwise, it is
 //!   UnauthorizedOperation.
+//! * `PermissionType` (PermissionType) — The type of permission to add or remove. The permission
+//!   type applies to all principals in AddAllowedPrincipals and RemoveAllowedPrincipals.
+//!   vpc-endpoint - Principals can create VPC endpoints that connect to the endpoint service.
+//!   transit-gateway-attachment - Principals can create transit gateway attachments that connect
+//!   to the endpoint service. This permission type is supported only for Gateway Load Balancer
+//!   endpoint services. You can grant it only to Amazon Web Services accounts
+//!   (arn:aws:iam::account-id:root). You can't grant it to users, IAM roles, organizations,
+//!   organizational units, or all principals (*). Default: vpc-endpoint
 //! * `RemoveAllowedPrincipals` (ValueStringList) — The Amazon Resource Names (ARN) of the
 //!   principals. Permissions are revoked for principals in this list.
 //! * `ServiceId` (VpcEndpointServiceId) **required** — The ID of the service.
@@ -143,20 +142,178 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpcEndpointServicePermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpcEndpointServicePermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpcEndpointServicePermissions"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // The service id's own form first: an id that is not a VPC endpoint service id at all
+        // is refused as malformed, so "not an id of this kind" never reads as "no such
+        // service".
+        let service_id = input.service_id.as_str();
+        state::require_well_formed_id(
+            state::VPC_ENDPOINT_SERVICE_ID_PREFIX,
+            service_id,
+            state::INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
+        )?;
+
+        // "The type of permission to add or remove. The permission type applies to all
+        // principals in AddAllowedPrincipals and RemoveAllowedPrincipals … Default:
+        // vpc-endpoint" (`PermissionType`): one type per call, the catalog's own value for it,
+        // and the documented default for a request that named none.
+        let permission_type = match input.permission_type.as_deref() {
+            None => state::PERMISSION_TYPE_VPC_ENDPOINT,
+            Some(requested) => state::permission_type(requested).ok_or_else(|| {
+                state::invalid_parameter_value(format!(
+                    "Value ({requested}) for parameter permissionType is invalid. \
+                     The possible values are {known}.",
+                    known = state::PERMISSION_TYPES.join(" and "),
+                ))
+            })?,
+        };
+
+        // "The Amazon Resource Names (ARN) of the principals" — naming one principal twice in
+        // a list asks for it once, and each list is bounded before any per-principal work is
+        // done: both members target `ValueStringList`, on which the model publishes no bound
+        // at all.
+        let added =
+            state::deduplicate_ids(input.add_allowed_principals.as_deref().unwrap_or_default());
+        let removed =
+            state::deduplicate_ids(input.remove_allowed_principals.as_deref().unwrap_or_default());
+        for (member, principals) in [
+            ("addAllowedPrincipals", &added),
+            ("removeAllowedPrincipals", &removed),
+        ] {
+            if principals.len() > state::MAX_RESOURCE_IDS {
+                return Err(state::invalid_parameter_value(format!(
+                    "{member} carries {supplied} principals, above the maximum of {maximum}",
+                    supplied = principals.len(),
+                    maximum = state::MAX_RESOURCE_IDS,
+                )));
+            }
+            // "Permissions are granted to the principals in this list" / "Permissions are
+            // revoked for principals in this list": a value that names no principal at all —
+            // including an IAM ARN carrying a path, which "principal ARNs with path components
+            // aren't supported" rules out — is refused rather than stored as a grant to nobody
+            // or silently matched against nothing.
+            if let Some(unreadable) = principals
+                .iter()
+                .find(|principal| state::endpoint_service_principal_type(principal).is_none())
+            {
+                return Err(state::invalid_parameter_value(format!(
+                    "Value ({unreadable}) for parameter {member} is invalid. \
+                     This is not the ARN of a principal."
+                )));
+            }
+        }
+        // "You can ADD OR REMOVE permissions for service consumers": a request naming neither
+        // asks for no change at all, so the members one of which it had to carry are named back
+        // to it rather than it being answered as a modification that happened.
+        if added.is_empty() && removed.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must specify either AddAllowedPrincipals or RemoveAllowedPrincipals",
+            ));
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+
+        // "Modifies the permissions for YOUR VPC endpoint service": the service the request
+        // names must be one of the account's own, so a `ServiceId` naming none is refused
+        // outright — the whole call is about that one service.
+        let Some(configuration) = store.vpc_endpoint_services.get(service_id) else {
+            return Err(state::invalid_vpc_endpoint_service_id_not_found(service_id));
+        };
+
+        // "transit-gateway-attachment … This permission type is supported only for Gateway Load
+        // Balancer endpoint services" (`PermissionType`): which kind of endpoint consumers
+        // reach a service through is decided by the kind of load balancer behind it
+        // (`ServiceConfiguration$ServiceType`), so a service reached through an interface
+        // endpoint has no transit gateway attachment to permit, and the type is refused for it
+        // rather than stored as a grant nothing could ever use.
+        if permission_type == state::PERMISSION_TYPE_TRANSIT_GATEWAY_ATTACHMENT {
+            let gateway_load_balancer = configuration
+                .service_type
+                .iter()
+                .flatten()
+                .filter_map(|detail| detail.service_type.as_deref())
+                .any(|service_type| {
+                    service_type == state::VPC_ENDPOINT_TYPE_GATEWAY_LOAD_BALANCER
+                });
+            if !gateway_load_balancer {
+                return Err(state::permission_type_unsupported_service(permission_type));
+            }
+            // "You can grant it only to Amazon Web Services accounts
+            // (arn:aws:iam::account-id:root). You can't grant it to users, IAM roles,
+            // organizations, organizational units, or all principals (*)": a GRANT to any other
+            // kind of principal is refused. A REVOKE is not a grant — it takes away what the
+            // service holds, and under this type it can hold none of those — so it is left to
+            // match nothing.
+            if added.iter().any(|principal| {
+                state::endpoint_service_principal_type(principal)
+                    != Some(state::PRINCIPAL_TYPE_ACCOUNT)
+            }) {
+                return Err(state::permission_type_requires_account(permission_type));
+            }
+        }
+
+        // What this request would retain: one record per principal that does not hold this
+        // permission yet, charged through the one definition of a permission's cost. A record
+        // count on its own would not bound it, each record holding a principal the caller chose
+        // the length of.
+        let payload_bytes = added
+            .iter()
+            .filter(|principal| {
+                store
+                    .vpc_endpoint_service_permission(service_id, principal, permission_type)
+                    .is_none()
+            })
+            .map(|principal| {
+                state::vpc_endpoint_service_permission_payload_bytes(principal, permission_type)
+            })
+            .fold(0usize, usize::saturating_add);
+        if store.would_exceed_stored_bytes(payload_bytes) {
+            return Err(Scaffolded::tag_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store {payload_bytes} more",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // The request is one that would have succeeded, so a dry run stops HERE: "Checks
+        // whether you have the required permissions for the action, without actually making the
+        // request … If you have the required permissions, the error response is DryRunOperation"
+        // (`DryRun`). Nothing has been written yet, and nothing is.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // The revokes are applied first, so a principal a request both revokes and grants ends
+        // the call holding the permission that request's own grant asked for.
+        for principal in &removed {
+            store.revoke_vpc_endpoint_service_permission(service_id, principal, permission_type);
+        }
+        // "Information about the added principals" (`AddedPrincipals`) — the stored permission
+        // each named principal now holds, projected from the record itself, so this reply and a
+        // later read of the same permission cannot drift apart. A principal that already held
+        // the permission keeps the grant it was given.
+        let added_principals = added
+            .iter()
+            .map(|principal| {
+                state::added_principal(&store.grant_vpc_endpoint_service_permission(
+                    service_id,
+                    principal,
+                    permission_type,
+                ))
+            })
+            .collect();
+
+        Ok(ModifyVpcEndpointServicePermissionsOutput {
+            added_principals: Some(added_principals),
+            // "Returns true if the request succeeds; otherwise, it returns an error"
+            // (`ReturnValue`).
+            return_value: Some(true),
+        })
     }
 }

@@ -17,7 +17,11 @@
 //! version, the description, the parameters, the platform types and the Sha256 hash. That
 //! same read holds the new body to the schema it declares, so a version whose body is
 //! missing a member its schema version makes mandatory is refused `InvalidDocumentContent`
-//! and nothing is appended. A version is
+//! and nothing is appended. A document whose `Requires` names a schema document has every
+//! version held to that document's schema as well
+//! ([`crate::state::configuration_content_rejection`]), so a content the schema rejects is
+//! refused `InvalidDocumentContent` carrying the validator's own report and the document's
+//! `LatestVersion` stays where it was. A version is
 //! minted `Updating`, which is the status this call's own response reports, and the clock
 //! owes its move to `Active` from the instant the update completes
 //! ([`crate::state::document_active_due`]), so a read that comes after it reports a
@@ -240,6 +244,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+
+        // The schemas the content this update supplies is validated against: the documents the
+        // version it is appended to REQUIRES ("an ApplicationConfiguration document requires an
+        // ApplicationConfigurationSchema document for validation purposes",
+        // `CreateDocument`'s `Requires` doc), since `UpdateDocument` carries no `Requires` of
+        // its own. Read off the store under a SHORT read of its own, and applied with NO guard
+        // held and on a blocking thread, so the critical section this update takes below does
+        // not span the check ([`crate::state::configuration_content_rejection`]). A name this
+        // Region holds no document of resolves no schema at all, so such a request reaches its
+        // own refusal below unchanged.
+        let required_schemas = {
+            let store = state.lock();
+            let requires = store
+                .document(&region, &input.name)
+                .and_then(crate::state::DocumentRecord::latest)
+                .and_then(|latest| latest.requires.clone());
+            crate::state::required_configuration_schemas(&store, &region, requires.as_deref())
+        };
+        // Every version of a document whose `Requires` names a schema document is held to that
+        // schema: a content the schema rejects is refused `InvalidDocumentContent` carrying
+        // the validator's own report of the offending node, before any version is minted — so
+        // the document's `LatestVersion` stays at the last version the schema admitted.
+        if let Some(report) = crate::state::configuration_content_rejection(
+            input.content.clone(),
+            document_format.clone(),
+            required_schemas,
+        )
+        .await
+        {
+            return Err(UpdateDocumentErrorModeled::InvalidDocumentContent(
+                InvalidDocumentContent {
+                    message: Some(report),
+                },
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // An update reports the version it minted beside the versions the document

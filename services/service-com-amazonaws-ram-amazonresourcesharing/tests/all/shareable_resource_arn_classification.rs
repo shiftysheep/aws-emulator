@@ -18,7 +18,7 @@
 //!   and a resource of a service that shares OTHER types than the one named;
 //! * HOW a shareable ARN spells its type: leading the resource field, nested in it,
 //!   the whole field, hyphenated against the published spelling, with and without a
-//!   Region, in another account — and every type the catalog publishes;
+//!   Region — and every type the catalog publishes;
 //! * WHERE the entry sits in the list, and whether the store holds the named entity
 //!   anyway;
 //! * WHICH operation takes the member: the read of a resource's policies and the three
@@ -57,10 +57,6 @@ fn non_shareable_arns() -> Vec<ArnCase> {
             arn: format!(
                 "arn:aws:ram:{REGION}:{ACCOUNT}:resource-share/f581604e-e6be-88ab-82f1-c82793469f1c"
             ),
-        },
-        ArnCase {
-            case: "this service's own managed-permission resource",
-            arn: "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet".to_string(),
         },
         ArnCase {
             case: "this service's own invitation resource",
@@ -138,14 +134,25 @@ fn shareable_arns() -> Vec<ArnCase> {
             arn: format!("arn:aws:ec2::{ACCOUNT}:ipam-pool/ipam-pool-0a1b2c3d4e5f60718"),
         },
         ArnCase {
-            case: "the ARN names another account",
-            arn: format!("arn:aws:vpc-lattice:{REGION}:111122223333:servicenetwork/sn-0a1b2c3d"),
+            // A resource of ANOTHER account is not a form a share takes at all — RAM
+            // shares only what the calling account owns — so the account field is this
+            // account's here and the row varies the spelling of the resource code
+            // instead.
+            case: "the resource code is one word the catalog spells as two",
+            arn: format!("arn:aws:vpc-lattice:{REGION}:{ACCOUNT}:servicenetwork/sn-0a1b2c3d"),
         },
         ArnCase {
             case: "a type whose service shares several",
             arn: format!(
                 "arn:aws:route53resolver:{REGION}:{ACCOUNT}:resolver-rule/rslvr-rr-0a1b2c3d"
             ),
+        },
+        ArnCase {
+            // A managed permission of this account: the catalog publishes `ram:Permission`,
+            // so a permission resource is classified by kind like any other published type
+            // and the refusal that follows is the state one.
+            case: "a resource of this service's own published type",
+            arn: format!("arn:aws:ram:{REGION}:{ACCOUNT}:permission/ExampleReader"),
         },
     ]
 }
@@ -415,6 +422,62 @@ async fn listed_resources(
         .collect();
     entities.sort();
     entities
+}
+
+#[tokio::test]
+async fn a_resource_of_a_published_type_owned_by_another_account_is_refused_on_ownership() {
+    let router = emulator();
+    // A managed permission Amazon Web Services owns: `ram:Permission` is a type the
+    // catalog publishes, so the ARN passes the KIND classification and the answer is
+    // decided by what the ARN names instead — nothing this store holds, for a read, and a
+    // resource of another owner, for a share. Neither is the fixed non-shareable text.
+    for (case, arn) in [
+        (
+            "a managed permission Amazon Web Services owns",
+            "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet".to_string(),
+        ),
+        (
+            "a subnet of another account",
+            format!("arn:aws:ec2:{REGION}:{FOREIGN_ACCOUNT}:subnet/subnet-9999"),
+        ),
+    ] {
+        let (status, read) = get_policies(&router, &json!({"resourceArns": [arn.clone()]})).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {read:?}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceArnNotFoundException",
+            "case {case:?}: a read of {arn:?} must reach the state refusal, got {read:?}"
+        );
+        assert!(
+            error_message(&read).contains(&arn),
+            "case {case:?}: the state refusal names the ARN, got {:?}",
+            error_message(&read)
+        );
+
+        let (status, refused) = create(
+            &router,
+            &json!({"name": format!("owned-elsewhere-{}", arn.len()), "resourceArns": [arn.clone()]}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: sharing {arn:?} expected 400, got {status} with {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "OperationNotPermittedException",
+            "case {case:?}: a share of a resource another account owns is refused on \
+             ownership, got {refused:?}"
+        );
+        assert!(
+            error_message(&refused).contains(&arn),
+            "case {case:?}: the ownership refusal names the resource to remove, got {:?}",
+            error_message(&refused)
+        );
+    }
 }
 
 #[tokio::test]

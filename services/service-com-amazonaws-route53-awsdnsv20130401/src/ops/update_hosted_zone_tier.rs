@@ -239,6 +239,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // set within the stored tier.
         zone.change_history_since_millis =
             change_history::retention_from(requested_tier, now_millis());
+        // And the ledger those reads report goes with the feature: a zone that has left the
+        // tier loses the batches it retained, so a batch submitted before the move stands at
+        // no position in a history read after a later move back
+        // ([`change_history::retain_through_tier`]).
+        change_history::retain_through_tier(zone);
         change_guardrails::retain_available_in_tier(
             &mut zone.enabled_change_guardrails,
             requested_tier,

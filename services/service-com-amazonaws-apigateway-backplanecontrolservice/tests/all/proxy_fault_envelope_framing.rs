@@ -56,11 +56,12 @@ const FAULT_BODY: &str = r#"{"message": "Internal server error"}"#;
 /// response is not in this format, API Gateway returns a 502 Bad Gateway error response."
 const BAD_GATEWAY: u16 = 502;
 
-/// The document the endpoint answers a request that addresses no method of the deployment
+/// The body the endpoint answers a request that addresses no method of the deployment
 /// with, as that gateway response type's own default template renders it: the COMPACT
 /// serialization — no space after the member separator, which is what tells this rendering
-/// from the one the service writes itself — and ends at that document.
-const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
+/// from the one the service writes itself — followed by the single line feed that terminates
+/// this one response type's own default body.
+const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
 
 /// The media type every one of those answers declares.
 const JSON: &str = "application/json";
@@ -292,8 +293,8 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     // The two renderings are distinct ON THE WIRE, weighed on the bytes those rows were really
     // answered with: the document the gateway serializes ITSELF carries the space after the
     // member separator, while the one its gateway response's own default template rendered is
-    // the compact rendering of the same kind of document — and neither carries anything after
-    // the document.
+    // the compact rendering of the same kind of document — under the terminator that one
+    // response type's own default body carries and no other byte.
     let rendering = |case: &str| -> (String, String) {
         let body = answered_bodies
             .iter()
@@ -317,9 +318,14 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
          {fault:?}"
     );
     let (templated, templated_compacted) = rendering(ROWS[ROWS.len() - 1].case);
+    // That row is answered through the ONE response type whose own default body is terminated,
+    // so the document is what precedes that single line feed.
+    let templated_document = templated.strip_suffix('\n').unwrap_or_else(|| {
+        panic!("that response type's own default body must end in one line feed, got {templated:?}")
+    });
     assert_eq!(
-        templated, templated_compacted,
+        templated_document, templated_compacted,
         "a body a gateway response's own default template rendered must be the compact one, \
-         with nothing after the document"
+         with nothing but that terminator after the document"
     );
 }

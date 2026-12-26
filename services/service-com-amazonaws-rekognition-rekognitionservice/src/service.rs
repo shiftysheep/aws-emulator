@@ -256,11 +256,24 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    ///
+    /// Specialised to the one engine every crate that mounts this service names, so the
+    /// operation set behind it is compiled HERE, once, rather than in each of those crates.
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        Self::with_engine(engine)
+    }
+}
+
+impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+    /// Build this service over any engine. [`EmulatedService::new`] names the shared one;
+    /// this is the engine-generic seam a caller that names another engine uses, which is how
+    /// a test drives the path a handler takes when [`crate::state::service_state`] reaches no
+    /// store.
+    pub fn with_engine(engine: Arc<Eng>) -> Self {
         Self {
             stated: stated_per_operation(&engine),
             entry: crate::ServiceDefinition::new(engine),
@@ -644,7 +657,7 @@ mod tests {
             "case the model's surface: this service's inputs declare lists a clause can be \
              stated about, so finding none means this walk reads the model wrongly"
         );
-        let service = EmulatedService::new(Arc::new(NoRequestServed));
+        let service = EmulatedService::with_engine(Arc::new(NoRequestServed));
         // BOTH directions, over every operation the model declares: one whose input can earn
         // such a clause is served through the pass, and one that cannot is NOT — a request to
         // it would otherwise be read a second time for a clause it can never produce.

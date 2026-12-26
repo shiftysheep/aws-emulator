@@ -121,19 +121,22 @@ fn names_no_published_domain(name: &str) -> bool {
 }
 
 /// The cluster entries the published list bounds by NOTHING although their value is no role
-/// ARN: the Aurora MySQL ceiling on outstanding Fast Online DDL operations, which the list
-/// publishes with neither a range nor a default of its own, and the graph engine's entries whose
+/// ARN of the relational engines' integrations: the Aurora MySQL ceiling on outstanding Fast
+/// Online DDL operations, which the list publishes with neither a range nor a default of its
+/// own, and the graph engine's entries whose
 /// value is a document a caller writes (its autoscaling configuration and its lab-mode feature
-/// list), a resource it names (its inference endpoint), a switch the list publishes per DB
+/// list), a resource it names (its inference endpoint), the role it assumes for one, a switch
+/// the list publishes per DB
 /// instance class (its two caches) or a millisecond threshold the list publishes with a default
 /// and no range (its slow-query threshold). The NAMED exceptions, not a licence to omit a
 /// domain.
-const NO_PUBLISHED_DOMAIN: [&str; 7] = [
+const NO_PUBLISHED_DOMAIN: [&str; 8] = [
     "aurora_max_alter_table_log_entries",
     "neptune_autoscaling_config",
     "neptune_lab_mode",
     "neptune_lookup_cache",
     "neptune_ml_endpoint",
+    "neptune_ml_iam_role",
     "neptune_result_cache",
     "neptune_slow_query_log_threshold",
 ];
@@ -145,9 +148,17 @@ const NO_PUBLISHED_DOMAIN: [&str; 7] = [
 /// Such a parameter is bounded by no published domain and the engine runs it at no default of
 /// its own, so the report carries neither `ParameterValue` nor `AllowedValues`: an empty
 /// member would say the cluster runs the parameter at the empty ARN and admits only it.
+///
+/// The graph engine's role parameter is not one of them: its published list PINS a value for
+/// every entry it carries, and the value it pins for that parameter is the empty one, so the
+/// report carries an empty `ParameterValue` for it.
 fn names_an_iam_role(name: &str) -> bool {
-    name.ends_with("_role")
+    name.ends_with("_role") && !name.starts_with(GRAPH_PARAMETER_PREFIX)
 }
+
+/// How the graph engine names its parameters, which is what tells its published list's entries
+/// from the relational engines' in the lists above.
+const GRAPH_PARAMETER_PREFIX: &str = "neptune_";
 
 /// Whether `engine` has a cluster form, which is what makes its families cluster families.
 fn has_cluster_form(engine: &str) -> bool {
@@ -256,7 +267,7 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
             // service for one whose value the service supplies
             // (`crate::static_catalog_member_presence::cluster_source`, which owns that
             // list).
-            let expected_source = cluster_source(name);
+            let expected_source = cluster_source(family, name);
             assert_eq!(
                 parameter.source.as_deref(),
                 Some(expected_source),

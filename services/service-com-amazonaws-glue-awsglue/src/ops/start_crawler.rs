@@ -263,7 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which waits for the due instant, materialises it and publishes the crawler state
         // change onto the account's default event bus — so a client that reacts to the crawl
         // through EventBridge alone, making no further Glue call, still observes it.
-        crate::state::drive_clock(ctx.callback(), &state);
+        crate::state::drive_clock(
+            ctx.callback(),
+            &state,
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
+        );
 
         ::tracing::info!(
             operation = "StartCrawler",

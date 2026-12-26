@@ -71,7 +71,14 @@ fn malformed_ids() -> Vec<(&'static str, String)> {
 }
 
 /// The values INSIDE the charset the admitted rows are driven with: each is a well-formed id,
-/// and the rows span the forms the charset allows and the modelled length bounds.
+/// and the rows span the forms the charset allows and the length bounds every operation that
+/// takes the member admits.
+///
+/// The longest row is 64 characters rather than the 256 the model declares, because the
+/// connection-grant read holds its own `SessionId` to that ceiling and refuses a longer id as
+/// the length constraint it broke — a rule of THAT read's validation, covered in
+/// `tests/all/unmeasured_input_requirements.rs`. What is asserted here is the CHARSET, which is
+/// the same for every operation, so the rows stay ones every operation admits.
 fn well_formed_ids() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -81,7 +88,10 @@ fn well_formed_ids() -> Vec<(&'static str, String)> {
         ("a single character", "s".to_string()),
         ("digits only", "0123456789".to_string()),
         ("underscores and hyphens", "a_b-c_d".to_string()),
-        ("the longest id the model admits", "s".repeat(256)),
+        (
+            "the longest id every operation that takes the member admits",
+            "s".repeat(64),
+        ),
     ]
 }
 

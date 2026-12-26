@@ -1280,6 +1280,15 @@ fn write_alarm(
         .get(&input.alarm_name)
         .and_then(|stored| stored.action_invocation)
         .filter(|_| input.actions_enabled.unwrap_or(true));
+    // What the alarm has already DECIDED its state over carries over too, and unlike the
+    // invocation it carries over whatever this write does to the action switch: an alarm grades
+    // and decides over its series the same with its actions switched off, so what it has decided
+    // is not forgotten when they are switched back on
+    // (`crate::state::StoredAlarm::decided_over_measurement_secs`).
+    let decided_over_measurement_secs = store
+        .alarms
+        .get(&input.alarm_name)
+        .and_then(|stored| stored.decided_over_measurement_secs);
     // The WARM-UP window this write leaves the alarm in: "After you create or update the alarm,
     // the alarm stays in INSUFFICIENT_DATA for this duration"
     // (`WarmUpConfiguration$WarmUpPeriodDurationInMinutes`), measured against the window the
@@ -1506,6 +1515,7 @@ fn write_alarm(
             // evaluation to replace ([`crate::state::alarm_evaluation`]).
             state_reached_without_datapoints: false,
             action_invocation: existing_invocation,
+            decided_over_measurement_secs,
         },
     );
     // The alarm's own account of this write, for a write that CHANGED the alarm: history is the

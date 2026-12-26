@@ -449,7 +449,7 @@ async fn a_resource_the_clock_has_removed_reports_no_tags() {
             .await;
         assert_eq!(
             (status, code.as_deref()),
-            (200, None),
+            (202, None),
             "case {case:?}: the delete is served, got {status} {code:?}: {body}"
         );
 

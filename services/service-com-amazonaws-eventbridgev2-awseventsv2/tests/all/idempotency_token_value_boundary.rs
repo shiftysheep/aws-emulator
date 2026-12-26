@@ -9,8 +9,8 @@
 //! the member declares, and refused `400` `InvalidInputException` outside them, in AWS's
 //! constraint envelope naming the member, quoting the value as submitted and stating each
 //! requirement it broke. A request that states the member NOT AT ALL states no value for those
-//! constraints to hold and leaves out a member the model does not require, so it is SERVED
-//! (`crate::a_call_omitting_the_idempotency_token_is_served` spans that half). Every refusal
+//! constraints to hold and is refused for the member itself, in the same error with the sentence
+//! that names it (`crate::an_idempotency_token_is_required` spans that half). Every refusal
 //! here is decided from the request alone, so a create that earns it mints nothing.**
 //!
 //! The member's constraints are the source of every row:
@@ -27,8 +27,8 @@
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::a_call_omitting_the_idempotency_token_is_served` spans the omitted half over
-//!   every call that takes it, the rotation of a webhook credential included);
+//!   (`crate::an_idempotency_token_is_required` spans the omitted half over every call that
+//!   takes it, the rotation of a webhook credential included);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
 //!
@@ -55,6 +55,10 @@ const INVALID_INPUT_STATUS: u16 = 400;
 /// The dotted member path a constraint clause about the token names it by.
 const CLIENT_TOKEN_PATH: &str = "clientToken";
 
+/// The whole `Message` a call that is idempotent on a token answers a request stating the member
+/// NOT AT ALL with (`crate::an_idempotency_token_is_required`).
+const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
+
 /// The shortest value the member can carry: its `@length` minimum.
 const CLIENT_TOKEN_MIN: usize = 1;
 
@@ -62,10 +66,14 @@ const CLIENT_TOKEN_MIN: usize = 1;
 #[derive(Debug, Clone)]
 enum Answer {
     /// The call is served: the request states a value that sits inside every constraint the
-    /// member declares, or states the member not at all.
+    /// member declares.
     Served,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
+    /// The member is stated NOT AT ALL, which this service requires of the call
+    /// (`crate::an_idempotency_token_is_required`): the same error, carrying the sentence that
+    /// names the member rather than a clause about a value.
+    Unstated,
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -86,11 +94,12 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             // The member stated not at all: there is no value for its constraints to hold, and
-            // the model does not require the member, so the call is served — idempotent on no
-            // token (`crate::a_call_omitting_the_idempotency_token_is_served`).
+            // the model does not require the member — but this service requires it of a call
+            // that is idempotent on a token, so the call is refused for the member itself
+            // (`crate::an_idempotency_token_is_required`).
             case: "the member omitted",
             token: None,
-            answer: Answer::Served,
+            answer: Answer::Unstated,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -174,6 +183,17 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
                 INVALID_INPUT_STATUS,
                 INVALID_INPUT_EXCEPTION,
                 Some(&constraint_envelope(clauses)),
+            );
+            false
+        }
+        Answer::Unstated => {
+            assert_refused(
+                case,
+                status,
+                body,
+                INVALID_INPUT_STATUS,
+                INVALID_INPUT_EXCEPTION,
+                Some(CLIENT_TOKEN_REQUIRED),
             );
             false
         }

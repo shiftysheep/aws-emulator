@@ -2310,6 +2310,26 @@ pub fn declared_range(input_schema: &Schema, path: &str) -> Option<DeclaredRange
     })
 }
 
+/// The `@pattern` the member of `input_schema` at the walk's `path` declares, as the MODEL
+/// writes it — anchors and all — and `None` for a path naming no top-level member of that
+/// shape or a member declaring no `@pattern`.
+///
+/// The sibling of [`declared_range`], read off the same trait map the framework's walk
+/// pattern-checks a value against (`vendor/smithy-schema-server/src/constraints.rs`), so an
+/// expression a service states about a member and the expression it holds that member to are
+/// one. The RENDERING of the expression stays with the caller ([`crate::validation::unanchored`]
+/// and its siblings), exactly as the grouped entry points leave it.
+///
+/// What it is for: a service whose refusal of a member is decided by WHAT THE MEMBER IS — one
+/// whose recordings collapse a member's whole constraint set into a single sentence naming the
+/// thing the value has to be — reads that from the model rather than from a table of member
+/// names, so a member the model gains needs no row anywhere.
+#[must_use]
+pub fn declared_pattern(input_schema: &Schema, path: &str) -> Option<&'static str> {
+    let member = member_at(input_schema, path)?;
+    Some(constraint_trait::<PatternTrait>(member.traits()?, &PatternTrait::TRAIT_ID)?.regex)
+}
+
 /// The member of `input_schema` the walk's `path` names, matched through the framework's own
 /// path speller so no spelling of a member name lives in a caller.
 fn member_at<'schema>(input_schema: &'schema Schema, path: &str) -> Option<&'schema Schema> {
@@ -3627,6 +3647,36 @@ pub fn envelope_over(clauses: &[String]) -> Option<String> {
     Some(format!("{prefix}{}", clauses.join(separator)))
 }
 
+/// The COUNT sentence of AWS's validation envelope on its own, with no clause after it:
+/// what a service whose model carries the per-member detail STRUCTURALLY — a
+/// `ValidationException` with a `fieldList`, one entry per failed member — states as the
+/// message, where a service with only prose to state states the clauses too
+/// ([`envelope_over`]).
+///
+/// The sentence is the framework's, read back out of [`envelope`]'s own rendering over as
+/// many placeholder violations as there are failed members and cut at the first clause, so
+/// the count word is INFLECTED exactly as the framework inflects it (`1 validation error
+/// detected`, `2 validation errors detected`) and no part of it is spelled here. A service
+/// whose recordings show the PARENTHESISED plural instead states that one
+/// ([`envelope_over_with_fixed_plural`]'s suffix): which of the two a service writes is part
+/// of its validation-message dialect ([`crate::validation`]'s module header), while the text
+/// of each is the tree's.
+///
+/// `None` for no failed member at all, exactly as [`envelope_over`] answers for no clause.
+#[must_use]
+pub fn validation_error_count(failed: usize) -> Option<String> {
+    let placeholder = Violation {
+        path: String::new(),
+        kind: ViolationKind::MissingRequiredMember,
+        value: None,
+        sensitive: false,
+    };
+    let rendered = envelope(&vec![placeholder.clone(); failed])?;
+    let (counted, _) = rendered.split_once(&placeholder.message())?;
+    // What is left is the sentence plus the punctuation the framework joins its clauses on.
+    Some(counted.trim_end().trim_end_matches(':').trim_end().to_owned())
+}
+
 /// [`envelope_over`]'s sibling for the services whose own envelope writes the PARENTHESISED
 /// plural: `<N> validation error(s) detected: `, the `(s)` fixed text whatever `N` is, where
 /// the framework instead inflects the word (`1 validation error detected`,
@@ -3647,13 +3697,29 @@ pub fn envelope_over_with_fixed_plural(clauses: &[String]) -> Option<String> {
     }
     Some(format!(
         "{}{FIXED_PLURAL_ENVELOPE_SUFFIX}{}",
-        clauses.len(),
+        validation_error_count_with_fixed_plural(clauses.len()),
         clauses.join(FIXED_PLURAL_CLAUSE_SEPARATOR)
     ))
 }
 
-/// The fixed text [`envelope_over_with_fixed_plural`] writes after the count.
-const FIXED_PLURAL_ENVELOPE_SUFFIX: &str = " validation error(s) detected: ";
+/// The COUNT sentence of [`envelope_over_with_fixed_plural`]'s envelope on its own, with no
+/// clause after it — the parenthesised-plural sibling of [`validation_error_count`], for a
+/// service whose model carries the per-member detail STRUCTURALLY (a `ValidationException`
+/// with a `fieldList`) and whose recordings show that plural.
+///
+/// THE HOME for the sentence: [`envelope_over_with_fixed_plural`] states it with its clauses
+/// behind it and this states it alone, so a service that counts its failed members and one
+/// that states their clauses cannot word one count two ways.
+#[must_use]
+pub fn validation_error_count_with_fixed_plural(failed: usize) -> String {
+    format!("{failed}{FIXED_PLURAL_COUNT_SUFFIX}")
+}
+
+/// The fixed text [`validation_error_count_with_fixed_plural`] writes after the count.
+const FIXED_PLURAL_COUNT_SUFFIX: &str = " validation error(s) detected";
+
+/// What [`envelope_over_with_fixed_plural`] writes between that sentence and its clauses.
+const FIXED_PLURAL_ENVELOPE_SUFFIX: &str = ": ";
 
 /// What [`envelope_over_with_fixed_plural`] and [`envelope_over_without_the_error_count`]
 /// separate two clauses with: the framework's own separator, so a refusal stating two clauses

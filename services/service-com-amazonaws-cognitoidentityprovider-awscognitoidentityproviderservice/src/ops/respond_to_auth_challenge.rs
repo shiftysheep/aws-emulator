@@ -1902,12 +1902,13 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::InvalidPublicValue => {
             invalid_parameter(crate::state::INVALID_SRP_A_MESSAGE.to_string())
         }
-        crate::state::ChoiceRefusal::NoVerifiedDestination(attribute) => {
-            invalid_parameter(format!(
-                "Cannot start {} authentication as there is no registered/verified {attribute}",
-                crate::state::EMAIL_OTP_CHALLENGE
-            ))
-        }
+        crate::state::ChoiceRefusal::NoVerifiedDestination {
+            challenge_name,
+            attribute,
+        } => invalid_parameter(crate::state::no_verified_destination_message(
+            challenge_name,
+            attribute,
+        )),
         crate::state::ChoiceRefusal::Unserved(challenge) => {
             crate::scaffolded::Scaffolded::not_implemented(&format!(
                 "RespondToAuthChallenge with ChallengeName={challenge}"

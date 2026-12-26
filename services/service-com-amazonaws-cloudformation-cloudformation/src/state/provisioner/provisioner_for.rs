@@ -237,6 +237,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::CodeConnectionsConnection)
         }
         codeconnections_resources::CODECONNECTIONS_HOST => Some(Provisioner::CodeConnectionsHost),
+        // The same connection at the EARLIER endpoint of that API, created in that endpoint
+        // itself ([`codestarconnections_resources`]).
+        codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            Some(Provisioner::CodeStarConnectionsConnection)
+        }
         // The AWS Auto Scaling SCALING PLAN, created in that service itself
         // ([`autoscaling_plans`]).
         autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {
@@ -743,6 +748,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 service_catalog_tag_options::resource_of(resource_type)
                     .map(Provisioner::ServiceCatalogTagOptionResource)
+            })
+            // The four Amazon Transcribe CUSTOM-INPUT types are catalogued beside their own
+            // arms the same way ([`transcribe_resources`]).
+            .or_else(|| {
+                transcribe_resources::resource_of(resource_type)
+                    .map(Provisioner::TranscribeResource)
             }),
     }
 }

@@ -10,9 +10,8 @@
 //!
 //! > `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //! > task") carries one container-agent capability per FEATURE the revision declares that
-//! > only an instance publishing that capability can serve, beside the container-runtime API
-//! > version the CONTAINER-CREATE call Amazon ECS makes for a task's containers is served at,
-//! > which every revision carries. The one further thing the network MODE
+//! > only an instance publishing that capability can serve, and nothing a revision does not
+//! > declare. The one further thing the network MODE
 //! > contributes is the stack its containers are created on: `host` and `awsvpc` attach the
 //! > task to the EC2 network stack ("The `host` and `awsvpc` network modes ... use the EC2
 //! > network stack instead of the virtualized network stack provided by the `bridge` mode")
@@ -49,7 +48,6 @@ const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
 const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const PRIVILEGED_CONTAINER: &str = "com.amazonaws.ecs.capability.privileged-container";
-const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
 /// One container of a registration: the members every row carries, plus what the row declares.
 fn container(declared: &Value) -> Value {
@@ -230,8 +228,8 @@ const FEATURES: &[FeatureRow] = &[
 
 /// RULE: the stack a task's containers are created on is the one thing the mode contributes,
 /// so one revision's list is the same under every mode but for that stack — the EC2 one
-/// `host` and `awsvpc` attach the task to — while the container-create API version every
-/// revision requires is carried under all five.
+/// `host` and `awsvpc` attach the task to — and a revision that declares no feature at all on
+/// the virtualized stack requires nothing.
 #[tokio::test]
 async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() {
     let router = service();
@@ -243,16 +241,11 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
             if let Some(declared) = mode.declared {
                 request["networkMode"] = json!(declared);
             }
-            // The WHOLE list: what the container's feature needs, the version the
-            // container-create call is served at (which every revision requires), then what the
+            // The WHOLE list: what the container's feature needs, then what the
             // task's own network stack needs, and
             // last the version a probe is carried by — one entry per capability, in that order.
             let mut expected: Vec<&str> = feature.attributes.to_vec();
-            for name in [DOCKER_1_21]
-                .iter()
-                .chain(mode.networking)
-                .chain(feature.trailing)
-            {
+            for name in mode.networking.iter().chain(feature.trailing) {
                 if !expected.contains(name) {
                     expected.push(name);
                 }
@@ -271,16 +264,19 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
     }
 }
 
-/// RULE, from the other side: a FEATURE that needs the container runtime's API at 1.21 still
-/// requires it — and requires it ONCE — whichever mode the revision runs in: the hosts-file
-/// entries one container is created with, and the fault-injection requests a task's
-/// containers accept.
+/// RULE, from the other side: the container runtime's API at 1.21 is required by the FIELDS
+/// that runtime's create call carries only from that version on — and required ONCE —
+/// whichever mode the revision runs in: the hosts-file entries one container is created with
+/// (`ContainerDefinition$extraHosts` "maps to `ExtraHosts` in the docker container create
+/// command") and the soft memory limit it is reserved (`$memoryReservation` "maps to
+/// `MemoryReservation`" in the same command).
 #[tokio::test]
 async fn a_feature_that_needs_the_runtime_api_at_1_21_still_requires_it() {
     let router = service();
 
-    // `extraHosts` is the task's own under `awsvpc` and fault injection is served only on the
-    // two EC2-network-stack modes, so each row names the modes its own feature is legal under.
+    // `extraHosts` is the task's own under `awsvpc` ("This parameter isn't supported for ...
+    // tasks that use the `awsvpc` network mode"), so that row names the modes it is legal
+    // under; the soft limit is legal under every one.
     let rows: &[(&str, Value, &[&str], &[&str])] = &[
         (
             "hosts-file entries appended to one container",
@@ -289,23 +285,20 @@ async fn a_feature_that_needs_the_runtime_api_at_1_21_still_requires_it() {
             &[DOCKER_1_21],
         ),
         (
-            "fault-injection requests accepted from the task's containers",
-            json!({}),
-            &["host", "awsvpc"],
-            &[DOCKER_1_21, FAULT_INJECTION],
+            "the soft memory limit one container is reserved",
+            json!({ "memoryReservation": 64 }),
+            &["bridge", "host", "none", "awsvpc"],
+            &[DOCKER_1_21],
         ),
     ];
 
     for (row_index, (case, declares, modes, feature_attributes)) in rows.iter().enumerate() {
         for mode in *modes {
             let case = &format!("{case} under networkMode={mode}");
-            let mut request = json!({
+            let request = json!({
                 "networkMode": mode,
                 "containerDefinitions": [container(declares)],
             });
-            if row_index == 1 {
-                request["enableFaultInjection"] = json!(true);
-            }
             let mut expected: Vec<&str> = feature_attributes.to_vec();
             // Beside it, only what the task's own network stack needs.
             for name in MODES

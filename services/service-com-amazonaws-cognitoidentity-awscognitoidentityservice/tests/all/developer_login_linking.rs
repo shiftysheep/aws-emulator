@@ -5,16 +5,18 @@
 //!
 //! RULE: the logins one call presents name ONE account, so the call links every one of them
 //! to the identity it registers the developer user in — the one the request names while no
-//! identity PROVIDER's login proves it (an identity of the same backend's other developer
-//! users, or one no login has ever been linked to), else the one the presented developer user
-//! identifier is already registered under, else a NEW identity of the pool, which a
+//! identity PROVIDER's login proves it and it holds none of the backend's users yet (an
+//! identity no login has ever been linked to), else the one the presented developer user
+//! identifier is already registered under, else the account a login the call PRESENTS already
+//! proves, else a NEW identity of the pool, which a
 //! public-provider login the pool has bound to no identity yet is linked into beside the
 //! developer one ("Supplying multiple logins will create an implicit linked account … When you
 //! want to associate a new login with an existing authenticated/unauthenticated identity, you
 //! can do so by providing the existing IdentityId",
 //! `smithy_query(query="operation",operation="GetOpenIdTokenForDeveloperIdentity")`). It is
 //! refused where a presented login is bound to a DIFFERENT identity than that one, and where
-//! it would join a developer user to an account an identity provider's login already proves.
+//! it would join a developer user to an account an identity provider's login already proves or
+//! to one that already holds one of the backend's users.
 //! An `IdentityId` that names an identity nothing of the request binds the call to is ignored
 //! rather than refused: the developer user identifier keeps naming the identity it is
 //! registered under, and the identity the request named is left untouched.
@@ -221,6 +223,16 @@ async fn a_developer_login_links_into_the_identity_the_call_names_or_proves() {
     // A user-pool login the pool has bound to NO identity, for the implicit link the served
     // call below makes, and a guest identity for the rows that name one.
     let unbound_user_pool_login = user_pool_token("a-user-pool-user");
+    // And one the pool HAS bound to an identity, for the row that presents it beside a new
+    // developer user identifier: the logins one call presents name ONE account, so that
+    // account is the one the call is served on.
+    let bound_user_pool_login = user_pool_token("a-bound-user-pool-user");
+    let federated = emulator
+        .identity(
+            &pool_id,
+            Some(json!({USER_POOL_PROVIDER: &bound_user_pool_login})),
+        )
+        .await;
     let guest = emulator.identity(&pool_id, None).await;
     // A SECOND guest, for the row that links a new developer login onto an unauthenticated
     // identity: an earlier row resolves AWAY from the first guest, which absorbs it into the
@@ -260,12 +272,17 @@ async fn a_developer_login_links_into_the_identity_the_call_names_or_proves() {
             vec![DEVELOPER_PROVIDER],
         ),
         (
-            "a second developer user of the same backend onto the identity the first \
-             registered",
-            Some(canonical.as_str()),
-            vec![(DEVELOPER_PROVIDER, "the-backends-second-user")],
-            canonical.as_str(),
-            vec![DEVELOPER_PROVIDER],
+            // A developer user the pool has registered against nothing, presented beside a
+            // login the pool has already PROVEN for an identity: that login names the account
+            // the call is for, so the identifier joins it and the call answers its id.
+            "a new developer user beside a login already bound to an identity",
+            None,
+            vec![
+                (USER_POOL_PROVIDER, bound_user_pool_login.as_str()),
+                (DEVELOPER_PROVIDER, "the-federated-users-backend-id"),
+            ],
+            federated.as_str(),
+            vec![USER_POOL_PROVIDER, DEVELOPER_PROVIDER],
         ),
         (
             "a new developer login onto a guest identity no login has been linked to",
@@ -492,8 +509,8 @@ async fn a_login_bound_to_another_identity_is_what_refuses_the_link() {
              its logins",
             Some(provider_proven.as_str()),
             vec![(DEVELOPER_PROVIDER, "another-brand-new-backend-user")],
-            "ResourceConflictException",
-            CANNOT_LINK_LOGINS,
+            "NotAuthorizedException",
+            UNMATCHED_LOGINS,
         ),
     ];
 

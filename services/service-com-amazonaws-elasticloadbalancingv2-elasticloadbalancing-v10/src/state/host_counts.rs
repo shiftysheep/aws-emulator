@@ -40,10 +40,10 @@
 //!   LISTENING with, where its servers are held ([`super::target_servers::ListeningWorkloads`]);
 //!   else the ones the scheduler running the workload declared
 //!   ([`super::ServedPorts`]) and, for a registration naming an INSTANCE of this account, the
-//!   one the registration itself names ("the port on which the target is listening",
-//!   `TargetDescription$Port`, the target group's own port where the registration takes it)
-//!   beside the ones that instance's guest is listening on ([`guest_ports_behind`], the very
-//!   fact a `forward` to such a target is served from). A registration whose workload's ports
+//!   ones that instance's guest is listening on ([`guest_ports_behind`], the very
+//!   fact a `forward` to such a target is served from) — the whole answer wherever they are
+//!   known, the empty set included, so a machine Amazon EC2 holds no server for answers on no
+//!   port of it. A registration whose workload's ports
 //!   nothing holds at all is not failed for its port: what a check CONNECTS to is contradicted
 //!   only by ports something behind the registration is positively held to be listening on;
 //! * a registration the security groups governing it admit no connection to on that port from
@@ -343,17 +343,6 @@ struct Checked {
     /// ([`super::health_check_firewall`]). `None` for a health check whose port no number
     /// names.
     health_check_port: Option<i32>,
-    /// The port the registration itself names the target as LISTENING on — "the port on
-    /// which the target is listening" (`TargetDescription$Port`), which is the target's own
-    /// port where it carries one and the target group's own port where the registration
-    /// takes it ([`super::TargetGroupRecord::health_check_port_for`] reads the same pair).
-    ///
-    /// Read beside the ports a guest of the account is listening on
-    /// ([`listens_on_health_check_port`]): a check connects to ONE port, so what decides
-    /// whether anything answers it is which ports are listened on behind the registration.
-    /// `None` for a registration neither it nor its group names a port for, which is a
-    /// registration nothing is reached at.
-    traffic_port: Option<i32>,
     /// The `GroupId` of every security group GOVERNING this registration's address, as the
     /// scheduler that runs the workload behind it declares them
     /// ([`super::GuardingGroups`]). Empty for a registration nothing declares them for,
@@ -434,7 +423,7 @@ type Observation = Option<bool>;
 /// (`super::TargetGroupRecord::register_for`): the condition such a registration is in is
 /// observed by the write that created it, so the verdict its checks later reach is worded by
 /// what was found rather than defaulted. It is a LOOK and not a check: the first check of a
-/// registration comes one health-check interval into its checking
+/// registration comes at the span this emulator settles its own transitions in
 /// (`super::target_health::first_check_due_at`), so a look taken before it counts toward no
 /// verdict and a registration is never reported healthy or unhealthy sooner than the run of
 /// checks that decides it could have been made. The periodic checking is the clock's, which the
@@ -881,9 +870,6 @@ fn checked_registration(
         // ports the workload behind it serves.
         serves_health_check_port,
         health_check_port,
-        // Where the load balancer routes this registration's traffic, which is the port the
-        // registration names the target as listening on.
-        traffic_port: target.port.or(group.port),
         guarding_group_ids: GuardingGroups::clone(&target.guarded_by),
         source_group_ids,
         source_interface_ids,
@@ -1231,9 +1217,12 @@ fn guest_ports_behind(
         if !store.instance_guest_listening_is_known(&target.id) {
             continue;
         }
+        // Every port of that machine a CONNECTION is answered on: the servers its own program
+        // started AND the sockets the daemons its image ships ENABLED hold, since a check
+        // opens a connection and whatever holds the socket answers it.
         listening.insert(
             target.id.clone(),
-            store.instance_guest_server_ports(&target.id),
+            store.instance_guest_listening_tcp_ports(&target.id),
         );
     }
     listening
@@ -1428,11 +1417,15 @@ fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
 /// * else the ports the SCHEDULER running the workload declared ([`super::ServedPorts`]), which
 ///   are the whole answer for a registration carrying them — such a scheduler knows what its
 ///   own workload listens on;
-/// * for a registration naming an INSTANCE of this account, the port the registration itself
-///   names — "the port on which the target is listening" (`TargetDescription$Port`), the
-///   target group's own port where the registration takes it, which is the port the load
-///   balancer routes its traffic to — and the ports the GUEST of that instance is listening
-///   on ([`guest_ports_behind`]), the servers its own user data started.
+/// * for a registration naming an INSTANCE of this account, the ports the GUEST of that
+///   instance is listening on ([`guest_ports_behind`]) — the servers its own user data started
+///   and the daemons its image ships enabled: what a check of such a registration connects to
+///   is a port of that machine, and what answers on a port of that machine is whatever holds
+///   that socket, which is what Amazon EC2 holds for it. Those ports are the whole answer where
+///   they are known AT ALL — a guest whose own program this emulator performed in full, that
+///   runs no server and holds no socket of its image either, answers on no port, so a check of
+///   any port of it, the port its own registration names as much as a `HealthCheckPort` of the
+///   group's own, is answered by nothing.
 ///
 /// A port none of them names is a port nothing answers on, so every check of it fails and the
 /// registration reaches the `unhealthy` its group's own `UnhealthyThresholdCount` takes.
@@ -1445,10 +1438,10 @@ fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
 ///   stands for is decided by [`observe`] instead;
 /// * a registration naming an instance whose listening ports EC2 does not know
 ///   ([`guest_ports_behind`]), which is a guest whose own program asked for something this
-///   emulator performs nothing of: the port the registration names is taken on the caller's
-///   word, and the group's own `HealthCheckPort` — "the port the load balancer uses when
-///   performing health checks on targets" — is a statement of the same kind about the same
-///   workload, so neither is contradicted by a reading that holds no port of it at all;
+///   emulator performs nothing of: a program an instance behind a load balancer runs is there
+///   to serve something, so neither the port the registration names — "the port on which the
+///   target is listening" (`TargetDescription$Port`) — nor the group's own `HealthCheckPort`
+///   is contradicted by a reading that holds no port of that machine at all;
 /// * every registration naming an ADDRESS whose ports nothing declared, since what listens at
 ///   an address is whatever holds it, including a workload another service runs and records its
 ///   own server for (`::service_common::served_http_addresses`), which no port of this store is
@@ -1469,7 +1462,7 @@ fn listens_on_health_check_port(target: &Checked, held: Option<&Inventory>) -> b
     let Some(guest_ports) = held.and_then(|held| held.guest_ports(target)) else {
         return true;
     };
-    target.traffic_port == Some(port) || guest_ports.contains(&port)
+    guest_ports.contains(&port)
 }
 
 /// Whether the account's EC2 inventory says a check of this registration would have to leave
@@ -2130,14 +2123,15 @@ mod tests {
     }
 
     /// RULE: a check is answered only on a port something behind the registration is LISTENING
-    /// on — for an instance this account reports running, the port its registration names it at
-    /// and the ports its own guest runs a server on — so a check pointed anywhere else fails,
-    /// while a registration whose ports nothing holds is not failed on the port at all.
+    /// on — for an instance this account reports running, the ports its own guest runs a server
+    /// on, which are the whole answer wherever they are known at all — so a check pointed
+    /// anywhere else fails, while a registration whose ports nothing holds is not failed on the
+    /// port at all.
     ///
-    /// The rows span the check reaching the port the registration names, a port only the guest
-    /// holds a server on, a port neither holds, an instance running no server at all, an
-    /// instance whose listening ports this account does not know, and a registration naming an
-    /// address rather than an instance.
+    /// The rows span the check reaching a port only the guest holds a server on, a port it holds
+    /// none on, an instance running no server at all (checked both on the port its registration
+    /// names it at and on a health-check port of its own), an instance whose listening ports
+    /// this account does not know, and a registration naming an address rather than an instance.
     #[test]
     fn a_check_is_answered_only_on_a_port_something_behind_the_registration_listens_on() {
         let instance = "i-0123456789abcdef0".to_string();
@@ -2156,12 +2150,13 @@ mod tests {
         }
         let rows: [PortRow; 6] = [
             PortRow {
-                case: "the checks go to the port the registration names the target at",
+                case: "an instance running no server at all, checked on the port its \
+                       registration names it at",
                 target_type: INSTANCE_TARGET_TYPE,
                 id: instance.clone(),
                 guest_ports: Some(Vec::new()),
                 health_check_port: 443,
-                expected: Some(true),
+                expected: Some(false),
             },
             PortRow {
                 case: "an instance running no server at all, checked on a health-check port of \
@@ -2181,8 +2176,7 @@ mod tests {
                 expected: Some(true),
             },
             PortRow {
-                case: "a health-check port neither the registration nor the guest's servers \
-                       name",
+                case: "a health-check port the instance's guest runs no server on",
                 target_type: INSTANCE_TARGET_TYPE,
                 id: instance.clone(),
                 guest_ports: Some(vec![80, 8080]),
@@ -2230,7 +2224,6 @@ mod tests {
                 scheduled: true,
                 serves_health_check_port: None,
                 health_check_port: Some(row.health_check_port),
-                traffic_port: Some(443),
                 guarding_group_ids: Vec::new().into(),
                 source_group_ids: Vec::new(),
                 source_interface_ids: Vec::new(),
@@ -2346,9 +2339,6 @@ mod tests {
                 scheduled,
                 serves_health_check_port: serves,
                 health_check_port: Some(443),
-                // The port the registration names the target as listening on, which this
-                // table's checks connect to.
-                traffic_port: Some(443),
                 guarding_group_ids: Vec::new().into(),
                 source_group_ids: Vec::new(),
                 source_interface_ids: Vec::new(),
@@ -2477,7 +2467,6 @@ mod tests {
                     scheduled: true,
                     serves_health_check_port: Some(true),
                     health_check_port: Some(443),
-                    traffic_port: Some(443),
                     guarding_group_ids: declared.into(),
                     source_group_ids: vec![load_balancer_group.clone()],
                     source_interface_ids: vec![load_balancer_interface.clone()],
@@ -2573,7 +2562,6 @@ mod tests {
                     scheduled: false,
                     serves_health_check_port: None,
                     health_check_port: Some(443),
-                    traffic_port: Some(443),
                     guarding_group_ids: Vec::new().into(),
                     source_group_ids: vec![load_balancer_group.clone()],
                     source_interface_ids: vec![load_balancer_interface.clone()],

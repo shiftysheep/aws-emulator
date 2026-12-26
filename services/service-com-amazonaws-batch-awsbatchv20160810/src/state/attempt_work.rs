@@ -69,8 +69,9 @@ pub const MAX_STATED_WORK_SECONDS: u64 = 86_400;
 /// of a consumable resource ([`super::consumable_claims`]), the vCPUs of its compute
 /// environment ([`super::compute_capacity`]) — is in use for exactly that interval, so an
 /// attempt doing declared work has to be readable in `RUNNING` rather than between two of a
-/// client's reads. It is this emulator's own transient span, several times the span one
-/// transition of this service takes ([`JOB_PHASE_MILLIS`]).
+/// client's reads. It is this emulator's own transient span, somewhat above the span one
+/// transition of this service takes ([`JOB_PHASE_MILLIS`]), which is sized by that same
+/// client.
 ///
 /// It is DELIBERATELY shorter than the window a client watching a hold over the WIRE judges it
 /// over, and this is the one place in this crate where that distinction matters, so it is worth

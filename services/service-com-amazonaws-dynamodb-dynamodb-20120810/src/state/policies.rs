@@ -51,6 +51,40 @@ pub(super) fn invalid_policy_document(detail: &str) -> PolicyFault {
     PolicyFault::Invalid(format!("{INVALID_POLICY_DOCUMENT_CLAUSE}: {detail}"))
 }
 
+/// How a document that leaves OUT an element the policy language requires of it is refused:
+/// the policy validator's sentence for an omitted element, naming that element as the
+/// language spells it, under the document clause every other defect of a document is stated
+/// behind.
+///
+/// One sentence for every omission, because the validator reading these documents has one:
+/// it is the wording every service in this tree answers a missing policy element with
+/// ([`::service_common::iam_policy::AttachedPolicyDefect::MissingElement`]), with the element
+/// this refusal is about named. Nothing else of the request is in it — the name is the
+/// language's own spelling of the element ([`EFFECT_ELEMENT`], [`PRINCIPAL_ELEMENT`],
+/// [`ACTION_ELEMENT`], [`::service_common::iam_policy::REQUIRED_POLICY_ELEMENT`]) rather than
+/// anything the caller wrote — so a document omitting an element is told WHICH element it owes
+/// and nothing more.
+///
+/// The elements this service's documents are held to, in the order the language enumerates a
+/// statement's members: the document's own `Statement`, and a statement's decision, the party
+/// it is about — "resource-based policies ... require a Principal" (the IAM policy grammar
+/// reference) — and what it covers. The principal and the action are each required in either
+/// spelling the language admits for them, so a statement naming the complement owes nothing.
+pub(super) fn missing_policy_element(element: &'static str) -> PolicyFault {
+    invalid_policy_document(
+        &::service_common::iam_policy::AttachedPolicyDefect::MissingElement(element).message(),
+    )
+}
+
+/// The statement element that states the decision, as the policy language spells it.
+const EFFECT_ELEMENT: &str = "Effect";
+
+/// The statement element that names who the statement is about, as the language spells it.
+const PRINCIPAL_ELEMENT: &str = "Principal";
+
+/// The statement element that names what the statement covers, as the language spells it.
+const ACTION_ELEMENT: &str = "Action";
+
 /// How a document naming a principal that is no identity of this account is refused: the
 /// parameter-value clause over AWS's own sentence for that defect, which is FIXED in its
 /// entirety — it states that a principal of the document could not be resolved and names
@@ -240,15 +274,25 @@ impl AttachedPolicy {
         let parsed: serde_json::Value =
             serde_json::from_str(document).map_err(|_| invalid_policy_json())?;
         let object = parsed.as_object().ok_or_else(invalid_policy_json)?;
-        let listed: Vec<&serde_json::Value> = match object.get("Statement") {
-            Some(serde_json::Value::Array(list)) => list.iter().collect(),
-            Some(single @ serde_json::Value::Object(_)) => vec![single],
-            _ => {
-                return Err(invalid_policy_document(
-                    "Policy must contain a valid Statement",
-                ))
-            }
-        };
+        let listed: Vec<&serde_json::Value> =
+            match object.get(::service_common::iam_policy::REQUIRED_POLICY_ELEMENT) {
+                Some(serde_json::Value::Array(list)) => list.iter().collect(),
+                Some(single @ serde_json::Value::Object(_)) => vec![single],
+                // The element is THERE and what it carries is no statement: the document is
+                // unreadable rather than incomplete, which is the other clause.
+                Some(_) => {
+                    return Err(invalid_policy_document(
+                        "Policy must contain a valid Statement",
+                    ))
+                }
+                // The one top-level element the language requires is absent, so the document
+                // is told the element it owes ([`missing_policy_element`]).
+                None => {
+                    return Err(missing_policy_element(
+                        ::service_common::iam_policy::REQUIRED_POLICY_ELEMENT,
+                    ))
+                }
+            };
         let mut statements = Vec::with_capacity(listed.len());
         for statement in listed {
             statements.push(PolicyStatement::parse(statement)?);
@@ -936,14 +980,16 @@ impl PolicyStatement {
             }
         }
         let conditioned = object.contains_key("Condition");
-        let effect = object
-            .get("Effect")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                PolicyFault::Invalid(
-                    "Each Statement must carry an Effect of Allow or Deny".to_string(),
-                )
-            })?;
+        // "The Effect element is required" (the IAM policy grammar reference): a statement
+        // that states NONE owes the element, and is refused naming it
+        // ([`missing_policy_element`]), while one that states a value the language cannot
+        // read as a decision is the other clause and quotes that value back.
+        let stated = object
+            .get(EFFECT_ELEMENT)
+            .ok_or_else(|| missing_policy_element(EFFECT_ELEMENT))?;
+        let effect = stated
+            .as_str()
+            .map_or_else(|| stated.to_string(), str::to_string);
         let deny = if effect.eq_ignore_ascii_case("Deny") {
             true
         } else if effect.eq_ignore_ascii_case("Allow") {
@@ -951,7 +997,7 @@ impl PolicyStatement {
         } else {
             return Err(PolicyFault::Invalid(format!(
                 "Statement Effect must be Allow or Deny, got {}",
-                clipped(effect)
+                clipped(&effect)
             )));
         };
         // "Resource-based policies ... require a Principal" (the IAM user guide's
@@ -965,20 +1011,16 @@ impl PolicyStatement {
         // complement is no element of this resource's policy language at all and was turned
         // down above.
         if object
-            .get("Principal")
+            .get(PRINCIPAL_ELEMENT)
             .is_some_and(names_an_ungrantable_service)
         {
             return Err(invalid_service_principal());
         }
-        let principal = Selector::parse(object, "Principal", "NotPrincipal", principal_values)?
-            .ok_or_else(|| {
-                PolicyFault::Invalid(
-                    "Each Statement of a resource-based policy must carry a Principal".to_string(),
-                )
-            })?;
-        let action = Selector::parse(object, "Action", "NotAction", string_values)?.ok_or_else(
-            || invalid_policy_document("Policy statement must contain actions"),
-        )?;
+        let principal =
+            Selector::parse(object, PRINCIPAL_ELEMENT, "NotPrincipal", principal_values)?
+                .ok_or_else(|| missing_policy_element(PRINCIPAL_ELEMENT))?;
+        let action = Selector::parse(object, ACTION_ELEMENT, "NotAction", string_values)?
+            .ok_or_else(|| missing_policy_element(ACTION_ELEMENT))?;
         // A policy attached to a DynamoDB resource decides DynamoDB requests, so an
         // action of another service could never be decided by it: the document names a
         // vendor other than the one the resource belongs to, which is what AWS's own

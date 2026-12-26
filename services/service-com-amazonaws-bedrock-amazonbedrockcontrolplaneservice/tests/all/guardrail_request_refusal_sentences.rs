@@ -7,10 +7,13 @@
 //!
 //! # The rules
 //!
-//! 1. A clause about a member the request OMITTED states the member's position and the
-//!    requirement and nothing else — `Value at '<member path>' failed to satisfy constraint:
-//!    Member must not be null` — because an absent member carries no value for the clause to
-//!    state. The member path is the request's own, however deeply the member is nested.
+//! 1. A clause about a member the request OMITTED fills the envelope's value slot with the
+//!    serialization of what the request held AT THE MEMBER THE SERVICE READ: a member of the
+//!    request's own top level that is absent serializes as the literal `null` — `Value null at
+//!    '<member path>' failed to satisfy constraint: Member must not be null` — while a member
+//!    omitted from INSIDE a structure the request did carry is stated by its position alone,
+//!    `Value at '<member path>' …`, the structure being what the service read there. The member
+//!    path is the request's own either way, however deeply the member is nested.
 //! 2. An enum clause lists the admitted values in the order the SERVICE publishes that enum
 //!    in; for `GuardrailFilterStrength` that is `[HIGH, LOW, MEDIUM, NONE]`, not the order the
 //!    model declares them in (`NONE, LOW, MEDIUM, HIGH`, weakest to strongest). The order is
@@ -26,7 +29,7 @@
 //!
 //! # What the tables below generalise over
 //!
-//! [`a_clause_about_an_omitted_member_states_its_position_alone`] drives the omitted members
+//! [`a_clause_about_an_omitted_member_states_what_the_request_held`] drives the omitted members
 //! a guardrail request can leave out — each of the three `CreateGuardrail` requires, and each
 //! required member of a content filter nested in a list — plus the same fault on another
 //! operation of this service, so the subject is a fact about absence rather than about one
@@ -111,7 +114,7 @@ fn filter_without(member: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_clause_about_an_omitted_member_states_its_position_alone() {
+async fn a_clause_about_an_omitted_member_states_what_the_request_held() {
     let emu = emulator();
     // (case, method, path, body, the member path the clause is reported at)
     let rows: Vec<(&str, &str, String, Option<Value>, String)> = vec![
@@ -173,18 +176,20 @@ async fn a_clause_about_an_omitted_member_states_its_position_alone() {
     for (case, method, path, body, member) in rows {
         let reply = emu.call(method, &path, body).await;
         let stated = refusal_message(case, &reply);
+        // The subject of the clause: the `null` a top-level member the request omitted
+        // serializes as, and the position alone for one omitted from inside a structure the
+        // request carried (rule 1).
+        let subject = match member.contains('.') {
+            true => "Value",
+            false => "Value null",
+        };
         let expected = format!(
-            "{ONE_VIOLATION}Value at '{member}' failed to satisfy constraint: {MUST_NOT_BE_NULL}"
+            "{ONE_VIOLATION}{subject} at '{member}' failed to satisfy constraint: \
+             {MUST_NOT_BE_NULL}"
         );
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
-        );
-        // The subject is the position alone: no `null` after `Value`, which AWS never
-        // states, and nothing of the request quoted.
-        assert!(
-            !stated.contains("Value null"),
-            "case {case:?}: an absent member is stated by position alone, got {stated:?}"
         );
     }
 }

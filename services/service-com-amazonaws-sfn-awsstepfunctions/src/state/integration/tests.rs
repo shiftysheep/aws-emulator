@@ -1024,7 +1024,6 @@ fn a_call_from_a_chain_at_the_depth_ceiling_is_not_made() {
             map_runs: None,
             activities: None,
             express_machines: None,
-            logged_data: None,
             task_roles: None,
             unassumable: None,
         };
@@ -1078,7 +1077,6 @@ fn a_call_that_cannot_be_handed_over_is_not_reported_as_a_timeout() {
         map_runs: None,
         activities: None,
         express_machines: None,
-        logged_data: None,
         task_roles: None,
         unassumable: None,
     };
@@ -1122,7 +1120,6 @@ fn a_call_that_does_not_answer_inside_its_bound_times_the_task_out() {
         map_runs: None,
         activities: None,
         express_machines: None,
-        logged_data: None,
         task_roles: None,
         unassumable: None,
     };

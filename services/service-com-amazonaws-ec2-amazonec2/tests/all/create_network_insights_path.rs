@@ -876,9 +876,10 @@ async fn a_value_outside_the_model_is_refused_and_stores_nothing() {
 }
 
 /// The resource types an end of a path may name, as the service's own refusal of any other
-/// kind lists them: `<value> is not a supported <Member> type. Supported <Member> types
-/// include: [instance, network-interface, internet-gateway, vpn-gateway, vpc-endpoint,
-/// vpc-endpoint-service, vpc-peering-connection, transit-gateway, transit-gateway-attachment]`.
+/// kind lists them: `<resource type> is not a valid resource type for a path <end>. Retry the
+/// request using one of the following <end> types: [instance, network-interface,
+/// internet-gateway, vpn-gateway, vpc-endpoint, vpc-endpoint-service, vpc-peering-connection,
+/// transit-gateway, transit-gateway-attachment]`.
 const SUPPORTED_ENDPOINT_TYPES: &str = "instance, network-interface, internet-gateway, \
      vpn-gateway, vpc-endpoint, vpc-endpoint-service, vpc-peering-connection, transit-gateway, \
      transit-gateway-attachment";
@@ -961,34 +962,46 @@ async fn each_type_the_catalog_names_is_accepted_at_either_end() {
 }
 
 /// RULE 4: an end naming a resource of a kind no path can be analyzed between — or naming no
-/// resource at all — is refused with EC2's `InvalidParameterValue`, worded with the value, the
-/// member that carried it and the catalog that member accepts, and nothing is stored. The rows
-/// are each way a value falls outside the catalog, asserted on `Source` and on `Destination`
-/// alike.
+/// resource at all — is refused with EC2's `InvalidParameterValue`, worded with the RESOURCE TYPE
+/// the value named, the end of the path that named it and the catalog that end accepts, and
+/// nothing is stored. The rows are each way a value falls outside the catalog, asserted on
+/// `Source` and on `Destination` alike — including a value that names a resource type the catalog
+/// does not list (by id and by ARN, of this service and of another), and values that name no
+/// resource type at all, which the refusal states as given because there is no type to name.
 #[tokio::test]
 async fn an_end_outside_the_catalog_is_refused() {
-    // Free text, a prefix with no hexadecimal suffix, a suffix of neither published length, a
-    // non-hexadecimal digit, upper case, an empty value, a truncated ARN, an ARN naming no
-    // resource, well-formed ids of kinds outside the catalog, and an ARN of one of those
-    // kinds.
+    // Each value beside the SUBJECT the refusal names it by: the resource type where the value
+    // names one — the kind that resource's own ARN spells — and the value itself where it names
+    // none. Free text, a prefix with no hexadecimal suffix, a suffix of neither published length,
+    // a non-hexadecimal digit, upper case, an empty value, a truncated ARN, an ARN naming no
+    // resource, well-formed ids of kinds outside the catalog, an ARN of one of those kinds, and
+    // the ARN of another service's resource.
     let outside = [
-        "banana",
-        "source-1",
-        "i-0123",
-        "i-0123456789abcdefg",
-        "I-0123456789ABCDEF0",
-        "",
-        "arn:aws:ec2",
-        "arn:aws:ec2:us-west-2:123456789012:network-interface/",
-        "vpc-0123456789abcdef0",
-        "nat-0123456789abcdef0",
-        "sg-0123456789abcdef0",
-        "vol-0123456789abcdef0",
-        "tgw-rtb-0123456789abcdef0",
-        "arn:aws:ec2:us-west-2:123456789012:vpc/vpc-0123456789abcdef0",
+        ("banana", "banana"),
+        ("source-1", "source-1"),
+        ("i-0123", "i-0123"),
+        ("i-0123456789abcdefg", "i-0123456789abcdefg"),
+        ("I-0123456789ABCDEF0", "I-0123456789ABCDEF0"),
+        ("", ""),
+        ("arn:aws:ec2", "arn:aws:ec2"),
+        (
+            "arn:aws:ec2:us-west-2:123456789012:network-interface/",
+            "arn:aws:ec2:us-west-2:123456789012:network-interface/",
+        ),
+        ("vpc-0123456789abcdef0", "vpc"),
+        ("nat-0123456789abcdef0", "natgateway"),
+        ("sg-0123456789abcdef0", "security-group"),
+        ("vol-0123456789abcdef0", "volume"),
+        ("tgw-rtb-0123456789abcdef0", "transit-gateway-route-table"),
+        ("arn:aws:ec2:us-west-2:123456789012:vpc/vpc-0123456789abcdef0", "vpc"),
+        (
+            "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/an-alb/\
+             0123456789abcdef",
+            "loadbalancer",
+        ),
     ];
 
-    for value in outside {
+    for (value, named) in outside {
         for member in ["Source", "Destination"] {
             let case = format!("{member}={value:?}");
             let (router, engine) = super::ec2_query::emulator();
@@ -1003,14 +1016,15 @@ async fn an_end_outside_the_catalog_is_refused() {
                 INVALID_PARAMETER_VALUE,
                 "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
             );
+            let end = member.to_ascii_lowercase();
             assert_eq!(
                 error_message(&body),
                 format!(
-                    "{value} is not a supported {member} type. Supported {member} types \
-                     include: [{SUPPORTED_ENDPOINT_TYPES}]"
+                    "{named} is not a valid resource type for a path {end}. Retry the request \
+                     using one of the following {end} types: [{SUPPORTED_ENDPOINT_TYPES}]"
                 ),
-                "case {case:?}: expected the refusal to name the value, the member and the \
-                 catalog, got {:?}",
+                "case {case:?}: expected the refusal to name the resource type, the end of the \
+                 path and the catalog, got {:?}",
                 error_message(&body)
             );
             assert_eq!(

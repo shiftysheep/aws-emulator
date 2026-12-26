@@ -50,8 +50,9 @@ pub const USAGE_MODE_SHORT_LIVED_CERTIFICATE: &str = "SHORT_LIVED_CERTIFICATE";
 pub const FAILURE_REASON_PCA_NOT_SUPPORTED_VIA_ACM: &str = "PCA_NOT_SUPPORTED_VIA_ACM";
 
 /// This service's own service principal, which is what it asks a private CA for a
-/// certificate AS: the CA records it on the certificate it signs and states it in the audit
-/// report it produces over the certificates its key has signed.
+/// certificate AS when it asks on its OWN account: the CA records it on the certificate it
+/// signs and states it in the audit report it produces over the certificates its key has
+/// signed.
 pub const SERVICE_PRINCIPAL: &str = "acm.amazonaws.com";
 
 /// The `FailureReason` of a request whose `CertificateAuthorityArn` resolves to no CA.
@@ -145,10 +146,16 @@ impl ::std::fmt::Debug for PrivateIssuance {
 /// locked any store ([`mint_leaf_material`]), because minting is the one piece of this
 /// whose cost the caller chooses; `None` is a key algorithm the in-process provider mints
 /// no pair for, which leaves nothing to be signed.
+///
+/// `requested_by_service_principal` is who the CA records as having asked for the
+/// certificate: [`SERVICE_PRINCIPAL`] where THIS service asks on its own account, and `None`
+/// where it is passing the account's own request along, which is what a request naming the
+/// CA is.
 pub fn issue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     certificate_authority_arn: &str,
     minted: Option<MintedLeafMaterial>,
+    requested_by_service_principal: Option<&str>,
     now: SystemTime,
 ) -> PrivateCaOutcome {
     let Some(facts) =
@@ -178,9 +185,9 @@ pub fn issue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync +
             // The window ACM's own certificates carry ([`CERTIFICATE_VALIDITY`]), which is
             // what ACM asks the CA to sign for.
             validity: CERTIFICATE_VALIDITY,
-            // The issuance is made by this service on its caller's behalf, so the CA records
-            // this service's own principal as the one that asked for the certificate.
-            requested_by_service_principal: SERVICE_PRINCIPAL,
+            // Who the CA records as having asked for this certificate: this service's own
+            // principal only where it asked of its own accord.
+            requested_by_service_principal,
         },
         now,
     );
@@ -212,6 +219,11 @@ pub fn issue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync +
 /// an answer that signed nothing is the `FailureReason` the renewal completes
 /// unsuccessfully under, which is what `RenewalSummary$RenewalStatusReason` is for.
 ///
+/// The one thing that differs from a request's issuance is WHO asked the CA for it: ACM's
+/// managed renewal is ACM's own act on the account's behalf, not a request the account made
+/// for this certificate, so the CA records [`SERVICE_PRINCIPAL`] as the requester and its
+/// audit report attributes the reissued certificate to this service.
+///
 /// `minted` is the key pair and the certification request the HANDLER minted before it
 /// locked any store ([`mint_leaf_material`]), exactly as a request's is; `None` is a key
 /// algorithm the in-process provider mints no pair for, which leaves the CA nothing to
@@ -227,7 +239,13 @@ pub fn reissue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync
             failure_reason: FAILURE_REASON_PCA_REQUEST_FAILED.to_string(),
         };
     }
-    match issue_through_private_ca(engine, certificate_authority_arn, minted, now) {
+    match issue_through_private_ca(
+        engine,
+        certificate_authority_arn,
+        minted,
+        Some(SERVICE_PRINCIPAL),
+        now,
+    ) {
         PrivateCaOutcome::Issued(issuance) => RenewalOutcome::Reissued(issuance),
         PrivateCaOutcome::Failed { failure_reason } => RenewalOutcome::Failed { failure_reason },
         // The material was minted, so the only answer left here is a CA this engine holds

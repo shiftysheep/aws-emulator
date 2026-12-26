@@ -34,6 +34,14 @@
 //! Each service keeps what its own API answers for each of those (the status, the error
 //! shape and the wording); the read itself is stated once here so no two services disagree
 //! about what the store's answer MEANT.
+//!
+//! WHERE the read is addressed follows from the address the service was handed. Amazon S3
+//! serves a bucket at the endpoint of the Region it lives in, and refuses a request signed
+//! for another Region for its authorization header rather than answering about the object —
+//! so an address that STATES a Region is read at that Region's endpoint ([`read_object`]),
+//! and an address that states NONE (an Amazon S3 object ARN, whose Region field is empty) is
+//! read at the global endpoint, which serves a bucket wherever it lives
+//! ([`read_object_wherever_it_lives`]). Neither picks a Region the address does not carry.
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use ::smithy_server_runtime::EmbeddedEmulator;
@@ -71,9 +79,69 @@ pub const OBJECT_DENIED_CODES: &[&str] = &["AccessDenied", "AllAccessDisabled"];
 /// store: a blank bucket or key, and a bucket name Amazon S3 holds no bucket under, name no
 /// object anywhere. The read is RANGED to `max_bytes`, so a larger object is reported as
 /// [`ObjectRead::Unreadable`] rather than buffered whole.
+///
+/// `region` is the Region the read is ADDRESSED to, which the caller has only when the
+/// address it was handed states one (or when its own call does). An address that states no
+/// Region — an Amazon S3 object ARN, whose Region field is empty — is read with
+/// [`read_object_wherever_it_lives`] instead: a bucket is served at the endpoint of the Region
+/// it lives in, so a Region picked for it rather than read off it answers about no object.
 pub async fn read_object(
     callback: &EmbeddedEmulator,
     region: &str,
+    bucket: &str,
+    key: &str,
+    version: Option<&str>,
+    max_bytes: usize,
+) -> ObjectRead {
+    read_through(
+        &crate::s3_client::s3_client(callback, region),
+        bucket,
+        key,
+        version,
+        max_bytes,
+    )
+    .await
+}
+
+/// [`read_object`] for an address that states NO Region: the read is made at Amazon S3's
+/// GLOBAL endpoint, which serves a bucket wherever it lives.
+///
+/// A bucket NAME is global to Amazon S3 while the bucket itself lives in one Region and is
+/// served at that Region's endpoint: a request addressed to another Region's endpoint is
+/// refused for its authorization header — the credential scope it was signed under is not the
+/// one that endpoint signs under — rather than answered about the object. So a service handed
+/// an address that names a bucket and a key and no Region at all (an Amazon S3 object ARN
+/// `arn:aws:s3:::<bucket>/<key>`, whose Region field is empty) has no Region to address the
+/// read to, and asking at one it chose answers about the object only while the bucket happens
+/// to live there. It asks at the endpoint that is "not an endpoint for any one Region"
+/// ([`crate::s3_client::s3_global_client`]) instead, which is the same reading
+/// [`crate::s3_client::s3_global_client`]'s own callers make of a bucket they know by name
+/// alone.
+///
+/// Everything else is [`read_object`]'s: the address check, the ranged read, and what each
+/// answer of the store establishes.
+pub async fn read_object_wherever_it_lives(
+    callback: &EmbeddedEmulator,
+    bucket: &str,
+    key: &str,
+    version: Option<&str>,
+    max_bytes: usize,
+) -> ObjectRead {
+    read_through(
+        &crate::s3_client::s3_global_client(callback),
+        bucket,
+        key,
+        version,
+        max_bytes,
+    )
+    .await
+}
+
+/// The ONE read both of the above make, over the client the caller's address decided — one
+/// Region's endpoint or the global one. Non-generic, so the read is compiled once however many
+/// services make it.
+async fn read_through(
+    client: &::aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
     version: Option<&str>,
@@ -88,11 +156,10 @@ pub async fn read_object(
         );
         return ObjectRead::Absent;
     }
-    // Built by the one shared constructor, so this hop is configured exactly as every
-    // other emulated service's hop into the object store is. The transport is in-process:
-    // the endpoint it carries is addressing for the emulator's own router, not a host
-    // anything connects to.
-    let client = crate::s3_client::s3_client(callback, region);
+    // `client` was built by the one shared constructor, so this hop is configured exactly as
+    // every other emulated service's hop into the object store is. The transport is
+    // in-process: the endpoint it carries is addressing for the emulator's own router, not a
+    // host anything connects to.
     let mut read = client
         .get_object()
         .bucket(bucket)

@@ -41,6 +41,15 @@ const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
 /// How long each look in such a poll loop waits before looking again.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// The one sentence this service refuses a `nextToken` it is not paging on with,
+/// whichever listing was asked for and however the token fails to be current.
+///
+/// Reached from the provider-listing suite too (`crate::pool_provider_lifecycle`), so
+/// the two suites cannot drift about what "one service, one sentence" means.
+pub(crate) const INVALID_NEXT_TOKEN_MESSAGE: &str =
+    "The provided nextToken is invalid or expired. Restart pagination from the first page, and \
+     keep all other request parameters unchanged across pages.";
+
 /// The members a `CredentialProviderPoolSummary` is modelled with
 /// (`smithy_query(query="shape",shape="CredentialProviderPoolSummary")`), which is
 /// every member an entry of this listing may carry.
@@ -553,9 +562,17 @@ async fn a_pagination_token_this_service_did_not_issue_is_refused() {
             "INVALID_FIELD_VALUE",
             "case {case:?}: expected the invalid-field reason, got {answered:?}"
         );
+        assert_eq!(
+            answered.text("message"),
+            INVALID_NEXT_TOKEN_MESSAGE,
+            "case {case:?}: expected the refusal this service states for a token it is not \
+             paging on, got {answered:?}"
+        );
+        // The sentence is fixed: a token is opaque and is a value the caller already
+        // holds, so nothing of the request is quoted back into it.
         assert!(
-            answered.text("message").starts_with("nextToken is not valid:"),
-            "case {case:?}: the refusal must name the member at fault, got {answered:?}"
+            !answered.text("message").contains(token.as_str()),
+            "case {case:?}: the refusal must quote nothing of the request, got {answered:?}"
         );
     }
 }

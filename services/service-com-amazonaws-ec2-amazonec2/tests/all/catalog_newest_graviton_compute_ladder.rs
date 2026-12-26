@@ -160,12 +160,13 @@ const EBS_ROWS: &[EbsRow] = &[
         limit_type: "dedicated",
     },
     EbsRow {
-        case: "the bare metal size of that width, which shares the host's attachment pool",
+        case: "the bare metal size of that width, whose volumes are attached to hardware of its \
+               own",
         size: "metal-48xl",
         vcpus: 192.0,
         ebs: (72_000.0, 288_000.0, 72_000.0, 288_000.0),
         attachments: "79",
-        limit_type: "shared",
+        limit_type: "dedicated",
     },
 ];
 

@@ -241,18 +241,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         };
-        // "The requested subnet is not valid, or not all of the subnets are in
-        // the same VPC" — `InvalidSubnet`'s own documented sentence
-        // (`smithy_query(query="shape", shape="InvalidSubnet")`), which is the
-        // fixed text of this refusal: a group has ONE VpcId, so a list whose
-        // subnets belong to two VPCs is not a group at all.
-        if resolved
+        // A cluster subnet group has ONE VpcId, so a list whose subnets belong
+        // to two VPCs is not a group at all: `InvalidSubnet`, worded as this
+        // service words THIS cause (`crate::state::subnets_not_in_one_vpc_message`)
+        // and naming the two identifiers that disagree — the first subnet the
+        // request listed, whose VPC the group would be placed in, and the first
+        // one belonging to another VPC — read off EC2's records, not built here.
+        if let Some(mismatched) = resolved
             .iter()
-            .any(|subnet| subnet.vpc_id != resolved[0].vpc_id)
+            .find(|subnet| subnet.vpc_id != resolved[0].vpc_id)
         {
             return Err(ModifyClusterSubnetGroupErrorModeled::InvalidSubnet(
                 InvalidSubnet {
-                    message: Some(st::SUBNETS_NOT_IN_ONE_VPC.to_string()),
+                    message: Some(st::subnets_not_in_one_vpc_message(
+                        &resolved[0].subnet_id,
+                        &mismatched.subnet_id,
+                    )),
                 },
             )
             .into());

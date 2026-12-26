@@ -7,21 +7,29 @@ use super::*;
 /// One UTF-8 BYTE-SIZE plane of a pipeline definition: how many UTF-8 bytes one part of a
 /// definition may hold.
 ///
-/// Every member of such a row but the part's own name is the same across the class — the
+/// Every member of such a row but the part's own name and the scope its sentence qualifies
+/// the part with is the same across the class — the
 /// count is unitless (the measure is stated in the quota's own name, so the listing
 /// reports no byte unit), the quota is published as NOT adjustable, the name is
 /// `Number of UTF8 bytes per <part>` and the sentence is the one this service publishes for
 /// the class, which states the maximum around that same part — so one constructor fills it
 /// and two rows of the class cannot drift apart.
 ///
+/// `scope` is the qualifier the published sentence closes the part with, parenthesised and
+/// ready to follow it, and empty for a row whose sentence qualifies the part with nothing:
+/// the part a sentence measures can be wider than the part its name states, and the
+/// qualifier is what says so.
+///
 /// SOURCE: the recorded default-quota listing of this service code, which states that name
-/// and that sentence for the class's per-field row, with only the part differing between
-/// the rows of the class.
-fn utf8_bytes_plane(code: &str, part: &str, bytes: f64) -> QuotaRow {
+/// and that sentence for every row of the class, with the part and that qualifier the only
+/// things differing between them.
+fn utf8_bytes_plane(code: &str, part: &str, scope: &str, bytes: f64) -> QuotaRow {
     quota(format!("Number of UTF8 bytes per {part}"), bytes)
         .code(code)
         .fixed()
-        .describe(&format!("The maximum number of UTF8 bytes per {part}."))
+        .describe(&format!(
+            "The maximum number of UTF8 bytes per {part}{scope}."
+        ))
 }
 
 /// AWS Data Pipeline's published default-quota catalog.
@@ -44,8 +52,8 @@ pub(in crate::state) fn datapipeline_quotas() -> Vec<QuotaRow> {
         // The FIELD-size planes of a pipeline definition, counted in UTF-8 bytes: one per
         // part of a definition the service publishes a size for, both built by the one
         // class constructor.
-        utf8_bytes_plane("L-F1DEF7D4", "field", 10_240.0),
-        utf8_bytes_plane("L-064F8D6F", "field name or identifier", 256.0),
+        utf8_bytes_plane("L-F1DEF7D4", "field", "", 10_240.0),
+        utf8_bytes_plane("L-064F8D6F", "field name or identifier", "", 256.0),
         // The ACTIVE-INSTANCE plane of one pipeline object, which AWS publishes as
         // adjustable — the one row of this service published that way — with the counted
         // sentence that names the per-object plane.
@@ -106,12 +114,11 @@ pub(in crate::state) fn datapipeline_quotas() -> Vec<QuotaRow> {
             .code("L-68BE1CDF")
             .describe("The maximum number of objects that you can define per pipeline."),
         // The UTF-8 BYTE-SIZE plane of one whole object, the third row of that class, built
-        // by the same constructor as the field planes above: the sentence published under
-        // this code is not among the data available here, so the row carries the sentence of
-        // its CLASS — the form the class's two sourced rows are published in, with only the
-        // part of the definition differing — and it is replaced the moment this code's own
-        // sentence can be sourced.
-        utf8_bytes_plane("L-A7452F9F", "object", 15_360.0),
+        // by the same constructor as the field planes above. The sentence the recorded
+        // listing states under this code qualifies the part it measures: the bytes counted
+        // for an object are the ones its FIELD NAMES take up as well, which the two field
+        // rows' sentences qualify with nothing.
+        utf8_bytes_plane("L-A7452F9F", "object", " (including field names)", 15_360.0),
         // The EC2-INSTANCE plane of one `Ec2Resource` object: how many instances one such
         // object may run, published as NOT adjustable. Its own published sentence is not
         // among the data available here, so it carries the sentence of its own CLASS as this

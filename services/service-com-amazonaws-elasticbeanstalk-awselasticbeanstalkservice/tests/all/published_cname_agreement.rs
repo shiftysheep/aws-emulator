@@ -71,9 +71,11 @@ const ROWS: &[Row] = &[
 ];
 
 /// The status this emulator answers a request it serves an environment at whose
-/// environment runs no application: the status a proxy answers for a request it has
-/// no upstream for (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`).
-const NO_APPLICATION_STATUS: u16 = 502;
+/// launch named no application version: such an environment runs the SAMPLE
+/// APPLICATION (`CreateEnvironmentMessage$VersionLabel`: "Default: If not
+/// specified, Elastic Beanstalk attempts to deploy the sample application"), so
+/// that application answers.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// And the status a name no live environment of this store carries is answered with
 /// (same module, `NOT_SERVED_STATUS`).
@@ -252,7 +254,7 @@ async fn one_prefix_names_one_cname_in_both_reads() {
         // environment.
         assert_eq!(
             answered_at(&emulator, &name).await,
-            NO_APPLICATION_STATUS,
+            SAMPLE_APPLICATION_STATUS,
             "case {:?}: a request stating {name:?} must be answered for the environment \
              taking that prefix",
             row.case
@@ -425,7 +427,7 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
         );
         assert_eq!(
             answered_at(&emulator, &name).await,
-            NO_APPLICATION_STATUS,
+            SAMPLE_APPLICATION_STATUS,
             "case {case:?}: {name:?} must still be served by the environment carrying it"
         );
     }

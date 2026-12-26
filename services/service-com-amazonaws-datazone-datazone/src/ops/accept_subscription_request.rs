@@ -3,10 +3,10 @@
 //! @op AcceptSubscriptionRequest
 //! A decision on a subscription request: this operation moves a request that is still
 //! awaiting one to `ACCEPTED`, recording the reviewer, the comment and the asset scopes
-//! and permissions the decision narrows the access to, materialises the `APPROVED`
-//! subscription that access is held under, refuses a request already resolved `REJECTED`
-//! — a decision is taken once — and, being `@idempotent`, answers a request already
-//! resolved `ACCEPTED` with the stored record, writing nothing.
+//! and permissions the decision narrows the access to, and materialises the `APPROVED`
+//! subscription that access is held under. A decision is taken ONCE, so a request that
+//! awaits none — one already resolved `ACCEPTED`, by an earlier accept or by the ask
+//! itself, and one already resolved `REJECTED` — is refused and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -166,12 +166,9 @@ impl<Eng> AcceptSubscriptionRequest<Eng> {
     }
 }
 
-/// The answer every path of this operation reports a decided request through: the stored
-/// record as [`crate::state::subscription_request_view`] renders it, mapped onto this
-/// operation's own output.
-///
-/// One mapping rather than one per path, so the accept that TAKES the decision and the
-/// repeat of one already taken cannot report the same stored request differently.
+/// The answer this operation reports the decision it took through: the stored record as
+/// [`crate::state::subscription_request_view`] renders it, mapped onto this operation's
+/// own output.
 fn answer(rendered: crate::state::SubscriptionRequestView) -> AcceptSubscriptionRequestOutput {
     AcceptSubscriptionRequestOutput {
         id: rendered.id,
@@ -217,12 +214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, check_asset_references, now_ms, record_approved_subscription,
-            subscribed_asset_ids, AssetReferenceRefusal, ResourceKind,
-            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
+            caller_principal_arn, caller_user_id, check_asset_references, now_ms,
+            record_approved_subscription, subscribed_asset_ids, AssetReferenceRefusal,
+            ResourceKind, SUBSCRIPTION_ALREADY_DECIDED_MESSAGE,
+            SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -232,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // WHICH principal is deciding, resolved from the credential the request presented
+        // before this service's store is locked: the lookup takes the locks of the stores
+        // that own the answer (the token service's sessions and the account's IAM records).
+        let principal_arn = caller_principal_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -248,25 +250,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A decision is the PUBLISHING side's to take: the ask is made by one principal and
+        // decided by the project whose data it is about, so a caller that is no member of
+        // that project — the asker included — is refused with the denial every
+        // domain-scoped operation of this service words through
+        // `crate::state::not_permitted_message`, and the request is left as it stands with
+        // nothing written. The same guard `RejectSubscriptionRequest` applies to its own
+        // side of the decision
+        // ([`crate::state::ComAmazonawsDatazoneDatazoneState::subscription_decision_denied`]).
+        if store.subscription_decision_denied(
+            &input.domain_identifier,
+            &input.identifier,
+            &principal_arn,
+        ) {
+            return Err(AcceptSubscriptionRequestErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // The prerequisites, read under the same lock the write takes: a domain already
         // on its way out holds no request to decide, a request this domain does not hold
         // is as absent as one nothing created, and a request that is no longer awaiting a
         // decision has none left to take — the state-machine guard this operation and
         // `RejectSubscriptionRequest` both apply, each in its own wording.
         //
-        // A decision is taken ONCE, so a request already resolved REJECTED — the OPPOSITE
-        // decision — is refused and nothing is written. A request already resolved ACCEPTED
-        // is not a second decision but a REPEAT of the one taken, which this `@idempotent`
-        // operation answers with the stored record (smithy_query
-        // operation="AcceptSubscriptionRequest"): the accept it already carries is the very
-        // effect this call asks for, whether an earlier accept took it or the ask itself
-        // resolved it (`crate::state::created_subscription_request_status`), so the record
-        // is reported exactly as it stands — no reviewer, no comment, no later `updatedAt`
-        // and no second subscription — rather than being decided again. The decision that
-        // was taken is what such a call asks for, so the members a decision NARROWS the
-        // access with (`assetScopes`, `assetPermissions`) record nothing on this path and
-        // are not resolved against the request's listings either: a repeat has nothing to
-        // narrow.
+        // A decision is taken ONCE, so EVERY request that awaits none is refused here and
+        // nothing is written — the one already resolved REJECTED, and the one already
+        // resolved ACCEPTED too, whether an earlier accept took that decision or the ask
+        // itself resolved it (`crate::state::created_subscription_request_status`). Asking
+        // again for the decision a request already carries is redundant rather than
+        // idempotent: `@idempotent` says a retry of this call reaches no further state, not
+        // that the service takes a decision twice, and the recorded service refuses such an
+        // accept as bad input. Nothing is resolved against the request's listings on that
+        // path either: a refused call narrows nothing.
         {
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 AcceptSubscriptionRequestErrorModeled::ResourceNotFoundException(
@@ -285,11 +304,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            if request.carries_decision(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED) {
-                let rendered = crate::state::subscription_request_view(domain, request)
-                    .ok_or_else(lost_listing)?;
-                return Ok(answer(rendered));
-            }
             if !request.awaits_a_decision() {
                 return Err(AcceptSubscriptionRequestErrorModeled::ValidationException(
                     ValidationException {

@@ -79,6 +79,12 @@ mod request_readings_before_the_caller;
 #[path = "metering_loop/customer_members_of_a_record.rs"]
 mod customer_members_of_a_record;
 
+/// Which forms a PUBLICATION leaves a product entitling its buyers in — the same pairing of
+/// a buyer's two customer members the metering operations resolve a call's buyer through. A
+/// `#[path]` child of this suite for the same reason as the module above.
+#[path = "metering_loop/entitled_customers_of_a_publication.rs"]
+mod entitled_customers_of_a_publication;
+
 /// The seller's published product every happy-path call in this suite meters against.
 const PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
 /// A second published product, used to show a decision keys on the product rather

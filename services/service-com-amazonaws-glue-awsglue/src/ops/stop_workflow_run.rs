@@ -214,7 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::job_run_events`) — so a client watching the stopped actions through
         // EventBridge alone still observes them. The same seam `BatchStopJobRun` hands its own
         // stops to.
-        crate::state::drive_clock(ctx.callback(), &state);
+        crate::state::drive_clock(
+            ctx.callback(),
+            &state,
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
+        );
 
         Ok(StopWorkflowRunOutput {})
     }

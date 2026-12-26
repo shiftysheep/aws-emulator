@@ -17,9 +17,8 @@ use std::collections::BTreeMap;
 
 use crate::ops::types::{ProtectionError, ResourceRecordSetProtection};
 use crate::state::{
-    canonical_dns_name, dns_name_fault, dns_sort_key, invalid_domain_name_message,
-    name_is_in_zone, name_not_permitted_in_zone_message, DnsNameKey, StoredZone,
-    MAX_RECORD_SETS_PER_ZONE,
+    canonical_dns_name, dns_name_fault, dns_sort_key, invalid_domain_name_message, name_is_in_zone,
+    DnsNameKey, StoredZone, MAX_RECORD_SETS_PER_ZONE,
 };
 
 /// The most protections one hosted zone may hold.
@@ -119,6 +118,23 @@ pub const ALREADY_EXISTS_ENTRY_MESSAGE: &str = "A protection already exists for 
 /// The per-entry sentence of an entry the zone holds no protection for — the delete's mirror
 /// of [`ALREADY_EXISTS_ENTRY_MESSAGE`], and a CONSTANT for the same reason.
 pub const NOT_FOUND_ENTRY_MESSAGE: &str = "No protection exists for this record";
+
+/// The per-entry sentence of an entry whose `RecordName` lies outside the hosted zone the
+/// request is addressed at (`ResourceRecordSetProtectionConfig$RecordName`: "The name must be
+/// the name of the hosted zone or a subdomain of it").
+///
+/// ONE variable part, the apex of the zone the request addresses, in the canonical form
+/// ([`canonical_dns_name`]) every name this service reports is in — so the sentence ends in
+/// that name's own trailing dot. The ENTRY's name is deliberately absent: a `ProtectionError`
+/// already carries it in the sibling `RecordName` member ("The name in the failing entry"), so
+/// the sentence states the scope the protection could not be taken in and nothing else. A
+/// protection batch and a record-set change batch are different refusal classes, so this
+/// sentence is not the one a change to an out-of-zone name is refused with
+/// ([`crate::state::name_not_permitted_in_zone_message`]) and neither is substituted for the
+/// other.
+pub fn out_of_zone_entry_message(zone_name: &str) -> String {
+    format!("RRSet protection is not permitted in zone {zone_name}")
+}
 
 /// The refusal text `DeleteHostedZone` answers a zone that still holds a protection with.
 ///
@@ -299,11 +315,11 @@ fn entry_shape_problem(
     rr_type: &str,
     seen: &[ProtectionKey],
 ) -> Option<ProtectionError> {
-    // A name that is no DNS name, and a name of another zone, are stated the way THIS service
-    // states those two faults wherever a name arrives ([`invalid_domain_name_message`] and
-    // [`name_not_permitted_in_zone_message`], the sentences its change batch is refused with):
-    // the fault is a property of the name and the zone rather than of this operation, so one
-    // sentence serves every call that can carry such a name.
+    // A name that is no DNS name at all is stated the way THIS service states that fault
+    // wherever a name arrives ([`invalid_domain_name_message`]): the name is unusable as a
+    // name, whatever was asked of it, so one sentence serves every call that can carry such a
+    // value. A name that is no name OF THIS ZONE is a refusal of the protection itself, which
+    // this operation pair words its own way ([`out_of_zone_entry_message`]).
     if let Some(sentence) = invalid_domain_name_message(record_name) {
         return Some(protection_error(
             // A name with no canonical form is reported exactly as the request spelled it.
@@ -320,7 +336,7 @@ fn entry_shape_problem(
             canonical_dns_name(record_name),
             rr_type,
             PROTECTION_ERROR_INVALID_INPUT,
-            name_not_permitted_in_zone_message(&canonical_dns_name(record_name), &zone.name),
+            out_of_zone_entry_message(&zone.name),
         ));
     }
     let key = ProtectionKey::of(record_name, rr_type);

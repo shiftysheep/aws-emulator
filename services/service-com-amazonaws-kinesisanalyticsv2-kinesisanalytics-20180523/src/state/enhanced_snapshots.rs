@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use ::aws_smithy_types::DateTime;
 
-use super::{TRANSITION_DELAY, SNAPSHOT_CREATING, SNAPSHOT_READY};
+use super::{
+    SNAPSHOT_CREATING, SNAPSHOT_OPERATION_SYSTEM_CREATE, SNAPSHOT_READY, TRANSITION_DELAY,
+};
 use crate::ops::types::{
     ApplicationOperationDescription, EncryptionConfigurationDescription, S3PrefixLocation,
     SnapshotEncryptionConfiguration, SnapshotInfo, SnapshotInfoDetails,
@@ -53,9 +55,9 @@ pub const SNAPSHOT_OPERATION_IMPORT: &str = "ImportSnapshot";
 pub const SNAPSHOT_OPERATION_EXPORT: &str = "ExportSnapshot";
 
 /// The `SnapshotInitiator` of a snapshot a CALLER asked for: "`USER` indicates a snapshot
-/// that you created or imported" (`SnapshotInfo$SnapshotInitiator`). The other value,
-/// `SYSTEM`, marks a snapshot the service took on its own, which nothing in this emulator
-/// does.
+/// that you created or imported" (`SnapshotInfo$SnapshotInitiator`). Its counterpart,
+/// `SYSTEM`, marks a snapshot the service took on its own
+/// ([`super::SNAPSHOT_INITIATOR_SYSTEM`]).
 pub const SNAPSHOT_INITIATOR_USER: &str = "USER";
 
 /// The only `SnapshotFormat` the model declares
@@ -495,8 +497,51 @@ pub struct OwedSavepointObject {
     /// The key the savepoint metadata is written under
     /// ([`exported_savepoint_metadata_key`]).
     pub key: String,
+    /// The customer managed key the destination data is to be encrypted under, and `None`
+    /// for data encrypted under the key AWS owns: "Describes the encryption configuration of
+    /// the destination data" (`ExportDestinationConfiguration$DestinationEncryptionConfiguration`),
+    /// so the object the export leaves behind is stored under the key the export asked for
+    /// rather than under whatever the destination applies by default.
+    pub key_id: Option<String>,
+    /// The savepoint metadata this export writes at [`Self::key`]
+    /// ([`exported_savepoint_document`]).
+    pub document: String,
     /// When the export completes on the monotonic clock, which is when this object is owed.
     pub due_at: Instant,
+}
+
+/// The savepoint metadata one export writes into the destination prefix: this service's
+/// record of the snapshot whose data was exported.
+///
+/// A savepoint is a directory whose metadata object "holds the savepoint's own record of the
+/// state it points at" ([`SAVEPOINT_METADATA_OBJECT`]), so what this object carries is that
+/// record, taken from the stored snapshot the export read: which snapshot it is, the
+/// application version its state came from, and the operation that wrote it. That is what a
+/// consumer of the export — an `ImportSnapshot` of the prefix, an archive, an audit of the
+/// keys the objects are encrypted under — can act on. The
+/// RUNNING STATE of an Apache Flink job is not part of it: this emulator runs no such job, and
+/// bytes invented for one would be a savepoint nothing could restore.
+///
+/// Derived entirely from stored state, so two reads of the same export's object hold the same
+/// document.
+fn exported_savepoint_document(snapshot: &EnhancedSnapshot, operation_id: &str) -> String {
+    ::serde_json::json!({
+        "SnapshotName": snapshot.name,
+        "SnapshotArn": snapshot.arn,
+        "SnapshotFormat": snapshot.format,
+        "SnapshotCreationTimestamp": snapshot.creation_timestamp.secs(),
+        "RuntimeEnvironment": snapshot.runtime_environment,
+        "SourceApplicationName": snapshot
+            .source_application
+            .as_ref()
+            .map(|source| source.application_name.clone()),
+        "SourceApplicationVersionId": snapshot
+            .source_application
+            .as_ref()
+            .map(|source| source.application_version_id),
+        "SnapshotOperationId": operation_id,
+    })
+    .to_string()
 }
 
 /// One operation performed on an enhanced snapshot.
@@ -527,6 +572,10 @@ pub struct SnapshotOperationRecord {
     pub source_location: Option<SnapshotOperationLocationDescription>,
     /// Where this operation wrote the snapshot data to, which only an export has.
     pub destination_location: Option<SnapshotOperationLocationDescription>,
+    /// The application operation this snapshot operation was performed FOR, which only a
+    /// capture the service made on its own has: "Describes the application operation that
+    /// initiated a snapshot operation" (`ApplicationOperationDescription`).
+    pub application_operation: Option<ApplicationOperationDescription>,
 }
 
 impl SnapshotOperationRecord {
@@ -548,8 +597,9 @@ impl SnapshotOperationRecord {
     /// absent for the rest: the two locations and the two encryption descriptions are the
     /// ones this operation recorded when it was accepted, and
     /// `ApplicationOperationDescription` is "present only for `SystemCreateSnapshot`
-    /// operations" — which nothing in this emulator performs, since no snapshot here is taken
-    /// by the service on its own.
+    /// operations" — the capture the service makes behind a restart it performs itself
+    /// ([`super::system_snapshots`]), which records the application operation it was made
+    /// for.
     pub fn details(&self, snapshot_arn: &str) -> SnapshotOperationInfoDetails {
         SnapshotOperationInfoDetails {
             snapshot_operation_id: self.operation_id.clone(),
@@ -560,7 +610,7 @@ impl SnapshotOperationRecord {
             destination_encryption_configuration_description: self.destination_encryption.clone(),
             snapshot_source_location_description: self.source_location.clone(),
             snapshot_destination_location_description: self.destination_location.clone(),
-            application_operation_description: None::<ApplicationOperationDescription>,
+            application_operation_description: self.application_operation.clone(),
             start_time: Some(self.start_time),
             end_time: self.end_time,
             // "This field is present only if `SnapshotOperationStatus` is `FAILED`", and no
@@ -630,7 +680,9 @@ impl EnhancedSnapshot {
             let operation_id = operation.operation_id.clone();
             match kind.as_str() {
                 // The snapshot the operation was taking, or importing, now holds its data.
-                SNAPSHOT_OPERATION_CREATE | SNAPSHOT_OPERATION_IMPORT => {
+                SNAPSHOT_OPERATION_CREATE
+                | SNAPSHOT_OPERATION_IMPORT
+                | SNAPSHOT_OPERATION_SYSTEM_CREATE => {
                     self.status = SNAPSHOT_READY.to_string();
                 }
                 // "The response returns the snapshot ARN with the DELETING status": the
@@ -790,6 +842,35 @@ pub fn stored_encryption(
         })
 }
 
+/// The encryption an enhanced snapshot of an application's state is stored under: the
+/// encryption at rest in force for that application, since the snapshot holds the state the
+/// application's own key wraps — "an application encrypted at rest under a key of the
+/// caller's own has its state and its snapshots wrapped under that key"
+/// ([`super::encryption_at_rest`]).
+///
+/// Read off the STORED application at the instant the state is captured, so a snapshot taken
+/// before a key change reports the key that was in force then and one taken after it reports
+/// the new key. An application whose configuration describes no encryption at all is stored
+/// under the key AWS owns, the same default [`stored_encryption`] gives a request that named
+/// none.
+pub fn application_state_encryption(
+    application: &super::Application,
+) -> SnapshotEncryptionConfiguration {
+    application
+        .configuration
+        .as_ref()
+        .and_then(|configuration| {
+            configuration
+                .application_encryption_configuration_description
+                .as_ref()
+        })
+        .map(|encryption| SnapshotEncryptionConfiguration {
+            key_id: super::reported_key_id(&encryption.key_type, encryption.key_id.as_deref()),
+            key_type: encryption.key_type.clone(),
+        })
+        .unwrap_or_else(|| stored_encryption(None))
+}
+
 impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// Apply every change the clock owes the enhanced snapshot named, if there is one.
     ///
@@ -848,7 +929,8 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     ///
     /// The version, the runtime and the creation timestamp recorded are the application's as
     /// it stands now, so the details a reader gets are about the application that was
-    /// snapshotted and not about whatever it is later updated to.
+    /// snapshotted and not about whatever it is later updated to — and so is the key its data
+    /// is wrapped under ([`application_state_encryption`]).
     #[allow(clippy::too_many_arguments)]
     pub fn begin_snapshot_create(
         &mut self,
@@ -861,6 +943,10 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         now: DateTime,
     ) -> String {
         let operation_id = self.mint_id(SNAPSHOT_OPERATION_CREATE);
+        let encryption = self
+            .applications
+            .get(&source.application_name)
+            .map_or_else(|| stored_encryption(None), application_state_encryption);
         let snapshot = EnhancedSnapshot {
             name: name.to_string(),
             arn,
@@ -868,7 +954,7 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             status: SNAPSHOT_CREATING.to_string(),
             creation_timestamp: now,
             runtime_environment: Some(runtime_environment),
-            encryption: Some(stored_encryption(None)),
+            encryption: Some(encryption),
             initiator: SNAPSHOT_INITIATOR_USER.to_string(),
             initiator_operation: SNAPSHOT_OPERATION_CREATE.to_string(),
             source_application: Some(source),
@@ -891,6 +977,7 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
                 destination_encryption: None,
                 source_location: None,
                 destination_location: None,
+                application_operation: None,
             },
         );
         operation_id
@@ -948,6 +1035,7 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
                 destination_encryption: Some(destination_encryption),
                 source_location: Some(operation_location(&source)),
                 destination_location: None,
+                application_operation: None,
             },
         );
         operation_id
@@ -972,12 +1060,18 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     ) -> Option<String> {
         let operation_id = self.mint_id(SNAPSHOT_OPERATION_EXPORT);
         let due_at = Instant::now() + TRANSITION_DELAY;
+        let document = exported_savepoint_document(self.snapshots_v2.get(name)?, &operation_id);
         let owed = ::service_common::arn::resource(&destination.bucket_arn)
             .filter(|bucket| !bucket.is_empty())
             .map(|bucket| OwedSavepointObject {
                 region: region.to_string(),
                 bucket: bucket.to_string(),
                 key: exported_savepoint_metadata_key(&destination.key_prefix, &operation_id),
+                // Only a key of the caller's own is named on the write; data the service
+                // encrypts under the key AWS owns is written with no key named, which is the
+                // one the destination applies by default ([`super::reported_key_id`]).
+                key_id: destination_encryption.key_id.clone(),
+                document,
                 due_at,
             });
         let snapshot = self.snapshots_v2.get_mut(name)?;
@@ -993,6 +1087,7 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             destination_encryption: Some(destination_encryption),
             source_location: None,
             destination_location: Some(operation_location(destination)),
+            application_operation: None,
         });
         if let Some(owed) = owed {
             self.owed_savepoint_objects.push(owed);
@@ -1044,12 +1139,13 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             destination_encryption: None,
             source_location: None,
             destination_location: None,
+            application_operation: None,
         });
         Some(operation_id)
     }
 
     /// Store `snapshot` with `operation` as the operation that is bringing it into being.
-    fn insert_snapshot(&mut self, mut snapshot: EnhancedSnapshot, operation: SnapshotOperationRecord) {
+    pub(super) fn insert_snapshot(&mut self, mut snapshot: EnhancedSnapshot, operation: SnapshotOperationRecord) {
         snapshot.push_operation(operation);
         self.snapshots_v2.insert(snapshot.name.clone(), snapshot);
     }
@@ -1077,7 +1173,7 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
 /// second, the resolution this service reports timestamps at, which is the same stamp
 /// [`super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State::begin_transition`]
 /// gives an application's clock-owed transition.
-fn completion_stamp(now: DateTime) -> DateTime {
+pub(super) fn completion_stamp(now: DateTime) -> DateTime {
     DateTime::from_secs(now.secs() + 1)
 }
 

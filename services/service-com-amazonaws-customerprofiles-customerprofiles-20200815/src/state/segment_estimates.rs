@@ -217,14 +217,14 @@ pub fn segment_estimate_not_found(estimate_id: &str) -> String {
 }
 
 /// The `BadRequestException` message for a create that carries NEITHER kind of criteria:
-/// there is nothing to estimate from, so the request names which of the two members it has to
-/// state, qualified by the `{DomainName}` label it was addressed by — the same sentence shape
-/// the definition surface refuses criteria-less creates with
-/// ([`super::segment_criteria_required`]), which has a definition name to name as well.
-pub fn estimate_criteria_required(domain_name: &str) -> String {
-    format!(
-        "Must specify either SegmentSqlQuery or SegmentQuery. Domain: {domain_name}"
-    )
+/// there is nothing to estimate from, and the service words that one class of refusal in its
+/// own fixed sentence — the query the request had to state is the thing missing, so the
+/// sentence states that and nothing else. It interpolates NO value of the request or of the
+/// store: the domain, the member names and everything else the caller sent are in the request
+/// it sent, so a message that restated them would differ from one run to the next while this
+/// refusal is one constant.
+pub fn estimate_criteria_required() -> String {
+    "Segment query is null".to_string()
 }
 
 /// The `BadRequestException` message for a create that carries BOTH kinds of criteria: an

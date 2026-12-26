@@ -194,32 +194,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        let channel = state.mutable_channel(&input.channel_id).map_err(|dead| {
-            DeleteChannelErrorModeled::NotFoundException(NotFoundException {
-                message: Some(dead.message),
+        // The id is resolved against the records the account HOLDS: a delete is
+        // refused as not found only for an id no channel of this account ever
+        // had. A channel whose delete this service has already accepted is still
+        // a record the account holds, and the state the caller is asking for is
+        // the one that record is in or heading for, so it is not refused at all
+        // — see the idempotence the acceptance below carries.
+        let Some(channel) = state.channels.get(&input.channel_id) else {
+            return Err(DeleteChannelErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::not_found_message(
+                    "Channel",
+                    &input.channel_id,
+                )),
             })
-        })?;
+            .into());
+        };
 
         // A channel is deleted once it has stopped: deleting a creating,
         // starting, running or stopping channel is a conflict, reported with the
-        // fixed message that class carries. A channel whose delete has already
-        // been accepted never reaches here — the guard above answers it as not
-        // found — so this conflict is about a channel that still exists.
-        if !channel.is_deletable() {
+        // fixed message that class carries. The conflict is about a channel that
+        // still exists and is busy — a channel whose delete has already been
+        // accepted is running nothing a delete could interrupt, so it is not one
+        // of them.
+        if !channel.is_delete_accepted() && !channel.is_deletable() {
             return Err(DeleteChannelErrorModeled::ConflictException(ConflictException {
                 message: Some(crate::state::CHANNEL_NOT_STOPPED_MESSAGE.to_string()),
             })
             .into());
         }
-        crate::state::begin_delete(channel, now);
 
-        // The response is the channel as it now stands: `DELETING`. The clock
-        // owes it the terminal `DELETED` state, which the channel then keeps —
-        // the record stays in the account, so `DescribeChannel` goes on
-        // reporting the channel in that state (what the SDK's `ChannelDeleted`
-        // waiter polls for) instead of losing it.
+        // The response is the channel as it now stands: `DELETING` on the call
+        // that accepted the delete, and on a REPEAT the record as that first
+        // acceptance left it (`DELETING`, or the terminal `DELETED` once the
+        // clock has run). The clock owes an accepted delete the terminal
+        // `DELETED` state, which the channel then keeps — the record stays in
+        // the account, so `DescribeChannel` goes on reporting the channel in
+        // that state (what the SDK's `ChannelDeleted` waiter polls for) instead
+        // of losing it, while `ListChannels` stops reporting it.
         let channel = state
-            .channel_description(&input.channel_id)
+            .delete_channel_description(&input.channel_id, now)
             .ok_or_else(unavailable)?;
 
         Ok(crate::state::channel_description_output!(

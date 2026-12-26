@@ -282,8 +282,10 @@ pub struct StopExecutionsFilters {
 /// A fresh durable execution job id.
 ///
 /// `DurableExecutionJobId` is `@length(1, 64)` over `^[a-zA-Z0-9-_]+$`, so the id is a fresh
-/// UUID's lower-case hexadecimal — unique per job and inside that pattern — exactly as a
-/// durable execution's own id is ([`mint_durable_execution_id`]).
+/// UUID's lower-case hexadecimal — unique per job and inside that pattern. A durable
+/// execution's own id is no fresh value at all: it is derived from the handle it ends
+/// ([`durable_execution_id`]), because a client addresses an execution by name while a job is
+/// addressed only by the id its start answered.
 #[must_use]
 pub fn mint_durable_execution_job_id() -> String {
     ::uuid::Uuid::new_v4().simple().to_string()

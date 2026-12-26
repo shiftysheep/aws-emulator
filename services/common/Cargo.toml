@@ -86,6 +86,11 @@ aws-sdk-kinesis = { version = "1", default-features = false }
 # holds the stream a media source names — built once here for every such service, with the same
 # features left out for the same reason.
 aws-sdk-kinesisvideo = { version = "1", default-features = false }
+# `chime_sdk_meetings_client`: the in-process Amazon Chime SDK Meetings client a service
+# RESOLVING a caller-supplied meeting ARN asks `GetMeeting` through — whether that control
+# plane still holds the meeting a media source names — built once here for every such
+# service, with the same features left out for the same reason.
+aws-sdk-chimesdkmeetings = { version = "1", default-features = false }
 # `sqs_client`: the in-process Amazon SQS client a service DELIVERING a message sends through,
 # built once here for the same reason and with the same features left out, so it too can reach
 # nothing off this process.
@@ -149,6 +154,10 @@ hex = { workspace = true }
 # `iam_trust_policy`: an IAM trust policy IS a JSON document, so it is read with a
 # maintained JSON parser rather than by hand.
 serde_json = { workspace = true }
+# `json_schema_check`: applying a caller-stored JSON Schema to a caller-supplied document is
+# done by the maintained JSON Schema evaluator (draft 4 through 2020-12) rather than by a
+# keyword walk written here.
+boon = "0.6"
 # `catalog_table_rows`: the objects under a Data Catalog table's location are DELIMITED
 # TEXT, so the records and fields a read decodes out of them are read by the maintained
 # reader for that format rather than by a splitter written here — the separator, the

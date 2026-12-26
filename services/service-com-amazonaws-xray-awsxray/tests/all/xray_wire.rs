@@ -465,6 +465,19 @@ impl Xray {
         let request = request
             .body(::bytes::Bytes::from(body))
             .expect("the request builds");
+        self.answered(request).await
+    }
+
+    /// One RAW exchange with whatever this emulator mounts: the status, the media type and
+    /// the body bytes exactly as the answering service wrote them.
+    ///
+    /// Every other call here BUILDS the request — a signed restJson1 call to this service, a
+    /// signed awsJson1_1 call to CloudWatch Logs. A request that presents a credential of
+    /// another form is neither: an OpenTelemetry exporter configured with an X-Ray API key
+    /// presents it as a bearer token and signs nothing, and an `awsQuery` setup call to IAM is
+    /// form-encoded, so the suites about those build the request themselves and exchange it
+    /// through here — over the same router and the same shared engine every call above uses.
+    pub async fn answered(&self, request: ::http::Request<::bytes::Bytes>) -> RawAnswer {
         let response = self.router.dispatch(request).await;
         RawAnswer {
             status: response.status().as_u16(),

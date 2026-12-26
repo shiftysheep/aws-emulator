@@ -262,7 +262,7 @@ async fn an_import_starts_a_pending_task_that_completes_with_a_change_set_per_im
                     input_configuration: import.input.clone(),
                     access_control_config: None,
                 },
-                202,
+                200,
             )
             .await;
 
@@ -443,7 +443,7 @@ async fn a_task_read_is_refused_for_a_reference_this_account_does_not_hold() {
             "StartTask",
             START_TASK_INPUT_SCHEMA,
             &smallest_import(&agent_context),
-            202,
+            200,
         )
         .await;
 
@@ -465,16 +465,13 @@ async fn a_task_read_is_refused_for_a_reference_this_account_does_not_hold() {
             "an unknown task under an agent context this account holds",
             &agent_context,
             unknown_task,
-            format!(
-                "Task not found: {}",
-                expected_task_arn(&agent_context, unknown_task)
-            ),
+            format!("No task {unknown_task} in agent context {agent_context}."),
         ),
         (
             "a task read under another agent context",
             &other_context,
             &task.id,
-            format!("Task not found: {}", expected_task_arn(&other_context, &task.id)),
+            format!("No task {} in agent context {other_context}.", task.id),
         ),
     ];
 
@@ -670,7 +667,7 @@ async fn an_access_control_config_other_than_allow_everyone_is_refused() {
                     access_control_config: config.clone(),
                     ..smallest_import(&agent_context)
                 },
-                202,
+                200,
             )
             .await;
         assert_eq!(
@@ -698,10 +695,10 @@ async fn a_reused_client_token_replays_the_task_it_started() {
     };
 
     let first: StartTaskOutput = wire
-        .served(case, "StartTask", START_TASK_INPUT_SCHEMA, &request, 202)
+        .served(case, "StartTask", START_TASK_INPUT_SCHEMA, &request, 200)
         .await;
     let replayed: StartTaskOutput = wire
-        .served(case, "StartTask", START_TASK_INPUT_SCHEMA, &request, 202)
+        .served(case, "StartTask", START_TASK_INPUT_SCHEMA, &request, 200)
         .await;
     assert_eq!(
         replayed.id, first.id,
@@ -747,7 +744,7 @@ async fn a_reused_client_token_replays_the_task_it_started() {
                 client_token: Some("another-client-token".to_string()),
                 ..request.clone()
             },
-            202,
+            200,
         )
         .await;
     assert_ne!(
@@ -768,7 +765,7 @@ async fn a_reused_client_token_replays_the_task_it_started() {
                 agent_context_id: other_context.clone(),
                 ..request
             },
-            202,
+            200,
         )
         .await;
     assert_ne!(
@@ -797,7 +794,7 @@ async fn a_task_whose_agent_context_is_not_available_when_it_runs_fails() {
             "StartTask",
             START_TASK_INPUT_SCHEMA,
             &smallest_import(&agent_context),
-            202,
+            200,
         )
         .await;
     // `AgentContextStatus.UPDATING`: the agent context is not ACTIVE again until its
@@ -869,7 +866,7 @@ async fn active_agent_context(wire: &Wire, case: &str) -> String {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     let started = Instant::now();

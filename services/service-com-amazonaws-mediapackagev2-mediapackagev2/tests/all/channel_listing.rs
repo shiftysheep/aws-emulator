@@ -306,13 +306,10 @@ async fn the_list_reflects_every_create_and_delete() {
         "a deleted channel must leave the list, got {seen:?}"
     );
 
-    assert_eq!(
-        emulator
-            .create_channel("grp", "beta", json!({"Description": "the second beta"}))
-            .await
-            .0,
-        200
-    );
+    let (status, recreated) = emulator
+        .create_channel("grp", "beta", json!({"Description": "the second beta"}))
+        .await;
+    assert_eq!(status, 200, "re-creating beta expected 200, got {recreated}");
     let (_, after) = emulator.list_channels("grp", "?maxResults=100").await;
     let recreated_beta = after["Items"]
         .as_array()
@@ -328,9 +325,27 @@ async fn the_list_reflects_every_create_and_delete() {
         json!("the second beta"),
         "the list must report the re-created channel, not the deleted one: {recreated_beta}"
     );
-    assert_ne!(
-        recreated_beta["CreatedAt"], created_beta["CreatedAt"],
-        "the re-created channel is a new resource, so its CreatedAt must differ"
+    // The channel the re-create minted is a NEW resource, so the list reports the instant
+    // that create stamped rather than one carried over from the deleted channel. The
+    // service reports an instant as a whole number of epoch seconds, so a re-create served
+    // inside the same second as the first create stamps the same number: what pins the
+    // stamp to the second create is that it is the instant that create itself reported,
+    // and that it is never earlier than the deleted channel's.
+    assert_eq!(
+        recreated_beta["CreatedAt"], recreated["CreatedAt"],
+        "the list must report the re-created channel's own creation instant {}, got {}",
+        recreated["CreatedAt"], recreated_beta["CreatedAt"]
+    );
+    let recreated_at = recreated_beta["CreatedAt"]
+        .as_f64()
+        .expect("a listed channel reports CreatedAt");
+    let deleted_at = created_beta["CreatedAt"]
+        .as_f64()
+        .expect("a listed channel reports CreatedAt");
+    assert!(
+        recreated_at >= deleted_at,
+        "the re-created channel is a new resource, so its CreatedAt is its own create's \
+         instant: expected at or after {deleted_at}, got {recreated_at}"
     );
 }
 

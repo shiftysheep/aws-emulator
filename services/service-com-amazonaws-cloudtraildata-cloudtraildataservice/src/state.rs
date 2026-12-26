@@ -274,16 +274,20 @@ pub struct Channel {
 }
 
 impl Channel {
-    /// A channel with no ingested events, built from the ARN the control plane minted
-    /// for it. `None` when `arn` is not a channel ARN; the owner account and the
-    /// channel id are read off the ARN rather than passed separately, so they can never
-    /// disagree with it.
-    pub fn from_arn(arn: &str, source: impl Into<String>) -> Option<Self> {
-        let parsed = parse_channel_arn(arn)?;
-        Some(Self {
-            arn: parsed.arn,
-            channel_id: parsed.channel_id,
-            owner_account_id: parsed.account_id,
+    /// A channel with no ingested events, built from the channel ARN the control plane
+    /// minted for it, as [`parse_channel_arn`] read it. The owner account and the channel
+    /// id are read off that ARN rather than passed separately, so they can never disagree
+    /// with it.
+    ///
+    /// The ONE place a parsed channel ARN becomes a registration: [`Channel::from_arn`] is
+    /// this call behind that parse, and [`register_channel`] hands it the ARN it has
+    /// already parsed. So whether a value is a channel ARN is decided in exactly one place
+    /// — the parse — and a registration never parses the same ARN twice.
+    pub fn new(arn: ChannelArn, source: impl Into<String>) -> Self {
+        Self {
+            arn: arn.arn,
+            channel_id: arn.channel_id,
+            owner_account_id: arn.account_id,
             // A channel is minted with no resource policy attached, so a fresh
             // registration requires no external id; the policy write is what carries
             // one ([`set_channel_resource_policy`]).
@@ -295,7 +299,14 @@ impl Channel {
             // what a reader of its ingestion facts reports nothing for.
             latest_attempt: None,
             latest_refusal: None,
-        })
+        }
+    }
+
+    /// [`Channel::new`], for a caller holding the ARN as the string the control plane
+    /// minted. `None` when `arn` is not a channel ARN — the parse is this call's whole
+    /// fallibility.
+    pub fn from_arn(arn: &str, source: impl Into<String>) -> Option<Self> {
+        Some(Self::new(parse_channel_arn(arn)?, source))
     }
 
     /// The same channel, carrying the resource policy AWS documents for a custom
@@ -540,15 +551,16 @@ pub fn register_channel<Eng: Send + Sync + 'static>(
     let Some(state) = service_state(engine) else {
         return false;
     };
-    let reference = ChannelRef::Arn(parsed);
+    let reference = ChannelRef::Arn(parsed.clone());
     let mut store = state.lock();
     if store.channel(&reference).is_some() {
         return true;
     }
-    let Some(channel) = Channel::from_arn(arn, source) else {
-        return false;
-    };
-    store.register_channel(channel);
+    // The ARN this function already decided is a channel ARN, handed to the registration
+    // as the parsed value: whether it is one is decided by the guard above and nowhere
+    // else, so no second parse of the same string stands between that decision and the
+    // channel it registers.
+    store.register_channel(Channel::new(parsed, source));
     true
 }
 

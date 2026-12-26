@@ -79,6 +79,7 @@ pub mod trust_policy_identity_principals;
 pub mod trust_policy_principal_forms;
 pub mod trust_policy_principal_types;
 pub mod trust_policy_principals;
+pub mod trust_policy_web_identity_audience;
 pub mod virtual_mfa_devices;
 pub mod workload_identity_providers;
 pub mod workload_identity_templates;
@@ -136,6 +137,7 @@ pub use trust_policy_identity_principals::*;
 pub use trust_policy_principal_forms::*;
 pub use trust_policy_principal_types::*;
 pub use trust_policy_principals::*;
+pub use trust_policy_web_identity_audience::*;
 pub use virtual_mfa_devices::*;
 pub use workload_identity_providers::*;
 pub use workload_identity_templates::*;
@@ -1285,9 +1287,11 @@ pub struct OpenIdConnectProviderRecord {
     ///
     /// This text is the provider's IDENTITY: the value the create registered
     /// ([`registered_open_id_connect_url`]), which the ARN keying this record is derived
-    /// from and which a second create collides with. It is also what a READ of the
-    /// provider reports, unchanged ([`OpenIdConnectProviderRecord::reported_url`]): the
-    /// issuer's own host, port and path, never those of the endpoint that served a call.
+    /// from, which a second create collides with and which the `oidc-provider` principal of a
+    /// trust policy names. A READ of the provider announces it at the address this emulator is
+    /// reached at where this host is one of AWS's own endpoints, because the reported member
+    /// is a locator a relying party dereferences
+    /// ([`OpenIdConnectProviderRecord::reported_url`]).
     pub url: String,
     /// "A list of client IDs (also known as audiences) that are associated with the
     /// specified IAM OIDC provider resource object"
@@ -2170,8 +2174,11 @@ pub fn service_linked_role_deletion_status(
 ///
 /// The sentence interpolates NOTHING, which is why this helper takes no argument: the
 /// deletion-status surface reports the absence of a task without naming the id it was
-/// asked about, and the text a client matches is the same for every id. ONE wording, so
-/// two reads cannot describe the same missing task differently.
+/// asked about, and the text a client matches is the same for every id. ONE wording for
+/// the service-linked role deletion this account records, so two reads of it cannot
+/// describe the same missing task differently; the workload identity provider deletion
+/// states both of the conditions it answers for and words them in its own sentence
+/// ([`workload_identity_provider_deletion_task_not_found`]).
 pub fn deletion_task_not_found() -> String {
     "Cannot find deletion status for given id.".to_string()
 }

@@ -50,10 +50,10 @@ const ABSENT_TABLE: &str = "nowhere";
 const EXCLUDED_DOES_NOT_EXIST: &str =
     "One or more columns in the exclude columns list does not exist.";
 
-/// The same refusal for the other list: an explicit `ColumnNames` naming a column the table
-/// does not have.
-const INCLUDED_DOES_NOT_EXIST: &str =
-    "One or more columns in the include columns list does not exist.";
+/// The refusal for the other list: an explicit `ColumnNames` naming a column the table does
+/// not have. Its own sentence, which speaks of the filter rather than of a named list — not
+/// the exclusion's sentence with a word swapped.
+const INCLUDED_DOES_NOT_EXIST: &str = "One or more columns in the filter does not exist.";
 
 /// What a read of a filter the store does not hold answers.
 const ENTITY_NOT_FOUND: &str = "Entity Not Found";
@@ -356,6 +356,55 @@ async fn a_refused_create_leaves_the_name_free_for_a_valid_one() {
         (200, &expected),
         "case \"the accepted filter read back\": expected {expected:?}, got {status} {actual:?}"
     );
+}
+
+/// Which SENTENCE a refusal carries turns on the LIST the unknown name was in and on nothing
+/// else: the same name in the explicit list and in the wildcard's exclusions draws the two
+/// different sentences, and neither is the other with a word swapped.
+#[tokio::test]
+async fn the_refusal_sentence_turns_on_which_list_named_the_column() {
+    // Names no table can have, spanning what the names differ in: a plain one, a nested
+    // attribute of a column that is not there, a long one, one that differs from a real column
+    // only in casing of a name the table lacks, and one carrying a byte below the range
+    // `ColumnNames`' elements admit.
+    let offending: [(&str, &str); 5] = [
+        ("a plain unknown column", "ssn"),
+        ("a nested attribute of an unknown column", "\"shipping\".\"zip\""),
+        ("a long unknown column", "a_column_this_table_has_never_had_under_any_name"),
+        ("an unknown column in another casing", "SSN"),
+        ("a name carrying a character no column may carry", "ssn\u{1}"),
+    ];
+
+    let router = seeded_catalog().await;
+    let mut serial = 0;
+    for (case, column) in offending {
+        // (which list, the members that put the name in it, the sentence that list draws)
+        let lists: [(&str, Value, &str); 2] = [
+            (
+                "the explicit ColumnNames list",
+                json!({ "ColumnNames": ["order_id", column] }),
+                INCLUDED_DOES_NOT_EXIST,
+            ),
+            (
+                "the wildcard's ExcludedColumnNames list",
+                json!({ "ColumnWildcard": { "ExcludedColumnNames": ["order_id", column] } }),
+                EXCLUDED_DOES_NOT_EXIST,
+            ),
+        ];
+        for (list, columns, expected) in lists {
+            serial += 1;
+            let name = format!("sentence-{serial}");
+            let table_data = filter(TABLE, &name, columns);
+            let (status, payload) =
+                call(&router, "CreateDataCellsFilter", &json!({ "TableData": table_data })).await;
+            assert_eq!(
+                (status, error_code(&payload).as_str(), message(&payload).as_str()),
+                (400, "InvalidInputException", expected),
+                "case {case:?} in {list:?}: expected 400 InvalidInputException {expected:?}, got \
+                 {status} {payload:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

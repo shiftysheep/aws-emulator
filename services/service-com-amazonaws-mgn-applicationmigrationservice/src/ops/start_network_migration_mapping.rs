@@ -16,6 +16,12 @@
 //! and that is the status Application Migration Service's own front end answers for it —
 //! the model's `@http` code for this operation (202) is not the status the service sends.
 //!
+//! WHAT the run maps is the source network each of the definition's source configurations
+//! points at: the run READS those exports out of Amazon S3 and translates one segment per
+//! network construct they describe (`crate::state::network_migration_source_export`), and
+//! writes each segment's artifact into the S3 location the definition names for the
+//! migration's output.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -204,8 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // What the store says about starting this mapping now, taken under the guard and
         // answered before anything is written: the same reading is taken again below,
-        // because the artifacts this run writes are stored with NO guard held.
-        let (job_id, mut segments) = {
+        // because the source networks this run maps and the artifacts it writes are read and
+        // stored with NO guard held.
+        let (configuration, output_location) = {
             let store = state.lock();
             if let Some(replayed) = answered(
                 mapping_start(
@@ -226,31 +233,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     job_id: Some(replayed),
                 });
             }
-            // Read off the definition this execution runs: what the mapping translates
-            // follows from the plan the definition carries.
+            // Read off the definition this execution runs: what the mapping maps, and where
+            // its output goes, follow from the plan the definition carries.
             let configuration = store
                 .network_migration_definition_of(&account, &definition_id)
                 .map(|definition| definition.configuration.clone())
                 .unwrap_or_default();
-            // What the mapping translates: one segment per source configuration the
-            // definition names, each named after the network construct it was translated
-            // from, which is what the job's progress reports the segment counts of and what
+            // WHERE the artifacts this run writes go: the S3 location the definition names
+            // for the migration's output, read off that same stored plan
+            // (`crate::state::mapper_segment_artifact_location`).
+            let output_location = crate::state::mapper_segment_artifact_location(&configuration);
+            (configuration, output_location)
+        };
+
+        // WHAT the run maps: the source network each source configuration points at, read
+        // from the object store that holds those bytes — this emulator's own Amazon S3, over
+        // the in-process callback — so the construct a segment is named after is the one the
+        // exported source network describes. A source whose export no store served, or
+        // whose document describes no construct, is left to what the definition itself says
+        // about it (`crate::state::translated_mapper_segments`). No state guard is held
+        // across the hop: it awaits.
+        let mut exported = Vec::with_capacity(configuration.source_configurations.len());
+        for source in configuration
+            .source_configurations
+            .iter()
+            // The most source networks one run READS, which bounds the product of the reads
+            // it makes and the constructs they describe: the model bounds a definition's
+            // `sourceConfigurations` at that many (`SourceConfigurationList`, @length 0..3),
+            // so a run reads every source such a definition can name and no more.
+            .take(crate::state::MAX_SOURCE_CONFIGURATIONS)
+        {
+            exported.push(source_export_constructs(ctx, &region, source).await);
+        }
+
+        let (job_id, mut segments) = {
+            let store = state.lock();
+            // What the mapping translates: one segment per network construct the run maps —
+            // the constructs the source exports describe, and the one the definition itself
+            // describes for a source whose export described none — which is what the job's
+            // progress reports the segment counts of and what
             // `ListNetworkMigrationMapperSegments` reports once the run has finished.
             // Recorded WITH the run, so every later read of them answers the same records
             // rather than a composition computed per read.
-            let segments = store.translated_mapper_segments(&configuration);
+            let segments = store.translated_mapper_segments(&configuration, &exported);
             (store.mint_network_migration_job_id(), segments)
         };
         // The artifact of a segment is the segment's BYTES, so the run stores them where
         // objects live — this emulator's own Amazon S3, over the in-process callback, in the
-        // bucket this service holds its segment artifacts in — and a segment reports a
-        // location and a checksum only for an artifact that store TOOK. No state guard is
-        // held across the hop: it awaits.
+        // S3 location the definition names for the migration's output — and a segment
+        // reports a location and a checksum only for an artifact that store TOOK. No state
+        // guard is held across the hop: it awaits.
         for segment in &mut segments {
             segment.artifact = store_segment_artifact(
                 ctx,
                 &region,
-                &account,
+                &output_location,
                 &definition_id,
                 &execution_id,
                 &job_id,
@@ -443,19 +480,65 @@ fn answered(
     Err(refusal.into())
 }
 
+/// The network constructs the source network `source` points at describes, read through this
+/// emulator's own Amazon S3 — nothing when nothing was read.
+///
+/// The mapping stage maps the source network a definition points it at, so the run READS
+/// that export: the object the caller staged for this source configuration
+/// (`SourceConfiguration$sourceS3Configuration`), through the one read of an object this
+/// tree makes (`service_common::s3_object_read::read_object`, which ranges the read to
+/// `crate::state::MAX_SOURCE_EXPORT_BYTES` and reports what the store ANSWERED), and the
+/// constructs it describes are read out of those bytes by the one reading of such an export
+/// (`crate::state::source_export_constructs`).
+///
+/// Nothing for every answer that is not the store serving an export describing a construct:
+/// an object store that holds nothing at that address, one that would not serve it, an
+/// emulator with no object store to ask, and an export describing no construct. The caller
+/// then has what the DEFINITION says about that source network, so the run maps it either
+/// way.
+///
+/// Call it with NO state guard held — it awaits.
+async fn source_export_constructs(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    source: &SourceConfiguration,
+) -> Vec<crate::state::MappedNetworkConstruct> {
+    // The Region reaches the endpoint URL's authority, so a value that is not a Region
+    // LABEL is no address to read from and nothing is asked of any store for it.
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return Vec::new();
+    };
+    let read = ::service_common::s3_object_read::read_object(
+        ctx.callback(),
+        region,
+        &source.source_s3_configuration.s3_bucket,
+        &source.source_s3_configuration.s3_key,
+        None,
+        crate::state::MAX_SOURCE_EXPORT_BYTES,
+    )
+    .await;
+    match read {
+        ::service_common::s3_object_read::ObjectRead::Served(document) => {
+            crate::state::source_export_constructs(&document)
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Store the artifact of `segment` as an object through this emulator's own Amazon S3,
 /// answering WHERE it was stored and the hash of what was stored there, or `None` when the
 /// object store did not take it.
 ///
-/// The artifact goes into the bucket this service holds its segment artifacts in
-/// (`crate::state::mapper_segment_artifact_bucket`), which the run creates if the store
-/// holds none yet: the artifacts are the mapping stage's own product, and the bucket a
-/// definition names is the caller's to hold what the caller asked for.
+/// The artifact goes into the S3 location the DEFINITION names for the migration's output
+/// (`crate::state::mapper_segment_artifact_location`), under this run's own key prefix: the
+/// segment artifacts are the migration's output, so they are written where the caller
+/// configured that output to go, and the bucket is created when the store holds none yet so
+/// that a reported location is one an object really sits at.
 ///
 /// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
 /// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
-/// is opened, no name is resolved and no caller-supplied value reaches it — the bucket is
-/// this service's own, the key is composed out of its own minted ids, and the Region is
+/// is opened and no name is resolved — the bucket and its owner are the definition's own
+/// stored plan, the key is composed out of this service's minted ids, and the Region is
 /// narrowed to a Region LABEL (`service_common::arn::region_label`) before it can reach the
 /// endpoint's authority.
 ///
@@ -466,7 +549,7 @@ fn answered(
 async fn store_segment_artifact(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    account_id: &str,
+    output_location: &TargetS3Configuration,
     definition_id: &str,
     execution_id: &str,
     job_id: &str,
@@ -475,7 +558,8 @@ async fn store_segment_artifact(
     // The Region reaches the endpoint URL's authority, so a value that is not a Region
     // LABEL is no address to write to and nothing is asked of any store for it.
     let region = ::service_common::arn::region_label(region)?;
-    let bucket = crate::state::mapper_segment_artifact_bucket(account_id, region);
+    let bucket = output_location.s3_bucket.clone();
+    let bucket_owner = output_location.s3_bucket_owner.clone();
     let key = crate::state::mapper_segment_artifact_key(
         definition_id,
         execution_id,
@@ -486,9 +570,10 @@ async fn store_segment_artifact(
         crate::state::mapper_segment_artifact_document(definition_id, execution_id, job_id, segment);
     let hash = crate::state::mapper_segment_artifact_hash(document.as_bytes());
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
-    // The stage's bucket exists from the first artifact it has to store. Whether the store
-    // holds it is the STORE's own answer (`service_common::s3_client::bucket_is_absent`),
-    // and a create it refuses leaves the write below to decide whether anything was stored.
+    // The configured output bucket exists from the first artifact the run has to store into
+    // it. Whether the store holds it is the STORE's own answer
+    // (`service_common::s3_client::bucket_is_absent`), and a create it refuses leaves the
+    // write below to decide whether anything was stored.
     if ::service_common::s3_client::bucket_is_absent(ctx, region, &bucket).await {
         let _created = client
             .create_bucket()
@@ -506,9 +591,9 @@ async fn store_segment_artifact(
     let write = client
         .put_object()
         .bucket(&bucket)
-        // The account this service's own bucket belongs to: the object store compares it
-        // with the bucket's owner and refuses a write to a bucket owned by anyone else.
-        .expected_bucket_owner(account_id)
+        // The account the definition names as that bucket's owner: the object store compares
+        // it with the bucket's owner and refuses a write to a bucket owned by anyone else.
+        .expected_bucket_owner(&bucket_owner)
         .key(&key)
         .content_type(crate::state::MAPPER_SEGMENT_ARTIFACT_MEDIA_TYPE)
         .body(::aws_sdk_s3::primitives::ByteStream::from(
@@ -517,7 +602,7 @@ async fn store_segment_artifact(
     write.send().await.ok()?;
     Some(crate::state::MapperSegmentArtifact {
         s3_bucket: bucket,
-        s3_bucket_owner: account_id.to_string(),
+        s3_bucket_owner: bucket_owner,
         s3_key: key,
         hash,
     })

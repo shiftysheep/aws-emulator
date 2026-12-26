@@ -5,7 +5,9 @@
 //! store that HOLDS them. Athena registers no databases of its own, so the catalog a
 //! metadata read resolves to — the account's Glue Data Catalog, or a registered `GLUE`
 //! catalog naming the same catalog id — IS the Glue Data Catalog, and every database this
-//! listing reports is one the catalog persisted ([`crate::state::to_database`]); a catalog
+//! listing reports is one the catalog persisted ([`crate::state::to_database`]); a `LAMBDA`
+//! catalog's databases are the schemas the CONNECTOR FUNCTION its parameters name lists
+//! ([`crate::state::federated_metadata`]), a catalog
 //! whose metadata this emulator does not host is the metastore's answer, and a name nothing
 //! registered is a problem with the input. The page is the same deterministic one
 //! `crate::ops::list_table_metadata` pages its tables by: the stored order, resumed at the
@@ -164,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The modelled `@pattern` every `CatalogNameString` carries, which the framework's
         // boundary declares and cannot apply: a value the MODEL excludes names no catalog and
@@ -179,32 +181,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names and the registry this account holds, not by this operation — the same
         // resolution `crate::ops::list_table_metadata` takes, so one catalog name reads
         // alike whichever metadata listing addresses it.
-        let catalog_id = {
+        let source = {
             let Some(state) = crate::state::service_state(&*self.engine) else {
                 return Err(internal_server("Athena state is not reachable on this engine"));
             };
             // The registry's lock is taken and released here, before the catalog's own
             // store is reached, so no two stores are ever held at once.
             let store = state.lock();
-            match crate::state::metadata_source(&store.data_catalogs, &input.catalog_name) {
-                crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
-                crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
-                    return Err(metadata_exception(crate::state::metastore_unreachable(
-                        &input.catalog_name,
-                        &catalog_type,
-                    )));
-                }
-                crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
-                    return Err(metadata_exception(crate::state::foreign_glue_catalog(
-                        &input.catalog_name,
-                        &catalog_id,
-                    )));
-                }
-                crate::state::MetadataSource::Unregistered => {
-                    return Err(invalid_request(crate::state::metadata_catalog_not_found(
-                        &input.catalog_name,
-                    )));
-                }
+            crate::state::metadata_source(&store.data_catalogs, &input.catalog_name)
+        };
+        let catalog_id = match source {
+            crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
+            // A catalog whose own parameters name a connector function is served by
+            // INVOKING that function: the databases this listing reports are the schemas it
+            // lists, paged by this listing's own `MaxResults` and token.
+            crate::state::MetadataSource::ConnectorFunction(connector) => {
+                let reader = crate::state::federated_metadata::ConnectorMetadata::new(
+                    &*self.engine,
+                    ctx,
+                    connector,
+                );
+                return match reader.databases().await {
+                    Ok(listed) => Ok(connector_page(&input, listed)),
+                    Err(relayed) => Err(metadata_exception(relayed)),
+                };
+            }
+            crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
+                return Err(metadata_exception(crate::state::metastore_unreachable(
+                    &input.catalog_name,
+                    &catalog_type,
+                )));
+            }
+            crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
+                return Err(metadata_exception(crate::state::foreign_glue_catalog(
+                    &input.catalog_name,
+                    &catalog_id,
+                )));
+            }
+            crate::state::MetadataSource::Unregistered => {
+                return Err(invalid_request(crate::state::metadata_catalog_not_found(
+                    &input.catalog_name,
+                )));
             }
         };
 
@@ -265,6 +282,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             database_list: Some(database_list),
             next_token,
         })
+    }
+}
+
+/// The page a CONNECTOR-served catalog's listing answers with: the schemas the connector
+/// listed, cut to this listing's own page.
+///
+/// The page size and the token are Athena's own rather than the connector's — the connector is
+/// asked for the whole listing — so a connector catalog pages exactly as the Glue Data
+/// Catalog's own listing does above, in the database-name order that makes a token resolvable
+/// at all. A schema carries nothing but its name, so `AttributesToGet` narrows nothing: the
+/// parameter "applies only to the Glue Data Catalog".
+fn connector_page(input: &ListDatabasesInput, listed: Vec<String>) -> ListDatabasesOutput {
+    let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+        .unwrap_or(MAX_PAGE_SIZE as usize)
+        .clamp(1, MAX_PAGE_SIZE as usize);
+    let mut listed = listed;
+    listed.sort();
+    let start = match input.next_token.as_deref() {
+        Some(cursor) => listed.partition_point(|name| name.as_str() <= cursor),
+        None => 0,
+    };
+    let end = start.saturating_add(page_size).min(listed.len());
+    let next_token = (end < listed.len())
+        .then(|| listed.get(end.saturating_sub(1)).cloned())
+        .flatten();
+    let database_list: Vec<Database> = listed
+        .drain(start..end)
+        .map(|name| Database {
+            name,
+            description: None,
+            parameters: None,
+        })
+        .collect();
+    ListDatabasesOutput {
+        database_list: Some(database_list),
+        next_token,
     }
 }
 

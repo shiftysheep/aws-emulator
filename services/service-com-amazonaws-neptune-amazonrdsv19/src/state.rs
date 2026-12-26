@@ -478,7 +478,31 @@ pub fn provisioned_cluster_configuration(
         // here: it is recorded when the member that is the writer is created, modified or
         // removed ([`cluster_writer_instance_class`]).
         writer_instance_class: None,
+        associated_roles: graph_cluster_roles(record),
     }
+}
+
+/// The IAM role associations `record` carries, as the shared directory holds them.
+///
+/// The Neptune DATA plane reads them out of that directory: an ML call of that plane reaches
+/// SageMaker and Amazon S3 on the caller's behalf, and the only role it can do so through is
+/// one this control plane associated with the cluster. An association this service is still
+/// putting in place carries the instant the clock owes it `ACTIVE`, which is the instant it
+/// comes into force; one that already holds has been in force since the cluster itself.
+#[must_use]
+pub fn graph_cluster_roles(
+    record: &DbClusterRecord,
+) -> Vec<::service_common::graph_db_clusters::GraphClusterRole> {
+    record
+        .associated_roles
+        .iter()
+        .map(
+            |role| ::service_common::graph_db_clusters::GraphClusterRole {
+                role_arn: role.role_arn.clone(),
+                in_force_at: role.active_at.unwrap_or(record.cluster_create_time),
+            },
+        )
+        .collect()
 }
 
 /// The DB instance class the WRITER of the cluster `cluster_identifier` runs, or `None`

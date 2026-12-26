@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(ListTagsForResourceOutput {
-            tags: crate::state::tags_or_none(tags),
+            tags: crate::state::reported_tags(tags),
         })
     }
 }

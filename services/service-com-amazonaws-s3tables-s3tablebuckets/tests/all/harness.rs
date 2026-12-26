@@ -1585,6 +1585,91 @@ pub async fn listed_tags(
         .unwrap_or_default()
 }
 
+/// Create the table bucket `name` in `region` and answer the `arn` the create minted.
+///
+/// Held here because every suite that needs a bucket to stand a table in creates one the same
+/// way, a destination bucket of a replication included.
+pub async fn created_table_bucket(
+    emulator: &Emulator,
+    region: &str,
+    name: &str,
+    case: &str,
+) -> String {
+    served(
+        emulator
+            .create_table_bucket(region, &serde_json::json!({ "name": name }))
+            .await,
+        "CreateTableBucket",
+        case,
+    )
+    .text("arn")
+}
+
+/// The `type` and `managedByService` a `GetTable` of `table_arn` reports — whose table it is,
+/// and which service manages it.
+///
+/// Held here because more than one suite reads that pair, and the two members answer two
+/// different questions that a suite must not be able to read apart from one another.
+pub async fn table_type_and_manager(
+    emulator: &Emulator,
+    region: &str,
+    table_arn: &str,
+    case: &str,
+) -> (String, Option<String>) {
+    let read = served(
+        emulator.get_table_by_arn(region, table_arn).await,
+        "GetTable",
+        case,
+    );
+    (read.text("type"), read.optional_text("managedByService"))
+}
+
+/// The `ListTables` row the bucket `bucket_arn` reports for the table standing under `name`.
+///
+/// Held here because more than one suite reads one row of a listing, and a bucket holding more
+/// than one table is listed whole.
+pub async fn listed_table_row(
+    emulator: &Emulator,
+    region: &str,
+    bucket_arn: &str,
+    name: &str,
+    case: &str,
+) -> Value {
+    let listed = served(
+        emulator.list_tables(region, bucket_arn, &[]).await,
+        "ListTables",
+        case,
+    );
+    let rows = listed.list("tables");
+    rows.iter()
+        .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the listing of {bucket_arn} reports the table {name:?}, got \
+                 {rows:?}"
+            )
+        })
+}
+
+/// The `type` and `managedByService` the `ListTables` row for `name` carries, the listing's
+/// view of the pair [`table_type_and_manager`] reads through `GetTable`.
+pub async fn listed_table_type_and_manager(
+    emulator: &Emulator,
+    region: &str,
+    bucket_arn: &str,
+    name: &str,
+    case: &str,
+) -> (Option<String>, Option<String>) {
+    let row = listed_table_row(emulator, region, bucket_arn, name, case).await;
+    (
+        row.get("type").and_then(Value::as_str).map(str::to_string),
+        row.get("managedByService")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    )
+}
+
 /// The namespace names `ListNamespaces` reports for `bucket_arn` — the first name of
 /// each listed namespace, which is the name a single-level namespace is addressed by.
 ///

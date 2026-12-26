@@ -141,17 +141,19 @@ table of connectors and environments.
 - **What AWS does**: both connection-type reads answer the supported authentication types,
   data operations and compute environments beside the first three flags, which a client reads
   to learn whether a connection of the type can be queried through a federated catalog,
-  routed through a proxy of the caller's, or authorized by the service itself. A read of a
-  type an account REGISTERED answers a fourth beside them — whether the connector retrieves
-  the resources of its source — which a registration's own REST configuration is what states;
-  the catalog of connectors the service ships publishes no such flag, so neither read of one
-  carries it. The recorded catalog carries exactly these four and no other flag, so nothing
-  else is declared here.
-- **Where they are filled**: `crate::state::reported_capabilities` for the three the catalog
-  publishes for every type, from the values the catalog records for THAT type (its own row in
-  `crate::state::CONNECTION_TYPE_CATALOG`, or the registration of a custom connector), and
-  `crate::state::registered_connector_capabilities` for the fourth, which only a read of a
-  registered type goes through — see their own documentation.
+  routed through a proxy of the caller's, or authorized by the service itself. The fourth
+  states whether the connector retrieves the resources of its source — the entities reachable
+  through it: a LISTING's brief publishes it for every connection type it lists, and a READ of
+  one type publishes it where a REST configuration drives the connector (a type an account
+  registered, or one published as a REST integration) and not for a connector the catalog
+  catalogues itself. The recorded catalog carries exactly these four and no other flag, so
+  nothing else is declared here.
+- **Where they are filled**: `crate::state::reported_capabilities` for the three both reads
+  publish, from the values the catalog records for THAT type (its own row in
+  `crate::state::CONNECTION_TYPE_CATALOG`, or the registration of a custom connector);
+  `crate::state::listed_capabilities` for the fourth on a listing's brief, from that same row;
+  and `crate::state::registered_connector_capabilities` for it on a read of a registered type —
+  see their own documentation.
 
 ## The publication of a connection type on a read of ONE type
 
@@ -175,13 +177,13 @@ table of connectors and environments.
 `ConnectionTypeBrief$DocumentationUrl`
 
 - **What AWS does**: a listing of the connection types answers, for a type whose connector the
-  service maintains and therefore documents itself, the absolute address of the section of its own
+  service maintains and therefore documents itself, the section of its own
   connection-properties documentation that describes what a connection of the type is
-  configured with; for a connector the source's own vendor publishes and documents it answers
-  none. The snapshot binds no such member.
+  configured with, as the host-free PATH of that page; for a connector the source's own vendor
+  publishes and documents it answers none. The snapshot binds no such member.
 - **Where it is filled**: `crate::state::connection_type_documentation_url`, from the type's own
-  name (or the page the catalog records for it) on the origin the documentation is served from,
-  for the types whose catalog row publishes the connector under this service's own vendor id.
+  name, for the types whose catalog row publishes the connector under this service's own vendor
+  id.
 
 ## The catalog, database and resource identity the catalog answers with
 
@@ -336,6 +338,36 @@ from `AMPLITUDE-EXPERIMENT` to `ZUORA`, and the `ConnectionInput` restated aroun
 the wire for each form a schedule takes, through the read and the update alike, and its absence
 from a configuration that runs on no schedule.
 
+## The automatic release channel a job sits on, and the synchronization of its artifacts
+
+`Job$CurrentGlueVersion`, `JobRun$UpgradeAnalysisMetadata` (and the
+`UpgradeAnalysisMetadata` shape it targets), `SourceControlDetails$LastSyncTimestamp`
+
+- **What AWS does**: a job configured with `GlueVersion=auto` names no runtime of its own, so a
+  read of it reports the release it is RUNNING beside the channel it sits on and beside the
+  assessment of its upgrade (`Job$AutoUpgradeMetadata`, which the snapshot does declare); a read
+  of a RUN of such a job reports the assessment that run was observed under — the analysis, the
+  release the run ran on and the code it ran. A read of a job whose artifacts are managed in a
+  remote repository reports WHEN the last synchronization between the two ran, beside the commit
+  it was brought up to date with (`LastCommitId`, which the snapshot does declare). The snapshot
+  binds none of these three members.
+- **Where they are declared**: `Job` and `SourceControlDetails` in
+  `src/ops/types/shared_types.rs`, each naming the overlay on its derive;
+  `UpgradeAnalysisMetadata` beside the `JobRun` that targets it in
+  `src/ops/types/recorded_catalog_shapes.rs`, which the generated `shared_types.rs`
+  re-exports with the other shapes of that module.
+- **Where they are filled**: `crate::state::JobEntry::to_job` for the current release, read off
+  `crate::state::JobEntry::current_glue_version` — the ONE reading of which release such a
+  definition runs, which a RUN of it reports as the release it ran on, so the two can never
+  disagree; `crate::state::JobRunEntry::to_job_run` for the run's assessment, from the analysis
+  that was observing the job when the run began; and
+  `crate::state::JobEntry::synchronize_source_control`, the one place a synchronization in
+  either direction is recorded, for the instant.
+
+`tests/all/job_run_consumption_and_upgrade_metadata.rs` pins all three on the wire, over a
+table of the releases a definition is switched onto the channel from and over both directions a
+synchronization runs in.
+
 ## After a model refresh
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps
@@ -346,13 +378,14 @@ points at ("field … does not correspond to any Smithy member"). Two kinds of d
 there, and each has its own repair:
 
 - a shape DECLARED in a hand-authored module (`Table`, `Database`, `Catalog`, `Blueprint`,
-  `JobRun`, `Session`, `PrincipalPermissions`, `ErrorDetail` from `recorded_catalog_shapes`,
+  `JobRun`, `UpgradeAnalysisMetadata`, `Session`, `PrincipalPermissions`, `ErrorDetail` from
+  `recorded_catalog_shapes`,
   and `DataQualityEvaluationRunAdditionalRunOptions` from `recorded_data_quality_shapes`):
   drop the rendered declaration and leave the re-export of the local one in its place, beside
   that type's `*_SCHEMA`;
 - a shape declared in `shared_types.rs` itself (`GlueTable`, `DataQualityGlueTable`,
   `Capabilities`, `RestConfiguration`, `ConnectorAuthenticationConfiguration`,
-  `AuthenticationConfiguration`, `ConnectionInput`): put the
+  `AuthenticationConfiguration`, `ConnectionInput`, `Job`, `SourceControlDetails`): put the
   `model = "smithy-model/local-additions.json"`
   argument the refresh dropped back on its `#[smithy_macros::smithy(...)]`, exactly as the
   per-operation modules carry it.

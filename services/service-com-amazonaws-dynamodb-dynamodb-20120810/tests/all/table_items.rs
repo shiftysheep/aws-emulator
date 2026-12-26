@@ -1101,7 +1101,7 @@ async fn an_expression_or_item_beyond_the_documented_bounds_is_refused_not_a_cra
 }
 
 #[tokio::test]
-async fn a_table_that_is_still_creating_cannot_be_deleted() {
+async fn a_table_that_is_still_creating_is_deleted_rather_than_refused() {
     let router = emulator();
     ok(
         &router,
@@ -1114,13 +1114,30 @@ async fn a_table_that_is_still_creating_cannot_be_deleted() {
         }),
     )
     .await;
-    let (status, refused) = call(&router, "DeleteTable", &json!({"TableName": "Fleeting"})).await;
+    // The delete discards the table rather than changing it, so the span the table is
+    // reported CREATING in is no conflict for it: it is accepted and the table goes on its
+    // way out (`tests/all/delete_table_admits_a_table_being_created.rs` holds the rule).
+    let (status, accepted) = call(&router, "DeleteTable", &json!({"TableName": "Fleeting"})).await;
     assert_eq!(
-        (status, error_code(&refused).as_str()),
-        (400, "ResourceInUseException"),
-        "case delete while CREATING: expected 400 ResourceInUseException, got {status} {refused}"
+        (status, accepted["TableDescription"]["TableStatus"].clone()),
+        (200, json!("DELETING")),
+        "case delete while CREATING: expected 200 DELETING, got {status} {accepted}"
     );
 
+    // ...and the name it held is released, so a table created under it again is deleted
+    // from its own settled state exactly as before.
+    crate::emulator::table_when_gone(&router, "delete while CREATING", "Fleeting").await;
+    ok(
+        &router,
+        "CreateTable",
+        json!({
+            "TableName": "Fleeting",
+            "KeySchema": [{"AttributeName": "Part", "KeyType": "HASH"}],
+            "AttributeDefinitions": [{"AttributeName": "Part", "AttributeType": "S"}],
+            "BillingMode": "PAY_PER_REQUEST",
+        }),
+    )
+    .await;
     wait_until_active(&router, "Fleeting").await;
     let dropped = ok(&router, "DeleteTable", json!({"TableName": "Fleeting"})).await;
     assert_eq!(

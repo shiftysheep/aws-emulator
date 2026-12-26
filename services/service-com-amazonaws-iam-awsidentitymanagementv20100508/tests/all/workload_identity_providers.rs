@@ -49,6 +49,14 @@ const ALREADY_EXISTS_STATUS: u16 = 409;
 const INVALID_INPUT_CODE: &str = "InvalidInput";
 const INVALID_INPUT_STATUS: u16 = 400;
 
+/// The code and status IAM refuses a value it will not accept with, for a rule its model
+/// states in a member's documentation rather than as an error shape: the query protocols' own
+/// validation code, which this service states for every input refusal it takes itself
+/// (`src/service.rs`, and `crate::scaffolded::Scaffolded::validation_error` for a rule a
+/// handler enforces).
+const VALUE_REFUSAL_CODE: &str = "ValidationError";
+const VALUE_REFUSAL_STATUS: u16 = 400;
+
 /// The same pair for `NoSuchEntityException` (`code: NoSuchEntity, httpResponseCode: 404`).
 const NO_SUCH_ENTITY_CODE: &str = "NoSuchEntity";
 const NO_SUCH_ENTITY_STATUS: u16 = 404;
@@ -568,8 +576,11 @@ async fn a_domain_another_provider_claims_is_refused() {
 // ---------------------------------------------------------------------------
 
 /// RULE: `WorkloadIdentityDomain` "is required when Scheme is SPIFFE … Do not include it when
-/// Scheme is NONE", so each scheme admits exactly one shape and the other is refused
-/// `InvalidInput` with nothing written.
+/// Scheme is NONE", so each scheme admits exactly one shape and the other is refused as a
+/// value IAM will not accept — HTTP 400 under the validation code every such refusal carries,
+/// never under the modelled `InvalidInput` — with nothing written. The SENTENCE each
+/// combination is refused with is pinned by
+/// `tests/all/workload_identity_provider_refusal_wording.rs`.
 #[tokio::test]
 async fn a_scheme_admits_only_its_own_domain_shape() {
     let (router, _engine) = router_at("https://emulator.test:8443");
@@ -603,13 +614,13 @@ async fn a_scheme_admits_only_its_own_domain_shape() {
             continue;
         }
         assert_eq!(
-            status, INVALID_INPUT_STATUS,
-            "case {case:?}: expected HTTP {INVALID_INPUT_STATUS}, got {status} with body {body}"
+            status, VALUE_REFUSAL_STATUS,
+            "case {case:?}: expected HTTP {VALUE_REFUSAL_STATUS}, got {status} with body {body}"
         );
         assert_eq!(
             error_code(&body),
-            INVALID_INPUT_CODE,
-            "case {case:?}: expected the code {INVALID_INPUT_CODE:?}, got {body}"
+            VALUE_REFUSAL_CODE,
+            "case {case:?}: expected the code {VALUE_REFUSAL_CODE:?}, got {body}"
         );
         // Nothing was written for a refused create.
         let arn = expected_arn(account_id(), &name);

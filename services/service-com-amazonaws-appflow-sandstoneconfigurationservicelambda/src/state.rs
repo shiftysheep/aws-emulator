@@ -767,6 +767,15 @@ impl Flow {
     /// still in progress, which it is. `None` is a run whose work this emulator could not
     /// perform at all; such a run ends in the service's modelled failure state.
     ///
+    /// How long the run stays in progress from here is [`EXECUTION_SETTLES_AFTER`] plus the
+    /// time the transfer itself took. AppFlow reports a run as `InProgress` for as long as
+    /// its transfer is being made, and a transfer of a large record set takes a while; this
+    /// emulator makes the transfer inside the call that started the run, so a client that
+    /// goes on to make another call of its own would otherwise find a run of a large source
+    /// already finished while a run of a small one was still going. Counting the work's own
+    /// duration into the window makes the sequence a client observes — the run in progress,
+    /// then its terminal status — the same whatever the source held.
+    ///
     /// A run whose cancellation has already started keeps the instant that cancellation
     /// set, so finishing the work cannot postpone it.
     pub fn attach_run_outcome(
@@ -784,7 +793,10 @@ impl Flow {
         };
         execution.outcome = outcome;
         if execution.execution_status == ExecutionStatus::InProgress {
-            execution.settles_at = Some(now + EXECUTION_SETTLES_AFTER);
+            let transferring = now
+                .duration_since(execution.started_at)
+                .unwrap_or_default();
+            execution.settles_at = Some(now + EXECUTION_SETTLES_AFTER + transferring);
         }
     }
     /// The run a repeated `StartFlow` token already recorded, if any.
@@ -1017,7 +1029,7 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// should unregister the connector, even if it is currently in use in one or more connector
     /// profiles" — so the unforced unregister of a connector a profile is still an instance of
     /// is refused with the profile it would have broken. Read the way the profile's own in-use
-    /// question is ([`Self::flow_using_connector_profile`]).
+    /// question is ([`Self::flows_using_connector_profile`]).
     pub fn connector_profile_using_connector(&self, connector_label: &str) -> Option<&str> {
         self.connector_profiles
             .values()
@@ -1025,18 +1037,19 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
             .map(|profile| profile.connector_profile_name.as_str())
     }
 
-    /// The flow of this account that USES the connector profile `connector_profile_name`
-    /// names, if any: the first one whose definition names it as its source or as one of its
-    /// destinations.
+    /// The flows of this account that USE the connector profile `connector_profile_name`
+    /// names, in the order the store holds them: every one whose definition names it as its
+    /// source or as one of its destinations.
     ///
     /// What `DeleteConnectorProfile`'s `forceDelete` is about — "indicates whether Amazon
     /// AppFlow should delete the profile, even if it is currently in use in one or more flows"
-    /// — so the unforced delete of a profile a flow still names is refused with the flow it
-    /// would have broken.
-    pub fn flow_using_connector_profile(&self, connector_profile_name: &str) -> Option<&str> {
+    /// — so the unforced delete of a profile a flow still names is refused with the flows it
+    /// would have broken, which is what the refusal lists for the caller
+    /// ([`connector_profile_is_in_use`]).
+    pub fn flows_using_connector_profile(&self, connector_profile_name: &str) -> Vec<&str> {
         self.flows
             .values()
-            .find(|flow| {
+            .filter(|flow| {
                 ::std::iter::once(flow.source_flow_config.connector_profile_name.as_deref())
                     .chain(
                         flow.destination_flow_config_list
@@ -1047,6 +1060,7 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
                     .any(|named| named == connector_profile_name)
             })
             .map(|flow| flow.flow_name.as_str())
+            .collect()
     }
 
     /// The connector profile a flow definition names that this account does NOT hold, in
@@ -1430,6 +1444,43 @@ pub const DEFAULT_CONNECTOR_PAGE_SIZE: usize = 20;
 /// The `connectorType` of a connector a caller registered themselves, rather than one
 /// AppFlow vends (`smithy_query(query="shape", shape="ConnectorType")`).
 pub const CONNECTOR_TYPE_CUSTOM: &str = "CustomConnector";
+
+/// The token AppFlow EMITS for [`CONNECTOR_TYPE_CUSTOM`] in a `ConnectorConfiguration`: the
+/// upper-case spelling of that family, which is also the spelling AppFlow's own inputs name it
+/// by ("The connector type, such as CUSTOMCONNECTOR, Saleforce, Marketo. Please choose
+/// CUSTOMCONNECTOR for Lambda based custom connectors", `smithy_query(query="doc",
+/// shape="DescribeConnectorRequest", member="connectorType")`; the label is "[o]nly needed if
+/// calling for CUSTOMCONNECTOR connector type").
+///
+/// Recorded behaviour, and the ONE `ConnectorType` a configuration emits under a token that is
+/// not the value the enum declares ([`configuration_connector_type`] is where that difference
+/// is applied): a client that reads a connector's type out of a configuration and names it in
+/// the next call is reading this token.
+pub const CONNECTOR_TYPE_CUSTOM_TOKEN: &str = "CUSTOMCONNECTOR";
+
+/// The token a `ConnectorConfiguration` states `connector_type` under: the type itself for every
+/// connector AppFlow vends, and the upper-case token for the custom-connector family
+/// ([`CONNECTOR_TYPE_CUSTOM_TOKEN`]).
+///
+/// Scoped to that ONE member, because AppFlow spells the custom-connector family differently in
+/// each of the three places it reaches the wire, and each is recorded:
+///
+/// * `ConnectorConfiguration$connectorType`, the connector's own type as a READ of it projects
+///   it — the token, which is what this answers;
+/// * `ConnectorDetail$connectorType`, the same connector's type as a LISTING of the account's
+///   registrations reports it (`ListConnectors`, `DescribeConnectors`) — the value the enum
+///   declares, so a listing reports the detail as the store holds it and nothing here touches
+///   it;
+/// * a published LIST of connector types (`supportedDestinationConnectors`) — also the value the
+///   enum declares, which is [`published_connector_token`]'s own question and disagrees with
+///   this one on this very family.
+#[must_use]
+pub fn configuration_connector_type(connector_type: &str) -> &str {
+    if connector_type == CONNECTOR_TYPE_CUSTOM {
+        return CONNECTOR_TYPE_CUSTOM_TOKEN;
+    }
+    connector_type
+}
 
 /// The connection mode a registered connector declares when a flow may READ from it.
 ///
@@ -1959,6 +2010,9 @@ fn with_derived_members(mut configuration: ConnectorConfiguration) -> ConnectorC
 /// The PROVISIONING of the connector is reported as the registration stated it: the
 /// configuration naming the Lambda the connector is deployed as, which is part of what the
 /// caller registered and so part of what a read of the registration reports.
+///
+/// The TYPE is reported as a configuration states it rather than as the store holds it
+/// ([`configuration_connector_type`]), the one difference between the two.
 pub fn registered_connector_configuration(
     registration: &ConnectorRegistration,
     region: &str,
@@ -1974,7 +2028,10 @@ pub fn registered_connector_configuration(
     let can_use_as_destination = declares(CONNECTOR_MODE_DESTINATION);
 
     with_derived_members(ConnectorConfiguration {
-        connector_type: detail.connector_type.clone(),
+        connector_type: detail
+            .connector_type
+            .as_deref()
+            .map(|connector_type| configuration_connector_type(connector_type).to_string()),
         connector_label: detail.connector_label.clone(),
         connector_name: detail.connector_name.clone(),
         connector_description: detail.connector_description.clone(),

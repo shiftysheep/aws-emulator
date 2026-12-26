@@ -21,9 +21,9 @@
 //! What a file system HOLDS — the POSIX tree a client that mounted it reads and writes, and
 //! the write-through that makes every file in it an object of the backing bucket — lives in
 //! [`file_data`], and the mount itself (the client programs a machine inside the VPC mounts
-//! the file system with) in [`nfs_data_plane`]. Which of those endpoints a client is handed
-//! when it asks to mount — the set a mount session is issued over — is in
-//! [`mount_sessions`].
+//! the file system with) in [`nfs_data_plane`]. The endpoints the SERVICE provisioned for a
+//! file system — the set a mount session is issued over, and the addresses a client mounts it
+//! at — are in [`mount_sessions`].
 
 mod ec2_network;
 mod file_data;
@@ -178,6 +178,14 @@ pub struct FileSystem {
     /// the record and is released with it. `None` until the first
     /// `PutSynchronizationConfiguration` creates it.
     pub synchronization: Option<SynchronizationConfiguration>,
+    /// The endpoints the SERVICE provisioned for this file system — where a client can
+    /// mount it, which is the set every mount session is issued over ([`mount_sessions`]).
+    ///
+    /// Empty while the file system is still being configured: the endpoints are
+    /// provisioned as the lifecycle brings it to [`STATUS_AVAILABLE`]
+    /// ([`ComAmazonawsS3filesS3filesState::settle`]), which is what "the file system is
+    /// available for use" promises.
+    pub mount_endpoints: Vec<MountEndpoint>,
     /// Creation order, so a listing paginates deterministically.
     pub sequence: u64,
 }
@@ -335,6 +343,10 @@ pub struct ComAmazonawsS3filesS3filesState {
     /// The keys of [`Self::client_tokens`] in the order they were first recorded, so
     /// the oldest is the one evicted at [`MAX_REMEMBERED_CLIENT_TOKENS`].
     client_token_order: VecDeque<String>,
+    /// How many mount endpoints this store has provisioned. It is what the address of the
+    /// next one is taken from, so no two endpoints are given the same address
+    /// ([`mount_sessions`]).
+    provisioned_mount_endpoints: u32,
 }
 
 impl ComAmazonawsS3filesS3filesState {
@@ -386,13 +398,39 @@ impl ComAmazonawsS3filesS3filesState {
     /// Called at the top of each handler — including the reporting ones, which may
     /// write nothing else: the change was due at this instant whether or not anybody
     /// called.
+    ///
+    /// A file system reaching [`STATUS_AVAILABLE`] is provisioned with the endpoints it
+    /// can be mounted at as part of that transition ([`mount_sessions`]), because that is
+    /// what makes it usable — so the endpoints exist for every file system this store
+    /// reports available, whatever else the caller has created.
     pub fn settle(&mut self, now: SystemTime) {
-        for file_system in self.file_systems.values_mut() {
-            settle_status(
-                &mut file_system.status,
-                file_system.available_due_at,
-                now,
-            );
+        // The file systems this instant owes `available`, taken first so the endpoints
+        // each one is provisioned with can be allocated from the store itself.
+        let settling: Vec<(String, String)> = self
+            .file_systems
+            .values()
+            .filter(|file_system| {
+                file_system.status == STATUS_CREATING && now >= file_system.available_due_at
+            })
+            .map(|file_system| {
+                (
+                    file_system.file_system_id.clone(),
+                    // The Region the file system was created in, which its own ARN names:
+                    // its endpoints stand in the zones of that Region.
+                    ::service_common::arn::region_of(&file_system.file_system_arn, ARN_SERVICE)
+                        .unwrap_or(DEFAULT_REGION)
+                        .to_string(),
+                )
+            })
+            .collect();
+        for (file_system_id, region) in settling {
+            let endpoints = self.provision_mount_endpoints(&region);
+            if let Some(file_system) = self.file_systems.get_mut(&file_system_id) {
+                file_system.status = STATUS_AVAILABLE.to_string();
+                if file_system.mount_endpoints.is_empty() {
+                    file_system.mount_endpoints = endpoints;
+                }
+            }
         }
         for access_point in self.access_points.values_mut() {
             settle_status(

@@ -17,6 +17,8 @@
 //! "exactly one record per state-changing call" hold on every path out of a handler —
 //! the early returns and the ones `?` takes included.
 
+use crate::ops::types::InternalServerException;
+
 /// The target every audit record this service emits carries.
 pub const AUDIT_TARGET: &str = "emulator::audit";
 
@@ -29,11 +31,19 @@ pub const AUDIT_TARGET: &str = "emulator::audit";
 ///
 /// Also what a record carries for a handler that returned without naming an outcome,
 /// because the only paths that do are the refusals: an ATTEMPTED change is recorded like
-/// any other, so a refused call is attributable too.
+/// any other, so a refused call is attributable too. What holds that premise up is that
+/// a handler cannot word a server error of this service without attributing it — every
+/// one of them is worded by [`AuditedCall::store_unavailable`] or
+/// [`AuditedCall::failed_to_serve`], each of which names its own outcome.
 pub const OUTCOME_REFUSED: &str = "refused";
 
 /// The outcome of a call that could not reach this service's store at all.
 pub const OUTCOME_UNAVAILABLE: &str = "unavailable";
+
+/// The outcome of a call this service FAILED to serve for any other reason: the answer
+/// is a server error, so the emulator could not do what was asked rather than the change
+/// having been refused.
+pub const OUTCOME_FAILED: &str = "failed";
 
 /// `CreateEmailContact` minted a contact.
 pub const OUTCOME_CREATED: &str = "created";
@@ -103,6 +113,28 @@ impl AuditedCall {
     pub fn removed_associations(&mut self, count: usize) {
         self.associations_removed = count;
     }
+
+    /// The modelled server error for a call that could not reach this service's store at
+    /// all, worded `why` and attributed [`OUTCOME_UNAVAILABLE`].
+    pub fn store_unavailable(&mut self, why: &str) -> InternalServerException {
+        self.ended(OUTCOME_UNAVAILABLE);
+        InternalServerException {
+            message: why.to_string(),
+        }
+    }
+
+    /// The modelled server error for a call this service could not serve for any other
+    /// reason, worded `why` and attributed [`OUTCOME_FAILED`].
+    ///
+    /// Wording the error and attributing it are ONE step on purpose: a server error is
+    /// the emulator failing, not a refusal, so no exit that answers one can leave the
+    /// outcome at the [`OUTCOME_REFUSED`] fallback.
+    pub fn failed_to_serve(&mut self, why: &str) -> InternalServerException {
+        self.ended(OUTCOME_FAILED);
+        InternalServerException {
+            message: why.to_string(),
+        }
+    }
 }
 
 impl Drop for AuditedCall {
@@ -118,5 +150,115 @@ impl Drop for AuditedCall {
             associations_removed = self.associations_removed,
             "state-changing operation"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The request metadata an opened record is built from. The identity is not what
+    /// these cases are about, so the request presents no credential scope.
+    fn parts() -> ::http::request::Parts {
+        ::http::Request::builder()
+            .method("POST")
+            .uri("/emailcontacts")
+            .body(())
+            .expect("a well-formed request")
+            .into_parts()
+            .0
+    }
+
+    /// The outcome a record carries once a call ended the way `end` ends it.
+    fn attributed(end: impl FnOnce(&mut AuditedCall)) -> &'static str {
+        let parts = parts();
+        let mut audited = AuditedCall::attempt("SendActivationCode", &parts);
+        end(&mut audited);
+        audited.outcome
+    }
+
+    /// RULE: the outcome a record carries says how the call ended, and a call that ended
+    /// in a SERVER ERROR is attributed as the fault it is — never as the refusal the
+    /// fallback stands for.
+    ///
+    /// The rows span what the rule generalises over: a handler that named nothing, each
+    /// way a server error can end a call, and the successes beside them.
+    #[test]
+    fn a_server_error_is_never_attributed_as_a_refusal() {
+        /// How a call ended, applied to the record it is attributed on.
+        type Ending = Box<dyn FnOnce(&mut AuditedCall)>;
+
+        // (case, how the call ended, the outcome the record carries)
+        let rows: Vec<(&str, Ending, &str)> = vec![
+            (
+                "a handler that returned without naming an outcome",
+                Box::new(|_: &mut AuditedCall| {}),
+                OUTCOME_REFUSED,
+            ),
+            (
+                "a store the call could not reach",
+                Box::new(|audited: &mut AuditedCall| {
+                    let _ = audited.store_unavailable("the email contact store is unavailable");
+                }),
+                OUTCOME_UNAVAILABLE,
+            ),
+            (
+                "a value the call could not draw",
+                Box::new(|audited: &mut AuditedCall| {
+                    let _ = audited.failed_to_serve("the activation code could not be generated");
+                }),
+                OUTCOME_FAILED,
+            ),
+            (
+                "a code this call persisted",
+                Box::new(|audited: &mut AuditedCall| audited.ended(OUTCOME_CODE_ISSUED)),
+                OUTCOME_CODE_ISSUED,
+            ),
+            (
+                "a contact this call minted",
+                Box::new(|audited: &mut AuditedCall| audited.ended(OUTCOME_CREATED)),
+                OUTCOME_CREATED,
+            ),
+        ];
+
+        for (case, end, expected) in rows {
+            let outcome = attributed(end);
+            assert_eq!(
+                outcome, expected,
+                "case {case:?}: expected the outcome {expected:?}, got {outcome:?}"
+            );
+        }
+    }
+
+    /// RULE: a server error this service answers is worded by the same call that
+    /// attributes it, so the sentence the caller reads is the one the handler stated —
+    /// whichever of the two faults it was.
+    #[test]
+    fn a_server_error_is_worded_with_the_reason_it_was_handed() {
+        let parts = parts();
+        for (case, why) in [
+            (
+                "an unreachable store",
+                "the email contact store is unavailable",
+            ),
+            (
+                "a code that could not be drawn",
+                "the activation code could not be generated",
+            ),
+        ] {
+            let mut audited = AuditedCall::attempt("SendActivationCode", &parts);
+            let unavailable = audited.store_unavailable(why);
+            assert_eq!(
+                unavailable.message, why,
+                "case {case:?}: expected the message {why:?}, got {:?}",
+                unavailable.message
+            );
+            let failed = audited.failed_to_serve(why);
+            assert_eq!(
+                failed.message, why,
+                "case {case:?}: expected the message {why:?}, got {:?}",
+                failed.message
+            );
+        }
     }
 }

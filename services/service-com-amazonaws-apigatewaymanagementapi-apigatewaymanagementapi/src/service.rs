@@ -319,11 +319,11 @@ fn oversized_payload_response() -> aws_smithy_runtime_api::http::Response {
 /// (`smithy_query(query="shape", shape="PayloadTooLargeException")`, `@httpError(413)`).
 const PAYLOAD_TOO_LARGE_STATUS: u16 = 413;
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             engine,

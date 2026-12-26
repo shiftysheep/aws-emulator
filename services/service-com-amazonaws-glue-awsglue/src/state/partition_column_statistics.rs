@@ -111,10 +111,11 @@ pub enum PartitionStatisticsRefusal {
 }
 
 impl PartitionStatisticsRefusal {
-    /// This refusal's wording, which is the one the single-partition surfaces answer the same
-    /// verdict with ([`PartitionDeleteRefusal::message`]): the statistics of a partition are
-    /// addressed through the partition itself, so a call that cannot resolve it says what a
-    /// call that cannot resolve it for any other reason says.
+    /// This refusal's wording, which is the one a partition READ answers the same verdict with
+    /// ([`messages::PARTITION_NOT_FOUND`]): the statistics of a partition are addressed
+    /// through the partition itself, so a call that cannot resolve it says what a read that
+    /// cannot resolve it says. A DELETE of a partition words that absence its own way
+    /// ([`messages::PARTITION_NOT_FOUND_ON_DELETE`]).
     #[must_use]
     pub fn message(self) -> String {
         match self {

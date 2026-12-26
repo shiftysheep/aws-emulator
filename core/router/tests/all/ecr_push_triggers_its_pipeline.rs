@@ -415,6 +415,57 @@ impl Emulator {
         self.cp_ok(case, "CreatePipeline", &json!({ "pipeline": declaration }));
     }
 
+    /// Create a pipeline whose Amazon ECR source action sources `repository` at `tag` and
+    /// whose second stage is a MANUAL APPROVAL: the shape a client puts in front of a
+    /// release, and the one that leaves every execution it starts parked on the approval
+    /// instead of running on to a terminal status.
+    fn approval_gated_pipeline(
+        &self,
+        case: &str,
+        name: &str,
+        role: &str,
+        bucket: &str,
+        repository: &str,
+        tag: &str,
+    ) {
+        let declaration = json!({
+            "name": name,
+            "roleArn": role,
+            "artifactStore": { "type": "S3", "location": bucket },
+            "stages": [
+                {
+                    "name": "Source",
+                    "actions": [{
+                        "name": "Image",
+                        "actionTypeId": {
+                            "category": "Source",
+                            "owner": "AWS",
+                            "provider": "ECR",
+                            "version": "1",
+                        },
+                        "configuration": { "RepositoryName": repository, "ImageTag": tag },
+                        "outputArtifacts": [{ "name": "ImageArt" }],
+                        "runOrder": 1,
+                    }],
+                },
+                {
+                    "name": "Approve",
+                    "actions": [{
+                        "name": "Release",
+                        "actionTypeId": {
+                            "category": "Approval",
+                            "owner": "AWS",
+                            "provider": "Manual",
+                            "version": "1",
+                        },
+                        "runOrder": 1,
+                    }],
+                },
+            ],
+        });
+        self.cp_ok(case, "CreatePipeline", &json!({ "pipeline": declaration }));
+    }
+
     /// Put a rule matching a push of `tag` to `repository` on the default bus, with
     /// `pipeline_arn` as its target under `role_arn`, and answer the rule's own ARN.
     fn rule_for_push(
@@ -1308,6 +1359,169 @@ fn each_execution_reports_the_mechanism_that_started_it() {
             emulator.drained(row, pipeline);
             baseline = emulator.execution_ids(row, pipeline);
         }
+    });
+}
+
+/// The revision the execution reports FIRST in `PipelineExecution$artifactRevisions` — the
+/// entry a client reads when the execution has exactly one source action, without naming the
+/// artifact.
+fn first_artifact_revision(execution: &Value) -> Option<String> {
+    execution["artifactRevisions"]
+        .as_array()?
+        .first()?["revisionId"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// A rule whose pattern pins `detail.image-tag` admits ONLY that tag's push: a push carrying
+/// it starts exactly one execution of the pipeline the rule targets — even where that
+/// pipeline's stage after the source is a manual approval, so the execution it starts is
+/// parked rather than run to a terminal status — and that execution reports the pushed
+/// image's digest as the revision of the artifact its Amazon ECR source action produced. A
+/// push of ANY other tag to the same repository starts nothing.
+///
+/// A SECOND rule, pinning the same tag on the same repository and targeting the same
+/// pipeline under a role allowing only another service's action, stands beside the admitting
+/// one throughout: so each admitted push is a positive control for the rule whose role
+/// carries `codepipeline:StartPipelineExecution` and, by starting exactly ONE execution, a
+/// negative one for the rule whose role does not — the grant is decided per TARGET, and a
+/// powerless target adds no second execution of a pipeline the granted target does start.
+///
+/// The rows differ along the tag the push carries against the tag both rules pin: the tag
+/// itself, a tag sharing none of it, one the pinned tag is a prefix of, one ending in the
+/// pinned tag, and the pinned tag again with other manifest bytes (so a second admission is
+/// not the first one re-reported).
+#[test]
+fn a_tag_filtered_rule_admits_only_that_tags_push_onto_an_approval_gated_pipeline() {
+    on_a_sized_thread(|| {
+        let emulator = Emulator::new();
+        let case = "a tag-filtered release rule";
+        let repository = "ecr-releases";
+        let tag = "prod-release";
+        let bucket = "ecr-release-artifacts";
+        let pipeline = "ecr-release";
+
+        emulator.bucket(bucket);
+        emulator.ecr_ok(
+            case,
+            "CreateRepository",
+            &json!({ "repositoryName": repository }),
+        );
+        let pipeline_role = emulator.role("ecr-release-pipeline-role", PIPELINE_TRUST);
+        emulator.approval_gated_pipeline(
+            case,
+            pipeline,
+            &pipeline_role,
+            bucket,
+            repository,
+            tag,
+        );
+
+        // `CreatePipeline` starts an execution of its own. The approval stage parks whatever
+        // reaches it, so there is nothing to drain here: the baseline is taken once that
+        // execution has registered, and every row below is measured against it.
+        let initial = settle(case, "the execution creating the pipeline starts", || {
+            let ids = emulator.execution_ids(case, pipeline);
+            if ids.is_empty() {
+                Err("no execution of the pipeline yet".to_string())
+            } else {
+                Ok(ids)
+            }
+        });
+
+        let granting = emulator.role("ecr-release-events-granting", EVENTS_TRUST);
+        emulator.allow(
+            "ecr-release-events-granting",
+            "codepipeline:StartPipelineExecution",
+            &pipeline_arn(pipeline),
+        );
+        // The same trust, so EventBridge may assume this role too — and a grant of another
+        // service's action instead of the one a pipeline target's invocation performs.
+        let withholding = emulator.role("ecr-release-events-withholding", EVENTS_TRUST);
+        emulator.allow("ecr-release-events-withholding", "sqs:GetQueueAttributes", "*");
+
+        emulator.rule_for_push(
+            case,
+            "ecr-release-granted-rule",
+            repository,
+            tag,
+            &pipeline_arn(pipeline),
+            &granting,
+        );
+        emulator.rule_for_push(
+            case,
+            "ecr-release-withheld-rule",
+            repository,
+            tag,
+            &pipeline_arn(pipeline),
+            &withholding,
+        );
+
+        // (case, the tag the push carries, whether the rules' `image-tag` filter names it)
+        let rows: [(&str, &str, bool); 5] = [
+            ("a tag sharing nothing with the pinned one", "dev-build", false),
+            ("the pinned tag", tag, true),
+            ("a tag the pinned one is a prefix of", "prod-release-candidate", false),
+            ("a tag ending in the pinned one", "staging-prod-release", false),
+            ("the pinned tag again, with other bytes", tag, true),
+        ];
+
+        let mut baseline = initial;
+        let mut admitted = 0usize;
+        for (index, (row, pushed_tag, matched)) in rows.into_iter().enumerate() {
+            let manifest = manifest_of(&format!("{row}-{index}"));
+            let digest = emulator.push(row, repository, &manifest, pushed_tag);
+            assert_eq!(
+                digest,
+                manifest_digest(&manifest),
+                "case {row:?}: the registry must store the manifest under the digest of its \
+                 own bytes, got {digest}"
+            );
+
+            if !matched {
+                nothing_started(
+                    &emulator,
+                    row,
+                    pipeline,
+                    &baseline,
+                    "a push whose tag the rules' image-tag filter does not name",
+                );
+                continue;
+            }
+
+            let started = emulator.started_execution(row, pipeline, &baseline);
+            admitted += 1;
+            let execution = emulator.execution(row, pipeline, &started);
+            assert_eq!(
+                first_artifact_revision(&execution).as_deref(),
+                Some(digest.as_str()),
+                "case {row:?}: the admitted execution must report the digest the push stored \
+                 ({digest}) as the revision it runs, got {execution}"
+            );
+            let summary = emulator.execution_summary(row, pipeline, &started);
+            assert_eq!(
+                source_revision(&summary).as_deref(),
+                Some(digest.as_str()),
+                "case {row:?}: the Source action's source revision must be the digest the push \
+                 stored ({digest}), got {summary}"
+            );
+            // Two rules match this push and only one target's role allows the invocation, so
+            // the admission is ONE execution: a second would be the powerless target's.
+            let ids = emulator.execution_ids(row, pipeline);
+            let new: BTreeSet<String> = ids.difference(&baseline).cloned().collect();
+            assert_eq!(
+                new.len(),
+                1,
+                "case {row:?}: only the target whose role allows the start may add an \
+                 execution, so the push must add exactly one, got {new:?}"
+            );
+            baseline = ids;
+        }
+        assert_eq!(
+            admitted, 2,
+            "case {case:?}: both pushes of the pinned tag must have been admitted, got \
+             {admitted}"
+        );
     });
 }
 

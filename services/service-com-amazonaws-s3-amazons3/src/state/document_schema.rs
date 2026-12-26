@@ -52,13 +52,23 @@ impl DocumentSchema {
     /// The element this schema declares under `parent` — or as the ROOT, for a `parent` of
     /// `None` — whose name is `element`, or `None` for a name the schema does not declare
     /// there.
-    fn declared(&self, parent: Option<&str>, element: &[u8]) -> Option<&'static str> {
+    fn declared(
+        &self,
+        parent: Option<&str>,
+        element: &[u8],
+        root_name: RootName,
+    ) -> Option<&'static str> {
         let declared: &[&'static str] = match parent {
             // The root element of the document: the container the payload IS, which is this
             // schema's first row.
-            None => match self.root() {
-                Some(root) => return (root.as_bytes() == element).then_some(root),
-                None => &[],
+            None => match (self.root(), root_name) {
+                (Some(root), RootName::Published) => {
+                    return (root.as_bytes() == element).then_some(root)
+                }
+                // The container the payload IS, under whatever name the document spelled it:
+                // what it DECLARES is this schema's first row either way.
+                (Some(root), RootName::AsSpelled) => return Some(root),
+                (None, _) => &[],
             },
             Some(parent) => self
                 .elements
@@ -132,6 +142,19 @@ pub enum DocumentFault {
     },
 }
 
+/// Whether the NAME a document spelled its root element with is part of what the schema
+/// publishes for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootName {
+    /// It is: the payload IS the container this schema's first row declares, so a body whose
+    /// root names another container of this API does not validate.
+    Published,
+    /// It is not: the body is read as the container this schema declares whatever the document
+    /// called it, and what is judged is the CONTENTS. Recorded behaviour for a payload a client
+    /// spells its container's name freely.
+    AsSpelled,
+}
+
 /// Why `document` — the XML a request carried as its payload — does not validate against
 /// `schema`, or `None` when it does.
 ///
@@ -157,6 +180,31 @@ pub enum DocumentFault {
 /// service names one; a container's missing child is noticed where that container closes.
 #[must_use]
 pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<DocumentFault> {
+    document_fault_of(schema, document, RootName::Published)
+}
+
+/// [`document_fault`] for a payload whose container's own NAME the published schema does not
+/// state: the CONTENTS are judged exactly as that walk judges them, and the root element is read
+/// as the container the schema declares whatever the document spelled it.
+///
+/// Recorded behaviour decides which walk a document gets: a body whose root names another
+/// container is a document that does not validate for most payloads of this service, and for a
+/// payload S3 reads under any container name it is this one.
+#[must_use]
+pub fn document_contents_fault(
+    schema: &DocumentSchema,
+    document: &[u8],
+) -> Option<DocumentFault> {
+    document_fault_of(schema, document, RootName::AsSpelled)
+}
+
+/// The ONE walk behind [`document_fault`] and [`document_contents_fault`], which differ only in
+/// whether the root element's NAME is judged ([`RootName`]).
+fn document_fault_of(
+    schema: &DocumentSchema,
+    document: &[u8],
+    root_name: RootName,
+) -> Option<DocumentFault> {
     let mut reader = ::quick_xml::Reader::from_reader(document);
     // The trail of element names from the root down to the element being read, each with the
     // children the schema still owes inside it and the ones it has already named.
@@ -173,7 +221,8 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
         let parent = open.last().map(|open| open.element);
         match event {
             ::quick_xml::events::Event::Start(start) => {
-                let Some(element) = schema.declared(parent, start.name().as_ref()) else {
+                let Some(element) = schema.declared(parent, start.name().as_ref(), root_name)
+                else {
                     return Some(DocumentFault::Undeclared);
                 };
                 rooted = true;
@@ -190,7 +239,8 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
             // A self-closing element (`<Condition/>`) is an element with no children at all:
             // the name is judged the same way, and the children it owes are owed still.
             ::quick_xml::events::Event::Empty(start) => {
-                let Some(element) = schema.declared(parent, start.name().as_ref()) else {
+                let Some(element) = schema.declared(parent, start.name().as_ref(), root_name)
+                else {
                     return Some(DocumentFault::Undeclared);
                 };
                 if let Some(child) = schema.required_children(element).first() {
@@ -325,16 +375,64 @@ pub fn document_root_element(document: &[u8]) -> Option<String> {
     document_element_at(document, 0)
 }
 
-/// The element `document` names INSIDE its root, by the local name it spelled it with — the
-/// root's FIRST child — or `None` for a document that names none.
+/// The member a UNION payload's container states, by the local name the document spelled it
+/// with, or `None` for a container that states none.
 ///
-/// What a payload that is a UNION states: a union's set member is the one child element of its
-/// container, so this is the member the document names, read the same way and from the same
-/// walk as [`document_root_element`].
+/// A union carries EXACTLY ONE member, so the member a document states is the one child element
+/// of its container: a container naming two child elements states no union at all — the
+/// published schema reads nothing out of it — and neither does one naming none. The names are
+/// read off the BYTES, as [`document_root_element`] reads the container's own: a codec binds a
+/// payload by the schema it is reading, so an element that schema does not declare is gone by
+/// the time the input is built.
+///
+/// `None` as well for bytes no XML reader can walk. The walk is BOUNDED at
+/// [`MAX_DOCUMENT_ELEMENTS_TO_THE_NAMED_ELEMENT`] elements: a caller chooses how many elements
+/// its body holds, and a document that buries its container's children behind more than that
+/// many others states nothing this reading can report, which is the same answer as stating no
+/// member at all.
 #[must_use]
-pub fn document_root_child_element(document: &[u8]) -> Option<String> {
-    document_element_at(document, 1)
+pub fn document_union_member_element(document: &[u8]) -> Option<String> {
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    let mut open = 0usize;
+    let mut read = 0usize;
+    let mut member: Option<String> = None;
+    loop {
+        let (name, descends) = match reader.read_event() {
+            Ok(::quick_xml::events::Event::Eof) => return member,
+            Err(_) => return None,
+            Ok(::quick_xml::events::Event::End(_)) => {
+                open = open.saturating_sub(1);
+                continue;
+            }
+            Ok(::quick_xml::events::Event::Start(start)) => (
+                String::from_utf8_lossy(start.local_name().as_ref()).into_owned(),
+                true,
+            ),
+            Ok(::quick_xml::events::Event::Empty(empty)) => (
+                String::from_utf8_lossy(empty.local_name().as_ref()).into_owned(),
+                false,
+            ),
+            Ok(_) => continue,
+        };
+        if open == CONTAINER_CHILD_DEPTH {
+            if member.is_some() {
+                return None;
+            }
+            member = Some(name);
+        }
+        read += 1;
+        if read > MAX_DOCUMENT_ELEMENTS_TO_THE_NAMED_ELEMENT {
+            return None;
+        }
+        if descends {
+            open += 1;
+        }
+    }
 }
+
+/// How many containers are open at a child of the payload's own container: one, the container
+/// itself.
+const CONTAINER_CHILD_DEPTH: usize = 1;
 
 /// The element `document` names at `depth`, counting the root as depth zero: the first element
 /// the walk reaches with that many containers open.

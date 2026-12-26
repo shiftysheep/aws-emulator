@@ -151,11 +151,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     submitted_values: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Built from the SAME shared engine as the generated entry, and before it, so the
         // wrapped operations and the ones that entry holds reach one store.
         let submitted_values = submitted_values::operations(&engine);

@@ -151,19 +151,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut state = state.lock();
-        // Only this Region's endpoint can delete the detector it serves.
-        if state.detector_in(&region, &input.detector_id).is_none() {
+        // Only this Region's endpoint can delete the detector it serves. Dropping it
+        // drops everything it owns and the idempotency mappings that named it, and
+        // leaves the Region holding no detector until a create enables GuardDuty there
+        // again ([`crate::state::remove_detector_in`]).
+        if !state.remove_detector_in(&region, &input.detector_id) {
             return Err(crate::scaffolded::Scaffolded::invalid_input(
                 crate::state::not_owned_message(crate::state::DETECTOR_ID_MEMBER),
             ));
         }
-        // Dropping the detector drops the findings and filters it owns, which is the
-        // cascade GuardDuty performs.
-        state.detectors.remove(&input.detector_id);
-        // An idempotency token that pointed at the deleted detector must stop
-        // resolving, or a replayed `CreateDetector` would answer with a detector id
-        // that no longer exists.
-        state.forget_client_tokens_for(&input.detector_id);
 
         Ok(DeleteDetectorOutput {})
     }

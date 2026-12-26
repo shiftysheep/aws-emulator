@@ -970,6 +970,20 @@ fn submitted_components(
     submitted_array(object, "components")
 }
 
+/// The member a CycloneDX object carries its name/value properties at, named
+/// ONCE for the accessor that reads it ([`submitted_properties`]) and the writer
+/// that appends to it ([`append_array`]), so the member a value is refused for
+/// is the member the report writes at.
+const PROPERTIES_MEMBER: &str = "properties";
+
+/// The member a CycloneDX 1.5 `metadata.tools` carries its services at, named
+/// once for the same two sites as [`PROPERTIES_MEMBER`].
+const SERVICES_MEMBER: &str = "services";
+
+/// The member a CycloneDX document carries its vulnerability nodes at, named
+/// once for the same two sites as [`PROPERTIES_MEMBER`].
+const VULNERABILITIES_MEMBER: &str = "vulnerabilities";
+
 /// The `properties` array of a submitted object — a `components[]` entry's or
 /// the document's `metadata` — `None` when it carries none, or a refusal when
 /// the member is present and is not an array.
@@ -981,37 +995,47 @@ fn submitted_components(
 /// submitted, and left to fall through it would be REPLACED by an array holding
 /// the scan's own entries alone — a 200 response stating the caller sent
 /// something it did not. Both appending sites reach this rule through
-/// [`append_properties`], the one writer of the member, so neither restates
-/// what the member may hold.
+/// [`append_array`], the one writer of every member the report appends at, so
+/// neither restates what the member may hold.
 fn submitted_properties(
     object: &Map<String, Value>,
 ) -> Result<Option<&Vec<Value>>, ScanSbomError> {
-    submitted_array(object, "properties")
+    submitted_array(object, PROPERTIES_MEMBER)
 }
 
-/// APPEND `entries` to a submitted object's `properties`, keeping whatever the
-/// caller submitted there ahead of them.
+/// APPEND `entries` to the array a submitted object carries at `member`,
+/// keeping whatever the caller submitted there ahead of them.
 ///
-/// The one place the report WRITES this member, for both the sites it appends
+/// The one place the report WRITES an array member, for every site it appends
 /// at — a skipped component's own annotation
-/// ([`annotate_skipped_components`]) and the scan summary on the document's
-/// `metadata` ([`cyclonedx_report`]). The type decision is taken from
-/// [`submitted_properties`], so what the member may hold, and the refusal class
-/// and member name a value of another type is refused with, is stated ONCE for
-/// the sites that CHECK a submitted document and the sites that WRITE the
-/// report: an object stating no value — the member absent, or present as
-/// `null` — takes the appended entries as its first ones, and a value of
-/// another JSON type is refused rather than overwritten.
-fn append_properties(
+/// ([`annotate_skipped_components`]), and, on the document the scan answers
+/// ([`cyclonedx_report`]), the scan summary at the `metadata`'s `properties`,
+/// the scanning service at `metadata.tools.services` and the scan's findings at
+/// the document's own `vulnerabilities`. The type decision is taken from
+/// [`submitted_array`] — the accessor the sites that CHECK a submitted document
+/// read these very members through ([`submitted_properties`],
+/// [`submitted_services`], [`submitted_vulnerabilities`]) — so what a member
+/// may hold, and the refusal class and member name a value of another type is
+/// refused with, is stated ONCE for the sites that CHECK a submitted document
+/// and the sites that WRITE the report: an object stating no value — the member
+/// absent, or present as `null` — takes the appended entries as its first ones,
+/// and a value of another JSON type is refused rather than overwritten.
+///
+/// The written-back value is stated once too: the submitted entries first, in
+/// submitted order and unchanged, then the appended ones, as a JSON array.
+/// Every member the report appends at goes through HERE, so no sibling member
+/// can be seeded, ordered or written back by a rule of its own.
+fn append_array(
     object: &mut Map<String, Value>,
+    member: &'static str,
     entries: Vec<Value>,
 ) -> Result<(), ScanSbomError> {
-    let mut properties = match submitted_properties(object)? {
+    let mut values = match submitted_array(object, member)? {
         Some(existing) => existing.clone(),
         None => Vec::new(),
     };
-    properties.extend(entries);
-    object.insert("properties".to_string(), Value::Array(properties));
+    values.extend(entries);
+    object.insert(member.to_string(), Value::Array(values));
     Ok(())
 }
 
@@ -1145,9 +1169,10 @@ fn submitted_tools(metadata: &Map<String, Value>) -> Result<SubmittedTools<'_>, 
 /// names none, or a refusal when the member is present and is not an array.
 ///
 /// The scan appends ITSELF to this array, so the same rule as
-/// [`submitted_properties`] holds for it.
+/// [`submitted_properties`] holds for it, and the scan's own entry is appended
+/// through the one writer of every such member ([`append_array`]).
 fn submitted_services(tools: &Map<String, Value>) -> Result<Option<&Vec<Value>>, ScanSbomError> {
-    submitted_array(tools, "services")
+    submitted_array(tools, SERVICES_MEMBER)
 }
 
 /// The document-level `vulnerabilities` array a submitted document carries —
@@ -1164,7 +1189,7 @@ fn submitted_services(tools: &Map<String, Value>) -> Result<Option<&Vec<Value>>,
 fn submitted_vulnerabilities(
     document: &Map<String, Value>,
 ) -> Result<Option<&Vec<Value>>, ScanSbomError> {
-    submitted_array(document, "vulnerabilities")
+    submitted_array(document, VULNERABILITIES_MEMBER)
 }
 
 /// The string a submitted member carries, `None` when the object states none,
@@ -2763,8 +2788,8 @@ fn tool_component(object: &Map<String, Value>) -> Result<Value, ScanSbomError> {
 /// ([`submitted_properties`]), and is refused here too rather than overwritten,
 /// so the rule holds at the site that writes as well as at the site that
 /// checks. It holds here by DELEGATION rather than by restatement: the append
-/// goes through [`append_properties`], which takes the member's type decision
-/// from that same accessor. The walk is bounded exactly as the two resolution
+/// goes through [`append_array`], which takes the member's type decision from
+/// that same accessor. The walk is bounded exactly as the two resolution
 /// passes are: the tree it walks came from [`resolve_component_tree`], which
 /// refuses anything deeper.
 fn annotate_skipped_components(
@@ -2795,7 +2820,7 @@ fn annotate_skipped_components(
             // A component stating no `properties` takes the annotation as its
             // first one, and one carrying a value of another JSON type is
             // refused — both decided by the one rule that reads this member.
-            append_properties(object, vec![property])?;
+            append_array(object, PROPERTIES_MEMBER, vec![property])?;
         }
         if let Some(children) = object.get_mut("components") {
             annotate_skipped_components(children, skipped, depth + 1)?;
@@ -2921,39 +2946,45 @@ fn cyclonedx_report(
             object
         }
     };
-    let mut services = match submitted_services(&tools)? {
-        Some(existing) => existing.clone(),
-        None => Vec::new(),
-    };
-    services.push(scanner_service(stamp.scanner_version));
-    tools.insert("services".to_string(), Value::Array(services));
+    // The scanning service is APPENDED to whatever services the submitted
+    // `tools` already named, by the one writer every member the report appends
+    // at goes through.
+    append_array(
+        &mut tools,
+        SERVICES_MEMBER,
+        vec![scanner_service(stamp.scanner_version)],
+    )?;
     metadata.insert("tools".to_string(), Value::Object(tools));
 
     // And WHAT it found, as the namespaced scan summary, appended to the
     // document's own `metadata.properties` rather than replacing them.
-    append_properties(&mut metadata, summary.cyclonedx_properties())?;
+    append_array(
+        &mut metadata,
+        PROPERTIES_MEMBER,
+        summary.cyclonedx_properties(),
+    )?;
 
     report.insert("metadata".to_string(), Value::Object(metadata));
 
     // The scan's findings are APPENDED to whatever vulnerability nodes the
-    // submitted document already carried, exactly as the arrays above are: this
-    // is the member the report writes its own result at, and a report that
-    // replaced it would answer 200 while discarding every node the caller sent.
+    // submitted document already carried, through the same writer the arrays
+    // above are appended by: this is the member the report writes its own result
+    // at, and a report that replaced it would answer 200 while discarding every
+    // node the caller sent.
     //
     // Each appended node is named by the same mint the components were
     // ([`ReportRefs`]), so a node the submitted document already carries under
     // the ref this scan prefers keeps that ref and the appended one gets a ref
     // of its own: one ref names one element of the answered document.
-    let mut vulnerabilities = match submitted_vulnerabilities(&report)? {
-        Some(existing) => existing.clone(),
-        None => Vec::new(),
-    };
     let mut refs = parsed.refs.clone();
-    for finding in findings {
-        let bom_ref = refs.vulnerability(vulnerability_ref(finding));
-        vulnerabilities.push(cyclonedx_vulnerability(finding, &bom_ref, detail));
-    }
-    report.insert("vulnerabilities".to_string(), Value::Array(vulnerabilities));
+    let found: Vec<Value> = findings
+        .iter()
+        .map(|finding| {
+            let bom_ref = refs.vulnerability(vulnerability_ref(finding));
+            cyclonedx_vulnerability(finding, &bom_ref, detail)
+        })
+        .collect();
+    append_array(&mut report, VULNERABILITIES_MEMBER, found)?;
 
     Ok(Value::Object(report))
 }

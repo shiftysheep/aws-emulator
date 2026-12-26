@@ -55,6 +55,17 @@ const EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING: i32 = 64;
 const EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING: i32 =
     WHOLE_HOST_ENA_QUEUES_PER_INTERFACE;
 
+/// The ENA queues each interface of a VIRTUALIZED size of the 3rd generation Intel Xeon
+/// Scalable (Ice Lake) memory optimized host is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queues that host's adapter hands an
+/// interface of a guest it shares, which every published size of that family carries whatever
+/// its vCPUs.
+const ICE_LAKE_MEMORY_ENA_QUEUES_PER_INTERFACE: i32 = 16;
+
+/// And the count the BARE METAL size of that host is given: the queues of the whole adapter,
+/// which its guest drives with no hypervisor between them to hand out a share.
+const ICE_LAKE_MEMORY_WHOLE_HOST_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
 /// The published hardware facts of the five families' instance types, one row per type.
 pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // C8in — compute optimized built for the network, on the 8th generation Intel hardware at
@@ -640,7 +651,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // local PTP hardware clock is offered on this hardware generation. The cores of the
     // virtualized sizes sit on both of the host's processor sockets and are taken one per
     // socket, so those sizes publish the even counts alone while the bare metal one publishes
-    // every count, and that bare metal size is offered the legacy BIOS boot mode alone.
+    // every count, and that bare metal size is offered the legacy BIOS boot mode alone. Each
+    // interface of a virtualized size is given the
+    // [`ICE_LAKE_MEMORY_ENA_QUEUES_PER_INTERFACE`] its share of the host's adapter carries,
+    // while the bare metal size, whose guest drives that adapter with no hypervisor handing out
+    // its queues, is given the [`ICE_LAKE_MEMORY_WHOLE_HOST_ENA_QUEUES_PER_INTERFACE`] of the
+    // whole adapter.
     PublishedInstanceTypeFacts::of("x2idn.16xlarge")
         .memory_gib(1_024)
         .cores_in_steps_of(2)
@@ -648,6 +664,7 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(26)
         .instance_store(1, 1_900)
         .network_bandwidth(50.0, 50.0)
+        .ena_queues(ICE_LAKE_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .efa(0)
         .processor("Intel", 3.5)
         .auto_recovery(true)
@@ -660,6 +677,7 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(25)
         .instance_store(2, 1_425)
         .network_bandwidth(75.0, 75.0)
+        .ena_queues(ICE_LAKE_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .efa(0)
         .processor("Intel", 3.5)
         .auto_recovery(true)
@@ -672,6 +690,7 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(25)
         .instance_store(2, 1_900)
         .network_bandwidth(100.0, 100.0)
+        .ena_queues(ICE_LAKE_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .processor("Intel", 3.5)
         .auto_recovery(true)
@@ -683,6 +702,7 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(31)
         .instance_store(2, 1_900)
         .network_bandwidth(100.0, 100.0)
+        .ena_queues(ICE_LAKE_MEMORY_WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .processor("Intel", 3.5)
         .auto_recovery(true)

@@ -51,6 +51,10 @@ hex = { workspace = true }
 # member carrying it, rather than against a restatement of that character class by hand: the
 # pattern is the requirement, the value is per run.
 regex = "1.13"
+# Amazon Pinpoint, mounted BESIDE this service on one engine by the suites that pin the
+# endpoint register's hand-off to it: the application a `ResourceArn` addresses is Pinpoint's
+# resource, created and deleted through Pinpoint's own operations.
+service-com-amazonaws-pinpoint-pinpoint = { path = "../service-com-amazonaws-pinpoint-pinpoint" }
 
 [lints]
 workspace = true

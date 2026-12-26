@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDataProductRevisions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDataProductRevisions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDataProductRevisions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -132,6 +123,12 @@ impl From<ListDataProductRevisionsErrorModeled> for ListDataProductRevisionsErro
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range, and a
+/// value is clamped into it rather than trusted.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 50;
+
 /// The `ListDataProductRevisions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -168,18 +165,108 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDataProductRevisions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDataProductRevisionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDataProductRevisions"))
+        let _ = ctx;
+        use crate::state::{date_time, decode_page_token, encode_page_token, now_ms, ResourceKind};
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDataProductRevisionsErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is
+        // denied before any pagination token is decoded or any resource looked up,
+        // rather than reported as a miss or as invalid input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListDataProductRevisionsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // Resume strictly past the revision the previous page ended on. The listing runs
+        // from the newest revision down, so "past" is a LOWER number. A token this
+        // service never issued — anything that is not the encoding of a revision number —
+        // satisfies `PaginationToken`'s modelled length, so it is refused HERE, by the
+        // handler and after authorization, rather than by the validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                decode_page_token(token)
+                    .and_then(|key| key.parse::<u32>().ok())
+                    .ok_or_else(|| {
+                        ListDataProductRevisionsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE
+                                    .to_string(),
+                            },
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // "The data product ID must exist within the domain" (smithy_query query="doc"
+        // shape="ListDataProductRevisions"): the product is addressed INSIDE the domain,
+        // so a domain this store does not serve, and a product that domain does not hold,
+        // are each reported as a resource that cannot be found.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListDataProductRevisionsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        let product = domain.data_products.get(&input.identifier).ok_or_else(|| {
+            ListDataProductRevisionsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::DataProduct.not_found_message(),
+                },
+            )
+        })?;
+
+        // Newest revision first: the revisions are keyed by their number, so walking the
+        // map backwards is the product's history in reverse chronological order.
+        let matching = product
+            .revisions
+            .values()
+            .rev()
+            .filter(|revision| resume_after.is_none_or(|after| revision.revision < after));
+
+        let mut items: Vec<DataProductRevision> = Vec::new();
+        let mut next_token = None;
+        for revision in matching {
+            if items.len() == page_size {
+                // One more revision exists: hand back the cursor the caller resumes from.
+                next_token = items
+                    .last()
+                    .and_then(|last| last.revision.as_deref())
+                    .map(encode_page_token);
+                break;
+            }
+            items.push(DataProductRevision {
+                // A revision is addressed by the PRODUCT it belongs to plus its own
+                // number, so the identity members are read off the stored product.
+                domain_id: Some(product.domain_id.clone()),
+                id: Some(product.id.clone()),
+                revision: Some(revision.revision_string()),
+                // The principal and the instant THAT revision was recorded by, as the
+                // product read at that revision reports them.
+                created_by: Some(revision.created_by.clone()),
+                created_at: Some(date_time(revision.created_at_ms)),
+            });
+        }
+
+        Ok(ListDataProductRevisionsOutput { items, next_token })
     }
 }

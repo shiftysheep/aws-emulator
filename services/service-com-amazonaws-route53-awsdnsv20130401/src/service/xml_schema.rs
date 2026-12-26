@@ -20,7 +20,12 @@
 //! SET an element is enumerated over (`cvc-enumeration-valid`), the LENGTH bounds of
 //! its type (`cvc-minLength-valid` and `cvc-maxLength-valid`) and its type's PATTERN
 //! (`cvc-pattern-valid`), in the order a schema validator checks them — the length
-//! facets, then the pattern, then the enumeration. The fourth is the CONTENT MODEL
+//! facets, then the pattern, then the enumeration. The published value set of a TEXT element
+//! is stated as one of those PATTERNS, rather than as an enumeration, for the types evidenced
+//! here (see [`INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN`]) — which is a fact of each type
+//! rather than a rule about text: another text set this service is recorded holding to the
+//! parameter validation's own envelope is no element of this catalog at all. The fourth is
+//! the CONTENT MODEL
 //! of an element: how many children it admits, so a document carrying one child too
 //! many is content the model has no place for
 //! (`cvc-complex-type.2.4.d`), exactly as an element the schema does not declare at
@@ -185,6 +190,55 @@ const LATITUDE_PATTERN: &str = r"^[-+]?(90|[0-8]{0,1}[0-9](\.[0-9]{0,2})?)$";
 /// the same construction at the bound its own member publishes. A recording of
 /// a longitude violation is what would settle it.
 const LONGITUDE_PATTERN: &str = r"^[-+]?(180|1[0-7][0-9](\.[0-9]{0,2})?|[0-9]{1,2}(\.[0-9]{0,2})?)$";
+
+/// The schema pattern the status a health check reports on insufficient data is declared
+/// with, which is how this service's schema states the value SET of the TEXT elements
+/// below.
+///
+/// Each of these elements is declared with a type whose pattern alternates the values
+/// character class by character class rather than with an ENUMERATED type, so a value
+/// outside the set breaks the PATTERN facet (and a published value in another letter case
+/// satisfies it, which an enumeration would not admit). That is a fact of each type, read
+/// off this service's own violations, rather than a rule about every text element: a
+/// NUMERIC element's set is the enumeration itself, which is why `RequestInterval` sits in
+/// [`ENUMERATED_ELEMENTS`] above, and a text element this service is recorded holding to
+/// the parameter validation's envelope belongs in neither catalog.
+///
+/// This is the expression the service's own violation quotes, recorded for this member;
+/// its branches are the values the model declares for the shape
+/// (`smithy_query(query="shape",shape="InsufficientDataHealthStatus")`), in that order.
+/// The `^`/`$` pair makes the match account for the whole value as a schema validator's
+/// does, and the group inside it is what the violation quotes without
+/// ([`service_common::validation::unanchored_dropping_the_wrapping_group`]).
+const INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN: &str =
+    "^([Hh][Ee][Aa][Ll][Tt][Hh][Yy]|[Uu][Nn][Hh][Ee][Aa][Ll][Tt][Hh][Yy]|\
+     [Ll][Aa][Ss][Tt][Kk][Nn][Oo][Ww][Nn][Ss][Tt][Aa][Tt][Uu][Ss])$";
+
+/// The same construction for the type a health check IS, whose branches are the values
+/// the model declares for `HealthCheckType`
+/// (`smithy_query(query="shape",shape="HealthCheckType")`), in that order.
+///
+/// DERIVED, not quoted: the recording this service is held to is the status one above,
+/// so the CONSTRUCTION is the confirmed half and this is that construction over this
+/// type's own published set. A recording of a violation of this element is what would
+/// settle it.
+const HEALTH_CHECK_TYPE_PATTERN: &str = "^([Hh][Tt][Tt][Pp]|[Hh][Tt][Tt][Pp][Ss]|\
+     [Hh][Tt][Tt][Pp]_[Ss][Tt][Rr]_[Mm][Aa][Tt][Cc][Hh]|\
+     [Hh][Tt][Tt][Pp][Ss]_[Ss][Tt][Rr]_[Mm][Aa][Tt][Cc][Hh]|[Tt][Cc][Pp]|\
+     [Cc][Aa][Ll][Cc][Uu][Ll][Aa][Tt][Ee][Dd]|\
+     [Cc][Ll][Oo][Uu][Dd][Ww][Aa][Tt][Cc][Hh]_[Mm][Ee][Tt][Rr][Ii][Cc]|\
+     [Rr][Ee][Cc][Oo][Vv][Ee][Rr][Yy]_[Cc][Oo][Nn][Tt][Rr][Oo][Ll])$";
+
+/// The same construction over the elements an update puts back to their default, whose
+/// branches are the values the model declares for `ResettableElementName`
+/// (`smithy_query(query="shape",shape="ResettableElementName")`), in that order.
+///
+/// DERIVED for the reason the one above is.
+const RESETTABLE_ELEMENT_NAME_PATTERN: &str =
+    "^([Ff][Uu][Ll][Ll][Yy][Qq][Uu][Aa][Ll][Ii][Ff][Ii][Ee][Dd][Dd][Oo][Mm][Aa][Ii][Nn]\
+     [Nn][Aa][Mm][Ee]|[Rr][Ee][Gg][Ii][Oo][Nn][Ss]|\
+     [Rr][Ee][Ss][Oo][Uu][Rr][Cc][Ee][Pp][Aa][Tt][Hh]|\
+     [Cc][Hh][Ii][Ll][Dd][Hh][Ee][Aa][Ll][Tt][Hh][Cc][Hh][Ee][Cc][Kk][Ss])$";
 
 /// Every element of this service's request bodies whose type's length bounds or
 /// pattern the request schema enforces.
@@ -399,6 +453,57 @@ const FACETED_ELEMENTS: &[FacetedElement] = &[
         max_length: Some(7),
         pattern: Some(LONGITUDE_PATTERN),
     },
+    // The published value SETS of this service's health-check bodies, which its schema
+    // states as the PATTERN of each element's own type
+    // ([`INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN`]). The LENGTH bounds are left out
+    // because no bound of these types is evidenced: the pattern is the facet a value
+    // outside the set breaks, and a value too long for one of them is outside the set as
+    // well.
+    //
+    // `HealthCheckConfig$InsufficientDataHealthStatus` is "what CloudWatch state the
+    // health check should report when CloudWatch has insufficient data about the state of
+    // associated alarm", carried in the body of both the create and the update.
+    FacetedElement {
+        request: "CreateHealthCheckRequest",
+        element: "InsufficientDataHealthStatus",
+        schema_type: "InsufficientDataHealthStatus",
+        min_length: None,
+        max_length: None,
+        pattern: Some(INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN),
+    },
+    FacetedElement {
+        request: "UpdateHealthCheckRequest",
+        element: "InsufficientDataHealthStatus",
+        schema_type: "InsufficientDataHealthStatus",
+        min_length: None,
+        max_length: None,
+        pattern: Some(INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN),
+    },
+    // `HealthCheckConfig$Type` is "the type of health check that you want to create,
+    // which indicates how Amazon Route 53 determines whether an endpoint is healthy",
+    // which only the create carries: the type of a health check cannot be changed, so no
+    // update body declares the element at all.
+    FacetedElement {
+        request: "CreateHealthCheckRequest",
+        element: "Type",
+        schema_type: "HealthCheckType",
+        min_length: None,
+        max_length: None,
+        pattern: Some(HEALTH_CHECK_TYPE_PATTERN),
+    },
+    // `UpdateHealthCheck$ResetElements` is "a complex type that contains one
+    // ResettableElementName element for each element that you want to reset to the
+    // default value", and one element of that list arrives under the list member's own
+    // `@xmlName`, which is the element name the schema declares at that position
+    // (`smithy_query(query="shape",shape="ResettableElementNameList")`).
+    FacetedElement {
+        request: "UpdateHealthCheckRequest",
+        element: "ResettableElementName",
+        schema_type: "ResettableElementName",
+        min_length: None,
+        max_length: None,
+        pattern: Some(RESETTABLE_ELEMENT_NAME_PATTERN),
+    },
 ];
 
 impl FacetedElement {
@@ -435,7 +540,7 @@ impl FacetedElement {
         Some(format!(
             "cvc-pattern-valid: Value '{value}' is not facet-valid with respect to \
              pattern '{}' for type '{schema_type}'.",
-            service_common::validation::unanchored(unsatisfied)
+            service_common::validation::unanchored_dropping_the_wrapping_group(unsatisfied)
         ))
     }
 }
@@ -504,8 +609,8 @@ struct CountedChildren {
     seen: usize,
 }
 
-/// Where one element's value sits in a request body, as a parser reports a
-/// position: the 1-based line, and the 1-based column the value ENDS at.
+/// Where in a request body a schema violation was found, as a parser reports a
+/// position: the 1-based line, and the 1-based column on it.
 struct Position {
     line: usize,
     column: usize,
@@ -516,10 +621,13 @@ struct Position {
 /// never produces, and which is answered rather than panicked on, because this
 /// runs on a body a caller chose.
 ///
-/// A parser's position is the place it has read UP TO, so the column is one past
-/// the last character of the value — the `<` that opens the element's end tag;
-/// lines are counted so a body spread over several of them is reported on the
-/// line the value ends on.
+/// The offset the caller passes is what the position is ABOUT, so one reading
+/// serves both kinds of violation: a facet is broken by a VALUE, and the place the
+/// parser reports is the one it has read up to — one past the last character of
+/// that value, the `<` that opens the element's end tag — while a content model is
+/// broken by an ELEMENT, and the place reported is where that element opens.
+/// Lines are counted, so a body spread over several of them is reported on the
+/// line the offset falls on.
 fn position_of(body: &str, offset: usize) -> Option<Position> {
     let consumed = body.get(..offset)?;
     let line = consumed.matches('\n').count() + 1;
@@ -558,10 +666,11 @@ pub fn violation_in(body: &str) -> Option<String> {
     // nothing per element.
     let mut faceted: Option<&'static FacetedElement> = None;
     let mut enumerated: Option<&'static EnumeratedElement> = None;
-    // The container the reader is inside that the schema requires content in, held until a
-    // child element of it is read: what is left when its end tag arrives is an empty
-    // container, which is the incomplete document below.
-    let mut incomplete: Option<&'static IncompleteElement> = None;
+    // The container the reader is inside that the schema requires content in, with the
+    // byte offset its own start tag OPENS at, held until a child element of it is read:
+    // what is left when its end tag arrives is an empty container, which is the incomplete
+    // document below, reported at the offset held here.
+    let mut incomplete: Option<(&'static IncompleteElement, usize)> = None;
     // The container the reader is inside, with how many children it has carried so far
     // ([`BOUNDED_CONTAINERS`]), and how deep the reader stands — which is what tells a
     // CHILD of that container from anything deeper inside it. One container at a time,
@@ -569,6 +678,10 @@ pub fn violation_in(body: &str) -> Option<String> {
     let mut counted: Option<CountedChildren> = None;
     let mut depth: usize = 0;
     loop {
+        // Where the event about to be read BEGINS: the reader stops at the `<` that opens
+        // the next tag, so this is the offset that tag's element starts at — which is what
+        // an incomplete content model is reported at (see [`Position`]).
+        let starts_at = usize::try_from(reader.buffer_position()).ok()?;
         let value = match reader.read_event() {
             Ok(Event::Start(start)) => {
                 depth += 1;
@@ -606,14 +719,15 @@ pub fn violation_in(body: &str) -> Option<String> {
                 }
                 // An element inside the container is the content the schema asks for, so
                 // the container is complete whatever else the document goes on to carry.
-                if incomplete.is_some_and(|row| row.element.as_bytes() != name) {
+                if incomplete.is_some_and(|(row, _)| row.element.as_bytes() != name) {
                     incomplete = None;
                 }
                 if incomplete.is_none() {
                     incomplete = request.and_then(|request| {
-                        INCOMPLETE_ELEMENTS.iter().find(|row| {
-                            row.request == request && row.element.as_bytes() == name
-                        })
+                        INCOMPLETE_ELEMENTS
+                            .iter()
+                            .find(|row| row.request == request && row.element.as_bytes() == name)
+                            .map(|row| (row, starts_at))
                     });
                 }
                 faceted = request.and_then(|request| {
@@ -647,12 +761,11 @@ pub fn violation_in(body: &str) -> Option<String> {
             // schema refuses, stated where the parse found it: at that end tag.
             Ok(Event::End(end)) => {
                 let local = end.local_name();
-                if let Some(row) =
-                    incomplete.filter(|row| row.element.as_bytes() == local.as_ref())
+                if let Some((row, opened_at)) =
+                    incomplete.filter(|(row, _)| row.element.as_bytes() == local.as_ref())
                 {
-                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
                     return Some(frame(
-                        &position_of(body, ends_at)?,
+                        &position_of(body, opened_at)?,
                         &incomplete_element_violated(row),
                     ));
                 }
@@ -681,15 +794,14 @@ pub fn violation_in(body: &str) -> Option<String> {
                         .iter()
                         .find(|row| row.request == request && row.element.as_bytes() == name)
                 }) {
-                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
                     return Some(frame(
-                        &position_of(body, ends_at)?,
+                        &position_of(body, starts_at)?,
                         &incomplete_element_violated(row),
                     ));
                 }
                 // An empty element INSIDE a container is still an element, which is the
                 // content the schema asks that container for.
-                if incomplete.is_some_and(|row| row.element.as_bytes() != name) {
+                if incomplete.is_some_and(|(row, _)| row.element.as_bytes() != name) {
                     incomplete = None;
                 }
                 if let Some(element) = child_past_the_bound(request, &mut counted, depth + 1, name)
@@ -830,6 +942,10 @@ fn expected_one_of(elements: &[&str]) -> String {
 /// The expected element is named as the schema names it — qualified with the document
 /// namespace of the API version the request was sent at, which is the namespace that
 /// version's schema declares its elements in.
+///
+/// The violation is about the CONTAINER rather than about a value, so the position the
+/// frame states is where that container's own element begins in the body as sent,
+/// however the sender spelled it (`<Protections />` or `<Protections></Protections>`).
 fn incomplete_element_violated(row: &IncompleteElement) -> String {
     format!(
         "cvc-complex-type.2.4.b: The content of element '{}' is not complete. {}",
@@ -1220,5 +1336,215 @@ mod tests {
             None,
             "case \"a batch at the bound\": only the container's own children are counted"
         );
+    }
+
+    /// Every value set the catalog states as a pattern admits exactly the values the
+    /// model declares for the shape its element targets — the generated value lists —
+    /// and the pattern quoted back names each of them once, in the order the schema
+    /// states them.
+    ///
+    /// This is what keeps a hand-written expression from drifting from the model: a
+    /// value the model publishes that the pattern does not admit, or a branch the model
+    /// does not publish, fails here.
+    #[test]
+    fn every_value_set_stated_as_a_pattern_admits_the_models_own_values() {
+        // (the schema type, the pattern it is declared with, the model's value list)
+        let rows: &[(&str, &str, &[&str])] = &[
+            (
+                "InsufficientDataHealthStatus",
+                INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN,
+                crate::ops::types::INSUFFICIENT_DATA_HEALTH_STATUS_VALUES,
+            ),
+            (
+                "HealthCheckType",
+                HEALTH_CHECK_TYPE_PATTERN,
+                crate::ops::types::HEALTH_CHECK_TYPE_VALUES,
+            ),
+            (
+                "ResettableElementName",
+                RESETTABLE_ELEMENT_NAME_PATTERN,
+                crate::ops::types::RESETTABLE_ELEMENT_NAME_VALUES,
+            ),
+        ];
+        for (schema_type, pattern, published) in rows {
+            let quoted =
+                service_common::validation::unanchored_dropping_the_wrapping_group(pattern);
+            let branches: Vec<&str> = quoted.split('|').collect();
+            assert_eq!(
+                branches.len(),
+                published.len(),
+                "case {schema_type:?}: the pattern states one branch per published value, got \
+                 {branches:?} for {published:?}"
+            );
+            for value in *published {
+                // Every published value, and every letter case of it, is a value the
+                // pattern admits; a value one character off is not.
+                for spelling in [
+                    (*value).to_string(),
+                    value.to_ascii_uppercase(),
+                    value.to_ascii_lowercase(),
+                ] {
+                    assert!(
+                        service_common::unapplied_patterns::modelled_pattern_admits(
+                            pattern, &spelling
+                        ),
+                        "case {schema_type:?}: the pattern must admit the published value \
+                         {spelling:?}"
+                    );
+                }
+                let outside = format!("{value}X");
+                assert!(
+                    !service_common::unapplied_patterns::modelled_pattern_admits(
+                        pattern, &outside
+                    ),
+                    "case {schema_type:?}: the pattern must account for the whole value, so \
+                     {outside:?} is outside it"
+                );
+            }
+        }
+    }
+
+    /// A health-check body carrying `element` with `value` inside its configuration.
+    fn health_check_config_with(element: &str, value: &str) -> String {
+        format!(
+            "<CreateHealthCheckRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+             <CallerReference>set-facets</CallerReference><HealthCheckConfig>\
+             <Type>CLOUDWATCH_METRIC</Type><{element}>{value}</{element}>\
+             </HealthCheckConfig></CreateHealthCheckRequest>"
+        )
+    }
+
+    /// A value the type's pattern admits — every value of the set, in any letter case —
+    /// is parsed, and one it does not is refused with the pattern facet, naming the
+    /// value, the pattern and the schema type.
+    ///
+    /// The rows span what the rule generalises over: how the value misses the set (a
+    /// spelling of none of them, a prefix of one, a value carrying one, two run
+    /// together, and one differing by a single character).
+    #[test]
+    fn a_value_outside_a_published_set_is_refused_as_a_pattern_violation() {
+        for accepted in ["Healthy", "Unhealthy", "LastKnownStatus", "HEALTHY", "lastknownstatus"] {
+            assert_eq!(
+                violation_in(&health_check_config_with(
+                    "InsufficientDataHealthStatus",
+                    accepted
+                )),
+                None,
+                "case {accepted:?}: a value the pattern admits must be parsed"
+            );
+        }
+        for refused in [
+            "Bogus",
+            "LastKnown",
+            "LastKnownStatusToo",
+            "HealthyUnhealthy",
+            "Healthz",
+        ] {
+            let body = health_check_config_with("InsufficientDataHealthStatus", refused);
+            let violation = violation_in(&body)
+                .unwrap_or_else(|| panic!("case {refused:?}: the value must be refused"));
+            let expected = format!(
+                "cvc-pattern-valid: Value '{refused}' is not facet-valid with respect to \
+                 pattern '{}' for type 'InsufficientDataHealthStatus'.",
+                service_common::validation::unanchored_dropping_the_wrapping_group(
+                    INSUFFICIENT_DATA_HEALTH_STATUS_PATTERN
+                )
+            );
+            assert!(
+                violation.starts_with("Invalid XML ;") && violation.contains(&expected),
+                "case {refused:?}: expected the parse failure to state {expected:?}, got \
+                 {violation:?}"
+            );
+        }
+    }
+
+    /// One protections request document whose `Protections` container is spelled as
+    /// `spelling`, with `lead` carried before it so the container opens at a different
+    /// place in each body.
+    fn protections_body(request: &str, spelling: &str, lead: &str) -> String {
+        format!(
+            "<{request} xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">{lead}{spelling}\
+             </{request}>"
+        )
+    }
+
+    /// The whole refusal an EMPTY `Protections` container earns, positioned at `column` of
+    /// line `line`.
+    fn incomplete_protections_refusal(line: usize, column: usize, expected: &str) -> String {
+        format!(
+            "Invalid XML ; javax.xml.stream.XMLStreamException: org.xml.sax.SAXParseException; \
+             lineNumber: {line}; columnNumber: {column}; cvc-complex-type.2.4.b: The content of \
+             element 'Protections' is not complete. One of \
+             '{{\"https://route53.amazonaws.com/doc/2013-04-01/\":{expected}}}' is expected."
+        )
+    }
+
+    /// A container the schema requires content in, spelled with none, is refused as an
+    /// incomplete content model at the column that container's own element OPENS at in the
+    /// body as sent — while one carrying a child is accepted.
+    ///
+    /// The rows span what the rule generalises over: both request documents of the catalog
+    /// (and so both expected children), all three spellings of an empty container, and the
+    /// place the container opens at, which the lead before it moves.
+    #[test]
+    fn an_empty_required_container_is_refused_where_that_container_opens() {
+        // (request document, the element its schema expects inside `Protections`)
+        let requests: &[(&str, &str)] = &[
+            (
+                "CreateResourceRecordSetProtectionsRequest",
+                "ResourceRecordSetProtectionConfig",
+            ),
+            (
+                "DeleteResourceRecordSetProtectionsRequest",
+                "ResourceRecordSetProtectionKey",
+            ),
+        ];
+        for (request, expected) in requests {
+            for spelling in [
+                "<Protections/>",
+                "<Protections />",
+                "<Protections></Protections>",
+            ] {
+                for lead in ["", "<Lead>a</Lead>", &"<Lead>padding</Lead>".repeat(4)] {
+                    let body = protections_body(request, spelling, lead);
+                    let case = format!("{request} with {spelling:?} after {} bytes", lead.len());
+                    let opens_at = body
+                        .find("<Protections")
+                        .expect("the body carries the container")
+                        + 1;
+                    let violation = violation_in(&body).unwrap_or_else(|| {
+                        panic!("case {case:?}: an empty container must be refused")
+                    });
+                    let wanted = incomplete_protections_refusal(1, opens_at, expected);
+                    assert_eq!(
+                        violation, wanted,
+                        "case {case:?}: expected {wanted:?}, got {violation:?}"
+                    );
+                }
+                // The same body spread over two lines is reported on the line the container
+                // opens on, at its column WITHIN that line.
+                let body = protections_body(request, spelling, "\n");
+                let case = format!("{request} with {spelling:?} on a second line");
+                let violation = violation_in(&body)
+                    .unwrap_or_else(|| panic!("case {case:?}: an empty container must be refused"));
+                let wanted = incomplete_protections_refusal(2, 1, expected);
+                assert_eq!(
+                    violation, wanted,
+                    "case {case:?}: expected {wanted:?}, got {violation:?}"
+                );
+            }
+            // The control: a container carrying the child the schema expects is accepted,
+            // whichever of the two documents carries it.
+            let filled = protections_body(
+                request,
+                &format!("<Protections><{expected}><RecordName>a.example.com</RecordName></{expected}></Protections>"),
+                "",
+            );
+            assert_eq!(
+                violation_in(&filled),
+                None,
+                "case {request:?}: a container carrying its child must be accepted"
+            );
+        }
     }
 }

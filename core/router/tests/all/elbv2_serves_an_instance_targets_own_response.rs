@@ -28,7 +28,8 @@
 //! listening).
 //!
 //! The clock-owed moves (the instance to `running`, the load balancer to `active`, the
-//! registration to `healthy`) are polled for until they hold, never slept for; every row's
+//! registration to the verdict its own checks reach) are polled for until they hold, never slept
+//! for; every row's
 //! answer is taken BOTH over the request this emulator carries in process and over a TCP
 //! connection dialled to the `host:port` the load balancer published, which is what a client
 //! handed that address does. Assembling the whole router costs stack, so the suite runs on a
@@ -80,6 +81,10 @@ struct Row {
     status: u16,
     /// The body it must carry, trimmed of the newline a shell's own `echo` writes.
     body: &'static str,
+    /// The `TargetHealth$State` the registration settles on before the client's request is
+    /// sent: `healthy` for a row whose guest answers on the checked port, and the `unhealthy` a
+    /// check nothing answers reaches for the row whose guest started no server at all.
+    verdict: &'static str,
 }
 
 /// The rows, in the order they run.
@@ -95,6 +100,7 @@ const ROWS: &[Row] = &[
         path: "/",
         status: 200,
         body: MARKER,
+        verdict: "healthy",
     },
     Row {
         case: "the same guest answers its own 404 for a path it holds no file at",
@@ -107,6 +113,7 @@ const ROWS: &[Row] = &[
         path: "/nothing-here",
         status: 404,
         body: "",
+        verdict: "healthy",
     },
     Row {
         case: "the interpreter's own server module on the port and directory it names",
@@ -119,6 +126,7 @@ const ROWS: &[Row] = &[
         path: "/",
         status: 200,
         body: MARKER,
+        verdict: "healthy",
     },
     Row {
         case: "a network load balancer's listener hands the connection to the same guest",
@@ -131,6 +139,7 @@ const ROWS: &[Row] = &[
         path: "/",
         status: 200,
         body: MARKER,
+        verdict: "healthy",
     },
     Row {
         case: "a guest whose program started no server is a target nothing answers at",
@@ -142,6 +151,10 @@ const ROWS: &[Row] = &[
         path: "/",
         status: 502,
         body: "",
+        // Nothing behind the registration is listening on the checked port, which is what every
+        // check of it finds: the verdict its run of checks reaches is `unhealthy`, and the load
+        // balancer forwards to it all the same because no target of the group is healthy.
+        verdict: "unhealthy",
     },
 ];
 
@@ -439,7 +452,8 @@ fn a_load_balancer_answers_with_its_instance_targets_own_response() {
                 );
 
                 // The load balancer serves once it is active, and it forwards once the
-                // registration is healthy: both are clock-owed, so both are waited for.
+                // registration has reached the verdict its own checks make: both are
+                // clock-owed, so both are waited for.
                 until(row.case, "the load balancer reached active", || {
                     let described = elbv2(
                         &router,
@@ -453,6 +467,7 @@ fn a_load_balancer_answers_with_its_instance_targets_own_response() {
                         .then_some(())
                 });
                 let began = Instant::now();
+                let settled = format!("<State>{}</State>", row.verdict);
                 loop {
                     let health = elbv2(
                         &router,
@@ -460,19 +475,20 @@ fn a_load_balancer_answers_with_its_instance_targets_own_response() {
                         "DescribeTargetHealth",
                         &[("TargetGroupArn", group.as_str())],
                     );
-                    if health.text.contains("<State>healthy</State>") {
+                    if health.text.contains(&settled) {
                         break;
                     }
                     assert!(
                         began.elapsed() < SETTLE_DEADLINE,
-                        "case {:?}: the registration never became healthy; last read {}",
+                        "case {:?}: the registration never reached {}; last read {}",
                         row.case,
+                        row.verdict,
                         health.text
                     );
                     // Waited ON THE RUNTIME, because the health check whose finding this
                     // waits for is made by the load balancer's own clock: a registration's
-                    // first check comes one check interval into its checking, and that
-                    // in-process task only runs while the runtime is being driven.
+                    // checks are owed on that clock, and that in-process task only runs while
+                    // the runtime is being driven.
                     runtime.block_on(async { ::tokio::time::sleep(POLL_INTERVAL).await });
                 }
                 // And the answer the client gets, over BOTH the ways a client reaches the

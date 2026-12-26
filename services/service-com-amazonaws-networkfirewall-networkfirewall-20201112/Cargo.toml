@@ -65,9 +65,11 @@ emulator-core-build-support = { workspace = true }
 # `mod` line of its own.
 automod = { workspace = true }
 # `time` beyond what `#[tokio::test]` needs: an integration test waits out the
-# firewall provisioning span with `tokio::time::sleep`. Test-only, so it does not
-# widen the shipped crate's feature set.
-tokio = { workspace = true, features = ["time"] }
+# firewall provisioning span with `tokio::time::sleep`. `test-util` gives the unit
+# tests of `state::peer_answers` the PAUSED clock they decide the peer-answer budget
+# on, so no case there is decided by how fast the host runs. Test-only, so neither
+# widens the shipped crate's feature set.
+tokio = { workspace = true, features = ["time", "test-util"] }
 # The logging-configuration suite mounts Amazon S3 beside Network Firewall on one
 # engine, because the bucket an S3 log destination names is ITS resource: the suite
 # creates the bucket and puts the policy on it there, and configures logging here.

@@ -102,13 +102,15 @@ pub fn not_a_replica_message(secret: &Secret) -> &'static str {
     }
 }
 
-/// The `InvalidParameterException` message a Region code that names no AWS Region is
-/// refused with.
+/// The `InvalidParameterException` message a Region code that cannot name a replica of
+/// this secret is refused with — one that names no AWS Region, and one that names the
+/// Region the secret itself is homed in.
 ///
 /// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP
-/// 400), as a recorded refusal of a `RemoveReplicaRegions` entry matching `RegionType`'s
-/// pattern but naming no Region shows. One fixed sentence: it carries neither the member
-/// nor the value.
+/// 400), as recorded refusals of a `RemoveReplicaRegions` entry matching `RegionType`'s
+/// pattern but naming no Region, and of an `AddReplicaRegions` entry naming the secret's
+/// own Region, show. One fixed sentence: it carries neither the member nor the value, so
+/// the Region a caller named is not interpolated into it.
 pub const INVALID_REPLICA_REGION_MESSAGE: &str = "Invalid replica region.";
 
 /// Whether `region` names an AWS Region that EXISTS.
@@ -135,7 +137,9 @@ pub fn names_an_aws_region(region: &str) -> bool {
 /// Every operation that takes replica Regions from a caller reads them through this, so
 /// one Region code that names nothing is refused the same way whichever member carried
 /// it — and, since the whole list is read before anything is stored, such a request
-/// changes nothing.
+/// changes nothing. This is the half of [`unusable_replica_region`] that can be asked
+/// before the secret the request names is resolved, which is where the Region the secret
+/// itself is homed in comes from.
 #[must_use]
 pub fn unknown_replica_region<'a>(
     regions: impl IntoIterator<Item = &'a str>,
@@ -143,6 +147,28 @@ pub fn unknown_replica_region<'a>(
     regions
         .into_iter()
         .any(|region| !names_an_aws_region(region))
+        .then_some(INVALID_REPLICA_REGION_MESSAGE)
+}
+
+/// The refusal for the first of `regions` that cannot name a replica of a secret homed in
+/// `own_region`, or `None` when every one of them can.
+///
+/// A Region names a replica of a secret only when it names an AWS Region at all
+/// ([`names_an_aws_region`]) and is a Region OTHER than the one the secret itself is in: a
+/// secret is not a replica of itself, so the Region it is homed in neither takes a replica
+/// nor holds one to remove. Both are the same refusal — the class, the status and the one
+/// fixed sentence [`INVALID_REPLICA_REGION_MESSAGE`] states, carrying neither the member
+/// nor the Region — so every member that names a replica Region reads the Regions it
+/// carries through this and refuses the whole request before anything is stored or
+/// removed.
+#[must_use]
+pub fn unusable_replica_region<'a>(
+    own_region: &str,
+    regions: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    regions
+        .into_iter()
+        .any(|region| region == own_region || unknown_replica_region([region]).is_some())
         .then_some(INVALID_REPLICA_REGION_MESSAGE)
 }
 
@@ -440,6 +466,27 @@ impl ComAmazonawsSecretsmanagerSecretsmanagerState {
             }
         }
         failure
+    }
+
+    /// Drop the secrets `purged` was replicated to.
+    ///
+    /// A replica holds no content of its own: it is a record OF the primary it
+    /// tracks (see the module docs), so it exists only while that primary does.
+    /// When a primary leaves this store for good — the end of its recovery window
+    /// — the records of it in its replica Regions leave with it, rather than being
+    /// left behind as replicas of a secret the store no longer holds. A secret of
+    /// a destination Region's OWN, replica of nothing, is left exactly as it is.
+    pub fn remove_replicas_of(&mut self, purged: &Secret) {
+        for region in purged.replica_regions() {
+            let destination = SecretKey::new(region, purged.name.clone());
+            if self
+                .secrets
+                .get(&destination)
+                .is_some_and(|held| held.replica_of.as_deref() == Some(purged.region.as_str()))
+            {
+                self.remove(&destination);
+            }
+        }
     }
 
     /// Stop replicating the secret `primary` names into `region`, reporting

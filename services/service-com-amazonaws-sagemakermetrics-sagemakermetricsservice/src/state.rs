@@ -46,7 +46,9 @@ pub const MAX_DATA_POINTS_PER_SERIES: usize = 2_000;
 /// refuses no call of this service and a name is an opaque key. AWS publishes no number for
 /// it, so it is chosen by this emulator, an order of magnitude above the longest name either
 /// modelled member admits; a point naming something longer is refused for its own index with
-/// the modelled `PutMetricsErrorCode::METRIC_LIMIT_EXCEEDED`, and stores nothing.
+/// the modelled `PutMetricsErrorCode::VALIDATION_ERROR` — the size of a submitted name is a
+/// fault in what the caller sent, not an amount of metrics held ([`RecordRejection`]) — and
+/// stores nothing.
 pub const MAX_NAME_BYTES: usize = 4_096;
 
 /// How many ITEMS one request of either operation may carry: `MetricQueries` for a read,
@@ -134,9 +136,15 @@ pub struct ComAmazonawsSagemakermetricsSagemakermetricsserviceState {
 pub enum RecordRejection {
     /// Storing the point would take the store past [`MAX_TRIAL_COMPONENTS`], the trial
     /// component past [`MAX_METRIC_NAMES_PER_TRIAL_COMPONENT`] or the series past
-    /// [`MAX_DATA_POINTS_PER_SERIES`], or it names something longer than
-    /// [`MAX_NAME_BYTES`].
+    /// [`MAX_DATA_POINTS_PER_SERIES`] — an AMOUNT of metrics held past what this store keeps
+    /// for one resource.
     MetricLimitExceeded,
+    /// The point names something longer than [`MAX_NAME_BYTES`]: its series name, or the
+    /// trial component the batch is associated with. The SIZE of a name the caller chose is
+    /// a fault in the submitted value rather than an amount of metrics held, so
+    /// `crate::ops::batch_put_metrics` reports it as the per-index validation code and not as
+    /// the metric-limit one.
+    NameTooLong,
     /// The series already holds a DIFFERENT value at this point's
     /// `(timestamp, step)` coordinate. Re-writing the same value there is accepted and
     /// changes nothing, so a retried batch is idempotent.
@@ -162,7 +170,7 @@ impl ComAmazonawsSagemakermetricsSagemakermetricsserviceState {
         // A name longer than this store holds is refused before any entry is created: the
         // counting caps below bound how many names are held, not how long one may be.
         if trial_component_name.len() > MAX_NAME_BYTES || metric_name.len() > MAX_NAME_BYTES {
-            return Err(RecordRejection::MetricLimitExceeded);
+            return Err(RecordRejection::NameTooLong);
         }
         let component = self.components.get(trial_component_name);
         if component.is_none() && self.components.len() >= MAX_TRIAL_COMPONENTS {

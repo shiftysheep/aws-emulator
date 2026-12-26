@@ -234,6 +234,18 @@ async fn forward_to(
     );
 }
 
+/// The user data every instance of this suite's groups is launched with: it installs the Apache
+/// package of the Amazon Linux family, starts its unit and writes the document the health
+/// check's own default path asks for — so the guest of an instance this group registers is
+/// LISTENING on the port its target group checks, which is what a load balancer in front of an
+/// Auto Scaling group finds (`elbv2`'s own `all/instance_target_health_check_port.rs` tables
+/// which ports a check is judged against).
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+     yum update -y\n\
+     yum install -y httpd\n\
+     systemctl start httpd\n\
+     echo ok > /var/www/html/index.html\n";
+
 /// Create one Amazon EC2 launch template over the wire, so the group launches from a template
 /// the account actually holds.
 async fn create_launch_template(router: &MultiServiceRouter, name: &str) {
@@ -244,6 +256,13 @@ async fn create_launch_template(router: &MultiServiceRouter, name: &str) {
             p("LaunchTemplateName", name),
             p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
+            p(
+                "LaunchTemplateData.UserData",
+                ::base64::Engine::encode(
+                    &::base64::engine::general_purpose::STANDARD,
+                    SERVING_USER_DATA,
+                ),
+            ),
         ],
     )
     .await;

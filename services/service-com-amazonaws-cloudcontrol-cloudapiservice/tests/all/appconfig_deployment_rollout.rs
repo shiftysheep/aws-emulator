@@ -631,8 +631,9 @@ async fn a_configuration_profile_is_held_to_the_owning_services_own_precondition
                 "KmsKeyIdentifier": CUSTOMER_MANAGED_KEY,
             }),
             Some(
-                "at 'kmsKeyIdentifier' failed to satisfy constraint: Member must be null if the \
-                 request has the following uri: ssm-parameter://cc-rules-keyed",
+                "KmsKeyIdentifier applies only to AppConfig hosted configuration data. For \
+                 non-hosted configuration sources, configure encryption in the corresponding \
+                 service.",
             ),
         ),
     ];

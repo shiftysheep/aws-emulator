@@ -227,6 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // omit this setting, Network Firewall disables logging for the firewall"
         // — an omitted configuration is logging with no destination at all.
         let submitted = input.logging_configuration.unwrap_or_default();
+        // Every destination owner this request asks is asked on the ONE budget it has for
+        // waiting on the rest of this emulator
+        // (`crate::state::peer_answers::Budget`), so a configuration naming several
+        // destinations answers after that one bound rather than one per destination.
+        let peers = crate::state::peer_answers::Budget::new();
         // Bound what one call can make this emulator retain — and how many
         // destination owners it can make this one request ask — before the first
         // hop is made.
@@ -250,6 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // sent to (`LogDestinationPermissionException`).
             if let Some(destination) = crate::state::log_destinations::attachment_refused(
                 ctx,
+                &peers,
                 &region,
                 &firewall_arn,
                 config,

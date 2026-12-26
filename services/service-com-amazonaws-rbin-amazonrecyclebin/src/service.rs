@@ -111,12 +111,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     uri_path_labels: Vec<String>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
-        let (input_validation, uri_path_labels) = modelled_operation_gates::<Eng>();
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        let (input_validation, uri_path_labels) =
+            modelled_operation_gates::<::engine::InMemoryEngine>();
         Self {
             entry: crate::ServiceDefinition::new(engine),
             input_validation,

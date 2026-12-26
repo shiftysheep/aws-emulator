@@ -14,8 +14,8 @@
 //! What identifies such a response is the OPERATION that produced it
 //! ([`OBJECT_DELIVERED_OPERATIONS`]): those two hand back an object of the asset
 //! bucket, while everything this service COMPUTES from the request — a style
-//! descriptor, a tile, a static map — carries no object headers and keeps its
-//! own document's media type.
+//! descriptor, a tile, a static map — carries no object headers. Either way a
+//! response announces the media type of the document it carries.
 //!
 //! The model cannot say this: `GetGlyphsResponse` and `GetSpritesResponse` bind
 //! only `Content-Type`, `Cache-Control` and `ETag`

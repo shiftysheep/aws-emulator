@@ -27,7 +27,10 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_s3tables_s3tablebuckets::state::service_state;
 
-use crate::harness::{await_replication_completed, served, Emulator};
+use crate::harness::{
+    await_replication_completed, created_table_bucket, listed_table_type_and_manager, served,
+    table_type_and_manager, Emulator,
+};
 
 /// The service that manages a replica (`GetTable$managedByService`): S3 Tables' own
 /// replication principal.
@@ -104,22 +107,10 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// Create a table bucket and answer its ARN.
-async fn create_bucket(emulator: &Emulator, region: &str, name: &str, case: &str) -> String {
-    served(
-        emulator
-            .create_table_bucket(region, &json!({ "name": name }))
-            .await,
-        "CreateTableBucket",
-        case,
-    )
-    .text("arn")
-}
-
 /// Create `case`'s source table bucket, its namespace and the source table itself, and answer
 /// the bucket's ARN beside the table's.
 async fn create_source(emulator: &Emulator, case: &Case) -> (String, String) {
-    let bucket_arn = create_bucket(emulator, case.region, case.bucket, case.label).await;
+    let bucket_arn = created_table_bucket(emulator, case.region, case.bucket, case.label).await;
     served(
         emulator
             .create_namespace(
@@ -219,12 +210,7 @@ async fn read_table(
     table_arn: &str,
     case: &str,
 ) -> (String, Option<String>) {
-    let read = served(
-        emulator.get_table_by_arn(region, table_arn).await,
-        "GetTable",
-        case,
-    );
-    (read.text("type"), read.optional_text("managedByService"))
+    table_type_and_manager(emulator, region, table_arn, case).await
 }
 
 /// The `type` and `managedByService` the `ListTables` row for the replica in `bucket_arn`
@@ -235,26 +221,7 @@ async fn listed_row(
     bucket_arn: &str,
     case: &str,
 ) -> (Option<String>, Option<String>) {
-    let listed = served(
-        emulator.list_tables(region, bucket_arn, &[]).await,
-        "ListTables",
-        case,
-    );
-    let rows = listed.list("tables");
-    let row = rows
-        .iter()
-        .find(|row| row.get("name").and_then(Value::as_str) == Some(TABLE))
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: the listing of {bucket_arn} reports the replica, got {rows:?}")
-        });
-    (
-        row.get("type")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        row.get("managedByService")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-    )
+    listed_table_type_and_manager(emulator, region, bucket_arn, TABLE, case).await
 }
 
 /// RULE: the replica carries the source table's own `type`, while it is a replica and after
@@ -277,7 +244,7 @@ async fn a_replica_carries_the_type_of_the_table_it_copies() {
         let mut buckets = Vec::with_capacity(case.destinations);
         for index in 0..case.destinations {
             buckets.push(
-                create_bucket(
+                created_table_bucket(
                     &emulator,
                     case.region,
                     &format!("{bucket}-dest-{index}", bucket = case.bucket),

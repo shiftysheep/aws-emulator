@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this endpoint answers a request that presented NO credential at all to an operation
-//! that requires one.
+//! How this endpoint answers a request the emulator's authentication layer refused: one that
+//! presented NO credential at all to an operation that requires one, one whose access key id
+//! resolved to nothing, and one whose signature did not verify.
 //!
 //! Most of this service's API is the credential exchange a client performs BEFORE it holds
 //! any Amazon Web Services credential — the model marks `GetId`, `GetOpenIdToken`,
@@ -23,10 +24,14 @@
 //! docs carry it): a refusal the authentication layer named is restated from the layer's
 //! verdict and from WHICH SigV4 presentation the request carried, never from any credential
 //! value, and a request that presented nothing is the missing-credential class. What is this
-//! endpoint's own, and so what lives here, is the CLASS it names that failure and the
-//! sentence it words it with — this service answers a namespaced exception shape where the
-//! `awsQuery` identity services answer an unqualified code, so the shared vocabulary states
-//! none for it ([`::service_common::authentication_refusal::StatedAuthenticationRefusal::missing_credential`]
+//! endpoint's own, and so what lives here, is the CLASS it names each of those failures and the
+//! sentence it words them with — the two the shared vocabulary states for a service
+//! ([`STATED_REFUSALS`]: an `awsJson1_1` endpoint names a credential that resolved to nothing
+//! and a signature that did not verify by the exception shapes above), and the
+//! missing-credential class, which this service answers with a namespaced exception shape and a
+//! sentence of its own where the `awsQuery` identity services answer an unqualified code, so the
+//! shared vocabulary states none for it
+//! ([`::service_common::authentication_refusal::StatedAuthenticationRefusal::missing_credential`]
 //! documents exactly that case).
 //!
 //! Nothing here reads a credential, a secret or any stored state, and nothing of the request
@@ -50,6 +55,29 @@ pub const MISSING_CREDENTIAL_CLASS: &str = "MissingAuthenticationTokenException"
 /// request or from any state — a caller that sent no credentials learns that it sent none and
 /// nothing about this account.
 pub const MISSING_CREDENTIAL_MESSAGE: &str = "Missing Authentication Token";
+
+/// The exception shape this `awsJson1_1` endpoint names a request whose access key id resolved
+/// to NO credential with, and the one it names a security token that is not the one issued for
+/// the credential presenting it with: the caller was not recognised, which is what sends an SDK
+/// back to its credential chain.
+pub const UNRECOGNIZED_CLIENT_CLASS: &str = "UnrecognizedClientException";
+
+/// The exception shape it names a request whose signature did not verify under a credential
+/// that DID resolve with: the caller is known and the half of the credential pair that is wrong
+/// is the secret, which is what the sentence that travels with it says
+/// ([`::service_common::authentication_refusal::SIGNATURE_MISMATCH_MESSAGE`]).
+pub const INVALID_SIGNATURE_CLASS: &str = "InvalidSignatureException";
+
+/// The two classes the SHARED vocabulary states for this endpoint, each carrying the fixed
+/// sentence AWS's SigV4 layer produces for it. The missing-credential class is this service's
+/// own (see the module docs), so the shared vocabulary names none and this module keeps
+/// answering that one itself.
+const STATED_REFUSALS: ::service_common::authentication_refusal::StatedAuthenticationRefusal =
+    ::service_common::authentication_refusal::StatedAuthenticationRefusal {
+        unresolved_credential: UNRECOGNIZED_CLIENT_CLASS,
+        signature_mismatch: INVALID_SIGNATURE_CLASS,
+        missing_credential: None,
+    };
 
 /// How this endpoint words the authentication refusal of `req`, or `None` when the refusal is
 /// about a credential that WAS presented — an access key id that resolved to nothing, a
@@ -119,9 +147,14 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for MissingCredentialDe
     ) -> RtResponse {
         // Restated from the layer's own verdict and the request's presentation, ahead of any
         // wording chosen without seeing either: a request that presented nothing is missing a
-        // credential and is not carrying an unknown one, however the refusal was worded.
+        // credential and is not carrying an unknown one, however the refusal was worded; a key
+        // id that resolved to nothing and a signature that did not verify are the other two
+        // classes, stated in this endpoint's own codes through the shared rule
+        // ([`::service_common::authentication_refusal::StatedAuthenticationRefusal::stating`],
+        // which keeps a verdict the layer NAMED ahead of a service's own wording).
         let stated = match &error {
-            ProtocolError::Unauthenticated { .. } => missing_credential_refusal(req),
+            ProtocolError::Unauthenticated { code, .. } => missing_credential_refusal(req)
+                .or_else(|| STATED_REFUSALS.stating(code, req, chosen.as_ref())),
             _ => None,
         };
         self.inner.refusal_response(error, stated.or(chosen), req)
@@ -205,6 +238,99 @@ mod tests {
                      {stated:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: every authentication failure the layer reports is answered in the class THIS
+    /// endpoint names it and the fixed sentence AWS words that class with — a credential that
+    /// resolved to nothing and a security token of no issued session as the unrecognised
+    /// caller, a signature that did not verify as the signature failure — never as the
+    /// authorization denial `AccessDenied`, which is what a KNOWN principal is answered for an
+    /// action its policies do not permit.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH failure the layer reported
+    /// and which SigV4 presentation the request carried (a long-term credential, a temporary
+    /// one with its security token).
+    #[test]
+    fn each_reported_failure_is_stated_in_this_endpoints_own_class() {
+        /// A request presenting a SigV4 header credential, with `token` as its security token.
+        fn signed(token: Option<&str>) -> RtRequest {
+            let mut request = RtRequest::new(::aws_smithy_types::body::SdkBody::from("{}"));
+            request
+                .set_uri("https://cognito-identity.us-east-1.amazonaws.com/")
+                .expect("the request uri is well formed");
+            request.headers_mut().insert(
+                "authorization",
+                "AWS4-HMAC-SHA256 \
+                 Credential=EMULATORTESTKEY12345/20260101/us-east-1/cognito-identity/\
+                 aws4_request, SignedHeaders=host, Signature=0",
+            );
+            if let Some(token) = token {
+                request.headers_mut().insert(
+                    ::service_common::sigv4_presentation::SECURITY_TOKEN_HEADER,
+                    token.to_string(),
+                );
+            }
+            request
+        }
+
+        // (case, what the layer reported, the security token presented, the class and sentence
+        // owed)
+        type Row = (
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            (&'static str, &'static str),
+        );
+        let rows: &[Row] = &[
+            (
+                "a signature that did not verify",
+                "SignatureDoesNotMatch",
+                None,
+                (
+                    INVALID_SIGNATURE_CLASS,
+                    ::service_common::authentication_refusal::SIGNATURE_MISMATCH_MESSAGE,
+                ),
+            ),
+            (
+                "a signature that did not verify under a temporary credential",
+                "SignatureDoesNotMatch",
+                Some("a-session-token"),
+                (
+                    INVALID_SIGNATURE_CLASS,
+                    ::service_common::authentication_refusal::SIGNATURE_MISMATCH_MESSAGE,
+                ),
+            ),
+            (
+                "a key id that resolved to no credential",
+                "AccessDenied",
+                None,
+                (
+                    UNRECOGNIZED_CLIENT_CLASS,
+                    ::service_common::authentication_refusal::UNRESOLVED_CREDENTIAL_MESSAGE,
+                ),
+            ),
+            (
+                "a security token that resolved to no issued session",
+                "InvalidClientTokenId",
+                Some("a-session-token"),
+                (
+                    UNRECOGNIZED_CLIENT_CLASS,
+                    ::service_common::authentication_refusal::INVALID_SECURITY_TOKEN_MESSAGE,
+                ),
+            ),
+        ];
+
+        for (case, reported, token, (code, message)) in rows {
+            let stated = STATED_REFUSALS.stating(reported, &signed(*token), None);
+            let answered = stated
+                .as_ref()
+                .map(|stated| (stated.code.as_str(), stated.message.as_str()));
+            assert_eq!(
+                answered,
+                Some((*code, *message)),
+                "case {case:?}: expected ({code:?}, {message:?}), got {stated:?}"
+            );
         }
     }
 }

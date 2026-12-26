@@ -29,10 +29,9 @@
 //!    associated with" (Amazon VPC User Guide, "Security groups"). A load balancer associated
 //!    with NO security group — where a Network Load Balancer created without one sits — is
 //!    named by no rule naming a source security group, so only a rule covering its own node
-//!    addresses admits its checks. A target no check can reach settles on `unhealthy` with the
-//!    reason the family of load balancer checking it words a check nothing answered as
-//!    (`Target.Timeout` for an Application Load Balancer, `Target.FailedHealthChecks` for a
-//!    Network Load Balancer), and a target whose checks arrive is `healthy` with no reason.
+//!    addresses admits its checks. The verdict those checks reach is
+//!    [`crate::asg_registered_target_health_verdicts`]' subject, over a wider table than this
+//!    file ever held.
 //!
 //! The rows of the second rule span what it generalises over: the load balancer's family, the
 //! kind of inbound rule the instances' own security group carries (none admitting the check, a
@@ -48,7 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The ONE percent-encoder and element readers this test crate keeps for awsQuery suites
 // (`all/query_wire.rs`: "Nothing new should write another one — call this module").
-use crate::query_wire::{element, elements, form_encode, members_of, opt_element, target_health_of};
+use crate::query_wire::{element, elements, form_encode, members_of, target_health_of};
 
 /// The Region every request below is signed for.
 const REGION: &str = "us-east-1";
@@ -227,9 +226,26 @@ async fn security_group(
     )
 }
 
+/// The program the guest of every instance below runs at boot: it installs the Apache package
+/// of the Amazon Linux family, starts its unit and writes the document a health check's own
+/// default path asks for, and then serves a directory of its own with the interpreter's HTTP
+/// server module on the other ports the rows check — so every instance of this suite is LISTENING
+/// on the port its target group's checks connect to, and what a row varies is the FIREWALL alone
+/// (`elbv2`'s own `all/instance_target_health_check_port.rs` tables which ports a check is judged
+/// against).
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+                                 yum install -y httpd\n\
+                                 echo ASG-LIFECYCLE-GUEST > /var/www/html/index.html\n\
+                                 systemctl enable --now httpd\n\
+                                 mkdir -p /srv/site\n\
+                                 echo ASG-LIFECYCLE-GUEST > /srv/site/index.html\n\
+                                 python3 -m http.server 4000 --directory /srv/site\n\
+                                 python3 -m http.server 8080 --directory /srv/site\n";
+
 /// Create one launch template naming `security_groups` and answer nothing: the group names it
 /// by name.
 async fn launch_template(router: &MultiServiceRouter, name: &str, security_groups: &[&str]) {
+    let encoded = aws_smithy_types::base64::encode(SERVING_USER_DATA);
     let mut params: Vec<(String, String)> = vec![
         ("LaunchTemplateName".to_string(), name.to_string()),
         (
@@ -240,6 +256,9 @@ async fn launch_template(router: &MultiServiceRouter, name: &str, security_group
             "LaunchTemplateData.InstanceType".to_string(),
             INSTANCE_TYPE.to_string(),
         ),
+        // "User data must be base64-encoded" (`RequestLaunchTemplateData$UserData`), which is
+        // what an SDK does to the program a launch template carries.
+        ("LaunchTemplateData.UserData".to_string(), encoded),
     ];
     for (index, group) in security_groups.iter().enumerate() {
         params.push((
@@ -586,257 +605,20 @@ async fn an_asg_registers_its_instance_only_where_it_could_be_registered() {
     );
 }
 
-/// What a row's instances admit on the checked port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Admit {
-    /// Nothing from any address range: the group's only inbound rule names itself, which is
-    /// the configuration a cluster security group carries.
-    Nothing,
-    /// The address range the load balancer's own nodes sit in.
-    SubnetRange,
-    /// The security group the load balancer itself is associated with.
-    BalancerGroup,
-}
-
-/// One row of the health-verdict table.
-struct HealthRow {
-    case: &'static str,
-    /// `CreateLoadBalancer$Type`, and so which family checks the target.
-    lb_type: &'static str,
-    /// The target group's own protocol, which is the family's: HTTP for an Application Load
-    /// Balancer, TCP for a Network Load Balancer.
-    protocol: &'static str,
-    /// The port the target group's traffic and health checks go to.
-    port: &'static str,
-    admit: Admit,
-    /// The `TargetHealth$State` the registration must reach, and the `TargetHealth$Reason`
-    /// that state carries (empty for a state reported without a reason code: "if the target
-    /// state is healthy, a reason code is not provided").
-    state: &'static str,
-    reason: &'static str,
-}
-
-const HEALTH_ROWS: [HealthRow; 4] = [
-    HealthRow {
-        case: "the recorded configuration: an internal network load balancer with no security \
-               group, in front of instances that admit nothing from any range",
-        lb_type: "network",
-        protocol: "TCP",
-        port: "4000",
-        admit: Admit::Nothing,
-        state: "unhealthy",
-        reason: "Target.FailedHealthChecks",
-    },
-    HealthRow {
-        case: "the same network load balancer once its nodes' own subnet range is admitted",
-        lb_type: "network",
-        protocol: "TCP",
-        port: "4000",
-        admit: Admit::SubnetRange,
-        state: "healthy",
-        reason: "",
-    },
-    HealthRow {
-        case: "an application load balancer whose own security group is admitted",
-        lb_type: "application",
-        protocol: "HTTP",
-        port: "80",
-        admit: Admit::BalancerGroup,
-        state: "healthy",
-        reason: "",
-    },
-    HealthRow {
-        case: "an application load balancer whose checks no rule admits",
-        lb_type: "application",
-        protocol: "HTTP",
-        port: "80",
-        admit: Admit::Nothing,
-        state: "unhealthy",
-        reason: "Target.Timeout",
-    },
-];
-
-/// RULE 2: the health verdict of an Auto Scaling group's registration follows the inbound
-/// rules of the instance's own security groups, read against the load balancer performing the
-/// check — and an unhealthy verdict carries the reason that family of load balancer words a
-/// check nothing answered as.
-#[tokio::test]
-async fn a_target_is_healthy_only_while_a_rule_admits_the_load_balancers_check() {
-    for row in &HEALTH_ROWS {
-        let router = router();
-        // Each row runs in its own network, so one row's rules cannot admit another's checks.
-        let network = seed_network(
-            &router,
-            "172.25.0.0/16",
-            &[
-                ("172.25.0.0/23", "us-east-1a"),
-                ("172.25.2.0/23", "us-east-1b"),
-            ],
-        )
-        .await;
-        let cluster = security_group(&router, &network.vpc, "nlbhc-cluster", "the instances").await;
-        let balancer_group =
-            security_group(&router, &network.vpc, "nlbhc-balancer", "the load balancer").await;
-        // Every row's instances admit THEMSELVES, the self-reference a cluster security group
-        // carries, which admits no check from a load balancer outside the group.
-        ec2(
-            &router,
-            "AuthorizeSecurityGroupIngress",
-            &[
-                ("GroupId", cluster.as_str()),
-                ("IpPermissions.1.IpProtocol", "-1"),
-                ("IpPermissions.1.Groups.1.GroupId", cluster.as_str()),
-            ],
-        )
-        .await;
-        match row.admit {
-            Admit::Nothing => {}
-            Admit::SubnetRange => {
-                ec2(
-                    &router,
-                    "AuthorizeSecurityGroupIngress",
-                    &[
-                        ("GroupId", cluster.as_str()),
-                        ("IpPermissions.1.IpProtocol", "tcp"),
-                        ("IpPermissions.1.FromPort", row.port),
-                        ("IpPermissions.1.ToPort", row.port),
-                        ("IpPermissions.1.IpRanges.1.CidrIp", network.subnets[0].1.as_str()),
-                    ],
-                )
-                .await;
-            }
-            Admit::BalancerGroup => {
-                ec2(
-                    &router,
-                    "AuthorizeSecurityGroupIngress",
-                    &[
-                        ("GroupId", cluster.as_str()),
-                        ("IpPermissions.1.IpProtocol", "tcp"),
-                        ("IpPermissions.1.FromPort", row.port),
-                        ("IpPermissions.1.ToPort", row.port),
-                        ("IpPermissions.1.Groups.1.GroupId", balancer_group.as_str()),
-                    ],
-                )
-                .await;
-            }
-        }
-        launch_template(&router, "nlbhc-template", &[cluster.as_str()]).await;
-
-        let target_group = element(
-            &elbv2(
-                &router,
-                "CreateTargetGroup",
-                &[
-                    ("Name", "nlbhc-tg"),
-                    ("Protocol", row.protocol),
-                    ("Port", row.port),
-                    ("VpcId", network.vpc.as_str()),
-                    ("TargetType", "instance"),
-                    // The schedule the recorded target group was configured with, which is
-                    // what decides how many consecutive failed checks a verdict takes.
-                    ("HealthCheckIntervalSeconds", "10"),
-                    ("HealthCheckTimeoutSeconds", "5"),
-                    ("UnhealthyThresholdCount", "2"),
-                ],
-            )
-            .await,
-            "TargetGroupArn",
-        );
-        let mut balancer_params: Vec<(&str, &str)> = vec![
-            ("Name", "nlbhc-lb"),
-            ("Type", row.lb_type),
-            ("Scheme", "internal"),
-            ("Subnets.member.1", network.subnets[0].0.as_str()),
-        ];
-        if row.lb_type == "application" {
-            // An Application Load Balancer is placed in at least two zones and always
-            // carries security groups; a Network Load Balancer created without one is the
-            // row this suite was filed for.
-            balancer_params.push(("Subnets.member.2", network.subnets[1].0.as_str()));
-            balancer_params.push(("SecurityGroups.member.1", balancer_group.as_str()));
-        }
-        let balancer = element(
-            &elbv2(&router, "CreateLoadBalancer", &balancer_params).await,
-            "LoadBalancerArn",
-        );
-        elbv2(
-            &router,
-            "CreateListener",
-            &[
-                ("LoadBalancerArn", balancer.as_str()),
-                ("Protocol", row.protocol),
-                ("Port", row.port),
-                ("DefaultActions.member.1.Type", "forward"),
-                ("DefaultActions.member.1.TargetGroupArn", target_group.as_str()),
-            ],
-        )
-        .await;
-        // The load balancer of a Network Load Balancer row carries no security group at all,
-        // which is what the row's rule is about: read it back from the service that holds it.
-        let carried = opt_element(
-            &elbv2(
-                &router,
-                "DescribeLoadBalancers",
-                &[("LoadBalancerArns.member.1", balancer.as_str())],
-            )
-            .await,
-            "SecurityGroups",
-        )
-        .unwrap_or_default();
-        assert_eq!(
-            carried.contains(&balancer_group),
-            row.lb_type == "application",
-            "case {:?}: expected the load balancer to carry its own security group only as an \
-             application load balancer, got {carried:?}",
-            row.case
-        );
-
-        asg(
-            &router,
-            "CreateAutoScalingGroup",
-            &[
-                ("AutoScalingGroupName", "nlbhc-group"),
-                ("MinSize", "1"),
-                ("MaxSize", "1"),
-                ("DesiredCapacity", "1"),
-                ("LaunchTemplate.LaunchTemplateName", "nlbhc-template"),
-                ("VPCZoneIdentifier", network.subnets[0].0.as_str()),
-                ("TargetGroupARNs.member.1", target_group.as_str()),
-                // The group's own health checks are Amazon EC2's, so the verdict asserted
-                // below is the load balancer's alone.
-                ("HealthCheckType", "EC2"),
-            ],
-        )
-        .await;
-
-        // The verdict is a number of CHECKS away, all of them clock-owed: the row waits for
-        // the state it expects rather than for a span, and reports what it last read.
-        let deadline = Instant::now() + DEADLINE;
-        let reported = loop {
-            let reported = target_health(&router, &target_group).await;
-            let settled = reported.len() == 1 && reported[0].state == row.state;
-            if settled || Instant::now() >= deadline {
-                break reported;
-            }
-            tokio::time::sleep(POLL).await;
-        };
-        assert_eq!(
-            reported.len(),
-            1,
-            "case {:?}: the target group must hold exactly the group's instance, got \
-             {reported:?}",
-            row.case
-        );
-        assert_eq!(
-            (reported[0].state.as_str(), reported[0].reason.as_str()),
-            (row.state, row.reason),
-            "case {:?}: expected the target to settle on {}/{:?}, got {reported:?}",
-            row.case,
-            row.state,
-            row.reason
-        );
-    }
-}
+// The health-verdict table this file held — the verdict an Auto Scaling group's registration
+// reaches against the inbound rules of the instances' own security groups, over both families
+// and three kinds of rule — is a THIRD driving of a rule its siblings pin:
+// `asg_registered_target_health_verdicts` asserts WHICH verdict the checks reach over more rows
+// (every form of the effective health-check port, both protocols, each program family that
+// leaves a server listening in the guest), and
+// `asg_unreachable_instance_replacement_until_the_subnet_is_admitted` asserts what an
+// `ELB`-health-checked group does while its instances answer nothing — as
+// `asg_nlb_target_health_verdicts_at_any_cadence`, already a husk, records. It was dropped here
+// because this one test target links every service crate of the workspace and the x86-64 release
+// refuses to link a binary whose code reaches further than the limit the merge gate measures: a
+// binary that does not link blocks every release, and a further driving of a rule a sibling pins
+// over a wider table is where that reach is bought most cheaply. The two rules below, which no
+// sibling carries, stay.
 
 /// One row of the instance-health table: a group over a target group whose checks either
 /// arrive or do not, checking its instances the way the row says.

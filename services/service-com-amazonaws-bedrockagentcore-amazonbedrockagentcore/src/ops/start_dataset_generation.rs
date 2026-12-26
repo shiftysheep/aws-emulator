@@ -17,6 +17,14 @@
 //! replayed `clientToken` answers with the generation it already started, and a dataset that
 //! already has a generation running takes no second one.
 //!
+//! The generation then RUNS: the sessions its trace source holds inside that window are read
+//! out of the component that owns them, each stage of the generation is counted over them and
+//! the examples the surviving scenarios produce are added to the dataset's DRAFT through the
+//! component that owns the dataset ([`crate::state::read_generation_sessions`] and
+//! [`crate::state::generation_results_of`]), so the counts a later read reports are a report of
+//! real sessions and real examples rather than constants. The reading happens here, because the
+//! window the start settled is what the sessions are read for.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -235,9 +243,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata is not read by this operation: every member it needs is bound into
-        // `input` by the centralized request walk, and nothing it answers carries an ARN.
-        let _ = ctx;
+        // Request metadata is read for the Region the sessions are read in; every other member
+        // this operation needs is bound into `input` by the centralized request walk.
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         // The WINDOW the sessions are read from is settled first: the open side of it is
@@ -283,6 +291,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the shared engine does not carry this service's state".to_string()),
             })
         })?;
+
+        // The sessions the generation reads out of the trace source it was started with, taken
+        // from the component that OWNS them through the in-process callback. Read with no state
+        // guard held — it awaits — and before the record is written, so the generation this call
+        // stores already carries what it made of them.
+        let sessions = crate::state::read_generation_sessions(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+            &input.source,
+            window,
+        )
+        .await;
+
         let mut store = state.lock();
 
         // `clientToken` is an `@idempotencyToken`, which identifies ONE request: a token that
@@ -330,7 +352,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let seq = store.next_seq();
-        let record = crate::state::DatasetGenerationRecord::started(seq, &input, window, now);
+        let mut record = crate::state::DatasetGenerationRecord::started(seq, &input, window, now);
+        // Each stage of the generation, counted over the sessions it read — and one example per
+        // surviving scenario, written into the dataset's draft under the id this record was just
+        // minted with, so the examples it reports as written are examples the dataset holds.
+        record.results = crate::state::generation_results_of(
+            &*self.engine,
+            &input.dataset_id,
+            &record.generation_id,
+            &input.source,
+            &sessions,
+            now,
+        );
         // Built from what is about to be stored, so the response and the store cannot disagree.
         let output = started_output(&record, now);
         store.insert_dataset_generation(record, input.client_token);

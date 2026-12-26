@@ -356,16 +356,10 @@ pub async fn unwritable_metadata_location(
     metadata_location: &str,
 ) -> Option<String> {
     let Some((bucket, key)) = super::split_s3_location(metadata_location) else {
-        return Some(super::messages::iceberg_metadata_not_written(
-            metadata_location,
-            "",
-        ));
+        return Some(super::messages::iceberg_metadata_not_written(""));
     };
     if key.is_empty() {
-        return Some(super::messages::iceberg_metadata_not_written(
-            metadata_location,
-            "",
-        ));
+        return Some(super::messages::iceberg_metadata_not_written(""));
     }
     match super::column_statistics_source::s3_client(ctx, region)
         .list_buckets()
@@ -383,10 +377,7 @@ pub async fn unwritable_metadata_location(
             .iter()
             .any(|held| held.name() == Some(bucket.as_str())))
         .then(|| {
-            super::messages::iceberg_metadata_not_written(
-                metadata_location,
-                &super::messages::no_such_bucket(&bucket),
-            )
+            super::messages::iceberg_metadata_not_written(&super::messages::no_such_bucket())
         }),
         // The object store could not answer at all, which says nothing about the location: a
         // call that cannot reach the store is left to the write itself to report rather than
@@ -414,7 +405,12 @@ pub async fn unwritable_metadata_location(
 /// The commit number is read off the current file's own name and advanced, so a table's files
 /// are numbered in the order they were committed however many commits it has taken. A current
 /// location this reading cannot take a number off is succeeded by a file numbered as a first
-/// commit would be, under the metadata directory of the table's own location.
+/// commit would be, under the metadata directory of the table's own location — and so is one
+/// whose number is outside the naming scheme ([`MAX_COMMIT_NUMBER`], the largest a name of
+/// [`METADATA_NUMBER_WIDTH`] digits states). The location is read off a table PARAMETER, which a
+/// client writes directly, so the number it carries is a caller's value: a number no successor
+/// can be numbered past is not advanced at all, which is what keeps the reading from depending on
+/// what a parameter happens to hold.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
@@ -431,10 +427,16 @@ pub fn successor_metadata_location(current: &str) -> String {
     let committed = name
         .split_once('-')
         .and_then(|(number, _)| number.parse::<u64>().ok())
+        .filter(|number| *number < MAX_COMMIT_NUMBER)
         .map_or(FIRST_COMMIT_NUMBER + 1, |number| number + 1);
     let number = format!("{committed:0width$}", width = METADATA_NUMBER_WIDTH);
     format!("{directory}/{number}-{id}.metadata.json")
 }
+
+/// The largest commit number a metadata file's name states: the greatest value
+/// [`METADATA_NUMBER_WIDTH`] digits can hold, so a successor is numbered inside the naming scheme
+/// and the number it is advanced from is one that scheme could have written.
+pub(super) const MAX_COMMIT_NUMBER: u64 = 99_999;
 
 /// The commit number the FIRST metadata file of a table carries: Iceberg numbers a table's
 /// metadata files from zero, the create's being the zeroth
@@ -514,6 +516,71 @@ pub(super) fn epoch_millis(at: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The successor of a metadata file is numbered one past the current file's number, inside
+    /// the naming scheme — and a current name whose number that scheme could not have written is
+    /// not advanced at all, because the name comes from a table parameter a client writes.
+    ///
+    /// The rows differ along what the current name states: a first commit, a later one, a number
+    /// at each published bound of the scheme and one past it, a number nothing can read, and a
+    /// location that names no directory at all.
+    #[test]
+    fn a_successor_is_numbered_inside_the_naming_scheme() {
+        let first = format!("{:0width$}", FIRST_COMMIT_NUMBER + 1, width = METADATA_NUMBER_WIDTH);
+        // (case, the current metadata file, the commit number its successor must carry)
+        let cases: &[(&str, String, String)] = &[
+            (
+                "the file a create minted",
+                "s3://lake/t/metadata/00000-aaa.metadata.json".to_string(),
+                "00001".to_string(),
+            ),
+            (
+                "a later commit",
+                "s3://lake/t/metadata/00041-aaa.metadata.json".to_string(),
+                "00042".to_string(),
+            ),
+            (
+                "the lowest number the scheme states",
+                format!("s3://lake/t/metadata/{FIRST_COMMIT_NUMBER:05}-aaa.metadata.json"),
+                "00001".to_string(),
+            ),
+            (
+                "one below the highest number the scheme states",
+                format!("s3://lake/t/metadata/{:05}-aaa.metadata.json", MAX_COMMIT_NUMBER - 1),
+                format!("{MAX_COMMIT_NUMBER:05}"),
+            ),
+            (
+                "the highest number the scheme states, which no successor can pass",
+                format!("s3://lake/t/metadata/{MAX_COMMIT_NUMBER:05}-aaa.metadata.json"),
+                first.clone(),
+            ),
+            (
+                "a number past the scheme",
+                format!("s3://lake/t/metadata/{}-aaa.metadata.json", u64::MAX),
+                first.clone(),
+            ),
+            (
+                "a name stating no number at all",
+                "s3://lake/t/metadata/current.metadata.json".to_string(),
+                first.clone(),
+            ),
+            ("a location naming no directory", "current".to_string(), first.clone()),
+        ];
+        for (case, current, expected) in cases {
+            let successor = successor_metadata_location(current);
+            let name = successor.rsplit_once('/').map_or(successor.as_str(), |(_, name)| name);
+            let number = name.split_once('-').map_or("", |(number, _)| number);
+            assert_eq!(
+                number, expected,
+                "case {case:?}: expected the successor to be numbered {expected}, got {successor}"
+            );
+            assert_eq!(
+                number.len(),
+                METADATA_NUMBER_WIDTH,
+                "case {case:?}: the number is written to the scheme's width, got {successor}"
+            );
+        }
+    }
 
     /// Every Hive type a Glue column declares, with the Iceberg type the metadata document
     /// writes it as. The mapping is Iceberg's own primitive vocabulary beside Hive's.

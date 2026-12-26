@@ -51,8 +51,8 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 const CERTIFICATE: &str =
     "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
 
-/// The sentence AWS answers a REMOVAL whose `Domain` is a value no domain of a
-/// user pool could ever be named by.
+/// The sentence AWS answers a REMOVAL whose `UserPoolId` + `Domain` pair resolves
+/// to no domain of the pool it names.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
 /// The sentence AWS answers when the `UserPoolId` + `Domain` pair a
@@ -376,25 +376,27 @@ async fn an_unresolved_pool_and_domain_pair_is_refused_the_same_way_however_it_f
         (
             "a pool that does not exist, naming a name another pool does hold",
             json!({ "UserPoolId": absent, "Domain": "pair-held" }),
+            // The NAME resolves — to a live domain of another pool — so the removal reports
+            // the mispairing whatever the pool half names.
             ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
             ("ResourceNotFoundException", absent_pool(absent)),
         ),
         (
             "a pool that does not exist, naming a name nothing created",
             json!({ "UserPoolId": absent, "Domain": "pair-never" }),
-            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("InvalidParameterException", NO_SUCH_DOMAIN.to_string()),
             ("ResourceNotFoundException", absent_pool(absent)),
         ),
         (
             "a stored pool and a name nothing created",
             json!({ "UserPoolId": user_pool_id, "Domain": "pair-never" }),
-            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("InvalidParameterException", NO_SUCH_DOMAIN.to_string()),
             ("ResourceNotFoundException", DOMAIN_NOT_FOUND.to_string()),
         ),
         (
             "a stored pool and a name a delete took away",
             json!({ "UserPoolId": user_pool_id, "Domain": "pair-deleted" }),
-            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
+            ("InvalidParameterException", NO_SUCH_DOMAIN.to_string()),
             ("ResourceNotFoundException", DOMAIN_NOT_FOUND.to_string()),
         ),
         (

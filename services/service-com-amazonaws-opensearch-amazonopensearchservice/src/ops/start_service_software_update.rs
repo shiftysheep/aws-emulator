@@ -2,10 +2,12 @@
 
 //! @op StartServiceSoftwareUpdate
 //!
-//! Deploys the service software release a domain's own record has available onto that
-//! domain, starting a deployment the clock lands — at once, or at the instant the
-//! schedule the request named puts it at, which is a requested-but-not-begun update
-//! until the clock reaches it. The record it reads and writes is
+//! SCHEDULES the service software release a domain's own record has available onto that
+//! domain: the update is recorded as the requested-but-not-begun update it is, waiting
+//! for the instant the schedule the request named puts it at — the one the caller gave,
+//! or [`crate::state::SERVICE_SOFTWARE_UPDATE_PICKUP`] past a call that asked for it at
+//! once — and the clock turns it into a deployment and lands that. The record it reads
+//! and writes is
 //! [`crate::state::ServiceSoftware`], the one copy of a domain's service software
 //! every descriptor of the domain reports, and the eligibility test is that record's
 //! ([`crate::state::ServiceSoftware::begin_update`]): a domain with no release
@@ -222,10 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // When the update starts: `NOW` the moment of the call, `TIMESTAMP` the instant
         // the caller gave, `OFF_PEAK_WINDOW` the next opening of this domain's own
         // window — the one derivation every scheduled change of this service shares. A
-        // start already behind us is a start now, because a deployment never runs
-        // backwards.
-        let starts_at =
-            rescheduled_instant(domain, &schedule_at, input.desired_start_time, now).max(now);
+        // start that is already due is not a deployment the call carries out: the record
+        // keeps it as the scheduled update it is until the service picks it up
+        // ([`crate::state::ServiceSoftware::begin_update`]).
+        let starts_at = rescheduled_instant(domain, &schedule_at, input.desired_start_time, now);
 
         // The eligibility test lives on the record: a release has to be available for
         // the domain to move onto, neither a deployment in flight nor an update
@@ -233,9 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // work — being provisioned, applying a configuration change or upgrading its
         // engine ([`crate::state::Domain::work_in_flight`]). Outside it there is no
         // deployment to schedule, so the call is REFUSED with the operation's modelled
-        // `ValidationException` and the record is left exactly as it was. A start the
-        // caller put in the future is recorded as the pending update it is, which the
-        // clock begins when it reaches that instant.
+        // `ValidationException` and the record is left exactly as it was. Inside it the
+        // update is RECORDED as scheduled, which the clock begins when it reaches the
+        // instant the schedule named.
         if domain.work_in_flight() {
             return Err(StartServiceSoftwareUpdateErrorModeled::ValidationException(
                 domain_not_available_for_update(),

@@ -477,7 +477,9 @@ async fn a_started_run_is_read_back_through_get_job_run() {
                 "PreviousRunId": Value::Null,
                 "PredecessorRuns": [],
                 "ProfileName": Value::Null,
-                "DPUSeconds": Value::Null,
+                // Nothing has been consumed yet, so the figure the run reports is zero
+                // rather than absent ([`JobRun$DPUSeconds`]).
+                "DPUSeconds": 0.0,
                 "StateDetail": Value::Null,
                 // A Python shell job's runs log under their own group, and this job carries
                 // no security configuration for the group to be encrypted with.
@@ -1549,7 +1551,9 @@ fn argument_map(value: &Value) -> BTreeMap<String, String> {
 /// carried and nothing else — "the job arguments associated with this run. For this job
 /// run, they replace the default arguments set in the job definition itself" — so the
 /// member is ABSENT from a run whose start sent none, however many `DefaultArguments` the
-/// job definition carries, and the definition goes on reporting its own.
+/// job definition carries, and the definition goes on reporting its own. What the run was
+/// EXECUTED with is the other member beside it (`ExecutionArguments`), where those defaults do
+/// appear, with the start's own over them.
 ///
 /// Each row drives TWO runs of one job, one started with overrides and one started with
 /// none, and asserts both through the read that lists a job's runs and through the read of
@@ -1645,14 +1649,17 @@ async fn a_run_records_only_the_arguments_its_own_start_sent() {
                          {reported}"
                     ),
                 }
-                // `JobRun$ExecutionArguments` is that same per-run map, reported whatever it
-                // holds — so the run started with none carries the empty map there, and no
-                // default of the job's leaks into it either.
+                // `JobRun$ExecutionArguments` is the EFFECTIVE map instead — the job's own
+                // `DefaultArguments` with this run's over them — so it holds the job's
+                // defaults for the run whose start sent none, and the overrides on top for
+                // the one whose start sent some.
+                let mut effective = argument_map(&defaults);
+                effective.extend(argument_map(sent.as_ref().unwrap_or(&no_arguments)));
                 assert_eq!(
                     argument_map(reported.get("ExecutionArguments").unwrap_or(&Value::Null)),
-                    argument_map(sent.as_ref().unwrap_or(&no_arguments)),
-                    "case {case:?}: {read} must report the per-run arguments as \
-                     ExecutionArguments on {role}, got {reported}"
+                    effective,
+                    "case {case:?}: {read} must report the arguments {role} ran with as \
+                     ExecutionArguments, got {reported}"
                 );
             }
         }

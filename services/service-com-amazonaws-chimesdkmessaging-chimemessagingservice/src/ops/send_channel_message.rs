@@ -381,35 +381,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
-        // The SUB-CHANNEL this send addresses: an elastic channel keeps its messages in its
-        // sub-channels, so the message goes to the one the request names or — naming none —
-        // to the one the SENDER's own membership was placed in, and a channel with no
-        // sub-channels takes the message on the channel itself
-        // ([`crate::state::ChannelRecord::message_sub_channel`]).
-        let sub_channel_id = channel
-            .message_sub_channel(input.sub_channel_id.as_deref(), Some(&input.chime_bearer))
-            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
-
-        // Sending is a MEMBER's action on both a public and a private channel — the rule
-        // the model states on `CreateChannelMembership` — and a moderator of the channel
-        // acts on it the same way. That gate is the one every write to this channel's
-        // messages passes ([`crate::state::ChannelRecord::message_write_refusal`]), so a
-        // banned identity is named the ban here exactly as an edit or a redaction names it.
-        if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
-            return Err(forbidden(refusal));
-        }
-
-        // `Target` addresses the message at MEMBERS of this channel — the model states a
-        // target must be a member of the channel — and only its targets and its sender ever
-        // see such a message, so an addressee the channel holds no membership for is a defect
-        // in the request and nothing is appended for it
-        // ([`crate::state::ChannelRecord::message_target_refusal`]).
-        if let Some(refusal) = channel.message_target_refusal(input.target.as_deref()) {
-            return Err(bad_request(refusal.to_string()));
-        }
-
         // A replayed @idempotencyToken answers with the message the first send appended,
-        // rather than appending a second copy of it.
+        // rather than appending a second copy of it — and it is answered BEFORE any gate
+        // this send would otherwise pass, because what the token stands for is the REQUEST
+        // it was first carried on and a fact this channel already holds, not the channel as
+        // it stands NOW: a replay by a sender the channel has since banned or dropped, or
+        // one whose `Target` has since left the channel, is still answered with the message
+        // its first send appended and still appends nothing. That is the rule this crate's
+        // other token-bearing operations keep ([`super::create_channel`],
+        // [`super::create_channel_flow`], [`super::channel_flow_callback`]). A FIRST send
+        // still passes every gate below, and the same token carrying a DIFFERENT request is
+        // still the conflict, so neither the target rule nor the token rule is weakened.
         if let Some(remembered) = channel.message_idempotency.get(&input.client_request_token) {
             let existing = channel.message(&remembered.result).ok_or_else(|| {
                 SendChannelMessageErrorModeled::ServiceFailureException(ServiceFailureException {
@@ -441,6 +423,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // replay is answered for.
                 sub_channel_id: existing.sub_channel_id.clone(),
             });
+        }
+
+        // The SUB-CHANNEL this send addresses: an elastic channel keeps its messages in its
+        // sub-channels, so the message goes to the one the request names or — naming none —
+        // to the one the SENDER's own membership was placed in, and a channel with no
+        // sub-channels takes the message on the channel itself
+        // ([`crate::state::ChannelRecord::message_sub_channel`]).
+        let sub_channel_id = channel
+            .message_sub_channel(input.sub_channel_id.as_deref(), Some(&input.chime_bearer))
+            .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
+
+        // Sending is a MEMBER's action on both a public and a private channel — the rule
+        // the model states on `CreateChannelMembership` — and a moderator of the channel
+        // acts on it the same way. That gate is the one every write to this channel's
+        // messages passes ([`crate::state::ChannelRecord::message_write_refusal`]), so a
+        // banned identity is named the ban here exactly as an edit or a redaction names it.
+        if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
+            return Err(forbidden(refusal));
+        }
+
+        // `Target` addresses the message at MEMBERS of this channel — the model states a
+        // target must be a member of the channel — and only its targets and its sender ever
+        // see such a message, so an addressee the channel holds no membership for is a defect
+        // in the request and nothing is appended for it
+        // ([`crate::state::ChannelRecord::message_target_refusal`]).
+        if let Some(refusal) = channel.message_target_refusal(input.target.as_deref()) {
+            return Err(bad_request(refusal.to_string()));
         }
 
         let message = crate::state::ChannelMessageRecord {

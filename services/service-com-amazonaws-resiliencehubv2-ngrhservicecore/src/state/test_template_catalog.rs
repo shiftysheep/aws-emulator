@@ -96,14 +96,13 @@ const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
 /// SOURCE of every facet: the schema AWS publishes for THIS template — its own `duration`
 /// default of `180` and its own wording for the Regions and the dependencies, none of which
 /// is the dependency-validation or the Multi-Region recovery template's. The two Region rows
-/// and the `dependencies` row name each value by the part it plays in THIS test; where the
-/// published sentence itself could not be recovered, the row is written in the style the rest
-/// of this catalog is published in rather than taking another template's sentence.
+/// and the `dependencies` row name each value by the part it plays in THIS test, in the
+/// sentence this template publishes for it, carried character for character.
 const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
     TestTemplateParameterSpec {
         name: "dependencies",
-        description: "DNS domain names for cross-Region dependencies to block. Auto-populated \
-                      from dependency discovery if enabled.",
+        description: "DNS domain names in the other Region to block. Auto-populated from \
+                      dependency discovery if enabled.",
         parameter_type: PARAMETER_TYPE_STRING_LIST,
         required: false,
         default_value: None,
@@ -111,7 +110,7 @@ const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
     },
     TestTemplateParameterSpec {
         name: "destinationRegion",
-        description: "Choose the Region to block connectivity to during the test.",
+        description: "Choose the Region to block connectivity to.",
         parameter_type: PARAMETER_TYPE_STRING,
         required: true,
         default_value: None,
@@ -127,7 +126,7 @@ const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
     },
     TestTemplateParameterSpec {
         name: "isolatedRegion",
-        description: "Choose the Region in your service to isolate during the test.",
+        description: "Choose the Region to test for independent operation.",
         parameter_type: PARAMETER_TYPE_STRING,
         required: true,
         default_value: None,

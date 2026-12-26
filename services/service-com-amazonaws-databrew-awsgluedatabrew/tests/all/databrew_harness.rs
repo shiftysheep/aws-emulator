@@ -146,6 +146,21 @@ impl Emulator {
         Self { router, engine }
     }
 
+    /// This service with Amazon S3, IAM and AWS KMS mounted BESIDE it on the same engine.
+    ///
+    /// A case needs KMS wherever DataBrew resolves the encryption key a job names, and IAM
+    /// wherever it reads what that job's role may do with the key.
+    pub fn with_object_store_iam_and_kms() -> Self {
+        let emulator = Self::with_object_store_and_iam();
+        let mut emulator = emulator;
+        emulator
+            .router
+            .register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+                Arc::clone(&emulator.engine),
+            ));
+        emulator
+    }
+
     /// The SINGLE shared engine this service is mounted on, so a case can read or seed
     /// the very store the handlers serve from (`engine.state::<State>()`) rather than a
     /// private copy.
@@ -393,6 +408,62 @@ impl Emulator {
             .and_then(|(_, tail)| tail.split_once("</Arn>"))
             .map(|(arn, _)| arn.to_string());
         arn.unwrap_or_else(|| panic!("CreateRole must answer the role's ARN, got {xml}"))
+    }
+
+    /// Embed one inline permissions policy in a role through IAM's own `PutRolePolicy`, so a
+    /// case can state what the job role may do — and amend it later, as a client that widens
+    /// a least-privilege role does.
+    pub async fn given_role_policy(&self, role: &str, policy: &str, document: &Value) {
+        let body = format!(
+            "Action=PutRolePolicy&Version=2010-05-08&RoleName={}&PolicyName={}&PolicyDocument={}",
+            form_encode(role),
+            form_encode(policy),
+            form_encode(&document.to_string()),
+        );
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", "iam.amazonaws.com")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(::bytes::Bytes::from(body))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let xml = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "the policy {policy} must be embedded in {role}, got {status} {xml}"
+        );
+    }
+
+    /// Create one KMS key through KMS's own `CreateKey` (an awsJson1_1 request), and answer
+    /// the ARN KMS minted for it — the key a job's `EncryptionKeyArn` then names.
+    pub async fn given_kms_key(&self) -> String {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", "kms.us-east-1.amazonaws.com")
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", "TrentService.CreateKey")
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 \
+                 Credential=AKIDEXAMPLE/20260101/us-east-1/kms/aws4_request, \
+                 SignedHeaders=host;x-amz-target, Signature=0123456789abcdef",
+            )
+            .body(::bytes::Bytes::from("{}"))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        assert_eq!(
+            status, 200,
+            "the key a job is sealed under must be created in KMS first, got {status} {body}"
+        );
+        body["KeyMetadata"]["Arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("CreateKey must answer the key's ARN, got {body}"))
+            .to_string()
     }
 }
 

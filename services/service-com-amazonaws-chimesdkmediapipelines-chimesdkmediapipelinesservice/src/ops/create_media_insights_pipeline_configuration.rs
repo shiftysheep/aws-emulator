@@ -195,6 +195,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The tags a create carries are a tag WRITE like any other, so the namespace the
+        // platform reserves for its own tags is closed to it as well: a request naming a key
+        // in it is refused as a whole, before anything is minted, so neither the resource nor
+        // an ordinary key sent beside the reserved one is left behind.
+        if crate::state::writes_a_system_tag(input.tags.as_deref()) {
+            return Err(
+                CreateMediaInsightsPipelineConfigurationErrorModeled::BadRequestException(
+                    crate::state::bad_request(crate::state::SYSTEM_TAG_MUTATION_REFUSED),
+                )
+                .into(),
+            );
+        }
+
         // The ELEMENT-SET rules the list shape cannot express either. `Elements` is read as
         // ONE topology rather than element by element: one media insights pipeline transcribes
         // one audio stream, so it runs at most ONE transcription processor; a processor needs

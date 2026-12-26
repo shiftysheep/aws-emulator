@@ -15,9 +15,10 @@
 //!   automatically parse the parameter template values from your workflow definition file.";
 //! * `statusMessage` — a SUMMARY of the definition the read went through, laid out as the
 //!   service lays one out: the entry-point document on the first line and one indented line per
-//!   declaration that document makes — its workflows and the tasks they are made of — and, for
-//!   a definition declaring no input parameter at all, the sentence the service answers that
-//!   with in front of it.
+//!   declaration that document makes — its workflows, the calls each workflow makes, one level
+//!   deeper, and the tasks the document declares — and, for a definition declaring no input
+//!   parameter at all, the sentence the service answers that with in front of it, on the same
+//!   line, a single space ahead of the document's name.
 //!
 //! The grammar is not read here either: the document is parsed by `wdl-ast`, the same
 //! maintained parser a run's performance is carried out over
@@ -28,8 +29,10 @@
 
 use std::collections::BTreeMap;
 
-use ::wdl_ast::v1::{LiteralString, MetadataValue, StringPart, WorkflowDefinition, WorkflowItem};
-use ::wdl_ast::{Ast, AstToken, Document};
+use ::wdl_ast::v1::{
+    CallStatement, LiteralString, MetadataValue, StringPart, WorkflowDefinition, WorkflowItem,
+};
+use ::wdl_ast::{Ast, AstNode, AstToken, Document};
 
 use super::workflow_definition::{WorkflowDefinitionArchive, WDL_DOCUMENT_EXTENSION};
 use super::workflow_execution::{single_line, FALLBACK_LANGUAGE_VERSION, PERFORMED_ENGINES};
@@ -39,8 +42,8 @@ use crate::ops::types::WorkflowParameter;
 /// no input parameter to build a parameter template from.
 ///
 /// Fixed text, so it is reproduced as the service words it; nothing of it varies with the
-/// definition, which is why the sentence opens such a workflow's report, on a line of its own,
-/// in front of the summary of the declarations the read went through.
+/// definition, which is why the sentence opens such a workflow's report, a single space in
+/// front of the summary of the declarations the read went through.
 pub const NO_INPUT_PARAMETERS_STATUS_MESSAGE: &str =
     "No input parameters found in the workflow definition. Ensure your workflow definition \
      contains valid parameter names or upload a parameters template to define the workflow \
@@ -72,8 +75,9 @@ pub const MAX_SUMMARISED_WORKFLOWS: usize = 64;
 /// definition document declares a handful of tasks.
 pub const MAX_SUMMARISED_DECLARATIONS: usize = 256;
 
-/// What each declaration line of the summary is indented by: the service lays the declarations
-/// found in the entry-point document out under its name, four spaces in.
+/// What each LEVEL of the summary's declaration lines is indented by: the service lays the
+/// declarations found in the entry-point document out under its name, four spaces in, and what
+/// one of those declarations is made of one level deeper again.
 const SUMMARY_INDENT: &str = "    ";
 
 /// The most characters a derived parameter NAME carries, which is the modelled
@@ -173,16 +177,22 @@ pub fn read_definition(
     };
     let workflows: Vec<WorkflowDefinition> =
         ast.workflows().take(MAX_SUMMARISED_WORKFLOWS).collect();
-    // What the entry-point document DECLARES: one line per workflow, then one per task it is
-    // made of, in the order the document states them. That is the summary's body.
-    let mut declared: Vec<String> = workflows
-        .iter()
-        .map(|workflow| format!("workflow {}", workflow.name().text()))
-        .collect();
+    // What the entry-point document DECLARES: one line per workflow, each followed by the calls
+    // that workflow makes one level deeper, then one line per task the document declares, in
+    // the order the document states them. That is the summary's body.
+    let mut declared: Vec<(usize, String)> = Vec::new();
+    for workflow in &workflows {
+        declared.push((1, format!("workflow {}", workflow.name().text())));
+        declared.extend(
+            workflow_calls(workflow)
+                .into_iter()
+                .map(|called| (2, format!("call {called}"))),
+        );
+    }
     declared.extend(
         ast.tasks()
             .take(MAX_SUMMARISED_DECLARATIONS)
-            .map(|task| format!("task {}", task.name().text())),
+            .map(|task| (1, format!("task {}", task.name().text()))),
     );
     // A parameter template is the input surface of ONE workflow, so it is derived only from a
     // document declaring exactly one; the summary lists whatever the document declares.
@@ -222,23 +232,24 @@ pub fn read_definition(
 
 /// The summary of a definition the read went through, as the service lays one out: the
 /// entry-point document's own name on the first line, then one line per declaration that
-/// document makes — its workflows and the tasks they are made of — each indented, and a newline
-/// closing the last line. A definition `no_inputs` was read from — one declaring no input
-/// parameter to build a template from — opens with the service's fixed sentence about that, on
-/// a line of its own.
+/// document makes — its workflows, the calls each of them makes, and the tasks the document
+/// declares — each indented by its own depth, and a newline closing the last line. A definition
+/// `no_inputs` was read from — one declaring no input parameter to build a template from —
+/// opens with the service's fixed sentence about that, a single space in front of the
+/// document's name, so the whole report is one sentence followed by the outline.
 ///
 /// Structure, never prose about what was parsed, and nothing about the inputs themselves,
 /// which the workflow reports through `parameterTemplate` instead.
-fn definition_summary(entry: &str, declared: &[String], no_inputs: bool) -> String {
+fn definition_summary(entry: &str, declared: &[(usize, String)], no_inputs: bool) -> String {
     let mut summary = String::new();
     if no_inputs {
         summary.push_str(NO_INPUT_PARAMETERS_STATUS_MESSAGE);
-        summary.push('\n');
+        summary.push(' ');
     }
     summary.push_str(entry);
     summary.push('\n');
-    for declaration in declared {
-        let line = format!("{SUMMARY_INDENT}{declaration}\n");
+    for (depth, declaration) in declared {
+        let line = format!("{}{declaration}\n", SUMMARY_INDENT.repeat(*depth));
         // Bounded as a whole, and by whole lines, so what is reported is never half a
         // declaration.
         if summary.chars().count() + line.chars().count() > MAX_STATUS_MESSAGE {
@@ -247,6 +258,33 @@ fn definition_summary(entry: &str, declared: &[String], no_inputs: bool) -> Stri
         summary.push_str(&line);
     }
     summary.chars().take(MAX_STATUS_MESSAGE).collect()
+}
+
+/// Every call one workflow makes, in the order the document states them, under the name the
+/// workflow knows each by.
+///
+/// A call stated inside a `scatter` or an `if` block is still a call the workflow makes, so the
+/// whole workflow block is walked rather than its top-level statements alone, bounded in number
+/// like everything else read out of a caller-supplied document.
+fn workflow_calls(workflow: &WorkflowDefinition) -> Vec<String> {
+    workflow
+        .inner()
+        .descendants()
+        .filter_map(CallStatement::cast)
+        .filter_map(|call| call_name(&call))
+        .take(MAX_SUMMARISED_DECLARATIONS)
+        .collect()
+}
+
+/// What one `call` statement calls: the task it names, as the definition names it — the
+/// document's own task, or one of an imported document qualified by that import's namespace.
+///
+/// The name the call binds its outputs under (the alias a statement may give it) is the
+/// workflow's business, not the definition's outline: the outline reports WHAT is called.
+fn call_name(call: &CallStatement) -> Option<String> {
+    let target = call.target();
+    let names: Vec<String> = target.names().map(|name| name.text().to_string()).collect();
+    (!names.is_empty()).then(|| names.join("."))
 }
 
 /// The description the definition documents for each of its parameters, from the workflow's

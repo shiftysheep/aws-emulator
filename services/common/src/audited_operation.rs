@@ -1055,7 +1055,10 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         let read = outcome.as_ref().err().map(|error| ReadRefusal {
             shape_name: error.shape_name(),
             http_status: error.http_status(),
-            stated: error.to_string(),
+            // The sentence is handed over as the fault shape ITSELF, to be written where the
+            // record asks for it: rendering it here would compile one more formatting of one
+            // more type into every operation served audited.
+            stated: error,
             detail: error.as_serializable(),
             schema: error.variant_schema(),
         });
@@ -1097,7 +1100,9 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
 struct ReadRefusal<'a> {
     shape_name: &'a str,
     http_status: u16,
-    stated: String,
+    /// The fault shape as the one thing the sentence is read off it through, so the sentence
+    /// is written by the body that uses it rather than by per-operation code.
+    stated: &'a dyn ::std::fmt::Display,
     detail: &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
     schema: &'a ::aws_smithy_schema::Schema,
 }
@@ -1134,7 +1139,7 @@ fn served_api_call_of(
     // answer reports ([`AuditedService::recorded_answer`]) — read through the words that name
     // no operation type ([`crate::management_events::recorded_failure_of`]).
     let (answered_code, answered_message) = read.as_ref().map_or((None, None), |refusal| {
-        recorded_failure_of(refusal.shape_name, &refusal.stated)
+        recorded_failure_of(refusal.shape_name, &refusal.stated.to_string())
     });
     let refused = read
         .as_ref()
@@ -1381,15 +1386,23 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The framework's own per-request sequence, driven with THIS wrapper as the
-            // operation: the handler it calls is the wrapped one, so nothing about the
-            // wire changes and the record is built inside the typed call. The record the
-            // handler holds is written by [`RecordedCall`], which is what the table serves
-            // this operation behind.
-            smithy_server_runtime::run_operation_http(self, svc, req, ctx, self.pre_dispatch)
-                .await
-        })
+        // The framework's own per-request sequence, driven with THIS wrapper as the
+        // operation: the handler it calls is the wrapped one, so nothing about the wire
+        // changes and the record is built inside the typed call. The record the handler
+        // holds is written by [`RecordedCall`], which is what the table serves this
+        // operation behind.
+        //
+        // The sequence's own future is boxed DIRECTLY rather than awaited inside a further
+        // `async` block: this body is compiled once per operation served audited, and an
+        // enclosing block that does nothing but await one future is one more state machine
+        // per operation in the binary that links every service of this workspace.
+        Box::pin(smithy_server_runtime::run_operation_http(
+            self,
+            svc,
+            req,
+            ctx,
+            self.pre_dispatch,
+        ))
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {

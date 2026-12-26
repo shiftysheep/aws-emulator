@@ -142,7 +142,9 @@ fn rows() -> Vec<PublishedRow> {
             "The maximum number of query suggestions returned in a GetQuerySuggestions API call.",
         ),
         published_row("kendra", "L-C0EA1398", "Thesaurus file size", 5.0).unit("Megabytes"),
-        published_row("kendra", "L-962D0B14", "Extracted text size", 5.0).unit("Megabytes"),
+        published_row("kendra", "L-962D0B14", "Extracted text size", 5.0)
+            .unit("Megabytes")
+            .fixed(),
         published_row(
             "kendra",
             "L-740FA277",
@@ -159,7 +161,7 @@ fn rows() -> Vec<PublishedRow> {
             "kendra",
             "L-78CBE960",
             "Query attributes user group list size",
-            2048.0,
+            10.0,
         ),
         // kendra-ranking — four hard limits of the Rescore request shape beside the two rows
         // of this catalog AWS publishes as adjustable, the capacity of the account and the
@@ -262,7 +264,7 @@ fn rows() -> Vec<PublishedRow> {
                 "The maximum number of characters that you can have per intent or slot sample \
                  utterance in this account in the current Region.",
             ),
-        published_row("lex", "L-ED50DA7C", "Sample utterances per intent (V2)", 1500.0).fixed(),
+        published_row("lex", "L-ED50DA7C", "Sample utterances per intent (V2)", 1500.0),
         published_row("lex", "L-BCD96794", "Versions per bot (V2)", 100.0).fixed(),
     ]
 }

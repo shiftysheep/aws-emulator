@@ -1351,10 +1351,10 @@ mod tests {
 
     /// RULE: a batched collaboration-scoped read answers EVERY ARN the request names — the
     /// template projected onto the collaboration shape for each ARN that names a template
-    /// of the collaboration in the path, and an error row carrying that ARN and the same
-    /// not-found sentence the single read is refused with for each ARN that names none —
-    /// so a row that resolves to nothing is reported beside the found templates instead of
-    /// refusing the call.
+    /// of the collaboration in the path, and an error row carrying that ARN, the HTTP
+    /// status the single read of it is refused with and the same not-found sentence that
+    /// refusal states, for each ARN that names none — so a row that resolves to nothing is
+    /// reported beside the found templates instead of refusing the call.
     ///
     /// The rows differ along what the rule generalises over: how many ARNs are asked for
     /// (one, every held one, and the model's maximum of ten), the order they are asked in,
@@ -1522,10 +1522,20 @@ mod tests {
 
             for (index, missing) in expected_errors.iter().enumerate() {
                 let error = &answer["errors"][index];
+                // The row's code is the HTTP status the SINGLE read of that same ARN is
+                // refused with, in decimal — read off that single read rather than
+                // restated here.
+                let (refused_status, refused) =
+                    get_collaboration_analysis_template(&emulator, &collaboration_id, missing).await;
+                assert_eq!(
+                    refused_status, 404,
+                    "case {case:?}: the single read of {missing} answered {refused_status} with \
+                     {refused}"
+                );
                 assert_eq!(
                     at(error, "/code"),
-                    "RESOURCE_NOT_FOUND",
-                    "case {case:?}: expected the not-found code for {missing}, got {error}"
+                    refused_status.to_string(),
+                    "case {case:?}: expected the code {refused_status} for {missing}, got {error}"
                 );
                 let expected = format!(
                     "No analysis template found with ARN {missing} for collaboration {collaboration_id}"

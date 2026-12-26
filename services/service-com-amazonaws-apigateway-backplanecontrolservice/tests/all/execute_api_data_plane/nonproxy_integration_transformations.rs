@@ -875,11 +875,12 @@ async fn content_handling_converts_the_method_responses_payload() {
             status: 500,
         },
         ResponseRow {
-            case: "an Accept the api declares binary over text that is no base64: 500",
+            case: "an Accept the api declares binary over text that is no base64: nothing \
+                   stated asks for a conversion, so the text travels unmodified",
             route: "unreadablepass",
             accept: Some(BINARY_MEDIA_TYPE),
-            served: None,
-            status: 500,
+            served: Some(NOT_BASE64),
+            status: 200,
         },
         ResponseRow {
             case: "the same text under an Accept wanting text is served as it is",

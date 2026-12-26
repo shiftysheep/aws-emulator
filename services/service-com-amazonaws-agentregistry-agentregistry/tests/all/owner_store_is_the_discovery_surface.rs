@@ -1108,9 +1108,11 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
     }
 
     // The other direction: the values a filter carries are the values to match, so an entry
-    // matches a record whose value in that dimension is ANY of them. The rows span both
-    // dimensions, one value and several, and both answers — the record matches, or nothing
-    // does and the page is present and empty.
+    // of a dimension a record carries a SET of values in matches a record whose values
+    // include ANY of them, while a dimension a record has ONE value in is narrowed to one
+    // value and a wider entry of it is refused. The rows span both dimensions, one value and
+    // several, and every answer — the record matches, nothing does and the page is present
+    // and empty, or the entry is refused for its count.
     let other_record_type = RECORD_TYPE_VALUES
         .iter()
         .copied()
@@ -1131,64 +1133,84 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
         .copied()
         .find(|key| *key != CARRIED_DESCRIPTOR_KEY && *key != other_descriptor_key)
         .expect("Descriptors declares more than two entry keys");
-    let rows: [(&str, &str, Vec<&str>, bool); 8] = [
+    // (case, the dimension, the values the entry carries, what the read owes it: the record,
+    // an empty page, or the count refusal)
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Owed {
+        TheRecord,
+        AnEmptyPage,
+        TheCountRefusal,
+    }
+    let rows: [(&str, &str, Vec<&str>, Owed); 8] = [
         (
             "the record's own type",
             "recordType",
             vec![CREATED_RECORD_TYPE],
-            true,
+            Owed::TheRecord,
         ),
         (
             "another type the enum declares",
             "recordType",
             vec![other_record_type],
-            false,
+            Owed::AnEmptyPage,
         ),
         (
             "the record's own type beside another the enum declares",
             "recordType",
             vec![CREATED_RECORD_TYPE, other_record_type],
-            true,
+            Owed::TheCountRefusal,
         ),
         (
             "two types the record does not have",
             "recordType",
             vec![other_record_type, third_record_type],
-            false,
+            Owed::TheCountRefusal,
         ),
         (
             "the descriptor entry key the record carries",
             "descriptorType",
             vec![CARRIED_DESCRIPTOR_KEY],
-            true,
+            Owed::TheRecord,
         ),
         (
             "a descriptor entry key it does not carry",
             "descriptorType",
             vec![other_descriptor_key],
-            false,
+            Owed::AnEmptyPage,
         ),
         (
             "a key it does not carry beside the one it does",
             "descriptorType",
             vec![other_descriptor_key, CARRIED_DESCRIPTOR_KEY],
-            true,
+            Owed::TheRecord,
         ),
         (
             "two keys it does not carry",
             "descriptorType",
             vec![other_descriptor_key, third_descriptor_key],
-            false,
+            Owed::AnEmptyPage,
         ),
     ];
-    for (row, filter_name, values, matches) in rows {
+    for (row, filter_name, values, owed) in rows {
         let reply = list_discoverable_with(
             &router,
             &registry_id,
             json!({ "filters": [{ "name": filter_name, "values": values }] }),
         )
         .await;
-        let expected = if matches {
+        if owed == Owed::TheCountRefusal {
+            let expected = format!("Filter {filter_name} must specify exactly one value.");
+            assert_eq!(
+                (reply.status, reply.str_field("message")),
+                (400, expected.as_str()),
+                "case {row:?}: a dimension a record has one value in is narrowed to one \
+                 value, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+            continue;
+        }
+        let expected = if owed == Owed::TheRecord {
             vec![record_id.clone()]
         } else {
             Vec::new()

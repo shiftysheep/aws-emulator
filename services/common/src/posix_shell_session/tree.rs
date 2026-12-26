@@ -151,7 +151,7 @@ impl ShellSession {
         if let Some(path) = redirections.input.clone() {
             return self.read_path_bytes(&path);
         }
-        self.piped_input.take().map(String::into_bytes)
+        self.piped_input.take()
     }
 
     /// [`Self::standard_input`] for the utilities that READ it, with the status to answer when

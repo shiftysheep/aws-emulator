@@ -419,7 +419,15 @@ pub const MEDIALIVE_CLUSTER_TYPE_VALUES: &[&str] = &["ON_PREMISES"];
 /// `AWS::Scheduler::Schedule`'s schema states — its own `State` and `ActionAfterCompletion`,
 /// the `Mode` of its flexible time window, and the launch type, public-address setting, tag
 /// propagation and placement kinds of its ECS target's parameter block, the last two of them
-/// nested inside a list.
+/// nested inside a list. The last rows are the REST of the `AWS::S3::Bucket` group, beside the
+/// Transfer Acceleration state the first row judges: its versioning state
+/// ([`S3_BUCKET_VERSIONING_STATUS_VALUES`]), the namespace it is created in, each lifecycle
+/// rule's state and the default minimum size its transitions are measured against, the Object
+/// Ownership each ownership rule asks for, each Intelligent-Tiering configuration's state, the
+/// default encryption algorithm and the encryption types that default blocks, the protocol each
+/// website redirect is served over, and the state of each S3 Metadata table — each of them a
+/// member nested inside a structured property, several of them inside a LIST and so judged
+/// element by element.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     // The Transfer Acceleration state an `AWS::S3::Bucket` is put in, which its schema states
     // as an `enum` on the one member its `AccelerateConfiguration` publishes
@@ -892,7 +900,298 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["Target", "EcsParameters", "PlacementStrategy", "Type"],
         values: SCHEDULER_PLACEMENT_STRATEGY_TYPE_VALUES,
     },
+    // ...and every OTHER `enum` the schema of an `AWS::S3::Bucket` states, beside the Transfer
+    // Acceleration state the first row of this catalogue judges: the versioning state, the
+    // namespace the bucket is created in, each lifecycle rule's own state and the default
+    // minimum size its transitions are measured against, the Object Ownership each ownership
+    // rule asks for, each Intelligent-Tiering configuration's state, the default encryption
+    // algorithm and the encryption types the default encryption blocks, the protocol each
+    // website redirect is served over, and the state of each metadata table. A value outside
+    // one of those sets names something no handler of the type could be given, so the schema
+    // validation refuses the operation before any bucket is created or changed.
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &["VersioningConfiguration", "Status"],
+        values: S3_BUCKET_VERSIONING_STATUS_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[S3_ACCESS_CONTROL],
+        values: S3_ACCESS_CONTROL_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &["BucketNamespace"],
+        values: S3_BUCKET_NAMESPACE_VALUES,
+    },
+    // The ABAC status, judged in either spelling a declaration gives it: the API's own CONTAINER
+    // for the status, and the status itself for a declaration that states the scalar — the two
+    // the create reads it in
+    // ([`crate::state::provisioner::declared_abac_status`]).
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[S3_ABAC_STATUS],
+        values: S3_ABAC_STATUS_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[S3_ABAC_STATUS, "Status"],
+        values: S3_ABAC_STATUS_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            S3_LIFECYCLE_RULES,
+            "Status",
+        ],
+        values: S3_LIFECYCLE_RULE_STATUS_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            "TransitionDefaultMinimumObjectSize",
+        ],
+        values: S3_TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::OWNERSHIP_CONTROLS,
+            "Rules",
+            "ObjectOwnership",
+        ],
+        values: S3_OBJECT_OWNERSHIP_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::INTELLIGENT_TIERING_CONFIGURATIONS,
+            "Status",
+        ],
+        values: S3_INTELLIGENT_TIERING_STATUS_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::BUCKET_ENCRYPTION,
+            S3_SERVER_SIDE_ENCRYPTION_CONFIGURATION,
+            "ServerSideEncryptionByDefault",
+            "SSEAlgorithm",
+        ],
+        values: S3_SSE_ALGORITHM_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::BUCKET_ENCRYPTION,
+            S3_SERVER_SIDE_ENCRYPTION_CONFIGURATION,
+            "BlockedEncryptionTypes",
+        ],
+        values: S3_BLOCKED_ENCRYPTION_TYPE_VALUES,
+    },
+    // ...and the same set judged where a declaration states the API's own CONTAINER for that
+    // list rather than the list itself, which is the other spelling the create reads it in
+    // ([`crate::state::provisioner::declared_bucket_encryption`]): the schema states the `enum`
+    // on the TYPES, so they are held to it wherever the declaration names them.
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::BUCKET_ENCRYPTION,
+            S3_SERVER_SIDE_ENCRYPTION_CONFIGURATION,
+            "BlockedEncryptionTypes",
+            "EncryptionType",
+        ],
+        values: S3_BLOCKED_ENCRYPTION_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::WEBSITE_CONFIGURATION,
+            "RedirectAllRequestsTo",
+            "Protocol",
+        ],
+        values: S3_WEBSITE_PROTOCOL_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::WEBSITE_CONFIGURATION,
+            "RoutingRules",
+            "RedirectRule",
+            "Protocol",
+        ],
+        values: S3_WEBSITE_PROTOCOL_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            S3_METADATA_CONFIGURATION,
+            "InventoryTableConfiguration",
+            S3_METADATA_TABLE_STATE,
+        ],
+        values: S3_METADATA_TABLE_STATE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            S3_METADATA_CONFIGURATION,
+            "AnnotationTableConfiguration",
+            S3_METADATA_TABLE_STATE,
+        ],
+        values: S3_METADATA_TABLE_STATE_VALUES,
+    },
 ];
+
+/// The member an `AWS::S3::Bucket` declares its canned ACL under, and the `enum` that type's
+/// registry schema states for it, in the order that schema states them.
+///
+/// The canned ACL `CreateBucket$ACL` takes, "a canned access control list (ACL) that grants
+/// predefined permissions to the bucket" — but spelled as the TEMPLATE spells it rather than as
+/// the wire does: Amazon S3's own `BucketCannedACL`
+/// (`smithy_query(query="shape", shape="BucketCannedACL")` of the `s3` model) publishes the
+/// hyphenated lower-case forms a request header carries, while the set this type's schema states
+/// is the PascalCase one below, which the resource provider translates. So a declaration naming
+/// the wire spelling names no value of the property at all, and the schema validation refuses it
+/// before any bucket is created.
+pub const S3_ACCESS_CONTROL: &str = "AccessControl";
+/// See [`S3_ACCESS_CONTROL`].
+pub const S3_ACCESS_CONTROL_VALUES: &[&str] = &[
+    "AuthenticatedRead",
+    "AwsExecRead",
+    "BucketOwnerFullControl",
+    "BucketOwnerRead",
+    "LogDeliveryWrite",
+    "Private",
+    "PublicRead",
+    "PublicReadWrite",
+];
+
+/// The member an `AWS::S3::Bucket` declares its attribute-based access control under, and the
+/// `enum` that type's registry schema states for the status it names, in the order that schema
+/// states them.
+///
+/// These are the two states ABAC can be in on a general purpose bucket — Amazon S3's own
+/// `BucketAbacStatus` (`smithy_query(query="shape", shape="BucketAbacStatus")` of the `s3`
+/// model), the enum `PutBucketAbac`'s payload carries: "when ABAC is enabled for the general
+/// purpose bucket, you can use tags to manage access to the general purpose buckets", and a
+/// value outside the set names no state the bucket could be put in.
+pub const S3_ABAC_STATUS: &str = "AbacStatus";
+/// See [`S3_ABAC_STATUS`].
+pub const S3_ABAC_STATUS_VALUES: &[&str] = &["Enabled", "Disabled"];
+
+/// The member an `AWS::S3::Bucket` lists its lifecycle rules under, inside the
+/// `LifecycleConfiguration` the type publishes: the list every per-rule row of this stage steps
+/// through, judging each rule at its own element.
+pub const S3_LIFECYCLE_RULES: &str = "Rules";
+
+/// The member an `AWS::S3::Bucket` lists its default-encryption rules under, inside the
+/// `BucketEncryption` the type publishes — the list the API carries as
+/// `ServerSideEncryptionConfiguration.Rules`
+/// ([`crate::state::provisioner::declared_bucket_encryption`] reconciles the two spellings).
+pub const S3_SERVER_SIDE_ENCRYPTION_CONFIGURATION: &str = "ServerSideEncryptionConfiguration";
+
+/// The property an `AWS::S3::Bucket` declares its S3 Metadata tables under, and the member each
+/// of those tables states its state as.
+pub const S3_METADATA_CONFIGURATION: &str = "MetadataConfiguration";
+/// See [`S3_METADATA_CONFIGURATION`].
+pub const S3_METADATA_TABLE_STATE: &str = "ConfigurationState";
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the versioning state its
+/// `VersioningConfiguration` names, in the order that schema states them.
+///
+/// These are the two states a bucket's versioning can be put in — Amazon S3's own
+/// `BucketVersioningStatus` (`smithy_query(query="shape", shape="BucketVersioningStatus")` of
+/// the `s3` model), the enum `VersioningConfiguration$Status` targets. The order below is that
+/// enum's declaration order, which is the order a refusal lists the set back in.
+pub const S3_BUCKET_VERSIONING_STATUS_VALUES: &[&str] = &["Enabled", "Suspended"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the NAMESPACE a bucket is
+/// created in, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `BucketNamespace`
+/// (`smithy_query(query="shape", shape="BucketNamespace")` of the `s3` model), the namespaces a
+/// `CreateBucket` may ask for — so a declaration naming any other asks for a namespace no
+/// handler of the type could be given.
+pub const S3_BUCKET_NAMESPACE_VALUES: &[&str] = &["account-regional", "global"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the state of each LIFECYCLE
+/// RULE, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `ExpirationStatus`
+/// (`smithy_query(query="shape", shape="ExpirationStatus")` of the `s3` model), the enum
+/// `LifecycleRule$Status` targets — the member the API REQUIRES of every rule.
+pub const S3_LIFECYCLE_RULE_STATUS_VALUES: &[&str] = &["Enabled", "Disabled"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the default minimum object
+/// size its lifecycle transitions are measured against, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `TransitionDefaultMinimumObjectSize`
+/// (`smithy_query(query="shape", shape="TransitionDefaultMinimumObjectSize")` of the `s3`
+/// model), which is what `PutBucketLifecycleConfiguration` takes that setting as.
+pub const S3_TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES: &[&str] =
+    &["varies_by_storage_class", "all_storage_classes_128K"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the Object Ownership each
+/// rule of its `OwnershipControls` asks for, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `ObjectOwnership`
+/// (`smithy_query(query="shape", shape="ObjectOwnership")` of the `s3` model), "the container
+/// element for object ownership for a bucket's ownership controls", which is the enum
+/// `OwnershipControlsRule$ObjectOwnership` targets.
+pub const S3_OBJECT_OWNERSHIP_VALUES: &[&str] =
+    &["BucketOwnerPreferred", "ObjectWriter", "BucketOwnerEnforced"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the state of each
+/// Intelligent-Tiering configuration, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `IntelligentTieringStatus`
+/// (`smithy_query(query="shape", shape="IntelligentTieringStatus")` of the `s3` model), the enum
+/// `IntelligentTieringConfiguration$Status` targets — the member that API REQUIRES of every
+/// configuration.
+pub const S3_INTELLIGENT_TIERING_STATUS_VALUES: &[&str] = &["Enabled", "Disabled"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the DEFAULT ENCRYPTION
+/// algorithm each of its encryption rules names, in the order that schema states them.
+///
+/// Narrower than the enum Amazon S3's own API publishes: `ServerSideEncryption`
+/// (`smithy_query(query="shape", shape="ServerSideEncryption")` of the `s3` model) carries the
+/// algorithms a request may name for an OBJECT as well, while what a TEMPLATE may declare as a
+/// bucket's default is the three below — so a declaration naming one of the others is refused by
+/// the schema validation before anything is asked of that service, exactly as
+/// [`LAKEFORMATION_PERMISSIONS_VALUES`] records for the other catalogue entry whose schema set
+/// and API set differ.
+pub const S3_SSE_ALGORITHM_VALUES: &[&str] = &["aws:kms", "AES256", "aws:kms:dsse"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the encryption types its
+/// default encryption BLOCKS, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `EncryptionType`
+/// (`smithy_query(query="shape", shape="EncryptionType")` of the `s3` model), the enum
+/// `BlockedEncryptionTypes$EncryptionType` targets — the types "a bucket-level setting for
+/// Amazon S3 general purpose buckets used to prevent the upload of new objects encrypted with
+/// the specified server-side encryption type" may name.
+pub const S3_BLOCKED_ENCRYPTION_TYPE_VALUES: &[&str] = &["NONE", "SSE-C"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the PROTOCOL a website
+/// redirect is served over, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `Protocol`
+/// (`smithy_query(query="shape", shape="Protocol")` of the `s3` model), the enum both
+/// `RedirectAllRequestsTo$Protocol` and `Redirect$Protocol` target — "the protocol to use when
+/// redirecting requests", of which a website configuration may name only those two.
+pub const S3_WEBSITE_PROTOCOL_VALUES: &[&str] = &["http", "https"];
+
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the state of each S3 Metadata
+/// TABLE its metadata configuration carries, in the order that schema states them.
+///
+/// These are the values of Amazon S3's own `InventoryConfigurationState`
+/// (`smithy_query(query="shape", shape="InventoryConfigurationState")` of the `s3` model), the
+/// enum each table configuration's own `ConfigurationState` targets — "the state of the
+/// annotation table. Valid values are ENABLED and DISABLED"
+/// (`AnnotationTableConfiguration$ConfigurationState`).
+pub const S3_METADATA_TABLE_STATE_VALUES: &[&str] = &["ENABLED", "DISABLED"];
 
 /// The `enum`s the registry schema of `AWS::DynamoDB::Table` states for the members of its
 /// property document, in the order that schema states each set's values.
@@ -1260,6 +1559,11 @@ mod tests {
     /// table below judges, a property of the resource itself.
     const EVENT_SUBSCRIPTION: &str =
         crate::state::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION;
+
+    /// The Amazon S3 general purpose bucket whose every schema-stated set the table below
+    /// judges: properties of the resource itself, members nested inside its structured
+    /// properties, and members inside the elements of its lists.
+    const BUCKET: &str = crate::state::template::S3_BUCKET;
 
     /// One row of the table: the case, the type declared, its property document, and the
     /// `(catalogue chain, pointer under the property document, value)` the stage must report —
@@ -1719,6 +2023,295 @@ mod tests {
                 "a subscription whose kind of source has not landed yet",
                 EVENT_SUBSCRIPTION,
                 json!({"SubscriptionName": "S", "SourceType": {"Ref": "Source"}}),
+                None,
+            ),
+            // The `AWS::S3::Bucket` rows: every member of that type's property document whose
+            // set its schema states, judged where the declaration states it — properties of the
+            // resource itself, members nested one and three structures down, and members inside
+            // the elements of a list.
+            (
+                "a bucket whose versioning state the schema does not state",
+                BUCKET,
+                json!({"VersioningConfiguration": {"Status": "Disabled"}}),
+                Some((
+                    &["VersioningConfiguration", "Status"],
+                    "VersioningConfiguration/Status",
+                    "Disabled",
+                )),
+            ),
+            (
+                // The other value that set admits, the one the report leading here did not cite.
+                "a bucket whose versioning is suspended",
+                BUCKET,
+                json!({"VersioningConfiguration": {"Status": "Suspended"}}),
+                None,
+            ),
+            (
+                // The canned ACL in the WIRE spelling: the template's set is the PascalCase one.
+                "a canned ACL in the spelling the API header carries",
+                BUCKET,
+                json!({"AccessControl": "private"}),
+                Some((&[S3_ACCESS_CONTROL], "AccessControl", "private")),
+            ),
+            (
+                "a canned ACL the schema states",
+                BUCKET,
+                json!({"AccessControl": "LogDeliveryWrite"}),
+                None,
+            ),
+            (
+                "a canned ACL no spelling of the set matches",
+                BUCKET,
+                json!({"AccessControl": "EverybodyRead"}),
+                Some((&[S3_ACCESS_CONTROL], "AccessControl", "EverybodyRead")),
+            ),
+            (
+                "a lifecycle rule whose state differs from one the schema states only in case",
+                BUCKET,
+                json!({"LifecycleConfiguration": {"Rules": [
+                    {"Id": "r", "Status": "enabled", "ExpirationInDays": 1},
+                ]}}),
+                Some((
+                    &["LifecycleConfiguration", "Rules", "Status"],
+                    "LifecycleConfiguration/Rules/0/Status",
+                    "enabled",
+                )),
+            ),
+            (
+                "the second lifecycle rule carries a state the schema does not state",
+                BUCKET,
+                json!({"LifecycleConfiguration": {"Rules": [
+                    {"Id": "first", "Status": "Enabled", "ExpirationInDays": 1},
+                    {"Id": "second", "Status": "Paused", "ExpirationInDays": 2},
+                ]}}),
+                Some((
+                    &["LifecycleConfiguration", "Rules", "Status"],
+                    "LifecycleConfiguration/Rules/1/Status",
+                    "Paused",
+                )),
+            ),
+            (
+                "both lifecycle rules carry states the schema states",
+                BUCKET,
+                json!({"LifecycleConfiguration": {"Rules": [
+                    {"Id": "first", "Status": "Enabled", "ExpirationInDays": 1},
+                    {"Id": "second", "Status": "Disabled", "ExpirationInDays": 2},
+                ]}}),
+                None,
+            ),
+            (
+                "a default minimum object size the schema does not state",
+                BUCKET,
+                json!({"LifecycleConfiguration": {
+                    "Rules": [{"Status": "Enabled", "ExpirationInDays": 1}],
+                    "TransitionDefaultMinimumObjectSize": "128K",
+                }}),
+                Some((
+                    &["LifecycleConfiguration", "TransitionDefaultMinimumObjectSize"],
+                    "LifecycleConfiguration/TransitionDefaultMinimumObjectSize",
+                    "128K",
+                )),
+            ),
+            (
+                "the default minimum object size the schema states beside the default one",
+                BUCKET,
+                json!({"LifecycleConfiguration": {
+                    "Rules": [{"Status": "Enabled", "ExpirationInDays": 1}],
+                    "TransitionDefaultMinimumObjectSize": "all_storage_classes_128K",
+                }}),
+                None,
+            ),
+            (
+                "an Object Ownership the schema does not state",
+                BUCKET,
+                json!({"OwnershipControls": {"Rules": [
+                    {"ObjectOwnership": "BucketOwner"},
+                ]}}),
+                Some((
+                    &["OwnershipControls", "Rules", "ObjectOwnership"],
+                    "OwnershipControls/Rules/0/ObjectOwnership",
+                    "BucketOwner",
+                )),
+            ),
+            (
+                "the Object Ownership that disables ACLs",
+                BUCKET,
+                json!({"OwnershipControls": {"Rules": [
+                    {"ObjectOwnership": "BucketOwnerEnforced"},
+                ]}}),
+                None,
+            ),
+            (
+                "an Intelligent-Tiering configuration in a state the schema does not state",
+                BUCKET,
+                json!({"IntelligentTieringConfigurations": [
+                    {"Id": "t", "Status": "Suspended",
+                     "Tierings": [{"AccessTier": "ARCHIVE_ACCESS", "Days": 90}]},
+                ]}),
+                Some((
+                    &["IntelligentTieringConfigurations", "Status"],
+                    "IntelligentTieringConfigurations/0/Status",
+                    "Suspended",
+                )),
+            ),
+            (
+                "an Intelligent-Tiering configuration in a state the schema states",
+                BUCKET,
+                json!({"IntelligentTieringConfigurations": [
+                    {"Id": "t", "Status": "Disabled",
+                     "Tierings": [{"AccessTier": "ARCHIVE_ACCESS", "Days": 90}]},
+                ]}),
+                None,
+            ),
+            (
+                // An algorithm the OWNING API's enum carries that this type's schema does not.
+                "a default encryption algorithm outside the template's own set",
+                BUCKET,
+                json!({"BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                    {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:fsx"}},
+                ]}}),
+                Some((
+                    &[
+                        "BucketEncryption",
+                        "ServerSideEncryptionConfiguration",
+                        "ServerSideEncryptionByDefault",
+                        "SSEAlgorithm",
+                    ],
+                    "BucketEncryption/ServerSideEncryptionConfiguration/0/\
+                     ServerSideEncryptionByDefault/SSEAlgorithm",
+                    "aws:fsx",
+                )),
+            ),
+            (
+                "the dual-layer algorithm the schema states",
+                BUCKET,
+                json!({"BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                    {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms:dsse"}},
+                ]}}),
+                None,
+            ),
+            (
+                "a blocked encryption type the schema does not state",
+                BUCKET,
+                json!({"BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                    {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"},
+                     "BlockedEncryptionTypes": ["SSE-KMS"]},
+                ]}}),
+                Some((
+                    &[
+                        "BucketEncryption",
+                        "ServerSideEncryptionConfiguration",
+                        "BlockedEncryptionTypes",
+                    ],
+                    "BucketEncryption/ServerSideEncryptionConfiguration/0/\
+                     BlockedEncryptionTypes/0",
+                    "SSE-KMS",
+                )),
+            ),
+            (
+                "the blocked encryption types the schema states",
+                BUCKET,
+                json!({"BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                    {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"},
+                     "BlockedEncryptionTypes": ["NONE", "SSE-C"]},
+                ]}}),
+                None,
+            ),
+            (
+                "a website redirect over a protocol the schema does not state",
+                BUCKET,
+                json!({"WebsiteConfiguration": {
+                    "RedirectAllRequestsTo": {"HostName": "example.com", "Protocol": "ftp"},
+                }}),
+                Some((
+                    &["WebsiteConfiguration", "RedirectAllRequestsTo", "Protocol"],
+                    "WebsiteConfiguration/RedirectAllRequestsTo/Protocol",
+                    "ftp",
+                )),
+            ),
+            (
+                "a routing rule redirecting over a protocol the schema does not state",
+                BUCKET,
+                json!({"WebsiteConfiguration": {
+                    "IndexDocument": "index.html",
+                    "RoutingRules": [
+                        {"RedirectRule": {"HostName": "a.example.com", "Protocol": "https"}},
+                        {"RedirectRule": {"HostName": "b.example.com", "Protocol": "ftp"}},
+                    ],
+                }}),
+                Some((
+                    &[
+                        "WebsiteConfiguration",
+                        "RoutingRules",
+                        "RedirectRule",
+                        "Protocol",
+                    ],
+                    "WebsiteConfiguration/RoutingRules/1/RedirectRule/Protocol",
+                    "ftp",
+                )),
+            ),
+            (
+                "a bucket namespace the schema does not state",
+                BUCKET,
+                json!({"BucketNamespace": "regional"}),
+                Some((&["BucketNamespace"], "BucketNamespace", "regional")),
+            ),
+            (
+                "the global bucket namespace",
+                BUCKET,
+                json!({"BucketNamespace": "global"}),
+                None,
+            ),
+            (
+                "a metadata annotation table in a state the schema does not state",
+                BUCKET,
+                json!({"MetadataConfiguration": {
+                    "AnnotationTableConfiguration": {"ConfigurationState": "Enabled"},
+                }}),
+                Some((
+                    &[
+                        "MetadataConfiguration",
+                        "AnnotationTableConfiguration",
+                        "ConfigurationState",
+                    ],
+                    "MetadataConfiguration/AnnotationTableConfiguration/ConfigurationState",
+                    "Enabled",
+                )),
+            ),
+            (
+                "a metadata inventory table in a state the schema states",
+                BUCKET,
+                json!({"MetadataConfiguration": {
+                    "InventoryTableConfiguration": {"ConfigurationState": "DISABLED"},
+                }}),
+                None,
+            ),
+            (
+                "a bucket whose versioning state has not landed yet",
+                BUCKET,
+                json!({"VersioningConfiguration": {"Status": {"Ref": "Versioning"}}}),
+                None,
+            ),
+            (
+                "an ABAC status in a case the schema does not state",
+                BUCKET,
+                json!({"AbacStatus": {"Status": "enabled"}}),
+                Some((
+                    &[S3_ABAC_STATUS, "Status"],
+                    "AbacStatus/Status",
+                    "enabled",
+                )),
+            ),
+            (
+                "an ABAC status the schema states",
+                BUCKET,
+                json!({"AbacStatus": {"Status": "Enabled"}}),
+                None,
+            ),
+            (
+                "a bucket stating none of those members at all",
+                BUCKET,
+                json!({"BucketName": "a-bucket-with-no-enum-members"}),
                 None,
             ),
         ];

@@ -225,6 +225,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     name: name.clone(),
                     resource_filters: input.resource_filters,
                     created_at: created,
+                    // A project is created with no framework enabled for it: an enablement
+                    // exists only once `EnableFramework` made one.
+                    enabled_frameworks: ::std::collections::BTreeMap::new(),
+                    // And with no evidence: a document exists only once `PutEvidence` added
+                    // one.
+                    evidence: ::std::collections::BTreeMap::new(),
                 });
                 let scope = stored.resource_filters.clone();
                 (name, scope)

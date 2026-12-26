@@ -193,6 +193,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, Some(environment_name)) => ConfigurationSet::Environment(environment_name),
         };
 
+        // IAM decides whether this caller may read the configuration set the request
+        // addresses BEFORE anything is read out of this account's store, so a caller its
+        // policies do not permit is told it is not authorized and learns nothing about the
+        // resource — not even whether it exists. The decision is made against the ARN of
+        // the resource the REQUEST names — the saved configuration, or the environment
+        // whose settings are asked for — with the application that resource is in as
+        // `elasticbeanstalk:InApplication`, so a grant scoped to one template or one
+        // environment covers that resource's reads and no sibling's.
+        let addressed = match wanted {
+            ConfigurationSet::Template(template_name) => crate::state::configuration_template_arn(
+                &region,
+                &input.application_name,
+                template_name,
+            ),
+            ConfigurationSet::Environment(environment_name) => {
+                crate::state::environment_arn(&region, &input.application_name, environment_name)
+            }
+        };
+        if let Some(message) = crate::service::authorization::refusal_in_context(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &addressed,
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name),
+        ) {
+            return Err(DescribeConfigurationSettingsError::access_denied(message));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeConfigurationSettingsError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",

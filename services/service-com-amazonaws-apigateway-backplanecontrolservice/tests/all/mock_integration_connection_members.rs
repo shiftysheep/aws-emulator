@@ -64,6 +64,17 @@ fn request_of(integration_type: &str) -> Value {
             "httpMethod": "GET",
             "uri": "https://example.com/pets"
         }),
+        // The PROXY type of the AWS family passes the request through to a backend's INVOKING
+        // action, so its `uri` names the function-invoking one; its connection members are the
+        // family's all the same, which is what this row is about.
+        "AWS_PROXY" => json!({
+            "type": integration_type,
+            "httpMethod": "POST",
+            "uri": aws_integration_uri(
+                "lambda:path/2015-03-31/functions/\
+                 arn:aws:lambda:us-east-1:000000000000:function:pets/invocations"
+            ),
+        }),
         _ => json!({
             "type": integration_type,
             "httpMethod": "POST",

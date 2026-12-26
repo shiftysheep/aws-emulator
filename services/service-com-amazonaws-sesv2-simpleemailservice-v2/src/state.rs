@@ -107,6 +107,10 @@ mod send_authorization;
 /// feature is on, and how a call that can only be answered from its data is refused
 /// while it is off.
 mod vdm;
+/// Whether Amazon SES tracks what a recipient does with a message, resolved per message from
+/// the request's own overrides, the configuration set it is sent with and the account — the
+/// narrowest statement of the preference winning, and none of them written back.
+mod engagement_tracking;
 /// What the REQUEST alone settles about an outbound message — the addresses it names, the
 /// recipients it addresses, the headers, tags and attachments it carries — and how a defect
 /// in it reads, which is the stage both send paths run before anything of the account is
@@ -179,6 +183,7 @@ pub use send_authorization::*;
 pub use send_tenant::*;
 pub use tenant_associations::*;
 pub use tenant_reputation::*;
+pub use engagement_tracking::*;
 pub use vdm::*;
 
 /// How long after the EVIDENCE of an identity's verification an identity's `PENDING` ->
@@ -3909,6 +3914,14 @@ pub struct SentMessage {
     /// A published email event reports them beside the headers SES assembles from the
     /// message's own members ([`event_publication::notification`]).
     pub headers: Vec<(String, String)>,
+    /// Whether Amazon SES tracks the recipients' opens and clicks of THIS message, as the
+    /// request that sent it settled them ([`request_engagement_tracking`]).
+    ///
+    /// Recorded per message because that is the scope an override has: a request's
+    /// `ConfigurationOverrides` applies "only to the message or messages in the request that
+    /// contains it", so what it decided is a fact about these messages and about no setting the
+    /// account or the configuration set holds.
+    pub engagement_tracking: EngagementTracking,
     /// When the message was accepted.
     pub sent_at: SystemTime,
 }

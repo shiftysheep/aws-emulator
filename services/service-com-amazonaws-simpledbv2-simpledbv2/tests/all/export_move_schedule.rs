@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 
 use service_com_amazonaws_simpledbv2_simpledbv2::state::{
-    ComAmazonawsSimpledbv2Simpledbv2State, StoredExport, IN_PROGRESS_SPAN, STATUS_PENDING,
-    SUCCEEDED_SPAN,
+    ComAmazonawsSimpledbv2Simpledbv2State, ExportRunOutcome, StoredExport, IN_PROGRESS_SPAN,
+    STATUS_PENDING, SUCCEEDED_SPAN,
 };
 
 use crate::domain_export_lifecycle::{
@@ -223,8 +223,9 @@ fn the_store_recounts_a_pending_export_through_the_same_schedule() {
         export_manifest: None,
         export_data_cutoff_time: None,
         data_snapshot_at: base,
-        failure_code: None,
-        failure_message: None,
+        // The record of an export whose own run already wrote its data, so the terminal
+        // status the clock owes it is the completion this case follows the schedule to.
+        run_outcome: ExportRunOutcome::Written,
         // Stamped as already due, so a re-count that did nothing would be visible.
         in_progress_due_at: base,
         succeeded_due_at: base,

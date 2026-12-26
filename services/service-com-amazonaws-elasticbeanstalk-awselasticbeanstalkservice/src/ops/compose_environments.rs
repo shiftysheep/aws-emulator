@@ -800,9 +800,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         // The configuration this deployment would carry: the options the manifest
         // declares over the ones the environment runs, the same precedence every
         // other configuration source has.
-        let option_settings = crate::state::merge_option_settings(
-            &standing.option_settings,
-            &component.manifest.option_settings,
+        let option_settings = crate::state::reconciled_option_settings(
+            crate::state::merge_option_settings(
+                &standing.option_settings,
+                &component.manifest.option_settings,
+            ),
         );
         // WHETHER there is anything to deploy at all: an environment already
         // running this component's release under this component's configuration

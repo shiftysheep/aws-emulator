@@ -136,6 +136,7 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         excluded: &[],
         own_properties: &[
             "export_bucket",
+            "spill_bucket",
             "spill_prefix",
             "spill_kms_key_id",
             "disable_spill_encryption",
@@ -147,7 +148,9 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         environment: "SPARK",
         own_options: &[],
         renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
-        excluded: &[],
+        // That driver connects by the URL alone, so the port and the database travel inside it
+        // and it takes neither under a key of its own.
+        excluded: &["PORT", "DATABASE"],
         own_properties: &["JDBC_CONNECTION_URL", "JDBC_ENFORCE_SSL"],
     },
     EnvironmentRow {
@@ -170,7 +173,7 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         environment: "SPARK",
         own_options: &[],
         renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
-        excluded: &[],
+        excluded: &["PORT", "DATABASE"],
         own_properties: &["JDBC_CONNECTION_URL", "JDBC_ENFORCE_SSL"],
     },
 ];
@@ -290,9 +293,10 @@ async fn each_compute_environment_is_configured_from_the_connectors_own_catalog(
     }
 }
 
-/// The federated catalog of an exporting engine publishes the bucket it exports a result set
-/// to as a property a query must carry, in the form a bucket name is written in — and the
-/// engine's Spark runtime publishes no such property, because the export is the federation's.
+/// The federated catalog of an exporting engine publishes the location it exports a result set
+/// to in the form such a location is written in, and leaves it to the query to state: a query
+/// that names none is exported through the connector's own location — and the engine's Spark
+/// runtime publishes no such property, because the export is the federation's.
 #[tokio::test]
 async fn a_federated_catalogs_own_properties_carry_their_published_form() {
     let router = emulator();
@@ -301,8 +305,9 @@ async fn a_federated_catalogs_own_properties_carry_their_published_form() {
     let export = &read["AthenaConnectionProperties"]["export_bucket"];
     assert_eq!(
         export.get("Required").and_then(Value::as_bool),
-        Some(true),
-        "case the export bucket: a federated query must state where it exports to, got {export}"
+        Some(false),
+        "case the export bucket: a federated query may leave the export location unstated, got \
+         {export}"
     );
     let validation = &export["Validations"][0];
     assert_eq!(
@@ -315,6 +320,23 @@ async fn a_federated_catalogs_own_properties_carry_their_published_form() {
         !pattern.is_empty(),
         "case the export bucket: the published form must state a pattern, got {validation}"
     );
+    // The location is a bucket, or a bucket and the path within it the result set is written
+    // under, so the published form admits both and refuses what is neither.
+    let form = regex::Regex::new(pattern).expect("the published form must compile");
+    for (case, value, admitted) in [
+        ("a bucket name", "warehouse-exports", true),
+        ("a bucket and a prefix", "warehouse-exports/results/2026", true),
+        ("no location at all", "", false),
+        ("an address rather than a location", "s3://bucket/path", false),
+    ] {
+        assert_eq!(
+            form.is_match(value),
+            admitted,
+            "case {case:?}: expected the form {pattern} to admit {value:?}: {admitted}, got \
+             {}",
+            !admitted
+        );
+    }
     assert!(
         read["SparkConnectionProperties"].get("export_bucket").is_none(),
         "case the export bucket: the export belongs to the federation, so the Spark runtime \

@@ -198,7 +198,7 @@ pub(crate) async fn put_policy(
 
 /// Publish one observation of the client's own series per instant in `hours`, each carrying
 /// `load`, through CloudWatch's own `PutMetricData`.
-async fn publish(router: &MultiServiceRouter, hours: &[SystemTime], load: f64) {
+pub(crate) async fn publish(router: &MultiServiceRouter, hours: &[SystemTime], load: f64) {
     let data: Vec<serde_json::Value> = hours
         .iter()
         .map(|at| {

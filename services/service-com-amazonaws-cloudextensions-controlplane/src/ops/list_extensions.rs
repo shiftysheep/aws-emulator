@@ -8,10 +8,9 @@
 //! catalog record, the page size is the server's own, and a `nextToken` names a position
 //! in the catalog this store holds.
 //!
-//! The one member not held in a record is an item's `documentationLink`: it is an address
-//! the caller FETCHES, so it is rooted at the endpoint this request reached
-//! ([`crate::state::announced_documentation_base`]) rather than at a host this emulator
-//! does not serve, and only the PATH beneath it is the release's own.
+//! An item's `documentationLink` is read from the record like every other member: it is the
+//! address the release's publisher serves its documentation at, published content rather
+//! than an address this emulator composes from the endpoint the request reached it on.
 //!
 //! ## Shape of an operation
 //!
@@ -148,7 +147,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // Both members this request names are this service's own to judge: see `GetProfile`
         // for why the refusal is the modelled `ValidationException` and not the centralized
@@ -165,9 +164,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The base an item's `documentationLink` is rooted at: read off the request before
-        // the store is locked, so no address is composed while the store is held.
-        let announced_base = crate::state::announced_documentation_base(ctx);
 
         // The page size is the server's own decision, never the request's.
         let page_size = crate::state::page_size(input.max_results);
@@ -208,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Returns the latest version of each extension": an extension with no
             // release at all has nothing to report, and is not an item.
             if let Some(release) = extension.latest() {
-                items.push(release.summary(extension, &announced_base));
+                items.push(release.summary(extension));
             }
         }
 

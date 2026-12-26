@@ -953,6 +953,15 @@ pub struct DatasetExampleRecord {
     /// The example itself: "a free-form JSON document whose structure is
     /// defined by the dataset's schema type".
     pub content: Document,
+    /// The dataset generation that WROTE this example, for one a generation
+    /// added, and `None` for one a client submitted.
+    ///
+    /// Held because `ListDatasetExamples` filters by it — "returns only examples
+    /// created by this dataset generation" (`smithy_query
+    /// shape=ListDatasetExamplesFilter member=generationIds`) — so an example a
+    /// generation added is addressable as that generation's, which is how the
+    /// examples of one generation are found before they are deleted.
+    pub generation_id: Option<String>,
     /// Which example of this dataset it is: the sequence it entered under,
     /// ascending in entry order and never re-used. A listing pages over the
     /// examples by this number rather than by their position in the working
@@ -1182,7 +1191,7 @@ impl DatasetRecord {
         // refused by that append, which leaves the draft empty: the dataset
         // settles in the failure state its source earned, as "DRAFT record
         // exists but contains no examples" describes.
-        if record.push_examples(examples, now).is_none() {
+        if record.push_examples(examples, now, None).is_none() {
             record.settled_status = DATASET_STATUS_CREATE_FAILED.to_string();
             record.failure_reason = Some(too_many_examples_reason());
         }
@@ -1424,7 +1433,7 @@ impl DatasetRecord {
     /// — in which "an async example mutation … is in progress" and "all writes
     /// are blocked" — until the clock owes it `ACTIVE`.
     pub fn add_examples(&mut self, examples: Vec<Document>, now: SystemTime) -> Option<Vec<String>> {
-        let minted = self.push_examples(examples, now)?;
+        let minted = self.push_examples(examples, now, None)?;
         self.updated_at = now;
         self.transient_status = DATASET_STATUS_UPDATING.to_string();
         self.settled_status = DATASET_STATUS_ACTIVE.to_string();
@@ -1602,7 +1611,15 @@ impl DatasetRecord {
             if !updated.contains(&example_id) {
                 updated.push(example_id.clone());
             }
-            self.write_example(example_id, content);
+            // An update REWRITES the example it names, which keeps whatever wrote
+            // it: a generation's example a client corrects is still the example
+            // that generation added.
+            let wrote_it = self
+                .draft_examples
+                .iter()
+                .find(|example| example.example_id == example_id)
+                .and_then(|example| example.generation_id.clone());
+            self.write_example(example_id, content, wrote_it);
         }
         self.updated_at = now;
         self.transient_status = DATASET_STATUS_UPDATING.to_string();
@@ -1659,7 +1676,12 @@ impl DatasetRecord {
     /// one, and no write path can grow the working copy without bound. The other
     /// writer of the copy ([`Self::update_examples`]) only ever rewrites an
     /// example it already holds, so it cannot grow it at all.
-    fn push_examples(&mut self, examples: Vec<Document>, now: SystemTime) -> Option<Vec<String>> {
+    fn push_examples(
+        &mut self,
+        examples: Vec<Document>,
+        now: SystemTime,
+        generation_id: Option<&str>,
+    ) -> Option<Vec<String>> {
         let mut held: HashSet<String> = self
             .draft_examples
             .iter()
@@ -1685,9 +1707,40 @@ impl DatasetRecord {
             };
             held.insert(example_id.clone());
             assigned.push(example_id.clone());
-            self.write_example(example_id, content);
+            self.write_example(example_id, content, generation_id.map(ToString::to_string));
         }
         Some(assigned)
+    }
+
+    /// Write the examples a DATASET GENERATION produced into the DRAFT working
+    /// copy, each recorded as that generation's, answering the `ExampleId` each
+    /// one entered under — or the empty answer when the batch would take the
+    /// working copy past [`MAX_DATASET_EXAMPLES`], in which case not one of them
+    /// is written.
+    ///
+    /// "When the generation finishes, AgentCore adds the examples to the
+    /// dataset's draft" and "the examples the generation added stay in the
+    /// dataset's draft" (`smithy_query doc shape=StartDatasetGeneration` and
+    /// `shape=DeleteDatasetGeneration`), so the examples a generation reports as
+    /// written are examples THIS record holds and every read of the dataset
+    /// reports. It is the generation's own write rather than a client's example
+    /// mutation, so the dataset keeps the status it is in — nothing was asked of
+    /// it that the clock owes a transition for — while `updatedAt` moves, because
+    /// the working copy did change.
+    pub fn add_generated_examples(
+        &mut self,
+        generation_id: &str,
+        examples: Vec<Document>,
+        now: SystemTime,
+    ) -> Vec<String> {
+        if examples.is_empty() {
+            return Vec::new();
+        }
+        let Some(written) = self.push_examples(examples, now, Some(generation_id)) else {
+            return Vec::new();
+        };
+        self.updated_at = now;
+        written
     }
 
     /// Put `content` into the working copy under `example_id`, as the most
@@ -1699,7 +1752,12 @@ impl DatasetRecord {
     /// becomes the submitted one — and the example takes the latest write
     /// position, which is the position every read of the working copy reports it
     /// in, so a client reads back the last write of every id the dataset holds.
-    fn write_example(&mut self, example_id: String, content: Document) {
+    fn write_example(
+        &mut self,
+        example_id: String,
+        content: Document,
+        generation_id: Option<String>,
+    ) {
         // Counted for every example that enters, whichever id it ends up under,
         // so the paging sequence stays ascending and unique and no minted id is
         // derived from a counter a sibling already used.
@@ -1714,6 +1772,7 @@ impl DatasetRecord {
         self.draft_examples.push(DatasetExampleRecord {
             example_id,
             content,
+            generation_id,
             seq: self.next_example_seq,
         });
     }

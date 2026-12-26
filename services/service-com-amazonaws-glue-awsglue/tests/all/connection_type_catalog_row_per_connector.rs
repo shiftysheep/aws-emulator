@@ -216,7 +216,9 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
     // rather than a user: its token endpoint is the one address the provider issues tokens at,
     // published by the service, so no form of a caller's value is published beside it.
     DescriptorRow {
-        description: Some("Domo token URL."),
+        // The recorded account of that address, which the entry publishes as what the value is
+        // (the replayed answer for this connector words it this way).
+        description: Some("The Token URL used to access Domo instance."),
         default_value: Some("https://api.domo.com/oauth/token"),
         validated: Some(false),
         ..row(

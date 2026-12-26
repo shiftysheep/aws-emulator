@@ -278,6 +278,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let region = crate::state::request_region(ctx);
+        // IAM decides whether this caller may create the version the request names BEFORE
+        // anything is read, downloaded or written, so a caller its policies do not permit
+        // is refused and the call leaves nothing behind — no application version, and no
+        // archive fetched for one. The decision is made against the ARN of the version the
+        // request names, with the condition keys the request carries: the application the
+        // version would be in and the tags the create passes, so a grant scoped by
+        // `elasticbeanstalk:InApplication` or by `aws:RequestTag/<key>` is answered here
+        // exactly as IAM answers it.
+        if let Some(message) = crate::service::authorization::refusal_in_context(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::application_version_arn(
+                &region,
+                &input.application_name,
+                &input.version_label,
+            ),
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name)
+                .with_tags(input.tags.as_deref().unwrap_or_default()),
+        ) {
+            return Err(CreateApplicationVersionError::access_denied(message));
+        }
         // "You can create an application version from a source bundle in Amazon S3":
         // the version is created FROM that archive, so Elastic Beanstalk downloads it
         // while serving this call and refuses the request when it cannot — before any

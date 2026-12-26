@@ -686,7 +686,7 @@ pub fn predicate_logical_required(conditions: usize) -> String {
 /// ([`JOB_RUN_NOT_FOUND`], [`BATCH_STOP_JOB_RUN_NOT_FOUND`]) whichever half of it the
 /// endpoint does not hold; and NOT the bookmark surface, which addresses a job's
 /// CONTINUATION point rather than its definition and reports its own miss for every name
-/// that resolves none ([`job_continuation_not_found`]).
+/// that resolves none ([`job_continuation_not_found`], [`job_run_continuation_not_found`]).
 ///
 /// Recorded constant: the job-definition miss is FIXED text, trailing period
 /// included, and has no variable part — the refusal names neither the requested job,
@@ -921,16 +921,33 @@ pub const BATCH_STOP_JOB_RUN_NOT_FOUND: &str = "Job Run not found.";
 /// the operation's input-validation one.
 pub const JOB_RUN_CANNOT_BE_STOPPED: &str = "Job Run cannot be stopped in current state.";
 
-/// A bookmark operation (`GetJobBookmark`, `ResetJobBookmark`) that resolves no bookmark:
-/// a job no run of has written one yet, a job whose run the request's `RunId` names no run
-/// of, and a `JobName` this Region holds no job definition under at all — the surface
-/// addresses a CONTINUATION point rather than the job, so all three are the one miss.
+/// A bookmark operation (`GetJobBookmark`, `ResetJobBookmark`) that resolves no bookmark
+/// for a request naming NO run: a job no run of has written one yet, and a `JobName` this
+/// Region holds no job definition under at all — the surface addresses a CONTINUATION point
+/// rather than the job, so both are the one miss.
 ///
 /// RECORDED template: the fixed text `Continuation for job ` and ` not found` — no trailing
 /// period — around its one variable part, the `JobName` the request sent, taken exactly as
 /// sent.
 pub fn job_continuation_not_found(job_name: &str) -> String {
     format!("Continuation for job {job_name} not found")
+}
+
+/// The same miss for a request that named the RUN whose continuation it addresses
+/// (`GetJobBookmarkRequest$RunId`, `ResetJobBookmarkRequest$RunId`), which no continuation
+/// exists for.
+///
+/// RECORDED template: the same frame as [`job_continuation_not_found`] — `Continuation for
+/// job ` and ` not found` — around the detail of what was looked for and not found, which
+/// names the bookmark resource, the account it was looked for in, the job it belongs to and
+/// the run it was addressed by, with that detail's own sentence ending in a period. The
+/// account is the one this emulator serves, as [`classifier_not_found_for_delete`] reads it;
+/// the job name and the run id are the request's, taken exactly as sent.
+pub fn job_run_continuation_not_found(job_name: &str, run_id: &str) -> String {
+    job_continuation_not_found(&format!(
+        "JobBookmark for accountId={}, jobName={job_name}, runId={run_id} does not exist.",
+        ::engine::emulator_account_id()
+    ))
 }
 
 /// `GetDashboardUrl` for a `ResourceType` the operation does not serve a dashboard
@@ -1322,32 +1339,74 @@ pub const ICEBERG_TABLE_REQUIRES_LOCATION: &str =
 /// snapshots out of the object the catalog points at — so a write that cannot put that
 /// object registers no table and commits no update.
 ///
-/// RECORDED wording for the sentence, which is the object store's own for a bucket it holds
-/// none of: this service states that sentence and the bucket it asked the store about, and
-/// nothing else — no status and no request id, because the store ANSWERED the question this
-/// service asked it (which buckets it holds) rather than refusing the write. `detail` is the
-/// bucket the location named.
-pub fn iceberg_metadata_not_written(metadata_location: &str, detail: &str) -> String {
+/// RECORDED template: the fixed sentence [`ICEBERG_METADATA_NOT_WRITTEN_LEAD`] — the whole
+/// leading text, naming the write that could not be made and nothing of the table, the
+/// location or the key — followed by the object store's OWN answer, quoted as that store
+/// worded it ([`no_such_bucket`]). The variable half is therefore the quoted answer alone, and
+/// inside it only the per-request ids and the status its clause states; nothing of the
+/// addressed object is restated, because the refusal is the store's answer rather than a
+/// sentence this service composes about the location.
+pub fn iceberg_metadata_not_written(detail: &str) -> String {
     if detail.is_empty() {
-        format!("The Iceberg table metadata could not be written to {metadata_location}.")
+        ICEBERG_METADATA_NOT_WRITTEN_LEAD.to_string()
     } else {
-        format!(
-            "The Iceberg table metadata could not be written to {metadata_location}: \
-             {detail}"
-        )
+        format!("{ICEBERG_METADATA_NOT_WRITTEN_LEAD}: {detail}")
     }
 }
 
-/// The object store's own sentence for a bucket it holds none of, naming the bucket this
-/// service asked it about — what [`iceberg_metadata_not_written`] states as the reason a write
-/// could not be made.
-pub fn no_such_bucket(bucket: &str) -> String {
-    format!("{NO_SUCH_BUCKET} ({bucket})")
+/// The fixed text an Iceberg metadata-file write refusal leads with
+/// ([`iceberg_metadata_not_written`]): the whole sentence, before the quoted answer of the
+/// store that could not take the file.
+const ICEBERG_METADATA_NOT_WRITTEN_LEAD: &str =
+    "Exception occurred while writing metadata file to S3";
+
+/// The object store's own answer for a bucket it holds none of — what
+/// [`iceberg_metadata_not_written`] quotes as the reason a write could not be made.
+///
+/// RECORDED template: the store's fixed sentence for its `NoSuchBucket`, followed by the
+/// diagnostic clause an SDK answer of that store carries ([`with_diagnostic`]) naming the
+/// store as the component, the status it raised the miss with and that code. It names neither
+/// the bucket nor the key: the store's own refusal of a missing bucket names neither, so
+/// nothing of the address this service asked about is restated.
+pub fn no_such_bucket() -> String {
+    with_diagnostic(
+        NO_SUCH_BUCKET,
+        DIAGNOSTIC_SERVICE_OBJECT_STORE,
+        DIAGNOSTIC_STATUS_NOT_FOUND,
+        DIAGNOSTIC_CODE_NO_SUCH_BUCKET,
+    )
 }
 
 /// The object store's own sentence for a bucket it holds none of
 /// ([`no_such_bucket`]), as that store's `NoSuchBucket` states it.
 const NO_SUCH_BUCKET: &str = "The specified bucket does not exist";
+
+/// The component a diagnostic clause names for an answer the OBJECT STORE gave — the service
+/// this one asked to take an Iceberg metadata file, as that store's own SDK answers name it.
+const DIAGNOSTIC_SERVICE_OBJECT_STORE: &str = "Amazon S3";
+
+/// The `Error Code` the object store's clause states for a bucket it holds none of.
+const DIAGNOSTIC_CODE_NO_SUCH_BUCKET: &str = "NoSuchBucket";
+
+/// An open-table-format write addressing a table that is NOT an open-table-format (Iceberg)
+/// table: the update states an Iceberg change, and the table it addresses is in another format
+/// or in none ([`super::TableEntry::is_iceberg_table`]).
+///
+/// RECORDED template: the fixed text `Input table is not an iceberg table: ` and the
+/// ` (type=` / `)` wrapper around the type, with two variable parts — the table the request
+/// addressed, and the format the STORED table declares, read off the parameter a table's format
+/// is declared in ([`super::ICEBERG_TABLE_TYPE_PARAMETER`]). A table that declares none carries
+/// no such parameter, which the sentence states as [`ABSENT_TABLE_TYPE`]. The refusal states no
+/// diagnostic clause at all: it is this service's own reading of the addressed table rather
+/// than a validation its framework raised.
+pub fn not_an_iceberg_table(table_name: &str, table_type: Option<&str>) -> String {
+    let declared = table_type.unwrap_or(ABSENT_TABLE_TYPE);
+    format!("Input table is not an iceberg table: {table_name} (type={declared})")
+}
+
+/// How [`not_an_iceberg_table`] states the format of a table that declares none: the absent
+/// value as the service that read it words one.
+const ABSENT_TABLE_TYPE: &str = "null";
 
 /// An open-table-format update of a table whose CURRENT Iceberg metadata file could not be
 /// read: an update commits the document the table really stands in, so a table whose metadata
@@ -1655,9 +1714,11 @@ pub const PAGE_SIZE_NOT_POSITIVE: &str = "MaxItems has to be a positive number";
 /// is reflected.
 pub const INVALID_TOKEN_VALUE: &str = "Invalid token value";
 
-/// A JOB listing handed a `NextToken` this account's store did not issue for it
-/// (`ListJobs`). RECORDED constant, and deliberately NOT the catalog's sentence above:
-/// Glue words the same refusal differently per operation, so each states its own.
+/// An ORCHESTRATION listing handed a `NextToken` this account's store did not issue for it:
+/// the job listings (`ListJobs`, `GetJobs`), the trigger name listing and the usage-profile
+/// listing, which page one account's control-plane records. RECORDED constant, and
+/// deliberately NOT the catalog's sentence above: Glue words the same refusal differently per
+/// surface, so each states its own.
 pub const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token.";
 
 /// A SECURITY CONFIGURATION listing handed a `NextToken` this account's store did not issue
@@ -1679,6 +1740,18 @@ pub const INVALID_MARKER_STRING: &str = "Invalid marker string";
 /// and the job listing's name none.
 pub fn pagination_token_not_valid(token: &str) -> String {
     format!("The provided value for pagination token is invalid, NextToken: {token}")
+}
+
+/// A listing whose `MaxResults` asks for a page outside the span the SERVICE serves, where
+/// that span is NARROWER than the range the member models (`crate::ops::list_usage_profiles`,
+/// whose member models 1..200 while the service serves at most 25 per page).
+///
+/// RECORDED template: the fixed text is the sentence around them and the two variable parts
+/// are the ends of the span the listing serves, stated inclusively as the sentence says. The
+/// member is named as the API spells the parameter, and the value the request sent is not
+/// echoed \u2014 the sentence states the rule rather than the value that broke it.
+pub fn page_size_outside_served_span(smallest: i32, largest: i32) -> String {
+    format!("MaxResults must be between {smallest} and {largest} (inclusive) if present")
 }
 
 /// A listing whose `MaxResults` asks for a page LARGER than the service admits at that
@@ -2150,16 +2223,24 @@ pub fn connection_not_found_for_update(name: &str) -> String {
 /// one.
 pub const CONNECTION_NOT_FOUND_FOR_DELETE: &str = "Connection not found";
 
+/// `UpdateConnection` whose `ConnectionInput$Name` names a connection other than the `Name`
+/// being updated.
+///
+/// RECORDED constant, and the whole message: an update writes a connection's definition and
+/// never moves it to another name, so the sentence states that rule with no trailing period
+/// and echoes back neither the name addressed nor the name the definition carried — the two
+/// names are the caller's and the rule holds whichever pair it sent.
+pub const CONNECTION_CANNOT_BE_RENAMED: &str = "Connection cannot be renamed";
+
 /// `CreateConnection` for a `ConnectionInput$Name` the addressed Data Catalog already
 /// holds a connection under. Recorded constant, and the whole message: the service
 /// states the resource kind and withholds the name the create asked for, as the
 /// recorded `CreateDatabase` duplicate does for its own resource.
 pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 
-/// `TestConnection` asked to test a connection whose `ConnectionType` is one of the LEGACY
-/// kinds ([`super::LEGACY_CONNECTION_TYPES`]) rather than a unified connection's — whether
-/// the type arrived on an INLINE `TestConnectionInput` or was read off the STORED connection
-/// a `ConnectionName` addresses.
+/// `TestConnection` asked to test an INLINE `TestConnectionInput` whose `ConnectionType` is
+/// one of the LEGACY kinds ([`super::LEGACY_CONNECTION_TYPES`]) rather than a unified
+/// connection's.
 ///
 /// RECORDED constant, and the whole message: the fixed text names the operation the
 /// restriction is a restriction on, as the API names it, and the KIND of connection it does
@@ -2169,10 +2250,23 @@ pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 /// and not one of the operation's modelled errors: the restriction is on the INPUT the request
 /// carried.
 ///
-/// ONE sentence for both request forms: the restriction is the CONNECTION's kind rather than
-/// the way the request named it, so a client reads the same refusal whichever form it sent.
+/// This is the sentence the INLINE form earns; a request that named a stored connection earns
+/// the recorded sentence of that form ([`TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`]).
+/// The refusal CLASS is the same for both, because the restriction is the connection's kind
+/// rather than the way the request named it.
 pub const TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS: &str =
     "TestConnection is only supported for the Unified Connections";
+
+/// The same restriction, met by a request that named a STORED connection
+/// (`TestConnectionRequest$ConnectionName`) rather than carrying a definition inline.
+///
+/// RECORDED constant, and the whole message: the service states the restriction as one on "this
+/// operation" once the named connection has been found, where the inline form names the
+/// operation itself ([`TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]). Both are the same
+/// refusal class (`ValidationException`, HTTP 400) and neither echoes anything of the request
+/// back; no trailing period, as recorded.
+pub const TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS: &str =
+    "This operation is only supported for the Unified Connections";
 
 /// `TestConnection` whose inline `TestConnectionInput` states an `AuthenticationType`
 /// without the member its credentials live in
@@ -2573,6 +2667,17 @@ pub const CONNECTION_TYPE_DOES_NOT_EXIST: &str = "The connection type does not e
 /// two namespaces differ in the sentence they word an absence in and in nothing else.
 pub const CONNECTION_TYPE_NOT_AVAILABLE: &str = "The connection type is not available.";
 
+/// `RegisterConnectionType` whose `RestConfiguration$ValidationEndpointConfiguration` states a
+/// `ResponseConfiguration`.
+///
+/// NOT recorded: what is pinned is the behaviour — the operation's own
+/// `InvalidInputException`, HTTP 400, nothing registered — and the sentence states the rule the
+/// registration broke, that the endpoint which "validates connection credentials and tests
+/// connectivity during connection creation" answers no data for the connector to parse, so it
+/// takes no response configuration. Nothing of the request is echoed.
+pub const VALIDATION_ENDPOINT_TAKES_NO_RESPONSE_CONFIGURATION: &str =
+    "The validation endpoint configuration cannot have a response configuration.";
+
 /// `RegisterConnectionType` whose `ConnectionType` is a name it will not register a custom
 /// connection type under — one that does not carry the prefix the member itself requires
 /// ("must be prefixed with "REST-" to indicate it is a REST-based connector" —
@@ -2660,6 +2765,16 @@ pub fn table_not_found(name: &str) -> String {
 /// refusal is the start's modelled `InvalidInputException` — the value of an INPUT member names
 /// no table, which is a bad request rather than a miss of the run being addressed.
 pub const DATA_QUALITY_DATA_SOURCE_NOT_FOUND: &str = "Entity Not Found";
+
+/// `CreateTable` whose `TableInput` states both a `TargetTable` and a `StorageDescriptor`.
+///
+/// NOT recorded word for word: what is pinned is the behaviour — `InvalidInputException`,
+/// HTTP 400, nothing created — and the sentence states the rule the input broke, that a table
+/// created as a RESOURCE LINK holds no data of its own because the storage of the rows is the
+/// target's. It names the two members it was broken with, as the API spells them, and nothing
+/// of their values.
+pub const RESOURCE_LINK_TAKES_NO_STORAGE_DESCRIPTOR: &str =
+    "Resource link cannot have a storage descriptor.";
 
 /// `CreateTable` for a table name the database already holds. NOT recorded either:
 /// inferred from the recorded `CreateDatabase` duplicate, like
@@ -2886,15 +3001,16 @@ pub fn schema_not_found_at(
     )
 }
 
-/// A version read addressed by a `SchemaVersionId` no stored version carries
+/// A version READ addressed by a `SchemaVersionId` no stored version carries
 /// (`GetSchemaVersion`).
 ///
 /// RECORDED constant, and the whole message: a `SchemaVersionId` is the WHOLE address of a
 /// version — the request names no registry and no schema — so resolving one starts at the
-/// schema the id belongs to, and it is THAT lookup the service reports as missing rather
+/// schema the id belongs to, and it is THAT lookup THIS read reports as missing rather
 /// than a version of a schema it never found. Nothing follows the sentence, which is why it
 /// carries no trailing period, and it echoes back neither the id the request sent nor
-/// anything else of the request.
+/// anything else of the request. The metadata surfaces addressed by the same id report the
+/// VERSION instead ([`schema_version_not_found_for_id`]): Glue words that miss per surface.
 pub const SCHEMA_NOT_FOUND_FOR_VERSION_ID: &str = "Schema is not found";
 
 /// Any schema-registry operation whose request resolves a schema set but names NO version
@@ -2906,6 +3022,31 @@ pub const SCHEMA_NOT_FOUND_FOR_VERSION_ID: &str = "Schema is not found";
 /// without the address labels, because such a request named no registry, schema or version
 /// number for them to carry.
 pub const SCHEMA_VERSION_NOT_FOUND: &str = "Schema version is not found.";
+
+/// A schema-version DELETE whose `Versions` span covers more versions than one call deletes
+/// (`DeleteSchemaVersions`).
+///
+/// RECORDED template: the fixed text states the rule the span broke, spelled as the registry
+/// spells it, and the one variable part is the ceiling the service serves. Nothing of the
+/// request is echoed — neither the span nor how many versions it covered.
+pub fn version_span_over_the_ceiling(most: i64) -> String {
+    format!("Can only delete upto {most} Versions.")
+}
+
+/// A schema-version METADATA operation (`PutSchemaVersionMetadata`,
+/// `RemoveSchemaVersionMetadata`, `QuerySchemaVersionMetadata`) whose `SchemaVersionId`
+/// addresses a version no stored schema set holds — a version a delete took out, or an id
+/// nothing was ever registered under.
+///
+/// RECORDED template: the fixed sentence [`SCHEMA_VERSION_NOT_FOUND`], then the one label
+/// this address carries — the `SchemaVersionId` the request sent, echoed as sent. It reports
+/// the VERSION as missing rather than the schema set, which such a request names none of and
+/// which goes on existing after its versions are deleted; the version READ addressed by the
+/// same id words its own miss differently ([`SCHEMA_NOT_FOUND_FOR_VERSION_ID`]), as this API
+/// words a miss per surface.
+pub fn schema_version_not_found_for_id(version_id: &str) -> String {
+    format!("{SCHEMA_VERSION_NOT_FOUND} SchemaVersionId: {version_id}")
+}
 
 /// A version read whose `SchemaId` resolves a schema set this endpoint HOLDS, but whose
 /// `SchemaVersionNumber` names no version of it (`GetSchemaVersion`).
@@ -4109,27 +4250,30 @@ pub const PARTITION_VALUES_CANNOT_BE_CHANGED: &str =
     "PartitionInput must specify the values of the partition being updated; the Values \
          property can't be changed.";
 
-/// A partition read (`GetPartition`) for a value list the addressed table holds no
-/// partition for, and the single-partition delete (`DeletePartition`) of one, which has
-/// none to remove. RECORDED
+/// A partition READ for a value list the addressed table holds no partition for
+/// (`GetPartition`, `BatchGetPartition`, and the partition-statistics and update surfaces
+/// that address one the same way). RECORDED
 /// constant: the whole sentence is fixed — it names neither the values the request
 /// addressed nor the table they were looked for in.
 ///
-/// The BATCH delete answers the same absence in its own words
-/// ([`BATCH_PARTITION_NOT_FOUND`]), because each surface's wording is recorded on its own.
+/// A DELETE of a partition the table holds none of answers the same absence in the delete's
+/// own words ([`PARTITION_NOT_FOUND_ON_DELETE`]), because each surface's wording is recorded
+/// on its own: a caller that deletes a partition twice reads a different sentence from the
+/// one a read of it answers.
 pub const PARTITION_NOT_FOUND: &str = "Cannot find partition.";
 
-/// The per-entry wording a BATCH partition delete (`BatchDeletePartition`) reports a value
-/// set the table holds no partition for with, in the `ErrorMessage` of that entry's
-/// `ErrorDetail` beside `ErrorCode` `EntityNotFoundException`.
+/// The wording a partition DELETE reports a value set the table holds no partition for with:
+/// the `Message` of `DeletePartition`'s `EntityNotFoundException`, and the `ErrorMessage` of
+/// the per-entry `ErrorDetail` a `BatchDeletePartition` entry earns beside `ErrorCode`
+/// `EntityNotFoundException`.
 ///
 /// RECORDED constant, and the whole message: the sentence is fixed — no trailing full stop —
-/// and names neither the values the entry addressed (the entry's own `PartitionValues` does
-/// that) nor the table. It is a DIFFERENT sentence from the one the single-partition surface
-/// answers the same absence with ([`PARTITION_NOT_FOUND`]): the two are recorded
-/// independently, so a client can tell a per-entry rejection of a batch from a refusal of a
-/// single-partition call, and neither may be reused for the other.
-pub const BATCH_PARTITION_NOT_FOUND: &str = "Partition not found";
+/// and names neither the values the call addressed (a batch entry's own `PartitionValues`
+/// does that) nor the table. It is a DIFFERENT sentence from the one a partition READ answers
+/// the same absence with ([`PARTITION_NOT_FOUND`]): Glue words the absence per OPERATION, so
+/// deleting a partition twice and reading a deleted one say different things, and neither
+/// sentence may be reused for the other.
+pub const PARTITION_NOT_FOUND_ON_DELETE: &str = "Partition not found";
 
 /// A partition value list that is over the aggregate byte ceiling the values of one
 /// partition are held to taken together

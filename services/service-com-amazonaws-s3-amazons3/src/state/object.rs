@@ -1795,6 +1795,26 @@ impl Object {
             .sum()
     }
 
+    /// How large ALL the metadata this object holds is, as the published ceiling measures it:
+    /// its user-defined pairs ([`Self::metadata_bytes`]) together with the website redirect
+    /// location, whose value S3 keeps in that same metadata ("Amazon S3 stores the value of this
+    /// header in the object metadata", `PutObjectRequest$WebsiteRedirectLocation`), measured
+    /// under the name it is held by ([`WEBSITE_REDIRECT_LOCATION_HEADER`]) as every metadata
+    /// entry is measured — its key and its value.
+    ///
+    /// What [`MAX_OBJECT_METADATA_BYTES`] bounds, which is the same total a write's own headers
+    /// measure before anything is stored ([`submitted_metadata_bytes`]): one object's metadata
+    /// cannot be inside the ceiling by one reading and past it by another.
+    pub fn stored_metadata_bytes(&self) -> usize {
+        self.metadata_bytes()
+            + self
+                .website_redirect_location
+                .as_ref()
+                .map_or(0, |location| {
+                    WEBSITE_REDIRECT_LOCATION_HEADER.len() + location.len()
+                })
+    }
+
     /// The Object Lock state a read of this stored version reports — see
     /// [`ReportedObjectLock`].
     ///
@@ -1868,6 +1888,21 @@ impl Object {
     pub fn retention_in_force_at(&self, at: SystemTime) -> Option<&ObjectRetention> {
         let retention = self.retention.as_ref()?;
         (at < self.reported_retain_until(at)?).then_some(retention)
+    }
+
+    /// Whether S3 Object Lock PROTECTS this version at `at`: a legal hold is on it, or a
+    /// retention period is still running ([`Self::retention_in_force_at`]).
+    ///
+    /// What a WORM protection protects is the version's stored record: "if you try to delete
+    /// objects protected by … retention and the retention period has not expired, the operation
+    /// fails" (Amazon S3 User Guide, *S3 Object Lock*), and a legal hold "provides the same
+    /// protection as a retention period". So this is what every call that would alter that
+    /// record in place is judged by — the calls carrying no `BypassGovernanceRetention` member,
+    /// which can therefore lift nothing. A call that CAN ask for the governance override reads
+    /// the two facts apart, because the override reaches one of them and not the other
+    /// ([`Bucket::object_lock_delete_refusal`]).
+    pub fn object_lock_protects_at(&self, at: SystemTime) -> bool {
+        self.legal_hold == Some(true) || self.retention_in_force_at(at).is_some()
     }
 
     /// Whether this object's bytes are ARCHIVED at `instant` — in a storage class that

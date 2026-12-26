@@ -170,13 +170,17 @@ pub(super) fn declared_columns(definition: Option<&str>) -> BTreeMap<String, Dec
 /// the SQL a copy of that relation declares the same column with: the column's
 /// name and its type as the parser read them back from the `CREATE` the relation
 /// was made with, and the options that describe the column's own values —
-/// whether a NULL is allowed in it, and the default it names.
+/// whether a NULL is allowed in it, the default it names, and the collating
+/// sequence its values compare under.
 ///
 /// That is what a copy of a relation declares for its own columns: a table
 /// created as a copy of another holds the same columns, so each one carries the
 /// type, the nullability and the default the source declares for it, and every
 /// reader afterwards describes the copy's column exactly as it describes the
 /// source's ([`DeclaredColumn`] is the pair of options those readers report).
+/// The collating sequence is repeated for the same reason: two values of the
+/// copy's column compare exactly as the source's do
+/// ([`super::character_comparison`]).
 ///
 /// Only those options: anything else a declaration can carry is a constraint of
 /// the RELATION — a key, a reference to another relation, a value computed from
@@ -199,6 +203,9 @@ pub(super) fn column_declarations(definition: Option<&str>) -> BTreeMap<String, 
                     sqlparser::ast::ColumnOption::NotNull => declaration.push_str(" NOT NULL"),
                     sqlparser::ast::ColumnOption::Default(expr) => {
                         declaration.push_str(&format!(" DEFAULT {expr}"));
+                    }
+                    sqlparser::ast::ColumnOption::Collation(name) => {
+                        declaration.push_str(&format!(" COLLATE {name}"));
                     }
                     _ => {}
                 }

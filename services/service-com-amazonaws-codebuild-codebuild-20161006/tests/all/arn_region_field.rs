@@ -85,6 +85,13 @@ struct ArnOperation {
     resource: &'static str,
     /// A request of this operation carrying `arn`.
     request: fn(&str) -> Value,
+    /// Whether a value that is no ARN but COULD be the resource's own name identifies
+    /// something for this operation: `UpdateProjectVisibility` is the one such operation,
+    /// because the model puts no form on its `projectArn` beyond `@length(min: 1)`, so such a
+    /// value is resolved against the store and answered as a project this account does not
+    /// hold rather than refused as malformed. Every operation whose member the service holds
+    /// to a resource-ARN form refuses it instead.
+    resolves_a_bare_name: bool,
 }
 
 /// Every operation of this service whose only resource identifier is an ARN, with a
@@ -101,16 +108,19 @@ fn arn_operations() -> Vec<ArnOperation> {
             name: "DeleteSourceCredentials",
             resource: "token/github",
             request: |arn| json!({"arn": arn}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "DeleteReportGroup",
             resource: "report-group/held-group",
             request: |arn| json!({"arn": arn}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "UpdateReportGroup",
             resource: "report-group/held-group",
             request: |arn| json!({"arn": arn}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "GetReportGroupTrend",
@@ -118,6 +128,7 @@ fn arn_operations() -> Vec<ArnOperation> {
             // `trendField` is @required and targets `ReportGroupTrendFieldType`
             // (`smithy_query(query="shape", shape="ReportGroupTrendFieldType")`).
             request: |arn| json!({"reportGroupArn": arn, "trendField": "DURATION"}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "BatchGetReports",
@@ -125,27 +136,32 @@ fn arn_operations() -> Vec<ArnOperation> {
             // region field is the only part of the value at fault.
             resource: "report/held-group:3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11",
             request: |arn| json!({"reportArns": [arn]}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "BatchGetReportGroups",
             resource: "report-group/held-group",
             request: |arn| json!({"reportGroupArns": [arn]}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "DeleteFleet",
             resource: "fleet/held-fleet",
             request: |arn| json!({"arn": arn}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "UpdateProjectVisibility",
             resource: "project/held-project",
             // `projectVisibility` is @required and targets `ProjectVisibilityType`.
             request: |arn| json!({"projectArn": arn, "projectVisibility": "PRIVATE"}),
+            resolves_a_bare_name: true,
         },
         ArnOperation {
             name: "GetResourcePolicy",
             resource: "project/held-project",
             request: |arn| json!({"resourceArn": arn}),
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "PutResourcePolicy",
@@ -156,11 +172,13 @@ fn arn_operations() -> Vec<ArnOperation> {
                     "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
                 })
             },
+            resolves_a_bare_name: false,
         },
         ArnOperation {
             name: "DeleteResourcePolicy",
             resource: "project/held-project",
             request: |arn| json!({"resourceArn": arn}),
+            resolves_a_bare_name: false,
         },
     ]
 }
@@ -326,18 +344,22 @@ async fn the_region_field_is_refused_before_the_resource_field() {
 
 /// A value that is not an ARN at all, or that has fewer than an ARN's six fields, has no
 /// single field at fault: it keeps each operation's own invalid-input sentence rather
-/// than being reported as a region problem.
+/// than being reported as a region problem — except where such a value could still be the
+/// resource's own NAME and the operation resolves one (`resolves_a_bare_name`), which makes it
+/// that operation's missing resource instead. Neither answer is ever a refusal on a field.
 #[tokio::test]
 async fn a_value_that_is_no_arn_at_all_is_not_refused_on_a_field() {
     let router = emulator();
 
     for operation in arn_operations() {
+        // (case, the value, whether the value could be the resource's own name)
         let not_arns = [
-            ("not an ARN at all", "held-group".to_string()),
-            ("the resource field alone", operation.resource.to_string()),
+            ("not an ARN at all", "held-group".to_string(), true),
+            ("the resource field alone", operation.resource.to_string(), false),
             (
                 "an ARN missing the resource field",
                 format!("arn:aws:codebuild:region:{}", engine::EMULATOR_ACCOUNT_ID),
+                false,
             ),
             (
                 "an ARN of another service",
@@ -345,6 +367,7 @@ async fn a_value_that_is_no_arn_at_all_is_not_refused_on_a_field() {
                     "arn:aws:codepipeline:region:{}:{}",
                     engine::EMULATOR_ACCOUNT_ID, operation.resource
                 ),
+                false,
             ),
             (
                 "an ARN with an empty partition",
@@ -352,20 +375,25 @@ async fn a_value_that_is_no_arn_at_all_is_not_refused_on_a_field() {
                     "arn::codebuild:region:{}:{}",
                     engine::EMULATOR_ACCOUNT_ID, operation.resource
                 ),
+                false,
             ),
         ];
 
-        for (why, value) in not_arns {
+        for (why, value, could_be_a_name) in not_arns {
             let case = format!("{} with {why} ({value:?})", operation.name);
             let (status, body) = call(&router, operation.name, (operation.request)(&value)).await;
             assert_eq!(
                 status, 400,
                 "case {case:?}: expected 400, got {status} with {body}"
             );
+            let expected_class = match could_be_a_name && operation.resolves_a_bare_name {
+                true => "ResourceNotFoundException",
+                false => "InvalidInputException",
+            };
             assert_eq!(
                 error_type(&body),
-                "InvalidInputException",
-                "case {case:?}: expected InvalidInputException, got {status} with {body}"
+                expected_class,
+                "case {case:?}: expected {expected_class}, got {status} with {body}"
             );
             assert!(
                 !message(&body).starts_with("Invalid ARN: region"),

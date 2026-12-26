@@ -20,8 +20,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
-    call, enrolled_router, enrolled_router_with_discounts_visible, error_code, ok, router,
-    ORGANIZATION_VIEW_DENIAL,
+    call, enrolled_router, enrolled_router_with_discounts_visible, error_code, ok,
+    organization_view_denial_for, router,
 };
 
 /// Two money figures are the same figure: both readers round to cents, so
@@ -290,11 +290,12 @@ async fn the_account_ids_gate_answers_the_same_for_both_readers() {
                 "AccessDeniedException",
                 "case {case:?} {operation}: expected an AccessDeniedException, got {payload}"
             );
+            let expected_message = organization_view_denial_for(operation);
             assert_eq!(
                 payload["message"].as_str(),
-                Some(ORGANIZATION_VIEW_DENIAL),
-                "case {case:?} {operation}: expected the refusal {ORGANIZATION_VIEW_DENIAL:?}, \
-                 got {payload}"
+                Some(expected_message.as_str()),
+                "case {case:?} {operation}: expected the refusal {expected_message:?}, got \
+                 {payload}"
             );
         }
     }

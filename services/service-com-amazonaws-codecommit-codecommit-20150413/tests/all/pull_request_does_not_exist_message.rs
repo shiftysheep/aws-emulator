@@ -17,7 +17,11 @@
 //!   nor the repository the call was scoped to;
 //! * an id the account DID mint and can no longer serve — its repository was deleted,
 //!   so the pull request went with it — is refused with the wording that names that
-//!   id, because the service still knows the id was one of its own.
+//!   id, because the service still knows the id was one of its own, EXCEPT by the
+//!   operation that moves a pull request's status, which words that arm with nothing
+//!   at all: its refusal carries the code and no `message` member. Which text this
+//!   code carries is the refusing operation's own, not one wording the whole service
+//!   shares.
 //!
 //! The tables span what that rule generalises over rather than one recorded call:
 //! the operation reading the member — every implemented one, reporting and mutating
@@ -41,12 +45,47 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{error_with_message, withdrawn_pull_request, PULL_REQUEST_DOES_NOT_EXIST};
+
 use crate::pull_request_comments::pull_request_on;
 use crate::pull_request_identifier_refusals::{fixture_on, Fixture, PULL_REQUEST_ID_OPERATIONS};
 use crate::repository_lifecycle::{emulator, ok, string_at};
 
 /// The status the modelled error carries.
 const CLIENT_ERROR_STATUS: u16 = 400;
+
+/// The operation that moves a pull request's status — the one that words a withdrawn
+/// id with nothing.
+const STATUS_UPDATE: &str = "UpdatePullRequestStatus";
+
+/// A refusal carrying no `message` member at all, which [`error_with_message`] reads
+/// off such a body as the empty string.
+const NO_MESSAGE: &str = "";
+
+/// Whether this account ever minted the id a row names: what the wording turns on.
+#[derive(Clone, Copy, Debug)]
+enum Provenance {
+    /// An id a pull request WAS minted as, whose repository was deleted, so the store
+    /// can no longer serve it.
+    Withdrawn,
+    /// An id nothing was ever minted as, which the service holds no record of.
+    Unminted,
+}
+
+/// The message `operation` carries refusing `pull_request_id`, given that id's
+/// provenance: the fixed sentences for an id the service has no record of, and for one
+/// it minted and can no longer serve the wording naming that id — except from the
+/// status update, which words that arm with nothing.
+fn expected_message(
+    operation: &str,
+    pull_request_id: &str,
+    provenance: Provenance,
+) -> String {
+    match provenance {
+        Provenance::Unminted => PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+        Provenance::Withdrawn if operation == STATUS_UPDATE => NO_MESSAGE.to_string(),
+        Provenance::Withdrawn => withdrawn_pull_request(pull_request_id),
+    }
+}
 
 /// The repository the first table's pull request lives in.
 const REPOSITORY: &str = "pull-request-does-not-exist";
@@ -255,26 +294,26 @@ async fn a_minted_id_whose_repository_was_deleted_is_worded_with_the_id_it_names
         .pull_request_id
         .parse()
         .unwrap_or_else(|_| panic!("a minted id is decimal, got {:?}", kept.pull_request_id));
-    let rows: Vec<(&str, String, String)> = vec![
+    let rows: Vec<(&str, String, Provenance)> = vec![
         (
             "the id the first deleted repository minted",
             first.pull_request_id.clone(),
-            withdrawn_pull_request(&first.pull_request_id),
+            Provenance::Withdrawn,
         ),
         (
             "the id the second deleted repository minted",
             second.pull_request_id.clone(),
-            withdrawn_pull_request(&second.pull_request_id),
+            Provenance::Withdrawn,
         ),
         (
             "an id past every one this account minted",
             (highest + 1).to_string(),
-            PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+            Provenance::Unminted,
         ),
         (
             "a nine-digit id this account never minted",
             "999999999".to_string(),
-            PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+            Provenance::Unminted,
         ),
     ];
 
@@ -291,8 +330,9 @@ async fn a_minted_id_whose_repository_was_deleted_is_worded_with_the_id_it_names
         "UpdatePullRequestStatus",
         "CreatePullRequestApprovalRule",
     ];
-    for (case, pull_request_id, expected) in rows {
+    for (case, pull_request_id, provenance) in rows {
         for operation in operations {
+            let expected = expected_message(operation, &pull_request_id, provenance);
             let body = request_for(operation, &pull_request_id);
             let (code, message) =
                 error_with_message(&router, operation, &body, CLIENT_ERROR_STATUS).await;
@@ -307,6 +347,136 @@ async fn a_minted_id_whose_repository_was_deleted_is_worded_with_the_id_it_names
             );
         }
     }
+}
+
+/// The per-operation half of that second arm: the status update words a withdrawn id
+/// with NOTHING, where the operations that would have reported the pull request name
+/// it.
+///
+/// Rows differ along the id's provenance — two ids the account minted whose
+/// repositories were deleted, and three it never minted, spanning the id past the last
+/// minted one, a nine-digit id and the largest id that fits in 64 bits — and, for the
+/// status update, along the status the call asks for, since `PullRequestStatusEnum`
+/// admits OPEN and CLOSED
+/// (`smithy_query(query="shape",shape="PullRequestStatusEnum")`) and the pull-request
+/// lookup is what fails before either is read. The reads on the same rows are the
+/// contrast that keeps the rule from reading as "this emulator drops messages".
+#[tokio::test]
+async fn the_status_update_words_a_withdrawn_id_with_nothing_where_the_reads_name_it() {
+    let router = emulator();
+    let first = pull_request_on(&router, "status-update-withdrawn-first").await;
+    let second = pull_request_on(&router, "status.update_withdrawn-second").await;
+    // The pull request whose repository stays, so the store can be shown still to
+    // serve a minted id after the refusals.
+    let kept = pull_request_on(&router, "status-update-kept").await;
+
+    for repository in [&first.repository, &second.repository] {
+        ok(
+            &router,
+            "DeleteRepository",
+            &json!({ "repositoryName": repository }),
+        )
+        .await;
+    }
+    let before = stored(&router, &kept.pull_request_id).await;
+
+    let highest: u64 = kept
+        .pull_request_id
+        .parse()
+        .unwrap_or_else(|_| panic!("a minted id is decimal, got {:?}", kept.pull_request_id));
+    let rows: Vec<(&str, String, Provenance)> = vec![
+        (
+            "the id the first deleted repository minted",
+            first.pull_request_id.clone(),
+            Provenance::Withdrawn,
+        ),
+        (
+            "the id the second deleted repository minted",
+            second.pull_request_id.clone(),
+            Provenance::Withdrawn,
+        ),
+        (
+            "an id past every one this account minted",
+            (highest + 1).to_string(),
+            Provenance::Unminted,
+        ),
+        (
+            "a nine-digit id this account never minted",
+            "999999999".to_string(),
+            Provenance::Unminted,
+        ),
+        (
+            "the largest id that fits in 64 bits",
+            u64::MAX.to_string(),
+            Provenance::Unminted,
+        ),
+    ];
+
+    for (case, pull_request_id, provenance) in &rows {
+        for status in ["CLOSED", "OPEN"] {
+            let case = format!("({case}, {status})");
+            let expected = expected_message(STATUS_UPDATE, pull_request_id, *provenance);
+            let (code, message) = error_with_message(
+                &router,
+                STATUS_UPDATE,
+                &json!({ "pullRequestId": pull_request_id, "pullRequestStatus": status }),
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                code, "PullRequestDoesNotExistException",
+                "case {case}: expected PullRequestDoesNotExistException, got {code:?} saying \
+                 {message:?}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case}: expected {expected:?}, got {message:?}"
+            );
+            if matches!(provenance, Provenance::Withdrawn) {
+                // The same assertion as the property it states: the status update's
+                // refusal of an id the store can no longer serve carries no words at
+                // all, so in particular it names neither the id nor a repository.
+                assert!(
+                    message.is_empty(),
+                    "case {case}: the status update words a withdrawn id with no message, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
+
+    // The contrast on the very same rows: the operations that would have reported the
+    // pull request DO word a withdrawn id, and name it.
+    for (case, pull_request_id, provenance) in &rows {
+        for operation in ["GetPullRequest", "DescribePullRequestEvents"] {
+            let case = format!("({case}, {operation})");
+            let expected = expected_message(operation, pull_request_id, *provenance);
+            let body = request_for(operation, pull_request_id);
+            let (code, message) =
+                error_with_message(&router, operation, &body, CLIENT_ERROR_STATUS).await;
+            assert_eq!(
+                code, "PullRequestDoesNotExistException",
+                "case {case}: expected PullRequestDoesNotExistException, got {code:?} saying \
+                 {message:?}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                !message.is_empty(),
+                "case {case}: a read words this refusal, got {message:?}"
+            );
+        }
+    }
+
+    // None of those calls changed what the next caller sees of the pull request the
+    // store still holds.
+    let after = stored(&router, &kept.pull_request_id).await;
+    assert_eq!(
+        after, before,
+        "a refused id leaves the pull request unchanged, got {after}"
+    );
 }
 
 /// The repository-scoped half of that second arm: the operations that carry a

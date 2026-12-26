@@ -525,7 +525,7 @@ const DOMAIN_ROWS: &[DomainRow] = &[
         cluster_level: true,
         family: "docdb5.0",
         parameter: "change_stream_log_retention_duration",
-        domain: "3600-86400",
+        domain: "3600-604800",
         refused: "100",
     },
     DomainRow {
@@ -576,13 +576,21 @@ async fn a_value_outside_a_published_domain_is_refused_in_that_domains_own_wordi
         );
 
         // The domain the refusal must name is the one this service itself reports for the
-        // parameter, read back rather than assumed.
+        // parameter, read back rather than assumed — out of the half of the group's list the
+        // published record is reported in, which is the source that record's value comes from
+        // (`crate::static_catalog_member_presence::cluster_source` at the cluster level, where
+        // the document engine's entries are the managed service's).
+        let source = if row.cluster_level {
+            crate::static_catalog_member_presence::cluster_source(row.family, row.parameter)
+        } else {
+            "engine-default"
+        };
         let reported = expect_ok(
             row.case,
             call(
                 &router,
                 describe,
-                &[(name_member, group.as_str()), ("Source", "engine-default")],
+                &[(name_member, group.as_str()), ("Source", source)],
             )
             .await,
         );

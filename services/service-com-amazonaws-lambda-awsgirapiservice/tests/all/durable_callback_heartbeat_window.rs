@@ -496,11 +496,13 @@ async fn a_heartbeat_extends_the_window_a_callback_is_open_for() {
              callable exactly once, got {result}"
         );
         if row.ending == "succeeded" {
+            // `Result` is a blob the service carries to the waiting handler unchanged, so what
+            // the handler received is the payload's own text.
             assert_eq!(
                 result["answered"],
-                sent_result(),
-                "case {case:?}: expected the handler to receive what the client sent, got \
-                 {result}"
+                json!(sent_result().to_string()),
+                "case {case:?}: expected the handler to receive the payload the client sent, \
+                 got {result}"
             );
         }
 

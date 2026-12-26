@@ -229,6 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states exactly that. What the class refuses is the PUT
         // ([`crate::ops::put_subscription_filter`]); recorded behaviour shows the read of such a
         // group served.
+        //
+        // That is what tells this read from the metric-filter and data-protection reads, which
+        // recorded behaviour shows REFUSED on a group whose class does not support them
+        // ([`crate::ops::describe_metric_filters`],
+        // [`crate::ops::get_data_protection_policy`]): which of a feature's operations a class
+        // refuses is the feature's own, and here it is the write alone.
 
         let cursor = match input.next_token.as_deref() {
             Some(token) => {

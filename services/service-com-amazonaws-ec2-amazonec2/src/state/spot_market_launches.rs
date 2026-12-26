@@ -218,19 +218,22 @@ impl ComAmazonawsEc2Amazonec2State {
             // fulfilled has none.
             fault: None,
         };
-        self.insert_spot_instance_request(
+        self.insert_spot_instance_request(SpotRequestPlacement {
             view,
             // Nothing is owed: the instance this request asked for was launched with it.
-            None,
-            due_instant(duration_until(valid_until)),
-            spec.region,
+            fulfillment: None,
+            valid_until_at: due_instant(duration_until(valid_until)),
+            region: spec.region,
             // The launch's own `ClientToken` names the LAUNCH it was spent on
             // ([`crate::state::launch_idempotency`]), not this request, so no Spot request
             // token claim is made for it.
-            None,
+            client_token: None,
             // The profile the launch named is associated with the instance by the launch
             // itself, so there is nothing left for a fulfillment to associate.
-            None,
-        )
+            iam_instance_profile: None,
+            // ...and the instance it asked for has already been launched, with the tags the
+            // launch applied to it, so this request's own fulfilment applies none.
+            launch_tags: LaunchTags::default(),
+        })
     }
 }

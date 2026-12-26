@@ -29,6 +29,10 @@ pub mod managed_query_results_wire;
 // the model does not declare on the shape; see this module's own note.
 pub mod engine_version_wire;
 
+// Declared here rather than in `shared_types` for the same reason: the wire carries a member
+// the model does not declare on the shape; see this module's own note.
+pub mod query_execution_wire;
+
 // Declared here rather than in `shared_types` for the same reason: the wire carries members
 // the model does not declare on these shapes; see this module's own note.
 pub mod capacity_reservation_wire;
@@ -127,6 +131,8 @@ pub use work_group_configuration_wire::*;
 pub use work_group_summary_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use engine_version_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use query_execution_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use managed_query_results_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

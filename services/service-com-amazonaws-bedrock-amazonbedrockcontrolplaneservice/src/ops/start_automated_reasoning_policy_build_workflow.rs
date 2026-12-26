@@ -26,15 +26,15 @@
 //! `ValidationException` ahead of that lookup (a build runs on the policy's draft, so a
 //! frozen version is not something it can be started on,
 //! [`crate::state::policy_arn_carries_version_message`]), a
-//! `sourceContent` that is not content the requested `buildWorkflowType` is built from is
-//! refused with `ValidationException` ([`content_matches_workflow_type`]), a
-//! policy one build workflow is still working on is refused with `ResourceInUseException`
-//! (one build at a time per policy, [`crate::state::build_workflow_in_progress_message`]), a
+//! `sourceContent` that is not content the requested `buildWorkflowType` can be built from is
+//! refused with `ValidationException` ([`source_builds_the_workflow`]), a
+//! policy already holding as many build workflows as it may is refused with
+//! `ServiceQuotaExceededException`
+//! ([`crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY`],
+//! [`crate::state::build_workflow_quota_message`]), and a
 //! replay of the same `clientRequestToken` answers with the workflow that token already
 //! started while that token carrying ANOTHER request is refused with `ConflictException`
-//! ([`crate::state::build_workflow_request_digest`]), and a policy
-//! already holding as many workflows as it may is refused with
-//! `ServiceQuotaExceededException`.
+//! ([`crate::state::build_workflow_request_digest`]).
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -235,12 +235,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already completed is terminal for the checks below.
         store.settle_automated_reasoning_policy_build_workflows(&input.policy_arn, now);
 
-        // The source content a build is started from must be the content the requested
-        // workflow TYPE is built from: each form of `sourceContent$workflowContent` is
-        // documented as the content of ONE kind of workflow, so a start carrying another
-        // kind's content — or none of its own — has nothing this build could run on
-        // ([`workflow_content_form`]).
-        if !content_matches_workflow_type(&input.build_workflow_type, &input.source_content) {
+        // The policy DEFINITION this build would run on: the one the start's own
+        // `sourceContent` carries where it carries one, and the policy's draft definition
+        // otherwise. Read HERE, ahead of the validation below, because a build whose work is
+        // defined over a policy's logic is one the definition has to be there for; it is also
+        // what the accepted workflow is stored with, so what a build ran on is what it
+        // published however that draft is written later.
+        let definition = input.source_content.policy_definition.clone().or_else(|| {
+            store
+                .automated_reasoning_policy(&input.policy_arn)
+                .and_then(|policy| policy.definition.clone())
+        });
+
+        // A policy definition document stating a format version this service does not publish
+        // is no document it can read, so a start carrying one is refused before anything is
+        // scheduled and in the words Amazon Bedrock words THAT refusal with
+        // ([`crate::state::unrecognized_definition_version_message`]) rather than as content the
+        // workflow type cannot be built from.
+        if let Some(refusal) = crate::state::unrecognized_definition_version_message(
+            input.source_content.policy_definition.as_ref(),
+        ) {
+            return Err(
+                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The source content a build is started from must be content the requested workflow
+        // TYPE can be BUILT FROM, which is validated before anything is scheduled: a start the
+        // build could not run is refused rather than answered with the id of a workflow that
+        // can only be meaningless ([`source_builds_the_workflow`]).
+        if !source_builds_the_workflow(
+            &input.build_workflow_type,
+            &input.source_content,
+            definition.as_ref(),
+        ) {
             return Err(invalid_content());
         }
 
@@ -284,16 +317,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A policy a build workflow is still working on is in use by it, so a second
-        // build of that policy is refused rather than queued.
+        // A policy already holding as many build workflows as it may is over the per-policy
+        // quota, so a FURTHER start is refused rather than queued
+        // ([`crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY`]). What the cap counts is the
+        // workflows the policy still HOLDS: deleting one is what frees the policy for the next
+        // build, and a build that has run to a terminal status leaves its workflow behind to be
+        // read. Enforcing it here is also what bounds this part of the store: without a
+        // server-side cap a caller could grow it with nothing but fresh starts.
         if store
             .automated_reasoning_policy_build_workflows_of(&input.policy_arn)
-            .any(|record| record.is_active())
+            .count()
+            >= crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY
         {
             return Err(
-                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ResourceInUseException(
-                    ResourceInUseException {
-                        message: Some(crate::state::build_workflow_in_progress_message(
+                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(crate::state::build_workflow_quota_message(
                             &input.policy_arn,
                         )),
                     },
@@ -302,39 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The policy's workflow quota. Enforcing it here is also what bounds this part of
-        // the store: without a server-side cap a caller could grow it with nothing but
-        // fresh starts.
-        let held = store
-            .automated_reasoning_policy_build_workflows_of(&input.policy_arn)
-            .count();
-        if held >= crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY {
-            return Err(
-                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: Some(format!(
-                            "automated reasoning policy {} already holds the maximum of {} \
-                             build workflows; delete one or request a quota increase",
-                            input.policy_arn,
-                            crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
         let id = store.mint_build_workflow_id(now);
-        // The policy DEFINITION this build runs on: the one the start's own `sourceContent`
-        // carries where it carries one, and the policy's draft definition otherwise. Fixed HERE
-        // rather than read per request, so what a build ran on is what it published however
-        // that draft is written later; it is both what the completed build answers as its
-        // `POLICY_DEFINITION` result asset and what its scenario set is derived from.
-        let definition = input.source_content.policy_definition.clone().or_else(|| {
-            store
-                .automated_reasoning_policy(&input.policy_arn)
-                .and_then(|policy| policy.definition.clone())
-        });
         // Each source document the start carried, held with the `assetId` the completed build
         // publishes it as a `SOURCE_DOCUMENT` result asset under — minted here, because the
         // documents a build ran on are fixed by the start as everything else it ran on is.
@@ -421,7 +428,126 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Whether the `sourceContent` a start carried is content the requested
+/// Whether the `sourceContent` a start carried is content the requested `buildWorkflowType`
+/// can be BUILT FROM, with `definition` the policy definition the build would run on — the
+/// start's own where it carries one, and the policy's draft definition otherwise.
+///
+/// A build runs on what the request gives it, so a start is weighed against the KIND of build
+/// it asks for before any work is scheduled, on three counts:
+///
+/// * the `workflowContent` form is the one that kind of workflow is built from, where the
+///   model names one ([`content_matches_workflow_type`]);
+/// * a build whose work is DEFINED OVER a policy's logic needs that logic to be there
+///   ([`built_on_a_policy_definition`], [`declares_logic`]), and one built from the definition
+///   the REQUEST carries needs the request to state one
+///   ([`built_on_the_definition_the_request_carries`]);
+/// * the annotations a REPAIR carries are the corrections it applies
+///   ([`repair_annotations_are_repairs`]): one that is another kind of build's work is not
+///   content a repair runs on.
+///
+/// A kind the model names no form for and whose work is defined over the policy ITSELF is
+/// weighed by none of this: it is built from the policy, so no source is wrong for it.
+fn source_builds_the_workflow(
+    workflow_type: &str,
+    source: &AutomatedReasoningPolicyBuildWorkflowSource,
+    definition: Option<&AutomatedReasoningPolicyDefinition>,
+) -> bool {
+    if !content_matches_workflow_type(workflow_type, source) {
+        return false;
+    }
+    if built_on_a_policy_definition(workflow_type) && !declares_logic(definition) {
+        return false;
+    }
+    if built_on_the_definition_the_request_carries(workflow_type)
+        && source.policy_definition.is_none()
+    {
+        return false;
+    }
+    repair_annotations_are_repairs(workflow_type, source)
+}
+
+/// Whether a build of type `workflow_type` is built from the policy definition the REQUEST
+/// carries, so a start of one that states none has nothing to run on however the policy's own
+/// draft is written.
+///
+/// Two kinds are: an IMPORT builds the policy FROM a definition document, which is the
+/// `sourceContent$policyDefinition` "existing policy definition that serves as the starting
+/// point for the build workflow"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowSource")`), and an
+/// ITERATIVE REFINEMENT is a workflow that "uses generative AI to automatically make changes to
+/// the policy based on test results and the optional feedback provided"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyWorkflowTypeContent")`) — the
+/// definition it refines is part of what the start submits, beside the documents that guide it.
+fn built_on_the_definition_the_request_carries(workflow_type: &str) -> bool {
+    matches!(workflow_type, "IMPORT_POLICY" | "ITERATIVELY_REFINE_POLICY")
+}
+
+/// Whether a build of type `workflow_type` is work DEFINED OVER the policy's own logic, so a
+/// start of one carries nothing to run without a policy definition that declares some.
+///
+/// A fidelity report is: it "can either analyze new documents or update an existing fidelity
+/// report with a new policy definition"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyGenerateFidelityReportContent")`)
+/// — a report ON a policy, which is the logic its documents are weighed against, so a policy
+/// declaring none is nothing to report about. An ingestion EXTRACTS a definition from documents,
+/// so it needs none; a build that is built FROM the definition the request carries is weighed by
+/// [`built_on_the_definition_the_request_carries`] instead, which asks whether the request
+/// states one rather than what it declares; and the kinds no recording of this service covers
+/// are weighed on their content alone.
+fn built_on_a_policy_definition(workflow_type: &str) -> bool {
+    workflow_type == "GENERATE_FIDELITY_REPORT"
+}
+
+/// Whether `definition` is a policy definition a build could run ON: one DECLARING something —
+/// a custom type, a variable or a rule.
+///
+/// A definition is "the formal logic rules, variables, and custom variable types that define an
+/// Automated Reasoning policy"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinition")`), so one declaring
+/// none of the three carries no logic at all: a document with nothing in it is not something a
+/// report can be made about or a refinement can change, which is why a policy created without a
+/// definition and one created with an empty definition are the same policy to a build that runs
+/// on its logic.
+fn declares_logic(definition: Option<&AutomatedReasoningPolicyDefinition>) -> bool {
+    definition.is_some_and(|definition| {
+        definition.types.iter().flatten().count()
+            + definition.variables.iter().flatten().count()
+            + definition.rules.iter().flatten().count()
+            > 0
+    })
+}
+
+/// Whether the annotations a REPAIR build carries are repairs of the policy.
+///
+/// `policyRepairAssets` holds "the assets and instructions needed for a policy repair workflow,
+/// including repair annotations and guidance", while `ingestContent` is "an operation to
+/// process and incorporate new content into the policy, extracting additional rules and
+/// concepts"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")`) — the work of a
+/// document INGESTION rather than of a repair. A repair carrying one is therefore carrying
+/// another kind of build's content, exactly as a repair carrying another kind's
+/// `workflowContent` form is. Every other kind of build is weighed by none of this.
+fn repair_annotations_are_repairs(
+    workflow_type: &str,
+    source: &AutomatedReasoningPolicyBuildWorkflowSource,
+) -> bool {
+    if workflow_type != "REFINE_POLICY" {
+        return true;
+    }
+    let Some(AutomatedReasoningPolicyWorkflowTypeContent::policyRepairAssets(repair)) =
+        source.workflow_content.as_ref()
+    else {
+        return true;
+    };
+    !repair.annotations.iter().any(|annotation| {
+        matches!(
+            annotation,
+            AutomatedReasoningPolicyAnnotation::ingestContent(_)
+        )
+    })
+}
+
+/// Whether the `workflowContent` form the `sourceContent` carries is the form the requested
 /// `buildWorkflowType` is built from.
 ///
 /// Four forms of `AutomatedReasoningPolicyWorkflowTypeContent` are each documented as the
@@ -519,8 +645,8 @@ fn started_workflow(
 }
 
 /// The modelled 400 `ValidationException` this operation answers for a `sourceContent` that
-/// is not content the requested `buildWorkflowType` is built from
-/// ([`content_matches_workflow_type`]), worded as Amazon Bedrock words that validation
+/// is not content the requested `buildWorkflowType` can be built from
+/// ([`source_builds_the_workflow`]), worded as Amazon Bedrock words that validation
 /// ([`crate::state::BUILD_WORKFLOW_INVALID_CONTENT`]).
 fn invalid_content() -> StartAutomatedReasoningPolicyBuildWorkflowError {
     StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ValidationException(

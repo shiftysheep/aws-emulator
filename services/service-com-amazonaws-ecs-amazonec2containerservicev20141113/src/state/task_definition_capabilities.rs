@@ -5,14 +5,15 @@
 //! container instance attributes required by your task").
 //!
 //! Every feature a revision declares that only a container instance publishing a
-//! capability can serve contributes that capability's attribute, and beside them EVERY
-//! revision carries the container-runtime API version the CONTAINER-CREATE call Amazon ECS
-//! makes for a task's containers is served at — each container of a task is created through
-//! that call — so a revision that declares no further feature requires that one attribute
-//! alone. The list is reported
+//! capability can serve contributes that capability's attribute, and NOTHING a revision
+//! does not declare contributes one: a revision whose fields need no capability at all
+//! requires no attribute, and in particular no container-runtime API version is required
+//! of every revision alike — each `docker-remote-api.<version>` entry is derived from a
+//! field that the container runtime's create call carries only from that version on. The
+//! list is reported
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
 //! first, container by container and feature by feature, then the ones the revision
-//! as a whole needs — the container-create call's own version, the task
+//! as a whole needs — the task
 //! role's, fault injection, the execution role's image pull, the
 //! network stack its containers are created on and the Docker
 //! remote-API version a container's probe and the startup-ordering feature are
@@ -66,26 +67,16 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_19: &str =
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.24";
 
-/// The Docker remote-API version a container instance needs to serve a task's containers
-/// fault-injection requests, as the agent publishes its API versions
-/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): a revision that turns the
-/// feature on ([`ATTRIBUTE_FAULT_INJECTION`]) needs an instance speaking it, and recorded
-/// revisions pair the two — this version ahead of the capability itself — whichever network
-/// mode the revision runs the feature under.
-///
-/// The same version carries one further thing recorded revisions pair with it: the
-/// hosts-file entries ONE container is created with (`ContainerDefinition$extraHosts` "maps
-/// to `ExtraHosts` in the docker container create command").
-///
-/// It is above all the version the CONTAINER-CREATE call itself is served at: Amazon ECS
-/// creates EVERY container of a task through that call, so every revision requires it,
-/// whatever its containers declare and whichever network mode its task runs in — the base
-/// entry a recorded revision that declares no other feature at all carries ALONE, and the one
-/// a revision declaring further version-gated features carries beside each of their own
-/// versions. A task on the EC2 network stack (`awsvpc`, `host`) carries that stack's floor
-/// beside it ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], with [`ATTRIBUTE_TASK_ENI`] where the
-/// task is allocated an interface of its own), and a task on the container runtime's own
-/// virtualized stack carries nothing further for the mode.
+/// The Docker remote-API version that carries the two host-configuration members a
+/// container is created with that the container runtime grew at that version, as the agent
+/// publishes its API versions
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): the SOFT memory limit
+/// (`ContainerDefinition$memoryReservation` "maps to `MemoryReservation` in the docker
+/// container create command") and the hosts-file entries a container is created with
+/// (`$extraHosts` "maps to `ExtraHosts` in the docker container create command"). A
+/// container declaring either needs an instance speaking at least that version, and a
+/// revision whose containers declare neither requires nothing of the kind — the version is
+/// derived from those fields, never from the revision merely existing.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
@@ -252,15 +243,17 @@ pub(super) fn container_required_attributes(
     {
         require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_22.to_string());
     }
-    // The two further members the agent writes into the host configuration it creates the
-    // container with, each needing the API version that carries it: the entries appended to
-    // its hosts file ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) and the namespaced kernel
+    // The further members the agent writes into the host configuration it creates the
+    // container with, each needing the API version that carries it: the SOFT memory limit
+    // the container is reserved and the entries appended to its hosts file (both
+    // [`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), and the namespaced kernel
     // parameters set in it ([`ATTRIBUTE_DOCKER_REMOTE_API_1_24`]). An EMPTY list configures
     // nothing, the reading every other list a feature is derived from takes.
-    if container
-        .extra_hosts
-        .as_ref()
-        .is_some_and(|entries| !entries.is_empty())
+    if container.memory_reservation.is_some()
+        || container
+            .extra_hosts
+            .as_ref()
+            .is_some_and(|entries| !entries.is_empty())
     {
         require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
     }
@@ -375,11 +368,11 @@ impl TaskDefinitionRecord {
     /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// Beside every feature's own attribute, EVERY revision needs the runtime API version the
-    /// CONTAINER-CREATE call Amazon ECS makes for its containers is served at
-    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — every container of a task is created through
-    /// that call, so the entry is carried whatever the revision declares, and a revision that
-    /// declares no other feature at all reads back with that one entry alone.
+    /// NO attribute is required of every revision alike: a container-runtime API version is
+    /// derived only from a FIELD the runtime's create call carries at that version (the soft
+    /// memory limit and the hosts-file entries of [`ATTRIBUTE_DOCKER_REMOTE_API_1_21`], the
+    /// kernel parameters of [`ATTRIBUTE_DOCKER_REMOTE_API_1_24`], and so on), so a revision
+    /// whose fields need none reads back with the empty list.
     /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
@@ -396,14 +389,6 @@ impl TaskDefinitionRecord {
         for container in &self.container_definitions {
             container_required_attributes(container, has_execution_role, &mut names);
         }
-        // The CONTAINER-CREATE call the agent makes for the containers of a task: Amazon ECS
-        // creates every container of every task through that call, so EVERY revision needs an
-        // instance speaking the version it is served at
-        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — the base entry, carried whatever the
-        // revision declares and whichever mode its task runs in. Derived once the containers'
-        // own features are, and before the capabilities the revision as a whole needs, as a
-        // recorded list carries it.
-        require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         // A revision that names a TASK role has the agent serve that role's credentials to
         // its containers, which is its own capability ([`ATTRIBUTE_TASK_IAM_ROLE`]) — so a
         // revision that names none requires nothing of the kind.
@@ -443,8 +428,8 @@ impl TaskDefinitionRecord {
         }) {
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_29.to_string());
         }
-        // Every revision requires the container-create version above, so the member is never
-        // the empty list: a revision always reads back with at least that one attribute.
+        // A revision none of whose fields needs a capability requires nothing, and reads
+        // back with the empty list: no attribute is required of every revision alike.
         Some(
             names
                 .into_iter()

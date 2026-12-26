@@ -233,10 +233,12 @@ async fn bulk_termination_does_what_one_singular_call_per_id_does() {
 
         let mut listed: Vec<String> = holders.clone();
         listed.extend(row.unknown.iter().map(|id| (*id).to_string()));
-        let expected = listed.clone();
         if row.repeats_first {
             listed.push(holders[0].clone());
         }
+        // The result is reported per service job ELEMENT BY ELEMENT, so what the bulk call
+        // answers is the request's own list, a repeated id included.
+        let expected = listed.clone();
         prepared.push(Prepared {
             queue,
             holders,
@@ -313,7 +315,8 @@ async fn bulk_termination_does_what_one_singular_call_per_id_does() {
                 assert_eq!(
                     body["successful"],
                     json!(row_state.expected),
-                    "case {}: every distinct id the request named is successful, got {body}",
+                    "case {}: one entry per request element, so every id the request named \
+                     is successful, got {body}",
                     row.label
                 );
                 assert_eq!(

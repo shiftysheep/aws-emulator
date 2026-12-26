@@ -212,10 +212,11 @@ pub struct ImageVersion {
     pub version: i32,
     pub arn: String,
     pub base_image: String,
-    /// The reference the service RESOLVED `base_image` to: the same repository at the
-    /// content digest the registry holding it reports, in the
-    /// `registry/repository[@digest]` form a resolved image path takes
-    /// ([`super::image_at_digest`]). Resolved on the WRITE path, so the version reports
+    /// The reference the service RESOLVED `base_image` to: the repository that path named at
+    /// the content digest the registry holding it reports, in the
+    /// `registry/repository[@digest]` form a resolved image path takes, carrying the address
+    /// this emulator answers that registry at where it serves it
+    /// ([`super::served_image_path`]). Resolved on the WRITE path, so the version reports
     /// the image it was created against however the tag it was created from moves later.
     pub container_image: String,
     pub client_token: String,

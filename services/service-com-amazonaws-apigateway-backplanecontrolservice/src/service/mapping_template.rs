@@ -267,6 +267,7 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
         loops: Vec::new(),
         passes: 0,
         stopped: false,
+        depth: 0,
     };
     let mut rendered = String::with_capacity(template.len());
     // The directives this template has opened and not closed yet — a conditional and a loop
@@ -539,6 +540,9 @@ struct Render<'i> {
     /// Whether a `#stop` the template performed has ended the rendering: what was built up to
     /// it is the body, and nothing after it renders.
     stopped: bool,
+    /// How many references this rendering is already INSIDE — one per level of resolution in
+    /// progress, which [`MAX_RESOLUTION_DEPTH`] bounds.
+    depth: usize,
 }
 
 impl Render<'_> {
@@ -913,7 +917,7 @@ impl Render<'_> {
                 Ok(Value::String(text))
             }
             Expr::Reference(reference) => {
-                let reference = named(reference).ok_or_else(unperformed)?;
+                let reference = named(reference, 0).ok_or_else(unperformed)?;
                 self.evaluated(&reference)
             }
             Expr::Not(inner) => Ok(Value::Bool(!self.truth(inner, depth + 1)?)),
@@ -1058,7 +1062,7 @@ impl Render<'_> {
             match node {
                 Node::Text(text) => rendered.push_str(text),
                 Node::Write { reference, .. } => {
-                    let reference = named(reference).ok_or_else(|| Unrendered {
+                    let reference = named(reference, 0).ok_or_else(|| Unrendered {
                         reason: "it carries a reference this emulator does not read".to_string(),
                     })?;
                     rendered.push_str(&self.resolved(&reference)?);
@@ -1141,6 +1145,17 @@ impl Render<'_> {
 /// from recursing as deeply as that text nests.
 const MAX_REFERENCE_DEPTH: usize = 8;
 
+/// How deeply the RESOLUTION of a reference may nest before this module refuses it.
+///
+/// Resolving a reference resolves the references its method arguments carry, and a
+/// double-quoted argument is a template whose own references are resolved the same way, so the
+/// resolution descends as deeply as a STORED template nests — caller-sized data. The bound is
+/// what stops that descent at a depth of this module's own choosing, the way the walk into a
+/// value is stopped by [`MAX_WRITTEN_DEPTH`]: it is charged where every resolution passes
+/// ([`Render::evaluated`]), so no chain of nested references can follow the text down however
+/// far it goes.
+const MAX_RESOLUTION_DEPTH: usize = 16;
+
 /// How much of a reference is quoted in the reason when nothing resolves it, so one
 /// unreadable reference cannot copy a whole template into a log.
 const SPELLED_GLYPHS: usize = 64;
@@ -1192,12 +1207,23 @@ enum Step {
 }
 
 /// One argument of a called method: a literal the language spells (a quoted string, a number,
-/// a boolean), or another reference.
+/// a boolean), a double-quoted string that carries references, or another reference.
 #[derive(Debug)]
 enum Argument {
     Literal(::serde_json::Value),
+    /// A DOUBLE-quoted string carrying references: the language renders the references inside
+    /// one before the method is applied to it, so what is kept is the template that string is
+    /// ([`Render::interpolated`] renders it against the call).
+    Interpolated(Vec<::service_common::velocity_template::Node>),
     Reference(Reference),
 }
+
+/// Whether a quoted string the template spells carries anything to RENDER — a reference or a
+/// directive — which is what makes a double-quoted one a template of its own rather than text.
+///
+/// Re-exported from the language's own reading of one, where this tree states it once, so a
+/// double-quoted string is read the same way wherever this tree reads one.
+use ::service_common::velocity_template::carries_a_rendering;
 
 /// The TEXT a literal argument stands for, which is what the variable surface's methods take:
 /// a string as itself, and a number or a boolean as the language spells it.
@@ -1416,10 +1442,11 @@ fn subscript_position_at(glyphs: &[char], at: usize) -> Option<(String, usize)> 
 /// Each argument is a literal the language spells — a quoted string, a number, a boolean — or
 /// another reference. Those are the forms a mapping template's methods are called with: a
 /// variable's own method takes a name or a path as text, and a method of the VALUE a
-/// reference reached may take a position as well. Anything else leaves the whole text
-/// unread, so a template this module cannot take apart is never rendered from a partial
-/// reading of it. `depth` bounds how far a nested argument is followed
-/// ([`MAX_REFERENCE_DEPTH`]).
+/// reference reached may take a position as well. A string written in DOUBLE quotes is a
+/// template of its own, whose references are resolved against the call before the method is
+/// applied ([`Argument::Interpolated`]). Anything else leaves the whole text unread, so a
+/// template this module cannot take apart is never rendered from a partial reading of it.
+/// `depth` bounds how far a nested argument is followed ([`MAX_REFERENCE_DEPTH`]).
 fn arguments_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Vec<Argument>, usize)> {
     if depth > MAX_REFERENCE_DEPTH {
         return None;
@@ -1445,7 +1472,17 @@ fn arguments_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Vec<Argumen
                     }
                     literal.push(glyph);
                 }
-                arguments.push(Argument::Literal(::serde_json::Value::String(literal)));
+                // "Double quotes […] will render references": a string written in DOUBLE
+                // quotes is a template of its own, so the references inside it are resolved
+                // against the call before the method is applied, while a single-quoted string
+                // is the text it spells. A double-quoted string carrying nothing to render is
+                // that text either way.
+                if quote == '"' && carries_a_rendering(&literal) {
+                    let nodes = ::service_common::velocity_template::parse(&literal).ok()?;
+                    arguments.push(Argument::Interpolated(nodes));
+                } else {
+                    arguments.push(Argument::Literal(::serde_json::Value::String(literal)));
+                }
             }
             '$' => {
                 let (reference, next) = reference_at(glyphs, index, depth + 1)?;
@@ -1521,6 +1558,32 @@ impl Render<'_> {
     /// applied to it in order ([`value_methods`]). A reference carrying a call neither the
     /// variable surface nor that policy answers stays unresolved, exactly as before.
     fn evaluated(&mut self, reference: &Reference) -> Result<::serde_json::Value, Unrendered> {
+        // Resolving a reference resolves the references ITS arguments carry, and a
+        // double-quoted argument is a template whose own references are resolved the same way,
+        // so this descends as deeply as the stored template nests — caller-sized data. One
+        // level is charged here, where every resolution of a reference passes, so the descent
+        // stops at a bound of its own ([`MAX_RESOLUTION_DEPTH`]) rather than following that
+        // text as far as it goes.
+        if self.depth >= MAX_RESOLUTION_DEPTH {
+            return Err(Unrendered {
+                reason: format!(
+                    "it names {}, which nests references deeper than the \
+                     {MAX_RESOLUTION_DEPTH} this emulator resolves",
+                    reference.source
+                ),
+            });
+        }
+        self.depth += 1;
+        let resolved = self.resolved_reference(reference);
+        self.depth -= 1;
+        resolved
+    }
+
+    /// The body of [`Self::evaluated`], which that one bounds the nesting of.
+    fn resolved_reference(
+        &mut self,
+        reference: &Reference,
+    ) -> Result<::serde_json::Value, Unrendered> {
         let (steps, calls) = value_methods::split(&reference.steps);
         let mut value = self.evaluated_steps(&reference.variable, steps, &reference.source)?;
         for (method, arguments) in calls {
@@ -1907,6 +1970,10 @@ impl Render<'_> {
     fn one_argument(&mut self, arguments: &[Argument]) -> Result<Option<String>, Unrendered> {
         match arguments {
             [Argument::Literal(literal)] => Ok(Some(literal_text(literal))),
+            // A double-quoted string is rendered against this same call first, so
+            // `$util.urlEncode("$context.routeKey|$input.path('$.note')")` converts the text
+            // those references RENDER TO and not the text the template spells.
+            [Argument::Interpolated(nodes)] => self.interpolated(nodes).map(Some),
             // An argument that is itself a reference is resolved first, so
             // `$input.params($stageVariables.name)` names the parameter that variable
             // names.
@@ -1931,6 +1998,9 @@ impl Render<'_> {
         for argument in arguments {
             let value = match argument {
                 Argument::Literal(literal) => literal.clone(),
+                Argument::Interpolated(nodes) => {
+                    ::serde_json::Value::String(self.interpolated(nodes)?)
+                }
                 Argument::Reference(reference) => self.evaluated(reference)?,
             };
             self.spend(weight(&value))?;
@@ -1981,10 +2051,21 @@ impl Render<'_> {
 /// whose steps this plane does not resolve: an index that is no name, and an argument that is
 /// neither a literal nor another reference, which are the two forms a documented method
 /// takes.
-fn named(reference: &::service_common::velocity_template::Reference) -> Option<Reference> {
+///
+/// `depth` is how many nested arguments this reading is already inside, bounded exactly as the
+/// body reader's own is ([`MAX_REFERENCE_DEPTH`]): the reference comes out of a STORED
+/// template, so the walk over it stops at a depth of this module's own choosing rather than
+/// following that text as deeply as it nests.
+fn named(
+    reference: &::service_common::velocity_template::Reference,
+    depth: usize,
+) -> Option<Reference> {
     use ::serde_json::Value;
     use ::service_common::velocity_template::{Access, Expr};
 
+    if depth > MAX_REFERENCE_DEPTH {
+        return None;
+    }
     let mut steps = Vec::with_capacity(reference.accesses.len());
     let mut source = format!("${}", reference.root);
     for access in &reference.accesses {
@@ -2018,8 +2099,14 @@ fn named(reference: &::service_common::velocity_template::Reference) -> Option<R
                         Expr::Literal(literal) => {
                             taken.push(Argument::Literal(literal.clone()));
                         }
+                        // The same double-quoted string, read by the language's own parser:
+                        // an argument of a reference a DIRECTIVE carries renders its
+                        // references exactly as one in the template's body does.
+                        Expr::Interpolated(nodes) => {
+                            taken.push(Argument::Interpolated(nodes.clone()));
+                        }
                         Expr::Reference(inner) => {
-                            taken.push(Argument::Reference(named(inner)?));
+                            taken.push(Argument::Reference(named(inner, depth + 1)?));
                         }
                         _ => return None,
                     }
@@ -2516,6 +2603,125 @@ mod tests {
                 rendered.as_deref().ok(),
                 Some(*expected),
                 "case {template:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a string argument written in DOUBLE quotes renders the references inside it
+    /// against the call before the method is applied, while a single-quoted one is the text it
+    /// spells.
+    #[test]
+    fn a_double_quoted_argument_renders_the_references_inside_it() {
+        /// (case, the template, what it renders to)
+        type Row<'a> = (&'a str, &'a str, &'a str);
+        // The rows differ along what the rule generalises over: the QUOTE the argument is
+        // written in, how many references the string carries, the text around them, WHICH
+        // conversion the rendered text is handed to, whether the string carries a reference at
+        // all, and whether the call is written in the template's body or inside a directive.
+        let rows: &[Row<'_>] = &[
+            (
+                "one reference, in double quotes",
+                r#"$util.urlEncode("$input.path('$.id')")"#,
+                "a1",
+            ),
+            (
+                "two references with a separator between them, the form a request template \
+                 renders a queue message with",
+                r#"$util.urlEncode("$context.stage|$input.path('$.id')")"#,
+                "test%7Ca1",
+            ),
+            (
+                "literal text beside a reference, both encoded together",
+                r#"$util.urlEncode("a b&$context.stage")"#,
+                "a+b%26test",
+            ),
+            (
+                "the same string in SINGLE quotes, which is the text it spells",
+                "$util.urlEncode('$context.stage')",
+                "%24context.stage",
+            ),
+            (
+                "a double-quoted argument carrying no reference at all",
+                r#"$input.params("X-TRACE")"#,
+                "t-1",
+            ),
+            (
+                "another conversion over the rendered text",
+                r#"$util.base64Encode("$context.stage")"#,
+                "dGVzdA==",
+            ),
+            (
+                "the JavaScript escape over the rendered text",
+                r#"$util.escapeJavaScript("$input.path('$.nested.deep')")"#,
+                "value",
+            ),
+            (
+                "a reference the call has no value for, which renders as nothing inside the \
+                 string",
+                r#"$util.urlEncode("$context.authorizer.claims.email|$context.stage")"#,
+                "%7Ctest",
+            ),
+            (
+                "the same call written inside a directive",
+                r#"#set($body = $util.urlEncode("$context.stage|$input.path('$.id')"))$body"#,
+                "test%7Ca1",
+            ),
+        ];
+        let inputs = inputs();
+        for (case, template, expected) in rows {
+            let rendered = rendered(template, &inputs);
+            assert_eq!(
+                rendered.as_deref().ok(),
+                Some(*expected),
+                "case {case:?}: expected {expected:?}, got {rendered:?} for {template:?}"
+            );
+        }
+    }
+
+    /// RULE: a reference nested deeper than this module reads or resolves leaves the template
+    /// unrendered, so no stored template makes the rendering follow its own nesting down.
+    #[test]
+    fn a_reference_nested_past_the_bound_leaves_the_template_unrendered() {
+        /// `$util.urlEncode(…)` wrapped around a literal `levels` times, which is how a
+        /// template nests one reference inside another.
+        fn nested(levels: usize) -> String {
+            let mut spelled = String::new();
+            for _ in 0..levels {
+                spelled.push_str("$util.urlEncode(");
+            }
+            spelled.push_str("'x'");
+            for _ in 0..levels {
+                spelled.push(')');
+            }
+            spelled
+        }
+        /// (case, the template, what it renders to — `None` for one left unrendered)
+        type Row<'a> = (&'a str, String, Option<&'a str>);
+        // The rows differ along how deeply the reference nests and WHERE it is written: in the
+        // template's body, read by this module's own reader, and inside a directive, read by
+        // the language's own parser.
+        let rows: &[Row<'_>] = &[
+            ("a nest inside the bound", nested(3), Some("x")),
+            ("a nest one level past the bound", nested(MAX_REFERENCE_DEPTH + 1), None),
+            ("a nest far past the bound", nested(MAX_REFERENCE_DEPTH * 8), None),
+            (
+                "a nest inside the bound, written in a directive",
+                format!("#set($a = {})$a", nested(3)),
+                Some("x"),
+            ),
+            (
+                "a nest far past the bound, written in a directive",
+                format!("#set($a = {})$a", nested(MAX_REFERENCE_DEPTH * 8)),
+                None,
+            ),
+        ];
+        let inputs = inputs();
+        for (case, template, expected) in rows {
+            let rendered = rendered(template, &inputs);
+            assert_eq!(
+                rendered.as_deref().ok(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {rendered:?}"
             );
         }
     }

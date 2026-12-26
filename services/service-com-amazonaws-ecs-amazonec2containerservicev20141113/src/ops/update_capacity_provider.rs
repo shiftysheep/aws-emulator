@@ -233,6 +233,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And the WARM-UP it asks for is a period of time, bounded the same way and refused in
+        // the same class, with the fixed sentence Amazon ECS publishes that bound in
+        // ([`crate::state::managed_scaling_instance_warmup_period_violation`]) — so an update
+        // carrying a period the create would have refused leaves the stored provider, and the
+        // policy Amazon ECS manages for it, exactly as they stood.
+        if let Some(message) = crate::state::managed_scaling_instance_warmup_period_violation(
+            input
+                .auto_scaling_group_provider
+                .as_ref()
+                .and_then(|provider| provider.managed_scaling.as_ref()),
+        ) {
+            return Err(
+                UpdateCapacityProviderErrorModeled::ClientException(ClientException {
+                    message: Some(message.to_string()),
+                })
+                .into(),
+            );
+        }
+
         // `managedScaling` is a RANGE: its minimum scaling step size is the floor and its
         // maximum the ceiling of one scale-out step, so a block whose minimum is above its
         // maximum describes no step at all — judged on the values the request carried, each

@@ -17,8 +17,8 @@
 //! refusal is reported through and what it then does to the trajectory: the two model the
 //! same errors
 //! (`smithy_query(query="operation",operation="CompleteRollout,UpdateReward")` — both bind
-//! `ResourceNotFoundException` 404, `ServiceQuotaExceededException` 402 and
-//! `ValidationException` 400)
+//! `ResourceNotFoundException` 404, `ConflictException` 409,
+//! `ServiceQuotaExceededException` 402 and `ValidationException` 400)
 //! and both carry `JobArn` (`@required`) and `TrajectoryId` (`@required`, `@length` 1..256).
 //!
 //! The rows span what the rule generalises over: WHY the pair fails to resolve (no job was
@@ -386,8 +386,8 @@ async fn both_rollout_paths_resolve_one_pair_the_same_way() {
                 // A trajectory `CompleteRollout` has not sealed admits no reward
                 // transition.
                 _ => (
-                    400,
-                    "ValidationException",
+                    409,
+                    "ConflictException",
                     format!(
                         "Cannot transition trajectory {} to reward_received from current status: \
                          in_progress",

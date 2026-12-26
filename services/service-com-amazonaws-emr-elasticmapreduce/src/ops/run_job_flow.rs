@@ -900,7 +900,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the same attachment `PutAutoTerminationPolicy` makes, so it is persisted
             // on the record `GetAutoTerminationPolicy` reads.
             auto_termination_policy: input.auto_termination_policy,
-            tags: input.tags.unwrap_or_default(),
+            // Each tag as the cluster HOLDS it: a tag submitted without a `Value` carries
+            // the empty one (`crate::state::held_tags`), so every read reports the pair.
+            tags: crate::state::held_tags(input.tags.unwrap_or_default()),
             // Whether the references this launch names resolve is answered below, in the
             // services that own them, once this store's guard is released: a launch whose
             // capacity could be described is accepted first.

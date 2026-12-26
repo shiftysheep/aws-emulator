@@ -1313,10 +1313,11 @@ impl Table {
                         index,
                         settings.index_override(&index.name),
                     ),
-                    // The replica's index comes into being with the replica's table, so its
-                    // credit is what has accrued since rather than the source index's.
-                    read_budget: CapacityBudget::accrued_since(now),
-                    write_budget: CapacityBudget::accrued_since(now),
+                    // The replica's index has consumed nothing of its own capacity, so the
+                    // whole burst window of it stands behind its first request rather than
+                    // whatever the source index has left.
+                    read_budget: CapacityBudget::new(now),
+                    write_budget: CapacityBudget::new(now),
                     ..index.clone()
                 })
                 .collect(),
@@ -1381,11 +1382,11 @@ impl Table {
             items: self.items.clone(),
             reported_counters: MeteredCounters::new(now),
             stored_bytes: self.stored_bytes,
-            // A new table has consumed none of the capacity it is provisioned for, so what
-            // stands behind its requests is everything that has gone unused since it came
-            // into being ([`CapacityBudget::accrued_since`]).
-            write_budget: CapacityBudget::accrued_since(now),
-            read_budget: CapacityBudget::accrued_since(now),
+            // A new table has consumed none of the capacity it is provisioned for, so the
+            // whole burst window of it stands behind its first request
+            // ([`CapacityBudget::new`]).
+            write_budget: CapacityBudget::new(now),
+            read_budget: CapacityBudget::new(now),
             key_write_budgets: KeyWriteBudgets::default(),
             contributor_insights: ContributorInsights::default(),
             time_to_live: TimeToLive::default(),

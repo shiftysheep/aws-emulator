@@ -19,13 +19,13 @@
 //! the error code is told to create or re-resolve the cluster rather than sent to
 //! correct a body member or to remediate a policy.
 //!
-//! What the absence does NOT come ahead of is whether the request can be READ at
-//! all: a body member an operation reads as an ARN of a particular kind —
+//! The absence comes ahead of the reading of the request BODY as well: a body
+//! member an operation reads as an ARN of a particular kind —
 //! `BatchAssociateScramSecret`'s `SecretArnList` — is judged on its own shape
-//! from the request alone, so an entry that is no such reference is refused
-//! before any cluster is looked up (`scram_secret_reference_order.rs` carries
-//! that table). The association appears here with a readable list, which is what
-//! makes its row an absence.
+//! only once the cluster the request is addressed to has resolved
+//! (`scram_secret_reference_order.rs` carries that table). The association
+//! appears here with a readable list and with an unreadable one, so both sides of
+//! that reading are rows of this table.
 //!
 //! The rows span what the rule generalises over: which operation answers and how
 //! it is addressed (a path label on a POST under `/v1/clusters/{ClusterArn}`, and
@@ -108,13 +108,10 @@ struct Row {
 
 /// Every row of the table.
 fn rows() -> Vec<Row> {
-    let scram = |case: &str, list: Vec<String>| Row {
+    let scram = |case: &str, list: Vec<String>, member: Option<&'static str>| Row {
         case: format!("BatchAssociateScramSecret with {case}"),
         call: Call::AssociateScramSecret(list),
-        // A readable batch is SERVED once its cluster resolves rather than refused
-        // about a member, so this row's control is the acceptance asserted at the
-        // end of the suite rather than the per-member refusal loop.
-        once_resolved: None,
+        once_resolved: member,
     };
     let connection = |case: &str, request: ConnectionRequest, member: Option<&'static str>| Row {
         case: format!("CreateVpcConnection with {case}"),
@@ -125,12 +122,21 @@ fn rows() -> Vec<Row> {
     vec![
         // The path-addressed half: a batch this operation CAN read — every entry a
         // Secrets Manager secret reference — so the only thing wrong with the
-        // request is the cluster it is addressed to, and the absence is what
-        // answers. An entry it cannot read is the request's own readability and is
-        // decided before any cluster is resolved (`scram_secret_reference_order`).
+        // request is the cluster it is addressed to. A readable batch is SERVED
+        // once its cluster resolves rather than refused about a member, so this
+        // row's control is the acceptance asserted at the end of the suite.
         scram(
             "a readable secretArnList",
             vec![secret_arn("orders-1a2b3c")],
+            None,
+        ),
+        // And the same operation with an entry it CANNOT read: the absence is what
+        // answers here too, because the resource the request is addressed to is
+        // resolved before its body is read.
+        scram(
+            "an unreadable secretArnList",
+            vec!["arn:aws:s3:::a-bucket/a-key".to_string()],
+            Some("secretArnList"),
         ),
         // And the body-addressed half, one unusable member at a time.
         connection(

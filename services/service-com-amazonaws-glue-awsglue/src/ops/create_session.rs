@@ -292,44 +292,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // checks that read nothing but the request.
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
+        // The store's guard is taken for the write alone and released before Amazon EC2 is
+        // asked for the session's network interfaces: a guard is never held across a call to
+        // another service. What leaves the scope is the session the create answers with and
+        // where the session's connections ask for it to sit.
+        let (session, placements) = {
+            let mut store = state.lock();
 
-        // The id is the CLIENT's, so a create under one this Region already holds would
-        // replace a session its own statements address: refused instead.
-        if store.session(&region, &input.id).is_some() {
-            return Err(CreateSessionErrorModeled::AlreadyExistsException(
-                AlreadyExistsException {
-                    message: Some(crate::state::messages::session_already_exists(&input.id)),
-                },
-            )
-            .into());
-        }
-        // The store is resident memory and this create is reachable by any caller, so the
-        // number of records one process will hold is bounded. Past the ceiling the request
-        // is refused with the operation's own modelled limit error.
-        if !store.can_store_session() {
-            return Err(
-                CreateSessionErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(crate::state::messages::too_many_sessions(
-                            crate::state::MAX_SESSIONS,
-                        )),
+            // The id is the CLIENT's, so a create under one this Region already holds would
+            // replace a session its own statements address: refused instead.
+            if store.session(&region, &input.id).is_some() {
+                return Err(CreateSessionErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(crate::state::messages::session_already_exists(&input.id)),
                     },
                 )
-                .into(),
-            );
-        }
+                .into());
+            }
+            // The store is resident memory and this create is reachable by any caller, so the
+            // number of records one process will hold is bounded. Past the ceiling the request
+            // is refused with the operation's own modelled limit error.
+            if !store.can_store_session() {
+                return Err(
+                    CreateSessionErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(crate::state::messages::too_many_sessions(
+                                crate::state::MAX_SESSIONS,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
 
-        let entry = crate::state::SessionEntry::from_create_input(&input, now);
-        // "Returns the session object in the response": the record just written, so the
-        // create's answer and every later read of this id report one session.
-        let session = entry.to_session();
-        store.insert_session(&region, entry);
+            let entry = crate::state::SessionEntry::from_create_input(&input, now);
+            // "Returns the session object in the response": the record just written, so the
+            // create's answer and every later read of this id report one session.
+            let session = entry.to_session();
+            // WHERE the session's compute sits, read off the connections it names: resolved
+            // under the same guard the record is written under, because the placement lives on
+            // the CONNECTION rather than on the session.
+            let placements = store.connection_placements(input.connections.as_ref());
+            store.insert_session(&region, entry);
+            (session, placements)
+        };
         ::tracing::info!(
             operation = "CreateSession",
             region = %region,
             session = %input.id,
             "created a Glue interactive session"
+        );
+
+        // A session backed by a connection that states physical connection requirements is
+        // PLACED in that connection's subnet while its remote Spark runtime environment is being
+        // provisioned: it holds an elastic network interface there, behind that connection's
+        // security groups, for as long as the session lives, and gives it up once the session has
+        // ENDED — which the clock pump performs ([`crate::state::vpc_interfaces`]). The interface
+        // is written into the account's own EC2 inventory, under that inventory's guard alone.
+        if !placements.is_empty() {
+            let holder = crate::state::InterfaceHolder::Session {
+                region: region.clone(),
+                session_id: input.id.clone(),
+            };
+            let held = crate::state::ec2_inventory(&*self.engine).map(|inventory| {
+                let held = crate::state::place_connection_interfaces(
+                    &inventory,
+                    &region,
+                    &holder,
+                    &placements,
+                );
+                (inventory, held)
+            });
+            if let Some((inventory, held)) = held {
+                if !held.is_empty() {
+                    let recorded = state
+                        .lock()
+                        .hold_network_interfaces(holder, held.clone());
+                    if !recorded {
+                        // Nothing will release an interface this store has no room to record, so
+                        // it is given straight back.
+                        let interface_ids: Vec<String> = held
+                            .into_iter()
+                            .map(|interface| interface.interface_id)
+                            .collect();
+                        crate::state::release_network_interfaces(&inventory, &interface_ids);
+                    }
+                }
+            }
+        }
+
+        // The status the clock owes this session is the pump's to materialise, and the
+        // interfaces it holds are the pump's to give back once it has ended, so the pump is
+        // started here rather than waiting for the next reader.
+        crate::state::drive_clock(
+            ctx.callback(),
+            &state,
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
         );
 
         Ok(CreateSessionOutput {

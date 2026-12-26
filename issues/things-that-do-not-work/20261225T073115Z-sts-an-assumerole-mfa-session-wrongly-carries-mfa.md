@@ -1,0 +1,44 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: sts.assume-role-mfa-session-role-mfa-gated-permission-denied sts.deleting-the-role-invalidates-credentials-already-issued-and-recreating-it-by-name-does-not-restore-them
+Issue-Shape-Id: com.amazonaws.sts#AWSSecurityTokenServiceV20110615
+Issue-Key: sts.assume-role-mfa-session-role-mfa-gated-permission-denied|_refusal#40|AssertionError|raise AssertionError(f"expected a refusal, the call succeeded: {sorted(got)!r}")
+Issue-Key: sts.deleting-the-role-invalidates-credentials-already-issued-and-recreating-it-by-name-does-not-restore-them|run#44|AssertionError|assert code_after_delete == "InvalidAccessKeyId", (
+Issue-Finder-Service: com.amazonaws.sts#AWSSecurityTokenServiceV20110615
+Issue-Trace-Services: com.amazonaws.sts#AWSSecurityTokenServiceV20110615
+Issue-Commit: 2d7f8cc42e68e9bdce190bc49a8a2a46a2f1b508
+
+# sts: an AssumeRole MFA session wrongly carries MFA context into the role's own permission policy, and a session whose role was deleted is refused AccessDenied instead of InvalidAccessKeyId (2 causes)
+
+> _Note: this issue was identified against the code base at commit `2d7f8cc42e68e9bdce190bc49a8a2a46a2f1b508`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+AssumeRole
+
+## Description
+Two net-new root causes in the credentials STS issues and in how those credentials are resolved afterwards. Neither is marked ALREADY FILED or OWNED in the replay report, and neither is covered by an open issue (the nearest open ones — 20261224T231139Z-sts-the-assumerole-accessdenied-for-an-mfa-requiring.md and 20261222T092259Z-sts-the-assumerole-accessdenied-for-a-long-term.md — are about the AccessDenied TEXT of a refused AssumeRole, not about the request context of a session that AssumeRole granted, and 20261216T210048Z-sts-credential-and-policy-evaluation-replayed-mfa-codes.md does not carry these replay keys).
+
+Cause 1 of 2: AssumeRole with SerialNumber + TokenCode mints a role session that reports MFA present, so the role's own aws:MultiFactorAuthPresent-gated permission is allowed where AWS denies it.
+AWS: recorded behavior only for the context propagation; Smithy (sts) AssumeRole models SerialNumber (serialNumberType, length 9-256, pattern ^[\w+=/:,.@-]*$) and TokenCode (tokenCodeType, length exactly 6, pattern ^[\d]*$) and documents them as the MFA evidence used to satisfy the TRUST policy. The recorded behavior is that the MFA condition is evaluated against the trust policy only: the role session AssumeRole returns does NOT carry aws:MultiFactorAuthPresent=true, so a statement in the ROLE's permission policy conditioned on Bool aws:MultiFactorAuthPresent=true does not match for that session. The MFA-gated iam:GetRole is therefore refused with HTTP 403, error code AccessDenied and the message "User: <session-arn> is not authorized to perform: iam:GetRole on resource: role <role-name> because no identity-based policy allows the iam:GetRole action" followed by IAM's per-request authorization-details trailer; fixed text is "User: ", " is not authorized to perform: ", " on resource: role ", " because no identity-based policy allows the ", " action" and the trailer's wording, while the session ARN, the role name, the action and the authorization id come from the request and the emulator's state. The ungated statement in the SAME policy document (iam:GetRolePolicy) is allowed, which is the check's positive control that the document is in force.
+Emulator: iam:GetRole SUCCEEDS for that session (the response carries 'Role'), i.e. the emulator treats an AssumeRole session minted with SerialNumber/TokenCode as MFA-present and matches the aws:MultiFactorAuthPresent=true condition in the role's permission policy.
+Why: this is a privilege-escalation divergence. Permissions an account deliberately gates behind aws:MultiFactorAuthPresent for role sessions are handed out to any session assumed with an MFA code, and conversely an operator testing the documented AWS rule (gate MFA on the trust policy, not the permission policy) gets the wrong verdict from the emulator.
+Fix: the request-context construction for credentials minted by the sts AssumeRole handler and the policy evaluator that reads aws:MultiFactorAuthPresent — an AssumeRole session must not inherit MFA presence from the AssumeRole call.
+Traces: sts.assume-role-mfa-session-role-mfa-gated-permission-denied.
+
+Cause 2 of 2: credentials issued from a role that has since been deleted are refused as an authorization failure instead of failing credential resolution.
+AWS: recorded behavior only — a role session is bound to the role's RoleId, not its name, so once the role is deleted the access key in those credentials resolves to nothing. The next request signed with them is refused at credential resolution, BEFORE any policy is consulted: error code InvalidAccessKeyId with the message "The AWS Access Key Id you provided does not exist in our records." (entirely fixed text, no variable part). Recreating the role under the same name with byte-identical policies does not change that outcome, because the recreated role carries a new RoleId while keeping the identical ARN.
+Emulator: the session does stop working after the role is deleted, but the refusal is error code AccessDenied, i.e. the request is carried into policy evaluation and refused as an authorization decision rather than as an unknown access key.
+Why: a client distinguishes "these credentials are dead, re-authenticate" (InvalidAccessKeyId) from "this principal may not do this" (AccessDenied) and retries/refreshes on the former only; on the emulator a revoked session looks like a permissions problem, so credential-refresh paths never fire and operators auditing a leaked-role revocation cannot tell revocation from a policy gap.
+Fix: credential resolution for session credentials in the sts session state — a session whose backing role id no longer exists must be rejected at resolution time with InvalidAccessKeyId, before the per-operation authorization step runs.
+Traces: sts.deleting-the-role-invalidates-credentials-already-issued-and-recreating-it-by-name-does-not-restore-them.
+
+## Evidence
+Cause 1 — sts.assume-role-mfa-session-role-mfa-gated-permission-denied: AssertionError: expected a refusal, the call succeeded: ['ResponseMetadata', 'Role'] — raised at `code, message = _refusal(lambda: mfa_iam.get_role(RoleName=role))`, where mfa_iam is signed with the credentials AssumeRole returned for SerialNumber+TokenCode. Expected ('AccessDenied', 'User: arn:aws:sts::<account>:assumed-role/<role>/mfa-session is not authorized to perform: iam:GetRole on resource: role <role> because no identity-based policy allows the iam:GetRole action' + IAM's authorization-details trailer); got HTTP 200 with a Role. The same policy document's ungated iam:GetRolePolicy statement was allowed first, so the document was in force.
+
+Cause 2 — sts.deleting-the-role-invalidates-credentials-already-issued-and-recreating-it-by-name-does-not-restore-them: AssertionError: a session issued from a role that has since been deleted must be rejected with InvalidAccessKeyId -- at credential resolution, before any policy is consulted; got 'AccessDenied'. The check first proves the session can read the object the role grants, then deletes only the role, then polls the same GetObject until it stops succeeding; expected ('InvalidAccessKeyId', 'The AWS Access Key Id you provided does not exist in our records.'), got code 'AccessDenied'. Account ids, role names, bucket and object names in the run are that run's values only.
+
+## Steps to Reproduce
+Cause 1: create an IAM user with an access key and an enabled virtual MFA device; create a role trusting that user with Condition Bool aws:MultiFactorAuthPresent=true; put one inline role policy with two statements — iam:GetRolePolicy on the role (ungated) and iam:GetRole on the role gated on Bool aws:MultiFactorAuthPresent=true. As the user, call AssumeRole with SerialNumber and a live TokenCode. With the returned credentials, call iam:GetRolePolicy (allowed, the control) and then iam:GetRole — the emulator serves 200 where AWS answers AccessDenied.
+
+Cause 2: create a bucket and an object; create a role trusted by the account with an inline s3:GetObject grant on the object; AssumeRole it and read the object successfully; delete the role (change nothing else); re-issue the same GetObject with the old session credentials — the emulator answers AccessDenied where AWS answers InvalidAccessKeyId / 'The AWS Access Key Id you provided does not exist in our records.'. Recreating the role by name with identical policies must not change the outcome.

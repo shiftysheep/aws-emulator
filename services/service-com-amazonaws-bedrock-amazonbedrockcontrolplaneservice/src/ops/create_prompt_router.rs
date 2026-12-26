@@ -23,8 +23,9 @@
 //! minted (`@idempotencyToken`), and a create asking for a `promptRouterName` another router
 //! of this account and region already holds is refused 400 — the name "must be unique within
 //! your Amazon Web Services account in the current region", so the router holding it is
-//! already there and the create cannot have it. That is the resource-state conflict
-//! `ConflictException` (400) is modelled for, whatever the rest of the request asks for, and
+//! already there and the create cannot have it. Amazon Bedrock reports that as the
+//! resource-state conflict it is, `ConflictException` (400), whatever the rest of the request
+//! asks for, and
 //! the sentence names the name asked for and the id of the router holding it
 //! ([`crate::state::prompt_router_already_exists_message`]) so the caller can read, adopt or
 //! delete that router.
@@ -233,18 +234,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (region.clone(), input.prompt_router_name.clone());
-        if let Some(held_by) = store.prompt_router_names.get(&name_key).cloned() {
+        if let Some(held_by) = store.prompt_router_names.get(&name_key) {
             // The name a create submits "must be unique within your Amazon Web Services
             // account in the current region", so a create under a name another router of this
-            // account and region holds collides with a router that is already there: the
-            // resource-state conflict, reported with the name asked for and the id of the
-            // router that holds it.
+            // account and region holds cannot have it. Amazon Bedrock reports that collision
+            // as the resource-state conflict it is — `ConflictException` — and the sentence
+            // names the name that is taken and the ID of the router holding it, read off that
+            // router's own ARN
+            // ([`crate::state::prompt_router_already_exists_message`]).
+            let message = crate::state::prompt_router_already_exists_message(
+                &input.prompt_router_name,
+                crate::state::prompt_router_id_of(held_by),
+            );
             return Err(CreatePromptRouterErrorModeled::ConflictException(
                 ConflictException {
-                    message: Some(crate::state::prompt_router_already_exists_message(
-                        &input.prompt_router_name,
-                        crate::state::prompt_router_id_of(&held_by),
-                    )),
+                    message: Some(message),
                 },
             )
             .into());

@@ -83,6 +83,16 @@ impl Router {
             Router::Interface => mc::ROUTER_NETWORK_INTERFACE_STATE_DELETING,
         }
     }
+
+    /// The HTTP status this resource's delete answers on the success path: 202 Accepted for
+    /// the router input and the router output, whose deletes the service only acknowledges,
+    /// and 200 for the router network interface, whose delete it reports as done.
+    fn delete_status(self) -> u16 {
+        match self {
+            Router::Input | Router::Output => 202,
+            Router::Interface => 200,
+        }
+    }
 }
 
 /// One row of the tables below: which resource the delete addresses, the transient state the
@@ -384,7 +394,7 @@ async fn an_accepted_delete_supersedes_the_state_change_the_clock_still_owed() {
         let (status, code, deleted) = delete(&emulator, row.kind, &arn).await;
         assert_eq!(
             (status, code.as_deref()),
-            (200, None),
+            (row.kind.delete_status(), None),
             "case {case:?}: the delete is served, got {status} {code:?}: {deleted}"
         );
         assert_eq!(
@@ -449,7 +459,7 @@ async fn an_owed_change_coming_due_after_the_delete_does_not_revive_the_record()
         let (status, code, deleted) = delete(&emulator, row.kind, &arn).await;
         assert_eq!(
             (status, code.as_deref()),
-            (200, None),
+            (row.kind.delete_status(), None),
             "case {case:?}: the delete is served, got {status} {code:?}: {deleted}"
         );
 

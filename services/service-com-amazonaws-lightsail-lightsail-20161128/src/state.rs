@@ -4388,113 +4388,6 @@ pub fn static_ip_arn(region: &str, id: &str) -> String {
     )
 }
 
-/// The 12-digit account this service holds the AWS resources that BACK a
-/// customer's Lightsail resources in.
-///
-/// It is not the caller's account: the instances, volumes, images and addresses
-/// behind a Lightsail resource are run in an account of the service's own, which
-/// is why the support code a resource publishes names no account of the caller's
-/// — nothing a client reads out of that code identifies the account the resource
-/// belongs to. One account for the whole service, which is the value the first
-/// field of every support code carries ([`support_code`]). The digits are the
-/// example account id AWS's own documentation uses, since no real one is ours to
-/// name.
-const SUPPORT_ACCOUNT_ID: &str = "111122223333";
-
-/// Domain separation for the digests behind a support code, so a backing
-/// resource's id and any other value this store digests from the same record id
-/// cannot coincide.
-const SUPPORT_CODE_LABEL: &[u8] = b"lightsail-support-code";
-
-/// How many hexadecimal characters an AWS resource id carries after its type
-/// prefix: 17, the long-id form (`vol-0123456789abcdef0`).
-const BACKING_RESOURCE_ID_HEX: usize = 17;
-
-/// The support code a resource reports: "The support code. Include this code in
-/// your email to support when you have questions about an instance or another
-/// resource in Lightsail. This code enables our support team to look up your
-/// Lightsail information" (`Disk$supportCode`, and the same sentence on every
-/// resource that carries one).
-///
-/// The code names the AWS resource that BACKS this Lightsail resource: the
-/// account the service holds it in ([`SUPPORT_ACCOUNT_ID`]), a `/`, and
-/// `backing` — the identifier that resource has in the service that runs it,
-/// which is what lets support look the resource up from the value alone.
-///
-/// `backing` is therefore an AWS resource id for a Lightsail resource whose
-/// backing resource is identified by one ([`backing_volume_id`] and its
-/// siblings), the resource's own NAME where the backing service addresses it by
-/// name — an EC2 key pair, a DNS zone, a managed database — and the ADDRESS
-/// itself for a reserved public address, which is what the service that hands
-/// addresses out addresses one by: a static IP is a reservation of one address,
-/// so the address is the identifier support looks that reservation up by. It is
-/// never the Lightsail record's own internal identifier: that one is the ARN's,
-/// and a code a caller quotes to support carries neither it nor the caller's
-/// account. It is never a name the CALLER chose either: a code built from a
-/// caller-visible name identifies nothing of the service's own, which is why a
-/// store the service itself addresses the backing resource by is minted for it
-/// ([`backing_bucket_store_id`]).
-///
-/// The ONE owner of that form, so every resource of this service that carries a
-/// support code reports one built the same way.
-pub fn support_code(backing: &str) -> String {
-    format!("{SUPPORT_ACCOUNT_ID}/{backing}")
-}
-
-/// The id of the AWS resource of type `prefix` that backs the Lightsail record
-/// `id`: `<prefix>-<17 hexadecimal characters>`, the long-id form AWS issues
-/// ids in.
-///
-/// Cut from a ONE-WAY digest of the record's own id, so the backing resource
-/// keeps one id for the Lightsail resource's lifetime — every read reports the
-/// same support code — while the record's internal identifier cannot be read
-/// back out of the code it appears in.
-fn backing_resource_id(prefix: &str, id: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(SUPPORT_CODE_LABEL);
-    hasher.update(prefix.as_bytes());
-    hasher.update(id.as_bytes());
-    let hex = hex::encode(hasher.finalize());
-    format!("{prefix}-{}", &hex[..BACKING_RESOURCE_ID_HEX])
-}
-
-/// The id of the block storage volume a Lightsail disk IS — the disk a Lightsail
-/// block storage disk is, as the service's own account holds it.
-pub fn backing_volume_id(id: &str) -> String {
-    backing_resource_id("vol", id)
-}
-
-/// The id of the volume snapshot a Lightsail disk snapshot IS.
-pub fn backing_snapshot_id(id: &str) -> String {
-    backing_resource_id("snap", id)
-}
-
-/// The id of the virtual machine a Lightsail instance RUNS as.
-pub fn backing_instance_id(id: &str) -> String {
-    backing_resource_id("i", id)
-}
-
-/// The id of the machine image a Lightsail instance snapshot IS: an instance
-/// snapshot is the image an instance is recreated from, so the backing resource
-/// is an image rather than a volume snapshot.
-pub fn backing_image_id(id: &str) -> String {
-    backing_resource_id("ami", id)
-}
-
-/// The id of the object store a Lightsail bucket IS, as the object-storage
-/// plane that serves it holds it in the service's own account.
-///
-/// A bucket's store is NOT addressed by the name the caller gave the bucket:
-/// that name is the bucket's address in the Lightsail control plane and in the
-/// object endpoint a client signs its object requests to, while the store behind
-/// it is one the service holds under an identifier of its own. That identifier
-/// is what the bucket's support code names and what the entries of the calls
-/// that plane serves detail, so neither publishes a value the caller already
-/// holds.
-pub fn backing_bucket_store_id(id: &str) -> String {
-    backing_resource_id("bucket", id)
-}
-
 /// How Lightsail words the refusal of a create whose name the account already
 /// holds, naming the name(s) the request asked for: "Some names are already in
 /// use: <names>".
@@ -4942,6 +4835,11 @@ pub use subdomains::*;
 /// Released attachments, VPC peering and the account profile.
 mod account;
 pub use account::*;
+
+/// The codes published for the AWS resources behind a Lightsail resource: the
+/// support code every record reports and a bucket's store handle.
+mod support_codes;
+pub use support_codes::*;
 
 #[cfg(test)]
 mod tests;

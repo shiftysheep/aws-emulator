@@ -916,24 +916,22 @@ pub fn append_extends_its_encryption(
 /// The OBJECT rows of the published *Canned ACL* table (Amazon S3 User Guide, *Canned ACL*),
 /// read for who each row grants to and with what: `private` gives the owner `FULL_CONTROL` and
 /// "no one else has access rights", `bucket-owner-full-control` gives "both the object owner
-/// and the bucket owner" `FULL_CONTROL`, `bucket-owner-read` gives the bucket owner `READ`
-/// beside the object owner's `FULL_CONTROL`, and `aws-exec-read` gives the owner
-/// `FULL_CONTROL` beside a `READ` to an Amazon EC2 SERVICE account whose canonical user id AWS
-/// publishes nowhere — and under the Object Ownership setting that disables ACLs the bucket
-/// owner IS the object owner, so each of the four leaves that one grantee in full control and
-/// names no other. Every other value the member's enum publishes
+/// and the bucket owner" `FULL_CONTROL`, and `bucket-owner-read` gives the bucket owner `READ`
+/// beside the object owner's `FULL_CONTROL` — and under the Object Ownership setting that
+/// disables ACLs the bucket owner IS the object owner, so each of the three leaves that one
+/// grantee in full control and names no other. Every other value the member's enum publishes
 /// (`smithy_query(query="shape",shape="ObjectCannedACL")`: `public-read`,
 /// `public-read-write`, `authenticated-read`) grants to a predefined group that stands for
-/// people outside the account, which is a third party.
+/// people outside the account, and `aws-exec-read` gives a `READ` to the Amazon EC2 service's
+/// own canonical user ([`state::ec2_canonical_user_id`]) — each of them a third party.
 ///
 /// The CATALOG, not the decision: which ACLs a bucket whose ACLs are disabled admits is read
 /// off the grants each form describes ([`acl_leaves_the_owner_in_full_control`]), and the unit
 /// test below is what holds the two together.
-pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 4] = [
+pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 3] = [
     "private",
     "bucket-owner-read",
     "bucket-owner-full-control",
-    "aws-exec-read",
 ];
 
 /// The grants the four explicit `x-amz-grant-*` headers of an object write describe, or `None`
@@ -991,19 +989,17 @@ pub fn grants_from_headers(
 /// contain other ACLs … fail and return a 400 error with the error code
 /// `AccessControlListNotSupported`" (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says
 /// the same of a copy). So such a bucket admits exactly two things from a write: a request
-/// naming NO ACL, and one naming it as a CANNED value whose ACL leaves the bucket owner in full
-/// control — decided on the GRANTS that value stands for
-/// ([`acl_leaves_the_owner_in_full_control`]), expanded through the one table every write
-/// expands a canned value by ([`state::object_canned_acl_grants`]), so the decision is about
-/// the ACL the value describes and not about the spelling. A canned value the member does not
+/// naming NO ACL, and one naming an ACL that leaves the bucket owner in full control
+/// ([`acl_leaves_the_owner_in_full_control`]) — decided on the GRANTS the request describes, so
+/// what is judged is the ACL and not the spelling.
+///
+/// Both forms the member is spelled in are read that way, because both describe one ACL: a
+/// CANNED value, expanded through the one table every write expands a canned value by
+/// ([`state::object_canned_acl_grants`]), and the explicit `x-amz-grant-*` headers, which are the
+/// "equivalent form of this ACL" a write whose payload is the object's bytes has, carrying no
+/// document to express one in. A canned value the member does not
 /// publish describes no ACL at all and is refused for being outside that set, by the one place
 /// every write judges the value itself ([`crate::service::wire::rejected_canned_acl`]).
-///
-/// The sentence's third form — "an equivalent form of this ACL expressed in the XML format" —
-/// is a document, and an object WRITE carries none: its payload is the object's bytes, so the
-/// only other way such a write names an ACL is the explicit `x-amz-grant-*` headers, and a
-/// bucket whose ACLs are disabled accepts no ACL named that way, whatever those grants reach
-/// and however little they grant (recorded behaviour of a write naming them).
 ///
 /// The ONE place that gate lives for every write that can carry the member, so `PutObject`,
 /// `CopyObject` and `CreateMultipartUpload` admit and refuse exactly the same ACLs, and each
@@ -1025,8 +1021,10 @@ pub fn disabled_acl_refusal<E>(
             .is_some_and(|grants| acl_leaves_the_owner_in_full_control(&grants)),
         // A request naming no ACL at all is admitted …
         (None, None) => true,
-        // … and the explicit grant headers are the form such a bucket admits none of.
-        (None, Some(_)) => false,
+        // … and the grants named explicitly describe an ACL as surely as a canned value does, so
+        // the same reading decides it: the owner's own full control is admitted, and an ACL that
+        // reaches a predefined group or another account, or leaves the owner with less, is not.
+        (None, Some(grants)) => acl_leaves_the_owner_in_full_control(grants),
     };
     (!admitted).then(|| {
         crate::scaffolded::Scaffolded::unmodeled(
@@ -1199,8 +1197,9 @@ mod tests {
     /// The canned-ACL catalog this module classifies by, so it cannot drift from the model's
     /// own enum: every value admitted on a bucket that allows no ACLs is a published
     /// `ObjectCannedACL`, and the published values it leaves out are the ones granting to a
-    /// predefined group standing for people outside the bucket owner's account, each of which
-    /// such a bucket refuses.
+    /// third party — a predefined group standing for people outside the bucket owner's
+    /// account, or the Amazon EC2 service's own canonical user — each of which such a bucket
+    /// refuses.
     #[test]
     fn every_owner_full_control_canned_acl_is_one_the_model_publishes() {
         let published = crate::ops::types::OBJECT_CANNED_A_C_L_VALUES;
@@ -1217,9 +1216,14 @@ mod tests {
             .collect();
         assert_eq!(
             refused,
-            vec![&"authenticated-read", &"public-read", &"public-read-write"],
-            "the values left over must be exactly the published ones granting to a predefined \
-             group outside the bucket owner's account, got {refused:?} of {published:?}"
+            vec![
+                &"authenticated-read",
+                &"aws-exec-read",
+                &"public-read",
+                &"public-read-write"
+            ],
+            "the values left over must be exactly the published ones granting to a third party, \
+             got {refused:?} of {published:?}"
         );
         // And the catalog says what the DECISION says: the grants each published value
         // describes are classified the same way the catalog classifies the value.

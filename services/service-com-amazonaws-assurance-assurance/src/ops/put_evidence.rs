@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutEvidence
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutEvidence`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutEvidence::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: adds a document to a project of a governance environment, as a new evidence
+//! item or as a new VERSION of one, and answers with the id and the version number it
+//! stored, which [`crate::ops::get_evidence`] reads back. The id of new evidence is derived
+//! from its title; an add that names `evidenceId`, or derives an id the project already
+//! holds, appends the next version of that document and keeps its purpose. An environment or
+//! a project no create minted is the modelled `ResourceNotFoundException`, as is an
+//! `evidenceId` the project holds nothing under; a request that supplies the document both
+//! ways or neither, that names a purpose AWS Assurance sets itself, that would change a
+//! document's purpose, or that links controls to evidence that cannot carry links, is the
+//! modelled `ValidationException`. Both the number of documents a project holds and the
+//! number of versions one document holds are bounded
+//! ([`crate::state::evidence::MAX_EVIDENCE_PER_PROJECT`],
+//! [`crate::state::evidence::MAX_EVIDENCE_VERSIONS`]).
 //!
 //! ## Shape of an operation
 //!
@@ -196,20 +200,217 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutEvidence` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutEvidenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutEvidence"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutEvidenceErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let refused = |message: String| -> PutEvidenceError {
+            PutEvidenceErrorModeled::ValidationException(ValidationException { message }).into()
+        };
+
+        // The DOCUMENT comes either as content or as a link to it, and the two ways exclude
+        // each other, so a request that supplies both or neither is refused before anything
+        // is resolved: there is no document to store either way.
+        match (&input.content, &input.reference) {
+            (Some(_), Some(_)) => {
+                return Err(refused(crate::state::evidence::content_and_reference_message()))
+            }
+            (None, None) => {
+                return Err(refused(crate::state::evidence::content_or_reference_message()))
+            }
+            _ => {}
+        }
+
+        // A connection is what a REFERENCE is read through, so naming one for a direct upload
+        // names a connection nothing would ever read.
+        if input.connection_id.is_some() && input.reference.is_none() {
+            return Err(refused(crate::state::evidence::connection_id_message()));
+        }
+
+        // One purpose is AWS Assurance's own: it belongs to the scan results an assessment
+        // produces, which no caller adds.
+        if input.purpose.as_deref() == Some(crate::state::evidence::PURPOSE_SCAN_EVIDENCE) {
+            return Err(refused(crate::state::evidence::scan_evidence_purpose_message()));
+        }
+
+        // The title: the one the request supplied, or — for a document supplied as a link —
+        // the name of the document that link addresses.
+        let title = match (input.title, &input.reference) {
+            (Some(supplied), _) => supplied,
+            (None, Some(reference)) => crate::state::evidence::document_name_of(reference)
+                .ok_or_else(|| {
+                    refused(crate::state::evidence::title_required_for_reference_message())
+                })?,
+            (None, None) => {
+                return Err(refused(
+                    crate::state::evidence::title_required_for_content_message(),
+                ))
+            }
+        };
+
+        // The evidence this add is addressed at: the id the request named, or the one the
+        // title derives. A derived id that names nothing is no identity at all, so a title
+        // that sanitizes to nothing is refused rather than stored under the bare prefix.
+        let named_id = input.evidence_id.is_some();
+        let evidence_id = match input.evidence_id {
+            Some(named) => named,
+            None => {
+                if crate::state::evidence::sanitized_title(&title).is_empty() {
+                    return Err(refused(crate::state::evidence::underivable_title_message()));
+                }
+                crate::state::evidence::evidence_id_of_title(&title)
+            }
+        };
+
+        let added_at = crate::state::now();
+        let uploaded_by = ::service_common::caller_principal::ambient_user_arn();
+        let references = input.control_references.unwrap_or_default();
+        let mut store = state.lock();
+
+        // Evidence lives under a project of an environment, so both are resolved before the
+        // document is: there is nothing to add it to otherwise.
+        let environment = store.environment_mut(&input.environment_arn).ok_or_else(|| {
+            PutEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        let project = environment
+            .projects
+            .get_mut(&input.project)
+            .ok_or_else(|| {
+                PutEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::project_not_found_message(&input.project),
+                })
+            })?;
+        let held = project.evidence.len();
+        let retained = crate::state::evidence::stored_content_bytes(&project.evidence);
+
+        // Everything this add takes from the document it is a new version OF, read in one
+        // borrow so the insert below can take the store back.
+        let (purpose, inherited_links) = match project.evidence.get(&evidence_id) {
+            // An id the request NAMED is an id of existing evidence ("Specify it to add a new
+            // version of that evidence"), so an id the project holds nothing under is not
+            // found rather than silently minted under the caller's own name.
+            None if named_id => {
+                return Err(PutEvidenceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::evidence::evidence_not_found_message(&evidence_id),
+                    },
+                )
+                .into())
+            }
+            // New evidence: the purpose the request chose, or the one new evidence uses, and
+            // no links but the ones this request names. The project's store is bounded, so a
+            // caller looping on add meets a refusal rather than this process's memory limit,
+            // and only an add that would GROW the project is held to it.
+            None => {
+                if held >= crate::state::evidence::MAX_EVIDENCE_PER_PROJECT {
+                    return Err(refused(crate::state::evidence::evidence_quota_message(
+                        &input.project,
+                    )));
+                }
+                let purpose = input.purpose.clone().unwrap_or_else(|| {
+                    crate::state::evidence::PURPOSE_CONTROL_EVIDENCE.to_string()
+                });
+                (purpose, Vec::new())
+            }
+            Some(held_item) => {
+                // A new version keeps the document's purpose, so a request that names another
+                // one is refused rather than rewriting what every version of it is for.
+                if input
+                    .purpose
+                    .as_deref()
+                    .is_some_and(|requested| requested != held_item.purpose)
+                {
+                    return Err(refused(crate::state::evidence::purpose_change_message()));
+                }
+                if held_item.versions_are_full() {
+                    return Err(refused(
+                        crate::state::evidence::evidence_version_quota_message(&evidence_id),
+                    ));
+                }
+                // A version the request links no control to keeps the links the document
+                // already carried: a new revision of one document is still linked to the
+                // controls it was linked to.
+                let inherited = held_item
+                    .latest()
+                    .map(|newest| newest.linked_controls.clone())
+                    .unwrap_or_default();
+                (held_item.purpose.clone(), inherited)
+            }
+        };
+
+        // Only control evidence carries control links at all, so neither a link nor the
+        // analysis that would add one is accepted for a document of another purpose.
+        if !references.is_empty() && purpose != crate::state::evidence::PURPOSE_CONTROL_EVIDENCE {
+            return Err(refused(crate::state::evidence::control_links_purpose_message()));
+        }
+        if input.link_mode.as_deref() == Some(crate::state::evidence::LINK_MODE_AUTO)
+            && purpose != crate::state::evidence::PURPOSE_CONTROL_EVIDENCE
+        {
+            return Err(refused(crate::state::evidence::auto_link_mode_message()));
+        }
+
+        let linked_controls = if references.is_empty() {
+            inherited_links
+        } else {
+            crate::state::evidence::manual_links(&references)
+        };
+        // The bytes a project retains are bounded as well as the number of records it holds,
+        // so an add of a document that would take it past the bound is refused and stores
+        // nothing.
+        if input.content.as_ref().is_some_and(|document| {
+            retained.saturating_add(document.len())
+                > crate::state::evidence::MAX_EVIDENCE_CONTENT_BYTES_PER_PROJECT
+        }) {
+            return Err(refused(
+                crate::state::evidence::evidence_content_quota_message(&input.project),
+            ));
+        }
+        // The digest is of the document this version carries, so evidence added as a link —
+        // which this service reads nothing through — carries none.
+        let checksum = input
+            .content
+            .as_deref()
+            .map(crate::state::evidence::content_checksum);
+
+        let item = project
+            .evidence
+            .entry(evidence_id.clone())
+            .or_insert_with(|| {
+                crate::state::evidence::StoredEvidence::new(&evidence_id, &purpose, added_at)
+            });
+        let version = item.next_version();
+        item.versions.insert(
+            version,
+            crate::state::evidence::EvidenceVersion {
+                version,
+                title,
+                description: input.description,
+                content: input.content,
+                content_mime_type: input.content_mime_type,
+                checksum,
+                reference: input.reference,
+                connection_id: input.connection_id,
+                linked_controls,
+                link_mode: crate::state::evidence::link_mode_of(&purpose, input.link_mode),
+                // The document is stored and verified the moment it is added, and no scan or
+                // analysis this emulator runs moves it from there.
+                status: crate::state::evidence::STATUS_VALID.to_string(),
+                uploaded_by,
+                created_at: added_at,
+            },
+        );
+
+        // What was stored: the evidence this add was addressed at, and the version of it this
+        // call created.
+        Ok(PutEvidenceOutput {
+            evidence_id,
+            version,
+        })
     }
 }

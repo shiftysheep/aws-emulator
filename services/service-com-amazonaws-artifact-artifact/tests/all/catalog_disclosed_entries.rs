@@ -83,6 +83,7 @@ struct Disclosed {
 /// `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`,
 /// `issues/things-that-now-work/20261124T210041Z-artifact-catalog-and-inquiry-reads-omit-recorded-records.md`
 /// and `issues/things-that-now-work/20261216T200920Z-artifact-listreports-catalog-diverges-absent-report-entries-and.md`
+/// and `issues/things-that-now-work/20261225T002412Z-artifact-listreports-the-report-catalog-it-serves-is.md`
 /// — one entry per report, each disclosing the id, the title, the series, the category, the
 /// acceptance type, the published version and the reporting-period boundaries that entry
 /// carries. A report the recording keys but discloses no published identity for is NOT a row
@@ -185,6 +186,21 @@ const DISCLOSED: &[Disclosed] = &[
         versions: &[1, 2],
         // A mid-year window, at millisecond resolution.
         period_start: "2023-06-01T00:00:00.000Z",
+        period_end: None,
+    },
+    Disclosed {
+        // The recorded entry keyed `…/report/report-DqUA3nN9SgiaZDRm:1` discloses this whole
+        // identity of the per-product accessibility-conformance class: the title below, the
+        // `ACR` series, the category, `PASSTHROUGH` acceptance, `PUBLISHED` state, `PUBLIC`
+        // visibility, one published version and a `periodStart` at millisecond resolution.
+        id: "report-DqUA3nN9SgiaZDRm",
+        name: "Accessibility Conformance Report (VPAT) - AWS Launch Wizard",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        latest: 1,
+        versions: &[1],
+        period_start: "2024-11-01T00:00:00.000Z",
         period_end: None,
     },
     Disclosed {

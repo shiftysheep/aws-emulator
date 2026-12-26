@@ -441,9 +441,10 @@ struct IdRow {
 /// `Id` it cannot resolve, under the one of its TWO sentences the value decides: the identifier
 /// the route reports it cannot READ for a value that claims a namespace of the letter mint a
 /// public key does not own (another kind's letter — a distribution's, a field-level encryption
-/// profile's or configuration's — or the key's own letter at a width no identifier is issued at)
-/// — and the key reported ABSENT for every other value, in any
-/// alphabet, a key group's UUID this account really holds the group under included. No refusal
+/// profile's or configuration's — or the key's own letter at a width no identifier is issued at),
+/// and for one this account really holds another kind's record under, a key group's UUID among
+/// them — and the key reported ABSENT for every other value, in any
+/// alphabet. No refusal
 /// touches the key the account really holds.
 #[tokio::test]
 async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decides() {
@@ -508,11 +509,11 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
             // groups and its policy kinds — and it claims no namespace of the letter mint a public
-            // key is issued from, so nothing about the VALUE rules a key out: the key store is
-            // what answers for it, however live the group this account holds under it is.
+            // key is issued from, so what rules a key out is the RECORD this account holds under
+            // the value: the group it really holds was issued that identifier, so no key ever was.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under

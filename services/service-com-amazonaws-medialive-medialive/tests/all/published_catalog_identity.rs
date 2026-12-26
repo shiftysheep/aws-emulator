@@ -81,6 +81,24 @@ const DISCLOSED_TEMPLATES: [(&str, &str, &str, i64, &str); 2] = [
     ),
 ];
 
+/// The publication instants the recordings of this catalog report for a
+/// published TEMPLATE, by its id and the `Name` of the group that publishes it.
+/// Published data for the same reason the group instants above are, and each one
+/// falls AFTER its group's: the catalog publishes a group and then publishes
+/// templates into it.
+const DISCLOSED_TEMPLATE_INSTANTS: [(&str, &str, &str); 2] = [
+    (
+        "aws-0253256",
+        "AWS-MediaLiveUdpAndRtmpWorkflows",
+        "2024-04-09T16:13:18.908Z",
+    ),
+    (
+        "aws-0563153",
+        "AWS-MediaLiveToMediaPackageWorkflows",
+        "2024-04-09T16:13:43.927Z",
+    ),
+];
+
 /// The prefix a published id carries and the length one has, as
 /// `__stringMin7Max11PatternAws097` admits for an AWS-provided resource: the
 /// prefix plus seven digits.
@@ -391,22 +409,110 @@ async fn a_published_group_reports_the_publication_instant_the_catalog_records()
              got {published_at:?} twice"
         );
     }
+}
 
-    // A published template is published with its group, so it reports that
-    // group's publication instant rather than one of its own.
-    let groups = &readings[0].1;
+/// Rule: a published template reports the instant the catalog publishes THAT
+/// TEMPLATE at — its own, not its group's: the catalog publishes a group and
+/// then publishes templates into it, so a template's `CreatedAt` (and its
+/// `ModifiedAt`, which a published entry nobody has revised equals) falls after
+/// the `CreatedAt` of the group that publishes it, and two templates of one
+/// group do not share one. Reference data, so it is the same instant in every
+/// region and in a second process.
+///
+/// The rows are EVERY published template — the two the recordings of this
+/// catalog report an instant for are two of them — over two regions and two
+/// processes.
+#[tokio::test]
+async fn a_published_template_reports_its_own_publication_instant() {
+    let here = medialive();
+    let elsewhere = medialive();
+    let groups: BTreeMap<String, Value> = published_groups_by_name(&here, DEFAULT_REGION)
+        .await
+        .into_values()
+        .map(|group| (reported(&group, "id"), group))
+        .collect();
     let templates = published_templates_by_id(&here, DEFAULT_REGION).await;
-    for (id, group_name, ..) in DISCLOSED_TEMPLATES {
+    assert!(
+        !templates.is_empty(),
+        "setup: expected the catalog to publish templates"
+    );
+    let elsewhere_templates = published_templates_by_id(&elsewhere, DEFAULT_REGION).await;
+    let other_region = published_templates_by_id(&here, OTHER_REGION).await;
+
+    // The instants the recordings identify, each reported as the catalog
+    // publishes that template rather than as its group's.
+    for (id, group_name, published_at) in DISCLOSED_TEMPLATE_INSTANTS {
         let case = id;
         let template = templates
             .get(id)
             .unwrap_or_else(|| panic!("case {case:?}: expected the published template to be listed"));
-        let group = &groups[group_name];
+        for member in ["createdAt", "modifiedAt"] {
+            assert_eq!(
+                reported(template, member),
+                published_at,
+                "case {case:?}: expected the instant the catalog publishes it at, got {:?}",
+                template[member]
+            );
+        }
+        let group_instant = DISCLOSED_PUBLICATION_INSTANTS
+            .iter()
+            .find(|(name, _)| *name == group_name)
+            .map(|(_, instant)| *instant);
+        if let Some(group_instant) = group_instant {
+            assert!(
+                published_at > group_instant,
+                "case {case:?}: expected a template published into {group_name} to carry a later \
+                 instant than the group, got {published_at:?} against {group_instant:?}"
+            );
+        }
+    }
+
+    // And over every published template, not only those rows: its instant falls
+    // after its group's, no two templates of a group share one, and both
+    // readings elsewhere report the same instant.
+    let mut per_group: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (id, template) in &templates {
+        let case = format!("published template {id}");
+        let group_id = reported(template, "groupId");
+        let group = groups
+            .get(&group_id)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the group {group_id:?} published"));
+        let published_at = timestamp(&case, "createdAt", template);
         assert_eq!(
+            reported(template, "modifiedAt"),
             reported(template, "createdAt"),
-            reported(group, "createdAt"),
-            "case {case:?}: expected the publication instant of {group_name}, got {:?}",
+            "case {case:?}: expected a published template nobody revised to report its publication \
+             instant as its modifiedAt, got {:?}",
+            template["modifiedAt"]
+        );
+        let group_at = timestamp(&case, "createdAt", group);
+        assert!(
+            published_at.as_secs_f64() > group_at.as_secs_f64(),
+            "case {case:?}: expected a template published into group {group_id} to carry a later \
+             instant than the group, got {:?} against {:?}",
+            template["createdAt"],
+            group["createdAt"]
+        );
+        assert!(
+            per_group
+                .entry(group_id.clone())
+                .or_default()
+                .insert(reported(template, "createdAt")),
+            "case {case:?}: expected each template of group {group_id} its own publication \
+             instant, got {:?} twice",
             template["createdAt"]
         );
+        for (where_read, read) in [
+            ("another emulator", &elsewhere_templates),
+            (OTHER_REGION, &other_region),
+        ] {
+            assert_eq!(
+                read.get(id).map(|elsewhere| reported(elsewhere, "createdAt")),
+                Some(reported(template, "createdAt")),
+                "case {case:?}: expected {where_read} to report the same publication instant, got \
+                 {:?}",
+                read.get(id).map(|elsewhere| elsewhere["createdAt"].clone())
+            );
+        }
     }
 }

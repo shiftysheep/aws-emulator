@@ -11,17 +11,16 @@
 //! service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/\
 //! com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status cover two
 //! conditions and the MESSAGE is what tells them apart. Which sentence the code carries is settled
-//! by the FORM the submitted VALUE is written in and by the records of the kind's OWN mint it
-//! names: a public key is
+//! by the FORM the submitted VALUE is written in and by the record this account holds under it: a
+//! public key is
 //! issued its identifier under a namespace letter of the entity mint over a body of the issued
 //! width, so a value claiming a namespace of THAT mint a public key does not own is the identifier
 //! the route reports it cannot READ — while a value of the UUID mint claims no namespace of the
-//! letter mint at all, so nothing about its form says a key could not have answered to it and it
-//! is the KEY STORE's to answer for: the key the account holds none under is the key reported
-//! ABSENT. That answer does not change because
-//! this account happens to hold a key group or a policy under the value, or stops holding it,
-//! since what the store settles for these routes is whether a KEY answers to the value, never
-//! which resource of another mint does.
+//! letter mint at all, so nothing about its FORM says a key could not have answered to it and what
+//! settles the sentence is the RECORD: a key group or a policy this account really holds under the
+//! value was issued it, so no public key ever was and the route reports the identifier it cannot
+//! read, while a value of that form naming no record at all is the KEY STORE's to answer for and is
+//! the key reported ABSENT.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -32,8 +31,9 @@
 //! * the PROVENANCE of the value: an identifier this account's own create minted, and one of the
 //!   same form nobody was ever issued;
 //! * whether the record the value names STILL EXISTS: the key group is deleted half way and the
-//!   identical value is submitted again, so a sentence that followed the other mint's store rather
-//!   than the value would change where the rule says it cannot;
+//!   identical value is submitted again, which is where the value stops naming another kind's
+//!   record and becomes the key store's to answer for, while every row whose record still stands
+//!   keeps the sentence it had;
 //! * the CONTROLS either side of the boundary: a value written exactly as the entity mint issues
 //!   an identifier for another kind, which stays the identifier the route cannot read, and a value
 //!   written as a public key's own identifier that was never minted, which is the key that is
@@ -137,9 +137,10 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 }
 
 /// RULE: an identifier of the UUID mint submitted where a public key `Id` belongs claims no
-/// namespace of the letter mint a public key is issued from, so it is the KEY STORE's to answer
-/// for — the key that is ABSENT, whatever record of that other mint the
-/// account holds under it — while a value written as the ENTITY mint issues an identifier for
+/// namespace of the letter mint a public key is issued from, so what settles the sentence is the
+/// RECORD this account holds under it — a key group or a policy it really holds NAMES that record,
+/// so the route reports the identifier it cannot read, and a value of that form naming no record
+/// is the key that is ABSENT — while a value written as the ENTITY mint issues an identifier for
 /// another kind stays the identifier the route cannot read; a value written as a public key's OWN
 /// identifier is the key store's to answer for too.
 #[tokio::test]
@@ -267,31 +268,37 @@ async fn an_identifier_of_the_uuid_mint_is_a_key_store_miss() {
         );
     }
 
-    // (case, the `Id` submitted, the sentence its form and the mint it belongs to earn).
-    let rows: Vec<(String, String, &str)> = vec![
+    // (case, the `Id` submitted, the sentence it earns while this account holds the key group, and
+    // the sentence it earns once the account holds no key group under it).
+    let rows: Vec<(String, String, &str, &str)> = vec![
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
+            UNREADABLE_IDENTIFIER,
             NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "an origin request policy id this account really holds".to_string(),
             origin_request_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID of that same mint's form nobody was ever issued".to_string(),
             "2b7f4a16-91c8-4d0e-9a35-61f0c2d4e8b7".to_string(),
             NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a value written as the entity mint issues another kind's identifier".to_string(),
             format!("{ENTITY_ID_PREFIX}{}", "5".repeat(ISSUED_ENTITY_ID_LEN - 1)),
+            UNREADABLE_IDENTIFIER,
             UNREADABLE_IDENTIFIER,
         ),
         (
@@ -301,10 +308,11 @@ async fn an_identifier_of_the_uuid_mint_is_a_key_store_miss() {
                 "5".repeat(ISSUED_ENTITY_ID_LEN - 1)
             ),
             NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
     ];
 
-    for (case, id, expected) in &rows {
+    for (case, id, expected, _) in &rows {
         assert_ne!(
             *id, stored,
             "case {case:?}: the value submitted must not be the id the account holds"
@@ -330,8 +338,9 @@ async fn an_identifier_of_the_uuid_mint_is_a_key_store_miss() {
         }
     }
 
-    // The account stops holding the key group, and the identical values are submitted again: the
-    // sentence each earns is the value's, so not one of them moves.
+    // The account stops holding the key group, and the identical values are submitted again: what
+    // moves is only the row whose record went — that value now names no record of any kind, so it
+    // is the key store's to answer for.
     let removed = delete_group(&router, &group_id, &group_etag).await;
     assert_eq!(
         removed.status, 204,
@@ -343,7 +352,7 @@ async fn an_identifier_of_the_uuid_mint_is_a_key_store_miss() {
         404,
         "case the deleted key group: expected its own reader to stop resolving it"
     );
-    for (case, id, expected) in &rows {
+    for (case, id, _, expected) in &rows {
         for (operation, answer) in [
             ("GetPublicKey", get_key(&router, id).await),
             ("GetPublicKeyConfig", get_key_config(&router, id).await),

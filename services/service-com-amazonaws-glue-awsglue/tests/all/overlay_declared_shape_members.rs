@@ -53,6 +53,13 @@ const SESSION_ROLE: &str = "arn:aws:iam::000000000000:role/GlueOverlayShapesRole
 /// vendor id.
 const SELF_PUBLISHED_TYPE: &str = "BIGQUERY";
 
+/// The role and the code a job definition of this suite names, which are the ones
+/// [`crate::job_runs::job_body`] states — so an `UpdateJob` here submits the same definition
+/// the create stored, with only the member under test changed.
+const JOB_ROLE: &str = "arn:aws:iam::000000000000:role/sim2real-glue-job-role";
+/// See [`JOB_ROLE`].
+const JOB_SCRIPT_LOCATION: &str = "s3://etl-scripts/etl.py";
+
 /// One row: a shape whose member list the overlay restates, the body a read of it answered
 /// with, and the two member sets that body must carry.
 struct Reported {
@@ -205,6 +212,42 @@ async fn reported_projections(router: &MultiServiceRouter) -> Vec<Reported> {
         body: get_run(router, "overlay-shapes-job", &run_id).await,
         added: &["ExecutionArguments"],
         modelled: &["Id", "JobName", "JobRunState", "Arguments"],
+    });
+
+    // A job definition on the automatic release channel: the release it is RUNNING, beside the
+    // assessment of its upgrade, which the snapshot does declare. A definition SWITCHED onto the
+    // channel is the one that carries both (`crate::job_auto_version_upgrade_analysis`).
+    let on_the_channel = "overlay-shapes-auto-job";
+    ok(
+        router,
+        "CreateJob",
+        &job_body(
+            on_the_channel,
+            json!({ "GlueVersion": "4.0", "MaxRetries": 1 }),
+        ),
+    )
+    .await;
+    ok(
+        router,
+        "UpdateJob",
+        &json!({
+            "JobName": on_the_channel,
+            "JobUpdate": {
+                "Role": JOB_ROLE,
+                "Command": { "Name": "glueetl", "ScriptLocation": JOB_SCRIPT_LOCATION },
+                "GlueVersion": "auto",
+                "MaxRetries": 1,
+            },
+        }),
+    )
+    .await;
+    rows.push(Reported {
+        case: "Job, read by GetJob",
+        body: ok(router, "GetJob", &json!({ "JobName": on_the_channel }))
+            .await["Job"]
+            .clone(),
+        added: &["CurrentGlueVersion"],
+        modelled: &["Name", "Role", "Command", "GlueVersion", "AutoUpgradeMetadata"],
     });
 
     // A session: the timeout its create named, beside the role and status the snapshot targets

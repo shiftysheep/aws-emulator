@@ -327,12 +327,14 @@ impl Row {
             "resourceIdentifier".to_string(),
             self.expected_identifier.clone(),
         );
-        if let Some(suppress_indefinitely) = self.suppress_indefinitely {
-            expected.insert(
-                "suppressIndefinitely".to_string(),
-                json!(suppress_indefinitely),
-            );
-        }
+        // "Indicates whether a suppression should exist indefinitely or not" is ANSWERED for
+        // every suppression, whichever alternative its create stated: a suppression that
+        // expires at an instant is definitely not indefinite, so the flag reads back `false`
+        // for it rather than absent.
+        expected.insert(
+            "suppressIndefinitely".to_string(),
+            json!(self.suppress_indefinitely == Some(true)),
+        );
         if let Some(description) = self.description {
             expected.insert("description".to_string(), json!(description));
         }

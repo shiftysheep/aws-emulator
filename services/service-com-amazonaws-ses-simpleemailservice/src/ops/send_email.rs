@@ -512,6 +512,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .html
                     .as_ref()
                     .map(|content| content.data.as_str()),
+                // This surface's `Message` models no attachments: a message of the classic
+                // API carries its body parts alone, and a caller that attaches a file
+                // composes the document itself (`SendRawEmail`).
+                attachments: &[],
                 composed_at: now,
             },
         );

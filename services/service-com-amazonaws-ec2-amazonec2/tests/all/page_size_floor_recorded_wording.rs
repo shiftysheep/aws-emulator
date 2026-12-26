@@ -103,8 +103,13 @@ struct Surface {
     code: &'static str,
     /// This surface's sentence for the `value` the request sent, against [`PUBLISHED_FLOOR`].
     sentence: fn(i64) -> String,
-    /// The largest page this surface serves, where its `MaxResults` publishes a maximum at all.
+    /// The largest page this surface serves, where its `MaxResults` publishes a maximum it is
+    /// held to. `None` where it publishes none, and where the surface SERVES a page above the
+    /// one it publishes ([`super::served_page_sizes`] covers those).
     ceiling: Option<i64>,
+    /// Whether this surface SERVES a page size below the published floor — a page of none —
+    /// rather than refusing it ([`super::served_page_sizes`]).
+    floor_served: bool,
 }
 
 /// THE RULE: every one of these surfaces refuses a page size below its floor with its own code
@@ -129,6 +134,7 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
                 )
             },
             ceiling: Some(1000),
+            floor_served: false,
         },
         // The Capacity Manager data-export read names the member and nothing of the request.
         Surface {
@@ -136,7 +142,9 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
             beside: Vec::new(),
             code: INVALID_PARAMETER_VALUE,
             sentence: |_| "The MaxResults isn't valid.".to_string(),
-            ceiling: Some(1000),
+            // This read SERVES a page above the ceiling its member publishes.
+            ceiling: None,
+            floor_served: false,
         },
         // The root-volume replacement read states the rule the page size broke.
         Surface {
@@ -145,6 +153,8 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
             code: INVALID_PARAMETER_VALUE,
             sentence: |_| "Expected to be provided a positive MaxResults parameter.".to_string(),
             ceiling: Some(50),
+            // A page of NONE is one this read serves.
+            floor_served: true,
         },
         // The VPC endpoint association read is refused by the core parameter validator, whose
         // sentence excludes the bound by naming the largest page size it refuses.
@@ -159,7 +169,9 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
                     PUBLISHED_FLOOR - 1
                 )
             },
-            ceiling: Some(100),
+            // This read SERVES a page above the ceiling its member publishes.
+            ceiling: None,
+            floor_served: false,
         },
         // The three AMI-usage surfaces state the member as the wire spells it and the smallest
         // page they serve; the findings read is the one of them recorded carrying EC2's
@@ -175,6 +187,7 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
                 )
             },
             ceiling: Some(1000),
+            floor_served: false,
         },
         Surface {
             action: "DescribeImageUsageReportEntries",
@@ -189,6 +202,7 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
             // `DescribeImageUsageReportEntriesMaxResults` publishes a minimum and no maximum,
             // so this surface can only ever be refused on its floor.
             ceiling: None,
+            floor_served: false,
         },
         Surface {
             action: "DescribeImageUsageReports",
@@ -201,13 +215,20 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
                 )
             },
             ceiling: None,
+            floor_served: false,
         },
     ];
 
     for surface in surfaces {
         // Every value below the published floor is the same refusal, whatever it is: a page of
-        // none, one page below the floor, and negative page sizes near and far.
-        for value in [0i64, -1, -50, -1_000_000] {
+        // none, one page below the floor, and negative page sizes near and far. A page of NONE
+        // is left out for a surface that SERVES one, and asserted served below.
+        let asked: &[i64] = if surface.floor_served {
+            &[-1, -50, -1_000_000]
+        } else {
+            &[0, -1, -50, -1_000_000]
+        };
+        for value in asked.iter().copied() {
             let case = format!("{} asked for a page of {value}", surface.action);
             let mut params = surface.beside.clone();
             params.push(param("MaxResults", &value.to_string()));
@@ -223,16 +244,23 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
         }
 
         // The floor itself is SERVED, so each refusal above is about the bound rather than
-        // about asking for a page size at all.
-        let mut params = surface.beside.clone();
-        params.push(param("MaxResults", &PUBLISHED_FLOOR.to_string()));
-        let (status, body) = op(&router, surface.action, &params).await;
-        assert_eq!(
-            status, 200,
-            "case {:?}: the published floor itself is a page this surface serves, got {status} \
-             with body {body}",
-            surface.action
-        );
+        // about asking for a page size at all — and so is a page of none, where the surface
+        // serves one.
+        let mut served: Vec<i64> = vec![PUBLISHED_FLOOR];
+        if surface.floor_served {
+            served.push(0);
+        }
+        for value in served {
+            let mut params = surface.beside.clone();
+            params.push(param("MaxResults", &value.to_string()));
+            let (status, body) = op(&router, surface.action, &params).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: a page of {value} is one this surface serves, got {status} \
+                 with body {body}",
+                surface.action
+            );
+        }
 
         // A page size PAST a published ceiling is a different refusal: these surfaces' recorded
         // words are the floor's, and the ceiling keeps the code and the sentence every paged

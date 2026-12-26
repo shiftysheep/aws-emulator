@@ -11,12 +11,14 @@
 //! `Filter`) that leaves out an element that schema requires (`InvalidRequest`), a rule naming
 //! the `ExistingObjectReplication` the service no longer accepts (`MalformedXML`), a rule whose
 //! filter names one tag key twice in one container of tag predicates (`InvalidRequest`), two
-//! rules carrying the same `Priority` (`InvalidRequest`), a `Role`
+//! rules carrying the same `Priority` or naming the same `ID` (`InvalidRequest`), a rule whose
+//! `Priority` is under the floor that rank is counted from (`InvalidArgument`), a `Role`
 //! that is not an IAM role ARN or a rule
 //! `Destination.Bucket` that is not an S3 bucket ARN (`InvalidArgument`), or a destination
 //! objects could never be replicated into — one that does not exist, keeps no object versions,
-//! is the source bucket itself, or whose members do not describe a destination S3 can write
-//! (`InvalidRequest`). Everything else a configuration has to satisfy on the request alone —
+//! is the source bucket itself, or whose members do not describe a destination S3 can write:
+//! one half of a documented pairing without the other (`InvalidRequest`), or a `StorageClass`
+//! outside the classes a replica is stored in ([`REPLICA_STORAGE_CLASSES`], `MalformedXML`). Everything else a configuration has to satisfy on the request alone —
 //! its rule ids, which schema each rule is written in, the account its destination is owned
 //! by, the time its Replication Time Control asks for, the replica key a rule opting in to
 //! SSE-KMS objects needs, and the prefixes two of its rules cover — is the crate's one reading
@@ -334,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that Amazon S3 assumes when replicating objects"
         // (`ReplicationConfiguration$Role`): a value that is not such an ARN is not valid
         // for the member carrying it, which is what `InvalidArgument` reports.
-        if !is_iam_role_arn(&configuration.role) {
+        if !crate::state::is_iam_role_arn(&configuration.role) {
 
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_ARGUMENT_CODE,
@@ -569,9 +571,11 @@ const DESTINATION_IS_THE_SOURCE_MESSAGE: &str =
 /// * `ReplicationTime` is specified together with `Metrics`: S3 Replication Time Control
 ///   "must be specified together with a `Metrics` block" (`Destination$ReplicationTime`),
 ///   because those metrics are what measure and report the control — so a destination asking
-///   for the control alone asks for one nothing measures. `Metrics` on its OWN is a
-///   destination with replication metrics and no time control, which is a configuration S3
-///   applies, so it is not refused;
+///   for the control alone asks for one nothing measures. `Metrics` on its OWN is a destination
+///   with replication metrics and no time control, which is a configuration S3 applies, so it is
+///   not refused; what its `EventThreshold` then states is the threshold the CONTROL is measured
+///   against, and that pairing is read where the rest of the two containers is
+///   (`crate::state::replication_configuration_refusal`);
 /// * `AccessControlTranslation` changes "replica ownership to the Amazon Web Services account
 ///   that owns the destination bucket", and `Account` is "the account ID of the destination
 ///   bucket owner … if you direct Amazon S3 to change replica ownership … by specifying the
@@ -579,15 +583,18 @@ const DESTINATION_IS_THE_SOURCE_MESSAGE: &str =
 ///   and names nobody without the account beside it. An `Account` the document DID name and
 ///   that is no account id is a value that is not one for that member, which is the refusal
 ///   [`crate::state::replication_configuration_refusal`] reads it under;
-/// * and the `StorageClass` a replica is stored in has to be one a replica can be stored in:
-///   "`FSX_OPENZFS` is not an accepted value when replicating objects"
-///   (`Destination$StorageClass`) — that class holds the objects of an Amazon FSx file system,
-///   which no replication writes into.
+/// * and the `StorageClass` a replica is stored in has to be one a replica can be stored in
+///   ([`REPLICA_STORAGE_CLASSES`]): "`FSX_OPENZFS` is not an accepted value when replicating
+///   objects" (`Destination$StorageClass`) — that class holds the objects of an Amazon FSx file
+///   system, which no replication writes into, and the classes of the other storage systems
+///   beside it are no more a place a replica lands. The published schema ENUMERATES the classes a
+///   replica may be stored in, so a class outside them is a document that does not validate
+///   against it, which is what `MalformedXML` reports under that code's own published sentence.
 ///
 /// Judged on the request alone, before anything is written.
 fn destination_members_refusal(rule: &ReplicationRule) -> Option<PutBucketReplicationError> {
     let destination = &rule.destination;
-    let invalid = |message: &'static str| {
+    let invalid = |message: String| {
         Some(crate::scaffolded::Scaffolded::unmodeled(
             crate::state::INVALID_REQUEST_CODE,
             crate::state::INVALID_REQUEST_STATUS,
@@ -595,25 +602,47 @@ fn destination_members_refusal(rule: &ReplicationRule) -> Option<PutBucketReplic
         ))
     };
     if destination.replication_time.is_some() && destination.metrics.is_none() {
-        return invalid(crate::state::REPLICATION_TIME_AND_METRICS_MESSAGE);
+        return invalid(crate::state::REPLICATION_TIME_AND_METRICS_MESSAGE.to_string());
     }
     if destination.access_control_translation.is_some() && destination.account.is_none() {
-        return invalid(ACCESS_CONTROL_TRANSLATION_NEEDS_ACCOUNT_MESSAGE);
+        return invalid(ACCESS_CONTROL_TRANSLATION_NEEDS_ACCOUNT_MESSAGE.to_string());
     }
-    if destination.storage_class.as_deref() == Some(UNREPLICATED_STORAGE_CLASS) {
-        return invalid(UNREPLICATED_STORAGE_CLASS_MESSAGE);
+    if destination
+        .storage_class
+        .as_deref()
+        .is_some_and(|class| !REPLICA_STORAGE_CLASSES.contains(&class))
+    {
+        return Some(crate::scaffolded::Scaffolded::unmodeled(
+            crate::state::MALFORMED_XML_CODE,
+            MALFORMED_XML_STATUS,
+            crate::state::MALFORMED_XML_MESSAGE,
+        ));
     }
     None
 }
 
-/// The `StorageClass` value no replica may be stored in: "`FSX_OPENZFS` is not an accepted
-/// value when replicating objects" (`Destination$StorageClass`).
-const UNREPLICATED_STORAGE_CLASS: &str = "FSX_OPENZFS";
-
-/// The `<Message>` S3 refuses a destination naming [`UNREPLICATED_STORAGE_CLASS`] with: that
-/// member's own sentence, as fixed text.
-const UNREPLICATED_STORAGE_CLASS_MESSAGE: &str =
-    "FSX_OPENZFS is not an accepted value when replicating objects.";
+/// Every `StorageClass` a REPLICA may be stored in: the classes of a GENERAL PURPOSE bucket,
+/// which is what a replication writes a replica into.
+///
+/// "The storage class to use when replicating objects, such as S3 Standard or reduced
+/// redundancy. By default, Amazon S3 uses the storage class of the source object to create the
+/// object replica" (`Destination$StorageClass`), and the Amazon S3 User Guide's *Using Amazon S3
+/// storage classes* lists those classes: the standard pair, the two infrequent-access classes,
+/// Intelligent-Tiering, and the three archive classes. Every other value the enum publishes
+/// names the storage of ANOTHER system — S3 on Outposts, Snow, S3 Express One Zone, the two
+/// Amazon FSx file systems and AWS Backup — none of which a replica of a general purpose
+/// bucket's object is stored in, which is what the member states of one of them outright:
+/// "`FSX_OPENZFS` is not an accepted value when replicating objects".
+const REPLICA_STORAGE_CLASSES: [&str; 8] = [
+    "STANDARD",
+    "REDUCED_REDUNDANCY",
+    "STANDARD_IA",
+    "ONEZONE_IA",
+    "INTELLIGENT_TIERING",
+    "GLACIER",
+    "GLACIER_IR",
+    "DEEP_ARCHIVE",
+];
 
 /// The `<Message>` S3 refuses a destination naming `AccessControlTranslation` and no `Account`
 /// with: the requirement itself, as fixed text naming the two members and which of them is
@@ -709,23 +738,6 @@ const DELETE_MARKER_REPLICATION_ELEMENT: &str = "DeleteMarkerReplication";
 
 /// See [`DELETE_MARKER_REPLICATION_ELEMENT`].
 const PRIORITY_ELEMENT: &str = "Priority";
-
-/// Whether `value` is the ARN of an IAM role:
-/// `arn:<partition>:iam::<account>:role/<name>`.
-///
-/// IAM is a global service, so the Region field of one of its ARNs is empty, and a role's
-/// resource part is `role/` followed by its path and its name — read through the crate's
-/// one ARN grammar, [`crate::state::is_arn_of`], which every member that takes an ARN is
-/// judged by.
-fn is_iam_role_arn(value: &str) -> bool {
-    crate::state::is_arn_of(
-        value,
-        "iam",
-        crate::state::ArnField::Empty,
-        crate::state::ArnField::Present,
-        "role/",
-    )
-}
 
 /// The HTTP status AWS answers `MalformedXML` with: 400, the status S3's error-responses
 /// list carries for it.

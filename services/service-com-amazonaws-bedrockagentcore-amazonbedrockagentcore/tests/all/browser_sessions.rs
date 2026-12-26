@@ -33,7 +33,7 @@ use aws_smithy_types::date_time::{DateTime, Format};
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as agentcorecontrol;
 
-use super::harness::{age_browser_session, label};
+use super::harness::{age_browser_session, create_efs_access_point, label};
 
 /// The browser tool the service itself provides, held by every account without anything
 /// creating it: the control plane's `BrowserId` pattern reserves this id as its first
@@ -253,7 +253,10 @@ fn assert_view_port_the_session_runs_with(case: &str, read: &Value, request: &Va
 /// values they carry.
 #[tokio::test]
 async fn a_started_session_round_trips_through_get_browser_session() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
+    // A session mounts a filesystem THROUGH an access point the service that owns access
+    // points holds, so the row below that mounts one needs that access point to exist.
+    let access_point = create_efs_access_point(&engine, "us-east-1", "fsap-0123456789abcdef0");
     let custom = create_browser(&router, CUSTOM_BROWSER_NAME).await;
 
     // Rows differ along the browser, whether `name` was supplied and how long it is, the
@@ -358,7 +361,7 @@ async fn a_started_session_round_trips_through_get_browser_session() {
                         "fileSystemArn": "arn:aws:s3files:us-east-1:123456789012:file-system/fs-0123456789abcdef0",
                     }},
                     {"efsConfiguration": {
-                        "accessPointArn": "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0",
+                        "accessPointArn": access_point,
                         "mountPath": "/mnt/efs",
                         "fileSystemArn": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/fs-0123456789abcdef0",
                     }},

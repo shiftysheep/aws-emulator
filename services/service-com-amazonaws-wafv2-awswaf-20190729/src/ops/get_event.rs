@@ -160,13 +160,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::ApiSecurityEventRecord::status`) rather than written here.
         // `ctx` carries the request's own metadata: the endpoint region the scope is
         // judged against.
-        //
-        // `Scope` is the namespace the event and its web ACL are resolved in, so it is
-        // judged first: an unknown value, and the global scope at an endpoint that does
-        // not serve it, are the same bad parameter.
-        if let Err(refusal) = crate::service::requests::validate_scope(&input.scope, ctx.parts()) {
+
+        // `Scope` is the namespace the event and its web ACL are resolved in, so the VALUE
+        // is judged first: a value the `Scope` enum does not declare is no scope at all,
+        // and nothing about the ARN can be read against it. (`Scope` is a modelled enum, so
+        // the request boundary refuses such a value before this handler; the branch states
+        // the invariant for a handler reached any other way.)
+        if !crate::state::is_known_scope(&input.scope) {
+            return Err(GetEventErrorModeled::WAFInvalidParameterException(
+                crate::state::invalid_scope_exception(&input.scope),
+            )
+            .into());
+        }
+
+        // `WebAclArn` is "the ARN of the web ACL that the event is associated with", and a
+        // wafv2 resource ARN carries the namespace the resource lives in
+        // (`crate::state::arn_scope`): the leading segment of its resource part is what a
+        // `Scope` names. So the ARN is resolved WITHIN the scope the request named, and
+        // before the ENDPOINT half of the scope precondition — an ARN that is no web ACL
+        // ARN at all (malformed, or naming a resource of another kind) and one whose
+        // namespace is not the one `Scope` names are the same thing to this request, an ARN
+        // WAF cannot use for it, and both are the parameter failure the model names rather
+        // than a missing resource: `Field` RESOURCE_ARN, `Parameter` the ARN exactly as
+        // supplied and `Reason` `crate::state::ARN_NOT_VALID_REASON`. It precedes that half
+        // because the ARN is what does not belong to the namespace: a caller told its SCOPE
+        // is wrong would retry under the other namespace, where the web ACL this ARN names
+        // does not live either. The same order the sibling operation addressing a web ACL
+        // by ARN under a scope takes
+        // (`crate::ops::get_top_path_statistics_by_traffic`).
+        let arn = input.web_acl_arn.as_str();
+        if crate::state::arn_resource_kind(arn) != Some(crate::state::WEB_ACL_ARN_KIND)
+            || crate::state::arn_scope(arn) != Some(input.scope.as_str())
+        {
+            return Err(GetEventErrorModeled::WAFInvalidParameterException(
+                crate::state::invalid_arn_exception(arn),
+            )
+            .into());
+        }
+
+        // Then the ENDPOINT half: the global namespace is read where it lives, so a request
+        // naming it anywhere else names a namespace this endpoint cannot act in
+        // (`crate::service::requests::scope_served_here`).
+        if let Err(refusal) =
+            crate::service::requests::scope_served_here(&input.scope, ctx.parts())
+        {
             return Err(GetEventErrorModeled::WAFInvalidParameterException(refusal).into());
         }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetEventErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {
@@ -177,19 +217,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let state = state.lock();
 
-        // `WebAclArn` is "the ARN of the web ACL that the event is associated with", so
-        // the two ARN failures the model names are told apart the way every other
-        // operation addressing a web ACL by ARN tells them apart: an ARN that is
-        // malformed is `WAFInvalidParameterException` ("your request references an ARN
-        // that is malformed"), and a well-formed one naming no web ACL in this scope is
+        // A usable ARN naming no web ACL this namespace holds is the modelled
         // `WAFNonexistentItemException`.
-        let arn = input.web_acl_arn.as_str();
-        if !crate::state::is_wafv2_resource_arn(arn) {
-            return Err(GetEventErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_arn_exception(arn),
-            )
-            .into());
-        }
         if !state.holds_web_acl_arn(&input.scope, arn) {
             return Err(GetEventErrorModeled::WAFNonexistentItemException(
                 crate::state::nonexistent_item_exception(),

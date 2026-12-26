@@ -71,6 +71,7 @@ mod queues;
 mod region_opt_in;
 mod reported_instants;
 mod reserved_tag_keys;
+mod resource_policy_validation;
 mod service_execution_role;
 mod shard_id_form;
 mod shard_reading;
@@ -102,6 +103,7 @@ pub use queues::*;
 pub use region_opt_in::*;
 pub use reported_instants::*;
 pub use reserved_tag_keys::*;
+pub use resource_policy_validation::*;
 pub use service_execution_role::*;
 pub use shard_id_form::*;
 pub use shard_reading::*;
@@ -282,6 +284,13 @@ pub const MAX_CONSUMERS_CREATING: usize = 5;
 /// ([`MAX_STREAM_TAGS`]) and narrower than the `TagMap` `@length` of 1..200 the boundary
 /// validator enforces.
 pub const MAX_CONSUMER_TAGS: usize = MAX_STREAM_TAGS;
+
+/// The most tags one CHANNEL carries: the same count every other tagged resource of this
+/// service carries ([`MAX_STREAM_TAGS`], [`MAX_CONSUMER_TAGS`], [`queues::MAX_QUEUE_TAGS`]),
+/// which is the per-resource tag ceiling the sentence this service states that rule in already
+/// names ([`tag_ceiling_message`]) — narrower than the `TagMap` `@length` of 1..200 the boundary
+/// validator enforces, so a create the walk admits is still refused here.
+pub const MAX_CHANNEL_TAGS: usize = MAX_STREAM_TAGS;
 
 /// How many shard-count changes one stream may be scaled by inside [`RESHARD_WINDOW`]: by
 /// default you cannot "scale more than ten times per rolling 24-hour period per stream"
@@ -2077,6 +2086,25 @@ impl ComAmazonawsKinesisKinesis20131202State {
         if let Some(stated) = arn.and_then(stream_arn_format_refusal) {
             return Err(StreamLookupFailure::MalformedArn(stated));
         }
+        // A request naming BOTH has to name one stream with them, which is read from the REQUEST
+        // ahead of everything else about the ARN: a pair that names two streams says nothing
+        // about which of them the Region question would even be asked of.
+        if let (Some(name), Some(arn)) = (name, arn) {
+            if stream_name_in(arn) != name {
+                return Err(StreamLookupFailure::Mismatch {
+                    name: name.to_string(),
+                    arn: arn.to_string(),
+                });
+            }
+        }
+        // And the ARN has to name the Region the request reached: a stream "is also scoped by
+        // Amazon Web Services Region", so an ARN of another Region addresses no stream this
+        // request could reach ([`arn_region_refusal`]). Read BEFORE the lookup, so a caller that
+        // mis-targeted a Region is told its ARN and its endpoint disagree rather than that the
+        // stream does not exist.
+        if let Some(stated) = arn.and_then(|arn| arn_region_refusal(region, arn)) {
+            return Err(StreamLookupFailure::MalformedArn(stated));
+        }
         match (name, arn) {
             (None, None) => Err(StreamLookupFailure::Unspecified),
             (Some(name), None) => self
@@ -2085,21 +2113,11 @@ impl ComAmazonawsKinesisKinesis20131202State {
             (None, Some(arn)) => self
                 .stream_by_arn(now, region, arn)
                 .ok_or(StreamLookupFailure::NotFound),
-            (Some(name), Some(arn)) => {
-                // The pair is reconciled FROM THE REQUEST, before any stream is looked up:
-                // what has to agree is the `StreamName` and the name the `StreamARN` carries
-                // in its `stream/<name>` segment, so a disagreeing pair is refused as an
-                // invalid argument whichever of the two names a held stream — and an agreeing
-                // pair is resolved by the ARN exactly as one naming the ARN alone is.
-                if stream_name_in(arn) != name {
-                    return Err(StreamLookupFailure::Mismatch {
-                        name: name.to_string(),
-                        arn: arn.to_string(),
-                    });
-                }
-                self.stream_by_arn(now, region, arn)
-                    .ok_or(StreamLookupFailure::NotFound)
-            }
+            // The pair agrees — it was reconciled above, before any stream was looked up — so
+            // it is resolved by the ARN exactly as one naming the ARN alone is.
+            (Some(_), Some(arn)) => self
+                .stream_by_arn(now, region, arn)
+                .ok_or(StreamLookupFailure::NotFound),
         }
     }
 
@@ -2670,9 +2688,11 @@ pub enum RecordPlacementFailure {
 pub enum StreamLookupFailure {
     /// The request named neither member, so it names no stream at all.
     Unspecified,
-    /// The request named a `StreamARN` that is no ARN of a stream at all
-    /// ([`stream_arn_format_refusal`]), so it addresses nothing this service could hold. The
-    /// sentence the format refusal states travels with the failure, so the one grammar states
+    /// The request named a `StreamARN` this request cannot address a stream by: one that is no
+    /// ARN of a stream at all ([`stream_arn_format_refusal`]), so it addresses nothing this
+    /// service could hold, or one naming a Region other than the one the request reached
+    /// ([`arn_region_refusal`]), so it addresses nothing this ENDPOINT could hold. The
+    /// sentence the refusal states travels with the failure, so the one grammar states
     /// it once for every operation that addresses a stream.
     MalformedArn(String),
     /// The request named both, and the name it gave disagrees with the one its ARN carries.
@@ -2940,6 +2960,19 @@ fn record_encryption_change(instants: &mut Vec<SystemTime>, at: SystemTime) {
 /// only two things the refusal is about, and both are the same every time.
 pub const ON_DEMAND_SHARD_COUNT_MESSAGE: &str =
     "ShardCount cannot be set while creating stream in On-Demand StreamMode";
+
+/// How `CreateStream` refuses a request that sizes ONE stream twice: both by the shards it
+/// asks for and by the warm throughput it asks to be scaled to.
+///
+/// A `ShardCount` is "the number of shards that the stream will use. The throughput of the
+/// stream is a function of the number of shards" and a `WarmThroughputMiBps` is "the target
+/// warm throughput in MB/s that the stream should be scaled to handle" — two ways of stating
+/// the capacity ONE create provisions, so a request naming both states it twice and is refused
+/// rather than served under one of them. One sentence of fixed text, naming the two members as
+/// the wire spells them, with nothing taken from the request: which values the two carried says
+/// nothing the member names do not.
+pub const SHARD_COUNT_BESIDE_WARM_THROUGHPUT_MESSAGE: &str =
+    "Either 'warmThroughputMiBps' or 'shardCount' can be set but not both";
 
 /// The capacity mode a `CreateStream` request that names NO `StreamModeDetails` gets, which is
 /// the one its own `ShardCount` implies.

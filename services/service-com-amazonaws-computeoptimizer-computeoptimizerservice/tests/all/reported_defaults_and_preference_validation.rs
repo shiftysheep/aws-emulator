@@ -18,6 +18,10 @@
 //!    model lists for the `metricName` it is set on: `headroom` publishes a value list per
 //!    metric and `threshold` publishes one metric only, so which values a parameter is
 //!    admitted from depends on the metric it customizes.
+//!    The same refusal also answers a list that states one metric twice, or that carries more
+//!    entries than there are metrics to customize: an entry customizes ONE metric, so one
+//!    metric holds one set of parameters and what a stored record holds is bounded by the
+//!    metrics this service customizes rather than by what a request sends.
 //! 4. The same refusal, for a `ResourceArn` scope whose value names a resource of a resource
 //!    type other than the one the request asks for: a resource-level preference is the
 //!    preference OF the resource its scope value names, so a scope naming some other type's
@@ -43,8 +47,8 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::
     CUSTOMIZABLE_METRIC_THRESHOLD_VALUES, SAVINGS_ESTIMATION_MODE_VALUES,
 };
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    DEFAULT_LOOK_BACK_PERIOD, RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE,
-    SAVINGS_ESTIMATION_AFTER_DISCOUNTS,
+    DEFAULT_LOOK_BACK_PERIOD, MAX_UTILIZATION_PREFERENCES,
+    RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE, SAVINGS_ESTIMATION_AFTER_DISCOUNTS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -950,6 +954,242 @@ async fn the_metric_parameter_rule_holds_over_every_form_a_request_takes() {
             details.is_empty(),
             "case {case:?}: a refused request must store nothing, got {read}"
         );
+    }
+}
+
+/// The refusal `PutRecommendationPreferences` answers a request stating two entries for one
+/// metric with — one entry customizes ONE metric ("The name of the resource utilization metric
+/// name to customize", `UtilizationPreference$metricName`), so two entries for it state two
+/// settings of which a sizing decision could apply only one.
+const DUPLICATE_METRIC_REFUSAL: &str =
+    "The value supplied for parameter utilizationPreferences is not valid: each entry must name \
+     a different resource utilization metric.";
+
+/// The refusal for a list carrying more entries than there are metrics to customize.
+fn too_many_entries_refusal() -> String {
+    format!(
+        "The value supplied for parameter utilizationPreferences is not valid: you can specify \
+         up to {MAX_UTILIZATION_PREFERENCES} entries in this list."
+    )
+}
+
+/// One `utilizationPreferences` entry setting `headroom` on `metric_name`.
+fn headroom_entry(metric_name: &str, headroom: &str) -> Value {
+    json!({"metricName": metric_name, "metricParameters": {"headroom": headroom}})
+}
+
+/// One entry customizes ONE metric, so a request may state each metric at most once and may
+/// carry no more entries than there are metrics to customize: a request naming the same metric
+/// twice, or carrying a longer list, is refused with HTTP 400 and
+/// `InvalidParameterValueException` and stores nothing, while a request stating each metric it
+/// names once is stored whole.
+///
+/// The rows span the forms the rule generalises over — which metric is repeated (every
+/// `CustomizableMetricName` the model declares), which parameter the repeated entries state,
+/// whether the repeated entry states a parameter at all, an entry naming no metric, and the
+/// length of the list — so no row's verdict can come from the one recorded shape.
+#[tokio::test]
+async fn one_metric_holds_one_utilization_preference_and_the_list_is_bounded_by_the_metrics() {
+    // (case, the entries sent, the refusal expected, or None where the request is admitted)
+    let mut rows: Vec<(String, Value, Option<String>)> = Vec::new();
+    for metric_name in CUSTOMIZABLE_METRIC_NAME_VALUES {
+        let admitted = admitted_headroom(metric_name);
+        rows.push((
+            format!("one entry for {metric_name} alone"),
+            json!([headroom_entry(metric_name, admitted[0])]),
+            None,
+        ));
+        rows.push((
+            format!("two entries for {metric_name} stating different headrooms"),
+            json!([
+                headroom_entry(metric_name, admitted[0]),
+                headroom_entry(metric_name, admitted[1]),
+            ]),
+            Some(DUPLICATE_METRIC_REFUSAL.to_string()),
+        ));
+        rows.push((
+            format!("two entries for {metric_name}, only one stating a parameter"),
+            json!([
+                headroom_entry(metric_name, admitted[0]),
+                json!({"metricName": metric_name}),
+            ]),
+            Some(DUPLICATE_METRIC_REFUSAL.to_string()),
+        ));
+        rows.push((
+            format!("two entries for {metric_name} stating the SAME headroom"),
+            json!([
+                headroom_entry(metric_name, admitted[0]),
+                headroom_entry(metric_name, admitted[0]),
+            ]),
+            Some(DUPLICATE_METRIC_REFUSAL.to_string()),
+        ));
+    }
+    rows.push((
+        "one entry per metric, each naming a different one".to_string(),
+        json!([
+            headroom_entry(METRIC_CPU, CPU_HEADROOM_VALUES[0]),
+            headroom_entry(METRIC_MEMORY, MEMORY_HEADROOM_VALUES[0]),
+        ]),
+        None,
+    ));
+    rows.push((
+        "two cpu entries stating conflicting thresholds".to_string(),
+        json!([
+            {"metricName": METRIC_CPU, "metricParameters": {"threshold": "P90"}},
+            {"metricName": METRIC_CPU, "metricParameters": {"threshold": "P95"}},
+        ]),
+        Some(DUPLICATE_METRIC_REFUSAL.to_string()),
+    ));
+    rows.push((
+        "an entry naming no metric beside one that names a metric".to_string(),
+        json!([
+            json!({"metricParameters": {"headroom": CPU_HEADROOM_VALUES[0]}}),
+            headroom_entry(METRIC_CPU, CPU_HEADROOM_VALUES[0]),
+        ]),
+        None,
+    ));
+    rows.push((
+        "two entries naming no metric at all".to_string(),
+        json!([
+            json!({"metricParameters": {"headroom": CPU_HEADROOM_VALUES[0]}}),
+            json!({"metricParameters": {"headroom": CPU_HEADROOM_VALUES[1]}}),
+        ]),
+        Some(DUPLICATE_METRIC_REFUSAL.to_string()),
+    ));
+    // One entry more than the metrics this service customizes, every metric named once: the
+    // list is longer than the settings it could possibly state.
+    let mut one_too_many: Vec<Value> = CUSTOMIZABLE_METRIC_NAME_VALUES
+        .iter()
+        .map(|metric_name| headroom_entry(metric_name, admitted_headroom(metric_name)[0]))
+        .collect();
+    one_too_many.push(json!({"metricParameters": {"headroom": CPU_HEADROOM_VALUES[0]}}));
+    rows.push((
+        format!("{} entries, one more than the metrics", one_too_many.len()),
+        Value::Array(one_too_many),
+        Some(too_many_entries_refusal()),
+    ));
+    // A list sized by the caller rather than by this service: refused for its length, before
+    // any entry is judged.
+    rows.push((
+        "a long list of copies of one metric".to_string(),
+        Value::Array(
+            (0..MAX_UTILIZATION_PREFERENCES * 10 + 1)
+                .map(|_| headroom_entry(METRIC_CPU, CPU_HEADROOM_VALUES[0]))
+                .collect(),
+        ),
+        Some(too_many_entries_refusal()),
+    ));
+
+    for (case, entries, refusal) in rows {
+        // A fresh emulator per case, so what a later read reports is this case's request
+        // alone — which is what proves a refused request wrote nothing.
+        let router = emulator();
+        opt_in(&router).await;
+        let (status, body) = call(
+            &router,
+            "PutRecommendationPreferences",
+            json!({
+                "resourceType": UTILIZATION_RESOURCE_TYPE,
+                "utilizationPreferences": entries.clone(),
+            }),
+        )
+        .await;
+        let (read_status, read) = call(
+            &router,
+            "GetRecommendationPreferences",
+            json!({"resourceType": UTILIZATION_RESOURCE_TYPE}),
+        )
+        .await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: expected 200 from GetRecommendationPreferences, got {read_status}: \
+             {read}"
+        );
+        let details = read["recommendationPreferencesDetails"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a list of details, got {read}"));
+
+        let Some(expected) = refusal else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: each metric is named at most once, got {status}: {body}"
+            );
+            assert_eq!(
+                details.len(),
+                1,
+                "case {case:?}: expected the accepted preference to be stored, got {read}"
+            );
+            assert_eq!(
+                details[0]["utilizationPreferences"], entries,
+                "case {case:?}: expected the entries just written, got {read}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a refusal, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {body}"
+        );
+        assert_eq!(
+            body["message"],
+            json!(expected),
+            "case {case:?}: expected {expected:?}, got {body}"
+        );
+        assert!(
+            details.is_empty(),
+            "case {case:?}: a refused request must store nothing, got {read}"
+        );
+    }
+}
+
+/// What a stored record holds, and so what a read of the preferences in force reports, is
+/// bounded by the metrics this service customizes rather than by what a request sends: after
+/// the longest admissible write, both the stored record and the effective read carry at most
+/// that many entries, each naming a different metric.
+#[tokio::test]
+async fn a_stored_utilization_record_holds_at_most_one_entry_per_metric() {
+    let router = emulator();
+    opt_in(&router).await;
+    let entries: Vec<Value> = CUSTOMIZABLE_METRIC_NAME_VALUES
+        .iter()
+        .map(|metric_name| headroom_entry(metric_name, admitted_headroom(metric_name)[0]))
+        .collect();
+    let (status, body) = call(
+        &router,
+        "PutRecommendationPreferences",
+        json!({
+            "resourceType": UTILIZATION_RESOURCE_TYPE,
+            "utilizationPreferences": Value::Array(entries.clone()),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected the longest admissible list to be accepted, got {status}: {body}"
+    );
+
+    let effective = effective_for(&router, &instance_arn("i-0123456789abcdef0")).await;
+    let in_force = effective["utilizationPreferences"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected effective preferences, got {effective}"))
+        .clone();
+    assert!(
+        in_force.len() <= MAX_UTILIZATION_PREFERENCES,
+        "expected at most {MAX_UTILIZATION_PREFERENCES} entries in force, got {effective}"
+    );
+    let mut named: Vec<&Value> = Vec::new();
+    for entry in &in_force {
+        let metric_name = &entry["metricName"];
+        assert!(
+            !named.contains(&metric_name),
+            "expected one entry per metric, got {metric_name} twice in {effective}"
+        );
+        named.push(metric_name);
     }
 }
 

@@ -1437,21 +1437,23 @@ pub(crate) async fn opt_in(router: &MultiServiceRouter) {
 /// reach the instant it becomes due.
 ///
 /// The service derives that instant from the stored enrollment record — `ANALYSIS_DELAY`
-/// after `Enrollment::last_updated_timestamp`, which is what every reader gates its records
-/// on (`Enrollment::analysis_visible`) — so a suite that needs the analysis READABLE moves
-/// the stored instant back a span instead of sleeping for one: the condition is then true
-/// however fast or loaded the host is, and nothing in the suite depends on elapsed time.
+/// after `Enrollment::status_changed_timestamp`, the instant the opt-in happened, which is
+/// what every reader gates its records on (`Enrollment::analysis_visible`) — so a suite that
+/// needs the analysis READABLE moves the stored instant back a span instead of sleeping for
+/// one: the condition is then true however fast or loaded the host is, and nothing in the
+/// suite depends on elapsed time.
 pub(crate) fn make_analysis_due(engine: &Arc<engine::InMemoryEngine>) {
     let state = service_state(&**engine).expect("the engine bears this service's state");
     let mut store = state.lock();
-    let written = store
+    let changed_at = store
         .enrollment
-        .last_updated_timestamp
+        .status_changed_timestamp
         .as_ref()
         .map(DateTime::as_secs_f64)
         .expect("the account must be opted in before its analysis can be made due");
-    store.enrollment.last_updated_timestamp =
-        Some(DateTime::from_secs_f64(written - ANALYSIS_DELAY.as_secs_f64()));
+    store.enrollment.status_changed_timestamp = Some(DateTime::from_secs_f64(
+        changed_at - ANALYSIS_DELAY.as_secs_f64(),
+    ));
 }
 
 /// Read the recommendation summaries, asserting the call succeeded. ONE call is ONE page: a

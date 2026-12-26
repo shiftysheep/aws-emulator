@@ -227,13 +227,13 @@ async fn a_shared_resource_reports_the_policy_its_share_instantiates() {
             expected: vec![],
         },
         ShareCase {
-            case: "a resource in another account, shared outside the organization",
+            case: "a second resource of this account, shared outside the organization",
             principals: vec![FOREIGN_ACCOUNT.to_string()],
-            resources: vec![FOREIGN_RESOURCE.to_string()],
-            asked: vec![FOREIGN_RESOURCE.to_string()],
+            resources: vec![LOCAL_RESOURCE_TWO.to_string()],
+            asked: vec![LOCAL_RESOURCE_TWO.to_string()],
             principal: None,
             expected: vec![(
-                FOREIGN_RESOURCE.to_string(),
+                LOCAL_RESOURCE_TWO.to_string(),
                 vec![FOREIGN_ACCOUNT.to_string()],
             )],
         },

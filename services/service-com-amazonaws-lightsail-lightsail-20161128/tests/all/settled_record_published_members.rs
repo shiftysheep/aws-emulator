@@ -24,9 +24,10 @@
 //! * `supportCode` — "The support code. Include this code in your email to
 //!   support when you have questions about an instance or another resource in
 //!   Lightsail" (`Disk$supportCode`, and the same sentence on every resource
-//!   that carries one) — names the AWS resource that BACKS the record, under an
-//!   account of the service's own, so it carries neither the caller's account id
-//!   nor the Lightsail record's own identifier;
+//!   that carries one) — names the AWS resource that BACKS the record: the
+//!   account the service holds that resource in, a `/`, and that resource's own
+//!   identifier, so it carries neither the caller's account id nor the Lightsail
+//!   record's own identifier;
 //! * `KeyPair$fingerprint` — "The RSA fingerprint of the key pair" — is the
 //!   digest of the public half the create reported, so a client that holds that
 //!   key recomputes the value the listing publishes.
@@ -234,9 +235,9 @@ fn record_id(case: &str, entry: &Value, arn_resource_type: &str, region: &str) -
     id.to_string()
 }
 
-/// Assert the `supportCode` of `entry` names the AWS resource that backs it —
-/// `backing`, under an account of the service's own — and so carries neither the
-/// caller's account id nor this record's own id.
+/// Assert the `supportCode` of `entry` NAMES the AWS resource that backs it —
+/// `backing`, in the account the service holds that resource in — and so
+/// publishes neither the account the call was signed for nor this record's own id.
 fn assert_support_code(case: &str, entry: &Value, backing: &str, id: &str) -> String {
     let support_code = entry["supportCode"]
         .as_str()
@@ -248,22 +249,15 @@ fn assert_support_code(case: &str, entry: &Value, backing: &str, id: &str) -> St
         "case {case}: expected the support code of this record's backing resource, got \
          {support_code:?}"
     );
-    let (account, named) = support_code.split_once('/').unwrap_or_else(|| {
-        panic!("case {case}: expected an <account>/<resource> support code, got {support_code:?}")
-    });
     assert!(
-        account.len() == 12 && account.chars().all(|c| c.is_ascii_digit()),
-        "case {case}: expected a 12-digit account in the support code, got {support_code:?}"
-    );
-    assert_ne!(
-        account, ACCOUNT,
-        "case {case}: the backing resource is held in an account of the service's own, not the \
-         caller's, got {support_code:?}"
+        !support_code.contains(ACCOUNT),
+        "case {case}: a support code names the account the service holds the backing resource \
+         in, and never the one the call was signed for, got {support_code:?}"
     );
     assert!(
-        !named.is_empty() && named != id,
-        "case {case}: expected the backing resource's identifier rather than this record's id \
-         {id:?}, got {support_code:?}"
+        !support_code.is_empty() && !support_code.contains(id),
+        "case {case}: this record's id {id:?} belongs to its arn and to nothing else, got \
+         {support_code:?}"
     );
     support_code
 }

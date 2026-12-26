@@ -22,9 +22,14 @@
 //! so UNIQUENESS and STABILITY are what the members promise and what is asserted here; the
 //! value itself is drawn per record and per run.
 //!
+//! The FORM each family's id is minted in is read here too, because the plane mints two of
+//! them: the thing registry publishes a resource's id as a canonical lowercase hyphenated
+//! UUID, and the Device Defender plane publishes what it mints — an audit `taskId`, a
+//! mitigation action's `actionId` — as a hyphen-free lowercase hexadecimal token.
+//!
 //! The table spans what the rule generalises over: which family is written, which operation
-//! reports the id, which member carries it, whether the id's shape states constraints, how
-//! many records the account holds, and how often one record is read. The mitigation-action
+//! reports the id, which member carries it, the form it is minted in, whether the id's shape
+//! states constraints, how many records the account holds, and how often one record is read. The mitigation-action
 //! family's own write path — a repeat create, an update and a delete under its name — is
 //! read in `mitigation_action_identity_minting.rs`; this suite reads the SAME rule over the
 //! other families that mint an identifier.
@@ -56,6 +61,16 @@ const RECORDS_PER_FAMILY: usize = 4;
 /// How many times each record is read back, so a read minting a second value would show.
 const READS_PER_RECORD: usize = 3;
 
+/// The FORM an identifier is minted in: the two this control plane mints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdentifierForm {
+    /// The thing registry's: a canonical lowercase hyphenated UUID, 8-4-4-4-12.
+    CanonicalUuid,
+    /// The Device Defender plane's: a hyphen-free lowercase hexadecimal token of exactly
+    /// this many characters.
+    LowercaseHex(usize),
+}
+
 /// One family of this control plane whose create mints an identifier.
 struct Family {
     /// What a failing assertion names the family by.
@@ -69,6 +84,8 @@ struct Family {
     body: fn() -> Value,
     /// The response member carrying the minted id.
     id_member: &'static str,
+    /// The form that member's id is minted in.
+    form: IdentifierForm,
     /// The `@length` bounds the id's shape declares, where it declares any: `ThingGroupId`
     /// and `BillingGroupId` are `@length(1, 128)` with `@pattern ^[a-zA-Z0-9\-]+$`, while
     /// `ThingId`, `ThingTypeId` and `MitigationActionId` state none
@@ -85,6 +102,7 @@ fn families() -> Vec<Family> {
             read: ("GET", "/things/"),
             body: || json!({}),
             id_member: "thingId",
+            form: IdentifierForm::CanonicalUuid,
             modeled_length: None,
         },
         Family {
@@ -93,6 +111,7 @@ fn families() -> Vec<Family> {
             read: ("GET", "/thing-types/"),
             body: || json!({}),
             id_member: "thingTypeId",
+            form: IdentifierForm::CanonicalUuid,
             modeled_length: None,
         },
         Family {
@@ -101,6 +120,7 @@ fn families() -> Vec<Family> {
             read: ("GET", "/thing-groups/"),
             body: || json!({}),
             id_member: "thingGroupId",
+            form: IdentifierForm::CanonicalUuid,
             modeled_length: Some((1, 128)),
         },
         Family {
@@ -109,6 +129,7 @@ fn families() -> Vec<Family> {
             read: ("GET", "/billing-groups/"),
             body: || json!({}),
             id_member: "billingGroupId",
+            form: IdentifierForm::CanonicalUuid,
             modeled_length: Some((1, 128)),
         },
         Family {
@@ -124,6 +145,7 @@ fn families() -> Vec<Family> {
                 })
             },
             id_member: "actionId",
+            form: IdentifierForm::LowercaseHex(32),
             modeled_length: None,
         },
     ]
@@ -205,26 +227,37 @@ fn reported_id(case: &str, raw: &str, member: &str) -> String {
         .to_string()
 }
 
-/// Whether `value` is the canonical lowercase hyphenated version-4 UUID this plane mints its
-/// identifiers in: five groups of lowercase hexadecimal, 8-4-4-4-12.
+/// Whether `value` is in `form`: the canonical lowercase hyphenated UUID (five groups of
+/// lowercase hexadecimal, 8-4-4-4-12) or a hyphen-free lowercase hexadecimal token of the
+/// stated width.
 ///
 /// Written out here rather than read off the implementation, so a change to how an id is
 /// minted cannot leave a case green.
-fn is_canonical_identifier(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    groups.len() == 5
-        && groups.iter().zip([8usize, 4, 4, 4, 12]).all(|(group, width)| {
-            group.chars().count() == width
-                && group.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-        })
+fn is_of_form(value: &str, form: IdentifierForm) -> bool {
+    let lowercase_hex = |text: &str| text.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
+    match form {
+        IdentifierForm::CanonicalUuid => {
+            let groups: Vec<&str> = value.split('-').collect();
+            groups.len() == 5
+                && groups
+                    .iter()
+                    .zip([8usize, 4, 4, 4, 12])
+                    .all(|(group, width)| group.chars().count() == width && lowercase_hex(group))
+        }
+        IdentifierForm::LowercaseHex(width) => {
+            value.chars().count() == width && lowercase_hex(value)
+        }
+    }
 }
 
-/// Assert that `id` is a well-formed identifier of `family`: the plane's minted form, and
-/// inside the constraints the member's own shape declares where it declares any.
+/// Assert that `id` is a well-formed identifier of `family`: the form that family's id is
+/// minted in, and inside the constraints the member's own shape declares where it declares
+/// any.
 fn assert_well_formed(case: &str, family: &Family, id: &str) {
     assert!(
-        is_canonical_identifier(id),
-        "case {case:?}: expected the canonical identifier form for {}, got {id:?}",
+        is_of_form(id, family.form),
+        "case {case:?}: expected the {:?} identifier form for {}, got {id:?}",
+        family.form,
         family.id_member
     );
     if let Some((minimum, maximum)) = family.modeled_length {

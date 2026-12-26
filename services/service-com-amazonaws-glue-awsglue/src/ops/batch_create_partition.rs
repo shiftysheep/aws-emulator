@@ -272,23 +272,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // borrowed, and then advanced by what this batch inserts: re-walking the store
             // per item would give the same answer at a cost per item.
             let mut stored_partitions = store.stored_partitions();
-            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
-            else {
-                return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::database_not_found(
-                            &input.database_name,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A call addressed to a RESOURCE LINK acts on the TARGET it points at, followed
+            // exactly one hop ([`crate::state::resource_links`]): the partitions a batch
+            // creates through a table link are partitions of the target table, exactly as the
+            // single create's are.
+            let address = match store.table_address_through_links(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            ) {
+                Ok(address) => address,
+                Err(fault) => {
+                    return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
-            let database_name = database.name.clone();
-            let Some(table) = database
-                .tables
-                .get_mut(&crate::state::fold_name(&input.table_name))
-            else {
+            let database_name = address.database_name.clone();
+            let Some(table) = store.table_at_mut(&address) else {
                 return Err(BatchCreatePartitionErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::table_not_found(&input.table_name)),

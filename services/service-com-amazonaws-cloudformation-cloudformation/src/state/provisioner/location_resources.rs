@@ -385,7 +385,7 @@ pub(super) async fn create_location_resource(
 /// The instant is published in the form these types' own return values document — "the
 /// timestamp for when the resource was created in ISO 8601 format:
 /// `YYYY-MM-DDThh:mm:ss.sssZ`", for `CreateTime` and `UpdateTime` alike — rather than as the
-/// text came ([`published_instant_text`]): the attribute is CloudFormation's to report, and a
+/// text came ([`millisecond_instant_text`]): the attribute is CloudFormation's to report, and a
 /// client comparing it against its own rendering of the instant that service answers reads one
 /// form whatever that instant's milliseconds happen to be.
 ///
@@ -407,9 +407,9 @@ fn created_location_resource(plane: &Plane, answered: &Value) -> Result<Created,
             .into_iter()
             .collect();
     attributes.insert(plane.arn_member.to_string(), arn);
-    if let Some(created) = reported_text(answered, CREATE_TIME_ATTRIBUTE)
-        .as_deref()
-        .and_then(published_instant_text)
+    if let Some(created) = answered
+        .get(CREATE_TIME_ATTRIBUTE)
+        .and_then(millisecond_instant_text)
     {
         attributes.insert(UPDATE_TIME_ATTRIBUTE.to_string(), created.clone());
         attributes.insert(CREATE_TIME_ATTRIBUTE.to_string(), created);
@@ -418,21 +418,6 @@ fn created_location_resource(plane: &Plane, answered: &Value) -> Result<Created,
         physical_resource_id: None,
         attributes,
     })
-}
-
-/// The instant `reported` names, in the ISO 8601 `YYYY-MM-DDThh:mm:ss.sssZ` form these types'
-/// published return values document — and `None` for text that is no instant at all, which
-/// leaves the attribute off rather than publishing text nothing read.
-///
-/// Both halves are the tree's own: the reading of a date-time string, which admits the UTC
-/// offset RFC 3339 also allows, and the millisecond rendering of the instant it names
-/// ([`::service_common::date_time_json`]).
-fn published_instant_text(reported: &str) -> Option<String> {
-    let instant = ::service_common::date_time_json::date_time_of(reported)?;
-    ::service_common::date_time_json::date_time_text_with(
-        &instant,
-        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
-    )
 }
 
 /// Delete the resource a stack created, addressed by the name it was created under — this

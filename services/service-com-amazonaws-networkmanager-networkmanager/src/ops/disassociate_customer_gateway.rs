@@ -187,10 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The association the request addresses is the global network / customer gateway
         // PAIR, so a pair that holds no association — one never made, one already removed,
-        // or one made in a DIFFERENT global network — is the missing-resource answer,
-        // naming the pair as the resource because an association carries no id of its own.
+        // or one made in a DIFFERENT global network — is the missing-resource answer.
         // Removing it is what makes a second disassociate of the same pair a 404, and what
         // frees the gateway to be associated with another device.
+        //
+        // The association carries no id of its own, so what the refusal reports as the
+        // missing resource is the CUSTOMER GATEWAY's own ARN, the identifier the request
+        // addressed the association by: the global network scopes the lookup rather than
+        // naming anything, so the store's key is not an identifier a caller could log, echo
+        // or feed back into another call.
         let key = crate::state::customer_gateway_association_key(
             &input.global_network_id,
             &input.customer_gateway_arn,
@@ -202,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DisassociateCustomerGatewayErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
                         crate::state::CUSTOMER_GATEWAY_ASSOCIATION_KIND,
-                        &key,
+                        &input.customer_gateway_arn,
                     ),
                 )
             })?;

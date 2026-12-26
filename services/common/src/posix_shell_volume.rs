@@ -1967,6 +1967,16 @@ impl ShellVolume {
             .filter(|(path, _)| !self.sealed.contains(*path))
             .map(|(path, contents)| (path.as_str(), contents.as_slice()))
     }
+
+    /// The DIRECTORIES this tree holds, by absolute path, the root included — the other half
+    /// of what a caller keeps beside the machine ([`Self::stored_files`]), so the next run of
+    /// a program on it finds the directories this one made and a path under one of them
+    /// resolves.
+    ///
+    /// A directory holds no bytes of its own, so what is kept is the path alone.
+    pub fn stored_directories(&self) -> impl Iterator<Item = &str> {
+        self.directories.iter().map(String::as_str)
+    }
 }
 
 #[cfg(test)]

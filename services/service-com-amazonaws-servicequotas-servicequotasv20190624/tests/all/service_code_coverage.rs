@@ -45,9 +45,8 @@ const PUBLISHED_SERVICE_CODES: &[(&str, &str)] = &[
     ("snowball", "a code the inventory lists beside the hyphenated one"),
     ("social-messaging", "a renamed messaging plane"),
     ("signin", "a code whose published quota rows this catalog carries"),
-    ("support", "a code that is the prefix of two others"),
-    ("supportapp", "one of those two"),
-    ("supportauthz", "the other, an authorization plane of it"),
+    ("support", "a code that is the prefix of another"),
+    ("supportauthz", "an authorization plane of it"),
     ("thinclient", "a single-word code"),
     ("timestream-influxdb", "a hyphenated engine-specific plane"),
     ("tnb", "a three-letter acronym code"),
@@ -59,11 +58,12 @@ const PUBLISHED_SERVICE_CODES: &[(&str, &str)] = &[
     // whose quota rows the catalog does carry.
     ("ec2", "a code carrying a digit, with quota rows"),
     ("AWSCloudMap", "a code carrying upper-case letters"),
+    ("amplifygen3", "a code ending in a digit"),
     ("datazone", "a single-word code with no quota rows"),
-    ("lookoutequipment", "one of three sibling codes"),
-    ("lookoutmetrics", "another of them"),
-    ("notifications", "a code that is the prefix of another"),
-    ("pipes", "a five-letter code"),
+    ("lookoutvision", "a code of a hyphen-free product family"),
+    ("osm", "a three-letter code of a plane registered beside another"),
+    ("timestream", "a code that is the prefix of the hyphenated one above"),
+    ("polly", "a five-letter code"),
     ("resiliencehub", "a single-word code"),
     ("vpc", "a three-letter code with many quota rows"),
 ];
@@ -259,7 +259,7 @@ async fn a_published_code_without_quota_rows_resolves_empty() {
         "timestream-influxdb",
         "workspaces-instances",
         "datazone",
-        "notifications",
+        "wam",
     ] {
         let listing = client
             .ok(

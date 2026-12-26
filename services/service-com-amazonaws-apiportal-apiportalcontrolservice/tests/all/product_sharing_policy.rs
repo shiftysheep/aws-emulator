@@ -559,7 +559,7 @@ async fn a_deleted_policy_leaves_the_product_unshared_and_the_product_intact() {
         );
         assert_eq!(
             reshared.body["tags"],
-            Value::Null,
+            json!({}),
             "case {case:?}: the removed policy's tags must not come back, got {:?}",
             reshared.body
         );
@@ -756,8 +756,8 @@ async fn policy_tags_are_added_and_updated_by_each_put() {
         );
     }
 
-    // A policy the service never gave tags reports none at all: `Tags` is
-    // `@length(min: 1)`, so the empty map is not a value the member admits.
+    // A policy the service never gave tags reports the EMPTY map: a read reports the tag
+    // set the resource holds, so "no tags" is a reported value rather than a missing one.
     let untagged = emulator.product_with_name("Untagged policy").await;
     assert_eq!(
         emulator
@@ -770,8 +770,8 @@ async fn policy_tags_are_added_and_updated_by_each_put() {
     let read = emulator.get_product_sharing_policy(&untagged).await;
     assert_eq!(
         read.body["tags"],
-        Value::Null,
-        "a policy carrying no tags must report no tags member, got {:?}",
+        json!({}),
+        "a policy carrying no tags must report an empty tags map, got {:?}",
         read.body
     );
 }

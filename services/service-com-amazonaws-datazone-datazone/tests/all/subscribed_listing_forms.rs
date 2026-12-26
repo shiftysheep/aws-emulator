@@ -26,7 +26,7 @@
 //! producer's entity record, or that projects the producer's forms into a subscription, fails
 //! here.
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 use serde_json::{json, Value};
 use service_com_amazonaws_datazone_datazone::state::{
     SUBSCRIPTION_REQUEST_STATUS_ACCEPTED, SUBSCRIPTION_REQUEST_STATUS_PENDING,
@@ -460,6 +460,15 @@ async fn accepting_a_pending_ask_reports_the_same_forms_the_create_reported() {
         // The producing project belongs to somebody else, so the ask awaits a decision and
         // there is an accept to take.
         attribute_project_to(&engine, &domain, &producer, ANOTHER_OWNER);
+        // The caller still holds a non-owner MEMBERSHIP in it, which is who a decision over
+        // what that project publishes is taken by.
+        dz.add_member(
+            &domain,
+            &producer,
+            service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID,
+            DESIGNATION_PROJECT_CONTRIBUTOR,
+        )
+        .await;
         let expected = subscribed_forms_document(case.expect_catalog_forms.as_ref());
 
         let created = ask(&dz, &domain, &listing, &consumer).await;

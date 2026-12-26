@@ -1254,6 +1254,342 @@ async fn the_generation_budget_the_session_declares_bounds_every_turn_it_answers
     );
 }
 
+/// One `audioOutputConfiguration` a `promptStart` asks its spoken answer for, as a
+/// client's own encoder sends one.
+fn audio_output(voice: &str, rate: Value, bits: Value, channels: Value) -> Value {
+    json!({
+        "mediaType": "audio/lpcm",
+        "sampleRateHertz": rate,
+        "sampleSizeBits": bits,
+        "channelCount": channels,
+        "voiceId": voice,
+        "encoding": "base64",
+        "audioType": "SPEECH",
+    })
+}
+
+/// A whole session whose `promptStart` carries `configuration` and whose one turn is a
+/// text turn, so a configuration the plane serves is answered and one it does not is
+/// refused in its place.
+fn session_asking_for(configuration: Value) -> Vec<Value> {
+    let mut events = vec![
+        json!({"sessionStart": {"inferenceConfiguration": {"maxTokens": 1024}}}),
+        json!({"promptStart": {
+            "promptName": "prompt-1",
+            "textOutputConfiguration": {"mediaType": "text/plain"},
+            "audioOutputConfiguration": configuration,
+        }}),
+    ];
+    events.extend(text_turn("prompt-1", "content-1", "Hello."));
+    events.push(json!({"promptEnd": {"promptName": "prompt-1"}}));
+    events.push(json!({"sessionEnd": {}}));
+    events
+}
+
+/// Amazon Bedrock's fixed sentence for an audio configuration naming a format the speech
+/// line does not carry, written out here rather than read from the crate: the fixed text is
+/// what is being pinned, and only the format members come from the request.
+fn invalid_audio_format(rate: &str, bits: &str, channels: &str) -> String {
+    format!(
+        "Error(s):\nError 1 : Invalid audio format: audio/lpcm;sample-rate={rate};\
+         sample-size-bits={bits};channel-count={channels};encoding=base64. Expected LPCM \
+         format with sample rate in [8000, 16000, 24000], sample size bits of 16 and \
+         channel count of 1"
+    )
+}
+
+/// Amazon Bedrock's fixed sentence for a voice id that names no voice, with the id from
+/// the request.
+fn invalid_voice_id(voice: &str) -> String {
+    format!(
+        "Received invalid id: '{voice}'. Please check AWS documentation for valid voiceIds."
+    )
+}
+
+/// One audio configuration the rule below is stated over.
+struct AudioRow {
+    case: String,
+    /// The configuration the event carries.
+    configuration: Value,
+    /// What the in-band refusal states after its `RequestId=<id> : ` prefix, or `None`
+    /// for a configuration the plane serves.
+    refusal: Option<String>,
+}
+
+/// The configurations the rule is stated over: the voices the plane publishes and ids
+/// outside them, each published sample rate and rates past each bound, and the sample size
+/// and channel count the one served format carries.
+///
+/// The accepted values are the catalogue of
+/// `state::bidirectional_session::audio_configuration`, which that module cites; a row is
+/// written against the published value rather than against the constant, so a catalogue
+/// that drifts fails here.
+fn audio_rows() -> Vec<AudioRow> {
+    let served = |case: &str, voice: &str, rate: u64| AudioRow {
+        case: case.to_string(),
+        configuration: audio_output(voice, json!(rate), json!(16), json!(1)),
+        refusal: None,
+    };
+    let bad_voice = |voice: &str| AudioRow {
+        case: format!("the voice id {voice:?}"),
+        configuration: audio_output(voice, json!(24_000), json!(16), json!(1)),
+        refusal: Some(invalid_voice_id(voice)),
+    };
+    let bad_format = |case: &str, rate: Value, bits: Value, channels: Value| AudioRow {
+        case: case.to_string(),
+        configuration: audio_output("tiffany", rate.clone(), bits.clone(), channels.clone()),
+        refusal: Some(invalid_audio_format(
+            &rate.to_string(),
+            &bits.to_string(),
+            &channels.to_string(),
+        )),
+    };
+
+    vec![
+        // Each published sample rate, and voices from three of the languages the line
+        // speaks — including ids this issue never named.
+        served("tiffany at the rate a spoken answer is served at", "tiffany", 24_000),
+        served("matthew at the middle published rate", "matthew", 16_000),
+        served("amy at the lowest published rate", "amy", 8_000),
+        served("a voice of another language", "lennart", 24_000),
+        served("the last voice of the catalogue", "carlos", 16_000),
+        // Ids that name no voice: one past the catalogue, one spelled another way, and
+        // one that names nothing at all.
+        bad_voice("nova"),
+        bad_voice("Tiffany"),
+        bad_voice(""),
+        // One past each published bound of the accepted set, the rate a client's own
+        // recorder defaults to, and a rate that is not a whole number of hertz.
+        bad_format("one hertz below the lowest rate", json!(7_999), json!(16), json!(1)),
+        bad_format("one hertz above the highest rate", json!(24_001), json!(16), json!(1)),
+        bad_format("the CD sample rate", json!(44_100), json!(16), json!(1)),
+        bad_format("a studio sample rate", json!(48_000), json!(16), json!(1)),
+        bad_format("no sample rate at all", json!(0), json!(16), json!(1)),
+        bad_format("a fractional sample rate", json!(24_000.5), json!(16), json!(1)),
+        // The other two members of the one served format.
+        bad_format("eight bits a sample", json!(24_000), json!(8), json!(1)),
+        bad_format("twenty-four bits a sample", json!(24_000), json!(24), json!(1)),
+        bad_format("two channels", json!(24_000), json!(16), json!(2)),
+        bad_format("no channel at all", json!(24_000), json!(16), json!(0)),
+        // Every member outside the served format at once: the refusal spells out the
+        // format that was sent, whichever member of it is wrong.
+        bad_format("every format member outside the served one", json!(44_100), json!(24), json!(2)),
+    ]
+}
+
+/// The one in-band `validationException` of a refused stream: exactly one frame, carrying
+/// only a `message`, with no event frame before it and nothing after it.
+fn sole_in_band_refusal(case: &str, frames: &[Frame]) -> String {
+    assert_eq!(
+        frames.len(),
+        1,
+        "case {case:?}: expected exactly one frame and no event before it, got {:?}",
+        frames
+            .iter()
+            .map(|frame| (frame.message_type.clone(), frame.name.clone()))
+            .collect::<Vec<_>>()
+    );
+    let frame = &frames[0];
+    assert_eq!(
+        (frame.message_type.as_str(), frame.name.as_str()),
+        ("exception", "validationException"),
+        "case {case:?}: expected an in-band validationException, got {:?}",
+        (frame.message_type.clone(), frame.name.clone())
+    );
+    let members: Vec<&String> = frame
+        .payload
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: the payload is an object: {}", frame.payload))
+        .keys()
+        .collect();
+    assert_eq!(
+        members,
+        vec!["message"],
+        "case {case:?}: the refusal carries only a message, got {members:?}"
+    );
+    frame.payload["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the message is text: {}", frame.payload))
+        .to_string()
+}
+
+/// What an in-band refusal states once its per-run `RequestId=<id> : ` prefix is stripped.
+fn stated(case: &str, message: &str) -> String {
+    let (prefix, stated) = message.split_once(" : ").unwrap_or_else(|| {
+        panic!("case {case:?}: a refusal is stated behind its request id, got {message:?}")
+    });
+    assert!(
+        prefix.starts_with("RequestId="),
+        "case {case:?}: expected the request-id prefix, got {prefix:?}"
+    );
+    stated.to_string()
+}
+
+/// RULE: the audio a session's events configure is held to what the speech line serves —
+/// the voices it answers in, and linear PCM at one of the published sample rates, sixteen
+/// bits a sample and one channel. A configuration naming anything else is answered `200`
+/// and then exactly one in-band `validationException` carrying only Amazon Bedrock's fixed
+/// sentence for that fault, with no event frame before it and none after it; a
+/// configuration the line serves is answered with the session's turns.
+#[tokio::test]
+async fn an_audio_configuration_outside_what_the_speech_line_serves_is_refused_in_band() {
+    let (router, _engine) = emulator();
+
+    for model_id in bidirectional_models() {
+        for row in audio_rows() {
+            let case = format!("{} on {model_id}", row.case);
+            let call = send(
+                &router,
+                &format!("/model/{}/{ROUTE}", encoded(&model_id)),
+                EVENT_STREAM,
+                request_stream(session_asking_for(row.configuration.clone())),
+            )
+            .await;
+            assert_eq!(
+                call.status, 200,
+                "case {case:?}: the refusal is a frame of an open stream, so the status \
+                 stays 200, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            assert_eq!(
+                call.media_type(),
+                EVENT_STREAM,
+                "case {case:?}: expected {EVENT_STREAM}, got {}",
+                call.media_type()
+            );
+            let frames = decode_frames(&case, &call.body);
+            match &row.refusal {
+                Some(expected) => {
+                    let message = sole_in_band_refusal(&case, &frames);
+                    assert_eq!(
+                        &stated(&case, &message),
+                        expected,
+                        "case {case:?}: expected {expected:?}, got {message:?}"
+                    );
+                }
+                None => {
+                    assert!(
+                        frames
+                            .iter()
+                            .all(|frame| frame.message_type == "event"),
+                        "case {case:?}: a served configuration is not refused, got {:?}",
+                        frames
+                            .iter()
+                            .filter(|frame| frame.message_type != "event")
+                            .map(|frame| frame.payload.clone())
+                            .collect::<Vec<_>>()
+                    );
+                    let events = session_events(&case, &frames);
+                    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+                    assert_eq!(
+                        names,
+                        TURN_EVENTS.to_vec(),
+                        "case {case:?}: expected the one turn the session asked for, got \
+                         {names:?}"
+                    );
+                    let usage = events
+                        .iter()
+                        .find(|(name, _)| name == "usageEvent")
+                        .map(|(_, body)| body.clone())
+                        .unwrap_or_else(|| panic!("case {case:?}: the turn reports its usage"));
+                    let counted = usage["totalInputTokens"].as_u64().unwrap_or_default();
+                    assert!(
+                        counted > 0,
+                        "case {case:?}: the turn carried text, so its input tokens are \
+                         counted, got {usage}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// RULE, the same format in the other direction: the audio a `contentStart` declares it
+/// will carry is held to the one served format too, and a configuration outside it earns
+/// the same fixed sentence on the open stream.
+#[tokio::test]
+async fn an_input_audio_configuration_is_held_to_the_same_served_format() {
+    let (router, _engine) = emulator();
+    let model_id = bidirectional_models()
+        .into_iter()
+        .next()
+        .expect("a bidirectional model");
+
+    // (case, the sample rate the content declares, what the stream answers)
+    let rows: [(&str, u64, Option<String>); 4] = [
+        ("the rate a client records at", 16_000, None),
+        ("the lowest published rate", 8_000, None),
+        (
+            "the CD sample rate",
+            44_100,
+            Some(invalid_audio_format("44100", "16", "1")),
+        ),
+        (
+            "one hertz below the lowest rate",
+            7_999,
+            Some(invalid_audio_format("7999", "16", "1")),
+        ),
+    ];
+
+    for (case, rate, refusal) in rows {
+        let mut events = opening("prompt-1");
+        events.push(json!({"contentStart": {
+            "promptName": "prompt-1",
+            "contentName": "content-1",
+            "type": "AUDIO",
+            "role": "USER",
+            "audioInputConfiguration": {
+                "mediaType": "audio/lpcm",
+                "sampleRateHertz": rate,
+                "sampleSizeBits": 16,
+                "channelCount": 1,
+                "audioType": "SPEECH",
+                "encoding": "base64",
+            },
+        }}));
+        events.push(json!({"contentEnd": {
+            "promptName": "prompt-1", "contentName": "content-1",
+        }}));
+        events.push(json!({"promptEnd": {"promptName": "prompt-1"}}));
+        events.push(json!({"sessionEnd": {}}));
+
+        let call = send(
+            &router,
+            &format!("/model/{}/{ROUTE}", encoded(&model_id)),
+            EVENT_STREAM,
+            request_stream(events),
+        )
+        .await;
+        assert_eq!(
+            call.status, 200,
+            "case {case:?}: the stream is open, so the status stays 200, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        let frames = decode_frames(case, &call.body);
+        match refusal {
+            Some(expected) => {
+                let message = sole_in_band_refusal(case, &frames);
+                assert_eq!(
+                    stated(case, &message),
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {message:?}"
+                );
+            }
+            None => assert!(
+                frames.is_empty(),
+                "case {case:?}: a content that carried no input is answered with nothing, \
+                 got {:?}",
+                frames
+                    .iter()
+                    .map(|frame| (frame.message_type.clone(), frame.name.clone()))
+                    .collect::<Vec<_>>()
+            ),
+        }
+    }
+}
+
 /// RULE: a content is nested inside its prompt, so a prompt whose content the client has
 /// not closed cannot end — that is an ordering violation and earns the in-band refusal
 /// naming the content still open — while a session that ENDS abandons whatever was left

@@ -543,15 +543,23 @@ fn unknown_metric(metric: &str) -> ListRecommendationSummariesError {
 /// Refuse a caller that is not the organization's management account the
 /// summaries of the organization's member accounts: the modelled
 /// `AccessDeniedException` (403), because what is missing is the caller's
-/// permission and not anything about the values it sent. The sentence is the
+/// permission and not anything about the values it sent. The sentence is this
 /// service's one wording of this refusal class
-/// (`crate::service::organization_view_denied`), not an operation-specific one.
+/// (`crate::service::organization_view_denied`), filled with the data THIS
+/// operation serves — [`REFUSED_DATA`] — so the body names the data the caller
+/// asked for and not another operation's.
 fn not_an_organization_view() -> ListRecommendationSummariesError {
     ListRecommendationSummariesErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: crate::service::organization_view_denied(),
+        message: crate::service::organization_view_denied(REFUSED_DATA),
     })
     .into()
 }
+
+/// The data this operation serves, as the model names it
+/// (`smithy_query(query="doc", shape="ListRecommendationSummaries")`: "Returns a
+/// concise representation of savings estimates for resources", the summaries of
+/// the recommendations the read selects), for the refusal above to name.
+const REFUSED_DATA: &str = "recommendation summaries";
 
 /// One refused request, attributed to the member it is about: the shape every
 /// handler-raised refusal in this service answers with — `statement` as the

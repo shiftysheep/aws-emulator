@@ -16,8 +16,10 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH of the types the declaration is,
 //! whether the resource is named by the declaration or by a member inside one of its
-//! properties, whether its identity is the name or an identifier the owning service draws, and
-//! which of each type's further properties the declaration carries.
+//! properties, whether its identity is the name or an identifier the owning service draws,
+//! which of each type's further properties the declaration carries, and — where a type states a
+//! nested member under another name than the owning API takes it under — which of the two names
+//! the declaration wrote it as.
 //!
 //! The deletion half and the early-validation half are rows of the same rule: deleting the
 //! stack takes the resource out of the owning service (and switches the account setting one of
@@ -389,6 +391,33 @@ async fn a_completed_stack_published_ses_v2_resources_the_owning_service_holds()
                 ]
             },
         },
+        Row {
+            // The same type stating its route list under the member name the RESOURCE TYPE
+            // publishes rather than the one the owning API's create takes it in: a declaration
+            // is provisioned with the route it states whichever of the two names it wrote, so
+            // the row differs from the two above along that name alone.
+            case: "a multi-region endpoint whose route list is stated as RouteDetails",
+            stack: "ses-route-details-endpoint-stack",
+            resource_type: "AWS::SES::MultiRegionEndpoint",
+            name: "sim2real_route_details_endpoint",
+            properties: |name| {
+                json!({
+                    "EndpointName": name,
+                    "Details": { "RouteDetails": [{ "Region": "ap-northeast-1" }] },
+                    "Tags": [{ "Key": "surface", "Value": "global-endpoint" }]
+                })
+            },
+            arn_resource: |name| format!("multi-region-endpoint/{name}"),
+            read_path: |name| format!("/v2/email/multi-region-endpoints/{name}"),
+            reported: |name| {
+                vec![
+                    ("/EndpointName".to_string(), json!(name)),
+                    // The home Region the create executed in, then the declared secondary.
+                    ("/Routes/0/Region".to_string(), json!(REGION)),
+                    ("/Routes/1/Region".to_string(), json!("ap-northeast-1")),
+                ]
+            },
+        },
     ];
 
     for row in rows {
@@ -446,6 +475,23 @@ async fn a_completed_stack_published_ses_v2_resources_the_owning_service_holds()
             carries_tag(&tags, STACK_TAG_KEY, STACK_TAG_VALUE),
             "case {case:?}: expected the stack's own tag on the resource, got {tags}"
         );
+
+        // ...beside every tag the declaration itself stated, rather than one set displacing the
+        // other.
+        for tag in (row.properties)(row.name)
+            .get("Tags")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let key = tag.get("Key").and_then(Value::as_str).unwrap_or_default();
+            let value = tag.get("Value").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                carries_tag(&tags, key, value),
+                "case {case:?}: expected the declared tag {key:?}={value:?} on the resource, \
+                 got {tags}"
+            );
+        }
 
         // Deleting the stack takes the resource out of the owning service.
         delete_stack(&router, case, row.stack).await;

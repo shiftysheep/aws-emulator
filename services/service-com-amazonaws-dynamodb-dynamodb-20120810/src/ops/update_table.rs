@@ -374,7 +374,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // succeed.
         if !names_an_update(&input) {
             return Err(crate::scaffolded::Scaffolded::validation(
-                EMPTY_UPDATE_MESSAGE.to_string(),
+                empty_update_message(&input),
             ));
         }
         let index_updates = validated_index_updates(&input).map_err(lift)?;
@@ -1161,8 +1161,8 @@ type UpdatableMember = (&'static str, fn(&UpdateTableInput) -> bool);
 /// A list member asks for a change only when it carries an entry: an empty list requests
 /// no index, no replica and no witness update.
 ///
-/// This list drives the EMPTINESS TEST only. The sentence such a request is refused with
-/// is fixed text ([`EMPTY_UPDATE_MESSAGE`]) and is not assembled from these names.
+/// This list drives the EMPTINESS TEST only. The alternatives such a request is refused with
+/// are the service's own ([`UPDATE_ALTERNATIVES`]) and are not assembled from these names.
 const UPDATABLE_MEMBERS: &[UpdatableMember] = &[
     ("ProvisionedThroughput", |input| {
         input.provisioned_throughput.is_some()
@@ -1197,7 +1197,8 @@ const UPDATABLE_MEMBERS: &[UpdatableMember] = &[
         input.on_demand_throughput.is_some()
     }),
     ("WarmThroughput", |input| input.warm_throughput.is_some()),
-    // `MultiRegionConsistency` is NOT among them, though the sentence above names it: the
+    // `MultiRegionConsistency` is NOT among them, though the sentence below lists it as an
+    // alternative: the
     // member states the consistency the global table a request CREATES will have — "only
     // valid when the request creates a global table with one or more Create actions in
     // ReplicaUpdates" (`crate::state`'s consistency rule) — so it qualifies another member's
@@ -1225,11 +1226,11 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
     UPDATABLE_MEMBERS.iter().any(|(_, named)| named(input))
 }
 
-/// The refusal for a request that names no updatable member: the FIXED sentence the
-/// service serves for that case, listing the members it accepts in the order it lists
-/// them, so the caller can fix the request from the message alone.
+/// The refusal for a request that names no updatable member: the sentence the service
+/// serves for that case, listing the ALTERNATIVES it accepts in the order it lists them,
+/// so the caller can fix the request from the message alone.
 ///
-/// The sentence carries nothing of the request, and its list is the SERVICE's rather
+/// The sentence carries nothing of the request's VALUES, and its list is the SERVICE's rather
 /// than this model's: it names members the model does not declare on this input
 /// (`UpdateStreamEnabled` for the stream specification, `MultiAccountReplicaReady`,
 /// `ReplicaTransitRoleArn`) and leaves out ones it does
@@ -1241,15 +1242,60 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// member ([`UPDATABLE_MEMBERS`] says why): the sentence is the service's own
 /// documentation of the alternatives rather than a rendering of the members this handler
 /// accepts, so the two lists are held apart. Nothing
-/// in the model derives that list, so the sentence is held here as the one text the
+/// in the model derives that list, so the alternatives are held here as the ones the
 /// service states, and the members a request may actually ask a change through stay
 /// [`UPDATABLE_MEMBERS`] — a caller reading the message gets the service's own
 /// documentation of the alternatives, which is what a client matching on it reads from
 /// DynamoDB.
-const EMPTY_UPDATE_MESSAGE: &str = "At least one of ProvisionedThroughput, BillingMode, \
-     UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, \
-     MultiAccountReplicaReady, ReplicaTransitRoleArn, MultiRegionConsistency, \
-     DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required";
+///
+/// WHAT THE REQUEST DECIDES is which alternatives are left: the sentence states the ones
+/// this request did NOT state, because they are the members the caller can still add to make
+/// the call ask for something. A request that stated one of them and nothing else — which
+/// only a member that asks for no change on its own can be, `MultiRegionConsistency` being
+/// the one such member the model declares ([`stated_alternatives`]) — is told about the
+/// others and not about the one it already sent.
+const UPDATE_ALTERNATIVES: &[Alternative] = &[
+    ("ProvisionedThroughput", None),
+    ("BillingMode", None),
+    ("UpdateStreamEnabled", None),
+    ("GlobalSecondaryIndexUpdates", None),
+    ("SSESpecification", None),
+    ("ReplicaUpdates", None),
+    ("MultiAccountReplicaReady", None),
+    ("ReplicaTransitRoleArn", None),
+    (
+        "MultiRegionConsistency",
+        Some(|input| input.multi_region_consistency.is_some()),
+    ),
+    ("DeletionProtectionEnabled", None),
+    ("OnDemandThroughput", None),
+    ("WarmThroughput", None),
+    ("TableClass", None),
+];
+
+/// One alternative the sentence lists: its name, and the test for whether the request STATED
+/// it — `None` for a name no member of this input carries, which no request can state.
+type Alternative = (&'static str, Option<fn(&UpdateTableInput) -> bool>);
+
+/// That sentence for `input`: the alternatives it did not state, joined as the service joins
+/// them (`A, B or C`) ahead of the fixed tail.
+fn empty_update_message(input: &UpdateTableInput) -> String {
+    let left: Vec<&str> = UPDATE_ALTERNATIVES
+        .iter()
+        .filter(|(_, stated)| stated.is_none_or(|stated| !stated(input)))
+        .map(|(name, _)| *name)
+        .collect();
+    format!("At least one of {} is required", stated_alternatives(&left))
+}
+
+/// The alternatives as the sentence lists them: comma-separated, the last joined by `or`.
+fn stated_alternatives(left: &[&str]) -> String {
+    match left.split_last() {
+        Some((last, [])) => (*last).to_string(),
+        Some((last, before)) => format!("{} or {last}", before.join(", ")),
+        None => String::new(),
+    }
+}
 
 /// Whether this request asks DynamoDB for work that OUTLIVES the call, which is the
 /// part of an `UpdateTable` the clock has to finish ("while it's executing, the table
@@ -2234,10 +2280,11 @@ fn resolve_indexes(
                 // read, which is the backfill its description reports until those items
                 // have been processed ([`crate::state::IndexBackfill`]).
                 backfill,
-                // An index added now has only just come into being, so its credit is what
-                // has accrued since ([`crate::state::CapacityBudget::accrued_since`]).
-                read_budget: crate::state::CapacityBudget::accrued_since(now),
-                write_budget: crate::state::CapacityBudget::accrued_since(now),
+                // An index added now has consumed none of its own capacity, so the whole
+                // burst window of it stands behind its first request
+                // ([`crate::state::CapacityBudget::new`]).
+                read_budget: crate::state::CapacityBudget::new(now),
+                write_budget: crate::state::CapacityBudget::new(now),
             });
         }
         if let Some(delete) = &update.delete {

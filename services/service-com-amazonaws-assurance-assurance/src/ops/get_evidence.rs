@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetEvidence
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetEvidence`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetEvidence::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports one version of one evidence item of a project — the version the
+//! request named, or the newest one when it named none — exactly as
+//! [`crate::ops::put_evidence`] stored it. An environment or a project no create minted, an
+//! `evidenceId` the project holds nothing under, and a version that evidence does not hold
+//! are each the modelled `ResourceNotFoundException`. This operation only reports: it writes
+//! nothing, so reading evidence leaves every later caller the same answer.
 //!
 //! ## Shape of an operation
 //!
@@ -173,20 +170,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetEvidence` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetEvidenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetEvidence"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetEvidenceErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let store = state.lock();
+        // Evidence is addressed by an environment, a project and an id, so each is resolved
+        // in turn and the refusal names the one that resolved to nothing.
+        let environment = store.environment(&input.environment_arn).ok_or_else(|| {
+            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        let project = environment.projects.get(&input.project).ok_or_else(|| {
+            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::project_not_found_message(&input.project),
+            })
+        })?;
+        let item = project.evidence.get(&input.evidence_id).ok_or_else(|| {
+            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::evidence::evidence_not_found_message(&input.evidence_id),
+            })
+        })?;
+        // "Specifies the version. Omit to get the latest version" — so a request that named
+        // none is served the newest version, and one that named a version the document does
+        // not hold is answered about that version rather than about the document.
+        let version = item.version(input.evidence_version).ok_or_else(|| {
+            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: match input.evidence_version {
+                    Some(addressed) => crate::state::evidence::evidence_version_not_found_message(
+                        &input.evidence_id,
+                        addressed,
+                    ),
+                    None => crate::state::evidence::evidence_not_found_message(&input.evidence_id),
+                },
+            })
+        })?;
+
+        Ok(GetEvidenceOutput {
+            evidence_id: item.evidence_id.clone(),
+            version: version.version,
+            title: version.title.clone(),
+            description: version.description.clone(),
+            // The evidence was created when its first version was added, and the version read
+            // was last changed when it was added — a version is written once.
+            created_at: Some(item.created_at),
+            updated_at: Some(version.created_at),
+            status: Some(version.status.clone()),
+            checksum: version.checksum.clone(),
+            reference: version.reference.clone(),
+            linked_controls: Some(version.linked_controls.clone()),
+            uploaded_by: Some(version.uploaded_by.clone()),
+            link_mode: Some(version.link_mode.clone()),
+            purpose: Some(item.purpose.clone()),
+            // "This field is absent if no analysis of this version has started": this
+            // emulator classifies no document, so no analysis of any version has started.
+            last_auto_analysis_started_at: None,
+        })
     }
 }

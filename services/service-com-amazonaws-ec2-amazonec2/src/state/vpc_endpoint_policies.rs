@@ -65,6 +65,100 @@ pub fn instance_endpoint_policies<Eng: Send + Sync + 'static>(
     store.instance_endpoint_policies(instance_id, Instant::now())
 }
 
+/// Whether the machine the instance `instance_id` names carries its traffic BEYOND its VPC at
+/// all: whether the route table of the subnet it stands in holds a route to a next hop that
+/// carries traffic out of the network ([`ComAmazonawsEc2Amazonec2State::subnet_carries_beyond_the_vpc`]).
+///
+/// `true` where there is no such control to read: no store on this engine, an instance this store
+/// does not hold, one it can place in no VPC or no subnet, and a subnet whose table this store
+/// does not hold — the same positions [`instance_endpoint_policies`] answers nothing in. Read
+/// ONCE, before anything runs, beside those policies.
+#[must_use]
+pub fn instance_carries_traffic_beyond_its_vpc<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    instance_id: &str,
+) -> bool {
+    let Some(state) = super::service_state(engine) else {
+        return true;
+    };
+    let store = state.lock();
+    store.instance_carries_traffic_beyond_its_vpc(instance_id)
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// Whether the instance `instance_id` names stands in a subnet whose route table carries its
+    /// traffic beyond the VPC ([`instance_carries_traffic_beyond_its_vpc`]).
+    #[must_use]
+    pub fn instance_carries_traffic_beyond_its_vpc(&self, instance_id: &str) -> bool {
+        let Some(instance) = self.instances.get(instance_id) else {
+            return true;
+        };
+        let Some(vpc_id) = self.instance_vpc_id(instance) else {
+            return true;
+        };
+        let Some(subnet_id) = self.instance_subnet_id(instance) else {
+            return true;
+        };
+        let Some(route_table) = self.subnet_route_table(&subnet_id, &vpc_id) else {
+            return true;
+        };
+        self.route_table_carries_beyond_the_vpc(&route_table, Some(&vpc_id))
+    }
+
+    /// Whether the route table `route_table_id` holds a route whose next hop carries traffic OUT
+    /// of the VPC: "to enable access to or from the internet for instances in a subnet, you must
+    /// add a route to the subnet's route table" pointing at an internet gateway, and a private
+    /// subnet reaches the internet through "a NAT device" instead (Amazon VPC User Guide, "Route
+    /// tables" and "Connect to the internet or other networks using NAT devices") — a NAT gateway,
+    /// a NAT instance, or the network interface of one. A transit gateway carries it to a network
+    /// beyond this one, and an egress-only internet gateway carries it outbound over IPv6.
+    ///
+    /// A table whose every route stays inside the network — the `local` route each one comes with,
+    /// a peering connection, the prefix-list route a GATEWAY ENDPOINT adds (that route reaches the
+    /// endpoint, which is what [`Self::instance_endpoint_policies`] answers for) — carries nothing
+    /// beyond it, which is what a PRIVATE subnet is. A route whose target is not reachable
+    /// (`blackhole`) carries nothing either.
+    #[must_use]
+    pub fn route_table_carries_beyond_the_vpc(
+        &self,
+        route_table_id: &str,
+        vpc_id: Option<&str>,
+    ) -> bool {
+        let Some(table) = self.route_tables.get(route_table_id) else {
+            return true;
+        };
+        table
+            .routes
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|route| self.route_carries_beyond_the_vpc(route, vpc_id))
+    }
+
+    /// Whether ONE stored route carries traffic beyond the VPC
+    /// ([`Self::route_table_carries_beyond_the_vpc`] states which next hops do).
+    fn route_carries_beyond_the_vpc(
+        &self,
+        route: &crate::ops::Route,
+        vpc_id: Option<&str>,
+    ) -> bool {
+        // A route whose target is not available carries nothing at all, which is the question
+        // this store already answers for one ([`Self::route_carries_traffic`]).
+        if !self.route_carries_traffic(vpc_id, route) {
+            return false;
+        }
+        // A gateway target carries an internet gateway, a virtual private gateway and a VPC
+        // endpoint alike, so the id is read against the internet-gateway store rather than off its
+        // spelling ([`Self::route_next_hop_is_internet_gateway`]).
+        self.route_next_hop_is_internet_gateway(route)
+            || route.nat_gateway_id.is_some()
+            || route.transit_gateway_id.is_some()
+            || route.egress_only_internet_gateway_id.is_some()
+            || route.instance_id.is_some()
+            || route.network_interface_id.is_some()
+    }
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// The state this service OWES the VPC endpoint `endpoint_id` at `settled`: the state it
     /// holds, or the one a pending move whose instant has already passed moves it to.

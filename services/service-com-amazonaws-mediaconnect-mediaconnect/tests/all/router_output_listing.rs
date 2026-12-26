@@ -1011,7 +1011,7 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         .await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
+        (202, None),
         "DeleteRouterOutput accepts the delete, got {status} {code:?}: {deleting}"
     );
     crate::router_input_restart::make_owed_transitions_due(&emulator);

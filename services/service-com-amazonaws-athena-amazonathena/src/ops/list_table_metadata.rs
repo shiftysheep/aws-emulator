@@ -14,8 +14,11 @@
 //! persisted and projects each one through [`crate::state::to_table_metadata`] — Athena
 //! registers no tables of its own, so a table a client created through Glue is one this
 //! listing reports, and nothing here can drift from the catalog that holds it. A
-//! registered catalog of any other type reads through an external Hive metastore or a
-//! connector function this emulator does not host, which is the METASTORE's answer and so
+//! registered `LAMBDA` catalog names the CONNECTOR FUNCTION its metadata is served by: this
+//! listing invokes that function for the tables the database holds and for each one's
+//! definition, and reports what it described ([`crate::state::federated_metadata`]). A
+//! registered catalog of any other type reads through an external Hive metastore this
+//! emulator does not host, which is the METASTORE's answer and so
 //! `MetadataException`; a `CatalogName` nothing registered is refused with
 //! `InvalidRequestException`. A `DatabaseName` the catalog does not hold is the CATALOG's
 //! answer to the call this listing made to it, so it is reported as the relayed refusal it
@@ -213,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The modelled `@pattern` every `CatalogNameString` carries, which the framework's
         // boundary declares and cannot apply: a value the MODEL excludes names no catalog and
@@ -229,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Catalog is served, a registered catalog whose metastore this emulator does not
         // host is the METASTORE's answer, and a name nothing registered is a problem with
         // the input.
-        let catalog_id = {
+        let source = {
             let Some(state) = crate::state::service_state(&*self.engine) else {
                 return Err(ListTableMetadataErrorModeled::InternalServerException(
                     InternalServerException {
@@ -241,27 +244,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The registry's lock is taken and released here, before the catalog's own
             // store is reached, so no two stores are ever held at once.
             let store = state.lock();
-            let source =
-                crate::state::metadata_source(&store.data_catalogs, &input.catalog_name);
-            match source {
-                crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
-                crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
-                    return Err(metadata_exception(crate::state::metastore_unreachable(
-                        &input.catalog_name,
-                        &catalog_type,
-                    )));
-                }
-                crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
-                    return Err(metadata_exception(crate::state::foreign_glue_catalog(
-                        &input.catalog_name,
-                        &catalog_id,
-                    )));
-                }
-                crate::state::MetadataSource::Unregistered => {
-                    return Err(invalid_request(crate::state::metadata_catalog_not_found(
-                        &input.catalog_name,
-                    )));
-                }
+            crate::state::metadata_source(&store.data_catalogs, &input.catalog_name)
+        };
+        let catalog_id = match source {
+            crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
+            // A catalog whose own parameters name a connector function is served by
+            // INVOKING that function, so the tables this listing reports are the ones it
+            // describes. The page, the pattern and the token stay this listing's own.
+            crate::state::MetadataSource::ConnectorFunction(connector) => {
+                let reader = crate::state::federated_metadata::ConnectorMetadata::new(
+                    &*self.engine,
+                    ctx,
+                    connector,
+                );
+                return connector_listing(&reader, &input).await;
+            }
+            crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
+                return Err(metadata_exception(crate::state::metastore_unreachable(
+                    &input.catalog_name,
+                    &catalog_type,
+                )));
+            }
+            crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
+                return Err(metadata_exception(crate::state::foreign_glue_catalog(
+                    &input.catalog_name,
+                    &catalog_id,
+                )));
+            }
+            crate::state::MetadataSource::Unregistered => {
+                return Err(invalid_request(crate::state::metadata_catalog_not_found(
+                    &input.catalog_name,
+                )));
             }
         };
 
@@ -371,6 +384,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// The listing a CONNECTOR-served catalog answers: the tables the connector lists, narrowed by
+/// this listing's own `Expression` and cut to its own page, each table on THAT page then
+/// described by the connector.
+///
+/// The definitions are read for the page alone, so a database of many tables costs one request
+/// per reported row rather than one per table it holds.
+async fn connector_listing(
+    reader: &crate::state::federated_metadata::ConnectorMetadata,
+    input: &ListTableMetadataInput,
+) -> Result<ListTableMetadataOutput, ListTableMetadataError> {
+    let listed = reader
+        .tables(&input.database_name)
+        .await
+        .map_err(metadata_exception)?;
+    let page = connector_page(input, listed)?;
+    let table_metadata_list = reader
+        .described_tables(&input.database_name, &page.names)
+        .await
+        .map_err(metadata_exception)?;
+    Ok(ListTableMetadataOutput {
+        table_metadata_list: Some(table_metadata_list),
+        next_token: page.next_token,
+    })
+}
+
+/// Which tables one page of a connector-served listing reports, and the token that resumes
+/// after it.
+struct ConnectorPage {
+    /// The table names on the page, in the order they are reported.
+    names: Vec<String>,
+    /// `NextToken`: the last name on the page, where tables matching the request remain after
+    /// it.
+    next_token: Option<String>,
+}
+
+/// The page a CONNECTOR-served catalog's listing answers with: the tables the connector
+/// listed, narrowed by this listing's own `Expression` and cut to its own page.
+///
+/// The pattern, the page size and the token are Athena's own rather than the connector's —
+/// the connector is asked for its whole table list, following its own continuation — so a
+/// connector catalog pages exactly as the Glue Data Catalog's own listing does above, over the
+/// same pattern language and with the same token (the last name on the page). The order those
+/// two share is table-name order, which is what makes a token resolvable at all: a page resumes
+/// at the first name strictly after it whatever order the connector listed its tables in.
+///
+/// `AttributesToGet` narrows nothing here: the parameter "applies only to the Glue Data
+/// Catalog", so for a catalog served by a connector function it selects no properties and the
+/// whole metadata the connector described is reported.
+fn connector_page(
+    input: &ListTableMetadataInput,
+    listed: Vec<String>,
+) -> Result<ConnectorPage, ListTableMetadataError> {
+    let filter = match input.expression.as_deref().filter(|pattern| !pattern.is_empty()) {
+        None => None,
+        Some(pattern) => match glue_state::compile_name_pattern(pattern) {
+            Ok(matcher) => Some(matcher),
+            Err(_) => {
+                return Err(invalid_request(crate::state::malformed_pattern(pattern)));
+            }
+        },
+    };
+    let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+        .unwrap_or(MAX_PAGE_SIZE as usize)
+        .clamp(1, MAX_PAGE_SIZE as usize);
+
+    let mut matching: Vec<String> = listed
+        .into_iter()
+        .filter(|name| filter.as_ref().is_none_or(|matcher| matcher.is_match(name)))
+        .collect();
+    matching.sort();
+
+    let start = match input.next_token.as_deref() {
+        Some(cursor) => matching.partition_point(|name| name.as_str() <= cursor),
+        None => 0,
+    };
+    let end = start.saturating_add(page_size).min(matching.len());
+    let next_token = (end < matching.len())
+        .then(|| matching.get(end.saturating_sub(1)).cloned())
+        .flatten();
+
+    Ok(ConnectorPage {
+        names: matching.drain(start..end).collect(),
+        next_token,
+    })
 }
 
 /// The operation's own client error (HTTP 400) for a request Athena itself refuses:

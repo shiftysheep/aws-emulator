@@ -1,26 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Where the `AccessDenied` message of an `AssumeRole` refused for want of a MULTI-FACTOR
-//! challenge ENDS: at the pointer to the authorization detail of the decision that refused it.
+//! challenge ENDS: at the pointer to the authorization detail of the decision that refused it,
+//! for the callers the account holds a device for, and at the sentence itself for the rest.
 //!
 //! RULE: an assume refused because the trust policy's grant of the action to the calling
 //! principal is narrowed by a `Condition` over one of the credential's multi-factor claims —
-//! whether a challenge validated it, how long ago it did — while the request answers NO value
-//! for those claims closes its sentence with AWS's pointer at that decision's authorization
-//! detail: `. Go to <the console address of the authorization details> for complete details, or
-//! call the GetRequestAuthorizationDetails API with the following authorization id:
-//! <authorization id>`. The claim "is present in the request context only when the principal
-//! uses temporary credentials" (AWS General Reference, *Global condition context keys*), so for
-//! a long-term access key presenting no challenge such a clause can never hold and no grant
-//! about the action is in force for that credential at all. The clause is fixed text apart from
-//! the id, which is minted per refused request and named twice, once in the console address and
-//! once as the id to read the detail back with — and the pointer is BACKED: the id resolves,
-//! through the very API the sentence names, to the record of this decision.
+//! whether a challenge validated it, how long ago it did — while the request answers NO value for
+//! those claims closes its sentence with AWS's pointer at that decision's authorization detail
+//! `. Go to <the console address of the authorization details> for complete details, or call the
+//! GetRequestAuthorizationDetails API with the following authorization id: <authorization id>`
+//! ONLY where the account holds a multi-factor device enrolled for that principal; a principal
+//! the account holds no device for is left the one sentence naming the principal, the action and
+//! the role.
 //!
-//! A credential that ANSWERS the claim is the other side of the line: another request of that
+//! Both halves follow the same fact about the claim: it "is present in the request context only
+//! when the principal uses temporary credentials" (AWS General Reference, *Global condition
+//! context keys*), so a long-term access key answers nothing for it. Where the account holds that
+//! principal a device, the trust document and the enrolment are both already in place and the
+//! SAME credential, presenting that device's one-time pass code, is admitted — the control at the
+//! end of this suite proves it — so what refused this request is a decision about this request,
+//! and the clause hands over the id to read it by, named twice, once in the console address and
+//! once as the id the API takes. Where the account holds the principal no device, no request that
+//! credential could make answers the claim: the refusal names an enrolment the account has yet to
+//! perform rather than a decision to read, and stops at its sentence.
+//!
+//! The pointer, where it is handed out, is BACKED: the id resolves, through the very API the
+//! sentence names, to the record of this decision.
+//!
+//! A credential that ANSWERS the claim is the other side of the line too: another request of that
 //! credential satisfies the clause, so its refusal states the sentence alone, exactly as every
-//! other refusal of an assume does (`tests/all/assume_role_denial_authorization_details.rs` is
-//! the table for those).
+//! other refusal of an assume does (`tests/all/assume_role_denial_authorization_details.rs` is the
+//! table for those).
 //!
 //! No trait of the model governs the text of an `AccessDenied` — `AssumeRole` models only
 //! `ExpiredTokenException`, `InvalidContextAssertionException`, `MalformedPolicyDocumentException`,
@@ -29,27 +40,32 @@
 //! decided per refusal class.
 //!
 //! The rows differ along what the rule generalises over: WHICH multi-factor claim the clause
-//! compares and under WHICH operator (a boolean either way, a presence test, a numeric
-//! comparison of the age), WHICH action of the mint the narrowed grant is about (the assume
-//! itself, the separate grant of carrying session tags), and WHICH credential signs the refused
-//! request (a long-term access key, which answers no value for the claim, and a role session,
-//! which answers it).
+//! compares and under WHICH operator (a boolean either way, a presence test, a numeric comparison
+//! of the age), WHICH action of the mint the narrowed grant is about (the assume itself, the
+//! separate grant of carrying session tags), and WHICH credential signs the refused request (the
+//! long-term key of a user the account holds a device for, the long-term key of a user it holds
+//! none for, the account's own published credential, which it holds no user record of at all, and
+//! a role session, which answers the claim).
 //!
 //! Three crates have to agree for any of it to hold — this service decides the assume, the
-//! identity service holds the role and its trust policy, and the authorization-details service
-//! serves the record — so they are mounted on one shared engine, as the router mounts them.
+//! identity service holds the role, its trust policy and the enrolled devices, and the
+//! authorization-details service serves the record — so they are mounted on one shared engine, as
+//! the router mounts them.
+
+use std::time::SystemTime;
 
 use super::assume_role_denial_detail_resolves::{
     authorization_details, emulator_with_authorization_details,
 };
+use super::mfa_challenged_mints::{current_step, given_enabled_device, pass_code};
 use super::sts_sessions::{
     authorization_id, call, element, emulator_account, iam_fixture, member,
     AUTHORIZATION_DETAILS_API, AUTHORIZATION_DETAILS_CONSOLE,
 };
 
-/// The access key id the fixtures and the long-term-key rows are signed with: the account's own
-/// published credential, which names no session here and so carries no value for a multi-factor
-/// claim at all.
+/// The access key id the fixtures are signed with, and the one the account-credential rows
+/// present: the account's own published credential, which the identity service holds no user
+/// record of — so no device is, or can be, enrolled for it.
 const ACCOUNT_KEY: &str = "AKIDEMULATORMFAPOINT1";
 
 /// The session name every assume of this suite carries.
@@ -58,6 +74,14 @@ const SESSION_NAME: &str = "mfa-pointer-probe";
 /// The role a session-signed row assumes FROM: one this account's own principals may assume
 /// with no clause at all, so the credential that row signs with is a session of it.
 const CALLER_ROLE: &str = "MfaPointerCaller";
+
+/// The IAM user the account holds a multi-factor device for, and the one it holds none for: the
+/// two sides of the line this suite draws.
+const ENROLLED_USER: &str = "MfaPointerEnrolled";
+const UNENROLLED_USER: &str = "MfaPointerUnenrolled";
+
+/// The virtual MFA device enrolled for [`ENROLLED_USER`].
+const ENROLLED_DEVICE: &str = "mfa-pointer-device";
 
 /// The two actions a mint has to be allowed to perform here: the assume itself, and the separate
 /// grant of carrying session tags ("an administrator must grant you the permissions necessary to
@@ -82,8 +106,16 @@ const AUTHORIZATION_ID_ALPHABET: &str = "0123456789abcdefghijklmnopqrstuvwxyz";
 /// Which credential signs a row's refused assume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Signer {
-    /// The account's own long-term access key, which answers no value for a multi-factor claim.
-    LongTermKey,
+    /// The long-term access key of an IAM user the account holds an enrolled device for: it
+    /// answers no value for a multi-factor claim, and a request of it that presents the device's
+    /// pass code is admitted.
+    EnrolledUserKey,
+    /// The long-term access key of an IAM user the account holds NO device for: no request it
+    /// could make answers the claim.
+    UnenrolledUserKey,
+    /// The account's own published credential, which the account holds no user record of and so
+    /// holds no device for either.
+    AccountCredential,
     /// A session of a role minted with no challenge, which answers the claim with `false`.
     RoleSession,
 }
@@ -153,18 +185,25 @@ fn trust(root: &str, narrowed: &str, condition: &str) -> String {
     ])
 }
 
+/// The clause demanding a multi-factor challenge, which the rows on both sides of the line are
+/// refused by.
+fn challenge_demanded() -> String {
+    r#"{"Bool":{"aws:MultiFactorAuthPresent":"true"}}"#.to_string()
+}
+
 /// The rows the rule runs over.
 fn rows() -> Vec<Row> {
     vec![
-        // The recorded class: the grant of the assume admits this caller only `when` a
-        // multi-factor challenge backs the request, and a long-term access key presenting none
-        // answers nothing for that claim.
+        // The recorded class that DOES point at its detail: the grant admits this caller only
+        // `when` a multi-factor challenge backs the request, the long-term key presents none —
+        // and the account holds that user a device, so the same key presenting its pass code
+        // would have been admitted.
         Row {
-            case: "the assume demanded of a challenge the long-term key does not present",
-            condition: r#"{"Bool":{"aws:MultiFactorAuthPresent":"true"}}"#.to_string(),
+            case: "the assume demanded of a challenge the enrolled user's key does not present",
+            condition: challenge_demanded(),
             narrowed: ASSUME,
             extra: Vec::new(),
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The same boolean demanding the claim answer `false`: a credential carrying no value
@@ -174,7 +213,7 @@ fn rows() -> Vec<Row> {
             condition: r#"{"Bool":{"aws:MultiFactorAuthPresent":"false"}}"#.to_string(),
             narrowed: ASSUME,
             extra: Vec::new(),
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The PRESENCE test, which demands the claim be in the request context at all.
@@ -183,7 +222,7 @@ fn rows() -> Vec<Row> {
             condition: r#"{"Null":{"aws:MultiFactorAuthPresent":"false"}}"#.to_string(),
             narrowed: ASSUME,
             extra: Vec::new(),
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The OTHER multi-factor claim, compared numerically: how long ago the challenge
@@ -194,22 +233,67 @@ fn rows() -> Vec<Row> {
             condition: r#"{"NumericLessThan":{"aws:MultiFactorAuthAge":"3600"}}"#.to_string(),
             narrowed: ASSUME,
             extra: Vec::new(),
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The separate grant of CARRYING SESSION TAGS under the same demand: the assume itself
         // is admitted and the refusal is the tagging grant's, so the pointer closes a refusal
         // naming whichever action of the mint the clause put out of reach.
         Row {
-            case: "the tagging grant demanded of a challenge the long-term key does not present",
-            condition: r#"{"Bool":{"aws:MultiFactorAuthPresent":"true"}}"#.to_string(),
+            case: "the tagging grant demanded of a challenge the enrolled user's key does not \
+                   present",
+            condition: challenge_demanded(),
             narrowed: TAG_SESSION,
             extra: vec![
                 ("Tags.member.1.Key", TAG_KEY.to_string()),
                 ("Tags.member.1.Value", TAG_VALUE.to_string()),
             ],
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::PointsAtItsDetail(TAG_SESSION),
+        },
+        // THE LINE ITSELF: the identical clause, the identical class of credential, refused to a
+        // user the account holds NO device for. No request that key could make answers the
+        // claim, so the refusal names an enrolment to perform rather than a decision to read.
+        Row {
+            case: "the same demand of a user the account holds no device for",
+            condition: challenge_demanded(),
+            narrowed: ASSUME,
+            extra: Vec::new(),
+            signer: Signer::UnenrolledUserKey,
+            expect: Expect::SentenceAlone(ASSUME),
+        },
+        // ... the same, over the other multi-factor claim, so the line is drawn by the enrolment
+        // and not by which claim the clause compares.
+        Row {
+            case: "the age window against a user the account holds no device for",
+            condition: r#"{"NumericLessThan":{"aws:MultiFactorAuthAge":"3600"}}"#.to_string(),
+            narrowed: ASSUME,
+            extra: Vec::new(),
+            signer: Signer::UnenrolledUserKey,
+            expect: Expect::SentenceAlone(ASSUME),
+        },
+        // ... and the same for the credential the account PUBLISHES, which it holds no user
+        // record of at all, so there is no enrolment of its own to read.
+        Row {
+            case: "the same demand of the account's own published credential",
+            condition: challenge_demanded(),
+            narrowed: ASSUME,
+            extra: Vec::new(),
+            signer: Signer::AccountCredential,
+            expect: Expect::SentenceAlone(ASSUME),
+        },
+        // ... and the tagging grant on that same side of the line, so the action a refusal names
+        // does not move it either.
+        Row {
+            case: "the tagging grant demanded of a user the account holds no device for",
+            condition: challenge_demanded(),
+            narrowed: TAG_SESSION,
+            extra: vec![
+                ("Tags.member.1.Key", TAG_KEY.to_string()),
+                ("Tags.member.1.Value", TAG_VALUE.to_string()),
+            ],
+            signer: Signer::UnenrolledUserKey,
+            expect: Expect::SentenceAlone(TAG_SESSION),
         },
         // THE OTHER SIDE OF THE LINE: the identical clause refused to a credential that ANSWERS
         // the claim — a role session minted with no challenge, which answers it `false`. Another
@@ -217,7 +301,7 @@ fn rows() -> Vec<Row> {
         // clause, so this refusal states the sentence alone.
         Row {
             case: "the same demand of a session that answers the claim",
-            condition: r#"{"Bool":{"aws:MultiFactorAuthPresent":"true"}}"#.to_string(),
+            condition: challenge_demanded(),
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::RoleSession,
@@ -233,7 +317,7 @@ fn rows() -> Vec<Row> {
             ),
             narrowed: ASSUME,
             extra: vec![("ExternalId", PRESENTED_EXTERNAL_ID.to_string())],
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::SentenceAlone(ASSUME),
         },
         // The control: the same claim demanded ABSENT, which the long-term key satisfies by
@@ -244,10 +328,37 @@ fn rows() -> Vec<Row> {
             condition: r#"{"Null":{"aws:MultiFactorAuthPresent":"true"}}"#.to_string(),
             narrowed: ASSUME,
             extra: Vec::new(),
-            signer: Signer::LongTermKey,
+            signer: Signer::EnrolledUserKey,
             expect: Expect::Minted,
         },
     ]
+}
+
+/// The IAM user `user_name` and its own long-term access key, both through the identity
+/// service's own operations: the key id a row signs with, and the ARN its refusals name.
+async fn given_user_with_a_key(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    user_name: &str,
+) -> (String, String) {
+    let case = "the users these assumes are signed as";
+    let created = iam_fixture(
+        router,
+        ACCOUNT_KEY,
+        case,
+        "CreateUser",
+        &[("UserName", user_name.to_string())],
+    )
+    .await;
+    let user_arn = member(case, &created, "Arn");
+    let key = iam_fixture(
+        router,
+        ACCOUNT_KEY,
+        case,
+        "CreateAccessKey",
+        &[("UserName", user_name.to_string())],
+    )
+    .await;
+    (member(case, &key, "AccessKeyId"), user_arn)
 }
 
 /// RULE: see the module docs.
@@ -258,14 +369,21 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
 
-    // The caller the long-term-key rows are refused as, read back from this emulator rather than
-    // written down here.
+    // The caller the account-credential rows are refused as, read back from this emulator rather
+    // than written down here.
     let (status, identity) = call(&router, ACCOUNT_KEY, "GetCallerIdentity", &[]).await;
     assert_eq!(
         status, 200,
         "case {setup:?}: GetCallerIdentity must answer, got {status}: {identity}"
     );
-    let key_arn = member(setup, &identity, "Arn");
+    let account_arn = member(setup, &identity, "Arn");
+
+    // The two IAM users, and the device the account holds for ONE of them — enrolled through the
+    // identity service's own operations, so the enrolment the decision reads is the one that
+    // account really holds.
+    let (enrolled_key, enrolled_arn) = given_user_with_a_key(&router, ENROLLED_USER).await;
+    let (unenrolled_key, unenrolled_arn) = given_user_with_a_key(&router, UNENROLLED_USER).await;
+    let (serial_number, seed) = given_enabled_device(&router, ENROLLED_USER, ENROLLED_DEVICE).await;
 
     // The session a row signs with: a session of a role this account may assume outright, minted
     // with no challenge, so it answers the multi-factor claim with `false`.
@@ -302,6 +420,7 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
     let session_arn = member(setup, &body, "Arn");
 
     let mut handed_out: Vec<String> = Vec::new();
+    let mut demanded_role: Option<String> = None;
     for (index, row) in rows().into_iter().enumerate() {
         let role_name = format!("MfaPointer{index}");
         let created = iam_fixture(
@@ -319,8 +438,18 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
         )
         .await;
         let role_arn = member(row.case, &created, "Arn");
+        if row.signer == Signer::EnrolledUserKey
+            && row.narrowed == ASSUME
+            && row.condition == challenge_demanded()
+        {
+            // The role the closing control assumes with a live pass code: the very document the
+            // first row was refused on.
+            demanded_role = Some(role_arn.clone());
+        }
         let (signing_key, principal) = match row.signer {
-            Signer::LongTermKey => (ACCOUNT_KEY, key_arn.as_str()),
+            Signer::EnrolledUserKey => (enrolled_key.as_str(), enrolled_arn.as_str()),
+            Signer::UnenrolledUserKey => (unenrolled_key.as_str(), unenrolled_arn.as_str()),
+            Signer::AccountCredential => (ACCOUNT_KEY, account_arn.as_str()),
             Signer::RoleSession => (session_key.as_str(), session_arn.as_str()),
         };
 
@@ -424,5 +553,35 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
         distinct.len(),
         handed_out.len(),
         "expected each refusal to name its own authorization id, got {handed_out:?}"
+    );
+
+    // The control the first row's reading rests on: the SAME key, against the SAME document,
+    // presenting the pass code of the device the account holds for that user, is admitted — so
+    // the grant that refusal could not find was within that credential's reach, which is what
+    // separates it from the user holding no device at all.
+    let case = "the enrolled user's key presenting its device's pass code";
+    let role_arn = demanded_role.expect("a row demanded a challenge of the enrolled user's key");
+    let (status, body) = call(
+        &router,
+        &enrolled_key,
+        "AssumeRole",
+        &[
+            ("RoleArn", role_arn),
+            ("RoleSessionName", SESSION_NAME.to_string()),
+            ("SerialNumber", serial_number),
+            (
+                "TokenCode",
+                pass_code(&seed, current_step(SystemTime::now())),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the satisfied challenge must admit the assume, got {status}: {body}"
+    );
+    assert!(
+        element(&body, "AccessKeyId").is_some_and(|key| !key.is_empty()),
+        "case {case:?}: an admitted assume must mint a credential, got {body}"
     );
 }

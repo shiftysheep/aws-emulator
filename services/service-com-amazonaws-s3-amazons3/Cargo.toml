@@ -184,6 +184,15 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # time step (RFC 6238) over the base32 seed the create answered with. `hmac` and `sha1` are
 # already dependencies above; this is what the test needs beside them.
 data-encoding = "2"
+# Reads the Apache Avro Object Container Files a table bucket's storage serves — the manifest
+# list of a table's snapshot and the manifests it names — so the chain-walk suite takes each
+# next address out of the bytes the previous read answered, by the format's own
+# implementation rather than by a reader written here.
+apache-avro = { version = "0.17", default-features = false }
+# And reads the Apache Parquet data objects those manifests name, so the rows a committed
+# table holds are read back by the format's own implementation. Only the pure-Rust Snappy
+# codec is enabled, as the service that writes those objects enables.
+parquet = { version = "60.2", default-features = false, features = ["snap"] }
 
 [lints]
 workspace = true

@@ -523,8 +523,10 @@ fn property_value(spec: &sqs::AttributeSpec, value: &str) -> Value {
 /// calls take, and the tag set the queue is to carry, each read off the model's properties.
 struct DesiredModel {
     /// The queue's attributes, as the owning service takes them: one entry per attribute
-    /// property the model carried, holding that value's text.
-    supplied: HashMap<String, String>,
+    /// property the model carried, holding that value's text, in the order the model wrote them
+    /// — part of what decides which of several faulty ones that service refuses the model for
+    /// ([`sqs::validate_attributes`]).
+    supplied: sqs::AttributeMap,
     /// The tag set the queue is to carry.
     tags: BTreeMap<String, String>,
 }
@@ -544,7 +546,7 @@ impl DesiredModel {
             )));
         };
         let mut desired = Self {
-            supplied: HashMap::new(),
+            supplied: sqs::AttributeMap::new(),
             tags: BTreeMap::new(),
         };
         for (property, value) in model {

@@ -23,8 +23,7 @@
 //!    assessment not existing — in the service's one fixed sentence.
 //! 3. A page size the listing does not serve is answered from the REQUEST alone:
 //!    `ListAssessmentFindings` states the interval its member declares before
-//!    anything the request names is resolved, and serves the zero that names no page
-//!    at all as though no page size had been bound.
+//!    anything the request names is resolved.
 //! 4. A storage mode is judged FIRST: `UpdateStorage` sets one storage mode, so a
 //!    request naming another is refused on that member before the cluster it
 //!    addresses is resolved.
@@ -36,8 +35,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::ops::types::LIST_ASSESSMENT_FINDINGS_INPUT_SCHEMA;
 use service_com_amazonaws_kafka_kafka::state::{
     cluster_not_found_message, page_size_range_message, submitted_page_size,
-    update_storage_mode_violation, ASSESSED_CLUSTER_NOT_FOUND_MESSAGE,
-    INVALID_TARGET_INSTANCE_TYPE_MESSAGE, RESOURCE_NOT_FOUND_MESSAGE, UPDATED_STORAGE_MODE,
+    update_storage_mode_violation, PageSizeAdmission, SubmittedPageSize,
+    ASSESSED_CLUSTER_NOT_FOUND_MESSAGE, INVALID_TARGET_INSTANCE_TYPE_MESSAGE,
+    RESOURCE_NOT_FOUND_MESSAGE, UPDATED_STORAGE_MODE,
 };
 
 use crate::kafka_harness::{
@@ -329,17 +329,14 @@ async fn an_absence_is_stated_in_the_words_of_the_surface_that_refused() {
 /// declares for every value bound to that member that is not a page size within it —
 /// one past either bound, and text that is no page size at all — naming that member,
 /// and states it before anything the request names is resolved, so the answer is the
-/// same whether or not the cluster and the assessment the URI addresses exist. The
-/// one value outside that interval it does not refuse is ZERO, which names no page at
-/// all and is served as though the request had bound no page size, so such a request
-/// is answered about the resource it names. An absence names the resource the
-/// findings were asked for.
+/// same whether or not the cluster and the assessment the URI addresses exist. An
+/// absence names the resource the findings were asked for.
 ///
 /// The rows differ along what the request bound as its page size (past each bound, far
 /// past the maximum, past the member's own type, text that is no page size, nothing at
 /// all, zero, each published bound and a size between them) and which of the two
 /// resources the URI addresses is missing. The interval itself comes from the member's
-/// model, through the one rule the handler judges it by.
+/// model, through the one rule the service reads a page size by.
 #[tokio::test]
 async fn a_findings_page_size_is_answered_from_the_request_alone() {
     let emulator = Emulator::new();
@@ -385,15 +382,15 @@ async fn a_findings_page_size_is_answered_from_the_request_alone() {
     // The sentence the member's declared interval states, read through the same rule
     // the handler judges a page size by, so no bound is spelled in this suite.
     let stated = page_size_range_message("1", "500");
-    let refused_sizes = ["501", "100000", "2147483648", "-1", "abc", ""];
+    let refused_sizes = ["501", "100000", "2147483648", "-1", "0", "abc", ""];
     for page_size in refused_sizes {
         assert_eq!(
             submitted_page_size(
                 Some(&format!("maxResults={page_size}")),
                 LIST_ASSESSMENT_FINDINGS_INPUT_SCHEMA,
-            )
-            .refusal(),
-            Some(stated.as_str()),
+                PageSizeAdmission::TheStatedInterval,
+            ),
+            SubmittedPageSize::Refused(stated.clone()),
             "case maxResults={page_size}: the interval stated must be the one the member declares"
         );
     }
@@ -426,31 +423,6 @@ async fn a_findings_page_size_is_answered_from_the_request_alone() {
                 refused.body
             );
         }
-    }
-
-    // ZERO names no page at all: the request is served as though it had bound no page
-    // size, so what it reads is the resource it names.
-    assert_eq!(
-        submitted_page_size(Some("maxResults=0"), LIST_ASSESSMENT_FINDINGS_INPUT_SCHEMA).refusal(),
-        None,
-        "zero must not be a page size this listing refuses"
-    );
-    for (case, cluster, assessment_ref, expected) in [
-        (
-            "no cluster",
-            absent_cluster.clone(),
-            assessment_arn(&absent_cluster),
-            404,
-        ),
-        ("no assessment", held.clone(), absent_assessment.clone(), 404),
-        ("both resources held", held.clone(), assessment.clone(), 200),
-    ] {
-        let answered = list_findings(&emulator, &cluster, &assessment_ref, "?maxResults=0").await;
-        assert_eq!(
-            answered.status, expected,
-            "case maxResults=0 with {case}: expected {expected}, got {} {}",
-            answered.status, answered.body
-        );
     }
 
     // A page size the listing DOES serve leaves the absence to be reported: the

@@ -134,6 +134,12 @@ pub(crate) async fn create_feature_group(
     .await
 }
 
+/// The event time the rows below write, in epoch seconds — the spelling a `Fractional`
+/// event-time feature takes ("Fractional: EventTime feature values must be a Unix timestamp
+/// in seconds", `EventTimeFeatureName`), which is the type [`create_feature_group`] declares
+/// that feature with.
+const EVENT_TIME_SECS: &str = "1767225600";
+
 /// One `FeatureValue` with a scalar value.
 pub(crate) fn feature(name: &str, value: &str) -> Value {
     json!({ "FeatureName": name, "ValueAsString": value })
@@ -222,7 +228,7 @@ async fn the_data_plane_serves_the_feature_groups_the_control_plane_created_and_
             "PUT",
             &format!("/FeatureGroup/{group}"),
             &[],
-            Some(json!({ "Record": record("R1", "2026-01-01T00:00:00Z", "original") })),
+            Some(json!({ "Record": record("R1", EVENT_TIME_SECS, "original") })),
         )
         .await;
         if write_accepted {

@@ -228,8 +228,8 @@ async fn a_report_naming_a_container_the_task_does_not_hold_names_it_and_the_tas
         json!({
             "family": BRIDGE_FAMILY,
             "containerDefinitions": [
-                container(FIRST_CONTAINER, IMAGE),
-                container(SECOND_CONTAINER, IMAGE),
+                waiting_container(FIRST_CONTAINER),
+                waiting_container(SECOND_CONTAINER),
             ],
         }),
         case,
@@ -244,6 +244,25 @@ async fn a_report_naming_a_container_the_task_does_not_hold_names_it_and_the_tas
     .await;
     let task_arn = string(&list(&placed, "tasks", case)[0], "taskArn", case);
     let task_id = task_id_of(&task_arn).to_string();
+
+    // The start of a placed task is a transition the CLOCK owes, so the rows below wait for
+    // the task to have reached the stage it settles at — its containers performing the wait
+    // their program is, which outlasts this suite — before weighing what a refused report
+    // left. A footprint read while a start was still owed would differ from the next read
+    // because the clock moved the task, not because the refusal did.
+    poll_until(
+        case,
+        "every container of the placed task to be RUNNING",
+        || describe_task(&router, &task_arn, case),
+        |task| {
+            let containers = list(task, "containers", case);
+            !containers.is_empty()
+                && containers
+                    .iter()
+                    .all(|container| container["lastStatus"] == json!("RUNNING"))
+        },
+    )
+    .await;
 
     for carrier in carriers {
         for (name_case, container_name) in names {

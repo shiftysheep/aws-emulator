@@ -12,9 +12,9 @@
 //!
 //! 1. A delete is ACCEPTED when it is served, from every status the set can
 //!    be in when the delete arrives (settled in use, settled unused, and the
-//!    transitional status a create opens): the read of the id it deleted reports the
-//!    deletion — `DELETE_PENDING` while it runs, then the terminal `DELETED` the clock
-//!    owes — and every later read agrees on that terminal status.
+//!    transitional status a create opens): the set is GONE from the read surface from
+//!    that instant, so the read of the id it deleted is the service's absence and every
+//!    later read agrees.
 //! 2. An id that resolves to no record is refused under the class this service answers
 //!    that condition with — HTTP 404 `ResourceNotFoundException`, a modelled shape of
 //!    the SERVICE, named in the body's `__type`, its `type` member and the
@@ -31,12 +31,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, error_code, error_shape, new_router, Router};
-use crate::set_delete_terminality::ENTITY_SET_DELETION_STATUSES;
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     BAD_REQUEST_EXCEPTION, ENTITY_SET_NOT_FOUND_MESSAGE, RESOURCE_NOT_FOUND_EXCEPTION,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_INACTIVE,
+    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -212,10 +212,9 @@ impl Family {
     /// record has been evicted — and answer that id: a value a create really minted,
     /// for which this detector now holds no record at all.
     ///
-    /// One delete does not reach that absence: it RETAINS the record so the read can
-    /// report the deletion. What reaches it is the bounded retention
-    /// ([`DELETED_ENTITY_SETS_RETAINED`]), which drops the oldest deleted record once a
-    /// later delete takes the retention past its limit.
+    /// A single delete already takes the set off the READ surface; the churn drives the
+    /// record out of the store as well ([`DELETED_ENTITY_SETS_RETAINED`]), so the id
+    /// this answers resolves to nothing anywhere.
     async fn evicted_id(&self, router: &Router, detector_id: &str, case: &str) -> String {
         let mut first: Option<String> = None;
         for index in 0..=DELETED_ENTITY_SETS_RETAINED {
@@ -244,12 +243,11 @@ impl Family {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1: the delete is accepted, and its own read reports the deletion through
-// to the terminal status.
+// Rule 1: the delete is accepted, and its own read is the absence from then on.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_delete_is_accepted_and_its_read_reports_the_deletion() {
+async fn a_delete_is_accepted_and_its_read_reports_the_absence() {
     for family in &FAMILIES {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
@@ -278,26 +276,15 @@ async fn a_delete_is_accepted_and_its_read_reports_the_deletion() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The deletion is REPORTED: the read straight after the delete carries one
-            // of the deletion statuses, the clock settles it on the terminal one, and
-            // every later read agrees.
-            let straight_after = family.read(&router, &detector_id, &set_id, case).await;
-            let reported = straight_after["status"].as_str().unwrap_or_default();
-            assert!(
-                ENTITY_SET_DELETION_STATUSES.contains(&reported),
-                "case {case:?}: the read straight after the delete must report one of \
-                 {ENTITY_SET_DELETION_STATUSES:?}, got {reported:?} {straight_after:?}"
-            );
-            family
-                .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_DELETED, case)
-                .await;
-            for attempt in 1..=2 {
-                let body = family.read(&router, &detector_id, &set_id, case).await;
-                assert_eq!(
-                    body["status"].as_str().unwrap_or_default(),
-                    ENTITY_SET_DELETED,
-                    "case {case:?}: read {attempt} must agree on the terminal status, got \
-                     {body:?}"
+            // The deletion is IMMEDIATE on the read surface: the read straight after
+            // the delete is the service's absence, and every later read agrees.
+            for attempt in 1..=3 {
+                let (status, body) = family.get(&router, &detector_id, &set_id).await;
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
                 );
             }
         }

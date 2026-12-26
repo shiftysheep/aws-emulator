@@ -752,21 +752,6 @@ async fn create_domain_name(emulator: &MultiServiceRouter, domain: &str) {
     );
 }
 
-/// Create one stage of `api_id`, the stage a routing rule's action invokes.
-async fn create_stage(emulator: &MultiServiceRouter, api_id: &str, stage_name: &str) {
-    let (status, body) = call(
-        emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/stages"),
-        Some(json!({ "stageName": stage_name })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding stage {stage_name:?}: expected 201 from CreateStage, got {status} {body}"
-    );
-}
-
 /// One row of the routing-rule condition table: the `Conditions` list a writer is sent,
 /// and the `Priority` it asks for.
 struct ConditionRow {
@@ -791,11 +776,17 @@ fn listed_rules(body: &Value) -> Vec<Value> {
 /// the requirement and not to one operation.
 #[tokio::test]
 async fn a_routing_rule_condition_naming_no_single_match_clause_is_refused_with_one_sentence() {
-    let emulator = emulator();
+    let emulator = crate::api_lifecycle::emulator_with_rest_apis();
     let domain = "conditions.example.com";
     create_domain_name(&emulator, domain).await;
-    let api_id = create_api(&emulator, "the routed api", "routing-rule-text", "HTTP").await;
-    create_stage(&emulator, &api_id, ROUTING_RULE_STAGE).await;
+    // A matched request is routed to a REST api alone, so the api the rule's action names is one
+    // of API Gateway's other control plane's.
+    let api_id = crate::api_lifecycle::routing_rule_target_api(
+        &emulator,
+        "routing-rule-text",
+        &[ROUTING_RULE_STAGE],
+    )
+    .await;
 
     let action = json!({ "invokeApi": { "apiId": api_id, "stage": ROUTING_RULE_STAGE } });
     let base_paths = json!({ "matchBasePaths": { "anyOf": ["orders"] } });

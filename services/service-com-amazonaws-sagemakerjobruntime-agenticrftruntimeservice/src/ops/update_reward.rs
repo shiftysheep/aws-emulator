@@ -81,7 +81,11 @@
 //! ([`crate::state::TrajectoryStatus::admits`]). A trajectory `CompleteRollout` has not
 //! sealed, one sealed `failed`, and one already in `reward_received` are all refused with
 //! the one sentence a transition the current status does not admit is worded with
-//! ([`crate::state::transition_message`]).
+//! ([`crate::state::transition_message`]), carried in the modelled 409
+//! `ConflictException`: such a submission is well formed and what it disagrees with is the
+//! current state of the trajectory it names, which is the class every refusal by the
+//! trajectory's own status is answered through
+//! ([`crate::state::admit_lifecycle_transition`]).
 //!
 //! A RETRY of the submission that recorded the scores is not such a transition at all: the
 //! operation is `@idempotent` and binds `ClientToken`, "a unique, case-sensitive identifier
@@ -94,9 +98,11 @@
 //! refused with the lifecycle's sentence.
 //! Unlike the `failed` mark of `CompleteRollout`, this operation only SCORES a trajectory,
 //! so a pair this emulator holds no trajectory under names nothing to score and is reported
-//! absent for the account ([`crate::state::MissingTrajectory::Refuse`]). Nothing in this
-//! lifecycle answers the modelled `ConflictException`: the 409 this operation's error set
-//! declares is unreachable.
+//! absent for the account ([`crate::state::MissingTrajectory::Refuse`]). What the submission
+//! itself carries is this operation's own to check and is answered as a request this service
+//! will not accept (`EMPTY_REWARDS_MESSAGE`, `reward_count_message`): the 400 states what is
+//! wrong with the request's parameters, where the 409 above states what is wrong with the
+//! resource's state.
 //!
 //! How the call ADDRESSES the job is settled before any of that, by the one reading of an
 //! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
@@ -154,6 +160,14 @@ impl From<UpdateRewardErrorModeled> for UpdateRewardError {
 /// This operation's own modelled 400 `ValidationException`.
 fn validation(message: String) -> UpdateRewardError {
     UpdateRewardErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// This operation's own modelled 409 `ConflictException`, which is how it reports a reward
+/// submission the trajectory's current status does not admit
+/// ([`crate::state::admit_lifecycle_transition`] decides that the refusal belongs to this
+/// class, for both rollout-lifecycle operations at once).
+fn conflict(message: String) -> UpdateRewardError {
+    UpdateRewardErrorModeled::ConflictException(ConflictException { message }).into()
 }
 
 /// This operation's own modelled 402 `ServiceQuotaExceededException`, which is how it
@@ -301,13 +315,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Ok(UpdateRewardOutput {});
                 }
 
-                if !trajectory.status.admits(target) {
-                    return Err(validation(crate::state::transition_message(
-                        &input.trajectory_id,
-                        target,
-                        trajectory.status,
-                    )));
-                }
+                // Refused by the trajectory's own status rather than by anything the
+                // submission carries, so it is answered through the class the shared
+                // admission puts that refusal in, with the sentence the lifecycle words a
+                // transition it does not admit with.
+                let current = trajectory.status;
+                crate::state::admit_lifecycle_transition(current, target, || {
+                    crate::state::transition_message(&input.trajectory_id, target, current)
+                })
+                .map_err(|refused| conflict(refused.into_message()))?;
 
                 // "Provide one reward value per turn in the trajectory": the submission
                 // carries one score per captured turn or it cannot be attributed to the

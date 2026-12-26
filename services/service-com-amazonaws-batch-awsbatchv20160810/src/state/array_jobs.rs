@@ -282,6 +282,12 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 continue;
             };
             if at > now {
+                // The children have already decided what the parent becomes, but the instant
+                // they decided it at is still ahead of this pass. That is a transition the
+                // CLOCK owes, so it is recorded as one — the parent is never placed, so this
+                // due instant is the only thing that will wake the clock for it — and the
+                // parent keeps the status it has until that instant arrives.
+                self.set_job_due(&id, Some(at));
                 continue;
             }
             let cancelled = self
@@ -307,7 +313,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// `PENDING` from the instant the FIRST child left `SUBMITTED`, the terminal pair from
     /// the instant the LAST child ended, and `SUBMITTED` reported as no change at all while
     /// every child is still there.
-    fn array_parent_status(&self, id: &str) -> Option<(&'static str, i64)> {
+    pub(super) fn array_parent_status(&self, id: &str) -> Option<(&'static str, i64)> {
         let children = self.array_children(id);
         if children.is_empty() {
             return None;
@@ -332,6 +338,54 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             return Some((if succeeded { JOB_SUCCEEDED } else { JOB_FAILED }, ended_at));
         }
         left_submitted.map(|at| (JOB_PENDING, at))
+    }
+
+    /// Owe the array PARENT of the child `id` the look its children have just made due, so the
+    /// clock itself writes the status they add up to.
+    ///
+    /// An array parent's status is what its children add up to and nothing else
+    /// ([`ComAmazonawsBatchAwsbatchv20160810State::advance_array_parents`]): it runs no
+    /// container, it is never placed, and so nothing ever puts the parent record on the due
+    /// index of its own accord. A child that MOVED has therefore moved its parent's status with
+    /// it, and that move is one this service's clock owes — "AWS Batch sends job state change
+    /// events to EventBridge" is the polling-free way to watch a job, so a parent whose terminal
+    /// status only the next caller would materialise is a parent a client watching the event
+    /// stream never sees finish, and one a client polls is a job waiting on a status no clock of
+    /// this service is going to write.
+    ///
+    /// Called from every move of a child — the statuses the clock materialises
+    /// (`State::set_job_status`) and the terminal ones every route writes (`State::finish_job`).
+    /// What is owed is read off the CHILDREN's own records ([`Self::array_parent_status`])
+    /// rather than from the move that led here, so the instant the parent then reports does not
+    /// depend on when the clock looked; a move that leaves the parent reporting exactly what it
+    /// already reports owes nothing at all, so an array's children cost the clock one look where
+    /// they change what the parent says and none where they do not.
+    ///
+    /// Costs one reading of the array's own children, which its `size` bounds.
+    pub(super) fn owe_array_parent_a_look(&mut self, id: &str) {
+        let Some(parent_id) = self.jobs.get(id).and_then(|job| job.array_parent_id.clone()) else {
+            return;
+        };
+        let Some(current) = self
+            .jobs
+            .get(&parent_id)
+            .map(|parent| parent.status.clone())
+            .filter(|status| !is_terminal_status(status))
+        else {
+            return;
+        };
+        let Some((_, at)) = self
+            .array_parent_status(&parent_id)
+            .filter(|(implied, _)| *implied != current)
+        else {
+            return;
+        };
+        let owed = self
+            .jobs
+            .get(&parent_id)
+            .and_then(|parent| parent.next_phase_due_at)
+            .map_or(at, |already| already.min(at));
+        self.set_job_due(&parent_id, Some(owed));
     }
 
     /// The ids of the children this store holds for the array parent `id`, in index order,
@@ -461,6 +515,131 @@ mod tests {
                 released.status_since, owed,
                 "case {case:?}: expected the release at {owed}, the instant it stopped waiting, \
                  got {released:?}"
+            );
+        }
+    }
+
+    /// One row of the parent table: the outcomes an array's children ended with, and the status
+    /// the parent they add up to is therefore owed.
+    struct ParentRow {
+        case: &'static str,
+        /// The terminal status of each child, in index order.
+        children: &'static [&'static str],
+        /// The status the parent is owed once they have all ended.
+        parent: &'static str,
+    }
+
+    /// The rows differ along what the rule generalises over: how many children the array has and
+    /// which of them succeeded — all of them, none of them, and a mixture — because what the rule
+    /// says is that the parent is owed the status its children add up to WHATEVER that status is.
+    const PARENT_ROWS: &[ParentRow] = &[
+        ParentRow {
+            case: "two children that both succeeded",
+            children: &[JOB_SUCCEEDED, JOB_SUCCEEDED],
+            parent: JOB_SUCCEEDED,
+        },
+        ParentRow {
+            case: "three children of which the last failed",
+            children: &[JOB_SUCCEEDED, JOB_SUCCEEDED, JOB_FAILED],
+            parent: JOB_FAILED,
+        },
+        ParentRow {
+            case: "four children that all failed",
+            children: &[JOB_FAILED, JOB_FAILED, JOB_FAILED, JOB_FAILED],
+            parent: JOB_FAILED,
+        },
+        ParentRow {
+            case: "eight children of which one failed in the middle",
+            children: &[
+                JOB_SUCCEEDED,
+                JOB_SUCCEEDED,
+                JOB_SUCCEEDED,
+                JOB_FAILED,
+                JOB_SUCCEEDED,
+                JOB_SUCCEEDED,
+                JOB_SUCCEEDED,
+                JOB_SUCCEEDED,
+            ],
+            parent: JOB_FAILED,
+        },
+    ];
+
+    /// When the children of the rows above end, relative to the instant the array was submitted.
+    const CHILD_ENDED_AFTER_MILLIS: i64 = 4_000;
+
+    /// RULE: an array parent's status is what its children add up to, so a child that reaches a
+    /// terminal status has MOVED its parent — and that move is one this service's CLOCK owes:
+    /// the parent runs no container and is never placed, so unless the store records that a look
+    /// is owed, the status an array reaches when its last child ends is left to whoever happens
+    /// to call next. A client watching the array — by polling it, or through the event stream
+    /// AWS Batch publishes a job's moves to — would then never learn that it finished.
+    #[test]
+    fn the_clock_owes_an_array_parent_the_status_its_children_add_up_to() {
+        for row in PARENT_ROWS {
+            let case = row.case;
+            let submitted_at = 1_000;
+            let ended_at = submitted_at + CHILD_ENDED_AFTER_MILLIS;
+            let size = i32::try_from(row.children.len()).unwrap_or_default();
+            let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
+            let mut parent = job("array", JOB_SUBMITTED, submitted_at);
+            parent.array_size = Some(size);
+            store
+                .insert_job(parent)
+                .unwrap_or_else(|message| panic!("case {case:?}: {message}"));
+            for (index, status) in row.children.iter().enumerate() {
+                let index = i32::try_from(index).unwrap_or_default();
+                let mut child = job(
+                    &array_child_job_id("array", index),
+                    JOB_RUNNING,
+                    submitted_at,
+                );
+                child.array_index = Some(index);
+                child.array_parent_id = Some("array".to_string());
+                child.started_at = Some(submitted_at);
+                store
+                    .insert_job(child)
+                    .unwrap_or_else(|message| panic!("case {case:?}: {message}"));
+                // The child ENDS, exactly as every route into a terminal status ends one.
+                store.finish_job(
+                    &array_child_job_id("array", index),
+                    status,
+                    None,
+                    ended_at,
+                );
+            }
+
+            // What the store owes is read BEFORE anything is materialised: the parent's own move
+            // has to be one the clock knows about, because nothing else is going to wake it.
+            let owed = store.next_owed_due_at();
+            assert_eq!(
+                owed,
+                Some(ended_at),
+                "case {case:?}: expected the clock to owe the parent a look at {ended_at}, the \
+                 instant its last child ended, got {owed:?}"
+            );
+
+            // And one pass of that clock settles it on what the children add up to.
+            store.materialize_due(ended_at);
+            let settled = store
+                .jobs
+                .get("array")
+                .unwrap_or_else(|| panic!("case {case:?}: the store holds the parent"));
+            assert_eq!(
+                settled.status, row.parent,
+                "case {case:?}: expected the parent to report {}, got {settled:?}",
+                row.parent
+            );
+            assert_eq!(
+                settled.ended_at,
+                Some(ended_at),
+                "case {case:?}: expected the parent to end at the instant its last child did, \
+                 {ended_at}, got {settled:?}"
+            );
+            // Nothing of the array is owed any more: every record it holds is terminal.
+            let left = store.next_owed_due_at();
+            assert_eq!(
+                left, None,
+                "case {case:?}: a settled array owes the clock nothing more, got {left:?}"
             );
         }
     }

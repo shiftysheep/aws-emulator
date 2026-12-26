@@ -157,7 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_failure());
         };
 
-        let now = crate::state::now();
         let store = state.lock();
         let Some(app) = store.app(&input.app_name) else {
             return Err(not_found(crate::state::app_not_found_message(
@@ -177,9 +176,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             app_name: app.app_name.clone(),
             identity_provider_name: provider.identity_provider_name.clone(),
             identity_provider_config: provider.reported_config(),
-            status: provider.reported_status(now),
-            // "The reason for the status": a configuration that is applying or in force
-            // has none, as the write that stored it reported.
+            status: provider.reported_status(),
+            // "The reason for the status": a configuration in force has none, as the write
+            // that stored it reported.
             status_reason: None,
             created_at: crate::state::wire_timestamp(provider.created_at),
             updated_at: crate::state::wire_timestamp(provider.updated_at),

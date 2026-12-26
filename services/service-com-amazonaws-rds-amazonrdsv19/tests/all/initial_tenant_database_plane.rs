@@ -375,8 +375,12 @@ async fn a_multi_tenant_instance_reports_the_initial_tenant_database_it_was_crea
         );
         assert_eq!(
             text(&tenant, "TenantDatabaseARN"),
-            format!("arn:aws:rds:{REGION}:000000000000:tenant-database:{resource_id}"),
-            "case {case:?}: the ARN names the tenant database by its own resource id: {tenant}"
+            format!(
+                "arn:aws:rds:{REGION}:000000000000:tenant-database:{}",
+                resource_id.to_ascii_lowercase()
+            ),
+            "case {case:?}: the ARN names the tenant database by its own resource id, \
+             case-folded as Amazon RDS writes the segment: {tenant}"
         );
         assert!(
             optional_text(&tenant, "TenantDatabaseCreateTime").is_some(),

@@ -31,7 +31,7 @@ use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, hold_pending_validations, request_certificate,
     router_with_engine, ACCOUNT, REGION,
 };
-use crate::certificate_revocation::{mark_exported, revocable_request};
+use crate::certificate_revocation::{issued_certificate, mark_exported, revocable_request};
 use crate::certificate_validation_state_machine::{make_validation_due_now, PRIVATE_CA_ARN};
 
 /// How many callers race one another in the concurrency rows: more than one, so the
@@ -82,12 +82,13 @@ async fn certificates_outside_the_issued_set(
     engine: &Arc<engine::InMemoryEngine>,
 ) -> Vec<(&'static str, String, &'static str)> {
     // Issued, exported, then revoked: a certificate that WAS issued and is not any more.
-    let revoked = request_certificate(
+    // Created FIRST, so the proof its public request waits on is granted to it alone.
+    let revoked = issued_certificate(
         router,
+        engine,
         &revocable_request("revoked.renew-target.probe-domain.com", &[]),
     )
     .await;
-    make_validation_due_now(engine);
     mark_exported(engine, &revoked);
     let (status, response) = call(
         router,
@@ -233,10 +234,15 @@ async fn an_issued_certificate_is_judged_on_its_renewal_eligibility() {
         }),
     )
     .await;
-    // An exported private certificate: the one ACM renews on request.
+    // An exported PRIVATE certificate: the one ACM renews on request ("only exported
+    // private certificates can be renewed with the RenewCertificate command",
+    // `CertificateDetail$RenewalEligibility` doc).
     let eligible = request_certificate(
         &router,
-        &revocable_request("eligible.renew-target.probe-domain.com", &[]),
+        &json!({
+            "DomainName": "eligible.renew-target.probe-domain.com",
+            "CertificateAuthorityArn": PRIVATE_CA_ARN,
+        }),
     )
     .await;
     make_validation_due_now(&engine);

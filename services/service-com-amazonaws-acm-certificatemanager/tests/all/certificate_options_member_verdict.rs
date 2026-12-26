@@ -153,14 +153,13 @@ fn not_issued_fixtures() -> Vec<NotIssued<'static>> {
         },
         NotIssued {
             case: "a certificate whose revocation is recorded",
-            body: json!({
-                "DomainName": "member-revoked.probe-domain.net",
-                "ValidationMethod": "DNS",
-                "CertificateAuthorityArn": PRIVATE_CA_ARN,
-            }),
+            body: crate::certificate_revocation::revocable_request(
+                "member-revoked.probe-domain.net",
+                &[],
+            ),
             fixture: Fixture::Revoked,
             status: "REVOKED",
-            export_in_force: "DISABLED",
+            export_in_force: "ENABLED",
         },
     ]
 }
@@ -234,7 +233,7 @@ async fn certificate_in_status(fixture: &NotIssued<'_>) -> (MultiServiceRouter, 
         Fixture::HeldPending => hold_pending_validations(&engine),
         Fixture::Settled => make_validation_due_now(&engine),
         Fixture::Revoked => {
-            make_validation_due_now(&engine);
+            crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &arn);
             mark_exported(&engine, &arn);
             let (status, response) = call(
                 &router,

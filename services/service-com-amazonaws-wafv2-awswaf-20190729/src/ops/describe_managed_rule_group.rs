@@ -251,9 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // described; one its vendor has retired is the modelled
         // `WAFExpiredManagedRuleGroupVersionException`, which is what tells a
         // version-pinning caller to roll forward to a version still offered; and a
-        // name no version of the group ever carried is nothing WAF can describe, so
-        // it is refused with the modelled `WAFInvalidParameterException` naming the
-        // managed rule group and carrying the rejected version. A request naming
+        // name no version of the group ever carried names a version of the group that
+        // does not exist, which is the modelled `WAFNonexistentItemException` — the
+        // same refusal any other reference this service resolves to nothing earns, and
+        // the one a caller keys its roll-forward on, told apart from the expiry
+        // refusal by the class rather than by a sentence. A request naming
         // none describes the vendor's default, and a group its vendor offers no
         // version of reports no version rather than a refusal naming nothing.
         let version_name = match input.version_name.as_deref() {
@@ -276,14 +278,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 crate::state::ManagedVersionState::Unknown => {
                     return Err(
-                        DescribeManagedRuleGroupErrorModeled::WAFInvalidParameterException(
-                            crate::state::invalid_parameter_exception(
-                                crate::state::FIELD_MANAGED_RULE_SET,
-                                requested,
-                                "the version must be one the vendor offers for this managed \
-                                 rule group, as ListAvailableManagedRuleGroupVersions reports \
-                                 them",
-                            ),
+                        DescribeManagedRuleGroupErrorModeled::WAFNonexistentItemException(
+                            crate::state::nonexistent_item_exception(),
                         )
                         .into(),
                     );

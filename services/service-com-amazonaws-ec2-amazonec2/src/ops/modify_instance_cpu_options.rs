@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyInstanceCpuOptions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyInstanceCpuOptions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyInstanceCpuOptions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +142,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyInstanceCpuOptions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyInstanceCpuOptionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyInstanceCpuOptions"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{self, InstanceStateName};
+
+        // "The ID of the instance to update" (`InstanceId`) names an instance of the Region
+        // the request was signed for: EC2 is reached through a regional endpoint, so an id
+        // naming an instance of another Region names no instance here. The store is reached
+        // through the engine held on `self`.
+        let region = state::request_region(ctx.parts());
+
+        // "By default, all vCPUs for the instance type are active when you launch an instance.
+        // When you configure the number of active vCPUs for the instance …": every member but
+        // the id and the dry run IS the configuration, so a request carrying none asks for
+        // nothing and is told which parameters carry one rather than answered with an untouched
+        // instance.
+        if input.core_count.is_none()
+            && input.threads_per_core.is_none()
+            && input.nested_virtualization.is_none()
+        {
+            return Err(state::missing_parameter(
+                "The request must contain at least one of the parameters CoreCount, \
+                 ThreadsPerCore and NestedVirtualization",
+            ));
+        }
+
+        // "Indicates whether to enable or disable nested virtualization for the instance"
+        // (`NestedVirtualization`), resolved against the catalog of its own modelled enum
+        // through the one reader every handler that takes a word of this record uses — so what
+        // reaches the store is a catalog member rather than the request's own text. The
+        // modelled enum constraint already refuses any other spelling before this handler runs;
+        // this is the same belt-and-braces reading the modify of the other launch-chosen option
+        // sets keeps.
+        let nested_virtualization = state::requested_word(
+            "NestedVirtualization",
+            input.nested_virtualization.as_deref(),
+            NESTED_VIRTUALIZATION_SPECIFICATION_VALUES,
+        )?;
+
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // Which state an instance is in is a fact of where the clock stands, so every move it
+        // already owed is materialised before one is read: the refusal below is answered from
+        // the state the same instant's `DescribeInstances` reports.
+        store.materialize_due_transitions();
+
+        // The instance the call is OF, resolved through the one reading of those two refusals
+        // this crate has: malformed before not-found. The front door makes the SAME resolution
+        // ahead of a refusal the request has already earned for a rule the model declares
+        // (`crate::service::resolution_order`), so the two cannot word it differently.
+        let instance = state::require_instance_record(&store, &region, &input.instance_id)?;
+        let instance_state = instance.state;
+        // The id and the type are read back off the record the lookup resolved, so what the
+        // counts are judged against and what the answer reports are the stored instance's
+        // rather than the request's text.
+        let instance_id = instance.instance_id.clone();
+        let instance_type = instance.instance_type.clone();
+
+        // "The instance must be in a Stopped state before you make changes"
+        // (`ModifyInstanceCpuOptions`): the active vCPUs are chosen for the instance when it is
+        // placed on hardware, so an instance that is not stopped has no reconfiguration this
+        // call can make. It is refused in the class the sibling modify of a launch-chosen option
+        // set answers for the same cause, NAMING THE STATE this operation does admit —
+        // `InvalidState`, "The instance '<id>' is not in an allowed state: stopped"
+        // ([`Scaffolded::instance_state_not_allowed`]) — which is the sentence the documented
+        // rule states, with the one state it names taken from that sentence rather than from any
+        // one request.
+        if instance_state != InstanceStateName::Stopped {
+            return Err(Scaffolded::instance_state_not_allowed(
+                &instance_id,
+                InstanceStateName::Stopped.as_str(),
+            ));
+        }
+
+        // "The number of active vCPUs equals the number of threads per CPU core multiplied by
+        // the number of cores", so the two counts are one topology: they are read through the
+        // crate's ONE reader of a requested CPU topology, which requires the pair together and
+        // refuses a count the instance type cannot be configured with
+        // (`VCpuInfo$ValidCores`, `VCpuInfo$ValidThreadsPerCore`) — so a launch and a
+        // modification cannot disagree about which topologies a type offers.
+        let (core_count, threads_per_core) = state::requested_cpu_topology(
+            Some(&instance_type),
+            Some(&CpuOptionsRequest {
+                core_count: input.core_count,
+                threads_per_core: input.threads_per_core,
+                amd_sev_snp: None,
+                nested_virtualization: None,
+            }),
+        )?;
+
+        // DryRun sits after every refusal above and before the one write: "if you have the
+        // required permissions, the error response is DryRunOperation" (`DryRun`), so a request
+        // that would have been refused is refused with that reason instead, and one that would
+        // have succeeded leaves the instance's options exactly where they were.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        let Some(instance) = store.instances.get_mut(&instance_id) else {
+            return Err(Scaffolded::invalid_instance_id_not_found(&instance_id));
+        };
+        // Only what the request configured moves: a member it left out leaves the instance on
+        // the setting it already had, which for a count it never named is its type's own.
+        if let Some(core_count) = core_count {
+            instance.detail.cpu_core_count = Some(core_count);
+        }
+        if let Some(threads_per_core) = threads_per_core {
+            instance.detail.cpu_threads_per_core = Some(threads_per_core);
+        }
+        if let Some(nested_virtualization) = nested_virtualization {
+            instance.detail.nested_virtualization = Some(nested_virtualization);
+        }
+
+        // The answer is the instance's CPU options as the store now holds them, read through
+        // the ONE projection of them this crate has ([`state::InstanceDetail::cpu_options`]) —
+        // the very member `DescribeInstances` reports — so this answer and a describe made a
+        // moment later cannot disagree about one instance.
+        let reported = instance.detail.cpu_options(&instance.instance_type);
+        Ok(ModifyInstanceCpuOptionsOutput {
+            instance_id: Some(instance_id),
+            core_count: reported.as_ref().and_then(|options| options.core_count),
+            threads_per_core: reported
+                .as_ref()
+                .and_then(|options| options.threads_per_core),
+            nested_virtualization: reported
+                .and_then(|options| options.nested_virtualization),
+        })
     }
 }

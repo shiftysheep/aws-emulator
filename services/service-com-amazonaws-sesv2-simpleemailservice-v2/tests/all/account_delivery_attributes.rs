@@ -11,10 +11,12 @@
 //! resource the write addresses — `PutAccountDeliveryAttributes` replaces the account's,
 //! `PutConfigurationSetDeliveryOptions` and `CreateConfigurationSet` replace one
 //! configuration set's — so the read of that resource reports the mode last written to
-//! it (a configuration set no mode was written for reporting the `ACCOUNT` mode its own
-//! documentation names for the absence of one), the two resources' modes are independent of
-//! each other, a read changes neither, and a value outside the member's own modelled value
-//! set is refused with `BadRequestException`, leaving the stored mode as it was.
+//! it (a configuration set no mode was written for overriding none of the account's delivery
+//! behaviour, and so reporting that behaviour: the defaulted mode alone), the two resources'
+//! modes are
+//! independent of each other, a read changes neither, and a value outside the member's own
+//! modelled value set is refused with `BadRequestException`, leaving the stored mode as it
+//! was.
 //!
 //! The tables span what the rule generalises over: every value of each of the two value
 //! sets (the account's `AccountSharedPoolDeliveryMode` and the set's wider
@@ -29,7 +31,7 @@ use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::{
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::SHARED_POOL_DELIVERY_MODE_GLOBAL;
 
-use crate::configuration_sets::{Reply, Ses, DEFAULTED_SHARED_POOL_DELIVERY_MODE};
+use crate::configuration_sets::{reported_delivery_options, Reply, Ses};
 
 /// `PutAccountDeliveryAttributes`'s route, from the operation's HTTP binding
 /// (`smithy_query(query="operation",operation="PutAccountDeliveryAttributes")`:
@@ -234,9 +236,10 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let before = ses.get_set(&alone).await.member("DeliveryOptions");
         assert_eq!(
             before,
-            json!({"SharedPoolDeliveryMode": DEFAULTED_SHARED_POOL_DELIVERY_MODE}),
-            "case {alone:?}: a set nobody configured delivery for must report the mode it is \
-             delivered under and nothing else, got {before:?}"
+            reported_delivery_options(json!({})),
+            "case {alone:?}: a set nobody configured delivery for overrides none of the \
+             account's delivery behaviour, so it must report that behaviour, got \
+             {before:?}"
         );
         let written = put_set_delivery(&ses, &alone, json!({"SharedPoolDeliveryMode": mode})).await;
         assert_eq!(
@@ -308,7 +311,7 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
 
         // A later write states no member at all, which resets the members an earlier
         // write stored — the mode included — leaving the set configured with no delivery
-        // options, which is a read reporting it delivered under the account's own mode.
+        // options, which is a read reporting the account's delivery behaviour.
         let cleared = put_set_delivery(&ses, &created, json!({})).await;
         assert_eq!(
             cleared.status,
@@ -320,7 +323,7 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let reported = ses.get_set(&created).await.member("DeliveryOptions");
         assert_eq!(
             reported,
-            json!({"SharedPoolDeliveryMode": DEFAULTED_SHARED_POOL_DELIVERY_MODE}),
+            reported_delivery_options(json!({})),
             "case {created:?}: expected a write carrying no members to leave the set with no \
              delivery options of its own, got {reported:?}"
         );

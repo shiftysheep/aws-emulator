@@ -55,11 +55,11 @@
 //! role this
 //! service cannot assume ([`crate::state::service_execution_role_is_unassumable`]) is
 //! refused with the modelled `ValidationException` leaving no channel behind. That resolution
-//! follows the EXISTENCE of the resources the request NAMES ([`missing_source_stream`]): a
-//! create naming a source stream this account and region hold nothing for is refused for that
-//! missing resource whatever the role beside it names, because the resource the caller could
-//! not address is what it has to fix, and a role this service cannot take on refuses a create
-//! whose named resources all resolve.
+//! comes BEFORE the EXISTENCE of the resources the request NAMES ([`missing_source_stream`]):
+//! a channel whose role this service could never take on delivers nothing whatever its source
+//! stream turns out to be, so the role is what the caller is told to repair, and a create
+//! whose role resolves is then refused for a source stream this account and region hold
+//! nothing for.
 //!
 //! The `EncryptionConfiguration` is judged SYNCHRONOUSLY, before any channel state is
 //! written: a channel delivers under its `ServiceExecutionRoleARN`, so the key policy KMS
@@ -608,8 +608,8 @@ fn channel_streams(
 /// The source stream `input` names that this account and region hold NOTHING for, if any.
 ///
 /// The EXISTENCE half of what a create says about its sources, asked on its own because it is
-/// decided BEFORE the authorities the create would act under are resolved at all and before
-/// the destination's own required-member rules, while the STATE those streams are in is decided
+/// decided AFTER the authorities the create would act under are resolved and before the
+/// destination's own required-member rules, while the STATE those streams are in is decided
 /// after ([`channel_streams`], which resolves them again for the write and states the same
 /// refusal for a stream nothing holds).
 fn missing_source_stream(
@@ -663,6 +663,28 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         crate::state::tag_map_key_refusal(crate::state::TAGS_MEMBER_PATH, tags)
     }) {
         return Err(validation(stated));
+    }
+    // And a resource of this service carries at most [`crate::state::MAX_CHANNEL_TAGS`] tags —
+    // the per-resource ceiling every tagged resource of this service is held to, narrower than
+    // the `TagMap` `@length` of 1..200 the boundary walk enforces — so the ceiling is applied
+    // here, in the one sentence this service states it in
+    // ([`crate::state::tag_ceiling_message`]), naming the channel the tags were to be assigned
+    // to by the ARN this create would have minted for it and the account it lives under. Taken
+    // before any channel is stored, so a refused create leaves none behind. The CHANNEL surface
+    // states a refused request of its own as the modelled `ValidationException`, which is the
+    // error its tag-key refusal above carries too.
+    if input
+        .tags
+        .as_ref()
+        .is_some_and(|tags| tags.len() > crate::state::MAX_CHANNEL_TAGS)
+    {
+        return Err(validation(crate::state::tag_ceiling_message(
+            &crate::state::channel_arn(
+                region,
+                &crate::state::channel_id(region, &input.channel_name, now),
+            ),
+            crate::state::MAX_CHANNEL_TAGS,
+        )));
     }
     if let Some(refusal) = input
         .encryption_configuration
@@ -831,34 +853,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
-        // The SOURCE streams the channel is asked to read are resolved — for EXISTENCE —
-        // before any authority the channel would act under is: a create that names a stream
-        // this account and region hold nothing for is refused for the resource it could not
-        // resolve, which is the fault the caller has to fix before anything about an identity
-        // or a key decides the create. The STATE a stream it does hold is in is judged after
-        // (the write below). A list that does not name the cardinality the service admits is
-        // the request's own fault and is refused for that by the write, so the scan is made
-        // only for a list that does. The guard is taken and released here, because none is
-        // held across it.
-        let missing = {
-            let store = state.lock();
-            (input.stream_configuration_list.len() == crate::state::CHANNEL_LIST_CARDINALITY)
-                .then(|| missing_source_stream(&store, &region, now, &input))
-                .flatten()
-        };
-        if let Some(stream_arn) = missing {
-            audit(&akid, &region, "refused");
-            return Err(not_found(crate::state::stream_not_found_message(
-                &stream_arn,
-            )));
-        }
-
         // The IAM half of the create, judged before anything is written and outside the
         // store's lock (no guard is held across an await): a channel delivers AS its
         // `ServiceExecutionRoleARN`, so the identity the channel would run under is settled
-        // once the resources it names have been resolved and before any of them is touched
+        // BEFORE the resources the request names are resolved at all
         // ([`crate::state::service_execution_role_is_unassumable`], which refuses only what
-        // IAM ANSWERED).
+        // IAM ANSWERED). A channel the service could never assume its role for delivers
+        // nothing whatever its source stream turns out to be, so that is what the caller is
+        // told to repair.
         if crate::state::service_execution_role_is_unassumable(
             ctx,
             &region,
@@ -902,6 +904,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::ROLE_NOT_AUTHORIZED_FOR_KEY_MESSAGE.to_string(),
                 ));
             }
+        }
+
+        // The SOURCE streams the channel is asked to read are resolved — for EXISTENCE —
+        // once the authorities above have been settled: a create that names a stream this
+        // account and region hold nothing for is refused for the resource it could not
+        // resolve, so a caller whose role the channel could be created under learns which
+        // resource it failed to address. The STATE a stream it does hold is in is judged
+        // after (the write below). A list that does not name the cardinality the service
+        // admits is the request's own fault and is refused for that by the write, so the
+        // scan is made only for a list that does. The guard is taken and released here,
+        // because none is held across it.
+        let missing = {
+            let store = state.lock();
+            (input.stream_configuration_list.len() == crate::state::CHANNEL_LIST_CARDINALITY)
+                .then(|| missing_source_stream(&store, &region, now, &input))
+                .flatten()
+        };
+        if let Some(stream_arn) = missing {
+            audit(&akid, &region, "refused");
+            return Err(not_found(crate::state::stream_not_found_message(
+                &stream_arn,
+            )));
         }
 
         let created = create_channel(&mut state.lock(), &*self.engine, &region, now, &input);

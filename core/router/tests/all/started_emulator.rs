@@ -160,57 +160,17 @@ impl Started {
     /// has the signature cover the value it stated.
     pub(crate) fn signed(
         &self,
-        mut request: http::Request<Vec<u8>>,
+        request: http::Request<Vec<u8>>,
         signing_name: &str,
         region: &str,
     ) -> http::Request<Vec<u8>> {
-        use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-        use aws_sigv4::sign::v4::SigningParams;
-
-        let identity = aws_credential_types::Credentials::new(
+        crate::sigv4_request_signing::signed_request(
+            request,
+            signing_name,
+            region,
             &self.key,
             &self.secret,
-            None,
-            None,
-            "the published key pair",
         )
-        .into();
-        let params = SigningParams::builder()
-            .identity(&identity)
-            .region(region)
-            .name(signing_name)
-            .time(std::time::SystemTime::now())
-            .settings(SigningSettings::default())
-            .build()
-            .expect("signing parameters")
-            .into();
-        let (method, uri) = (request.method().to_string(), request.uri().to_string());
-        let headers: Vec<(String, String)> = request
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        let declared = headers
-            .iter()
-            .find(|(name, _)| name == "x-amz-content-sha256")
-            .map(|(_, value)| value.clone());
-        let borrowed = headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        let bytes = SignableBody::Bytes(request.body());
-        let body = declared.map_or(bytes, SignableBody::Precomputed);
-        let signable =
-            SignableRequest::new(&method, &uri, borrowed, body).expect("the request is signable");
-        let (instructions, _) = sign(signable, &params)
-            .expect("the request signs")
-            .into_parts();
-        instructions.apply_to_request_http1x(&mut request);
-        request
     }
 }
 

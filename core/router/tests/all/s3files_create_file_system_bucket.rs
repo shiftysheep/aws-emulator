@@ -17,9 +17,9 @@
 //! This suite needs TWO services on one engine — s3files reaches S3 through the
 //! in-process callback, so a single-service router has no S3 to ask and the bucket a row
 //! names has to be creatable — which is why it lives here rather than in either
-//! service's own crate, exactly as `scheduler_execution_role.rs` does for Scheduler and
-//! IAM. The s3files crate's own suite pins the other half: with no S3 to ask, the create
-//! is admitted rather than refused on an assumption.
+//! service's own crate, exactly as `cloudcontrol_lakeformation_grant_listing.rs` does for
+//! Cloud Control and Lake Formation. The s3files crate's own suite pins the other half:
+//! with no S3 to ask, the create is admitted rather than refused on an assumption.
 //!
 //! The rows span what the rule generalises over: whether the bucket was ever created,
 //! the bucket name's length (S3 documents 3..=63 characters) and form (hyphens, dots,

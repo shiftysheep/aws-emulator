@@ -52,34 +52,34 @@ const AFTER_RUN_SETTLES: Duration = Duration::from_millis(900);
 
 /// What a dispatched request answered: the HTTP status, the wire error code (empty on
 /// success) and the body as it arrived.
-struct Answer {
-    status: u16,
-    error: String,
-    body: bytes::Bytes,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) error: String,
+    pub(crate) body: bytes::Bytes,
 }
 
 impl Answer {
     /// The response body as JSON, or `Value::Null` when it is not JSON at all.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
-    fn member(&self, name: &str) -> Value {
+    pub(crate) fn member(&self, name: &str) -> Value {
         self.json().get(name).cloned().unwrap_or(Value::Null)
     }
 
-    fn string(&self, name: &str) -> String {
+    pub(crate) fn string(&self, name: &str) -> String {
         self.member(name).as_str().unwrap_or_default().to_string()
     }
 }
 
 /// AppFlow and Amazon S3 on one shared engine.
-struct Emulator {
-    router: MultiServiceRouter,
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -95,7 +95,7 @@ impl Emulator {
     }
 
     /// One request to the service `service` signs as, with `body` as its own bytes.
-    async fn signed(&self, service: &str, method: &str, path: &str, body: &[u8]) -> Answer {
+    pub(crate) async fn signed(&self, service: &str, method: &str, path: &str, body: &[u8]) -> Answer {
         let request = http::Request::builder()
             .method(method)
             .uri(format!("https://{HOST}{path}"))
@@ -133,7 +133,7 @@ impl Emulator {
     }
 
     /// One AppFlow operation, by the URI its `@http` trait binds it to.
-    async fn appflow(&self, path: &str, body: &Value) -> Answer {
+    pub(crate) async fn appflow(&self, path: &str, body: &Value) -> Answer {
         self.signed(
             "appflow",
             "POST",
@@ -148,7 +148,7 @@ impl Emulator {
     /// The create names NO `LocationConstraint`: the unspecified constraint stands for
     /// us-east-1, the Region this harness signs for, and S3 refuses a create that names
     /// it explicitly.
-    async fn create_bucket(&self, bucket: &str) {
+    pub(crate) async fn create_bucket(&self, bucket: &str) {
         let answer = self
             .signed("s3", "PUT", &format!("/{bucket}"), b"")
             .await;
@@ -162,7 +162,7 @@ impl Emulator {
 
     /// `PUT /<bucket>?policy` — Amazon S3's `PutBucketPolicy`, which answers 204 with no
     /// body.
-    async fn put_bucket_policy(&self, bucket: &str, policy: &Value) {
+    pub(crate) async fn put_bucket_policy(&self, bucket: &str, policy: &Value) {
         let answer = self
             .signed(
                 "s3",
@@ -180,7 +180,7 @@ impl Emulator {
     }
 
     /// `PUT /<bucket>/<key>` — Amazon S3's `PutObject`.
-    async fn put_object(&self, bucket: &str, key: &str, body: &str) {
+    pub(crate) async fn put_object(&self, bucket: &str, key: &str, body: &str) {
         let answer = self
             .signed("s3", "PUT", &format!("/{bucket}/{key}"), body.as_bytes())
             .await;
@@ -193,7 +193,7 @@ impl Emulator {
     }
 
     /// `GET /<bucket>/<key>` — Amazon S3's `GetObject`.
-    async fn object(&self, bucket: &str, key: &str) -> Answer {
+    pub(crate) async fn object(&self, bucket: &str, key: &str) -> Answer {
         self.signed("s3", "GET", &format!("/{bucket}/{key}"), b"").await
     }
 
@@ -246,7 +246,7 @@ impl Emulator {
 }
 
 /// An Amazon S3 source naming a bucket and the prefix the flow's files sit under.
-fn s3_source_at(bucket: &str, prefix: &str, input_file_type: Option<&str>) -> Value {
+pub(crate) fn s3_source_at(bucket: &str, prefix: &str, input_file_type: Option<&str>) -> Value {
     let mut properties = json!({ "bucketName": bucket, "bucketPrefix": prefix });
     if let Some(file_type) = input_file_type {
         properties["s3InputFormatConfig"] = json!({ "s3InputFileType": file_type });
@@ -258,7 +258,7 @@ fn s3_source_at(bucket: &str, prefix: &str, input_file_type: Option<&str>) -> Va
 }
 
 /// An Amazon S3 destination naming a bucket and the prefix the run writes under.
-fn s3_destination_at(bucket: &str, prefix: &str, output_file_type: Option<&str>) -> Value {
+pub(crate) fn s3_destination_at(bucket: &str, prefix: &str, output_file_type: Option<&str>) -> Value {
     let mut properties = json!({ "bucketName": bucket, "bucketPrefix": prefix });
     if let Some(file_type) = output_file_type {
         properties["s3OutputFormatConfig"] = json!({ "fileType": file_type });
@@ -270,7 +270,7 @@ fn s3_destination_at(bucket: &str, prefix: &str, output_file_type: Option<&str>)
 }
 
 /// A `Map_all` task, optionally naming the fields it does NOT map.
-fn map_all_task(excluded: &[&str]) -> Value {
+pub(crate) fn map_all_task(excluded: &[&str]) -> Value {
     let mut task = json!({ "taskType": "Map_all", "sourceFields": [] });
     if !excluded.is_empty() {
         task["taskProperties"] = json!({ "EXCLUDE_SOURCE_FIELDS_LIST": excluded.join(",") });

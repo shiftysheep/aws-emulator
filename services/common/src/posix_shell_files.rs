@@ -55,6 +55,9 @@ pub enum FileRefusal {
     AlreadyExists,
     /// `EROFS`: the filesystem the path is on is mounted read-only.
     ReadOnly,
+    /// `EACCES`: the process is not permitted to do that to the path — the permissions on the
+    /// entry, or on the directory holding it, do not admit the user the process runs as.
+    PermissionDenied,
     /// `ENOSPC`: the filesystem will hold no more.
     NoSpace,
 }
@@ -69,6 +72,7 @@ impl FileRefusal {
             Self::NotADirectory => "Not a directory",
             Self::AlreadyExists => "File exists",
             Self::ReadOnly => "Read-only file system",
+            Self::PermissionDenied => "Permission denied",
             Self::NoSpace => "No space left on device",
         }
     }

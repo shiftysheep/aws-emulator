@@ -365,6 +365,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A passkey provider is configured with a relying party, and a relying
+        // party is a DOMAIN: a `WebAuthnConfiguration` naming one outside the
+        // characters a domain name is written with is refused rather than
+        // stored as a relying party no browser origin could ever match
+        // ([`crate::state::relying_party_id_refusal`]). Asked before the first
+        // write, so the refusal leaves the pool's MFA and passkey configuration
+        // exactly as the call found it.
+        if let Some(message) =
+            crate::state::relying_party_id_refusal(input.web_authn_configuration.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         pool.mfa_configuration = mfa_configuration;
 
         // This call SETS the pool's MFA and passkey configuration, so each factor's

@@ -8,10 +8,15 @@
 //! A string with no non-blank character states no more than an absent member does: the
 //! request named nothing. So blank text is read as UNSET everywhere — at the request
 //! boundary ([`super::envelope`]), where a resource reference is resolved
-//! ([`crate::ops::batch_get_metrics`]), where a data point's series name is read
-//! ([`crate::ops::batch_put_metrics`]) and where a request's addressed resources are
-//! collected for the authorization decision ([`super::authorization`]) — rather than as a
-//! submitted value to be judged against the member's modelled constraints.
+//! ([`crate::ops::batch_get_metrics`]), where the trial component a batch associates its
+//! metrics with is read ([`crate::ops::batch_put_metrics`]) and where a request's addressed
+//! resources are collected for the authorization decision ([`super::authorization`]) — rather
+//! than as a submitted value to be judged against the member's modelled constraints.
+//!
+//! What this reading does NOT decide is whether a member's own modelled constraints admit a
+//! value: a `MetricName` an ingested data point carries is held to those constraints
+//! ([`super::metric_name`]) whatever blanks it is made of, because that member models an
+//! expression which answers blank text itself.
 //!
 //! It is stated once, here, because a value read as unset by one layer and as submitted by
 //! another is the same request answered two ways: a reference of blanks served in-band by

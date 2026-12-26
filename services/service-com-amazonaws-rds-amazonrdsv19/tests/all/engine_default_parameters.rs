@@ -68,13 +68,11 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// of its own in the same way, and the session character sets are settled per CONNECTION rather
 /// than by a value the published list pins.
 ///
-/// The graph engine's cluster list carries four such entries: its autoscaling configuration and
-/// its lab-mode feature list are documents a caller writes and the engine runs without until
-/// one is written, the inference endpoint names a resource the engine has no default for, and
-/// its lookup cache is published as on or off per DB INSTANCE CLASS rather than at one value for
-/// the engine, so the published list pins no value for any of them — while its RESULT cache,
-/// which the DB-parameter list publishes, is recorded as the switch `0,1` with the engine's own
-/// `0`. Every other
+/// The graph engine's lists are the exception to the empty column: each of them PINS a value for
+/// every entry it carries, so an entry of theirs whose pinned value is the empty one — its
+/// autoscaling configuration and lab-mode feature list, its inference endpoint and role, its
+/// lookup cache — reports that empty value rather than no member, and none of them is in this
+/// list. Every other
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
@@ -84,7 +82,7 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// no value pinned for any of them, so each reports its domain and no `ParameterValue`, and so
 /// are the two cluster-level facilities that build adds beside them — cluster cache management
 /// and the connect timeout of its write-forwarding layer.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 23] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
     "ansi_constraint_trigger_ordering",
     "ansi_force_foreign_key_checks",
     "ansi_qualified_update_set_target",
@@ -104,10 +102,6 @@ pub(crate) const NO_PUBLISHED_VALUE: [&str; 23] = [
     "completion_type",
     "concurrent_insert",
     "host_cache_size",
-    "neptune_autoscaling_config",
-    "neptune_lab_mode",
-    "neptune_lookup_cache",
-    "neptune_ml_endpoint",
 ];
 
 /// The entries ONE release line of an engine publishes no value for, as `(family, name)`,

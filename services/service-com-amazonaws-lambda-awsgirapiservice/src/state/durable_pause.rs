@@ -441,6 +441,14 @@ impl DurableExecutionRecord {
                 });
                 self.history.push(event);
             }
+            // …and the execution is settled on whatever its RUN came to while it was paused:
+            // the work the run had already done is not lost by the pause, and the execution is
+            // running again as of this instant, so the outcome that waited on the record
+            // ([`DurableExecutionRecord::paused_outcome`]) ends the execution here — dated at
+            // the instant the resume fell due, which is when the execution came back.
+            if let Some(outcome) = self.paused_outcome.take() {
+                self.settle(&outcome, due);
+            }
         }
         if !self.is_paused() {
             return;

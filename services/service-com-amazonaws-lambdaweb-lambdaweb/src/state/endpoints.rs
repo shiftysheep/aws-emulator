@@ -99,20 +99,15 @@ pub const ENDPOINT_TYPE_MULTI_REGION: &str = "MultiRegion";
 /// The `endpointType` that gives every configured Region its own endpoint.
 pub const ENDPOINT_TYPE_PER_REGION: &str = "PerRegion";
 
-// Where an endpoint's published `domainName` comes from: the ADDRESS this emulator answers
-// that endpoint's own HTTP requests on (`super::endpoint_plane`), as the `host:port` a
-// client dials.
+// Where an endpoint's published `domainName` comes from: the DNS NAME this service composes
+// for that endpoint ([`super::endpoint_domain`]), which is the form the member's own model
+// admits (`@pattern("^([a-z0-9-]+\.)+[a-z]+$")`) — a dotted name with no port and no colon.
 //
-// It is NOT a name in the shape AWS's own endpoint domains take, and it does NOT satisfy
-// the member's modelled `@pattern` (`^([a-z0-9-]+\.)+[a-z]+$`) — a deliberate deviation,
-// stated here so a client-side validator failure is traceable to this decision. That shape
-// is a property of the environment rather than a requirement of the API: AWS serves the
-// endpoint at port 443 under a zone AWS runs, and what a client DOES with the value is dial
-// it. A name under a zone this emulator does not serve resolves to nothing on the machine
-// it runs on and publishes a data plane no client can reach, so the address this emulator
-// answers on is the one value that keeps the member's documented meaning — "the domain name
-// assigned to the endpoint", the address the endpoint is served at. The member's modelled
-// LENGTH bound (4..256) is satisfied, and the tests pin it.
+// The ADDRESS this emulator answers that endpoint's own HTTP requests on
+// (`super::endpoint_plane`) is a `host:port`, which that member cannot carry, so it is kept
+// BESIDE it ([`Endpoint::published_authority`]) and in the engine-wide registers of what
+// answers where: the published name resolves to the interface the listener is bound on, and
+// an in-process client handed the name reaches that endpoint's own handler.
 
 /// The `EndpointState` of a stored endpoint: the model's enum values
 /// (`ENDPOINT_STATE_VALUES` in `ops::types`).
@@ -258,8 +253,17 @@ pub struct Endpoint {
     pub endpoint_arn: String,
     pub description: Option<String>,
     pub endpoint_type: String,
-    /// The domain the endpoint as a whole answers on.
+    /// The domain the endpoint as a whole answers on, as its `domainName` reports it: the
+    /// DNS name this service published for it ([`super::endpoint_domain`]).
     pub domain_name: String,
+    /// The `host:port` this emulator answers this endpoint's own HTTP requests at — the
+    /// address of the listener opened for it ([`super::endpoint_plane`]).
+    ///
+    /// Kept beside [`Self::domain_name`] rather than reported in it: the modelled
+    /// `DomainName` is a dotted DNS name and carries no port, so the address a client on
+    /// this machine dials is carried here, where the registers of what answers where read it
+    /// from.
+    pub published_authority: String,
     pub auth_type: String,
     pub auto_deployment_mode: String,
     /// Which revisions the endpoint serves, and with how much of the traffic.
@@ -1014,10 +1018,12 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// Mint and persist an endpoint of `function_name`, returning its
     /// `endpointName`, or `None` when no such function is stored.
     ///
-    /// `published_domain_name` is the address this emulator answers the endpoint's own
-    /// HTTP requests on ([`super::endpoint_plane`]), which is what the endpoint reports
-    /// as its `domainName`: the create opens that address before it stores the endpoint,
-    /// so no endpoint is ever stored announcing a domain nothing serves.
+    /// `published_domain_name` is the DNS name this endpoint is published under
+    /// ([`super::endpoint_domain`]), which is what it reports as its `domainName`, and
+    /// `published_authority` the `host:port` this emulator answers that endpoint's own HTTP
+    /// requests at ([`super::endpoint_plane`]): the create opens that address before it
+    /// stores the endpoint, so no endpoint is ever stored announcing a domain nothing
+    /// serves.
     ///
     /// Creating an endpoint mutates the function, so its `updated_at` moves to
     /// `now`. The endpoint is `Pending` and the clock owes it `Active`: it serves a
@@ -1037,6 +1043,7 @@ impl ComAmazonawsLambdawebLambdawebState {
         new: NewEndpoint,
         home_region: &str,
         published_domain_name: &str,
+        published_authority: &str,
         now: SystemTime,
     ) -> Option<String> {
         let function = self.functions.get_mut(key)?;
@@ -1052,6 +1059,7 @@ impl ComAmazonawsLambdawebLambdawebState {
             ),
             endpoint_type: new.endpoint_type,
             domain_name: published_domain_name.to_string(),
+            published_authority: published_authority.to_string(),
             auth_type: new.auth_type,
             auto_deployment_mode: new
                 .auto_deployment_mode
@@ -1166,7 +1174,8 @@ mod tests {
             description: None,
             regions: BTreeMap::new(),
             endpoint_type: ENDPOINT_TYPE_HOME_REGION.to_string(),
-            domain_name: "127.0.0.1:8080".to_string(),
+            domain_name: "ep.f.us-east-1.lambda.localhost".to_string(),
+            published_authority: "127.0.0.1:8080".to_string(),
             auth_type: AUTH_TYPE_IAM.to_string(),
             auto_deployment_mode: DEFAULT_AUTO_DEPLOYMENT_MODE.to_string(),
             revision_weights: weights

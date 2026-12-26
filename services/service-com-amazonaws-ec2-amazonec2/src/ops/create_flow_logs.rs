@@ -21,7 +21,10 @@
 //! ([`crate::state::absent_flow_log_destination`]): logging cannot be turned on towards a
 //! bucket or a delivery stream that is not there, so a create naming one is answered the
 //! partial-success way this operation reports a flow log it could not create — an empty
-//! `FlowLogIds` and one `Unsuccessful` item per monitored resource — and stores nothing. The
+//! `FlowLogIds` and one `Unsuccessful` item per monitored resource — and stores nothing. A
+//! destination that IS there but could not receive the delivery's write
+//! ([`crate::state::undeliverable_flow_log_destination`]) is answered the same way, for the
+//! same reason. The
 //! one destination type with nothing to resolve is CloudWatch Logs, whose group is "a new or
 //! existing CloudWatch Logs log group" (`$LogGroupName`) and so is brought into existence by
 //! the delivery rather than found by the create.
@@ -733,16 +736,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // WHERE the records would go has to be there before logging is turned on: the
         // destination is a resource of ANOTHER service, and one that service does not hold
-        // could never receive a record. So it is resolved where its owner holds it
-        // ([`state::absent_flow_log_destination`], asked with no guard held), and a
-        // destination reported absent turns logging on for nothing at all: "Information about
-        // the flow logs that could not be created successfully"
+        // could never receive a record. A destination that IS there can still be configured
+        // so the delivery's own write into it could not succeed, which turns logging on for
+        // nothing just as surely. Both are asked as the ONE question of whether this
+        // destination can receive the records ([`state::flow_log_destination_fault`], asked
+        // with no guard held), and a destination that cannot is answered the partial-success
+        // way: "Information about the flow logs that could not be created successfully"
         // (`CreateFlowLogsResult$Unsuccessful`) reports one item per monitored resource the
         // request named, the flow log id set is empty, and the store is left exactly as it
         // was — rather than a flow log reported ACTIVE whose records nothing will ever
         // receive.
         if let Some(destination) = log_destination.as_deref() {
-            if let Some(absent) = state::absent_flow_log_destination(
+            if let Some(fault) = state::flow_log_destination_fault(
                 ctx,
                 &region,
                 &log_destination_type,
@@ -757,9 +762,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     unsuccessful: Some(
                         resource_ids
                             .iter()
-                            .map(|resource_id| {
-                                state::flow_log_destination_absent_item(resource_id, &absent)
-                            })
+                            .map(|resource_id| fault.unsuccessful_item(resource_id))
                             .collect(),
                     ),
                 });

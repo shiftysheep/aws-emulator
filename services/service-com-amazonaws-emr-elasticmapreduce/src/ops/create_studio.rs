@@ -438,8 +438,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             idp_auth_url: input.idp_auth_url,
             idp_relay_state_parameter_name,
             // An empty `Tags` list is the same as none: report the member only when
-            // the studio actually carries tags.
-            tags: input.tags.filter(|tags| !tags.is_empty()),
+            // the studio actually carries tags, each as the studio HOLDS it — a tag
+            // submitted without a `Value` carries the empty one
+            // (`crate::state::held_optional_tags`).
+            tags: crate::state::held_optional_tags(input.tags),
             idc_instance_arn: input.idc_instance_arn,
             trusted_identity_propagation_enabled: input.trusted_identity_propagation_enabled,
             idc_user_assignment: input.idc_user_assignment,

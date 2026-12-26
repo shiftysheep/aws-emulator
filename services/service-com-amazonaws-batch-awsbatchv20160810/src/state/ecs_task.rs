@@ -1028,6 +1028,18 @@ fn fargate_task_size(container: &ContainerDetail) -> Option<(String, String)> {
     Some((units.to_string(), memory.to_string()))
 }
 
+/// The task READS of one drain that are made against ONE cluster, which `DescribeTasks` takes
+/// as a single call ([`settle_job_tasks`]).
+#[derive(Debug)]
+struct ClusterReads {
+    /// The Region whose Amazon ECS holds the cluster.
+    region: String,
+    /// The cluster the tasks belong to.
+    cluster: String,
+    /// The jobs whose tasks are read, each with the ARN this store holds for it.
+    tasks: Vec<(String, String)>,
+}
+
 /// Run every task step this store owes Amazon ECS, and record what each one answered.
 ///
 /// Called by the drain every operation of this service's job plane makes, and by the clock
@@ -1046,13 +1058,60 @@ pub(super) async fn settle_job_tasks(
     }
     let mut answered: Vec<(String, Option<TaskPlacement>, Outcome)> =
         Vec::with_capacity(steps.len());
+    // The READS of one drain are made as ONE call per cluster. `DescribeTasks` "describes a
+    // specified task or tasks" and its `tasks` member is a LIST ("a list of up to 100 task IDs
+    // or full ARN entries"), so following the live tasks of one cluster costs that service one
+    // request rather than one per task — which is what a capacity cap's waves multiply: every
+    // live child of an array is read again on every tick of this service's own following
+    // ([`JOB_TASK_POLL_MILLIS`]). One drain takes at most [`MAX_TASK_STEPS_PER_CALL`] steps, so
+    // a group can never exceed the number that member admits.
+    let mut reads: Vec<ClusterReads> = Vec::new();
     for step in steps {
-        let outcome = perform(callback, &step).await;
-        let placed = match &step {
-            Step::Run(placement) => Some((**placement).clone()),
-            _ => None,
-        };
-        answered.push((step.job_id().to_string(), placed, outcome));
+        match step {
+            Step::Poll {
+                job_id,
+                region,
+                cluster,
+                task_arn,
+            } => {
+                match reads
+                    .iter_mut()
+                    .find(|group| group.region == region && group.cluster == cluster)
+                {
+                    Some(group) => group.tasks.push((job_id, task_arn)),
+                    None => reads.push(ClusterReads {
+                        region,
+                        cluster,
+                        tasks: vec![(job_id, task_arn)],
+                    }),
+                }
+            }
+            step => {
+                let outcome = perform(callback, &step).await;
+                let placed = match &step {
+                    Step::Run(placement) => Some((**placement).clone()),
+                    _ => None,
+                };
+                answered.push((step.job_id().to_string(), placed, outcome));
+            }
+        }
+    }
+    for group in reads {
+        let arns: Vec<String> = group
+            .tasks
+            .iter()
+            .map(|(_, task_arn)| task_arn.clone())
+            .collect();
+        let reported = read_tasks(callback, &group.region, &group.cluster, &arns).await;
+        for (job_id, task_arn) in group.tasks {
+            // A task the answer does not carry says nothing about the run
+            // ([`Outcome::Unread`]), exactly as a read of it alone would.
+            let outcome = reported
+                .get(&task_arn)
+                .cloned()
+                .map_or(Outcome::Unread, Outcome::Reported);
+            answered.push((job_id, None, outcome));
+        }
     }
     let mut store = state.lock();
     let settled_at = now_millis();
@@ -1062,6 +1121,10 @@ pub(super) async fn settle_job_tasks(
 }
 
 /// Perform one step against Amazon ECS.
+///
+/// The READS of one drain are normally made TOGETHER, one call per cluster
+/// ([`settle_job_tasks`]); a read that reaches this function is performed on its own, so the
+/// job still learns what its task reports rather than nothing at all.
 async fn perform(callback: &smithy_server_runtime::EmbeddedEmulator, step: &Step) -> Outcome {
     match step {
         Step::Run(placement) => run_task(callback, placement).await,
@@ -1070,7 +1133,10 @@ async fn perform(callback: &smithy_server_runtime::EmbeddedEmulator, step: &Step
             cluster,
             task_arn,
             ..
-        } => read_task(callback, region, cluster, task_arn).await,
+        } => read_tasks(callback, region, cluster, ::std::slice::from_ref(task_arn))
+            .await
+            .remove(task_arn)
+            .map_or(Outcome::Unread, Outcome::Reported),
         Step::Stop {
             region,
             cluster,
@@ -1264,46 +1330,55 @@ async fn run_task(
 /// A read that service could not answer — a refusal, a `tasks` list the task is not in — says
 /// nothing about the run ([`Outcome::Unread`]): the job keeps the status it already had and the
 /// read is made again, up to [`MAX_UNANSWERED_TASK_READS`] times.
-async fn read_task(
+async fn read_tasks(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     cluster: &str,
-    task_arn: &str,
-) -> Outcome {
+    task_arns: &[String],
+) -> HashMap<String, TaskReport> {
     let answered = ecs_client(callback, region)
         .describe_tasks()
         .cluster(cluster)
-        .tasks(task_arn)
+        .set_tasks(Some(task_arns.to_vec()))
         .send()
         .await;
     let Ok(answered) = answered else {
-        return Outcome::Unread;
+        return HashMap::new();
     };
-    let Some(task) = answered.tasks().first() else {
-        return Outcome::Unread;
-    };
-    let container = task.containers().first();
-    Outcome::Reported(TaskReport {
-        last_status: task.last_status().unwrap_or_default().to_string(),
-        started_at: task.started_at().and_then(epoch_millis),
-        stopped_at: task.stopped_at().and_then(epoch_millis),
-        stopped_reason: task.stopped_reason().map(str::to_string),
-        stop_code: task.stop_code().map(|code| code.as_str().to_string()),
-        exit_code: container.and_then(::aws_sdk_ecs::types::Container::exit_code),
-        container_reason: container
-            .and_then(::aws_sdk_ecs::types::Container::reason)
-            .map(str::to_string),
-        network_interfaces: container
-            .map(::aws_sdk_ecs::types::Container::network_interfaces)
-            .unwrap_or_default()
-            .iter()
-            .map(|interface| NetworkInterface {
-                attachment_id: interface.attachment_id().map(str::to_string),
-                private_ipv4_address: interface.private_ipv4_address().map(str::to_string),
-                ipv6_address: interface.ipv6_address().map(str::to_string),
-            })
-            .collect(),
-    })
+    answered
+        .tasks()
+        .iter()
+        .filter_map(|task| {
+            let task_arn = task.task_arn()?.to_string();
+            let container = task.containers().first();
+            Some((
+                task_arn,
+                TaskReport {
+                    last_status: task.last_status().unwrap_or_default().to_string(),
+                    started_at: task.started_at().and_then(epoch_millis),
+                    stopped_at: task.stopped_at().and_then(epoch_millis),
+                    stopped_reason: task.stopped_reason().map(str::to_string),
+                    stop_code: task.stop_code().map(|code| code.as_str().to_string()),
+                    exit_code: container.and_then(::aws_sdk_ecs::types::Container::exit_code),
+                    container_reason: container
+                        .and_then(::aws_sdk_ecs::types::Container::reason)
+                        .map(str::to_string),
+                    network_interfaces: container
+                        .map(::aws_sdk_ecs::types::Container::network_interfaces)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|interface| NetworkInterface {
+                            attachment_id: interface.attachment_id().map(str::to_string),
+                            private_ipv4_address: interface
+                                .private_ipv4_address()
+                                .map(str::to_string),
+                            ipv6_address: interface.ipv6_address().map(str::to_string),
+                        })
+                        .collect(),
+                },
+            ))
+        })
+        .collect()
 }
 
 /// What `failures` says about a call that placed no task: the first failure's own reason and
@@ -1622,17 +1697,22 @@ mod tests {
                 settled: Some((JOB_SUCCEEDED, ESSENTIAL_CONTAINER_EXITED_REASON)),
             },
         ];
+        // The instant the task is read at: one whole span of this service's clock after the
+        // job started running, so `RUNNING` has been observable for the span it is owed and
+        // what each row is about is the DETAIL the read found rather than that span.
+        let started_at = 1_000;
+        let read_at = started_at + JOB_PHASE_MILLIS;
         for row in rows {
             let case = row.case;
             let mut store = holding(placed(JOB_RUNNING, JobTaskDispatch::Running));
             let report = TaskReport {
                 last_status: "RUNNING".to_string(),
-                started_at: Some(1_000),
+                started_at: Some(started_at),
                 exit_code: row.exit_code,
                 container_reason: row.container_reason.map(str::to_string),
                 ..TaskReport::default()
             };
-            store.record_task_report("job-1", &report, 2_000);
+            store.record_task_report("job-1", &report, read_at);
             let job = store.jobs.get("job-1").expect("the job is held");
             match row.settled {
                 Some((status, reason)) => {
@@ -1657,7 +1737,7 @@ mod tests {
                     );
                     assert_eq!(
                         job.next_phase_due_at,
-                        Some(2_000 + JOB_TASK_POLL_MILLIS),
+                        Some(read_at + JOB_TASK_POLL_MILLIS),
                         "case {case}: expected the next read of the task to be owed, got {job:?}"
                     );
                 }

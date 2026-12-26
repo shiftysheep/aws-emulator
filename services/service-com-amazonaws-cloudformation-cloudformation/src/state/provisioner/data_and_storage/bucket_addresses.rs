@@ -54,6 +54,21 @@ const REGIONAL_DOMAIN_NAME_ATTRIBUTE: &str = "RegionalDomainName";
 /// as that attribute's own value is, over the scheme the website endpoint serves.
 const WEBSITE_URL_ATTRIBUTE: &str = "WebsiteURL";
 
+/// The ARN of the bucket named `bucket`: "arn:aws:s3:::<bucket>", the one form an Amazon S3
+/// bucket ARN takes — it names neither a Region nor an account id, because a bucket's name is
+/// globally unique.
+///
+/// The ONE spelling of the `Arn` this type publishes, for the same reason the four addresses
+/// above have one: the naming rules resolve an `Fn::GetAtt` of it before the bucket exists and
+/// the bucket's READ MODEL reports it for the bucket Amazon S3 holds
+/// ([`super::bucket_read_model`]), so one bucket has one ARN however a stack reads it.
+pub(in crate::state) fn s3_bucket_arn(bucket: &str) -> String {
+    format!(
+        "arn:{}:s3:::{bucket}",
+        crate::state::template::PARTITION
+    )
+}
+
 /// The four addresses the bucket named `bucket` is published at in `region` — the attributes
 /// [`DOMAIN_NAME_ATTRIBUTE`], [`DUAL_STACK_DOMAIN_NAME_ATTRIBUTE`],
 /// [`REGIONAL_DOMAIN_NAME_ATTRIBUTE`] and [`WEBSITE_URL_ATTRIBUTE`] carry, each in the form the

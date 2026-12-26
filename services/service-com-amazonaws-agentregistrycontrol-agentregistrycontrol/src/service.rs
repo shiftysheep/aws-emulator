@@ -54,6 +54,10 @@ use std::sync::Arc;
 /// [`skill_package_download`].
 pub mod skill_package_download;
 
+/// Applies the modelled constraints this model declares at the members of a UNION, which the
+/// framework's own validating walk applies none of. See [`union_member_constraints`].
+pub mod union_member_constraints;
+
 /// The host label this service's endpoint is addressed by, from its model's
 /// `aws.api#service` `endpointPrefix`. It differs from the SigV4 signing name this
 /// service SHARES with the Agent Registry data plane, and is the second key a request
@@ -116,11 +120,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     skill_packages: skill_package_download::SkillPackageDownload<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             body_codec: service_common::date_time_json::DateTimeRestJson::for_members(
@@ -362,6 +366,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// How this service states the framework's constraint refusal, or `None` to keep the
 /// framework's own wording for anything that is not one.
 ///
+/// Two callers, one wording: the refusal seam below, for a constraint the framework's own walk
+/// found, and [`union_member_constraints`], for one the model declares at a union member and
+/// that walk applies none of — so a value outside one modelled constraint reads the same
+/// however it was detected.
+///
 /// Two renderings, and nothing else:
 ///
 /// * NO clause quotes the value the request submitted. Every one names the member it was
@@ -379,7 +388,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// Agent Registry service, which states the same sentences. An authentication refusal is a
 /// different failure with its own code and status and nothing about it is this service's
 /// to word.
-fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+pub(crate) fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     service_common::validation_message::aws_validation_refusal_withholding_violations(
         refusal,
         // Every clause, whatever member or constraint class it is about.

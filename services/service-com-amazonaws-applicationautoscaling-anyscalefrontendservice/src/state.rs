@@ -4016,6 +4016,11 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
             .alarms
             .get(&spec.name)
             .and_then(|stored| stored.action_invocation);
+        // And so does what the alarm has already DECIDED its state over, for the same reason.
+        let decided_over_measurement_secs = store
+            .alarms
+            .get(&spec.name)
+            .and_then(|stored| stored.decided_over_measurement_secs);
         let alarm = MetricAlarm {
             alarm_name: Some(spec.name.clone()),
             alarm_arn: Some(arn.clone()),
@@ -4091,6 +4096,11 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
                 // (`cloudwatch::state::alarm_evaluation`).
                 state_reached_without_datapoints: false,
                 action_invocation,
+                // A freshly minted alarm has graded nothing, so it has decided its state over no
+                // measurement of the series yet; one this writer is rewriting keeps what it has
+                // decided, which is a fact about its grading rather than about this write
+                // (`cloudwatch::state::StoredAlarm::decided_over_measurement_secs`).
+                decided_over_measurement_secs,
             },
         );
         minted.push(Alarm {

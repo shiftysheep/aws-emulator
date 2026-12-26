@@ -220,9 +220,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The settled status of a LOG-DELIVERY configuration is owed by the same
         // clock, and reaching it means resolving the destination where the service
         // that OWNS it answers, so that pass runs with no store of this service
-        // locked.
-        crate::state::log_delivery::settle_log_delivery(&*self.engine);
+        // locked. It is judged at the instant THIS report answers at, the one the
+        // caches themselves are settled against below, so one body never reports a
+        // cache settled beside a configuration whose settled status fell due no
+        // later than the cache's.
         let now = ::std::time::SystemTime::now();
+        crate::state::log_delivery::settle_log_delivery(&*self.engine, now);
         let mut store = state.lock();
         store.settle_all(now);
 

@@ -18,7 +18,7 @@
 //! `crate::service::presigned_session` SERVES it.
 //!
 //! Following such a URL is a SIGN-IN, so where the resource publishes a web address of its
-//! own ([`ComAmazonawsSagemakerSagemakerState::published_session_address`]) the fetch is
+//! own ([`ComAmazonawsSagemakerSagemakerState::published_session_domain`]) the fetch is
 //! handed off to it rather than answered where the URL was published.
 //!
 //! The token in the URL is the grant: it is presented back to this emulator at that
@@ -246,10 +246,11 @@ fn session_query(field: &str, token: &str, extra: &[(&str, &str)]) -> String {
 /// its resource publishes, carrying the grant `token` the fetch presented and the `extra`
 /// session fields it carried ([`session_query`]), so the session travels on to it.
 ///
-/// `url` is read off the resource this service STORED
-/// ([`ComAmazonawsSagemakerSagemakerState::published_session_address`]), which this service
-/// minted itself from the endpoint it is served on — never a value a request carried — so the
-/// hand-off cannot name an address outside the one this emulator publishes.
+/// `url` is the address of the resource this service PUBLISHES, composed from the endpoint
+/// this emulator is reached on for the request being served
+/// ([`ComAmazonawsSagemakerSagemakerState::published_session_domain`] and
+/// [`crate::state::studio_domain_url`]) — never a value a request carried — so the hand-off
+/// cannot name an address outside the one this emulator publishes.
 #[must_use]
 pub fn handed_off_address(kind: &str, url: &str, token: &str, extra: &[(&str, &str)]) -> String {
     format!(
@@ -427,25 +428,28 @@ impl ComAmazonawsSagemakerSagemakerState {
             .map(|profile| user_profile_resource_id(&profile.domain_id, &profile.name))
     }
 
-    /// The web address the resource a session address names PUBLISHES for a caller to be
-    /// signed in at, when that resource publishes one of its own; `None` otherwise.
+    /// The Studio DOMAIN whose own web address the resource a session address names is signed
+    /// in at, when that resource is signed in at a second address of this emulator's; `None`
+    /// otherwise.
     ///
-    /// A Studio user profile is the one subject that does: a presigned domain URL signs its
-    /// holder in to the DOMAIN's own Studio experience, which this service publishes at a host
-    /// of that domain's own ([`crate::state::studio_domain_url`]) and reports as the domain's
-    /// `Url`, so the address is read off the stored domain rather than composed a second time.
-    /// The other subjects (a notebook instance, a partner AI app, an MLflow App, an MLflow
-    /// tracking server) publish no second address, so their session is served where their URL
-    /// was published.
+    /// A Studio user profile is the one subject that is: a presigned domain URL signs its
+    /// holder in to the DOMAIN's own Studio experience, which this service publishes as that
+    /// domain's `Url` ([`crate::state::studio_domain_url`]) and serves at the landing path
+    /// under it. The domain is answered rather than a whole URL because the AUTHORITY of that
+    /// address belongs to the request being served, not to the record: the caller handed the
+    /// hand-off is the one that follows it, so the route composes the address for its own
+    /// request (see [`crate::state::studio_domain_url`]). The other subjects (a notebook
+    /// instance, a partner AI app, an MLflow App, an MLflow tracking server) publish no second
+    /// address, so their session is served where their URL was published.
     ///
     /// A pure READ, like [`Self::presigned_session`] beside it.
-    pub fn published_session_address(&self, kind: &str, resource: &str) -> Option<String> {
+    pub fn published_session_domain(&self, kind: &str, resource: &str) -> Option<String> {
         if kind != USER_PROFILE_ARN_KIND {
             return None;
         }
         let (domain_id, _user_profile_name) = resource.split_once('/')?;
         let domain = self.domains.get(domain_id)?;
-        Some(domain.url.clone())
+        Some(domain.id.clone())
     }
 
     /// What the session address of `kind`/`resource` presented with `token` resolves to at

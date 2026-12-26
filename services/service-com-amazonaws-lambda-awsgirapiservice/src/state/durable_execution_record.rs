@@ -37,8 +37,8 @@ pub struct DurableExecutionRecord {
     /// de-duplicated onto that tenant's execution, and nothing of it is reported to anyone
     /// else ([`FunctionRecord::start_durable_execution_for_tenant`]).
     pub tenant_id: Option<String>,
-    /// The id this emulator minted for the execution, which its ARN carries beside the
-    /// name; see [`mint_durable_execution_id`].
+    /// The id this emulator derives for the execution, which its ARN carries beside the
+    /// name; see [`durable_execution_id`].
     pub execution_id: String,
     /// The X-Ray TRACING CONTEXT the invocation that started this execution ran under, as
     /// that invocation's own execution environment reports it in `_X_AMZN_TRACE_ID`
@@ -141,6 +141,18 @@ pub struct DurableExecutionRecord {
     /// The PAUSE, the RESUME and the DELETION a caller has asked of this execution, and the
     /// instants the clock owes each of those moves at ([`durable_pause`]).
     pub lifecycle: DurableLifecycle,
+    /// What the RUN of this execution's function came to while the execution was PAUSED, held
+    /// until the execution is running again.
+    ///
+    /// "While an execution is paused, Lambda doesn't invoke your function, but pending
+    /// operations such as waits and callbacks continue to complete"
+    /// (`PauseDurableExecution`), and a paused execution is one that has not ended: the work
+    /// its run had already done is not lost by the pause and is not reported as an outcome
+    /// while the execution is paused either. So an outcome a run reports against a paused
+    /// execution WAITS here, and the resume — which "changes to `RUNNING` when Lambda
+    /// processes the request" — is what settles the execution on it
+    /// ([`Self::settle`] and `durable_pause::materialize_lifecycle`).
+    pub paused_outcome: Option<DurableOutcome>,
 }
 
 impl DurableExecutionRecord {
@@ -192,7 +204,19 @@ impl DurableExecutionRecord {
     /// An execution already in a terminal status is NOT moved and nothing is appended: a
     /// caller's `StopDurableExecution` and the timeout the clock owed both end it for good,
     /// and the run of a stopped execution cannot re-open it.
+    ///
+    /// An execution that is PAUSED, or whose accepted pause has not taken effect yet, is not
+    /// one that has ended: the outcome WAITS on the record ([`Self::paused_outcome`]) and the
+    /// resume settles the execution on it, so a paused execution that is resumed still reaches
+    /// the status its run produced.
     pub fn settle(&mut self, outcome: &DurableOutcome, now: SystemTime) {
+        if self.is_paused() {
+            if matches!(outcome, DurableOutcome::OutOfTime(_)) && self.timeout_due.is_some() {
+                return;
+            }
+            self.paused_outcome = Some(outcome.clone());
+            return;
+        }
         if self.status != EXECUTION_STATUS_RUNNING {
             return;
         }

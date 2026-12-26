@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
 use service_com_amazonaws_glue_awsglue::state::{
-    is_published_rest_connector, publishes_own_listing_entry,
+    is_published_by_protocol, publishes_own_listing_entry,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -44,20 +44,10 @@ const CONNECTOR_VENDOR_SELF: &str = "AWS";
 /// The category token of a source read through its own vendor's API.
 const CATEGORY_SAAS: &str = "SAAS";
 
-/// The origin this service's documentation is published on: every published documentation
-/// address is an absolute address on it, because `ConnectionTypeBrief$DocumentationUrl` is a
-/// `UrlString` a client dereferences.
-const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
-
 /// The page whose sections describe what a connection of a type the service maintains is
-/// configured with, as a path on [`DOCUMENTATION_ORIGIN`].
+/// configured with, as the PATH the catalog publishes it by: a published documentation address
+/// carries no host, so a client resolves it against the origin it was served from.
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
-
-/// The connection types the catalog documents on a PAGE of its own rather than in a section of
-/// the connection-properties page, with that page — which is published per type, like every
-/// other member of a brief.
-const DOCUMENTATION_PAGES: &[(&str, &str)] =
-    &[("BIGQUERY", "/glue/latest/dg/connecting-to-data-bigquery.html")];
 
 /// What the catalog publishes as the `Description` of a type.
 enum PublishedText {
@@ -199,7 +189,9 @@ const ROWS: &[Row] = &[
         description: PublishedText::CatalogEntry,
         authentication_types: &["IAM"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        // Published for a federated catalog beside the Spark runtime, as the services of this
+        // cloud the catalog ships a federated connector for are.
+        compute_environments: &["SPARK", "ATHENA"],
     },
     Row {
         case: "a VPC path that reaches no data source at all",
@@ -396,23 +388,16 @@ async fn the_documentation_section_is_published_for_the_types_the_service_mainta
 }
 
 /// Where the catalog publishes the documentation of `connection_type`: nothing for a connector
-/// published by the source's own vendor, the page recorded for the type where it has one of its
-/// own, and otherwise the section of the connection-properties page named for the type.
+/// published by the source's own vendor, and otherwise the section of the connection-properties
+/// page named for the type, as the path of that page.
 fn published_documentation(connection_type: &str, vendor: &str) -> Option<String> {
     if vendor != CONNECTOR_VENDOR_SELF {
         return None;
     }
-    DOCUMENTATION_PAGES
-        .iter()
-        .find_map(|(declared, page)| {
-            (*declared == connection_type).then(|| format!("{DOCUMENTATION_ORIGIN}{page}"))
-        })
-        .or_else(|| {
-            Some(format!(
-                "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
-                connection_type.to_ascii_lowercase()
-            ))
-        })
+    Some(format!(
+        "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+        connection_type.to_ascii_lowercase()
+    ))
 }
 
 /// And the publication rules hold for EVERY type the catalog publishes an entry for: each brief
@@ -440,11 +425,10 @@ async fn every_served_type_is_published_under_the_same_rules() {
             .get("Vendor")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        // A connector the catalog publishes as a REST INTEGRATION is published by the
-        // PROTOCOL its connector speaks rather than under a vendor id of its own, so its brief
-        // publishes neither a vendor id nor an address in this service's documentation; every
-        // other type publishes both.
-        if is_published_rest_connector(connection_type) {
+        // A connector the catalog publishes by the PROTOCOL its connector speaks, rather than
+        // under a vendor id of its own, publishes neither a vendor id nor an address in this
+        // service's documentation; every other type publishes both.
+        if is_published_by_protocol(connection_type) {
             assert!(
                 brief.get("Vendor").is_none(),
                 "case {case}: a connector published by its protocol publishes no vendor id, got \

@@ -369,10 +369,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListProtectConfigurationRuleSetNumberOverridesOutput {
             protect_configuration_arn: record.arn.clone(),
             protect_configuration_id: record.id.clone(),
-            // `ProtectConfigurationRuleSetNumberOverrideList` is modelled `len 1..100`, so
-            // a result set with nothing in it is reported as an absent list rather than an
-            // empty one, which the list's own minimum forbids.
-            rule_set_number_overrides: (!page.is_empty()).then_some(page),
+            // A result set with nothing in it is reported as an EMPTY list, not as an absent
+            // member: the modelled `len 1..100` constrains what a request may send, and this
+            // service answers a page it holds no rule for the same way every other listing of
+            // it does — with the member present and holding nothing.
+            rule_set_number_overrides: Some(page),
             next_token,
         })
     }

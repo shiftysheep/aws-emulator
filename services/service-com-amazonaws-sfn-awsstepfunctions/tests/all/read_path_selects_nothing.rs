@@ -19,8 +19,19 @@
 //! The rows differ along what the rule generalises over: WHICH reading evaluates the path (a
 //! `Wait` state's `SecondsPath` and `TimestampPath`, a `Choice` rule's `Variable`), the value
 //! the path's last step was read at (`null`, a string, a number, an object carrying no such
-//! member, an array read past its end), which segment it was (a member, an index), and how
-//! deep in the path it sits.
+//! member, an array read past its end), which segment it was (a member, an index), how deep in
+//! the path it sits, the notation the path is written in (`.name` and `['name']`), the
+//! comparator the rule names and whether that rule sits at the top of `Choices` or nested
+//! inside `And`/`Not`.
+//!
+//! Two things every row asserts beside the cause: the failed execution carries NO `output`,
+//! and the state the reading failed in is the LAST one entered — a `Choice` whose condition
+//! could not be evaluated decided nothing, so neither the rule's `Next` nor the state's
+//! `Default` is entered.
+//!
+//! The control is the second suite: the same `Choice` rule over inputs its path DOES select a
+//! value from transitions — to the rule's `Next` or to the `Default`, per the comparator — so
+//! the failures above belong to the unresolvable path rather than to the definition.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`, `settled_execution`,
 //! `string`) is the one `state_machine_lifecycle` builds and the history reader is
@@ -66,12 +77,19 @@ fn invalid_choice_condition_path(path: &str) -> String {
 /// A `Choice` state whose single rule reads `variable`, with a `Default` so a rule that
 /// merely did not match would transition rather than fail.
 fn choice(variable: &str) -> Value {
-    json!({
-        "Type": "Choice",
-        "Choices": [{ "Variable": variable, "StringEquals": "never", "Next": "Done" }],
-        "Default": "Done",
-    })
+    choice_rule(json!({ "Variable": variable, "StringEquals": "never", "Next": "Done" }))
 }
+
+/// A `Choice` state whose single rule is `rule`, with a `Default` so a rule that merely did
+/// not match would transition rather than fail.
+fn choice_rule(rule: Value) -> Value {
+    json!({ "Type": "Choice", "Choices": [rule], "Default": "Done" })
+}
+
+/// The state every row's definition names as the one the failing state would have
+/// transitioned to: it is both the rule's `Next` and the state's `Default`, so a row that
+/// entered it transitioned where the rule under test says nothing can be decided.
+const AFTER: &str = "Done";
 
 fn rows() -> Vec<Row> {
     vec![
@@ -131,7 +149,71 @@ fn rows() -> Vec<Row> {
             entered: "ChoiceStateEntered",
             diagnosis: invalid_choice_condition_path("$.missing"),
         },
+        Row {
+            case: "a Choice rule indexing past the end of an array",
+            state: choice("$.items[5]"),
+            input: r#"{"items":["a","b"]}"#,
+            entered: "ChoiceStateEntered",
+            diagnosis: invalid_choice_condition_path("$.items[5]"),
+        },
+        Row {
+            case: "a Choice rule indexing past the end of an array in bracket notation",
+            state: choice("$['items'][2]"),
+            input: r#"{"items":["a","b"]}"#,
+            entered: "ChoiceStateEntered",
+            diagnosis: invalid_choice_condition_path("$['items'][2]"),
+        },
+        Row {
+            case: "a Choice rule indexing a number deep in the path",
+            state: choice("$.a.b[0]"),
+            input: r#"{"a":{"b":3}}"#,
+            entered: "ChoiceStateEntered",
+            diagnosis: invalid_choice_condition_path("$.a.b[0]"),
+        },
+        Row {
+            case: "a Choice rule reading a member of an array",
+            state: choice("$.items.first"),
+            input: r#"{"items":["a","b"]}"#,
+            entered: "ChoiceStateEntered",
+            diagnosis: invalid_choice_condition_path("$.items.first"),
+        },
+        Row {
+            case: "a Choice rule whose numeric condition is nested in 'And'",
+            state: choice_rule(json!({
+                "And": [{ "Variable": "$.n[0]", "NumericEquals": 1 }],
+                "Next": "Done",
+            })),
+            input: r#"{"n":7}"#,
+            entered: "ChoiceStateEntered",
+            diagnosis: invalid_choice_condition_path("$.n[0]"),
+        },
+        Row {
+            case: "a Choice rule whose condition is nested in 'Not'",
+            state: choice_rule(json!({
+                "Not": { "Variable": "$.a[0]", "StringEquals": "never" },
+                "Next": "Done",
+            })),
+            input: r#"{"a":"a-scalar-string"}"#,
+            entered: "ChoiceStateEntered",
+            diagnosis: invalid_choice_condition_path("$.a[0]"),
+        },
     ]
+}
+
+/// Whether any event of `events` entered the state `name`, over every state type's own
+/// entered event.
+fn entered_state(events: &[Value], name: &str) -> bool {
+    events.iter().any(|event| {
+        event
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.ends_with("StateEntered"))
+            && event
+                .get("stateEnteredEventDetails")
+                .and_then(|details| details.get("name"))
+                .and_then(Value::as_str)
+                == Some(name)
+    })
 }
 
 /// The id of the event `kind` that entered the state [`STATE`].
@@ -159,7 +241,7 @@ async fn a_path_that_selects_nothing_is_the_states_own_runtime_failure() {
             "StartAt": STATE,
             "States": {
                 STATE: row.state,
-                "Done": { "Type": "Pass", "End": true },
+                AFTER: { "Type": "Pass", "End": true },
             },
         });
         let machine = create_machine(
@@ -193,6 +275,65 @@ async fn a_path_that_selects_nothing_is_the_states_own_runtime_failure() {
         assert_eq!(
             cause, expected,
             "case {case:?}: expected the cause {expected:?}, got {cause:?}"
+        );
+        assert_eq!(
+            described.get("output"),
+            None,
+            "case {case:?}: a failed execution carries no output, got {described:?}"
+        );
+        assert!(
+            !entered_state(&events, AFTER),
+            "case {case:?}: expected the state {AFTER:?} never to be entered, got {events:?}"
+        );
+    }
+}
+
+/// CONTROL for the rule above: the same `Choice` rule over an input its condition path DOES
+/// select a value from decides a transition — the rule's own `Next` where the comparator
+/// holds, the state's `Default` where it does not — so the failures above are attributable to
+/// the path and not to the definition.
+#[tokio::test]
+async fn a_condition_path_that_selects_a_value_decides_the_transition() {
+    let emulator = Emulator::new();
+
+    // (case, the execution's input, the state the Choice must transition to)
+    let rows: [(&str, &str, &str); 3] = [
+        ("an index the array carries, matching the comparator", r#"{"a":["x"]}"#, "Matched"),
+        ("an index the array carries, not matching", r#"{"a":["other"]}"#, "Fallback"),
+        ("an index of a nested array", r#"{"a":["x","y"]}"#, "Matched"),
+    ];
+
+    let definition = json!({
+        "StartAt": STATE,
+        "States": {
+            STATE: {
+                "Type": "Choice",
+                "Choices": [{ "Variable": "$.a[0]", "StringEquals": "x", "Next": "Matched" }],
+                "Default": "Fallback",
+            },
+            "Matched": { "Type": "Pass", "Result": "matched", "End": true },
+            "Fallback": { "Type": "Pass", "Result": "fell-back", "End": true },
+        },
+    })
+    .to_string();
+    let machine = create_machine(&emulator, "reads-something", &definition).await;
+
+    let mut started = Vec::with_capacity(rows.len());
+    for (index, (_, input, _)) in rows.iter().enumerate() {
+        started.push(start_execution(&emulator, &machine, &format!("run-{index}"), input).await);
+    }
+
+    for ((case, _, target), execution) in rows.iter().zip(started) {
+        let described = settled_execution(&emulator, case, &execution).await;
+        assert_eq!(
+            described.get("status").and_then(Value::as_str),
+            Some("SUCCEEDED"),
+            "case {case:?}: expected the execution to succeed, got {described:?}"
+        );
+        let events = history(&emulator, &execution, json!({})).await;
+        assert!(
+            entered_state(&events, target),
+            "case {case:?}: expected the state {target:?} to be entered, got {events:?}"
         );
     }
 }

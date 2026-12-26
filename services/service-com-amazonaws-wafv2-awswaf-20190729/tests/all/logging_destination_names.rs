@@ -18,9 +18,10 @@
 //! CloudWatch Logs log group, an S3 bucket, a Firehose delivery stream), in HOW the
 //! name fails the prefix (missing, present but not at the start, in another case,
 //! carried by a segment that is not the name), in whether the value is an ARN at
-//! all, and in WHERE in the list the bad destination sits. The accepted rows span
-//! the same kinds, the wildcard form of a log-group ARN, and a list of several
-//! destinations.
+//! all, in whether the ARN addresses a destination of that service at all, and in
+//! WHERE in the list the bad destination sits. The accepted rows span the same
+//! kinds, the wildcard form of a log-group ARN, a bucket addressed with a key prefix
+//! inside it, and a list of several destinations.
 //!
 //! Every call goes through the same front door a real client uses (the `Waf`
 //! harness in [`crate::web_acl_lifecycle`]), so what these tests observe is what an
@@ -117,6 +118,12 @@ const REFUSED: &[DestinationCase] = &[
         ],
         refused: "arn:aws:s3:::probe-second-destination",
     },
+    DestinationCase {
+        case: "an Amazon S3 ARN addressing something other than a bucket of objects, whose \
+               resource segments are separated with colons",
+        destinations: &["arn:aws:s3:::accesspoint:aws-waf-logs-delivery"],
+        refused: "arn:aws:s3:::accesspoint:aws-waf-logs-delivery",
+    },
 ];
 
 /// The accepted rows: every destination kind, the wildcard form of a log-group ARN,
@@ -134,6 +141,10 @@ const ACCEPTED: &[&[&str]] = &[
     &["arn:aws:logs:us-west-2:000000000000:log-group:aws-waf-logs-probe"],
     &["arn:aws:logs:us-west-2:000000000000:log-group:aws-waf-logs-probe:*"],
     &["arn:aws:s3:::aws-waf-logs-probe"],
+    // A bucket destination is the bucket and, optionally, the key prefix inside it the
+    // delivered log files land under.
+    &["arn:aws:s3:::aws-waf-logs-probe/edge-traffic"],
+    &["arn:aws:s3:::aws-waf-logs-probe/team/edge-traffic"],
     &["arn:aws:firehose:us-west-2:000000000000:deliverystream/aws-waf-logs-probe"],
     &["arn:aws:s3:::aws-waf-logs-"],
     &["arn:aws:s3:::aws-waf-logs-a"],

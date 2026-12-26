@@ -135,6 +135,11 @@ use programme_reports::SEED;
 /// accepted, which [`seed_catalog`] materialises beside [`SEED`].
 mod nda_reports;
 
+/// What [`seed_catalog`] has to preserve on the way from the class files into the store:
+/// every published report the classes hold, under its own published identity.
+#[cfg(test)]
+mod catalog_seed_rows;
+
 /// The Region this service is served in, and the one every ARN it mints names.
 ///
 /// This service's endpoints are PARTITIONAL: the model binds one endpoint per partition,

@@ -115,6 +115,25 @@ fn inconsistent_sequence_number_message(position_type: &str, carried_sequence_nu
     )
 }
 
+/// How a reader states that the `AT_TIMESTAMP` position it was handed carries no instant: the
+/// one shard iterator type that reads one was asked for, and the request supplied no timestamp
+/// at all.
+///
+/// The rule is the type's own — "AT_TIMESTAMP - Start reading from the position denoted by a
+/// specific time stamp, provided in the value Timestamp"
+/// (`GetShardIteratorInput$ShardIteratorType`) — so the sentence states which iterator type was
+/// asked for and that the request carries no timestamp parameter. Everything but the type is
+/// fixed text, and NO member of either reader's input is named: the sentence is the contract for
+/// the error class rather than for one operation's input, exactly as the combination refusal
+/// beside it is ([`inconsistent_sequence_number_message`]), so both readers of a shard state it
+/// identically.
+fn missing_timestamp_message(position_type: &str) -> String {
+    format!(
+        "Must specify timestampInMillis parameter for iterator of type {position_type}. Current \
+         request has no timestamp parameter."
+    )
+}
+
 /// How a reader states that the sequence number it was handed belongs to ANOTHER shard: the
 /// shard that minted the value, then the shard the request addressed.
 ///
@@ -270,10 +289,7 @@ pub fn requested_shard_position(
     }
     if takes_timestamp {
         let Some(at) = timestamp else {
-            return Err(format!(
-                "{} is required with the {position_type} shard iterator type",
-                members.timestamp
-            ));
+            return Err(missing_timestamp_message(position_type));
         };
         let Some(millis) = requested_millis(at) else {
             return Err(TIMESTAMP_NOT_AN_EPOCH_DATE_MESSAGE.to_string());

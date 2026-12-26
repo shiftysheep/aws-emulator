@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 
 use crate::device_lifecycle::create_device_ok;
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, PAST_SETTLE};
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::resource_tagging::escape;
 
@@ -450,8 +450,14 @@ async fn a_customer_gateway_is_associated_with_at_most_one_device_and_link() {
 
     // The identity of the association is the global network plus the gateway, so the SAME
     // request again reports the stored association and restarts nothing: once the settle
-    // span has passed, a repeat still answers AVAILABLE.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // span the clock owes has fallen due — waited for by LOOKING at the stored association
+    // until it reads `AVAILABLE`, not by sleeping a span — a repeat still answers AVAILABLE.
+    poll_until("the first association settles", || async {
+        read_one(&emulator, &network, &arn)
+            .await
+            .is_some_and(|stored| stored["State"] == json!("AVAILABLE"))
+    })
+    .await;
     let (status, repeated) = associate(&emulator, &network, request).await;
     assert_eq!(
         status, 200,
@@ -465,8 +471,10 @@ async fn a_customer_gateway_is_associated_with_at_most_one_device_and_link() {
 
     // "You cannot associate a customer gateway with more than one device and link."
     // (`smithy_query query="doc" shape="AssociateCustomerGateway"`): the same gateway under
-    // a different device, or under a different link of the same device, is the conflict
-    // this operation models — and the stored association is untouched by it.
+    // a different device, or under a different link of the same device, is refused as the
+    // request being invalid against the association already held — a 400 the caller clears
+    // by disassociating the gateway, not a 409 a retry could clear — and the stored
+    // association is untouched by it.
     let conflicts = [
         (
             "another device",
@@ -488,13 +496,21 @@ async fn a_customer_gateway_is_associated_with_at_most_one_device_and_link() {
     for (case, body) in conflicts {
         let (status, refused) = associate(&emulator, &network, body).await;
         assert_eq!(
-            status, 409,
-            "case {case}: expected 409, got {status} with {refused}"
+            status, 400,
+            "case {case}: expected 400, got {status} with {refused}"
         );
         assert_eq!(
             error_code(&refused),
-            "ConflictException",
-            "case {case}: expected ConflictException, got {refused}"
+            "ValidationException",
+            "case {case}: expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            (refused["Reason"].as_str(), refused["Message"].as_str()),
+            (
+                Some("Other"),
+                Some(format!("Customer gateway {arn} has already been associated.").as_str())
+            ),
+            "case {case}: wrong refusal envelope in {refused}"
         );
         let stored = read_one(&emulator, &network, &arn)
             .await

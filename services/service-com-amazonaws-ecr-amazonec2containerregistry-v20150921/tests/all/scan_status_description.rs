@@ -3,14 +3,14 @@
 //! WHICH SENTENCE a terminal basic scan reports, and what selects it — end to end over the
 //! wire.
 //!
-//! The rule under test: a terminal basic scan's `imageScanStatus.description` states WHY the
-//! run could not examine the image — or that it did — so it is a function of the scanned
-//! image's content and of nothing else. A run that read the image's filesystem and found no
-//! operating system named in it reports the operating-system/package-manager sentence, a run
-//! whose layers are no filesystem it can read at all reports the image-not-supported
-//! sentence, and a run that examined the filesystem reports the completion sentence: three
-//! distinct sentences, none of them a constant standing in for another. Because the
-//! description belongs to the RUN, the same function decides it however the run was started.
+//! The rule under test: a terminal basic scan's `imageScanStatus.description` states whether
+//! the run examined the image — and when it could not, that what it could not identify is the
+//! image's operating system and/or package manager — so it is a function of the scanned
+//! image's content and of nothing else. A run that identified the operating system named in
+//! the image's filesystem reports the completion sentence; a run that identified none reports
+//! the one unsupported-image sentence, whatever its layers carried, because that sentence
+//! names the class of failure rather than one image's shape. Because the description belongs
+//! to the RUN, the same function decides it however the run was started.
 //!
 //! The rows differ along what the rule generalises over: what the pushed image's filesystem
 //! carries (a release file and a package database, a release file alone, a package database
@@ -18,10 +18,10 @@
 //! started the run (an explicit `StartImageScan`, a push into a repository whose own
 //! `imageScanningConfiguration` scans on push, and a push into a repository a registry-wide
 //! `SCAN_ON_PUSH` rule of a `BASIC` scanning configuration matches). The reported case — a
-//! single-layer image whose layer is an empty gzipped tar — is one row of the content axis,
-//! exercised on all three paths.
+//! single-layer image whose layer carries no operating system — is covered by the content
+//! axis, exercised on all three paths.
 //!
-//! The layer harness and the three sentences come from `crate::image_scan_filesystem`, where
+//! The layer harness and the two sentences come from `crate::image_scan_filesystem`, where
 //! they are spelled out rather than imported from the crate, so a change to the constants the
 //! handler reads fails this suite too.
 //!
@@ -36,15 +36,14 @@ use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::image_scan_filesystem::{
-    Layer, ALPINE_OS_RELEASE, COMPLETE_DESCRIPTION, UNSUPPORTED_FILESYSTEM_DESCRIPTION,
-    UNSUPPORTED_IMAGE_DESCRIPTION,
+    Layer, ALPINE_OS_RELEASE, COMPLETE_DESCRIPTION, UNSUPPORTED_IMAGE_DESCRIPTION,
 };
 use crate::wire::{at, emulator, given_layer, ok, ok_until};
 
 use ecr::state;
 
-/// The part of an unsupported run's description a client keys on: both unsupported sentences
-/// are prefixed with it, which is what makes the sentence after it the reason.
+/// The part of an unsupported run's description a client keys on: the sentence is prefixed
+/// with it, which is what makes the sentence after it the reason.
 const UNSUPPORTED_PREFIX: &str = "UnsupportedImageError: ";
 
 /// The wildcard a registry-wide `SCAN_ON_PUSH` rule is filtered by here, so only the rows on
@@ -107,17 +106,15 @@ impl Content {
         }
     }
 
-    /// The `imageScanStatus.description` that run reports: the sentence for WHY the image
-    /// could not be examined, or the completion sentence where it was.
+    /// The `imageScanStatus.description` that run reports: the sentence for what could not
+    /// be identified in the image, or the completion sentence where it was examined.
     fn description(self) -> &'static str {
         match self {
             Self::Scannable | Self::ReleaseFileOnly => COMPLETE_DESCRIPTION,
-            // The filesystem was read; it named no operating system to report on.
-            Self::PackageDatabaseOnly | Self::EmptyArchive => {
-                UNSUPPORTED_FILESYSTEM_DESCRIPTION
+            // No operating system was identified, however the layers failed to name one.
+            Self::PackageDatabaseOnly | Self::EmptyArchive | Self::NotAnArchive => {
+                UNSUPPORTED_IMAGE_DESCRIPTION
             }
-            // Nothing read as a filesystem at all.
-            Self::NotAnArchive => UNSUPPORTED_IMAGE_DESCRIPTION,
         }
     }
 
@@ -250,8 +247,9 @@ async fn given_pushed_image(
 }
 
 /// The terminal description a scan reports is the one its own outcome asks for, on every
-/// path a basic scan is started by — so the two unsupported sentences are told apart by WHY
-/// the image could not be examined and neither of them answers for the other.
+/// path a basic scan is started by — so a run that identified no operating system reports the
+/// one unsupported-image sentence whatever its layers carried, and never the completion
+/// sentence.
 #[tokio::test]
 async fn the_terminal_description_states_why_the_image_was_not_examined() {
     let router = emulator();
@@ -348,21 +346,21 @@ async fn the_terminal_description_states_why_the_image_was_not_examined() {
         reported.insert(description);
     }
 
-    // The three sentences are three: a single constant for every unsupported image would
-    // report fewer, and a client could not tell the two unsupported outcomes apart.
+    // The two sentences are two: the unsupported outcome words the class of failure in one
+    // sentence, and a run that examined the image words its own.
     let expected_sentences: BTreeSet<String> = Content::ALL
         .iter()
         .map(|content| content.description().to_string())
         .collect();
     assert_eq!(
         reported, expected_sentences,
-        "case \"the whole table\": expected the three outcomes to report \
+        "case \"the whole table\": expected the outcomes to report \
          {expected_sentences:?}, got {reported:?}"
     );
     assert_eq!(
         reported.len(),
-        3,
-        "case \"the whole table\": expected three distinct sentences across the outcomes, \
+        2,
+        "case \"the whole table\": expected two distinct sentences across the outcomes, \
          got {reported:?}"
     );
 }

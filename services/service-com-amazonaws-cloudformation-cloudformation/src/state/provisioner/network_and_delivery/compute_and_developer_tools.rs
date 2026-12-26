@@ -3066,11 +3066,12 @@ pub(crate) const CODEBUILD_REPORT_GROUP_REPORTED_PROPERTIES: &[(&str, &str)] =
 /// resource to attach a policy to, rather than CodeBuild reporting the ARN its own stack
 /// just completed in `reportGroupsNotFound`.
 ///
-/// "Ref returns the report group name", which is this resource's physical id and the one
-/// value `CreateReportGroup` takes to key the group by, so the group is created under it
-/// and the id the stack already computed stays in force. The ARN that create ANSWERS with
-/// is recorded as the type's published `Arn` attribute, so `Fn::GetAtt` reads the ARN
-/// CodeBuild really keyed the group by.
+/// The group is created under the NAME the declaration states it by
+/// ([`codebuild_report_group_name`]), which is the one value `CreateReportGroup` takes to key
+/// the group by. The ARN that create ANSWERS with is this resource's physical id as well as
+/// the type's published `Arn` attribute, so `Ref`, `Fn::GetAtt Arn` and
+/// `DescribeStackResource` all publish the ARN CodeBuild really keyed the group by — the only
+/// handle its own API resolves.
 ///
 /// The group carries the tags the declaration asks for plus the stack's own
 /// ([`tags_of`]), as the `[{key, value}]` list CodeBuild's own `Tag` shape spells.
@@ -3088,7 +3089,7 @@ pub(crate) async fn create_codebuild_report_group(
     let mut request = Map::new();
     request.insert(
         "name".to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(codebuild_report_group_name(resource)),
     );
     copy_members(&properties, CODEBUILD_REPORT_GROUP_MEMBERS, &mut request);
     if let Some(declared) = properties.get("ExportConfig") {
@@ -3111,7 +3112,11 @@ pub(crate) async fn create_codebuild_report_group(
     {
         attributes.insert("Arn".to_string(), arn);
     }
-    Ok(Created::attributes(attributes))
+    let mut created = Created::attributes(attributes);
+    // The handle the stack publishes is the one that create ANSWERED with: the ARN CodeBuild
+    // keyed the group by, which is the identifier its own API takes for one.
+    created.physical_resource_id = created.attributes.get("Arn").cloned();
+    Ok(created)
 }
 
 /// The declared `ExportConfig` as `CreateReportGroup` takes it: the configuration's own
@@ -3146,7 +3151,7 @@ pub(crate) async fn delete_codebuild_report_group(
     let mut request = Map::new();
     request.insert(
         "arn".to_string(),
-        Value::String(codebuild_report_group_arn(resource, region)),
+        Value::String(codebuild_report_group_arn(resource)),
     );
     if let Some(delete_reports) = resource
         .properties
@@ -3170,7 +3175,7 @@ pub(crate) async fn describe_codebuild_report_group(
     resource: &StoredResource,
 ) -> Result<Option<Value>, Refusal> {
     let request = serde_json::json!({
-        "reportGroupArns": [codebuild_report_group_arn(resource, region)],
+        "reportGroupArns": [codebuild_report_group_arn(resource)],
     });
     let answered = call_codebuild(ctx, region, "BatchGetReportGroups", &request).await?;
     let Some(group) = answered
@@ -3190,18 +3195,30 @@ pub(crate) async fn describe_codebuild_report_group(
 /// create reported, which is the ARN CodeBuild keyed the group by.
 ///
 /// A record with no such attribute (one whose attribute budget was spent) falls back to
-/// the ARN that service forms for the group's NAME, which is this resource's physical id —
-/// the `report-group/<name>` path under the one account id this emulator mints, so the two
-/// are the same ARN.
-pub(crate) fn codebuild_report_group_arn(resource: &StoredResource, region: &str) -> String {
-    if let Some(arn) = resource.attributes.get("Arn") {
-        return arn.clone();
+/// this resource's physical id, which is that same ARN — the value the type's return values
+/// compute and the one its create answers with, both the `report-group/<name>` path under the
+/// one account id this emulator mints.
+pub(crate) fn codebuild_report_group_arn(resource: &StoredResource) -> String {
+    resource
+        .attributes
+        .get("Arn")
+        .unwrap_or(&resource.physical_resource_id)
+        .clone()
+}
+
+/// The NAME of the report group a resource record describes: what follows the `report-group/`
+/// path of the ARN that identifies it ([`codebuild_report_group_arn`]), which is the one value
+/// `CreateReportGroup` takes to key the group by — never the physical id, which for this type
+/// is the group's ARN.
+///
+/// A value carrying no such path at all is handed back as it stands: it names no path to read
+/// a name out of, and a name invented here would create a group nothing asked for.
+pub(crate) fn codebuild_report_group_name(resource: &StoredResource) -> String {
+    let arn = codebuild_report_group_arn(resource);
+    match arn.split_once(super::template::CODEBUILD_REPORT_GROUP_ARN_PATH) {
+        Some((_, name)) => name.to_string(),
+        None => arn,
     }
-    ::emulator_server::emulator_arn(
-        super::template::CODEBUILD_ARN_NAMESPACE,
-        region,
-        &format!("report-group/{}", resource.physical_resource_id),
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3451,18 +3468,26 @@ pub(crate) async fn describe_codebuild_project(
 }
 
 /// Call one CodeBuild operation on the awsJson1_1 wire its model declares.
+///
+/// The operation is STATED to the call rather than read back off the target, because it is
+/// what says which of this service's resource PROVIDERS made it: the report group's own
+/// provider words another diagnostic shape than the project's (the per-provider table in
+/// [`super::super::provisioning::sdk_diagnostics`]), and that table is keyed by the operation
+/// the refused call named. Every caller here already names the operation it is making, so
+/// nothing is invented for it.
 pub(crate) async fn call_codebuild(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     operation: &str,
     request: &Value,
 ) -> Result<Value, Refusal> {
-    call_json_rpc(
+    call_json_rpc_named(
         ctx,
         CODEBUILD_SIGNING_NAME,
         region,
         AWS_JSON_1_1,
         &format!("{CODEBUILD_TARGET_PREFIX}.{operation}"),
+        operation,
         request,
     )
     .await

@@ -309,6 +309,13 @@ fn source_rows() -> Vec<(&'static str, &'static str, Value)> {
             "a fidelity report start",
             "GENERATE_FIDELITY_REPORT",
             json!({
+                // A report ABOUT a policy's logic states the definition it is made about.
+                "policyDefinition": {
+                    "version": "1",
+                    "types": [],
+                    "variables": [],
+                    "rules": [{ "id": "R00000000001", "expression": "refund_allowed is true" }],
+                },
                 "workflowContent": {
                     "generateFidelityReportContent": {
                         "documents": [document("returns.pdf", "pdf")],
@@ -320,6 +327,13 @@ fn source_rows() -> Vec<(&'static str, &'static str, Value)> {
             "an iterative refinement start",
             "ITERATIVELY_REFINE_POLICY",
             json!({
+                // A refinement OF a policy states the definition it changes.
+                "policyDefinition": {
+                    "version": "1",
+                    "types": [],
+                    "variables": [],
+                    "rules": [{ "id": "R00000000001", "expression": "refund_allowed is true" }],
+                },
                 "workflowContent": {
                     "iterativeRefinementContent": {
                         "documents": [document("returns.txt", "txt")],

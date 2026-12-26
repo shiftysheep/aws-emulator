@@ -1063,6 +1063,195 @@ fn thing_target(name: &str) -> String {
     format!("arn:aws:iot:{REGION}:{ACCOUNT}:thing/{name}")
 }
 
+/// The ARN of a thing GROUP, the target form whose deployment is rolled out by an IoT job.
+fn thing_group_target(name: &str) -> String {
+    format!("arn:aws:iot:{REGION}:{ACCOUNT}:thinggroup/{name}")
+}
+
+/// `CreateDeployment` for a whole request body.
+async fn create_deployment(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
+    post(router, "/greengrass/v2/deployments", request).await
+}
+
+/// The `message` of a refusal body.
+fn message(body: &Value) -> String {
+    text(body, "message")
+}
+
+/// The fixed halves of the sentence the IoT jobs plane refuses an unusable in-progress
+/// timeout with, which Greengrass relays: the reason, with the rejected value from the
+/// request, and the envelope naming the relayed call — whose Request ID is that call's own,
+/// so only the halves around it are literals here.
+fn unusable_timeout_head(minutes: i64) -> String {
+    format!(
+        "Provide valid timeout value, inProgressTimeoutInMinutes cannot be {minutes}. (Service: \
+         AWSIot; Status Code: 400; Error Code: InvalidRequestException; Request ID: "
+    )
+}
+
+/// The closing field of that envelope, which no in-process call has a value for.
+const RELAYED_ENVELOPE_TAIL: &str = "; Proxy: null)";
+
+/// RULE: the in-progress timeout of a deployment's IoT job "must be between 1 minute and 7
+/// days (10080 minutes)" (`IoTJobTimeoutConfig$inProgressTimeoutInMinutes`) — a rule the
+/// model states in prose and declares no `@range` for — so a value inside that interval is
+/// accepted and reads back on the deployment, and one outside it is refused HTTP 400
+/// `ValidationException` relaying the jobs plane's own sentence, recording nothing.
+///
+/// The rows are each published bound and one step past it, a window inside the interval, and
+/// the values a caller computing a window from days or from a configuration lands on below
+/// it.
+#[tokio::test]
+async fn an_in_progress_timeout_outside_the_documented_interval_is_refused() {
+    let router = emulator();
+    let target = thing_group_target("TimeoutBoundedFleet");
+
+    // (case, the timeout the request sends, whether the interval admits it)
+    let rows: [(&str, i64, bool); 7] = [
+        ("the published minimum, one minute", 1, true),
+        ("a window inside the interval", 45, true),
+        ("the published maximum, seven days", 10_080, true),
+        ("one minute past the maximum", 10_081, false),
+        ("a fortnight of minutes", 20_160, false),
+        ("no window at all", 0, false),
+        ("a negative window", -1, false),
+    ];
+
+    let listing = format!(
+        "/greengrass/v2/deployments?historyFilter=ALL&targetArn={}",
+        target.replace(':', "%3A")
+    );
+    for (case, minutes, admitted) in rows {
+        let (_, before) = get(&router, &listing).await;
+        let configuration = json!({ "timeoutConfig": { "inProgressTimeoutInMinutes": minutes } });
+        let request = json!({
+            "targetArn": target,
+            "deploymentName": case,
+            "iotJobConfiguration": configuration,
+        });
+        let (status, body) = create_deployment(&router, &request).await;
+
+        if admitted {
+            assert_eq!(
+                status, 201,
+                "case {case:?}: CreateDeployment must answer 201, got {status} {body}"
+            );
+            let (status, stored) = get(
+                &router,
+                &format!("/greengrass/v2/deployments/{}", text(&body, "deploymentId")),
+            )
+            .await;
+            assert_eq!(
+                (status, &stored["iotJobConfiguration"]),
+                (200, &configuration),
+                "case {case:?}: the accepted timeout must read back on the deployment, got \
+                 {status} {stored}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (status, error_code(&body).contains("ValidationException")),
+            (400, true),
+            "case {case:?}: expected HTTP 400 ValidationException, got {status} {body}"
+        );
+        let stated = message(&body);
+        assert!(
+            stated.starts_with(&unusable_timeout_head(minutes))
+                && stated.ends_with(RELAYED_ENVELOPE_TAIL),
+            "case {case:?}: expected the relayed refusal {:?}…{RELAYED_ENVELOPE_TAIL:?}, got \
+             {stated:?}",
+            unusable_timeout_head(minutes)
+        );
+        let (_, after) = get(&router, &listing).await;
+        assert_eq!(
+            after["deployments"], before["deployments"],
+            "case {case:?}: a refused create must record no deployment, got {after}"
+        );
+    }
+}
+
+/// RULE: a constraint clause quotes the rejected value the way the service writes the
+/// member's MODELLED type, so a `double` always carries a fractional part (`101.0`, never
+/// `101`) and an integral member carries the digits it was sent — the clause, the member path
+/// and the requirement staying the framework's own.
+///
+/// The rows span the floating-point members `CreateDeployment` can refuse a value at, each
+/// sent as a whole number and (for one) with a fractional part, plus an integral member
+/// beside them (`smithy_query(query="closure",operation="CreateDeployment")`).
+#[tokio::test]
+async fn a_constraint_clause_quotes_a_double_the_way_the_service_writes_one() {
+    let router = emulator();
+    let target = thing_group_target("ConstraintFleet");
+
+    let criterion = |failure_type: &str, threshold: Value| {
+        json!({
+            "abortConfig": {
+                "criteriaList": [{
+                    "failureType": failure_type,
+                    "action": "CANCEL",
+                    "thresholdPercentage": threshold,
+                    "minNumberOfExecutedThings": 1,
+                }],
+            },
+        })
+    };
+    // (case, the iotJobConfiguration the request sends, the clause the refusal states)
+    let rows = vec![
+        (
+            "an abort threshold above 100, sent as a whole number",
+            criterion("ALL", json!(101)),
+            "1 validation error detected: Value '101.0' at \
+             'iotJobConfiguration.abortConfig.criteriaList.1.member.thresholdPercentage' failed \
+             to satisfy constraint: Member must have value less than or equal to 100",
+        ),
+        (
+            "an abort threshold above 100, sent with a fractional part",
+            criterion("FAILED", json!(100.5)),
+            "1 validation error detected: Value '100.5' at \
+             'iotJobConfiguration.abortConfig.criteriaList.1.member.thresholdPercentage' failed \
+             to satisfy constraint: Member must have value less than or equal to 100",
+        ),
+        (
+            "a growing rate's increment factor above its maximum",
+            json!({
+                "jobExecutionsRolloutConfig": {
+                    "exponentialRate": {
+                        "baseRatePerMinute": 1,
+                        "incrementFactor": 6,
+                        "rateIncreaseCriteria": { "numberOfNotifiedThings": 1 },
+                    },
+                },
+            }),
+            "1 validation error detected: Value '6.0' at \
+             'iotJobConfiguration.jobExecutionsRolloutConfig.exponentialRate.incrementFactor' \
+             failed to satisfy constraint: Member must have value less than or equal to 5",
+        ),
+        (
+            "an integral rollout ceiling above its maximum",
+            json!({ "jobExecutionsRolloutConfig": { "maximumPerMinute": 1001 } }),
+            "1 validation error detected: Value '1001' at \
+             'iotJobConfiguration.jobExecutionsRolloutConfig.maximumPerMinute' failed to \
+             satisfy constraint: Member must have value less than or equal to 1000",
+        ),
+    ];
+
+    for (case, configuration, expected) in rows {
+        let request = json!({ "targetArn": target, "iotJobConfiguration": configuration });
+        let (status, body) = create_deployment(&router, &request).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).contains("ValidationException"),
+                message(&body),
+            ),
+            (400, true, expected.to_string()),
+            "case {case:?}: expected the clause to quote the submitted value as the member's \
+             type, got {status} {body}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_deployment_reads_back_as_created_and_supersedes_its_target_predecessor() {
     let router = emulator();

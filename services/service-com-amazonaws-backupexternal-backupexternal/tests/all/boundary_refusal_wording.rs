@@ -54,10 +54,10 @@ fn appliance_arn() -> String {
 /// The requirements `TagKey` declares, as the shape publishes them
 /// (`smithy_query(query="shape",shape="TagKey")`: `@length(1, 128)` and the pattern
 /// `^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$`, stated without its anchors).
-const TAG_KEY_REQUIREMENTS: &str = "Member must satisfy constraint: [Member must have length \
-                                    less than or equal to 128, Member must have length \
-                                    greater than or equal to 1, Member must satisfy regular \
-                                    expression pattern: [\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*]";
+pub(crate) const TAG_KEY_REQUIREMENTS: &str =
+    "Member must satisfy constraint: [Member must have length less than or equal to 128, \
+     Member must have length greater than or equal to 1, Member must satisfy regular \
+     expression pattern: [\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*]";
 
 /// Percent-encode the reserved characters an ARN bound to a URI label carries.
 fn encoded(resource_arn: &str) -> String {

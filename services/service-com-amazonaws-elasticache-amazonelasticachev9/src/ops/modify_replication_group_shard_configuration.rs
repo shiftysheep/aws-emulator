@@ -490,16 +490,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let admission = crate::state::ReshardAdmission::raise(&mut store, &group_id);
         (replication_group, admission)
         };
+        // A member a new shard brought with it holds its own network interface in the
+        // account's VPC, and a member a shard that went took with it gives its own back:
+        // the pass reconciles that inventory with the cache nodes this store holds now
+        // (`crate::state::ec2_cache_node_interfaces`), ahead of the sockets below so each
+        // plane records the address its node's interface holds as one of its own.
+        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // A member a new shard brought with it is served exactly as the ones the
         // create made: its own socket, over the group's one keyspace, and its
         // address published as its node endpoint
         // (`crate::state::serve_replication_group`).
         crate::state::serve_replication_group(&*self.engine, &state, &group_id).await;
-        // A member a new shard brought with it holds its own network interface in the
-        // account's VPC, and a member a shard that went took with it gives its own back:
-        // the pass reconciles that inventory with the cache nodes this store holds now
-        // (`crate::state::ec2_cache_node_interfaces`).
-        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // The admission is the SERVICE's own work on the group, so it lasts the
         // span that work takes (`crate::state::RESHARD_ADMISSION_SPAN`) rather
         // than however long this process needed to write the change: this call

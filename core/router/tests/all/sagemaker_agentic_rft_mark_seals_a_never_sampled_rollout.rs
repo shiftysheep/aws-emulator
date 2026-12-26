@@ -391,9 +391,9 @@ async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
                 answer.error_code().as_str(),
                 answer.message().as_str()
             ),
-            (400, "ValidationException", sentence.as_str()),
-            "case \"the assembled emulator\": expected every losing mark to be refused 400 \
-             ValidationException {sentence:?}, got {} {:?} / {}",
+            (409, "ConflictException", sentence.as_str()),
+            "case \"the assembled emulator\": expected every losing mark to be refused 409 \
+             ConflictException {sentence:?}, got {} {:?} / {}",
             answer.status,
             answer.error_code(),
             answer.text()
@@ -404,7 +404,7 @@ async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
 /// RULE: the FAILED mark of a rollout the control plane's job holds but no sampling call
 /// materialised is served — it creates the trajectory and seals it as one transition — so
 /// exactly one of N simultaneous identical marks is accepted, the others are refused
-/// `400 ValidationException` with the transition sentence, and the reward submission that
+/// `409 ConflictException` with the transition sentence, and the reward submission that
 /// follows is answered by the status the winning mark established. A mark claiming such a
 /// rollout completed successfully establishes nothing, so every one of N of those reports
 /// the trajectory absent instead. Before any mark exists there is no trajectory to score at
@@ -510,8 +510,8 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
         );
         let expected_refusal = if establishes {
             (
-                400,
-                "ValidationException".to_string(),
+                409,
+                "ConflictException".to_string(),
                 transition_sentence(&trajectory_id, status, status),
             )
         } else {
@@ -539,8 +539,8 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
         let rewarded = update_reward(&router, &arn, &trajectory_id, &[0.5]).await;
         let expected_reward = if establishes {
             (
-                400,
-                "ValidationException".to_string(),
+                409,
+                "ConflictException".to_string(),
                 transition_sentence(&trajectory_id, "reward_received", status),
             )
         } else {

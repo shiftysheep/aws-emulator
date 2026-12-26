@@ -14,8 +14,10 @@
 //! task converges the way every other clock-owed transition here does, materialised by the
 //! first caller to look after the instant it was owed. Its effect on the workspace lands with
 //! it, so a file the task's command wrote is one the session's file tools read from that
-//! instant on. A `stopTask` before that instant CANCELS it: the command is never performed,
-//! which is what cancelling a submitted task means.
+//! instant on. A `stopTask` before that instant STOPS it: the command is never performed, and
+//! the task ends the way a command the runtime KILLED ends ([`KILLED_EXIT_CODE`]) — RECORDED:
+//! a task stopped by its own id reports `failed` with exit code 137, which is the status a
+//! POSIX shell answers for a process killed by `SIGKILL`.
 //!
 //! `TaskStatus`'s values are the whole lifecycle (source: smithy_query query="shape"
 //! shape="TaskStatus", values submitted | working | completed | canceled | failed) and
@@ -31,9 +33,20 @@ pub const TASK_STATUS_WORKING: &str = "working";
 /// `TaskStatus` for a task whose command ran to success.
 pub const TASK_STATUS_COMPLETED: &str = "completed";
 /// `TaskStatus` for a task a `stopTask` call cancelled before its command ran.
+///
+/// A value of the modelled enum this emulator's own task plane does not reach: a stop ENDS
+/// the task the way the runtime ends a killed command ([`CommandTaskRecord::stop`]), which is
+/// `failed` with [`KILLED_EXIT_CODE`].
 pub const TASK_STATUS_CANCELED: &str = "canceled";
 /// `TaskStatus` for a task whose command ran and ended with a non-zero status.
 pub const TASK_STATUS_FAILED: &str = "failed";
+
+/// The status a command the runtime KILLED ends with: 128 plus `SIGKILL`'s signal number 9,
+/// which is how a POSIX shell reports a process a signal ended.
+///
+/// RECORDED: a `stopTask` naming a task of the session ends that task `failed` with this exit
+/// code, rather than reporting work that never ran.
+pub const KILLED_EXIT_CODE: i32 = 137;
 
 /// How long after it is submitted a task's command falls due.
 ///
@@ -100,8 +113,10 @@ pub struct CommandTaskRecord {
     /// When this task's command falls due, which is [`COMMAND_TASK_SPAN`] after it was
     /// submitted.
     pub due_at: SystemTime,
-    /// When a `stopTask` call cancelled this task, or `None` while none has.
-    pub canceled_at: Option<SystemTime>,
+    /// When a `stopTask` call stopped this task, or `None` while none has. The stop also
+    /// writes the [`Self::outcome`] a killed command leaves, which is what the task's status
+    /// and its exit code are then read off.
+    pub stopped_at: Option<SystemTime>,
     /// What performing the command came to, or `None` while it has not been performed.
     pub outcome: Option<CommandTaskOutcome>,
     /// Set while a call is performing this task's command, so two calls that look at the
@@ -122,7 +137,7 @@ impl CommandTaskRecord {
             command,
             submitted_at: now,
             due_at: now.checked_add(COMMAND_TASK_SPAN).unwrap_or(now),
-            canceled_at: None,
+            stopped_at: None,
             outcome: None,
             performing: false,
             seq,
@@ -132,9 +147,6 @@ impl CommandTaskRecord {
     /// This task's `TaskStatus` at `now`, read off its own state and the clock.
     #[must_use]
     pub fn status_as_of(&self, now: SystemTime) -> &'static str {
-        if self.canceled_at.is_some() {
-            return TASK_STATUS_CANCELED;
-        }
         match &self.outcome {
             // A command that has been performed but whose own program asked to take longer
             // is still working: what it waited for has not passed yet.
@@ -159,7 +171,7 @@ impl CommandTaskRecord {
     /// what the call that materialises it looks for.
     #[must_use]
     pub fn due_at_instant(&self, now: SystemTime) -> bool {
-        self.canceled_at.is_none()
+        self.stopped_at.is_none()
             && self.outcome.is_none()
             && !self.performing
             && now >= self.due_at
@@ -168,7 +180,7 @@ impl CommandTaskRecord {
     /// Whether this task has reached a status nothing moves it out of.
     #[must_use]
     pub fn is_terminal(&self) -> bool {
-        self.canceled_at.is_some() || self.outcome.is_some()
+        self.stopped_at.is_some() || self.outcome.is_some()
     }
 
     /// What this task reports as the time its command took: the shell's own time on it and
@@ -183,17 +195,36 @@ impl CommandTaskRecord {
         Some(outcome.elapsed.saturating_add(waited))
     }
 
-    /// Cancel this task at `now`, as `stopTask` does, answering whether there was anything
-    /// to cancel: a task that has reached a status nothing moves it out of — completed,
-    /// failed or already cancelled — has not.
-    pub fn cancel(&mut self, now: SystemTime) -> bool {
+    /// STOP this task at `now`, as `stopTask` does, answering whether there was anything to
+    /// stop: a task that has reached a status nothing moves it out of — one whose command has
+    /// already run, or one an earlier stop already ended — has not.
+    ///
+    /// The stop ENDS the task: its command is never performed, and the task carries what a
+    /// command the runtime killed leaves behind — nothing on either stream, and
+    /// [`KILLED_EXIT_CODE`] as the status it exited with — so every later read of the task
+    /// reports `failed` with that code.
+    pub fn stop(&mut self, now: SystemTime) -> bool {
         if matches!(
             self.status_as_of(now),
             TASK_STATUS_COMPLETED | TASK_STATUS_FAILED | TASK_STATUS_CANCELED
         ) {
             return false;
         }
-        self.canceled_at = Some(now);
+        self.stopped_at = Some(now);
+        self.outcome = Some(CommandTaskOutcome {
+            // The command was killed before it wrote anything: a task whose command had not
+            // been performed at all has nothing on either stream.
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: KILLED_EXIT_CODE,
+            // The time the task was alive for, which is the span a caller waited on it.
+            elapsed: now
+                .duration_since(self.submitted_at)
+                .unwrap_or(Duration::ZERO),
+            performed_at: now,
+            // Nothing is left to wait for: the task is over at the instant it was stopped.
+            finishes_at: now,
+        });
         true
     }
 }

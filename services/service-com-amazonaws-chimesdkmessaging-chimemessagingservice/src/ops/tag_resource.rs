@@ -100,22 +100,11 @@ impl ::aws_smithy_schema::serde::SerializableStruct for TagResourceOutput {
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-//
-// `NotFoundException` is widened in through `extra_errors`: this SERVICE models the shape
-// (`smithy_query(query="shape",shape="NotFoundException")` — `Code` and `Message`,
-// `@httpError 404`) and this operation's own error list omits it, but these routes serve the
-// whole Chime family, including a member whose refusal for a resource it holds nothing under
-// is the not-found one. The status is part of what that owner answers, so it is carried
-// through rather than re-stated as a refusal of the input.
-#[smithy_macros::operation_error(
-    "com.amazonaws.chimesdkmessaging#TagResource",
-    extra_errors = ["NotFoundException"]
-)]
+#[smithy_macros::operation_error("com.amazonaws.chimesdkmessaging#TagResource")]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     BadRequestException(BadRequestException),
     ForbiddenException(ForbiddenException),
-    NotFoundException(NotFoundException),
     ResourceLimitExceededException(ResourceLimitExceededException),
     ServiceFailureException(ServiceFailureException),
     ServiceUnavailableException(ServiceUnavailableException),
@@ -206,10 +195,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::TaggingAddressRefusal::Forbidden(payload) => {
                     TagResourceErrorModeled::ForbiddenException(payload)
                 }
-                crate::state::TaggingAddressRefusal::NotFound(payload) => {
-                    TagResourceErrorModeled::NotFoundException(payload)
-                }
             }
+            .into());
+        }
+
+        // The reserved tag-key namespace is the platform's own: a call that would write a key
+        // in it is refused as a WHOLE — before the directory is touched — so an ordinary key
+        // sent in the same list is not applied either. The namespace, its casing and the
+        // sentence are the family's one statement of the rule
+        // (`::service_common::chime_tags`); the shape and the `Code` are this model's.
+        if ::service_common::chime_tags::mutates_a_system_tag(
+            input.tags.iter().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(
+                    ::service_common::chime_tags::SYSTEM_TAG_MUTATION_REFUSED.to_string(),
+                ),
+            })
             .into());
         }
 

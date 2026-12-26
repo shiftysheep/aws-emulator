@@ -104,13 +104,6 @@ pub(crate) fn seed_studio_domain(emulator: &Emulator, region: &str, domain_id: &
             id: domain_id.to_string(),
             arn: state::resource_arn(region, state::DOMAIN_ARN_KIND, domain_id),
             name: format!("seeded-{domain_id}"),
-            // The address a create would mint in this harness: the base this emulator
-            // publishes plus the domain's own landing path.
-            url: format!(
-                "{}{}",
-                smithy_server_runtime::UNSERVED_URL_BASE,
-                state::studio_domain_path(domain_id)
-            ),
             auth_mode: "IAM".to_string(),
             default_user_settings: state::resolved_default_user_settings(UserSettings {
                 execution_role: Some(EXECUTION_ROLE.to_string()),
@@ -171,7 +164,9 @@ pub(crate) fn seed_studio_owner(
             name: user_profile_name.to_string(),
             single_sign_on_user_identifier: None,
             single_sign_on_user_value: None,
-            user_settings: state::resolved_user_profile_settings(None),
+            // Seeded the way a create that carried no `UserSettings` leaves a profile: with
+            // no settings collection at all.
+            user_settings: None,
             // Seeded in a domain with no home volume, so this profile holds no identity in
             // one either.
             home_efs_file_system_uid: None,
@@ -427,20 +422,15 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 continue;
             }
             if member == "UserSettings" {
-                // Every setting the create carried is replayed as stored; the suite that
-                // drives a profile's resolved settings
-                // (`tests/all/studio_user_profile_identity`) pins the one member the create
-                // resolves beside them.
-                let reported = described.get(member);
-                for (setting, carried) in value.as_object().expect("the settings are an object")
-                {
-                    assert_eq!(
-                        reported.and_then(|settings| settings.get(setting)),
-                        Some(carried),
-                        "case {case}: UserSettings.{setting} must be replayed as stored, got \
-                         {described}"
-                    );
-                }
+                // Every setting the create carried is replayed as stored, and nothing
+                // beside them; the suite that drives a profile's settings
+                // (`tests/all/studio_user_profile_identity`) pins that a create carrying
+                // none leaves the member absent.
+                assert_eq!(
+                    described.get(member),
+                    Some(value),
+                    "case {case}: UserSettings must be replayed as stored, got {described}"
+                );
                 continue;
             }
             assert_eq!(

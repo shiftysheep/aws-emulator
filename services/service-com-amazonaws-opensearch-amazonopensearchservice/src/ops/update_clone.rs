@@ -219,17 +219,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // A retention ACTION "ends the retention period now" and with it the upgrade, so
-        // there is nothing left for another setting of the same request to move: it is the
-        // one thing such a request asks for ("specify exactly one of `TrafficSplitOptions`,
-        // `CutoverOptions`, or `RetentionOptions` in each request").
+        // The retention ACTION is a move on a cutover that has ALREADY completed: it "ends
+        // the retention period now", and that period does not start until cutover completes.
+        // A request asking for the cutover itself therefore cannot carry it, and what the
+        // service reports is the union member that is premature rather than the request's
+        // shape — so this rule is stated ahead of the generic one below.
         let ends_retention = matches!(
             input.retention_options.as_ref(),
             Some(RetentionOptions::RetentionAction(_))
         );
-        if ends_retention
-            && (input.traffic_split_options.is_some() || input.cutover_options.is_some())
-        {
+        if ends_retention && input.cutover_options.is_some() {
+            return Err(UpdateCloneErrorModeled::ValidationException(
+                crate::state::retention_action_with_cutover(crate::state::RETENTION_ACTION_MEMBER),
+            )
+            .into());
+        }
+        // A retention ACTION "ends the retention period now" and with it the upgrade, so
+        // there is nothing left for another setting of the same request to move: it is the
+        // one thing such a request asks for ("specify exactly one of `TrafficSplitOptions`,
+        // `CutoverOptions`, or `RetentionOptions` in each request").
+        if ends_retention && input.traffic_split_options.is_some() {
             return Err(UpdateCloneErrorModeled::ValidationException(
                 crate::state::one_clone_option_required(),
             )

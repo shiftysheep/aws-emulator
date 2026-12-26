@@ -21,7 +21,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
     connector_label_already_exists, idempotency_record_does_not_match_request, service_state,
-    CONNECTOR_TYPE_CUSTOM,
+    CONNECTOR_TYPE_CUSTOM, CONNECTOR_TYPE_CUSTOM_TOKEN,
 };
 
 use super::flow_lifecycle::{appflow, appflow_with_engine, call, Answer, ACCOUNT, REGION};
@@ -168,7 +168,7 @@ async fn a_registered_connector_is_stored_and_read_back() {
         );
         assert_eq!(
             member(&reported, "connectorType"),
-            Some(CONNECTOR_TYPE_CUSTOM),
+            Some(CONNECTOR_TYPE_CUSTOM_TOKEN),
             "case {case:?}: reported {reported:?}"
         );
         assert_eq!(

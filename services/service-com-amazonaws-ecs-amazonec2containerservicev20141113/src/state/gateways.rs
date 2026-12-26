@@ -141,9 +141,9 @@ pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 /// ([`gateway_status_filter_message`]) rather than reporting a filtered listing it never
 /// filtered by.
 ///
-/// Every listing of this surface holds its own filter to its own enum this way — RECORDED
-/// behaviour of the gateway, the gateway-route and the gateway-cluster association listings
-/// alike — so one surface cannot answer one condition two ways.
+/// Every listing of this surface holds its own filter to its own enum this way, entry by entry
+/// — the gateway, the gateway-route and the gateway-cluster association listings alike — so one
+/// surface cannot answer one condition two ways.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],
@@ -152,36 +152,6 @@ pub fn gateway_status_filter_violation<'a>(
         .iter()
         .map(String::as_str)
         .find(|value| !published.contains(value))
-}
-
-/// The `status` the gateway-cluster association listing will not filter its results by: the
-/// FIRST value `requested` names that is not one that listing's enum publishes, and `None`
-/// unless the filter names NO published status at all.
-///
-/// That listing reads its filter as the SET of statuses to report, and an entry naming no
-/// status an association is ever in puts nothing in that set — so a filter carrying such an
-/// entry BESIDE statuses the listing does report still names a set of them, and is served and
-/// filtered by the ones it names. RECORDED behaviour of this listing, which serves a filter
-/// that carries a value its enum does not publish beside ones it does, and refuses one that
-/// names nothing else: a filter naming no reportable status at all selects nothing it could
-/// report, which this surface answers as the client action it is
-/// ([`gateway_status_filter_message`], naming the first value that is no status of the
-/// resource).
-///
-/// Its sibling listings hold EVERY entry of their own filters to their own enums
-/// ([`gateway_status_filter_violation`]) — each listing of this surface answers this condition
-/// as that listing is recorded answering it.
-pub fn association_status_filter_violation<'a>(
-    requested: &'a [String],
-    published: &[&str],
-) -> Option<&'a str> {
-    let names_a_reportable_status = requested
-        .iter()
-        .any(|value| published.contains(&value.as_str()));
-    if names_a_reportable_status {
-        return None;
-    }
-    gateway_status_filter_violation(requested, published)
 }
 
 /// `ClientException$message` for a gateway listing's `status` filter carrying a value its own
@@ -911,9 +881,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// the update left it — or `None` when the reference resolves to no gateway of this
     /// account.
     ///
-    /// Every member the request names is written and every member it leaves out is left exactly
-    /// as it was ("If you don't specify a value, the gateway's existing setting is unchanged"),
-    /// and the gateway is left reporting the update as still being applied
+    /// Every member the request names is written, and a member it leaves out takes that member's
+    /// OWN documented value: `deletionProtection` back to the service default
+    /// ([`DEFAULT_GATEWAY_DELETION_PROTECTION`]) where the request states none, while a member
+    /// whose own doc states that an omission leaves the gateway alone — `propagateTags`: "If you
+    /// don't specify a value, the gateway's existing setting is unchanged" — stands, and so does
+    /// `infrastructureRoleArn`, which the gateway must carry one of and the service publishes no
+    /// default for. The gateway is left reporting the update as still being applied
     /// ([`GATEWAY_UPDATE_IN_PROGRESS`]) with the instant that application falls due recorded on
     /// it — the status is the CLOCK's from here ([`Self::advance_gateways`]).
     ///
@@ -938,9 +912,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         if let Some(role) = input.infrastructure_role_arn.clone() {
             gateway.infrastructure_role_arn = role;
         }
-        if let Some(protection) = input.deletion_protection {
-            gateway.deletion_protection = protection;
-        }
+        // `deletionProtection` is a member with a SERVICE DEFAULT of its own ("The default is
+        // true"), so an update that leaves it out leaves the gateway at that default rather than
+        // at whatever the gateway was carrying — the same reading the stated configuration's own
+        // members take below, and the reason the member is written on every accepted update
+        // rather than only on one that names it.
+        gateway.deletion_protection = input
+            .deletion_protection
+            .unwrap_or(DEFAULT_GATEWAY_DELETION_PROTECTION);
         if let Some(propagate) = input.propagate_tags.clone() {
             gateway.propagate_tags = propagate;
         }

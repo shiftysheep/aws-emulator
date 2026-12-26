@@ -694,18 +694,20 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     signing_certificate: SigningCertificate,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The key the notifications of this service are signed with is the SERVICE's own, so
         // it is generated here rather than on the publish that first needs it.
         crate::state::notification_signature::prepare_signing_key();
         // ONE table of this service's modelled operations — the clause halves a constraint
         // refusal reads back from the request, and the members each result declares — built
         // once and shared by every mounting that serves a modelled call.
-        let clauses = Arc::new(constraint_refusals::modelled_operations::<Eng>());
+        let clauses = Arc::new(
+            constraint_refusals::modelled_operations::<::engine::InMemoryEngine>(),
+        );
         Self {
             entry: ::service_common::negotiated_json_document::NegotiatedJsonDefinition::new(
                 crate::ServiceDefinition::new(Arc::clone(&engine)),

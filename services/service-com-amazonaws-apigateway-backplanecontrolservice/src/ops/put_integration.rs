@@ -293,6 +293,73 @@ pub fn integration_method_key(http_method: &str) -> String {
     wire_verb(http_method)
 }
 
+/// The integration types that pass the client request through to their backend UNMAPPED, which
+/// is what the two type words ending in `_PROXY` name: `IntegrationType` gives `AWS_PROXY` "for
+/// integrating with the Lambda proxy integration" and `HTTP_PROXY` "for integrating with the
+/// HTTP proxy integration", beside the mapped `AWS`, `HTTP` and `MOCK`.
+pub const PROXY_INTEGRATION_TYPES: &[&str] =
+    &[LAMBDA_PROXY_INTEGRATION_TYPE, HTTP_PROXY_INTEGRATION_TYPE];
+
+/// Whether an integration of `integration_type` is one of those; see
+/// [`PROXY_INTEGRATION_TYPES`].
+pub fn is_a_proxy_integration(integration_type: &str) -> bool {
+    PROXY_INTEGRATION_TYPES.contains(&integration_type)
+}
+
+/// The services an `AWS_PROXY` integration may name the INVOKING ACTION of, by the service
+/// subdomain an AWS integration `uri` names them with (`{subdomain.service|service}`,
+/// `Integration$uri`): AWS Lambda's function-invoking action, which `IntegrationType` defines
+/// the type by ("for integrating with the Lambda proxy integration"), and Amazon Data
+/// Firehose's stream invocations beside it.
+///
+/// Written by hand because the model carries no such list: the type word's own documentation
+/// names the Lambda action, and the set is the one the service's own refusal of any other
+/// backend enumerates ([`PROXY_URI_NAMES_NO_INVOCATION`]) — the two spellings are held to each
+/// other by this module's own test. Compared case-insensitively, as a `uri`'s service field is
+/// read everywhere in this crate.
+pub const PROXY_INVOCATION_BACKENDS: &[&str] = &["Lambda", "Firehose"];
+
+/// The refusal for an `AWS_PROXY` integration whose `uri` names an action that is none of
+/// those: API Gateway's own sentence for it, ENTIRELY FIXED text — it names the type word and
+/// the backends the type supports, and quotes back neither the submitted `uri` nor the action
+/// it named. Shared with `UpdateIntegration`, which patches the same two members, so one rule
+/// has one message.
+pub const PROXY_URI_NAMES_NO_INVOCATION: &str =
+    "Integrations of type 'AWS_PROXY' currently only supports Lambda function and Firehose \
+     stream invocations.";
+
+/// Whether the AWS integration ARN `uri` names an INVOKING action an `AWS_PROXY` integration
+/// may be performed through ([`PROXY_INVOCATION_BACKENDS`]).
+///
+/// Which service the `uri` addresses comes from its own service field ([`named_backend`]), and
+/// for AWS Lambda the ACTION matters as well: that service publishes its function-invoking
+/// action at one data-plane path, read through the one reading of it this crate has
+/// (`crate::service::invoke::lambda_proxy::invoked_function_path`, which is what the data plane
+/// resolves the same `uri` with), so a `uri` naming any OTHER Lambda action — a function's
+/// configuration, say — names nothing this integration type can invoke.
+///
+/// Asked only of a `uri` already held to the AWS integration ARN form
+/// ([`names_a_path_or_an_action`]), so a value [`named_backend`] reads no service out of is one
+/// whose service field carries a stage-variable reference: what that resolves to is the stage's
+/// own value, which no control-plane call can know, so there is nothing to hold the record to.
+fn names_a_proxied_invocation(uri: &str) -> bool {
+    let Some(service) = named_backend(uri) else {
+        return true;
+    };
+    if !PROXY_INVOCATION_BACKENDS
+        .iter()
+        .any(|supported| service.eq_ignore_ascii_case(supported))
+    {
+        return false;
+    }
+    if !service.eq_ignore_ascii_case(crate::service::invoke::lambda_proxy::LAMBDA_SUBDOMAIN) {
+        return true;
+    }
+    ::service_common::arn::parse(uri.trim()).is_some_and(|arn| {
+        crate::service::invoke::lambda_proxy::invoked_function_path(arn.resource).is_some()
+    })
+}
+
 /// The `connectionType` an integration carries when the request sets none:
 /// `connectionType` documents "The default value is INTERNET". It is the value of a
 /// connection the integration actually makes, so it belongs to the integration types that
@@ -440,6 +507,25 @@ pub const VPC_LINK_CONNECTION_TYPE: &str = "VPC_LINK";
 /// two values the modelled `ResponseTransferMode` enum declares (`BUFFERED | STREAM`) and
 /// the mode every integration has until one asks for the other.
 pub const DEFAULT_RESPONSE_TRANSFER_MODE: &str = "BUFFERED";
+
+/// The other value that enum declares: the mode that delivers the integration's response as a
+/// STREAM rather than buffering it, which only a PROXY integration supports
+/// ([`unsupported_response_transfer_mode`]).
+pub const STREAM_RESPONSE_TRANSFER_MODE: &str = "STREAM";
+
+/// The refusal for a `responseTransferMode` of `STREAM` on an integration whose type does not
+/// support it ([`is_a_proxy_integration`]).
+///
+/// API Gateway's own sentence for it: the integration TYPE is the one value substituted into
+/// otherwise fixed text — the mode is named by the one value this refusal is ever about — and
+/// the submitted `uri` and every other member of the record are quoted back nowhere. Shared
+/// with `UpdateIntegration`, which patches the same two members, so one rule has one message.
+pub fn unsupported_response_transfer_mode(integration_type: &str) -> String {
+    format!(
+        "ResponseTransferMode {STREAM_RESPONSE_TRANSFER_MODE} is not supported for \
+         {integration_type} IntegrationType"
+    )
+}
 
 /// Complete `integration` with the members the service reports a value for on EVERY
 /// stored `Integration`, whatever created it, so that no reader of the record has to
@@ -851,6 +937,17 @@ pub fn validate_integration(
                 if !names_a_path_or_an_action(uri) {
                     return Err(AWS_URI_WITHOUT_PATH_OR_ACTION.to_string());
                 }
+                // ...and the PROXY type is published for the INVOKING ACTIONS of two backends
+                // alone ([`PROXY_INVOCATION_BACKENDS`]): the client request is passed through
+                // to that action as-is, so an integration naming any other action of any other
+                // service configures a passthrough that could never be performed, and it is
+                // refused HERE rather than stored and found unperformable when the method is
+                // invoked.
+                if integration_type == LAMBDA_PROXY_INTEGRATION_TYPE
+                    && !names_a_proxied_invocation(uri)
+                {
+                    return Err(PROXY_URI_NAMES_NO_INVOCATION.to_string());
+                }
             }
             // A private HTTP integration's URI "is not used for routing" and names the
             // load balancer rather than a formed URL, so the HTTP(S) form is required
@@ -880,6 +977,20 @@ pub fn validate_integration(
         .unwrap_or(DEFAULT_PASSTHROUGH_BEHAVIOR);
     if !PASSTHROUGH_BEHAVIORS.contains(&passthrough_behavior) {
         return Err(invalid_passthrough_behavior());
+    }
+
+    // `responseTransferMode` is "the response transfer mode of the integration", and the mode
+    // that STREAMS the response is a property of a PASSTHROUGH: the integration's answer is
+    // relayed to the caller as the backend delivers it, which only a proxy integration does at
+    // all ([`is_a_proxy_integration`]). An integration whose type MAPS its backend's answer —
+    // through the integration responses and response templates the record carries — has the
+    // whole answer in hand before it writes one, so it has nothing to stream: such a record is
+    // refused here rather than stored and deployed in a configuration whose response framing
+    // could never be served.
+    if integration.response_transfer_mode.as_deref() == Some(STREAM_RESPONSE_TRANSFER_MODE)
+        && !is_a_proxy_integration(integration_type)
+    {
+        return Err(unsupported_response_transfer_mode(integration_type));
     }
 
     accepted_timeout(integration.timeout_in_millis)?;
@@ -1225,5 +1336,145 @@ mod tests {
              {} admitted services, got {CALLER_CREDENTIALS_UNSUPPORTED:?}",
             CALLER_CREDENTIALS_SERVICES.len()
         );
+    }
+
+    /// The backends an `AWS_PROXY` integration may name an invoking action of and the ones the
+    /// refusal NAMES are one set: the sentence enumerates the services the type supports, so
+    /// neither can gain a service the other does not have.
+    #[test]
+    fn backends_taking_a_proxied_invocation_are_listed_in_the_refusal() {
+        for service in PROXY_INVOCATION_BACKENDS {
+            assert!(
+                PROXY_URI_NAMES_NO_INVOCATION.contains(service),
+                "case the proxied-invocation backend set: expected the refusal to name \
+                 {service:?}, got {PROXY_URI_NAMES_NO_INVOCATION:?}"
+            );
+        }
+        // And the type word the refusal is about is the one the check is keyed on.
+        assert!(
+            PROXY_URI_NAMES_NO_INVOCATION.contains(LAMBDA_PROXY_INTEGRATION_TYPE),
+            "case the proxied-invocation backend set: expected the refusal to name the \
+             {LAMBDA_PROXY_INTEGRATION_TYPE:?} type, got {PROXY_URI_NAMES_NO_INVOCATION:?}"
+        );
+    }
+
+    /// RULE: an `AWS_PROXY` integration's `uri` names an invoking action of one of the backends
+    /// that publish one — AWS Lambda's function-invoking resource, or an Amazon Data Firehose
+    /// stream invocation — and no other action of any other service.
+    ///
+    /// The rows differ along what the rule generalises over: the SERVICE the `uri`'s own
+    /// service field names, and — for the one backend whose action the path names — WHICH
+    /// action of it the resource addresses.
+    #[test]
+    fn a_proxy_uri_names_an_invoking_action() {
+        /// (case, the `uri`, whether it names an invocation the type may be performed through)
+        type Row<'a> = (&'a str, String, bool);
+        let function = "arn:aws:lambda:us-west-2:000000000000:function:orders";
+        let rows: Vec<Row<'_>> = vec![
+            (
+                "the Lambda function-invoking action",
+                format!(
+                    "arn:aws:apigateway:us-west-2:lambda:path/2015-03-31/functions/{function}\
+                     /invocations"
+                ),
+                true,
+            ),
+            (
+                "the Lambda action that delivers the answer as a stream",
+                format!(
+                    "arn:aws:apigateway:us-west-2:lambda:path/2021-11-15/functions/{function}\
+                     /response-streaming-invocations"
+                ),
+                true,
+            ),
+            (
+                "a function named by its bare name rather than by its ARN",
+                "arn:aws:apigateway:us-west-2:lambda:path/2015-03-31/functions/orders/invocations"
+                    .to_string(),
+                true,
+            ),
+            (
+                "another action of the same function",
+                format!(
+                    "arn:aws:apigateway:us-west-2:lambda:path/2015-03-31/functions/{function}\
+                     /configuration"
+                ),
+                false,
+            ),
+            (
+                "the Lambda control-plane path naming no function at all",
+                "arn:aws:apigateway:us-west-2:lambda:path/2015-03-31/functions".to_string(),
+                false,
+            ),
+            (
+                "an Amazon Data Firehose stream invocation",
+                "arn:aws:apigateway:us-west-2:firehose:action/PutRecord".to_string(),
+                true,
+            ),
+            (
+                "an Amazon Kinesis action, a service the type supports no invocation of",
+                "arn:aws:apigateway:us-west-2:kinesis:action/PutRecord".to_string(),
+                false,
+            ),
+            (
+                "an Amazon S3 object path",
+                "arn:aws:apigateway:us-west-2:s3:path/reports/latest.json".to_string(),
+                false,
+            ),
+            (
+                "a service field the stage resolves, which no control-plane call can know",
+                "arn:aws:apigateway:us-west-2:${stageVariables.backend}:path/2015-03-31\
+                 /functions/orders/invocations"
+                    .to_string(),
+                true,
+            ),
+        ];
+        for (case, uri, expected) in rows {
+            let named = names_a_proxied_invocation(&uri);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected names_a_proxied_invocation({uri:?}) to be {expected}, \
+                 got {named}"
+            );
+        }
+    }
+
+    /// RULE: the `STREAM` response transfer mode is supported on a PROXY integration alone, so
+    /// it is refused on every type that maps its backend's answer — and the refusal names the
+    /// type it was asked for.
+    ///
+    /// The rows are every value of the modelled `IntegrationType` enum
+    /// (`smithy_query(query="shape", shape="IntegrationType")`: HTTP | AWS | MOCK | HTTP_PROXY |
+    /// AWS_PROXY), so no type reaches this emulator without a row for it.
+    #[test]
+    fn stream_response_transfer_is_a_proxy_integrations_alone() {
+        // (the integration type, whether it supports the STREAM response transfer)
+        let rows: &[(&str, bool)] = &[
+            ("AWS_PROXY", true),
+            ("HTTP_PROXY", true),
+            ("AWS", false),
+            ("HTTP", false),
+            ("MOCK", false),
+        ];
+        for (integration_type, supported) in rows {
+            let proxied = is_a_proxy_integration(integration_type);
+            assert_eq!(
+                proxied, *supported,
+                "case {integration_type:?}: expected the STREAM transfer to be supported = \
+                 {supported}, got {proxied}"
+            );
+            if !supported {
+                let refusal = unsupported_response_transfer_mode(integration_type);
+                assert_eq!(
+                    refusal,
+                    format!(
+                        "ResponseTransferMode STREAM is not supported for {integration_type} \
+                         IntegrationType"
+                    ),
+                    "case {integration_type:?}: expected the refusal to name the type, got \
+                     {refusal:?}"
+                );
+            }
+        }
     }
 }

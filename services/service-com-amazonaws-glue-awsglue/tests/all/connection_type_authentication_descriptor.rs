@@ -46,11 +46,11 @@ const ROWS: &[Row] = &[
         connection_type: "ADOBEANALYTICS",
         authentication_types: &["OAUTH2"],
     },
-    // A REST source whose vendor takes either an account's credentials or its own
-    // authorization server, two of them.
+    // A REST source whose vendor takes either its own authorization server or an account's
+    // credentials, two of them — published in the order that connector's own row records.
     Row {
         connection_type: "SERVICENOW",
-        authentication_types: &["BASIC", "OAUTH2"],
+        authentication_types: &["OAUTH2", "BASIC"],
     },
     // A vendor API token, one of a different kind.
     Row {

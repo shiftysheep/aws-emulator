@@ -5,8 +5,8 @@
 //! boots.
 //!
 //! The rule under test, asserted over a SET of inputs rather than over one recorded request:
-//! a build workflow is started from the content its own KIND of workflow is built from. Four
-//! forms of `AutomatedReasoningPolicyWorkflowTypeContent` each name the kind they belong to —
+//! a build workflow is started only from content it can be BUILT FROM. Four forms of
+//! `AutomatedReasoningPolicyWorkflowTypeContent` each name the kind they belong to —
 //! `documents` is "the list of documents to be processed in a document ingestion workflow",
 //! `policyRepairAssets` "the assets and instructions needed for a policy repair workflow",
 //! `generateFidelityReportContent` "the content configuration for generating a fidelity
@@ -19,13 +19,17 @@
 //! `ValidationException` httpError 400, success code 200) and starts NOTHING: the policy
 //! lists no workflow and is still deletable without `force`.
 //!
-//! The two members `sourceContent` itself declares are weighed differently:
-//! `policyDefinition` is "an existing policy definition that serves as the starting point for
-//! the build workflow"
+//! `sourceContent` is `@required` and is the content "to be processed in the build workflow":
+//! the three types the union names no form for are weighed by the OTHER half of the rule — an
+//! IMPORT builds the policy from the `policyDefinition` the request carries, while the two
+//! kinds whose work is defined over the policy ITSELF are started from it whatever the source
+//! carries. The `policyDefinition` beside the form is "an existing policy definition that
+//! serves as the starting point for the build workflow"
 //! (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowSource")`), which
-//! any kind of build may start from, so it neither satisfies nor violates the rule; and the
-//! three workflow types the model names no content form for are built from the policy itself,
-//! so no form is wrong for them.
+//! any kind of build may start from, so it neither satisfies nor violates the FORM half of
+//! the rule — and the kinds whose work is defined over a policy's logic (a fidelity report
+//! ABOUT a policy, a refinement OF one, an import FROM a definition) need that logic to be
+//! there, which `automated_reasoning_policy_build_workflow_validation.rs` pins.
 //!
 //! The requests go through `crate::support` — the ONE harness every suite in this crate
 //! drives the emulator with.
@@ -74,7 +78,8 @@ fn document(name: &str) -> Value {
 }
 
 /// A `sourceContent` carrying the `workflowContent` form `form` names, each filled as its own
-/// shape requires.
+/// shape requires — beside the policy definition the kinds whose work is defined over a
+/// policy's logic run on, so a row about the FORM is not refused for the definition.
 fn source_with(form: &str) -> Value {
     let content = match form {
         "documents" => json!({ "documents": [document("returns.txt")] }),
@@ -94,7 +99,10 @@ fn source_with(form: &str) -> Value {
         }),
         other => panic!("no such workflowContent form: {other:?}"),
     };
-    json!({ "workflowContent": content })
+    json!({
+        "workflowContent": content,
+        "policyDefinition": definition_source()["policyDefinition"].clone(),
+    })
 }
 
 /// A `sourceContent` carrying only the policy definition a build may start from.
@@ -295,8 +303,8 @@ async fn a_workflow_type_the_model_names_no_content_for_is_started_from_any_sour
     let emu = emulator();
 
     // The three types no member of the union names: the model documents no content form for
-    // them, so a start of one is accepted whatever source it carries — including the forms
-    // the four kinds above are built from, an empty source, and a policy definition.
+    // them, so a start of one is accepted whatever FORM it carries — including the forms the
+    // four kinds above are built from, and a policy definition on its own.
     let unnamed: Vec<&str> = WORKFLOW_TYPES
         .iter()
         .copied()
@@ -322,17 +330,21 @@ async fn a_workflow_type_the_model_names_no_content_for_is_started_from_any_sour
         let sources: Vec<(String, Value)> = CONTENT_OF_KIND
             .iter()
             .map(|(_, form)| ((*form).to_string(), source_with(form)))
-            .chain([
-                ("an empty source".to_string(), json!({})),
-                ("a policy definition".to_string(), definition_source()),
-            ])
+            .chain([("a policy definition".to_string(), definition_source())])
             .collect();
         for (form_case, source) in sources {
             let case = format!("{workflow_type} started from {form_case}");
-            // One policy per row: a policy a workflow is still building admits no second
-            // start, so each row's workflow is a workflow of its own policy.
+            // One policy per row: a policy as many of whose builds are running as may run at
+            // once admits no further start, so each row's workflow is a workflow of its own
+            // policy.
             let policy_arn = policy(&emu, &format!("unnamed source {index}")).await;
             index += 1;
+            // An import builds the policy FROM the definition the request carries, so its
+            // source states one whatever form it also carries.
+            let mut source = source;
+            if workflow_type == "IMPORT_POLICY" {
+                source["policyDefinition"] = definition_source()["policyDefinition"].clone();
+            }
             let started = start(&emu, &policy_arn, workflow_type, source).await;
             assert_eq!(
                 started.status, 200,
@@ -343,6 +355,29 @@ async fn a_workflow_type_the_model_names_no_content_for_is_started_from_any_sour
                 listed_workflow_ids(&emu, &case, &policy_arn).await,
                 vec![started.text("buildWorkflowId")],
                 "case {case:?}: the listing must report the workflow the start minted"
+            );
+        }
+
+        // An EMPTY source is refused for an IMPORT, which builds the policy FROM the
+        // definition the request carries, and served for the two kinds built from the policy
+        // ITSELF: no form is wrong for them and they need no content of their own.
+        let case = format!("{workflow_type} started from an empty source");
+        let policy_arn = policy(&emu, &format!("unnamed source {index}")).await;
+        index += 1;
+        let reply = start(&emu, &policy_arn, workflow_type, json!({})).await;
+        if workflow_type == "IMPORT_POLICY" {
+            assert_invalid_content(&case, &reply);
+            assert_eq!(
+                listed_workflow_ids(&emu, &case, &policy_arn).await,
+                Vec::<String>::new(),
+                "case {case:?}: a refused start must leave the policy holding no workflow"
+            );
+        } else {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: a build of a kind that runs on the policy itself must answer \
+                 200, got {} {:?}",
+                reply.status, reply.body
             );
         }
     }

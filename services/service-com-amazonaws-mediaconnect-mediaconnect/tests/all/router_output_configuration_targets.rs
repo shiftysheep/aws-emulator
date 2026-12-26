@@ -517,8 +517,8 @@ async fn a_target_the_account_no_longer_holds_is_refused() {
         .await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
-        "the delete of {standard_output_name:?} expected 200, got {status} {code:?}: \
+        (202, None),
+        "the delete of {standard_output_name:?} expected 202, got {status} {code:?}: \
          {deleted_output}"
     );
     crate::router_input_restart::make_owed_transitions_due(&emulator);

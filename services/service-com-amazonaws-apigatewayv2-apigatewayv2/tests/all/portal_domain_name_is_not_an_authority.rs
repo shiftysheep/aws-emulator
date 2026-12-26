@@ -37,15 +37,27 @@
 //! `UpdatePortal` carries (content only, an endpoint configuration rewritten to the default
 //! domain, and one that brings a domain of the account's own) — the patches being the paths
 //! that rebuild the member.
+//!
+//! Nothing here depends on what the HOST grants this process at that instant. The settled value
+//! is read back from the service's OWN store — the socket the core holds for that portal — so
+//! the suite asserts neither the port number the operating system happened to assign (a port a
+//! client may equally have chosen for the endpoint it reached this emulator at) nor that another
+//! socket could be opened at all: a portal this emulator could open no socket for settles the
+//! generated name instead, which the second test drives deliberately, on a runtime that can bind
+//! nothing. Nothing is timed, and nothing reads the clock.
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call_at_host, emulator};
+use crate::api_lifecycle::{as_str, call_at_host, emulator, emulator_with_engine};
 use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
-use crate::portal_lifecycle::{assert_announced_default_domain, portal_content};
+use crate::portal_lifecycle::{
+    assert_announced_default_domain, assert_generated_domain_name, portal_content,
+};
 
 /// One row: where the calls are addressed, the Region they are signed for, and the domain
 /// configuration the portal is created with.
@@ -121,6 +133,57 @@ fn published_name(case: &str, source: &str, body: &Value) -> String {
     name
 }
 
+/// The `host:port` of the socket this emulator opened for the portal `portal_id`, read out of
+/// the SHARED ENGINE's own store — where the handle that keeps that socket open is held — and
+/// `None` for a portal this emulator could open NO socket for.
+///
+/// It is what the settled value has to BE: the member names the address this emulator ANSWERS
+/// the portal's site at, so the value every reader reports and the socket the service holds for
+/// that portal are ONE address (`crate::portal_consumer_dials_the_announced_domain_alone` reads
+/// it the same way, for a case that dials it).
+fn served_portal_authority(
+    engine: &Arc<engine::InMemoryEngine>,
+    portal_id: &str,
+) -> Option<String> {
+    let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
+        .expect("the engine carries this service's store");
+    let store = state.lock();
+    store.portal_transport.authority(portal_id)
+}
+
+/// Assert `published` is the address this emulator SERVES the portal `portal_id` at, WHOLE:
+/// the authority of the socket the core opened for that portal, and — for a portal this
+/// emulator could open no socket for, where there is no address of that portal's own — the name
+/// generated for it.
+///
+/// This is the precise defect the suite exists for, stated as an equality against the service's
+/// own state rather than as an inequality against the authority the CALL reached: the value is
+/// the portal's OWN address, so one endpoint serving two portals publishes two addresses, and
+/// the control-plane endpoint a client is configured with is no portal's site. Asserted as an
+/// equality because an inequality against the endpoint the call reached would also hold for a
+/// value built from it, and would fail for a socket the operating system happened to assign the
+/// port that client had chosen.
+fn assert_published_is_the_served_address(
+    case: &str,
+    engine: &Arc<engine::InMemoryEngine>,
+    portal_id: &str,
+    region: &str,
+    published: &str,
+) {
+    match served_portal_authority(engine, portal_id) {
+        Some(authority) => {
+            assert_announced_default_domain(case, published, portal_id);
+            assert_eq!(
+                published, authority,
+                "case {case:?}: expected the address this emulator serves portal {portal_id} \
+                 at, got {published:?}"
+            );
+        }
+        // No socket of this portal's own: the one host that names THAT portal, whole.
+        None => assert_generated_domain_name(case, published, portal_id, region),
+    }
+}
+
 /// Create one portal for `row` and answer `(portal id, the created body)`.
 async fn portal_of_row(emulator: &MultiServiceRouter, row: &Row) -> (String, Value) {
     let (status, created) = call_at_host(
@@ -171,25 +234,57 @@ fn patches(region: &str) -> Vec<(&'static str, Value)> {
 #[tokio::test]
 async fn every_portal_reader_reports_the_announced_default_domain() {
     for row in rows() {
-        let case = row.case;
-        let emulator = emulator();
-        let (portal_id, created) = portal_of_row(&emulator, &row).await;
+        let (emulator, engine) = emulator_with_engine();
+        every_reader_reports_the_settled_address(&emulator, &engine, &row).await;
+    }
+}
+
+/// The same RULE on an emulator that can open NO socket for a portal — the runtime driven here
+/// has no IO driver, which is what a host that embeds this emulator may hand a request, so
+/// nothing can be bound at all: every reader still reports the ONE value the create settled,
+/// which is then the name generated for that portal.
+///
+/// It is what makes the equality above independent of the host: the branch a loaded host can
+/// force is driven deliberately here rather than observed by accident there. Nothing is timed —
+/// the runtime only decides whether a socket can exist.
+#[test]
+fn every_portal_reader_reports_the_settled_name_without_a_socket() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime with no IO driver");
+    runtime.block_on(async {
+        for row in rows() {
+            let (emulator, engine) = emulator_with_engine();
+            every_reader_reports_the_settled_address(&emulator, &engine, &row).await;
+        }
+    });
+}
+
+/// Drive every reader of one row's portal and assert each reports the one value the create
+/// settled — the body both tests above share, so the rule is asserted the same way whether or
+/// not this emulator could open a socket for the portal.
+async fn every_reader_reports_the_settled_address(
+    emulator: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    row: &Row,
+) {
+    let case = row.case;
+    {
+        let (portal_id, created) = portal_of_row(emulator, row).await;
         let published = published_name(case, "CreatePortal", &created);
-        assert_announced_default_domain(
-            &format!("{case}: CreatePortal"),
-            &published,
-            &portal_id,
-        );
         // The precise defect this suite pins: the value is the portal's OWN address, never
         // the authority the CALL happened to reach this emulator at — two portals created
         // through one endpoint publish two addresses, and the control-plane endpoint is not a
         // portal's site.
-        assert_ne!(
-            published, row.host,
-            "case {case:?}: the endpoint this emulator is reached at is not the portal's own \
-             site address, got {published:?}"
+        assert_published_is_the_served_address(
+            &format!("{case}: CreatePortal"),
+            engine,
+            &portal_id,
+            row.region,
+            &published,
         );
-        let (other_id, other_created) = portal_of_row(&emulator, &row).await;
+        let (other_id, other_created) = portal_of_row(emulator, row).await;
         let other_published = published_name(case, "CreatePortal", &other_created);
         assert_ne!(
             published, other_published,
@@ -199,7 +294,7 @@ async fn every_portal_reader_reports_the_announced_default_domain() {
 
         // The reader a client that did not make the create uses reports the same value.
         let (status, read) = call_at_host(
-            &emulator,
+            emulator,
             row.host,
             row.region,
             "GET",
@@ -221,7 +316,7 @@ async fn every_portal_reader_reports_the_announced_default_domain() {
         // and re-reads in one round trip stores.
         for (what, patch) in patches(row.region) {
             let (status, patched) = call_at_host(
-                &emulator,
+                emulator,
                 row.host,
                 row.region,
                 "PATCH",
@@ -239,16 +334,18 @@ async fn every_portal_reader_reports_the_announced_default_domain() {
                 patched_name, published,
                 "case {case:?}: {what} must carry the published address over, got {patched}"
             );
-            assert_announced_default_domain(
+            assert_published_is_the_served_address(
                 &format!("{case}: UpdatePortal with {what}"),
-                &patched_name,
+                engine,
                 &portal_id,
+                row.region,
+                &patched_name,
             );
         }
 
         // And the summary the collection reports, read after those patches.
         let (status, listed) =
-            call_at_host(&emulator, row.host, row.region, "GET", "/v2/portals", None).await;
+            call_at_host(emulator, row.host, row.region, "GET", "/v2/portals", None).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected 200 from ListPortals, got {status} {listed}"
@@ -274,7 +371,7 @@ async fn every_portal_reader_reports_the_announced_default_domain() {
         // A read addressed at ANOTHER endpoint reports it too: the value was settled by the
         // create and is not the reading request's to move.
         let (status, elsewhere) = call_at_host(
-            &emulator,
+            emulator,
             "127.0.0.1:34257",
             row.region,
             "GET",

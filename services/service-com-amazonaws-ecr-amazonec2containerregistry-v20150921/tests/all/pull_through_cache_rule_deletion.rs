@@ -503,8 +503,8 @@ async fn a_prefix_can_be_created_again_after_its_rule_is_deleted() {
         )
         .await;
         assert_eq!(
-            at(&recreated, "/upstreamRegistry"),
-            json!(second_registry),
+            at(&recreated, "/upstreamRegistryUrl"),
+            json!(second_url),
             "case {case:?}: the prefix took a new rule after the delete, got {recreated:?}"
         );
         let described = ok(

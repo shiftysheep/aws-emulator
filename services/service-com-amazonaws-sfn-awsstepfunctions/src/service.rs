@@ -211,11 +211,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     authorized: region_admission::RegionAdmitted<Eng, identity_authorization::IamAuthorized<Eng>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The store the AUTHORIZATION DETAIL of a refusal this service's identity gate
         // decides is filed in belongs to IAM Toolbox, the service that serves the read the
         // refusal's pointer names, and lives in this same engine. The handle to it is taken

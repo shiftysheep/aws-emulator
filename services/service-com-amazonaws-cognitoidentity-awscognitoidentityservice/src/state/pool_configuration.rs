@@ -8,7 +8,7 @@
 //! and both read it, rather than each operation carrying its own copy of a bound that
 //! would then drift.
 //!
-//! Three rules, each refused in its own class:
+//! Four rules, each refused in its own class:
 //!
 //! * a configuration STRING outside the `@pattern` its shape declares, read as AWS reads
 //!   that expression ([`satisfies_modelled_pattern`]) — a constraint the MODEL states, so
@@ -19,7 +19,11 @@
 //!   modelled `InvalidParameterException`;
 //! * more Amazon Cognito user pool providers than the account's quota admits
 //!   ([`MAX_USER_POOL_PROVIDERS_PER_IDENTITY_POOL`]) — a published quota of the resource,
-//!   which is the modelled `LimitExceededException`.
+//!   which is the modelled `LimitExceededException`;
+//! * a federated identity provider named by a value that is no IAM identity provider of an
+//!   account ([`names_an_iam_identity_provider`]) — a resource the caller may not be given
+//!   through this pool, which is the modelled `NotAuthorizedException`
+//!   ([`identity_provider_not_valid_message`]).
 //!
 //! And one normalisation: a provider map the request carries with NO entry configures no
 //! provider, so the pool is stored without the member rather than with an empty map
@@ -177,6 +181,59 @@ const IDENTITY_POOL_NAME_MEMBER_PATH: &str = "identityPoolName";
 /// The member path a constraint clause names `DeveloperProviderName` at.
 const DEVELOPER_PROVIDER_NAME_MEMBER_PATH: &str = "developerProviderName";
 
+/// The IAM resource type a SAML identity provider's registration is named by:
+/// `arn:<partition>:iam::<account>:saml-provider/<name>`, the ARN form a pool's
+/// `SamlProviderARNs` carries ("an array of Amazon Resource Names (ARNs) of the SAML provider
+/// for your identity pool", this service's model).
+const SAML_PROVIDER_RESOURCE_TYPE: &str = "saml-provider";
+
+/// The IAM resource type an OpenID Connect provider's registration is named by:
+/// `arn:<partition>:iam::<account>:oidc-provider/<url without its scheme>`, the ARN form a
+/// pool's `OpenIdConnectProviderARNs` carries.
+const OIDC_PROVIDER_RESOURCE_TYPE: &str = "oidc-provider";
+
+/// How AWS words the refusal of a pool configuration naming an identity provider that is
+/// none of the account's: it names the VALUE the request carried and the account the call is
+/// served for, which is what tells a caller the ARN it sent reaches no provider it holds.
+///
+/// The account is this emulator's canonical one ([`::engine::emulator_account_id`]) rather
+/// than anything the request carried, because it is the account whose providers the pool
+/// could have been configured with.
+pub fn identity_provider_not_valid_message(provider_arn: &str) -> String {
+    format!(
+        "Identity provider {provider_arn} is not valid for account {}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// Whether `value` names an IAM identity provider's REGISTRATION of the resource type
+/// `resource_type`: an `iam` ARN carrying no Region (an IAM ARN is partition-global), an
+/// account id in its account field, and a `<resource_type>/<name>` resource whose name is not
+/// empty.
+///
+/// An identity pool federates a provider by naming that registration and nothing else, so a
+/// value which is not one names no provider for the pool to federate — in this account or in
+/// any other. The account field has to be SPELLED OUT for the same reason a passed role's
+/// does ([`super::names_an_assumable_role`]): IAM holds a registration under an account, so a
+/// value naming none reaches no provider. WHICH account it names is not decided here: a pool
+/// may name a provider registered in another account, and what that registration admits is
+/// resolved when a login is presented ([`super::RegisteredOidcProviders`]).
+///
+/// Only the ARN's form is read — through [`::service_common::arn`], the tree's one ARN parse,
+/// as every other reading of a provider ARN here is. What ISSUER an OpenID Connect ARN names
+/// is a different question, answered by [`super::oidc_provider_arn_issuer`].
+pub fn names_an_iam_identity_provider(value: &str, resource_type: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse_of(value, super::IAM_ARN_NAMESPACE) else {
+        return false;
+    };
+    if !arn.region.is_empty() || !::service_common::arn::is_account_id(arn.account) {
+        return false;
+    }
+    arn.resource
+        .strip_prefix(&format!("{resource_type}/"))
+        .is_some_and(|name| !name.is_empty())
+}
+
 /// The configuration a `CreateIdentityPool` or an `UpdateIdentityPool` request would leave
 /// a pool with, reduced to the parts the rules here decide about.
 ///
@@ -193,6 +250,12 @@ pub struct PoolConfiguration<'a> {
     /// How many Amazon Cognito user pool providers the configuration names — none for a
     /// request that carries no `CognitoIdentityProviders` member.
     pub user_pool_providers: usize,
+    /// The SAML identity providers the configuration names by ARN, for a request that
+    /// carries the member.
+    pub saml_provider_arns: Option<&'a [String]>,
+    /// The OpenID Connect identity providers the configuration names by ARN, for a request
+    /// that carries the member.
+    pub open_id_connect_provider_arns: Option<&'a [String]>,
 }
 
 /// Why a pool configuration is not one this service stores: each variant is a CLASS of
@@ -208,6 +271,10 @@ pub enum ConfigurationRefusal {
     /// A published quota of the resource reached: HTTP 400 `LimitExceededException`,
     /// carrying this sentence.
     LimitExceeded(String),
+    /// A resource of the account the configuration names that the caller may not reach
+    /// through it: the modelled `NotAuthorizedException`, carrying this sentence
+    /// ([`identity_provider_not_valid_message`]).
+    NotAuthorized(String),
 }
 
 impl PoolConfiguration<'_> {
@@ -251,7 +318,37 @@ impl PoolConfiguration<'_> {
                 too_many_user_pool_providers_message(),
             ));
         }
+        // Last, the resources of the account the configuration NAMES: whether the caller may
+        // be given them is decided once the request's own values are admitted, and a
+        // configuration naming an identity provider that is none of the account's is refused
+        // before the pool is written.
+        if let Some(message) = self.identity_provider_refusal() {
+            return Some(ConfigurationRefusal::NotAuthorized(message));
+        }
         None
+    }
+
+    /// The refusal for the first provider ARN this configuration names that is no IAM
+    /// identity provider at all ([`names_an_iam_identity_provider`]), or `None` when every
+    /// entry names one.
+    ///
+    /// The SAML entries are read before the OpenID Connect ones, and each list in the order
+    /// the request wrote it, so a configuration with two such entries is refused for the same
+    /// one every time.
+    fn identity_provider_refusal(&self) -> Option<String> {
+        let saml = self
+            .saml_provider_arns
+            .unwrap_or_default()
+            .iter()
+            .map(|arn| (arn, SAML_PROVIDER_RESOURCE_TYPE));
+        let open_id_connect = self
+            .open_id_connect_provider_arns
+            .unwrap_or_default()
+            .iter()
+            .map(|arn| (arn, OIDC_PROVIDER_RESOURCE_TYPE));
+        saml.chain(open_id_connect)
+            .find(|(arn, resource_type)| !names_an_iam_identity_provider(arn, resource_type))
+            .map(|(arn, _)| identity_provider_not_valid_message(arn))
     }
 }
 

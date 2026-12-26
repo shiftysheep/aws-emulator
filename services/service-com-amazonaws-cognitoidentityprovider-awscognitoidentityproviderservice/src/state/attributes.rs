@@ -532,9 +532,12 @@ const STRUCTURED_CLAIM_PATHS: [(&str, &str); 5] = [
     ("address", "address.formatted"),
 ];
 
-/// The ATTRIBUTE whose value is a phone number, and so has a form of its own to
-/// satisfy ([`attribute_value_defect`]).
-const PHONE_NUMBER_ATTRIBUTE: &str = "phone_number";
+/// The attribute a text message is addressed to, which is the destination the
+/// text-message one-time-password factors are delivered to — the SMS MFA factor
+/// ([`MFA_OPTION_ATTRIBUTE`], the same attribute under the name an
+/// `MFAOptionType` carries it) and the `SMS_OTP` first authentication factor
+/// alike.
+pub const PHONE_NUMBER_ATTRIBUTE: &str = "phone_number";
 
 /// The ATTRIBUTE whose value is an email address, and so has a form of its own
 /// to satisfy ([`attribute_value_defect`]).

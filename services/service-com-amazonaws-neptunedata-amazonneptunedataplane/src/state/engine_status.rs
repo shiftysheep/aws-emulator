@@ -28,7 +28,9 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-pub use ::service_common::graph_db_clusters::{GraphClusterConfiguration, GraphDbClusters};
+pub use ::service_common::graph_db_clusters::{
+    GraphClusterConfiguration, GraphClusterRole, GraphDbClusters,
+};
 
 /// `GetEngineStatusOutput$status` for an instance that is not experiencing problems:
 /// the member's own documentation says "Set to `healthy` if the instance is not
@@ -665,6 +667,9 @@ mod tests {
             // /status reports nothing about the hardware the writer runs on; the statistics
             // endpoints are what read it (see `super::statistics`).
             writer_instance_class: None,
+            // /status reports nothing about the cluster's IAM role associations either; the
+            // ML endpoints are what read them (see `super::ml`).
+            associated_roles: Vec::new(),
         }
     }
 }

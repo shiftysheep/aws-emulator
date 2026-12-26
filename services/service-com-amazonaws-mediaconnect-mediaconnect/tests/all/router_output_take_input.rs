@@ -865,8 +865,10 @@ async fn a_take_refuses_an_arn_that_addresses_nothing_and_a_resource_that_is_not
         None,
         "the refusal persisted no association, got {refused:?}"
     );
-    // Once the create has settled the SAME call is accepted.
-    tokio::time::sleep(past_transition_span()).await;
+    // Once the create has settled the SAME call is accepted. What the store owes is made due
+    // by rewriting the instant it falls due at rather than by waiting it out (see
+    // `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, accepted) =
         take_router_input(&emulator, &creating_arn, Some(&input_arn)).await;
     assert_eq!(
@@ -884,10 +886,10 @@ async fn a_take_refuses_an_arn_that_addresses_nothing_and_a_resource_that_is_not
         input_rows[1].3.clone(),
     )
     .await;
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, _, deleted) = delete_router_input(&emulator, &doomed_input_arn).await;
     assert_eq!(
-        status, 200,
+        status, 202,
         "DeleteRouterInput accepts the delete, got {status} with {deleted:?}"
     );
     let (status, code, refused) =
@@ -904,7 +906,7 @@ async fn a_take_refuses_an_arn_that_addresses_nothing_and_a_resource_that_is_not
         "the refusal left the output unrouted, got {refused:?}"
     );
     // Once the clock has completed that deletion the same ARN addresses nothing.
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, gone) =
         take_router_input(&emulator, &output_arn, Some(&doomed_input_arn)).await;
     assert_eq!(
@@ -917,7 +919,7 @@ async fn a_take_refuses_an_arn_that_addresses_nothing_and_a_resource_that_is_not
     // completed its deletion the ARN addresses nothing.
     let (status, _, deleted) = delete_router_output(&emulator, &output_arn).await;
     assert_eq!(
-        status, 200,
+        status, 202,
         "DeleteRouterOutput accepts the delete, got {status} with {deleted:?}"
     );
     let (status, code, refused) = take_router_input(&emulator, &output_arn, Some(&input_arn)).await;
@@ -927,7 +929,7 @@ async fn a_take_refuses_an_arn_that_addresses_nothing_and_a_resource_that_is_not
         "a take of an output that is being deleted is ConflictException, got {status} {code:?} \
          with {refused:?}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, gone) = take_router_input(&emulator, &output_arn, Some(&input_arn)).await;
     assert_eq!(
         (status, code.as_deref()),
@@ -981,7 +983,7 @@ async fn the_clock_drops_an_association_into_a_router_input_it_has_removed() {
 
         let (status, _, deleted) = delete_router_input(&emulator, &input_arn).await;
         assert_eq!(
-            status, 200,
+            status, 202,
             "case {case:?}: DeleteRouterInput accepts the delete, got {deleted:?}"
         );
         // While the deletion is in flight the input is still in the store, so the

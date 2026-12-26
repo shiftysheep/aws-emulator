@@ -22,10 +22,12 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH nested configuration the
 //! declaration carries and how deep it nests — the Auto Mode trio with no node pools, the
-//! same trio with a node role and a pool, the trio explicitly disabled, the two hybrid
-//! network lists, and the Outpost placement of a local control plane — plus the one
-//! combination Amazon EKS refuses, whose sentence is the constant that service's own crate
-//! words it with. Every expected value is computed from what the row declares.
+//! same trio with a node role and a pool, the trio explicitly disabled, and the two hybrid
+//! network lists — plus the combinations Amazon EKS refuses, whose sentences are the
+//! constants that service's own crate words them with: a node role named with no pool, and
+//! the Outpost placement of a local control plane over Region subnets, whose refusal names
+//! the Outpost the declaration asked for. Every expected value is computed from what the row
+//! declares.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eks_awswesleyfrontend::state::AUTO_MODE_NODE_POOLS_REQUIRED;
@@ -35,7 +37,7 @@ use crate::harness::{
     assert_sdk_diagnostic_with_attempts, create_stack, failed_resource_reason, quoted_and_class,
     router, settled_stack, settled_stack_status, stack_event_reasons, REGION,
 };
-use crate::stack_lifecycle::output_value;
+use crate::stack_lifecycle::{iam, output_value};
 
 /// The SDK's own name for Amazon EKS, as the exception its SDK raises states it.
 const EKS_SERVICE: &str = "Eks";
@@ -69,6 +71,9 @@ const ZONES: [&str; 2] = ["us-east-1a", "us-east-1b"];
 /// assigned addresses from that does not overlap it.
 const VPC_CIDR: &str = "10.92.0.0/16";
 const SERVICE_CIDR: &str = "10.95.0.0/16";
+
+/// The name of the role an Auto Mode declaration names as its `NodeRoleArn`.
+const NODE_ROLE_NAME: &str = "eksNodeRole";
 
 /// One Amazon EKS call over the `restJson1` wire its model declares, on the method and URI
 /// that operation's own `@http` binding names, signed for `eks` — that model's own
@@ -175,7 +180,7 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    let node_role = role_arn("eksNodeRole");
+    let node_role = role_arn(NODE_ROLE_NAME);
     vec![
         Row {
             case: "the three EKS Auto Mode capabilities on, naming no node pool",
@@ -271,34 +276,39 @@ fn rows() -> Vec<Row> {
                 ),
             ],
         },
-        Row {
-            // "A local cluster is created in a single subnet", so this row names one.
-            case: "an Outpost local control plane, whose placement nests one deeper",
-            stack: "eks-outpost-local",
-            subnet_count: 1,
-            added: json!({
-                "OutpostConfig": {
-                    "OutpostArns": ["arn:aws:outposts:us-east-1:000000000000:outpost/op-1234"],
-                    "ControlPlaneInstanceType": "m5.large",
-                    "ControlPlanePlacement": { "GroupName": "control-plane-group" }
-                }
-            }),
-            reported: vec![
-                (
-                    "/outpostConfig/outpostArns/0",
-                    json!("arn:aws:outposts:us-east-1:000000000000:outpost/op-1234"),
-                ),
-                (
-                    "/outpostConfig/controlPlaneInstanceType",
-                    json!("m5.large"),
-                ),
-                (
-                    "/outpostConfig/controlPlanePlacement/groupName",
-                    json!("control-plane-group"),
-                ),
-            ],
-        },
     ]
+}
+
+/// Create in IAM the role an Auto Mode declaration names as its `NodeRoleArn`, through IAM's
+/// own wire on the same engine.
+///
+/// Amazon EKS resolves that member against IAM — it is the role it assigns to the instances it
+/// runs the cluster's node pools on — so a declaration naming a role the account does not hold
+/// is refused by that service. A row asserting that a declared configuration DEPLOYS therefore
+/// has to name a role IAM really holds, exactly as a client deploying this template does.
+async fn node_role_in_iam(router: &MultiServiceRouter, name: &str) {
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": "ec2.amazonaws.com" },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    let (status, created) = iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", name),
+            ("AssumeRolePolicyDocument", document.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateRole({name}) must answer 200, got {status} {created}"
+    );
 }
 
 #[tokio::test]
@@ -306,6 +316,7 @@ async fn a_declared_nested_configuration_reaches_the_cluster_amazon_eks_creates(
     for row in rows() {
         let case = row.case;
         let router = router();
+        node_role_in_iam(&router, NODE_ROLE_NAME).await;
         let template = cluster_template(row.subnet_count, &row.added);
         let (status, created) = create_stack(&router, row.stack, &template, &[]).await;
         assert_eq!(
@@ -384,6 +395,57 @@ async fn a_configuration_amazon_eks_refuses_fails_the_resource_with_that_service
         quoted.starts_with(AUTO_MODE_NODE_POOLS_REQUIRED),
         "case {case:?}: expected Amazon EKS's own sentence {AUTO_MODE_NODE_POOLS_REQUIRED:?} \
          ahead of the diagnostic, got {quoted:?}"
+    );
+    assert_eq!(
+        class, INVALID_REQUEST,
+        "case {case:?}: expected the {INVALID_REQUEST} class, got {class:?} in {reason:?}"
+    );
+    assert_sdk_diagnostic_with_attempts(case, &quoted, EKS_SERVICE, REFUSED_STATUS);
+}
+
+#[tokio::test]
+async fn an_outpost_local_control_plane_reaches_the_create_and_is_judged_by_that_service() {
+    // The Outpost a local control plane sits on, declared over the Region subnets the stack
+    // itself created. The property reaches Amazon EKS's create — the refusal NAMES the Outpost
+    // the declaration asked for, which is the evidence it arrived under the member that
+    // service's model spells for it — and that service is what judges the placement: a local
+    // cluster's subnets are the Outpost's own, so Region subnets are refused with that
+    // service's own sentence rather than with one the provider worded.
+    let case = "an Outpost local control plane over the stack's Region subnets";
+    let stack = "eks-outpost-local";
+    let outpost = "arn:aws:outposts:us-east-1:000000000000:outpost/op-1234";
+    let router = router();
+    let template = cluster_template(
+        1,
+        &json!({
+            "OutpostConfig": {
+                "OutpostArns": [outpost],
+                "ControlPlaneInstanceType": "m5.large",
+                "ControlPlanePlacement": { "GroupName": "control-plane-group" }
+            }
+        }),
+    );
+    let (status, created) = create_stack(&router, stack, &template, &[]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateStack — the declaration is one a template \
+         may state — got {status} with body {created}"
+    );
+    let reached = settled_stack_status(case, &router, REGION, stack).await;
+    assert_eq!(
+        reached, ROLLBACK_COMPLETE,
+        "case {case:?}: expected the refused create to roll back, got {reached} with failure \
+         reasons {:?}",
+        stack_event_reasons(&router, REGION, stack).await
+    );
+
+    let reason =
+        failed_resource_reason(case, &router, REGION, stack, CLUSTER_ID, CREATE_FAILED).await;
+    let (quoted, class) = quoted_and_class(case, &reason);
+    assert!(
+        quoted.contains(outpost),
+        "case {case:?}: expected Amazon EKS's own sentence to name the Outpost {outpost:?} the \
+         declaration asked for, got {quoted:?}"
     );
     assert_eq!(
         class, INVALID_REQUEST,

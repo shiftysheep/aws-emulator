@@ -175,14 +175,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cloned()
         };
         // "The signal isn't valid for the current Automation execution": a refusal of this
-        // class carries the modelled error's own sentence with the automation the signal was
-        // sent to named in front of it, so a caller handling several executions can tell
-        // which one refused the signal
-        // (`crate::state::automation::signal_not_valid_message`). WHY the state does not
-        // admit the signal — the status the execution is in, the step it waits at, the
-        // principals the gate it waits at names — is not worded into the message, because
-        // the wording of that is the service's and not this emulator's; it is recorded
-        // beside the refusal instead.
+        // class names the automation the signal was sent to, so a caller handling several
+        // executions can tell which one refused the signal. Where the automation's own
+        // STATUS is what does not admit the signal, that status is stated beside the status
+        // the signal can be sent in (`not_waiting` below); where something else about the
+        // state is — the step the execution waits at, the principals the gate it waits at
+        // names — the message carries the modelled error's own sentence
+        // (`crate::state::automation::signal_not_valid_message`) and WHY is recorded beside
+        // the refusal rather than worded into it, the wording of that being the service's
+        // and not this emulator's.
         //
         // The ONE refusal of this class that is about the REQUEST rather than about the
         // execution's state is the payload member a signal that is about one STEP needs: a
@@ -202,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         };
-        let not_valid = |status: &str, why: &str| {
+        let refused = |status: &str, why: &str, message: String| {
             ::tracing::debug!(
                 operation = "SendAutomationSignal",
                 region = %region,
@@ -215,11 +216,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             SendAutomationSignalError::from(
                 SendAutomationSignalErrorModeled::InvalidAutomationSignalException(
                     InvalidAutomationSignalException {
-                        message: Some(crate::state::automation::signal_not_valid_message(
-                            signal_type,
-                            &input.automation_execution_id,
-                        )),
+                        message: Some(message),
                     },
+                ),
+            )
+        };
+        let not_valid = |status: &str, why: &str| {
+            refused(
+                status,
+                why,
+                crate::state::automation::signal_not_valid_message(
+                    signal_type,
+                    &input.automation_execution_id,
+                ),
+            )
+        };
+        // A signal that an execution admits only while it WAITS for one is refused by the
+        // STATUS the execution is in whenever that status is another: the service states the
+        // status the automation is in and the status such a signal can be sent in
+        // (`crate::state::automation::signal_needs_waiting_message`), which is what tells a
+        // signal sent before the walk parked from one sent after the run ended. A WAITING
+        // execution that still does not admit the signal — it waits at another step, or at a
+        // gate this caller does not answer for — is refused by something other than its
+        // status, so that one carries the modelled error's own sentence.
+        let not_waiting = |status: &str, why: &str| {
+            if status == crate::state::automation::STATUS_WAITING {
+                return not_valid(status, why);
+            }
+            refused(
+                status,
+                why,
+                crate::state::automation::signal_needs_waiting_message(
+                    signal_type,
+                    &input.automation_execution_id,
+                    status,
                 ),
             )
         };
@@ -283,7 +313,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // from, and one waiting at another step is not waiting at this one:
                     // neither state admits the signal.
                     let Some(waiting) = execution.waiting_step() else {
-                        return Err(not_valid(
+                        return Err(not_waiting(
                             &status,
                             "the execution is waiting for no signal",
                         ));
@@ -306,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         step.definition.action == crate::state::automation::ACTION_APPROVE
                     });
                     let Some(waiting) = waiting else {
-                        return Err(not_valid(
+                        return Err(not_waiting(
                             &status,
                             "the execution is waiting for no approval",
                         ));

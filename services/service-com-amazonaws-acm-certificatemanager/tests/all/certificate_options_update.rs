@@ -750,19 +750,15 @@ async fn options_cannot_be_updated_unless_the_certificate_is_issued() {
 #[tokio::test]
 async fn options_cannot_be_updated_once_the_certificate_is_revoked() {
     let (router, engine) = router_with_engine();
-    // A certificate that can be carried all the way to a revocation: a private-CA
-    // request (nothing to prove, so it reaches `ISSUED`), which is exportable by its
-    // provenance and so can have been exported — what `RevokeCertificate` requires of it.
+    // A certificate that can be carried all the way to a revocation: a PUBLIC request that
+    // opted in to export, which is what `RevokeCertificate` applies to, carried to `ISSUED`
+    // by the proof its validation waits on.
     let arn = request_certificate(
         &router,
-        &json!({
-            "DomainName": "revoked.example.com",
-            "ValidationMethod": "DNS",
-            "CertificateAuthorityArn": PRIVATE_CA_ARN,
-        }),
+        &crate::certificate_revocation::revocable_request("revoked.example.com", &[]),
     )
     .await;
-    make_validation_due_now(&engine);
+    crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &arn);
 
     // While it is issued, the update is accepted.
     let (status, response) =

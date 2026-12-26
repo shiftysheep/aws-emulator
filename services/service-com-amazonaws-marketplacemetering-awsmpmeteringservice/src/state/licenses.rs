@@ -46,6 +46,17 @@ pub struct License {
 }
 
 impl License {
+    /// The buyer this license was granted to, as the PAIR of members that name it — read
+    /// through the one type that pairs a buyer's two customer members, so this license's
+    /// buyer is flattened nowhere else.
+    #[must_use]
+    pub fn customer(&self) -> super::CustomerIdentity<'_> {
+        super::CustomerIdentity::new(
+            Some(self.customer_identifier.as_str()),
+            Some(self.customer_aws_account_id.as_str()),
+        )
+    }
+
     /// Whether this license was granted to the buyer a record names, in either of the two
     /// forms either side holds that buyer in.
     ///
@@ -54,7 +65,7 @@ impl License {
     /// record's buyer when any form the license holds is a form the record named.
     #[must_use]
     pub fn names_customer(&self, customer: super::CustomerIdentity<'_>) -> bool {
-        customer.names(&self.customer_aws_account_id) || customer.names(&self.customer_identifier)
+        self.customer().forms().any(|form| customer.names(form))
     }
 
     /// Whether usage at `at_secs` falls inside the license's activation period.

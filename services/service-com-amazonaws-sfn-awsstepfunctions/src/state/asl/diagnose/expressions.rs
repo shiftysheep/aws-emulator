@@ -519,9 +519,10 @@ pub(super) const NAMING_MEMBERS: &[&str] = &[
 
 /// The WARNINGS a state written in JSONPath can carry — each one is a value that
 /// READS as a path or an intrinsic invocation where the language takes a literal, so
-/// the definition is created and the value is used verbatim — and the one ERROR about
-/// the other direction: a field whose NAME makes its value a path, holding text that is
-/// neither a path nor an intrinsic invocation ([`diagnose_reference_fields`]).
+/// the definition is created and the value is used verbatim — and the ERRORS about the
+/// other direction: a field whose NAME makes its value a path, holding text that is
+/// neither a path nor an intrinsic invocation ([`diagnose_reference_fields`]), and a
+/// member of the OTHER query language written on a state of this one.
 pub(super) fn diagnose_jsonpath_state(
     name: &str,
     state: &Map<String, Value>,
@@ -529,6 +530,25 @@ pub(super) fn diagnose_jsonpath_state(
     here: &str,
     into: &mut Diagnosis,
 ) {
+    // The mirror of the rule a JSONata state is held to ([`diagnose_jsonata_state`]): the
+    // language gives each query language its own data-flow members
+    // ([`JSONATA_ONLY_MEMBERS`]), so a member of JSONata written on a state written in
+    // JSONPath is a field the schema does not declare at that position — stated in the
+    // one sentence such a field is stated in and located at the state that carries it. A
+    // member outside the state type's own set is already reported as that very field, so
+    // it is not reported twice.
+    for member in into.order().names(here, state) {
+        if !state_fields(state_type).contains(&member.as_str()) {
+            continue;
+        }
+        if JSONATA_ONLY_MEMBERS.contains(&member.as_str()) {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(here, ""),
+                field_not_supported_message(member),
+            ));
+        }
+    }
     // A `"<name>.$"` member is READ from the state's data, so what it holds has to be
     // something the language can read: the payload templates the state renders and the
     // variables it assigns are where such a member is written.

@@ -16,9 +16,10 @@
 //! callback ([`smithy_server_runtime::OperationContext::callback`]), which opens no socket,
 //! resolves no name and reaches nothing outside this process. An object a caller staged with
 //! `PutObject` is therefore the document an import reads, and the read itself is this tree's
-//! one read of an object a service was pointed at
-//! ([`::service_common::s3_object_read::read_object`]), bounded to
-//! [`MAX_IMPORT_SOURCE_BYTES`].
+//! one read of an object a service was pointed at by an address that states no Region
+//! ([`::service_common::s3_object_read::read_object_wherever_it_lives`] — an Amazon S3 object
+//! ARN carries no Region field, so the read is addressed to the endpoint that serves a bucket
+//! wherever it lives), bounded to [`MAX_IMPORT_SOURCE_BYTES`].
 //!
 //! ## What a read establishes
 //!
@@ -93,15 +94,6 @@ const IMPORT_DOCUMENT_KEY: &str = "key";
 /// The member of one entry of that list carrying the pair's value.
 const IMPORT_DOCUMENT_VALUE: &str = "value";
 
-/// The Region the import object is read in.
-///
-/// An Amazon S3 object ARN carries no Region field at all, and CloudFront is a global service
-/// whose records are filed in the partition's leader Region, so that is the Region this hop is
-/// addressed to — and the emulator's own object store holds a bucket under its NAME alone,
-/// which is the scope of Amazon S3's bucket namespace, so no part of the caller's value
-/// decides an address.
-const IMPORT_SOURCE_REGION: &str = ::service_common::management_events::PARTITION_LEADER_REGION;
-
 /// What a read of a key value store's import source established.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportedPairs {
@@ -151,9 +143,15 @@ pub async fn resolve_import_source(
         );
         return ImportedPairs::Invalid;
     };
-    let read = ::service_common::s3_object_read::read_object(
+    // An Amazon S3 object ARN carries NO Region field at all, so the source states only which
+    // bucket and key hold the document — and a bucket is served at the endpoint of the Region
+    // it lives in, which refuses a read signed for any other Region rather than answering about
+    // the object. The read is therefore addressed to the endpoint that is not an endpoint for
+    // any one Region, which serves the bucket wherever it lives
+    // ([`::service_common::s3_object_read::read_object_wherever_it_lives`]), rather than to a
+    // Region picked for an address that names none.
+    let read = ::service_common::s3_object_read::read_object_wherever_it_lives(
         ctx.callback(),
-        IMPORT_SOURCE_REGION,
         bucket,
         key,
         None,

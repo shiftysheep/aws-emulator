@@ -821,6 +821,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .filter(|_| crate::state::replica_mode_is_supported_for(&source.engine)),
                 // Filled in below, once the core has assigned the engine listener its port.
                 served_endpoint: None,
+                // The address THIS create reached this emulator at, which is what the replica
+                // publishes where no listener of its own is opened for it
+                // ([`crate::state::DbInstanceRecord::reached_endpoint`]) — the replica is
+                // created by this request, so it is this request's address and never the one
+                // the source was created by.
+                reached_endpoint: crate::state::reached_emulator_endpoint(ctx),
                 // And the interface the replica answers on inside its DB subnet group's VPC,
                 // placed by Amazon EC2 once this scope has released the store's guard.
                 vpc_interface: None,
@@ -1574,6 +1580,9 @@ fn resolve_source_cluster(
         master_user_secret: None,
         endpoint_port: cluster.port,
         served_endpoint: None,
+        // The replica's own record sets the address this create reached this emulator at, as
+        // it sets its own listener: these are the CLUSTER's settings.
+        reached_endpoint: None,
         // The interface a member answers on inside the cluster's VPC is placed for the stored
         // instance, so these settings carry none.
         vpc_interface: None,

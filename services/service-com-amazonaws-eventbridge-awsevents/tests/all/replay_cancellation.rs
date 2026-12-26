@@ -567,12 +567,12 @@ async fn start_replay_refuses_a_window_whose_end_is_not_after_its_start() {
 ///
 /// The rows differ along WHY the archive is not there: a name with a suffix the
 /// account's archive does not carry, a name of this service's grammar nothing was
-/// created under, one carrying every punctuation character the grammar admits, and
-/// a name longer than `ArchiveName`'s own bound (`@length 1..48`,
-/// `smithy_query(query="shape", shape="ArchiveName")`) at one character past it and
-/// far past it — a name no create could have minted still names an archive that
-/// does not exist. The two CONTROLS beside them address another resource kind
-/// altogether, which is the other class.
+/// created under, and one carrying every punctuation character the grammar admits.
+/// The CONTROLS beside them name no archive RESOURCE at all, which is the other
+/// class: another resource kind altogether, and a name longer than `ArchiveName`'s
+/// own bound (`@length 1..48`, `smithy_query(query="shape", shape="ArchiveName")`)
+/// at one character past it and far past it — a name no archive of any account
+/// carries, so such an ARN addresses no archive rather than one that is missing.
 #[tokio::test]
 async fn start_replay_refuses_an_event_source_that_resolves_to_no_archive() {
     let emulator = emulator();
@@ -609,12 +609,12 @@ async fn start_replay_refuses_an_event_source_that_resolves_to_no_archive() {
         (
             "an archive ARN whose name is one character past the published bound",
             arn(&format!("archive/{past_the_bound}")),
-            format!("Archive {past_the_bound} does not exist."),
+            "Must contain an archive ARN.".to_string(),
         ),
         (
             "an archive ARN whose name is far past the published bound",
             arn(&format!("archive/{far_past_the_bound}")),
-            format!("Archive {far_past_the_bound} does not exist."),
+            "Must contain an archive ARN.".to_string(),
         ),
         (
             "an event bus ARN, which names no archive resource",

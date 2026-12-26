@@ -22,10 +22,9 @@
 //! * `ListPublicKeys` names the bound the window actually crossed: the END TIME when the
 //!   request stated one, the CURRENT TIME when it did not, since "if not specified, the
 //!   current time is used";
-//! * a lookup attribute's value is held to the published 2000-character bound under the
-//!   weighing the member documents for it, so a value whose MEASURE is at that bound or
-//!   under it is a filter like any other (what a value PAST it is refused with is
-//!   `tests/all/lookup_attribute_value_measure.rs`);
+//! * a lookup attribute's value is a filter like any other whatever its length, so a value
+//!   at the bound the member publishes, or under it, is served (a value PAST that bound is
+//!   served too — `tests/all/lookup_attribute_value_measure.rs`);
 //! * a pagination token sealed for another request is refused in CloudTrail's documented
 //!   sentence for that class;
 //! * a value outside its modelled `@length` is refused with the value slot left EMPTY,
@@ -381,13 +380,12 @@ async fn a_window_refusal_names_the_bound_the_start_passed() {
 /// AttributeValue is 2000 characters").
 const ATTRIBUTE_VALUE_LIMIT: usize = 2_000;
 
-/// RULE: a lookup whose attribute value measures AT the published limit or under it is
-/// served — the limit refuses what is past it, so the bound itself is a filter like any
-/// other, answering HTTP 200 whose `Events` list is present and empty when nothing satisfies
-/// it. What the refusal of a value PAST that measure states is asserted in
-/// `tests/all/lookup_attribute_value_measure.rs`.
+/// RULE: a lookup whose attribute value is AT the published maximum or under it is served,
+/// answering HTTP 200 whose `Events` list is present and empty when nothing satisfies it.
+/// That a value PAST that maximum is served as well — the published bound being no condition
+/// on the request — is asserted in `tests/all/lookup_attribute_value_measure.rs`.
 ///
-/// The rows span how a value reaches that measure: plain characters alone, each of the
+/// The rows span how a value reaches that length: plain characters alone, each of the
 /// characters the member documents as weighing two on its own, and a value of plain
 /// characters ending in a weighed one.
 #[tokio::test]

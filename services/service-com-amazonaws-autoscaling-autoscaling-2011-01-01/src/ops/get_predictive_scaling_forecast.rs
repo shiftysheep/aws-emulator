@@ -281,8 +281,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetPredictiveScalingForecastOutput {
             load_forecast: computed.load,
             capacity_forecast: computed.capacity,
-            // "The time the forecast was made", which is this read.
-            update_time: crate::state::to_date_time(now),
+            // "The time the forecast was made" — so a policy no forecast has been made for is
+            // answered WITHOUT it, and one whose forecast this read computed reports the
+            // instant it was made ([`forecast::Forecast::computed`]).
+            update_time: computed
+                .computed
+                .then(|| crate::state::to_date_time(now)),
         })
     }
 }

@@ -34,7 +34,43 @@ pub const AUTO_UPGRADE_STATUS_UPGRADING: &str = "UPGRADING";
 
 /// The status of an analysis whose upgrade is DONE: "the current status of an upgrade
 /// analysis" (`Status`), which is what a read of the analysis then reports.
+///
+/// The JOB's own record of the same assessment names that phase differently
+/// ([`auto_upgrade_status_of`]): `AutoUpgradeStatus` and `Status` share every other value and
+/// disagree on the terminal ones.
 pub const AUTO_UPGRADE_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
+/// The value `AutoUpgradeMetadata$Status` names that phase by (`AutoUpgradeStatus`).
+pub const AUTO_UPGRADE_STATUS_UPGRADE_SUCCEEDED: &str = "UPGRADE_SUCCEEDED";
+
+/// The `Status` of an analysis whose upgrade did not come off, and the `AutoUpgradeStatus` the
+/// job reports the same phase under.
+pub const AUTO_UPGRADE_STATUS_FAILED: &str = "FAILED";
+/// See [`AUTO_UPGRADE_STATUS_FAILED`].
+pub const AUTO_UPGRADE_STATUS_UPGRADE_FAILED: &str = "UPGRADE_FAILED";
+
+/// The `AutoUpgradeStatus` the JOB reports for an assessment whose own `Status` is `status`.
+///
+/// The two enums name the same lifecycle: `AutoUpgradeStatus` is "the current auto-upgrade
+/// lifecycle status (OBSERVING, UPGRADING, UPGRADE_SUCCEEDED, UPGRADE_FAILED, STOPPED,
+/// WAITING_FOR_CONSENT)" (`AutoUpgradeMetadata$Status`) and `Status` is "the current status of
+/// an upgrade analysis … OBSERVING, WAITING_FOR_CONSENT, UPGRADING, SUCCEEDED, FAILED, TIMEOUT,
+/// and STOPPED". They agree on every phase before the upgrade and differ on the ones after it,
+/// so the terminal values are translated and every other is the one value both declare. An
+/// analysis that ran out of time came to no upgrade, which is the failed phase on the job's
+/// side.
+#[must_use]
+pub fn auto_upgrade_status_of(status: &str) -> &str {
+    match status {
+        AUTO_UPGRADE_STATUS_SUCCEEDED => AUTO_UPGRADE_STATUS_UPGRADE_SUCCEEDED,
+        AUTO_UPGRADE_STATUS_FAILED | ANALYSIS_STATUS_TIMEOUT => AUTO_UPGRADE_STATUS_UPGRADE_FAILED,
+        named => named,
+    }
+}
+
+/// The `Status` of an analysis the service gave up on, which the job reports as the failed
+/// phase ([`auto_upgrade_status_of`]).
+pub const ANALYSIS_STATUS_TIMEOUT: &str = "TIMEOUT";
 
 /// The status of an analysis that was ENDED before it reached an upgrade
 /// (`AutoUpgradeMetadata$Status`): the state a submitted stop, a write that pins a concrete
@@ -47,18 +83,6 @@ pub const UPGRADE_CONSENT_APPROVE: &str = "APPROVE";
 
 /// The other value that enum admits: the caller declining the proposed upgrade.
 pub const UPGRADE_CONSENT_DECLINE: &str = "DECLINE";
-
-/// How long after the write that puts a job on the automatic release channel the service's
-/// own assessment of it BEGINS.
-///
-/// CHOSEN, not documented: Glue publishes no duration for standing an assessment up, so this
-/// is the emulator's own span, the one every transition this service owes a record takes
-/// ([`JOB_RUN_SETTLES_AFTER`]). It is deliberately neither zero nor sub-second: a client that
-/// reads the job straight after the write still sees a definition on the channel with no
-/// assessment named yet, which is what a client driving the auto-upgrade workflow polls for.
-/// The due instant is stored on the job and materialised by whichever later call reads it
-/// ([`JobEntry::begin_due_upgrade_analysis`]); nothing sleeps for it.
-pub const JOB_UPGRADE_ANALYSIS_BEGINS_AFTER: Duration = JOB_RUN_SETTLES_AFTER;
 
 /// How long an assessment OBSERVES the job before it proposes an upgrade and asks for the
 /// caller's decision on it.
@@ -231,14 +255,15 @@ impl JobUpgradeAnalysis {
     }
 
     /// This analysis as the metadata a read of the JOB reports it in
-    /// (`Job$AutoUpgradeMetadata`).
+    /// (`Job$AutoUpgradeMetadata`), whose status is the phase named as that record names it
+    /// ([`auto_upgrade_status_of`]).
     #[must_use]
     pub fn to_auto_upgrade_metadata(&self) -> AutoUpgradeMetadata {
         AutoUpgradeMetadata {
             analysis_id: Some(self.analysis_id.clone()),
             target_version: Some(self.target_version.clone()),
             source_version: self.source_version.clone(),
-            status: Some(self.status.clone()),
+            status: Some(auto_upgrade_status_of(&self.status).to_string()),
         }
     }
 }
@@ -285,6 +310,24 @@ impl JobEntry {
             .find(|analysis| analysis.is_live())
     }
 
+    /// The assessment a read of this job REPORTS (`Job$AutoUpgradeMetadata`): the latest one of
+    /// a definition on the automatic release channel, whatever status it has reached, and
+    /// `None` for a definition that is not on the channel — "this field is null when the job is
+    /// not configured to auto".
+    ///
+    /// It is the latest rather than the live one because an assessment that has ENDED is still
+    /// this definition's assessment: `AutoUpgradeStatus` names the statuses an ended one is in
+    /// (`STOPPED`, `UPGRADE_SUCCEEDED`, `UPGRADE_FAILED`), and a job could never report those
+    /// if the record disappeared with the assessment's own end. Pinning a concrete release is
+    /// what makes a job report none.
+    #[must_use]
+    pub fn reported_upgrade_analysis(&self) -> Option<&JobUpgradeAnalysis> {
+        if !self.is_on_auto_glue_version() {
+            return None;
+        }
+        self.upgrade_analyses.last()
+    }
+
     /// The analysis of this job with this `AnalysisId`, or `None` when this job has none.
     #[must_use]
     pub fn upgrade_analysis(&self, analysis_id: &str) -> Option<&JobUpgradeAnalysis> {
@@ -322,25 +365,25 @@ impl JobEntry {
     /// the assessment it has — reading or re-writing it unchanged does not restart one.
     ///
     /// RECORDED: a job CREATED on the channel reads back with no assessment at all, where a job
-    /// SWITCHED onto it reads back naming one — the two are recorded side by side, so being on
-    /// the channel is not by itself what an assessment follows from.
+    /// SWITCHED onto it reads back naming one, OBSERVING, in the very next read — the two are
+    /// recorded side by side, so being on the channel is not by itself what an assessment
+    /// follows from, and the assessment a switch does owe exists from that write rather than a
+    /// span later.
     ///
     /// Pinning a concrete release ENDS the assessment: the job no longer sits on the channel,
     /// so there is nothing left to assess — "`AutoUpgradeMetadata` … is null when the job is
     /// not configured to auto".
     pub fn reconcile_upgrade_analysis(&mut self, was_on: Option<&str>, now: SystemTime) {
         if !self.is_on_auto_glue_version() {
-            self.upgrade_analysis_due_at = None;
             self.end_upgrade_analyses(now);
             return;
         }
-        if self.live_upgrade_analysis().is_some() || self.upgrade_analysis_due_at.is_some() {
+        if self.live_upgrade_analysis().is_some() {
             return;
         }
-        // The release the job came FROM is remembered with the assessment that is OWED, so the
-        // assessment that begins a span later names it even though this write is over. A write
+        // The release the job came FROM is what the assessment would move it off, so a write
         // that found the definition on no pinned release moved it onto the channel from
-        // nothing, so it owes no assessment at all.
+        // nothing and owes no assessment at all.
         let Some(source_version) = was_on
             .map(str::trim)
             .filter(|version| !version.is_empty() && *version != AUTO_GLUE_VERSION)
@@ -348,47 +391,61 @@ impl JobEntry {
         else {
             return;
         };
-        self.upgrade_analysis_source_version = Some(source_version);
-        self.upgrade_analysis_due_at = now.checked_add(JOB_UPGRADE_ANALYSIS_BEGINS_AFTER);
+        self.upgrade_analysis_source_version = Some(source_version.clone());
+        // RECORDED: the assessment EXISTS from the write that asked for the channel — a read
+        // taken straight after it names the analysis, OBSERVING — so it is begun here rather
+        // than owed to the clock. What the clock owes it is its own progress: the decision it
+        // asks for once it has observed the job for its window
+        // ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]), and the upgrade an approval starts.
+        let target_version = effective_glue_version(&self.glue_version).to_string();
+        self.record_upgrade_analysis(JobUpgradeAnalysis::begin(
+            target_version,
+            Some(source_version),
+            now,
+        ));
     }
 
-    /// Give this job's assessment every state the CLOCK already owed it at `now`: the
-    /// assessment a write onto the channel owed ([`JOB_UPGRADE_ANALYSIS_BEGINS_AFTER`]), and
-    /// then the proposal the assessment itself owes once it has observed the job for its window
-    /// ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]).
+    /// The Glue release this definition RUNS ON now.
+    ///
+    /// A definition pinned to a release runs on it. A definition on the automatic release
+    /// channel names no runtime of its own, and the release it is running is the one the
+    /// assessment of its upgrade has reached: "the source Glue runtime version the job WAS
+    /// RUNNING before auto-version was enabled" (`AutoUpgradeMetadata$SourceVersion`) is still
+    /// the release it runs on while that upgrade has not been carried out — an assessment that
+    /// is observing it, one waiting for the caller's decision, one that was stopped and one the
+    /// caller declined all leave the job where it was — and the TARGET release once an upgrade
+    /// has succeeded, which is what the upgrade moved it to.
+    ///
+    /// This is the ONE reading of that question, so the release a RUN of such a job reports
+    /// having run on ([`JobRunEntry::glue_version`]) and the one the definition reports as its
+    /// current release (`Job$CurrentGlueVersion`) cannot disagree.
+    #[must_use]
+    pub fn current_glue_version(&self) -> &str {
+        let channel_release = effective_glue_version(&self.glue_version);
+        if !self.is_on_auto_glue_version() {
+            return channel_release;
+        }
+        let upgraded = self
+            .upgrade_analyses
+            .iter()
+            .any(|analysis| analysis.status == AUTO_UPGRADE_STATUS_SUCCEEDED);
+        if upgraded {
+            return channel_release;
+        }
+        self.upgrade_analysis_source_version
+            .as_deref()
+            .unwrap_or(channel_release)
+    }
+
+    /// Give this job's assessment every state the CLOCK already owed it at `now`: the decision
+    /// the assessment asks for once it has observed the job for its window
+    /// ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]), and the upgrade an approval started
+    /// ([`JOB_UPGRADE_ANALYSIS_UPGRADES_FOR`]).
     pub fn settle_due_upgrade_analysis(&mut self, now: SystemTime) {
-        self.begin_due_upgrade_analysis(now);
         for analysis in &mut self.upgrade_analyses {
             analysis.ask_for_consent_if_due(now);
             analysis.complete_upgrade_if_due(now);
         }
-    }
-
-    /// Begin the assessment this job was owed, if the clock had made it due by `now`.
-    ///
-    /// The assessment was owed from the write that put the job on the channel and became due
-    /// one span later ([`JOB_UPGRADE_ANALYSIS_BEGINS_AFTER`]) whether or not anybody called, so
-    /// materialising it on read reports what the clock had already reached. It never begins one
-    /// because something was read: a job off the channel owes none, and one already being
-    /// assessed is not assessed twice.
-    pub fn begin_due_upgrade_analysis(&mut self, now: SystemTime) {
-        let Some(due) = self.upgrade_analysis_due_at else {
-            return;
-        };
-        if due > now {
-            return;
-        }
-        self.upgrade_analysis_due_at = None;
-        if !self.is_on_auto_glue_version() || self.live_upgrade_analysis().is_some() {
-            return;
-        }
-        let source_version = self.upgrade_analysis_source_version.clone();
-        let target_version = effective_glue_version(&self.glue_version).to_string();
-        self.record_upgrade_analysis(JobUpgradeAnalysis::begin(
-            target_version,
-            source_version,
-            due,
-        ));
     }
 
     /// End every analysis of this job that is still observing, in [`AUTO_UPGRADE_STATUS_STOPPED`].
@@ -396,7 +453,6 @@ impl JobEntry {
     /// What a write that pins a release leaves, and what the DELETE of the definition leaves:
     /// the assessment is of a job on the channel, so it stops with the job's place on it.
     pub fn end_upgrade_analyses(&mut self, now: SystemTime) {
-        self.upgrade_analysis_due_at = None;
         for analysis in &mut self.upgrade_analyses {
             analysis.end(AUTO_UPGRADE_STATUS_STOPPED, now);
         }
@@ -431,13 +487,13 @@ impl ComAmazonawsGlueAwsglueState {
 
     /// Give every assessment in `region` the state the CLOCK had already made due by `now`.
     ///
-    /// The one write a reporting operation performs here: an assessment was owed from the write
-    /// that put its job on the automatic release channel, and each later state of it — the
-    /// decision it asks for, the upgrade an approval starts — became due a span later whether or
-    /// not anybody called ([`JobEntry::settle_due_upgrade_analysis`]), so materialising it on
-    /// read reports what the clock had already reached. The walk is over the job definitions
-    /// this Region holds, which is bounded ([`MAX_JOBS`]).
-    pub fn begin_due_job_upgrade_analyses(&mut self, region: &str, now: SystemTime) {
+    /// The one write a reporting operation performs here: each state an assessment reaches after
+    /// the write that began it — the decision it asks for once it has observed its job for its
+    /// window, the upgrade an approval starts — became due a span later whether or not anybody
+    /// called ([`JobEntry::settle_due_upgrade_analysis`]), so materialising it on read reports
+    /// what the clock had already reached. The walk is over the job definitions this Region
+    /// holds, which is bounded ([`MAX_JOBS`]).
+    pub fn settle_due_job_upgrade_analyses(&mut self, region: &str, now: SystemTime) {
         if let Some(jobs) = self.jobs.get_mut(region) {
             for job in jobs.values_mut() {
                 job.settle_due_upgrade_analysis(now);

@@ -239,12 +239,18 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         environment_options: &[],
     },
     EnvironmentRow {
-        case: "a document store reached by its driver's own connection string",
+        case: "a document store reached by its driver's own connection string, queried by a \
+               federated catalog",
         connection_type: "DOCUMENTDB",
-        configured: &["SPARK"],
+        configured: &["SPARK", "ATHENA"],
         spark_properties: &["connection.uri"],
         python_properties: &["connection.uri"],
-        athena_properties: &[],
+        athena_properties: &[
+            "spill_bucket",
+            "spill_prefix",
+            "spill_kms_key_id",
+            "disable_spill_encryption",
+        ],
         environment_options: &[],
     },
     EnvironmentRow {
@@ -577,10 +583,10 @@ const SHARED_AUTHORIZATION_ENDPOINT_ACCOUNT: &str =
     "The URL of the provider's authorization server the user is sent to, to issue an \
      authorization code for the AUTHORIZATION_CODE grant.";
 
-/// The rows: two connectors whose entry records its own account of the endpoint the user is
-/// sent to — one that names the environment of the product the published address addresses,
-/// one that names the product alone — and a connector whose entry records none, which carries
-/// the shared account instead.
+/// The rows: three connectors whose entry records its own account of the endpoint the user is
+/// sent to — one that names the environment of the product the published address addresses, and
+/// two that name the product — and a connector whose entry records no address at all, which
+/// carries the shared account and is stated by the create instead.
 const ENDPOINT_ACCOUNT_ROWS: &[EndpointAccountRow] = &[
     EndpointAccountRow {
         case: "a support platform whose entry names the environment its address addresses",
@@ -598,11 +604,18 @@ const ENDPOINT_ACCOUNT_ROWS: &[EndpointAccountRow] = &[
         published_by_the_service: true,
     },
     EndpointAccountRow {
-        case: "a connector whose entry records no account of the endpoint",
+        case: "a collaboration platform whose entry names the product",
         connection_type: "SLACK",
         key: "AuthorizationCodeUrl",
-        description: SHARED_AUTHORIZATION_ENDPOINT_ACCOUNT,
+        description: "Slack auth code URL.",
         published_by_the_service: true,
+    },
+    EndpointAccountRow {
+        case: "a connector whose entry records no address of the endpoint",
+        connection_type: "DATABRICKS",
+        key: "AuthorizationCodeUrl",
+        description: SHARED_AUTHORIZATION_ENDPOINT_ACCOUNT,
+        published_by_the_service: false,
     },
 ];
 
@@ -635,13 +648,15 @@ async fn a_connectors_own_account_of_its_providers_endpoint_is_published_for_it(
             "case {case:?}: an address the catalog publishes is read rather than stated, got \
              {descriptor}"
         );
-        assert!(
+        assert_eq!(
             descriptor
                 .get("DefaultValue")
                 .and_then(Value::as_str)
                 .is_some_and(|address| address.starts_with("https://")),
+            row.published_by_the_service,
             "case {case:?}: the address the catalog publishes is the value the endpoint takes \
-             when a create states none, got {descriptor}"
+             when a create states none, and a connector it publishes none for takes no value, \
+             got {descriptor}"
         );
     }
 }
@@ -656,9 +671,9 @@ async fn the_shared_members_carry_the_one_published_wording() {
         let secret = &read["AuthenticationConfiguration"]["SecretArn"];
         assert_eq!(
             secret.get("DisplayName").and_then(Value::as_str),
-            Some("AWS Secret Manager ARN"),
-            "case {connection_type}: the stored secret is labelled as the ARN of a secret of \
-             this cloud's secret manager, got {secret}"
+            Some("AWS Secret"),
+            "case {connection_type}: the stored secret is labelled by what the caller picks — a \
+             secret of this cloud — got {secret}"
         );
         assert_eq!(
             secret.get("Order").and_then(Value::as_i64),

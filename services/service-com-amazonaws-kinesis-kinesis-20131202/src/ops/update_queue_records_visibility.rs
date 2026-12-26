@@ -10,12 +10,15 @@
 //! the queue immediately, so that it can be received again without waiting for its current
 //! timeout to expire" (`UpdateQueueRecordsVisibility`), which the same arithmetic gives.
 //!
-//! The records it addresses are the ones "you have received from the specified queue but not
-//! yet acknowledged": an entry whose receipt handle names no such record is reported in
-//! `Failed` under the `ResourceNotFoundException` code its own member documents
-//! (`UpdateQueueRecordsVisibilityErrorEntry$ErrorCode`), and "because the request can result
-//! in a combination of successful and unsuccessful entries, check the Failed list even when
-//! the call returns an HTTP status code of 200".
+//! The records it addresses are the ones "you have received from the specified queue but not yet
+//! acknowledged", so an entry whose receipt handle names no such record is reported in `Failed`
+//! rather than refusing the batch, and "because the request can result in a combination of
+//! successful and unsuccessful entries, check the Failed list even when the call returns an HTTP
+//! status code of 200". Two different facts are reported there under the one `ErrorCode` the
+//! entry's own member admits for a fault about the value it carried: a handle this queue never
+//! issued is an invalid handle, while one it DID issue whose record has been acknowledged or
+//! whose delivery is over names a record that is no longer available for a visibility change
+//! ([`crate::state::VisibilityChange`]).
 //!
 //! A bound declared on a member INSIDE an entry is reported for THAT entry the same way, after
 //! the entry's receipt handle is resolved: a timeout outside the range its member admits leaves
@@ -259,14 +262,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     // The sentences the record surface states an unusable handle in, one place
                     // for the whole surface
-                    // ([`crate::state::record_entry_failure_message`]): a value this queue holds
-                    // no record under, worded by the form that value takes, and a handle whose
-                    // record the dead-letter operations address. The entry reports the handle it
-                    // carried beside the sentence.
+                    // ([`crate::state::record_entry_failure_message`]): a value this queue never
+                    // issued a handle under, and a handle whose record the dead-letter operations
+                    // address. The entry reports the handle it carried beside the sentence.
                     crate::state::VisibilityChange::HandleNotValid => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::HandleNotValid,
                             &handle,
+                            crate::state::QueueRecordPath::Queue,
                         );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
@@ -275,10 +278,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             error_message: Some(message),
                         });
                     }
+                    // The other fact a handle can carry here: this queue DID issue it, and the
+                    // record it named has left flight — acknowledged, or on a delivery that is
+                    // over — so there is no record for this call to act on
+                    // ([`crate::state::RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]).
+                    crate::state::VisibilityChange::RecordNotAvailable => {
+                        failed.push(UpdateQueueRecordsVisibilityErrorEntry {
+                            receipt_handle: handle,
+                            error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
+                                .to_string(),
+                            error_message: Some(
+                                crate::state::RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE
+                                    .to_string(),
+                            ),
+                        });
+                    }
                     crate::state::VisibilityChange::OnTheOtherPath(on) => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::OnTheOtherPath(on),
                             &handle,
+                            crate::state::QueueRecordPath::Queue,
                         );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,

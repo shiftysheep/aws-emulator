@@ -44,7 +44,8 @@ const LIST_CONNECTORS: &str = "/list-connectors";
 const UPDATE_CONNECTOR_REGISTRATION: &str = "/update-connector-registration";
 
 /// The `connectorType` a connector the account registered itself is of
-/// (`smithy_query(query="shape", shape="ConnectorType")`: `CustomConnector`).
+/// (`smithy_query(query="shape", shape="ConnectorType")`: `CustomConnector`), which is the value
+/// a LISTING of the account's registrations states and the value every input names it by.
 const CUSTOM_CONNECTOR: &str = "CustomConnector";
 
 /// The one provisioning type the model declares
@@ -512,7 +513,7 @@ async fn a_connector_that_reports_a_failure_is_not_registered() {
                     "errorMessage": "the connector is not configured",
                 },
             }),
-            "the connector is not configured (Error Code: InvalidCredentials)",
+            "the connector is not configured, ErrorCode: InvalidCredentials.",
         ),
         (
             "a failure reported with details alone",

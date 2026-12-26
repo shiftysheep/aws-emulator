@@ -391,6 +391,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A federation of Amazon Cognito Identity is trusted for the identity POOL it names,
+        // so a statement that allows the web-identity assume to that provider and narrows it
+        // to no audience admits an assume from any pool of any account. The rule is the shared
+        // one every writer of this member applies
+        // (`crate::state::trust_policy_federation_without_audience`), the sentence names the
+        // provider the document federated and that provider's own condition key
+        // (`crate::state::trust_policy_missing_audience_condition`), and nothing is created.
+        if let Some(provider) =
+            crate::state::trust_policy_federation_without_audience(&input.assume_role_policy_document)
+        {
+            return Err(CreateRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(crate::state::trust_policy_missing_audience_condition(
+                        &provider,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // "If any one of the tags is invalid … then the entire request fails": the whole
         // supplied list is judged before anything is created, through the one validation of
         // a tag list this crate holds (`crate::state::supplied_tags`), which every `Tag*`

@@ -3,7 +3,7 @@
 //! @op UpdateEnrollmentStatus
 //!
 //! IMPLEMENTED: writes the account's enrollment record in this service's store — the
-//! status, the reason, and, when that status CHANGES, the instant of the change — and answers
+//! status, the reason, and the instant of the write — and answers
 //! with the status that record
 //! REPORTS, which `GetEnrollmentStatus` reports too: the status the call asked for, or the
 //! transient `Pending` while the enrollment it asked for the organization's member accounts
@@ -239,15 +239,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_secs();
         let enrollment = &mut guard.enrollment;
         // "The Unix epoch timestamp, in seconds, of when the account enrollment status was
-        // last updated" (`GetEnrollmentStatusResponse$lastUpdatedTimestamp`): a call that asks
-        // for the status the record already holds — which the model admits, and which is how a
-        // client makes an opt-in idempotent — has updated no status, so it leaves that instant
-        // where the last status CHANGE left it, and with it the analysis that change started
+        // last updated" (`GetEnrollmentStatusResponse$lastUpdatedTimestamp`): this call writes
+        // the account's enrollment record, so it records that instant whatever status the
+        // record already held — a call that asks for the status already held, which the model
+        // admits and which is how a client makes an opt-in idempotent, has still written the
+        // record. What such a repeat does NOT do is restart the analysis the opt-in started
         // (`crate::state::Enrollment::analysis_visible`,
-        // `crate::state::Enrollment::last_analysis_refresh`). Recorded through the crate's one
-        // rule for recording a status (`crate::state::Enrollment::record_status`), so a repeat
-        // of this call neither hides an analysis the account could already read nor moves the
-        // refresh instant every reader and export of that analysis reports.
+        // `crate::state::Enrollment::last_analysis_refresh`), which is clocked from the instant
+        // the status itself changed. Both are recorded through the crate's one rule for
+        // recording a status (`crate::state::Enrollment::record_status`), so a repeat of this
+        // call neither hides an analysis the account could already read nor moves the refresh
+        // instant every reader and export of that analysis reports.
         enrollment.record_status(&input.status, now);
         let written_status = enrollment.status.clone();
         // `includeMemberAccounts` "Indicates whether to enroll member accounts of the

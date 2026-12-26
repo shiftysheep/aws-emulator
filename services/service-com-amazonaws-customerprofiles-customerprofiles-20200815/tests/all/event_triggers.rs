@@ -654,7 +654,9 @@ async fn an_event_trigger_name_identifies_one_trigger_in_its_domain() {
 /// RULE: a delete removes the trigger it names and nothing else, acknowledging with this
 /// service's one fixed delete message, so the reader no longer serves it while every other
 /// trigger of the domain still reads back, and a second delete of the same name has nothing
-/// left to remove.
+/// left to remove. Every operation still addressing the removed trigger is refused as the
+/// missing resource it now is, each wording that absence in its OWN fixed text: the read and
+/// the delete spell the resource "Event trigger", the edit spells it "Event Trigger".
 #[tokio::test]
 async fn a_deleted_event_trigger_is_gone_and_its_siblings_remain() {
     let emulator = Emulator::new();
@@ -695,11 +697,33 @@ async fn a_deleted_event_trigger_is_gone_and_its_siblings_remain() {
 
         remaining.retain(|held| *held != name);
 
-        // The trigger is gone from the reader, and nothing is left to delete.
-        let expected = format!("Event trigger with name {name} not found");
-        for (operation, (status, refused)) in [
-            ("GetEventTrigger", get(&emulator, "deldom", name).await),
-            ("DeleteEventTrigger", delete(&emulator, "deldom", name).await),
+        // The trigger is gone from the reader, nothing is left to delete, and there is
+        // nothing left to edit either — each of the three words that one absence in its own
+        // fixed text, the edit spelling the resource "Event Trigger".
+        let read_wording = format!("Event trigger with name {name} not found");
+        let edit_wording = format!("Event Trigger with name {name} not found");
+        for (operation, expected, (status, refused)) in [
+            (
+                "GetEventTrigger",
+                read_wording.as_str(),
+                get(&emulator, "deldom", name).await,
+            ),
+            (
+                "DeleteEventTrigger",
+                read_wording.as_str(),
+                delete(&emulator, "deldom", name).await,
+            ),
+            (
+                "UpdateEventTrigger",
+                edit_wording.as_str(),
+                update(
+                    &emulator,
+                    "deldom",
+                    name,
+                    json!({ "Description": "an edit of a deleted trigger" }),
+                )
+                .await,
+            ),
         ] {
             assert_eq!(
                 status, 404,

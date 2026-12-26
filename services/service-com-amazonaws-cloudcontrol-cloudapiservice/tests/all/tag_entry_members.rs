@@ -10,9 +10,11 @@
 //! `ValidationException`, in the validator's own words and at the JSON POINTER of the instance
 //! it judged: an entry that does not carry one of the members at all is reported as the required
 //! key missing from THAT entry (`Model validation failed (#/<property>/<index>: required key
-//! [<member>] not found)`), and an entry carrying a member with a value of another JSON type is
+//! [<member>] not found)`), an entry carrying a member with a value of another JSON type is
 //! reported as the type that member declares against the one it found, at that member's own
-//! pointer. Nothing is provisioned either way.**
+//! pointer, and an entry carrying a member with NO VALUE is reported by the reader of the tag
+//! entries itself, in its own sentence naming that member (`'<member>' in tag must be a non-null
+//! string.`). Nothing is provisioned either way.**
 //!
 //! A malformed desired state that is admitted provisions a resource whose tags are not what the
 //! caller described, and the divergence surfaces only when something reads the tags back. A
@@ -53,14 +55,25 @@ pub(crate) fn missing_tag_member_refusal(position: usize, member: &str) -> Strin
 /// definition declares against the type it found, at the MEMBER's own pointer.
 ///
 /// Published for the same reason as [`missing_tag_member_refusal`]: another suite drives a model
-/// into this state by another route (`patch_absent_source_move`, where an operation reading an
-/// absent pointer leaves the member holding a null), and no two of them may spell the validator's
-/// wording differently.
+/// into this state by another route (`patch_absent_source_move`), and no two of them may spell
+/// the validator's wording differently.
 pub(crate) fn tag_member_type_refusal(position: usize, member: &str, found: &str) -> String {
     format!(
         "Model validation failed (#/{TAGS}/{position}/{member}: expected type: String, found: \
          {found})"
     )
+}
+
+/// How the reader of the tag entries states a member an entry carries with NO VALUE: its own
+/// fixed sentence, which names the member and nothing else — no pointer, no entry position and
+/// no type.
+///
+/// A member carried as `null` has a value of no type to hold against the `string` the definition
+/// declares, so it is the tag reader rather than the schema's `type` keyword that refuses it.
+/// Published for the same reason as the two above: `patch_absent_source_move` drives an entry
+/// into this state through an operation reading a pointer the model does not hold.
+pub(crate) fn null_tag_member_refusal(member: &str) -> String {
+    format!("'{member}' in tag must be a non-null string.")
 }
 
 /// One row of the malformed-tag table: what it is about, and the tag list the model carries.
@@ -81,7 +94,7 @@ fn malformed_rows() -> Vec<MalformedTags> {
         MalformedTags {
             case: "an entry whose Key is null",
             tags: json!([{ "Key": null, "Value": "x" }]),
-            refusal: tag_member_type_refusal(0, "Key", "Null"),
+            refusal: null_tag_member_refusal("Key"),
         },
         MalformedTags {
             case: "an entry whose Key is a number",
@@ -101,7 +114,7 @@ fn malformed_rows() -> Vec<MalformedTags> {
         MalformedTags {
             case: "an entry whose Value is null",
             tags: json!([{ "Key": "team", "Value": null }]),
-            refusal: tag_member_type_refusal(0, "Value", "Null"),
+            refusal: null_tag_member_refusal("Value"),
         },
         MalformedTags {
             case: "the SECOND entry of the list carrying the fault",
@@ -220,7 +233,7 @@ async fn the_rule_holds_for_the_model_a_patch_leaves_behind() {
         (
             "replacing it with null",
             json!([{ "op": "replace", "path": "/Tags/0/Key", "value": null }]),
-            tag_member_type_refusal(0, "Key", "Null"),
+            null_tag_member_refusal("Key"),
         ),
         (
             "appending an entry with no Value",

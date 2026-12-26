@@ -14,20 +14,29 @@
 //! WHAT ONE DATAPOINT IS: one score of one session, published as the measure the EVALUATOR that
 //! rated it names — a job running `Builtin.Helpfulness` publishes a `Builtin.Helpfulness` score —
 //! so a client watching one evaluator of its agents watches one metric of its own namespace, and
-//! a job running several leaves one measure per evaluator. Each score is published under two
-//! dimension sets, exactly as one observation of an embedded-metric document is published under
-//! each projection it declares:
+//! a job running several leaves one measure per evaluator. Each score is published under every
+//! dimension set a client addresses it by, exactly as one observation of an embedded-metric
+//! document is published under each projection it declares:
 //!
 //! * with NO dimension at all, the evaluator's series over the whole namespace, which is what a
 //!   dashboard of "how is this evaluator scoring" plots and what an alarm over it reads;
 //! * dimensioned by the SESSION it is the score of ([`SESSION_ID_DIMENSION`]), so a namespace
 //!   holds a series for exactly the sessions the job evaluated and a client can read one
 //!   session's score on its own;
+//! * dimensioned by the SERVICE whose sessions were evaluated ([`SERVICE_NAME_DIMENSION`]), the
+//!   series of ONE AGENT across every job that ever rated it, which is what a client holding a
+//!   service name and no job id reads — the scores of an agent over time, whichever run measured
+//!   them;
 //! * dimensioned by the JOB that measured it and the SERVICE whose sessions it evaluated
 //!   ([`EVALUATION_JOB_DIMENSION`], [`SERVICE_NAME_DIMENSION`]), which is the series of ONE run:
 //!   a namespace a client points several jobs at holds every job's scores, and only this
 //!   projection lets a reader take the scores of the job it started — its sample count is how
 //!   many sessions that job rated and its sum the total it rated them — apart from another's.
+//!
+//! A dimension SELECTS a series exactly in the reads that take one (`GetMetricStatistics`,
+//! `GetMetricData`), so a score published under one projection cannot be read under another:
+//! each projection a client addresses a score by is published, rather than left to be derived
+//! from a wider one.
 //!
 //! A run that rated no session publishes nothing at all, which is what a filter matching no
 //! logged session comes to.
@@ -98,8 +107,8 @@ pub struct ScoredJob {
 }
 
 /// The series ONE score belongs to, in the namespace the job publishes into: the evaluator's own
-/// series over the whole namespace, the series of the session it is the score of, and the series
-/// of the job that measured it.
+/// series over the whole namespace, the series of the session it is the score of, the series of
+/// the evaluated service, and the series of that service and the job that measured it.
 #[must_use]
 pub fn score_series(
     namespace: &str,
@@ -118,22 +127,31 @@ pub fn score_series(
         ..whole_namespace.clone()
     };
     let mut series = vec![whole_namespace.clone(), of_the_session];
-    // The job's own series, where the job named a service and holds an ARN to be told apart by:
-    // a dimension carries a value, so a series is published only where there is one to carry.
-    if !job.service_name.is_empty() && !job.evaluation_job_arn.is_empty() {
+    // A dimension carries a value, so a series is published only where there is one to carry: a
+    // run that knows neither the service it evaluated nor the job it belongs to has neither of
+    // the two projections below.
+    if !job.service_name.is_empty() {
+        // The evaluated SERVICE's own series, which is what a client holding the agent's name
+        // reads whether or not it knows which job measured the score.
         let mut dimensions = cloudwatch::state::DimensionSet::new();
         dimensions.insert(
             SERVICE_NAME_DIMENSION.to_string(),
             job.service_name.clone(),
         );
-        dimensions.insert(
-            EVALUATION_JOB_DIMENSION.to_string(),
-            job.evaluation_job_arn.clone(),
-        );
         series.push(cloudwatch::state::MetricKey {
-            dimensions,
-            ..whole_namespace
+            dimensions: dimensions.clone(),
+            ..whole_namespace.clone()
         });
+        if !job.evaluation_job_arn.is_empty() {
+            dimensions.insert(
+                EVALUATION_JOB_DIMENSION.to_string(),
+                job.evaluation_job_arn.clone(),
+            );
+            series.push(cloudwatch::state::MetricKey {
+                dimensions,
+                ..whole_namespace
+            });
+        }
     }
     series
 }
@@ -226,9 +244,9 @@ mod tests {
         let series = score_series("acme/evaluations", &job, &score);
         assert_eq!(
             series.len(),
-            3,
-            "case \"a scored session\": expected the evaluator's own series, the session's and \
-             the job's, got {series:?}"
+            4,
+            "case \"a scored session\": expected the evaluator's own series, the session's, the \
+             evaluated service's and the job's, got {series:?}"
         );
         for key in &series {
             assert_eq!(
@@ -260,7 +278,20 @@ mod tests {
             "case \"the session's series\": expected the session to be its one dimension, got \
              {of_the_session:?}"
         );
-        let of_the_job = &series[2];
+        let of_the_service = &series[2];
+        assert_eq!(
+            (
+                of_the_service
+                    .dimensions
+                    .get(SERVICE_NAME_DIMENSION)
+                    .map(String::as_str),
+                of_the_service.dimensions.len(),
+            ),
+            (Some(job.service_name.as_str()), 1),
+            "case \"the evaluated service's series\": expected the service to be its one \
+             dimension, got {of_the_service:?}"
+        );
+        let of_the_job = &series[3];
         assert_eq!(
             (
                 of_the_job
@@ -290,6 +321,30 @@ mod tests {
             2,
             "case \"a job naming no service\": expected no series of the job itself, got \
              {anonymous:?}"
+        );
+
+        // A run that knows the service it evaluated but holds no ARN to be told apart by has the
+        // service's own series and no series of the job: each projection is published only where
+        // every dimension it carries has a value.
+        let unnamed_job = score_series(
+            "acme/evaluations",
+            &ScoredJob {
+                service_name: job.service_name.clone(),
+                evaluation_job_arn: String::new(),
+            },
+            &score,
+        );
+        assert_eq!(
+            (
+                unnamed_job.len(),
+                unnamed_job
+                    .last()
+                    .map(|key| key.dimensions.len())
+                    .unwrap_or_default(),
+            ),
+            (3, 1),
+            "case \"a job holding no ARN\": expected the evaluator's own series, the session's \
+             and the evaluated service's, got {unnamed_job:?}"
         );
 
         // A job that names no evaluator rates the session under none, so the score is published

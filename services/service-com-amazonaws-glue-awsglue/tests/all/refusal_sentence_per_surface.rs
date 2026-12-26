@@ -385,7 +385,6 @@ fn registration_body(connection_type: &str) -> Value {
             "ValidationEndpointConfiguration": {
                 "RequestMethod": "GET",
                 "RequestPath": "/v1/ping",
-                "ResponseConfiguration": { "ResultPath": "$.status" },
             },
         },
     })

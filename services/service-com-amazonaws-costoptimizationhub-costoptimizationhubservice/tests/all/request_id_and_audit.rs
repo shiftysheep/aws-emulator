@@ -32,7 +32,7 @@ use service_common::on_behalf_of_calls::management_event_log;
 // responses carry without restating that form.
 use service_common::query_error_envelope::is_request_id;
 
-use crate::cost_optimization_hub::{error_code, ORGANIZATION_VIEW_DENIAL};
+use crate::cost_optimization_hub::{error_code, organization_view_denial_for};
 
 /// The response header AWS reports a request id in, as this protocol carries it. Spelled in
 /// lower case because that is how HTTP header names compare.
@@ -244,12 +244,13 @@ async fn every_response_names_the_request_it_answers() {
         &json!({"includeOrganizationInfo": true}),
     )
     .await;
+    let denial = organization_view_denial_for("ListEnrollmentStatuses");
     assert_eq!(
         (
             error_code(&refused.body),
             refused.body["message"].as_str().unwrap_or_default(),
         ),
-        ("AccessDeniedException".to_string(), ORGANIZATION_VIEW_DENIAL),
+        ("AccessDeniedException".to_string(), denial.as_str()),
         "case \"a modelled error a handler raised\": expected the body the renderer wrote, \
          got {}",
         refused.body

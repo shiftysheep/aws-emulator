@@ -25,6 +25,15 @@ use super::*;
 /// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog: a code
 /// identifies ONE quota, so a row whose own published facts this catalog cannot cite is
 /// not published at all.
+///
+/// The four codes the recorded listing most recently stated facts under — the REVISION planes
+/// of the Amazon API Gateway API and Amazon Redshift datashare data-set kinds (`L-237CFF3D`,
+/// `L-A8722A7A`) and the CONCURRENCY planes of the revision-export and
+/// datashare-import job kinds (`L-09B749AD`, `L-9D7AE86C`) — are published below under their
+/// own codes with the name, limit and adjustability it states for each; AWS Data Exchange's
+/// own `LimitName` enum names all four quotas, which is where their wording is checked
+/// against. The remaining codes of that listing still state no name or limit here and stay in
+/// the gap.
 pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENCY plane of the data-grant job kind: how many jobs of that kind may
@@ -273,5 +282,58 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
         quota("Data sets per account", 3_000.0)
             .code("L-52E2E63A")
             .describe("The maximum number of data sets per account."),
+        // The REVISION planes of the two remaining data-set kinds this service publishes — the
+        // Amazon API Gateway API data sets and the Amazon Redshift datashare data sets — each
+        // under the code the recorded listing binds it to, at the limit it states there and
+        // published as adjustable like the rest of the revisions-per-data-set class. The
+        // sentence under the API Gateway code is the one that listing states. The datashare
+        // row's own sentence it states none of, so that row carries the wording of its CLASS,
+        // marked here: every sourced revisions-per-container row of this service
+        // (`L-92FCD39C`, `L-D470FF0C`, `L-375806A0`, `L-70B0F91E`, `L-A15CB065` and the API
+        // Gateway row beside it) is published in that one form with its own counted kind in
+        // it, so the text is this catalog's reading of the class rather than a published fact.
+        quota("Revisions per Amazon API Gateway API data set", 20.0)
+            .code("L-237CFF3D")
+            .describe(
+                "The maximum number of revisions that a single Amazon API Gateway API data \
+                 set can contain.",
+            ),
+        quota("Revisions per Amazon Redshift datashare data set", 20.0)
+            .code("L-A8722A7A")
+            .describe(
+                "The maximum number of revisions that a single Amazon Redshift datashare data \
+                 set can contain.",
+            ),
+        // The CONCURRENCY planes of the two remaining job kinds this service publishes: the
+        // jobs that export REVISIONS to Amazon S3 — a plane of the revision rather than of the
+        // assets the sibling export row counts — and the jobs that import assets from Amazon
+        // Redshift datashares. Each is published under the code the recorded listing binds it
+        // to, at the limit it states there and as NOT adjustable, the way this service
+        // publishes its whole job-concurrency class. Their own sentences that listing states
+        // none of, so each carries the wording of its CLASS, marked here: every sourced row of
+        // the class that MOVES assets or revisions (`L-426BE746`, `L-307F71B5`, `L-A1C96D1F`,
+        // `L-50515269`, `L-37C425C6` and `L-52FCAA8A`) spells the counted job status out in
+        // full and names what the job moves and where, so the text is this catalog's reading
+        // of the class rather than a published fact.
+        quota(
+            "Concurrent in progress jobs to export revisions to Amazon S3",
+            5.0,
+        )
+        .code("L-09B749AD")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to export revisions to Amazon S3.",
+        ),
+        quota(
+            "Concurrent in progress jobs to import assets from Amazon Redshift datashares",
+            10.0,
+        )
+        .code("L-9D7AE86C")
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import assets from Amazon Redshift datashares.",
+        ),
     ]
 }

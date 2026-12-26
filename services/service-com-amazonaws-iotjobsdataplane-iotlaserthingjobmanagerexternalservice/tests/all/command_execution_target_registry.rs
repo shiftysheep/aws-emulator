@@ -13,13 +13,21 @@
 //!
 //! Every request goes over the wire (restJson1 through the multi-service router), so what
 //! is asserted is the HTTP behaviour a client sees, and every start is followed by a read
-//! of the target's own queue: what the start enqueued is what that device is handed.
+//! of the target's own queue: what the start enqueued is what that device is handed. The
+//! execution such a start minted is then a record like any other, so the CLOCK settles it the
+//! same way: the timer `executionTimeoutSeconds` armed takes it to `TIMED_OUT` whether or not
+//! the registry holds its device. How the IoT control plane reads that record back — the
+//! `targetArn` echoed verbatim, and `ListThings` still reporting no such device — needs both
+//! planes and is driven in the router's own
+//! `iot_absent_target_command_execution.rs`.
 
 use serde_json::json;
 use service_com_amazonaws_iot_awsiotservice::state::mqtt_jobs::notify_next_topic;
+use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::now_epoch_seconds;
+use service_common::iot_job_executions::STATUS_TIMED_OUT;
 use service_common::iot_mqtt_broker::commands::{request_topic, JSON_FORMAT};
 
-use crate::support::{Emulator, COMMAND_ARN};
+use crate::support::{error_code, job_ids, Emulator, COMMAND_ARN};
 
 /// A thing ARN for `thing_name`, the one target form this operation accepts.
 fn thing_arn(thing_name: &str) -> String {
@@ -232,6 +240,124 @@ async fn the_target_is_handed_its_work_whether_or_not_it_is_registered() {
             (200, false),
             "case {case:?}: expected the device's poll to hand out the work the start \
              enqueued, got {status} {handed}"
+        );
+    }
+}
+
+/// RULE: the execution a start of a device the registry does not hold minted is a RECORD like
+/// any other, so the CLOCK settles it exactly as it settles one of a registered device: the
+/// timer `executionTimeoutSeconds` armed moves the execution to `TIMED_OUT` by itself once its
+/// deadline has passed ("A timer is started as soon as the command execution is created. If
+/// the command execution status is not set to another terminal state before the timer expires,
+/// it will automatically update to TIMED_OUT"), stamped at the deadline, and the device's own
+/// reads then answer from that terminal status. Nothing about the registry enters it.
+///
+/// The rows span what the rule generalises over: the form of the device name the target ARN
+/// carries (`ThingName` is modelled len 1..128, `^[a-zA-Z0-9:_-]+$`, the grammar
+/// `service_common::iot_job_executions` holds this family to) and whether the account's
+/// registry holds the device at all — the registered row is the control the absent ones are
+/// compared with.
+///
+/// The deadline is moved into the PAST rather than waited for, so the suite proves the
+/// transition without depending on how fast the host runs.
+#[tokio::test]
+async fn an_absent_target_execution_is_settled_by_the_clock_like_any_other() {
+    /// The timer the start arms. Any value of the modelled range admits the start
+    /// (`CommandExecutionTimeoutInSeconds`, `range min 1`); which one it is does not matter,
+    /// because the deadline it armed is then put in the past.
+    const TIMEOUT_SECONDS: i64 = 10;
+
+    let longest = "T".repeat(::service_common::iot_job_executions::MAX_THING_NAME_LEN);
+    // (case, the device the target ARN names, whether the registry holds it)
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "a hyphenated name the registry does not hold",
+            "laser-timeout-absent".to_string(),
+            false,
+        ),
+        (
+            "an unregistered name carrying the colon the class admits",
+            "plant:laser:timeout".to_string(),
+            false,
+        ),
+        (
+            "an unregistered name of the modelled maximum length",
+            longest.clone(),
+            false,
+        ),
+        (
+            "a registered device, the control row",
+            "laser-timeout-present".to_string(),
+            true,
+        ),
+    ];
+
+    for (case, thing, registered) in &rows {
+        let emulator = Emulator::new();
+        if *registered {
+            emulator.register_thing(thing);
+        }
+
+        let (status, body) = emulator
+            .start_command_body(json!({
+                "targetArn": thing_arn(thing),
+                "commandArn": COMMAND_ARN,
+                "executionTimeoutSeconds": TIMEOUT_SECONDS,
+            }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the start must be served, got {status} {body}"
+        );
+        let execution_id = body["executionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a served start mints an executionId, got {body}"))
+            .to_string();
+
+        // The start ARMED the timer it was given, whoever the device is.
+        let armed = emulator.stored_execution(thing, &execution_id);
+        assert!(
+            armed.execution_timeout_expires_at.is_some(),
+            "case {case:?}: the start must arm the timer it was given, got {armed:?}"
+        );
+
+        // That deadline is then put at an instant already past — the state a live service
+        // reaches by waiting, without a suite that waits for it.
+        let deadline = now_epoch_seconds() - 1;
+        emulator.with_stored_execution(thing, &execution_id, |record| {
+            record.execution_timeout_expires_at = Some(deadline);
+        });
+
+        // A read of the device's own queue materialises what the clock already owed: the
+        // execution is in neither pending list, and the SHARED record — the one the IoT
+        // control plane reads — holds `TIMED_OUT` stamped at the deadline.
+        let (status, listed) = emulator.pending(thing).await;
+        assert_eq!(
+            (
+                status,
+                job_ids(&listed["queuedJobs"]),
+                job_ids(&listed["inProgressJobs"]),
+            ),
+            (200, Vec::<String>::new(), Vec::<String>::new()),
+            "case {case:?}: a timed-out execution belongs to neither pending list, got \
+             {status} {listed}"
+        );
+        let (stored_status, last_updated) = emulator.stored(thing, &execution_id);
+        assert_eq!(
+            (stored_status.as_str(), last_updated),
+            (STATUS_TIMED_OUT, deadline),
+            "case {case:?}: the execution must be TIMED_OUT at its deadline {deadline}, got \
+             {stored_status} at {last_updated}"
+        );
+
+        // And the device's own read of that execution answers from the terminal status, the
+        // same refusal a finished execution of a registered device earns.
+        let (status, described) = emulator.describe(thing, &execution_id, "").await;
+        assert_eq!(
+            (status, error_code(&described)),
+            (410, "TerminalStateException"),
+            "case {case:?}: a terminal execution must be refused as terminal, got {status} \
+             {described}"
         );
     }
 }

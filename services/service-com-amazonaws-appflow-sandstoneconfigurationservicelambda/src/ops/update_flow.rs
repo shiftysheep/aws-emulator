@@ -291,11 +291,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .ok_or_else(unrenderable)?;
             if flow.definition_descriptor().ok_or_else(unrenderable)? != requested_definition {
-                return Err(UpdateFlowErrorModeled::ValidationException(ValidationException {
-                    message: Some(format!(
-                        "clientToken was already used to update the flow {} with a different definition",
-                        flow.flow_name
-                    )),
+                return Err(UpdateFlowErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::idempotency_record_does_not_match_request()),
                 })
                 .into());
             }

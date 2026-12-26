@@ -181,15 +181,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
-        // A page of another account's product is one this emulator holds no record of.
-        if input
-            .resource_owner_account_id
-            .as_deref()
-            .is_some_and(|account_id| !crate::state::is_emulator_account(account_id))
-        {
-            return Err(not_found().into());
-        }
-
+        // A page of another account's product is one no request of this emulator reads: the
+        // resource-owner scope is authorized by the door in front of this service
+        // (`crate::service::resource_owner_scope`), so a request that reaches this handler
+        // names the one account whose products this store holds.
         let now = crate::state::now_millis();
         let mut store = state.lock();
         store.settle(now);

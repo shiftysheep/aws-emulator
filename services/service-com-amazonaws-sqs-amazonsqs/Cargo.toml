@@ -27,6 +27,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# A hash map whose iteration follows insertion: which of several faulty attributes a request is
+# refused for is read off the order the request wrote its entries in, so the map a handler
+# receives has to keep that order (`ops::types::insertion_ordered`).
+indexmap = "2.14"
 # MD5 of a message body / of the message-attribute encoding, which SQS returns.
 md-5 = "0.10"
 # Hex rendering of those digests.

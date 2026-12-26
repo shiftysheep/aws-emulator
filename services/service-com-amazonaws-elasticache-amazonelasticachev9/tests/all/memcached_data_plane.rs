@@ -203,7 +203,11 @@ fn whole(reply: &str) -> bool {
 }
 
 /// Send `request` on `session` and read until the protocol's own terminator has arrived.
-async fn talk(case: &str, what: &str, session: &mut Session, request: &str) -> String {
+///
+/// `pub(crate)` because the suite that drives the ADDRESS a memcached node's published name
+/// resolves to inside its VPC ([`crate::in_vpc_resolved_node_addresses`]) speaks the same wire,
+/// and a second copy of this read would be a second thing to keep correct.
+pub(crate) async fn talk(case: &str, what: &str, session: &mut Session, request: &str) -> String {
     session
         .write_all(request.as_bytes())
         .await
@@ -256,8 +260,8 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
         );
         for (what, address, port) in &endpoints {
             assert!(
-                is_own_host(address) && address.parse::<::std::net::IpAddr>().is_ok(),
-                "case {:?}: {what} must be published at an address this emulator answers at, \
+                is_own_host(address),
+                "case {:?}: {what} must be published at a host this emulator answers at, \
                  got {address:?}",
                 row.case
             );
@@ -332,8 +336,9 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
         }
 
         // The auto-discovery answer an ElastiCache client dials the configuration endpoint for:
-        // the version of the node list, and every node of the cluster beside the address and port
-        // the control plane published for it.
+        // the version of the node list, and every node of the cluster as `<host>|<ip>|<port>` —
+        // the name the control plane published for the node, the address that node holds inside
+        // the cluster's VPC, and the port its engine accepts connections on.
         let (configuration_what, configuration_address, configuration_port) = &endpoints[0];
         let mut session = open_in_vpc(
             &emulator,
@@ -349,15 +354,57 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
             "config get cluster\r\n",
         )
         .await;
-        let listed: Vec<String> = nodes
-            .iter()
-            .map(|(_, address, port)| format!("{address}|{port}"))
-            .collect();
-        for entry in &listed {
-            assert!(
-                answered.contains(entry),
-                "case {:?}: the auto-discovery answer must list every node of the cluster beside \
-                 the address it is published at; {entry} is missing from {answered:?}",
+        for (what, address, port) in &nodes {
+            let listed = answered
+                .split_whitespace()
+                .find(|entry| entry.starts_with(&format!("{address}|")))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: the auto-discovery answer must list {what} under the host it \
+                         was published at; {address} is missing from {answered:?}",
+                        row.case
+                    )
+                })
+                .to_string();
+            let fields: Vec<&str> = listed.split('|').collect();
+            assert_eq!(
+                fields.len(),
+                3,
+                "case {:?}: {what} must be listed as <host>|<ip>|<port>, got {listed:?}",
+                row.case
+            );
+            assert_eq!(
+                fields[2], port,
+                "case {:?}: {what} must be listed at the port its engine accepts connections on, \
+                 got {listed:?}",
+                row.case
+            );
+            // The ADDRESS beside the host is the one that node answers at inside the cluster's
+            // VPC: a client that takes it out of the listing and opens a connection there is
+            // served by this very node's engine.
+            let ip: ::std::net::Ipv4Addr = fields[1].parse().unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: {what} must be listed beside the address it holds in the \
+                     cluster's VPC, got {listed:?}",
+                    row.case
+                )
+            });
+            assert_eq!(
+                ip.is_loopback(),
+                !row.placed,
+                "case {:?}: {what} is listed at the address it answers at — one of the account's \
+                 network for a cluster placed in its VPC, and this emulator's own for a cluster \
+                 in no VPC of it, got {listed:?}",
+                row.case
+            );
+            let dialled = ip.to_string();
+            let mut node = open_in_vpc(&emulator, row.case, &dialled, port).await;
+            let banner = talk(row.case, what, &mut node, "version\r\n").await;
+            assert_eq!(
+                banner,
+                format!("VERSION {engine_version}\r\n"),
+                "case {:?}: {what}, dialled at the address it was listed at ({dialled}:{port}), \
+                 must answer this cluster's engine version",
                 row.case
             );
         }

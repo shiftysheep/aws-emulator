@@ -109,6 +109,16 @@ impl From<SendActivationCodeErrorModeled> for SendActivationCodeError {
     }
 }
 
+/// Where the activation code a send persists is drawn from: a draw that answers `None`
+/// when the generator behind it could not be read, which is a SERVER fault rather than a
+/// code this service could word differently.
+///
+/// Named as this operation's own dependency, rather than called inline, so that the
+/// server-error exit a failed draw takes is a path this crate can drive and pin:
+/// [`SendActivationCode::new`] installs the system generator every served request draws
+/// from, and [`SendActivationCode::with_code_source`] is what a test reaches for.
+pub type ActivationCodeSource = fn() -> Option<String>;
+
 /// The `SendActivationCode` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -117,14 +127,32 @@ impl From<SendActivationCodeErrorModeled> for SendActivationCodeError {
 /// concrete engine where it mounts the service, not here.
 pub struct SendActivationCode<Eng> {
     engine: ::std::sync::Arc<Eng>,
+    /// See [`ActivationCodeSource`].
+    code_source: ActivationCodeSource,
 }
 
 impl<Eng> SendActivationCode<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
     /// request runs. Called by the generated `EmulatedService::new(engine)` constructor.
+    ///
+    /// The code comes from the system's random generator
+    /// ([`crate::state::fresh_activation_code`]), which is what every served request
+    /// draws from.
     pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
-        Self { engine }
+        Self::with_code_source(engine, crate::state::fresh_activation_code)
+    }
+
+    /// The same operation drawing the code it persists from `code_source` instead of the
+    /// system's random generator. See [`ActivationCodeSource`].
+    pub fn with_code_source(
+        engine: ::std::sync::Arc<Eng>,
+        code_source: ActivationCodeSource,
+    ) -> Self {
+        Self {
+            engine,
+            code_source,
+        }
     }
 }
 
@@ -155,10 +183,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
-            SendActivationCodeErrorModeled::InternalServerException(InternalServerException {
-                message: "the email contact store is unavailable".to_string(),
-            })
+            SendActivationCodeErrorModeled::InternalServerException(
+                audited.store_unavailable("the email contact store is unavailable"),
+            )
         })?;
 
         let mut store = state.lock();
@@ -197,15 +224,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // code is the value this service withholds — the caller learns it only from the
         // mailbox the contact names — so it is drawn from the system's random generator,
         // and a generator that cannot be read is a server error rather than a code that
-        // could be reconstructed. The issue instant is what the code's documented
-        // lifetime runs from and it is PERSISTED on the record, so it comes from the
-        // store's instant accessor like every other instant this service records:
-        // strictly later than every instant the store has already handed out, so a send
-        // that lands in the same millisecond as another write is still stamped after it.
-        let code = crate::state::fresh_activation_code().ok_or_else(|| {
-            SendActivationCodeErrorModeled::InternalServerException(InternalServerException {
-                message: "the activation code could not be generated".to_string(),
-            })
+        // could be reconstructed. That exit is the emulator FAILING to serve the call,
+        // not a refusal of it, so the error it answers is worded by the record that
+        // attributes it as the fault it is. The issue instant is what the code's
+        // documented lifetime runs from and it is PERSISTED on the record, so it comes
+        // from the store's instant accessor like every other instant this service
+        // records: strictly later than every instant the store has already handed out, so
+        // a send that lands in the same millisecond as another write is still stamped
+        // after it.
+        let code = (self.code_source)().ok_or_else(|| {
+            SendActivationCodeErrorModeled::InternalServerException(
+                audited.failed_to_serve("the activation code could not be generated"),
+            )
         })?;
         let issued_at = store.next_instant_millis();
         // The same record the lookup above resolved — nothing can have removed it, the

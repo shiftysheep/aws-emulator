@@ -24,11 +24,12 @@
 //!
 //! `presignedUrlConfig` and `jobExecutionsRolloutConfig` shape the RATE of a rollout
 //! rather than whether an execution exists — every target of a job here is
-//! given its execution at once, which is the end state of a completed rollout — so they
-//! are accepted and not retained, exactly as `CreateJob` documents: the stored job
-//! promises no reader data it does not hold. `namespaceId` selects the MQTT topics job
+//! given its execution at once, which is the end state of a completed rollout — but they
+//! are PERSISTED as stated, exactly as `CreateJob` keeps them: a caller stated the
+//! configuration and every reader of the job reports it back. Naming either structure
+//! replaces the one the job carries. `namespaceId` selects the MQTT topics job
 //! notifications are published on, which this emulator does not publish, so it is
-//! accepted and not retained for the same reason.
+//! accepted and not retained.
 //!
 //! ## Shape of an operation
 //!
@@ -298,6 +299,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job.retry_criteria = crate::state::stored_retry_criteria(
                 input.job_executions_retry_config.as_ref(),
             );
+        }
+        // Naming either configuration structure REPLACES what the job carries, the same way
+        // naming `timeoutConfig` does: the request states that whole structure, and one it
+        // omits leaves the stored configuration alone. Each is kept as stated and reported
+        // back by every reader of the job
+        // (`crate::state::job_rollout_configuration`).
+        if input.job_executions_rollout_config.is_some() {
+            job.rollout_rate =
+                crate::state::stored_rollout_rate(input.job_executions_rollout_config.as_ref());
+        }
+        if input.presigned_url_config.is_some() {
+            job.presigned_url =
+                crate::state::stored_presigned_url(input.presigned_url_config.as_ref());
         }
         // `Job$lastUpdatedAt` is "the time … when the job was last updated": this call is
         // that write, whichever members it moved.

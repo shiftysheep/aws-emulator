@@ -21,13 +21,15 @@
 //! `services/service-com-amazonaws-xray-awsxray` claims a request whose body its
 //! own request layer refuses.
 //!
-//! The ENTRY-COUNT CEILING of the map is the front end's rule rather than the called
-//! operation's, so it is answered that way on EVERY operation that carries a `tags`
+//! The ENTRY-COUNT CEILING of the map, and the RESERVED `aws:` KEY NAMESPACE whose
+//! tags are Amazon Web Services' own, are the front end's rules rather than the called
+//! operation's, so both are answered that way on EVERY operation that carries a `tags`
 //! map — the recorded service refuses a cluster-scoped create whose map is over the
-//! ceiling in this same class and this same sentence, even where the operation's model
-//! declares neither. It is answered BEFORE the request's addressing is resolved, too:
-//! HOW MANY tags a request asks for is decided by that request alone, so no cluster
-//! and no stored record can change the count (see [`tag_count_ceiling_only`] and
+//! ceiling, or whose map names a system tag, in this same class and these same
+//! sentences, even where the operation's model declares neither. They are answered
+//! BEFORE the request's addressing is resolved, too: HOW MANY tags a request asks for
+//! and WHOSE namespace their keys sit in are decided by that request alone, so no
+//! cluster and no stored record can change either (see [`carried_tag_map_refusal`] and
 //! [`super::request_pipeline`], which runs this layer ahead of
 //! [`super::precedence`]). Every OTHER half of the contract stays with the two
 //! operations of the tagging API, whose own member names word it.
@@ -450,6 +452,89 @@ fn added_tags_refusal(tags: &HashMap<String, String>) -> Option<TagRefusal> {
     })
 }
 
+/// Whether this request was made by ANOTHER emulated service acting on a caller's
+/// behalf, rather than by the caller itself — which is what decides whether the
+/// reserved tag namespace is open to it.
+///
+/// "Caller is an end user and not allowed to mutate system tags" is a rule about WHO is
+/// calling: the Amazon Web Services services that provision resources for a caller are
+/// what stamp their own `aws:` keys on what they provision, and a cluster provisioned
+/// for another service's resource carries them. The two are told apart by where the
+/// request came from, not by anything in it: the framework stamps a request a handler
+/// sent through its in-process callback with that chain's depth, and a request that
+/// arrived from a client carries none — a marker a client cannot spell, being a typed
+/// request extension of this process rather than anything on the wire.
+///
+/// The allowance is on where the request CAME FROM, not on which key it names: this
+/// service cannot tell which service is calling, so it is the calling service's own job
+/// not to forward a reserved key its own caller supplied.
+pub fn system_tags_permitted(parts: &::http::request::Parts) -> bool {
+    parts
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+        .is_some_and(|depth| depth.0 > 0)
+}
+
+/// The key grammar a caller's tag has to satisfy, as the structured half of a
+/// refusal states it: any key that does NOT open with the reserved namespace.
+///
+/// Not a modelled `@pattern` — `TagKey` declares none — but the rule stated the way
+/// a constraint clause states a rule, so the violations a system-tag refusal travels
+/// with say what the key broke. What the CALLER reads is the front end's own fixed
+/// sentence ([`crate::state::SYSTEM_TAG_MUTATION_MESSAGE`]), which this never
+/// reaches.
+fn unreserved_tag_key_pattern() -> String {
+    format!("^(?!{}).*$", crate::state::RESERVED_TAG_KEY_PREFIX)
+}
+
+/// How this service refuses a request that would write or remove a SYSTEM tag, or
+/// `None` when none of `keys` is in the reserved namespace.
+///
+/// RULE: a tag key in the namespace Amazon Web Services keeps for its own tags
+/// ([`crate::state::is_reserved_tag_key`]) is a system tag, which a caller may
+/// neither set nor remove — so a request naming one is refused by this front end,
+/// in its own class and its own fixed sentence
+/// ([`crate::state::SYSTEM_TAG_MUTATION_MESSAGE`]), whichever operation carried the
+/// key and before anything the request names is resolved or written. The whole
+/// request is refused: a reserved key beside ordinary ones takes them with it, so
+/// nothing of that map lands.
+///
+/// The violations the refusal travels with name the member the key arrived in and
+/// the key itself, so the status and the envelope stay the framework's own; the
+/// SENTENCE names neither, because every key in the namespace is refused for the
+/// same reason.
+fn reserved_tag_key_refusal<'keys>(
+    member: &str,
+    permitted: bool,
+    keys: impl IntoIterator<Item = &'keys str>,
+) -> Option<TagRefusal> {
+    if permitted {
+        return None;
+    }
+    let mut reserved: Vec<&str> = keys
+        .into_iter()
+        .filter(|key| crate::state::is_reserved_tag_key(key))
+        .collect();
+    if reserved.is_empty() {
+        return None;
+    }
+    // Sorted so one request always earns the same clauses in the same order,
+    // whatever order the map it came from happens to iterate in.
+    reserved.sort_unstable();
+    Some(TagRefusal {
+        violations: reserved
+            .into_iter()
+            .map(|key| Violation {
+                path: path::member(member),
+                kind: ViolationKind::Pattern(unreserved_tag_key_pattern()),
+                value: Some(echoed(key)),
+                sensitive: false,
+            })
+            .collect(),
+        message: crate::state::SYSTEM_TAG_MUTATION_MESSAGE.to_string(),
+    })
+}
+
 /// Every per-element bound a list of tag keys breaks: each element against `TagKey`.
 ///
 /// An element reports under its 1-based position, which is the segment the
@@ -483,12 +568,13 @@ fn declared(input: &dyn SerializableStruct, schema: &'static Schema) -> Option<T
 /// (`smithy_query(query="digest",…)` reports `restJson1`), so the match below is the
 /// one place this module names the operations it answers for: the two operations of
 /// the tagging API, whose whole contract it states, and every other operation that
-/// carries a `tags` map, whose entry-count ceiling alone it states (see
-/// [`tag_count_ceiling_only`]).
+/// carries a `tags` map, whose map-only rules it states (see
+/// [`carried_tag_map_refusal`]).
 pub fn refusal_for(
     key: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
+    system_tags_permitted: bool,
 ) -> Option<TagRefusal> {
     match key {
         "TagResource" => {
@@ -512,6 +598,17 @@ pub fn refusal_for(
             if let Some(refusal) = empty_tag_map_refusal(&walked) {
                 return Some(refusal);
             }
+            // A key in the namespace Amazon Web Services keeps for its own tags is a
+            // system tag, which no caller may write: judged on the request alone, so
+            // it is answered before the per-entry bounds below and before anything
+            // the request names is resolved ([`reserved_tag_key_refusal`]).
+            if let Some(refusal) = reserved_tag_key_refusal(
+                TAGS_MEMBER,
+                system_tags_permitted,
+                input.tags.keys().map(String::as_str),
+            ) {
+                return Some(refusal);
+            }
             // A per-entry bound of the map being added is worded by the tagging
             // front end's map-constraint renderer, not by the walk's scalar-member
             // clause: the walk sees a map value as one more constrained leaf and
@@ -527,97 +624,135 @@ pub fn refusal_for(
                     Read::Unreadable => return None,
                 };
             declared(&input, UNTAG_RESOURCE_INPUT_SCHEMA)
+                .or_else(|| {
+                    // The same namespace on the removal path: a system tag is no more
+                    // a caller's to remove than it is to set.
+                    reserved_tag_key_refusal(
+                        TAG_KEYS_MEMBER,
+                        system_tags_permitted,
+                        input.tag_keys.iter().map(String::as_str),
+                    )
+                })
                 .or_else(|| reported_refusal(tag_key_list_clauses(&input.tag_keys)))
         }
-        // Every OTHER operation of this API that carries a `tags` map: only the
-        // entry-count ceiling of that map is this front end's to answer for them (see
-        // [`tag_count_ceiling_only`]). The list is the model's own — every input shape
+        // Every OTHER operation of this API that carries a `tags` map: the rules this
+        // front end decides about that map alone are its to answer for them (see
+        // [`carried_tag_map_refusal`]). The list is the model's own — every input shape
         // of this service that declares a `tags: TagMap` member — and
         // [`tests::every_covered_operation_declares_the_bound_this_layer_answers`]
         // holds each row to it.
-        "CreateCluster" => {
-            tag_count_ceiling_only::<CreateClusterInput>(protocol, CREATE_CLUSTER_INPUT_SCHEMA, req)
-        }
-        "RegisterCluster" => tag_count_ceiling_only::<RegisterClusterInput>(
+        "CreateCluster" => carried_tag_map_refusal::<CreateClusterInput>(
+            protocol,
+            CREATE_CLUSTER_INPUT_SCHEMA,
+            req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
+        ),
+        "RegisterCluster" => carried_tag_map_refusal::<RegisterClusterInput>(
             protocol,
             REGISTER_CLUSTER_INPUT_SCHEMA,
             req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
         ),
-        "CreateNodegroup" => tag_count_ceiling_only::<CreateNodegroupInput>(
+        "CreateNodegroup" => carried_tag_map_refusal::<CreateNodegroupInput>(
             protocol,
             CREATE_NODEGROUP_INPUT_SCHEMA,
             req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
         ),
-        "CreateFargateProfile" => tag_count_ceiling_only::<CreateFargateProfileInput>(
+        "CreateFargateProfile" => carried_tag_map_refusal::<CreateFargateProfileInput>(
             protocol,
             CREATE_FARGATE_PROFILE_INPUT_SCHEMA,
             req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
         ),
-        "CreateAddon" => {
-            tag_count_ceiling_only::<CreateAddonInput>(protocol, CREATE_ADDON_INPUT_SCHEMA, req)
-        }
-        "CreateAccessEntry" => tag_count_ceiling_only::<CreateAccessEntryInput>(
+        "CreateAddon" => carried_tag_map_refusal::<CreateAddonInput>(
+            protocol,
+            CREATE_ADDON_INPUT_SCHEMA,
+            req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
+        ),
+        "CreateAccessEntry" => carried_tag_map_refusal::<CreateAccessEntryInput>(
             protocol,
             CREATE_ACCESS_ENTRY_INPUT_SCHEMA,
             req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
         ),
-        "CreateCapability" => tag_count_ceiling_only::<CreateCapabilityInput>(
+        "CreateCapability" => carried_tag_map_refusal::<CreateCapabilityInput>(
             protocol,
             CREATE_CAPABILITY_INPUT_SCHEMA,
             req,
+            system_tags_permitted,
+            |input| input.tags.as_ref(),
         ),
         "CreatePodIdentityAssociation" => {
-            tag_count_ceiling_only::<CreatePodIdentityAssociationInput>(
+            carried_tag_map_refusal::<CreatePodIdentityAssociationInput>(
                 protocol,
                 CREATE_POD_IDENTITY_ASSOCIATION_INPUT_SCHEMA,
                 req,
+                system_tags_permitted,
+                |input| input.tags.as_ref(),
             )
         }
         "AssociateIdentityProviderConfig" => {
-            tag_count_ceiling_only::<AssociateIdentityProviderConfigInput>(
+            carried_tag_map_refusal::<AssociateIdentityProviderConfigInput>(
                 protocol,
                 ASSOCIATE_IDENTITY_PROVIDER_CONFIG_INPUT_SCHEMA,
                 req,
+                system_tags_permitted,
+                |input| input.tags.as_ref(),
             )
         }
         "CreateEksAnywhereSubscription" => {
-            tag_count_ceiling_only::<CreateEksAnywhereSubscriptionInput>(
+            carried_tag_map_refusal::<CreateEksAnywhereSubscriptionInput>(
                 protocol,
                 CREATE_EKS_ANYWHERE_SUBSCRIPTION_INPUT_SCHEMA,
                 req,
+                system_tags_permitted,
+                |input| input.tags.as_ref(),
             )
         }
         _ => None,
     }
 }
 
-/// The refusal an operation that merely CARRIES a `tags` map earns when that map asks
-/// for more tags than one resource of this API may hold, or `None` for every other
-/// request it could send.
+/// The refusal an operation that merely CARRIES a `tags` map earns from this front
+/// end, or `None` for every other request it could send.
 ///
 /// RULE: the `tags` map of a request is judged by ONE tagging front end, whichever
-/// operation carries it, and a map past the entry-count ceiling the model declares on
-/// `TagMap` is refused in that front end's own class and sentence — before the
-/// operation it was sent to resolves anything the request names, because HOW MANY tags
-/// a request asks for is decided by that request alone and no cluster or stored record
-/// can change the count. That is why this layer answers it: it runs ahead of the
-/// precedence layer beside it (see [`super::request_pipeline`]), which would otherwise
-/// report the cluster missing first, and ahead of the framework's own walk, which
-/// would report the broken bound as one more constrained leaf.
+/// operation carries it, and the two rules that front end decides about the map ALONE
+/// — a map past the entry-count ceiling the model declares on `TagMap`, and a key in
+/// the namespace Amazon Web Services keeps for its own tags — are refused in that
+/// front end's own class and sentence, before the operation it was sent to resolves
+/// anything the request names. Both are decided by the request alone: HOW MANY tags it
+/// asks for and WHOSE namespace their keys sit in cannot be changed by any cluster or
+/// stored record. That is why this layer answers them: it runs ahead of the precedence
+/// layer beside it (see [`super::request_pipeline`]), which would otherwise report the
+/// cluster missing first, and ahead of the framework's own walk, which would report a
+/// broken bound as one more constrained leaf.
 ///
-/// ONLY the entry count is answered here. The other halves of the contract — a map
-/// carrying no entry at all, the per-entry bounds of `TagKey` and `TagValue`, and the
-/// element count of `tagKeys` — are worded in the tagging API's own member names
-/// (`addedTags`) and are left to the two operations of that API, which is where the
-/// recorded service words them.
+/// `tags` reads that map off the operation's own input, which is the one thing that
+/// differs per operation.
+///
+/// The other halves of the contract — a map carrying no entry at all, the per-entry
+/// bounds of `TagKey` and `TagValue`, and the element count of `tagKeys` — are worded
+/// in the tagging API's own member names (`addedTags`) and are left to the two
+/// operations of that API, which is where the recorded service words them.
 ///
 /// A request this layer cannot read into the modelled input, or one whose read fails
 /// on a rule of the model, is NOT claimed: those belong to the operation the request
 /// was sent to, which states them in its own class.
-fn tag_count_ceiling_only<T: DeserializableStruct + SerializableStruct>(
+fn carried_tag_map_refusal<T: DeserializableStruct + SerializableStruct>(
     protocol: &dyn ServerHttpProtocol,
     schema: &'static Schema,
     req: &RtRequest,
+    system_tags_permitted: bool,
+    tags: fn(&T) -> Option<&HashMap<String, String>>,
 ) -> Option<TagRefusal> {
     let Read::Value(input) = read::<T>(protocol, schema, req) else {
         return None;
@@ -625,8 +760,15 @@ fn tag_count_ceiling_only<T: DeserializableStruct + SerializableStruct>(
     // The walk the dispatch sequence would run, over the same generated input schema,
     // so the count this layer judges is the one that schema declares a bound on.
     let walked = validate(&input, schema);
-    tag_count_ceiling(&walked)?;
-    declared_refusal(walked)
+    if tag_count_ceiling(&walked).is_some() {
+        return declared_refusal(walked);
+    }
+    let carried = tags(&input)?;
+    reserved_tag_key_refusal(
+        TAGS_MEMBER,
+        system_tags_permitted,
+        carried.keys().map(String::as_str),
+    )
 }
 
 /// The operation this service serves for a tag request its own tag contract refuses.
@@ -669,7 +811,9 @@ impl ErasedOperation for RefusedTagRequest {
                 // same request: this operation is reached only when it answered
                 // `Some`, so the refusal is found again. If it somehow is not, the
                 // modelled operation serves the request as it would have anyway.
-                match key.and_then(|key| refusal_for(key, body, req)) {
+                match key.and_then(|key| {
+                    refusal_for(key, body, req, system_tags_permitted(ctx.parts()))
+                }) {
                     Some(refusal) => Ok(definition.refusal_response(
                         ProtocolError::Invalid(refusal.violations),
                         Some(Refused {

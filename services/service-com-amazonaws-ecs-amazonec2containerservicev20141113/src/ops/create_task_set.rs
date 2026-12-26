@@ -545,9 +545,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let definition = match guard.usable_revision(&region, &family, revision) {
             Ok(definition) => definition.clone(),
             Err(refusal) => {
-                let message = Some(refusal.message().to_string());
+                let message = Some(refusal.message());
                 return Err(match refusal {
-                    crate::state::TaskDefinitionRefusal::Inactive => {
+                    crate::state::TaskDefinitionRefusal::Unusable(_) => {
                         CreateTaskSetErrorModeled::InvalidParameterException(
                             InvalidParameterException { message },
                         )

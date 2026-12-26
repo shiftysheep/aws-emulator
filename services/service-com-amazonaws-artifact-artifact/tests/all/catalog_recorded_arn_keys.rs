@@ -30,7 +30,7 @@
 //! The rows differ along what the rule generalises over: the acceptance class of the report
 //! the key names (both of `AcceptanceType`'s values), the publication class and category, how
 //! many versions it publishes (one, two, three and ten), and how much of its identity the
-//! recording discloses (a title and series, or neither).
+//! recording discloses (a title and series, an acceptance class and category, or both).
 
 use aws_smithy_types::DateTime;
 use serde_json::Value;
@@ -74,11 +74,13 @@ struct Keyed {
     /// Every published version of the report, ascending — the count read off the key's
     /// `:<version>`, whose last member is the version the enumeration reports.
     versions: &'static [i64],
-    /// `acceptanceType`, which the recorded entry discloses for every row here: one of
-    /// `AcceptanceType`'s two values.
-    acceptance_type: &'static str,
-    /// `category`, likewise disclosed.
-    category: &'static str,
+    /// `acceptanceType`, where the recorded entry discloses it: one of `AcceptanceType`'s two
+    /// values. `None` where it does not — the member is then held to the rule's other half
+    /// only, that the entry carries the stored record's own value within the member's
+    /// constraints.
+    acceptance_type: Option<&'static str>,
+    /// `category`, on the same terms as [`Keyed::acceptance_type`].
+    category: Option<&'static str>,
     /// `series`, where the recorded entry discloses it. `None` where it does not: the member
     /// is then held to the rule's other half only — the stored record's own value, within the
     /// member's constraints.
@@ -104,7 +106,9 @@ struct Keyed {
 /// — a replay of the recorded listing reports no divergence on that member of those entries —
 /// and an `acceptanceType` that is not the click-through value the catalog served for them,
 /// which with two values in the enum fixes the published one as `PASSTHROUGH`, while
-/// disclosing neither title nor series nor period text.
+/// disclosing neither title nor series nor period text; and `…/report/report-CBwlYI1PGW4jKnah:2`
+/// discloses the OTHER partial shape — a title and a series, with no acceptance class,
+/// category or period text.
 /// Spelled out here from those recorded entries rather than from `harness::CATALOG` or the
 /// seed, so an inventory reseeded without one of these keys — or with another report's
 /// acceptance class or category under it — fails here.
@@ -112,48 +116,59 @@ const KEYED: &[Keyed] = &[
     Keyed {
         id: "report-6V7DLoWXc5DU5VeM",
         versions: &[1, 2],
-        acceptance_type: ACCEPTANCE_EXPLICIT,
-        category: "Certifications and Attestations",
+        acceptance_type: Some(ACCEPTANCE_EXPLICIT),
+        category: Some("Certifications and Attestations"),
         series: None,
         name: None,
     },
     Keyed {
         id: "report-6tWXUYrEgWzLlxAR",
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        acceptance_type: ACCEPTANCE_EXPLICIT,
-        category: "Alignment Documents",
+        acceptance_type: Some(ACCEPTANCE_EXPLICIT),
+        category: Some("Alignment Documents"),
         series: Some("Healthcare"),
         name: Some("HDS Certification in English"),
     },
     Keyed {
         id: "report-ACMviMe3x6fbaA9b",
         versions: &[1, 2, 3],
-        acceptance_type: ACCEPTANCE_PASSTHROUGH,
-        category: "Certifications and Attestations",
+        acceptance_type: Some(ACCEPTANCE_PASSTHROUGH),
+        category: Some("Certifications and Attestations"),
         series: None,
         name: None,
     },
     Keyed {
+        // The key whose disclosure is the other way round: the published title and series are
+        // the record's, while the acceptance class, the category and the period text are not
+        // disclosed at all.
+        id: "report-CBwlYI1PGW4jKnah",
+        versions: &[1, 2],
+        acceptance_type: None,
+        category: None,
+        series: Some("ISO"),
+        name: Some("ISO/IEC 20000-1:2018 Certificate letter with Scope"),
+    },
+    Keyed {
         id: "report-Cd8YrsCXl2dESBcz",
         versions: &[1, 2],
-        acceptance_type: ACCEPTANCE_PASSTHROUGH,
-        category: "Certifications and Attestations",
+        acceptance_type: Some(ACCEPTANCE_PASSTHROUGH),
+        category: Some("Certifications and Attestations"),
         series: None,
         name: None,
     },
     Keyed {
         id: "report-Ci1od57vfDdFobb2",
         versions: &[1],
-        acceptance_type: ACCEPTANCE_PASSTHROUGH,
-        category: "Certifications and Attestations",
+        acceptance_type: Some(ACCEPTANCE_PASSTHROUGH),
+        category: Some("Certifications and Attestations"),
         series: None,
         name: None,
     },
     Keyed {
         id: "report-EoPCqoQjoEEMygkU",
         versions: &[1],
-        acceptance_type: ACCEPTANCE_PASSTHROUGH,
-        category: "Certifications and Attestations",
+        acceptance_type: Some(ACCEPTANCE_PASSTHROUGH),
+        category: Some("Certifications and Attestations"),
         series: Some("ACR"),
         name: Some("Accessibility Conformance Report (VPAT) - Amazon SageMaker Neo"),
     },
@@ -201,13 +216,17 @@ fn assert_disclosed_members(case: &str, entry: &Value, row: &Keyed) {
     let mut expected: Vec<(&str, String)> = vec![
         ("id", row.id.to_string()),
         ("arn", arn_of(row)),
-        ("acceptanceType", row.acceptance_type.to_string()),
-        ("category", row.category.to_string()),
         ("companyName", AWS.to_string()),
         ("productName", AWS.to_string()),
         ("state", PUBLISHED.to_string()),
         ("visibility", PUBLIC.to_string()),
     ];
+    if let Some(acceptance_type) = row.acceptance_type {
+        expected.push(("acceptanceType", acceptance_type.to_string()));
+    }
+    if let Some(category) = row.category {
+        expected.push(("category", category.to_string()));
+    }
     if let Some(series) = row.series {
         expected.push(("series", series.to_string()));
     }

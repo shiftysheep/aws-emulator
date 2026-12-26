@@ -357,7 +357,7 @@ async fn a_cluster_parameter_groups_listing_reports_an_apply_method_for_every_pa
             let expected: Vec<&str> = catalog
                 .iter()
                 .map(|spec| spec.name)
-                .filter(|name| source.is_none_or(|asked| cluster_source(name) == asked))
+                .filter(|name| source.is_none_or(|asked| cluster_source(family, name) == asked))
                 .collect();
             assert_eq!(
                 listed.iter().map(|entry| entry.name.as_str()).collect::<Vec<&str>>(),
@@ -369,7 +369,7 @@ async fn a_cluster_parameter_groups_listing_reports_an_apply_method_for_every_pa
                 assert_eq!(
                     (entry.source.as_deref(), entry.apply_method.as_deref()),
                     (
-                        Some(cluster_source(&entry.name)),
+                        Some(cluster_source(family, &entry.name)),
                         Some(APPLY_METHOD_PENDING_REBOOT)
                     ),
                     "case {case:?}: an unchanged cluster parameter reports the source its \

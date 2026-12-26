@@ -127,9 +127,9 @@ use smithy_server_runtime::{
 };
 
 use crate::validation::{
-    list_of_element, modelled_instant, quoted_echo_up_to,
-    refusing_violations_with_mapped_echoes_printing, rendered_map, InstantRendering,
-    PrintedStructures, MAX_RESTORED_ECHO,
+    list_of_element, modelled_instant, quoted_echo_up_to, read_of, rendered_map,
+    violations_echoed_with_collections, Echoes, InstantRendering, PrintedStructures, ReadInput,
+    MAX_RESTORED_ECHO,
 };
 use crate::validation_message::{
     collection_clause, declares_map_member, element_constraint_set, element_set_requirement,
@@ -791,6 +791,30 @@ pub fn quoting_refusal<Op: Operation>(
     req: &RtRequest,
     stated: &StatedClause,
 ) -> Option<RtResponse> {
+    // Only the READ of the operation's input and its input SCHEMA are about `Op` at all, so
+    // both are taken as values and the deciding below is ONE compiled body for every operation
+    // of every service rather than one per operation — the same reason the collecting walk
+    // itself takes them that way (`crate::validation::read_of`). A service wraps each of its
+    // operations in this layer, so a body compiled per operation is paid once per operation of
+    // the whole fleet, in every binary they are linked into.
+    quoting_refusal_read(
+        read_of::<Op>(),
+        <Op as Operation>::INPUT_SCHEMA,
+        svc,
+        req,
+        stated,
+    )
+}
+
+/// [`quoting_refusal`] for a caller holding the operation's READ and input schema as VALUES,
+/// and the one body of that refusal: nothing in it is about the operation's own type.
+fn quoting_refusal_read(
+    read: ReadInput,
+    input_schema: &'static Schema,
+    svc: &dyn Service,
+    req: &RtRequest,
+    stated: &StatedClause,
+) -> Option<RtResponse> {
     // The codec the request is SERVED in, resolved the way the framework's own dispatch
     // resolves it: the author's `override_protocol` when the service replaces the
     // model-derived one, else the one the definition selects FOR THIS REQUEST (the same
@@ -807,15 +831,16 @@ pub fn quoting_refusal<Op: Operation>(
     // with, and the COLLECTIONS the same walk collected — each rendered as the value AWS
     // states at the member holding it, which is what a clause grouped at a collection member
     // quotes.
-    let (refusing, lists) = refusing_violations_with_mapped_echoes_printing::<Op>(
+    let (refusing, lists) = violations_echoed_with_collections(
+        read,
+        input_schema,
         protocol,
         req,
-        stated.structures,
-        stated.instants,
+        Echoes::MappedRenderingsPrinting(stated.structures, stated.instants),
     );
     // The shapes a member path of this request can name a member of: the operation's own
     // input, and the nested structures the service declares beside it.
-    let declaring: Vec<&'static Schema> = ::std::iter::once(<Op as Operation>::INPUT_SCHEMA)
+    let declaring: Vec<&'static Schema> = ::std::iter::once(input_schema)
         .chain(stated.declaring_shapes.iter().copied())
         .collect();
     let mut restated_a_clause = false;
@@ -864,7 +889,7 @@ pub fn quoting_refusal<Op: Operation>(
                 continue;
             }
             if let Some((member, clause)) =
-                map_value_clause::<Op>(&violation, &mut submitted, pattern, stated.entry_order)
+                map_value_clause(&violation, &mut submitted, input_schema, pattern, stated.entry_order)
             {
                 restated_a_clause = true;
                 violations.push(violation);
@@ -1086,16 +1111,17 @@ impl StatedMapKeys {
 /// The value half is the whole map the request carried, in the order that service states
 /// entries in, exactly as a clause about that same member's own `@length` quotes it
 /// ([`as_stated`]): a clause quotes the value held at the member it names.
-fn map_value_clause<Op: Operation>(
+fn map_value_clause(
     violation: &Violation,
     submitted: &mut SubmittedMaps<'_>,
+    input_schema: &'static Schema,
     pattern: PatternRendering,
     order: MapEntryOrder,
 ) -> Option<(String, String)> {
     stated_map_value_clause(
         violation,
         submitted,
-        &[Op::INPUT_SCHEMA],
+        &[input_schema],
         pattern,
         order,
     )

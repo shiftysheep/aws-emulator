@@ -136,11 +136,11 @@ async fn an_accelerator_fraction_is_reported_as_the_fraction_it_is() {
         Accelerator {
             case: "a seventh generation `e` size, whose device is the widest of them",
             instance_type: "g7e.12xlarge",
-            count: "4",
-            logical_count: "4",
+            count: "2",
+            logical_count: "2",
             partition_size: 1.0,
             memory_mib: "98304",
-            total_memory_mib: "393216",
+            total_memory_mib: "196608",
         },
     ];
 

@@ -36,6 +36,9 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+// The account id every ARN this emulator mints carries, stated once for this crate
+// (`tests/all/cloudformation_completed_stack_output_values.rs`).
+use crate::cloudformation_completed_stack_output_values::ACCOUNT;
 use crate::query_wire::{
     block_of, blocks_of, element, elements, form_encode, opt_element, outputs_of,
 };
@@ -489,6 +492,223 @@ async fn an_aurora_cluster_takes_only_the_roles_whose_trust_policy_names_amazon_
                 "case {case:?}: expected the cluster's associations {accepted:?}, got {reported:?}"
             );
         }
+    }
+}
+
+/// One PARAMETERISED deployment of the same estate: how a client that deploys this estate hands
+/// CloudFormation the names its resources carry — the identifier of the cluster, the name of each
+/// role and the master password — as stack PARAMETERS rather than as literals in the template.
+struct Parameterised {
+    case: &'static str,
+    stack: &'static str,
+    /// The cluster identifier, the two role names and the bucket the parameters supply.
+    cluster: &'static str,
+    trusted_role: &'static str,
+    mistrusted_role: &'static str,
+    bucket: &'static str,
+    /// Whether the bucket's name is PASSED by the client or left to the template's own `Default`
+    /// for that parameter: "a value of the appropriate type for the template to use if no value is
+    /// specified when a stack is created" (`AWS::CloudFormation` template `Parameters` reference),
+    /// so a parameter the client omits still has to reach the resource that `Ref`s it.
+    bucket_passed: bool,
+}
+
+/// The two deployment rows: the same estate, once with every parameter passed and once with the
+/// bucket's name left to the template's own default.
+const PARAMETERISED: &[Parameterised] = &[
+    Parameterised {
+        case: "every parameter passed by the client",
+        stack: "xsvc-rds-mixed-trust-params-passed",
+        cluster: "xsvc-rds-params-passed-cluster",
+        trusted_role: "xsvc-rds-params-passed-good",
+        mistrusted_role: "xsvc-rds-params-passed-bad",
+        bucket: "xsvc-rds-params-passed-bucket",
+        bucket_passed: true,
+    },
+    Parameterised {
+        case: "the bucket's name left to the template's own default",
+        stack: "xsvc-rds-mixed-trust-params-defaulted",
+        cluster: "xsvc-rds-params-defaulted-cluster",
+        trusted_role: "xsvc-rds-params-defaulted-good",
+        mistrusted_role: "xsvc-rds-params-defaulted-bad",
+        bucket: "xsvc-rds-params-defaulted-bucket",
+        bucket_passed: false,
+    },
+];
+
+/// The template one parameterised row deploys: the same estate as [`template`], except that every
+/// name a resource carries is read from a stack PARAMETER and each role's S3 policy addresses the
+/// declared bucket through `Fn::Sub` over the template's own pseudo parameters rather than
+/// through an ARN written out here.
+fn parameterised_template(row: &Parameterised) -> String {
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket"],
+            "Resource": [
+                { "Fn::Sub": "arn:${AWS::Partition}:s3:::${DataBucket}" },
+                { "Fn::Sub": "arn:${AWS::Partition}:s3:::${DataBucket}/*" },
+            ],
+        }],
+    });
+    let role = |name_parameter: &str, principal: &str| {
+        json!({
+            "Type": "AWS::IAM::Role",
+            "Properties": {
+                "RoleName": { "Ref": name_parameter },
+                "AssumeRolePolicyDocument": {
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "Service": principal },
+                        "Action": "sts:AssumeRole",
+                    }],
+                },
+                "Policies": [{
+                    "PolicyName": "read-the-bucket",
+                    "PolicyDocument": policy,
+                }],
+            },
+        })
+    };
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": "an Aurora DB cluster and its mixed-trust roles, named by stack parameters",
+        "Parameters": {
+            "ClusterId": { "Type": "String" },
+            "GoodRoleName": { "Type": "String" },
+            "BadRoleName": { "Type": "String" },
+            // The password is the one parameter a template marks so its value is not echoed back.
+            "MasterUserPassword": { "Type": "String", "NoEcho": true },
+            "DataBucketName": { "Type": "String", "Default": row.bucket },
+        },
+        "Resources": {
+            "DataBucket": {
+                "Type": "AWS::S3::Bucket",
+                "Properties": { "BucketName": { "Ref": "DataBucketName" } },
+            },
+            "GoodTrustRole": role("GoodRoleName", RDS_PRINCIPAL),
+            "BadTrustRole": role("BadRoleName", OTHER_PRINCIPAL),
+            "AuroraCluster": {
+                "Type": "AWS::RDS::DBCluster",
+                "Properties": {
+                    "DBClusterIdentifier": { "Ref": "ClusterId" },
+                    "Engine": "aurora-postgresql",
+                    "MasterUsername": MASTER_USER,
+                    "MasterUserPassword": { "Ref": "MasterUserPassword" },
+                },
+            },
+        },
+        "Outputs": {
+            "ClusterIdentifier": { "Value": { "Ref": "AuroraCluster" } },
+            "GoodRoleArn": { "Value": { "Fn::GetAtt": ["GoodTrustRole", "Arn"] } },
+            "BadRoleArn": { "Value": { "Fn::GetAtt": ["BadTrustRole", "Arn"] } },
+            "DataBucket": { "Value": { "Ref": "DataBucket" } },
+        },
+    })
+    .to_string()
+}
+
+/// RULE, on the form a deploying client submits: a stack whose Aurora DB cluster and whose two
+/// mixed-trust roles are NAMED by its parameters is carried to the terminal `CREATE_COMPLETE` and
+/// publishes the identities the owning services minted, and the trust differential on the cluster
+/// it created holds exactly as it does for a template that writes those names out — the role that
+/// grants Amazon RDS the assume is associated and reported `ACTIVE`, and the one that does not is
+/// refused with the same sentence and recorded nowhere.
+#[tokio::test]
+async fn a_parameterised_aurora_estate_settles_and_keeps_its_trust_differential() {
+    /// The `FeatureName` the associations below are made for.
+    const FEATURE_NAME: &str = "s3Import";
+
+    for row in PARAMETERISED {
+        let case = row.case;
+        let router = build_router();
+        let body = parameterised_template(row);
+        let mut members: Vec<(&str, &str)> = vec![
+            ("StackName", row.stack),
+            ("TemplateBody", &body),
+            // Both capabilities a client acknowledging named IAM resources sends.
+            ("Capabilities.member.1", "CAPABILITY_IAM"),
+            ("Capabilities.member.2", "CAPABILITY_NAMED_IAM"),
+            ("Parameters.member.1.ParameterKey", "ClusterId"),
+            ("Parameters.member.1.ParameterValue", row.cluster),
+            ("Parameters.member.2.ParameterKey", "GoodRoleName"),
+            ("Parameters.member.2.ParameterValue", row.trusted_role),
+            ("Parameters.member.3.ParameterKey", "BadRoleName"),
+            ("Parameters.member.3.ParameterValue", row.mistrusted_role),
+            ("Parameters.member.4.ParameterKey", "MasterUserPassword"),
+            ("Parameters.member.4.ParameterValue", MASTER_PASSWORD),
+        ];
+        if row.bucket_passed {
+            members.push(("Parameters.member.5.ParameterKey", "DataBucketName"));
+            members.push(("Parameters.member.5.ParameterValue", row.bucket));
+        }
+        let (status, answered) = cloudformation(&router, "CreateStack", &members).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {answered}"
+        );
+
+        let (settled, described) = wait_past_the_operation(&router, case, row.stack).await;
+        assert_eq!(
+            settled,
+            CREATE_COMPLETE,
+            "case {case:?}: expected the stack to reach {CREATE_COMPLETE}, got {settled:?} with \
+             resource failures {:?}",
+            failure_reasons(&router, row.stack).await
+        );
+
+        // Every name the parameters supplied reached the resource that read it, and the stack
+        // publishes the identities the owning services minted for them.
+        let outputs = outputs_of(&described);
+        for (key, expected) in [
+            ("ClusterIdentifier", row.cluster.to_string()),
+            ("DataBucket", row.bucket.to_string()),
+            (
+                "GoodRoleArn",
+                format!("arn:aws:iam::{ACCOUNT}:role/{}", row.trusted_role),
+            ),
+            (
+                "BadRoleArn",
+                format!("arn:aws:iam::{ACCOUNT}:role/{}", row.mistrusted_role),
+            ),
+        ] {
+            let published = outputs.get(key).cloned().unwrap_or_default();
+            assert_eq!(
+                published, expected,
+                "case {case:?}: expected the stack to publish {key} as {expected:?}, got \
+                 {outputs:?}"
+            );
+        }
+
+        // ---- and the trust differential on the cluster the stack created ----
+        let identifier = outputs["ClusterIdentifier"].clone();
+        let trusted = outputs["GoodRoleArn"].clone();
+        let mistrusted = outputs["BadRoleArn"].clone();
+
+        let (status, code, message) = add_role(&router, &identifier, &trusted, FEATURE_NAME).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the trusted role to be associated on the first call, got \
+             HTTP {status} with code {code:?} and message {message:?}"
+        );
+        let (status, code, message) =
+            add_role(&router, &identifier, &mistrusted, FEATURE_NAME).await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (400, REFUSAL_CODE, REFUSAL_MESSAGE),
+            "case {case:?}: expected HTTP 400 {REFUSAL_CODE} with the role-integration sentence \
+             for the mistrusted role, got HTTP {status} with code {code:?} and message {message:?}"
+        );
+
+        let reported = associated_roles(&router, case, &identifier).await;
+        assert_eq!(
+            reported,
+            vec![(trusted, FEATURE_NAME.to_string(), ACTIVE.to_string())],
+            "case {case:?}: expected the cluster to report only the association that was made, \
+             got {reported:?}"
+        );
     }
 }
 

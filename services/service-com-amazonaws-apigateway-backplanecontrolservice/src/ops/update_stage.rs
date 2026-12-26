@@ -606,6 +606,10 @@ struct StagePatchContext<'a> {
     /// The ids of the account's client certificates: a stage presents one of them to its
     /// integration endpoint.
     client_certificates: &'a BTreeSet<String>,
+    /// The ACM certificates this patch list names that the service HOLDING them admits a
+    /// stage presenting, resolved before the store was reached — asking it is a call into
+    /// another service. See [`crate::state::stage_client_certificate`].
+    acm_client_certificates: &'a BTreeSet<String>,
     /// Whether the ACCOUNT has a CloudWatch Logs role, which a patch turning execution
     /// logging on requires (see [`ACCOUNT_CLOUDWATCH_ROLE_REQUIRED`]).
     logging_role_configured: bool,
@@ -727,8 +731,16 @@ fn apply_stage_patch(
             patch_optional_string(&mut entry.client_certificate_id, patch, MAX_STRING_CHARS)?;
             // "The identifier of a client certificate for an API stage"
             // (`Stage$clientCertificateId`): the stage presents that certificate to its
-            // integration endpoint, so a value has to name one the ACCOUNT has — refused
-            // as a bad REQUEST for the reason [`require_deployment`] gives.
+            // integration endpoint, so a value has to name a certificate the ACCOUNT can
+            // present — refused as a bad REQUEST for the reason [`require_deployment`] gives.
+            //
+            // TWO kinds of certificate fill that role: one this service GENERATED for the
+            // account, named by the identifier `GenerateClientCertificate` minted, and one
+            // the account holds in Certificate Manager, named by that certificate's own ARN
+            // (see [`crate::state::stage_client_certificate`]). A value of the second kind was
+            // resolved against the service that holds it before the store was reached, so the
+            // ones admitted are the ones in the context; a value of the first kind is resolved
+            // against the client certificates of this account.
             //
             // An EMPTY value names no certificate and asks for none: it RELEASES the
             // association, as a `remove` of the member does, so it is the one value that is
@@ -743,7 +755,10 @@ fn apply_stage_patch(
                 entry.client_certificate_id = None;
             }
             if let Some(certificate) = &entry.client_certificate_id {
-                if !context.client_certificates.contains(certificate) {
+                let presentable = context.client_certificates.contains(certificate)
+                    || crate::state::stage_client_certificate::acm_certificate_arn(certificate)
+                        .is_some_and(|arn| context.acm_client_certificates.contains(arn));
+                if !presentable {
                     return Err(PatchFailure::BadRequest(
                         crate::state::NO_SUCH_CLIENT_CERTIFICATE.to_string(),
                     ));
@@ -1578,6 +1593,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(patch_failure)?;
 
         let now = crate::state::now();
+        // The ACM certificates this list would have the stage present, resolved against the
+        // service that HOLDS them before the store is reached for the update itself: a stage's
+        // `clientCertificateId` may name a certificate of that service rather than one this
+        // one generated, and only its holder can say whether the account has it and whether
+        // its extensions permit a stage to present it. Asking is a call into another service,
+        // so it cannot be done under this service's store lock.
+        //
+        // Which certificates to ask about is decided under a SHORT hold of the store, the
+        // shape the sibling `crate::ops::update_domain_name` takes: a request addressed at a
+        // stage the account does not hold is answered by the lookup below with the
+        // not-found refusal the absent stage earns, so nothing of such a request is resolved
+        // and no hop is made for a call that is refused anyway. How many hops one request can
+        // cost is then bounded by the patch list itself, which is held to
+        // `crate::state::MAX_COLLECTION_ENTRIES` entries before any of this runs, and one
+        // certificate named twice is asked about once. See
+        // `crate::state::stage_client_certificate`.
+        let named_certificates: BTreeSet<String> = {
+            let store = state.lock();
+            if store
+                .api_and_stage(&input.rest_api_id, &input.stage_name)
+                .is_err()
+            {
+                BTreeSet::new()
+            } else {
+                patches
+                    .iter()
+                    .filter(|patch| {
+                        patch.member() == "clientCertificateId"
+                            && matches!(patch.op, PatchOpKind::Add | PatchOpKind::Replace)
+                    })
+                    .filter_map(|patch| patch.value.as_deref())
+                    .filter_map(crate::state::stage_client_certificate::acm_certificate_arn)
+                    .map(str::to_string)
+                    .collect()
+            }
+        };
+        let request_region = crate::state::request_region(ctx.parts());
+        for certificate_arn in &named_certificates {
+            if let Err(message) = crate::state::stage_client_certificate::resolve_stage_certificate(
+                ctx,
+                &request_region,
+                certificate_arn,
+            )
+            .await
+            {
+                return Err(patch_failure(PatchFailure::BadRequest(message)));
+            }
+        }
         // The instant this call is ANSWERED at: a patch of the cache cluster accepts the
         // provisioning or the teardown it asks for at this instant, and the answer is
         // rendered as of it (see `crate::state::StageEntry::cache_cluster_status_at`).
@@ -1585,7 +1648,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is locked for THIS block alone, which is the whole state change: what it
         // answers is owned, so the group the stage publishes is created below with no guard
         // held — a write into CloudWatch Logs is a call into another service.
-        let (body, region, publishing_role) = {
+        let (body, region, publishing_role, presented_certificate) = {
             let mut store = state.lock();
             // The `(restApiId, stageName)` pair is resolved as ONE lookup for the stage the
             // URI addresses, so an identifier no stored API answers to is reported as the
@@ -1623,6 +1686,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let context = StagePatchContext {
                 deployments: &deployments,
                 client_certificates: &client_certificates,
+                acm_client_certificates: &named_certificates,
                 logging_role_configured,
                 accepted_at,
             };
@@ -1678,8 +1742,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             } else {
                 None
             };
+            // What the stage this call leaves behind PRESENTS, read off the record about to
+            // be stored: the reference recorded below is the one the stage now holds, whether
+            // this list set it, cleared it or left it alone.
+            let presented_certificate = updated.client_certificate_id.clone();
             api.stages.insert(input.stage_name.clone(), updated);
-            (body, region, publishing_role)
+            (body, region, publishing_role, presented_certificate)
         };
         let output = UpdateStageOutput {
             deployment_id: body.deployment_id,
@@ -1700,6 +1768,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_date: body.created_date,
             last_updated_date: body.last_updated_date,
         };
+        // A stage presenting a certificate Certificate Manager holds is a resource USING that
+        // certificate, which is a fact the service holding it has to know: it cannot see this
+        // store, and may not let a certificate be deleted or revoked while a stage is
+        // presenting it. Recorded in the shared directory keyed by this stage's own ARN, so a
+        // later patch and the stage's delete replace and release exactly this reference; a
+        // stage presenting a GENERATED client certificate names no certificate of that
+        // service and so records none. See `crate::state::stage_client_certificate`.
+        crate::state::stage_client_certificate::record_stage_certificate(
+            &*self.engine,
+            &crate::state::stage_arn(&region, &input.rest_api_id, &input.stage_name),
+            presented_certificate
+                .as_deref()
+                .and_then(|value| crate::state::stage_client_certificate::acm_certificate_arn(value)),
+        );
         // The stage's OWN execution log group, for a stage whose execution logging this
         // configuration leaves on: a group API Gateway publishes rather than one it was
         // pointed at, so it is there before the stage serves anything.

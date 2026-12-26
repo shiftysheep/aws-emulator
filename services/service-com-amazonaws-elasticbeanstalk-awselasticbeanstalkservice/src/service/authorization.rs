@@ -34,6 +34,18 @@
 //! those keep theirs there: hoisting them into `service-common` would make every service
 //! that depends on that crate link the IAM service crate.
 //!
+//! ## What the decision is made about
+//!
+//! The ACTION is `elasticbeanstalk:<OperationName>`; the RESOURCE is the ARN of the
+//! resource the REQUEST addresses, as the request names it rather than as a stored record
+//! resolves it; and the CONDITION CONTEXT is what that request carries values for
+//! ([`RequestConditions`]) — the application the resource is in
+//! ([`KEY_IN_APPLICATION`]), the solution stack a configuration is created from
+//! ([`KEY_FROM_SOLUTION_STACK`]) and the tags the request passes
+//! ([`KEY_REQUEST_TAG_FAMILY`], [`KEY_TAG_KEYS`]). A clause over any key the request does
+//! not publish leaves its statement undecided, which never grants and never weakens a
+//! deny.
+//!
 //! ## The callers this gate does not bound
 //!
 //! * **The account's own published credential.** A request whose access key id the IAM
@@ -57,6 +69,116 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 /// carries.
 pub const ACTION_PREFIX: &str = "elasticbeanstalk";
 
+/// `elasticbeanstalk:InApplication` — "filters access by the application that contains
+/// the resource that the request is for" (IAM Service Authorization Reference,
+/// "Condition keys for AWS Elastic Beanstalk"), whose value is that application's ARN.
+pub const KEY_IN_APPLICATION: &str = "elasticbeanstalk:InApplication";
+
+/// `elasticbeanstalk:FromSolutionStack` — "filters access by a solution stack used to
+/// create the environment" (same reference), whose value is that solution stack's ARN.
+pub const KEY_FROM_SOLUTION_STACK: &str = "elasticbeanstalk:FromSolutionStack";
+
+/// The ARN of the solution stack `solution_stack_name` in `region`, which is the value
+/// of [`KEY_FROM_SOLUTION_STACK`]: `arn:aws:elasticbeanstalk:<region>::solutionstack/<name>`.
+///
+/// A solution stack is published by Elastic Beanstalk rather than held by an account, so
+/// the ARN names no account — the same form the published PLATFORM versions carry
+/// ([`crate::state::platform_arn_of`]).
+#[must_use]
+pub fn solution_stack_arn(region: &str, solution_stack_name: &str) -> String {
+    format!(
+        "arn:aws:{ACTION_PREFIX}:{region}::solutionstack/{solution_stack_name}"
+    )
+}
+
+/// The global key family carrying one tag a request PASSES: "`aws:RequestTag/tag-key` —
+/// compares the tag key-value pair that was passed in the request" (IAM, global condition
+/// context keys). Published as the whole FAMILY, since a request that states its tags
+/// knows the value of every member of it.
+pub const KEY_REQUEST_TAG_FAMILY: &str = "aws:RequestTag/";
+
+/// And the key carrying the SET of tag keys such a request names: "`aws:TagKeys` —
+/// compares the tag keys in a request" (same reference).
+pub const KEY_TAG_KEYS: &str = "aws:TagKeys";
+
+/// The condition context of ONE request: the keys it carries values for, and the keys it
+/// MODELS whether or not it carries a value for each.
+///
+/// What a statement's `Condition` can be decided from is exactly what the request
+/// publishes, so each operation states the keys IT carries — the application its resource
+/// is in, the solution stack it is created from, the tags it passes — and a clause over any
+/// other key leaves its statement undecided, which never grants and never weakens a deny
+/// ([`::service_common::iam_authorization`]).
+#[derive(Debug, Clone, Default)]
+pub struct RequestConditions {
+    /// The `(key, value)` pairs this request carries, one pair per value.
+    context: Vec<(String, String)>,
+    /// The keys this request models, a name or a whole family (see
+    /// [`KEY_REQUEST_TAG_FAMILY`]).
+    published: Vec<&'static str>,
+}
+
+impl RequestConditions {
+    /// A request carrying no condition key at all.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The same context, carrying [`KEY_IN_APPLICATION`] for the application
+    /// `application_name` of `region` — the application the resource this request is for
+    /// is in.
+    #[must_use]
+    pub fn in_application(mut self, region: &str, application_name: &str) -> Self {
+        self.published.push(KEY_IN_APPLICATION);
+        self.context.push((
+            KEY_IN_APPLICATION.to_string(),
+            crate::state::application_arn(region, application_name),
+        ));
+        self
+    }
+
+    /// The same context, carrying [`KEY_FROM_SOLUTION_STACK`] for the solution stack the
+    /// request names, and modelling the key for a request that names none — a request of
+    /// an operation that takes the member carries no value for it when it leaves the
+    /// member out, which is what lets a clause asking for its absence be decided.
+    #[must_use]
+    pub fn from_solution_stack(mut self, region: &str, solution_stack_name: Option<&str>) -> Self {
+        self.published.push(KEY_FROM_SOLUTION_STACK);
+        if let Some(name) = solution_stack_name.filter(|name| !name.is_empty()) {
+            self.context.push((
+                KEY_FROM_SOLUTION_STACK.to_string(),
+                solution_stack_arn(region, name),
+            ));
+        }
+        self
+    }
+
+    /// The same context, carrying the tags this request PASSES: one
+    /// [`KEY_REQUEST_TAG_FAMILY`] member per tag, holding the value written under that
+    /// key, and one [`KEY_TAG_KEYS`] value per key named.
+    ///
+    /// The whole family is modelled, because a request that states its tags knows for
+    /// every tag key whether it carries a value for it — which is what lets a grant
+    /// conditioned on the ABSENCE of a tag be decided for it.
+    #[must_use]
+    pub fn with_tags(mut self, tags: &[crate::ops::types::Tag]) -> Self {
+        self.published.push(KEY_REQUEST_TAG_FAMILY);
+        self.published.push(KEY_TAG_KEYS);
+        for tag in tags {
+            let Some(key) = tag.key.as_deref().filter(|key| !key.is_empty()) else {
+                continue;
+            };
+            self.context.push((
+                format!("{KEY_REQUEST_TAG_FAMILY}{key}"),
+                tag.value.clone().unwrap_or_default(),
+            ));
+            self.context.push((KEY_TAG_KEYS.to_string(), key.to_string()));
+        }
+        self
+    }
+}
+
 /// The refusal this request earns from the policies in force, or `None` when IAM permits
 /// it (and for every caller this gate does not bound, see the module docs).
 ///
@@ -75,7 +197,34 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Option<String> {
-    decision(engine, ctx, &format!("{ACTION_PREFIX}:{operation}"), resource)
+    refusal_in_context(engine, ctx, operation, resource, &RequestConditions::new())
+}
+
+/// The refusal this request earns from the policies in force, decided with the condition
+/// keys the request CARRIES ([`RequestConditions`]) — or `None` when IAM permits it.
+///
+/// The same decision [`refusal`] takes, for an operation whose request answers for
+/// condition keys: a grant scoped to the application a resource is in, to the solution
+/// stack a configuration is created from, or to the tags a create passes, is then decided
+/// here exactly as IAM decides it.
+///
+/// A call that asks the question for SEVERAL resources — a listing — resolves the caller
+/// once through [`Gate`] instead.
+#[must_use]
+pub fn refusal_in_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+    conditions: &RequestConditions,
+) -> Option<String> {
+    decision(
+        engine,
+        ctx,
+        &format!("{ACTION_PREFIX}:{operation}"),
+        resource,
+        conditions,
+    )
 }
 
 /// Whether the policies in force let this caller perform `action` on `resource`, where
@@ -92,7 +241,7 @@ pub fn permits<Eng: Send + Sync + 'static>(
     action: &str,
     resource: &str,
 ) -> bool {
-    decision(engine, ctx, action, resource).is_none()
+    decision(engine, ctx, action, resource, &RequestConditions::new()).is_none()
 }
 
 /// The IAM action a service needs to hand an IAM role to a resource it creates for the
@@ -140,7 +289,7 @@ pub fn pass_role_refusal<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     role_arn: &str,
 ) -> Option<String> {
-    decision(engine, ctx, ACTION_PASS_ROLE, role_arn)
+    decision(engine, ctx, ACTION_PASS_ROLE, role_arn, &RequestConditions::new())
 }
 
 /// The refusal this caller earns for passing the IAM instance profile
@@ -171,9 +320,66 @@ fn decision<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     resource: &str,
+    conditions: &RequestConditions,
 ) -> Option<String> {
-    let (principal, _) = denial(engine, ctx, action, resource)?;
-    Some(not_authorized(&principal, action, resource))
+    Gate::new(engine, ctx).action_refusal(action, resource, conditions)
+}
+
+/// The policies in force on ONE request's caller, resolved once.
+///
+/// A call that asks the question for SEVERAL resources — a listing, which reports a
+/// resource only where the caller may act on it — resolves the caller once and asks this,
+/// rather than reading the IAM store again per resource: who the request speaks for and
+/// what it may do is a fact of the CREDENTIAL it presented, so it does not change between
+/// two resources of one call.
+#[derive(Debug, Clone)]
+pub struct Gate {
+    caller: Caller,
+}
+
+impl Gate {
+    /// The policies in force on this request's caller.
+    ///
+    /// Reads the IAM store of the same shared engine and releases it again, so this
+    /// service's own store is not held while it runs.
+    #[must_use]
+    pub fn new<Eng: Send + Sync + 'static>(
+        engine: &Eng,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
+    ) -> Self {
+        Self {
+            caller: caller(engine, ctx),
+        }
+    }
+
+    /// Whether the policies in force let this caller perform the action of `operation` on
+    /// `resource` — the question a listing asks of each resource it would report.
+    #[must_use]
+    pub fn permits_operation(
+        &self,
+        operation: &str,
+        resource: &str,
+        conditions: &RequestConditions,
+    ) -> bool {
+        self.action_refusal(
+            &format!("{ACTION_PREFIX}:{operation}"),
+            resource,
+            conditions,
+        )
+        .is_none()
+    }
+
+    /// The refusal `action` on `resource` earns from these policies, or `None` when they
+    /// permit it. `action` is the fully qualified IAM action.
+    fn action_refusal(
+        &self,
+        action: &str,
+        resource: &str,
+        conditions: &RequestConditions,
+    ) -> Option<String> {
+        let (principal, _) = denial(&self.caller, action, resource, conditions)?;
+        Some(not_authorized(&principal, action, resource))
+    }
 }
 
 /// IAM's own statement of the refusal `action` on `resource` earns, as the service that
@@ -191,7 +397,12 @@ pub fn classified_refusal<Eng: Send + Sync + 'static>(
     action: &str,
     resource: &str,
 ) -> Option<String> {
-    let (principal, reason) = denial(engine, ctx, action, resource)?;
+    let (principal, reason) = denial(
+        &caller(engine, ctx),
+        action,
+        resource,
+        &RequestConditions::new(),
+    )?;
     Some(format!(
         "{} {reason}.",
         not_authorized(&principal, action, resource)
@@ -200,17 +411,19 @@ pub fn classified_refusal<Eng: Send + Sync + 'static>(
 
 /// WHO was refused `action` on `resource` and WHICH of IAM's rules refused it, or `None`
 /// when the policies in force permit it — the one evaluation both renderings above read.
-fn denial<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+fn denial(
+    caller: &Caller,
     action: &str,
     resource: &str,
+    conditions: &RequestConditions,
 ) -> Option<(String, String)> {
-    let caller = caller(engine, ctx);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
-    // such element, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(action, resource, &caller.principals);
+    // such element, so the decision below rests on the action, the resource and the
+    // condition keys the request carries.
+    let request = iam::Request::new(action, resource, &caller.principals)
+        .with_context(&conditions.context)
+        .with_published_keys(&conditions.published);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -218,14 +431,14 @@ fn denial<Eng: Send + Sync + 'static>(
     // statement allows (see the module docs).
     if identity_said == Decision::Denied {
         return Some((
-            caller.arn,
+            caller.arn.clone(),
             "with an explicit deny in an identity-based policy".to_string(),
         ));
     }
     let granted = iam::is_allowed(identity_said, Decision::NotStated) || caller.is_unbounded();
     if !granted {
         return Some((
-            caller.arn,
+            caller.arn.clone(),
             format!("because no identity-based policy allows the {action} action"),
         ));
     }
@@ -239,13 +452,13 @@ fn denial<Eng: Send + Sync + 'static>(
             Decision::Allowed => {}
             Decision::Denied => {
                 return Some((
-                    caller.arn,
+                    caller.arn.clone(),
                     "with an explicit deny in a session policy".to_string(),
                 ))
             }
             Decision::NotStated => {
                 return Some((
-                    caller.arn,
+                    caller.arn.clone(),
                     format!("because no session policy allows the {action} action"),
                 ))
             }
@@ -261,11 +474,11 @@ fn denial<Eng: Send + Sync + 'static>(
         // a boundary that merely states nothing withheld the grant the identity-based
         // policies gave.
         Decision::Denied => Some((
-            caller.arn,
+            caller.arn.clone(),
             "with an explicit deny in a permissions boundary".to_string(),
         )),
         Decision::NotStated => Some((
-            caller.arn,
+            caller.arn.clone(),
             format!("because no permissions boundary allows the {action} action"),
         )),
     }

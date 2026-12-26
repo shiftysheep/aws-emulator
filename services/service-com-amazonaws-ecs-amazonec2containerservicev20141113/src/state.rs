@@ -578,6 +578,10 @@ pub use container_references::*;
 mod retired_features;
 pub use retired_features::*;
 
+/// What a container's `resourceRequirements` may ask for, per kind of resource.
+mod resource_requirements;
+pub use resource_requirements::*;
+
 /// The Linux KERNEL CAPABILITIES a container definition adds to or drops from the default
 /// set, and the names those two members take.
 mod kernel_capabilities;
@@ -3092,8 +3096,8 @@ pub fn default_az_rebalancing(
 /// "For create service requests, when no value is specified for AvailabilityZoneRebalancing,
 /// Amazon ECS defaults the value to ENABLED" — a default the CREATE resolves for the record
 /// it writes, so every view of the service renders the same value and none substitutes a
-/// default of its own. It is the value the service HAS from then on, which the next update
-/// defaults to ([`az_rebalancing_after_update`]).
+/// default of its own. That resolved value is the existing service's value from then on, which
+/// is what an update that names none defaults to ([`az_rebalancing_after_update`]).
 pub fn created_az_rebalancing(
     requested: Option<&str>,
     placement_constraints: &[PlacementConstraint],
@@ -3105,19 +3109,21 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value the service already REPORTS.
+/// named, else the value the service already carries.
 ///
 /// The member's own doc: "For update service requests, when no value is specified for
 /// AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
 /// AvailabilityZoneRebalancing value. If the service never had an AvailabilityZoneRebalancing
-/// value set, Amazon ECS treats this as DISABLED." Every service HAS a value: the create
-/// resolves one for the record whether or not the request named it
-/// ([`created_az_rebalancing`]), so the existing service's value is what an update that names
-/// none defaults to, and the closing sentence's `DISABLED` is what a record carrying no value
-/// at all would be read as. An update therefore never moves the member on its own — only a
-/// request that names a value changes it.
-pub fn az_rebalancing_after_update(requested: Option<&str>, stored: &str) -> String {
-    requested.unwrap_or(stored).to_string()
+/// value set, Amazon ECS treats this as DISABLED." Every service this store holds HAS a value:
+/// the create resolves one for the record it writes ([`created_az_rebalancing`]), and that is
+/// the value every view of the service renders — so "the existing service's
+/// AvailabilityZoneRebalancing value" is always there to default to, and the closing
+/// sentence's never-set case, a service from before the member existed, cannot arise here. The
+/// RECORDED updates of services whose create named no value confirm which half applies: they
+/// report the value the create resolved rather than the off position. An update therefore
+/// never moves the member on its own; only a request that names a value changes it.
+pub fn az_rebalancing_after_update(requested: Option<&str>, carried: &str) -> String {
+    requested.unwrap_or(carried).to_string()
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request
@@ -3354,19 +3360,11 @@ pub const DAEMON_TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE: &str =
 
 /// `InvalidParameterException$message` for a `daemonTaskDefinitionArn` that names a
 /// revision this store HOLDS in a status that can run no new work — the daemon
-/// resource's form of [`TASK_DEFINITION_INACTIVE_MESSAGE`], for the statuses a requested
+/// resource's form of [`task_definition_unusable_message`], for the statuses a requested
 /// delete moves a revision through ([`DAEMON_TASK_DEFINITION_DELETE_IN_PROGRESS`],
-/// [`DAEMON_TASK_DEFINITION_DELETED`]).
+/// [`DAEMON_TASK_DEFINITION_DELETED`]). RECORDED for that surface, which states the
+/// condition rather than the status the revision stands in.
 pub const DAEMON_TASK_DEFINITION_INACTIVE_MESSAGE: &str = "DaemonTaskDefinition is inactive";
-
-/// `InvalidParameterException$message` for a `taskDefinition` that names a revision this
-/// store holds in a status that cannot run new work — the `DeregisterTaskDefinition` doc:
-/// "You can't use an `INACTIVE` task definition to run new tasks or create new services,
-/// and you can't update an existing service to reference an `INACTIVE` task definition."
-///
-/// A condition that names no resource, so like its neighbours above it is ONE sentence
-/// whatever family and revision the request named.
-pub const TASK_DEFINITION_INACTIVE_MESSAGE: &str = "TaskDefinition is inactive";
 
 /// Why a `taskDefinition` reference a call would put to WORK cannot be used — the two
 /// conditions `usable_revision` tells apart, each with the sentence it carries.
@@ -3389,17 +3387,18 @@ pub enum TaskDefinitionRefusal {
     /// [`TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE`].
     NotFound,
     /// The reference resolves to a stored revision whose status is not
-    /// [`TASK_DEFINITION_ACTIVE`], with [`TASK_DEFINITION_INACTIVE_MESSAGE`].
-    Inactive,
+    /// [`TASK_DEFINITION_ACTIVE`], with [`task_definition_unusable_message`] naming that
+    /// status.
+    Unusable(&'static str),
 }
 
 impl TaskDefinitionRefusal {
     /// The sentence this refusal carries, the same one whichever operation resolved the
     /// reference.
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> String {
         match self {
-            Self::NotFound => TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE,
-            Self::Inactive => TASK_DEFINITION_INACTIVE_MESSAGE,
+            Self::NotFound => TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE.to_string(),
+            Self::Unusable(status) => task_definition_unusable_message(status),
         }
     }
 }

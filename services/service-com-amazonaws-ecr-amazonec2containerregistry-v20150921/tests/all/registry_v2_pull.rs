@@ -100,6 +100,8 @@ pub(crate) struct Fetched {
     api_version: String,
     challenge: String,
     allow: String,
+    pub(crate) location: String,
+    pub(crate) link: String,
     bytes: Bytes,
     pub(crate) body: String,
 }
@@ -170,6 +172,8 @@ pub(crate) async fn fetch(
     let api_version = header(API_VERSION_HEADER);
     let challenge = header("www-authenticate");
     let allow = header("allow");
+    let location = header("location");
+    let link = header("link");
     let bytes = response.into_body();
     let body = String::from_utf8_lossy(&bytes).to_string();
     Fetched {
@@ -180,6 +184,8 @@ pub(crate) async fn fetch(
         api_version,
         challenge,
         allow,
+        location,
+        link,
         bytes,
         body,
     }
@@ -549,7 +555,10 @@ async fn a_pull_counts_the_repository_and_records_the_pull_time() {
     }
 }
 
-/// A blob `GET` serves the registered bytes, byte for byte, whatever they are.
+/// A blob `GET` leads to the registered bytes, byte for byte, whatever they are: ECR
+/// answers it with a `307` to the pre-signed address the bytes are fetched from, so the
+/// content a client ends up with is what the push registered. A `HEAD` of the same address
+/// reports that the blob is there, with its length and its digest.
 ///
 /// The rows differ along what the rule generalises over: the size and content of the blob
 /// (two bytes, short text, bytes that are not text at all, a larger blob), and the read
@@ -580,25 +589,35 @@ async fn a_blob_is_served_byte_for_byte() {
         let path = format!("/v2/{repository}/blobs/{digest}");
         let fetched = fetch(&router, "GET", &path, Some(&credential), None).await;
         assert_eq!(
-            fetched.status, 200,
-            "case {case:?}: expected HTTP 200 from {path}, got {} with {:?}",
+            fetched.status, 307,
+            "case {case:?}: expected HTTP 307 from {path}, got {} with {:?}",
             fetched.status, fetched.body
-        );
-        assert_eq!(
-            fetched.bytes.as_ref(),
-            content.as_slice(),
-            "case {case:?}: expected the registered bytes, got {} bytes",
-            fetched.bytes.len()
-        );
-        assert_eq!(
-            fetched.content_type, BLOB_CONTENT_TYPE,
-            "case {case:?}: expected {BLOB_CONTENT_TYPE}, got {:?}",
-            fetched.content_type
         );
         assert_eq!(
             fetched.content_digest, digest,
             "case {case:?}: expected the blob's own digest, got {:?}",
             fetched.content_digest
+        );
+        // The redirect names an absolute address on the registry authority the request
+        // reached, which is what a client follows verbatim.
+        assert!(
+            fetched
+                .location
+                .starts_with(&format!("https://{}/", registry_host())),
+            "case {case:?}: expected the redirect to name this registry's own endpoint, got \
+             {:?}",
+            fetched.location
+        );
+        let (status, served) = crate::wire::fetch_url(&router, case, &fetched.location).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: following the redirect must serve the blob, got {status}"
+        );
+        assert_eq!(
+            served.as_slice(),
+            content.as_slice(),
+            "case {case:?}: expected the registered bytes, got {} bytes",
+            served.len()
         );
 
         let probed = fetch(&router, "HEAD", &path, Some(&credential), None).await;
@@ -606,6 +625,11 @@ async fn a_blob_is_served_byte_for_byte() {
             probed.status, 200,
             "case {case:?}: a HEAD of a held blob must answer 200, got {}",
             probed.status
+        );
+        assert_eq!(
+            probed.content_type, BLOB_CONTENT_TYPE,
+            "case {case:?}: expected {BLOB_CONTENT_TYPE}, got {:?}",
+            probed.content_type
         );
         assert_eq!(
             probed.content_length,
@@ -650,7 +674,8 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "/v2/no-such-repository/manifests/v1".to_string(),
             404,
             "NAME_UNKNOWN",
-            "repository name not known to registry",
+            "The repository with name 'no-such-repository' does not exist in the registry with \
+             id '000000000000'",
             "",
         ),
         (
@@ -659,7 +684,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "/v2/refusal-probe/manifests/absent".to_string(),
             404,
             "MANIFEST_UNKNOWN",
-            "manifest unknown",
+            "Requested image not found",
             "",
         ),
         (
@@ -668,7 +693,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             format!("/v2/refusal-probe/manifests/{absent_digest}"),
             404,
             "MANIFEST_UNKNOWN",
-            "manifest unknown",
+            "Requested image not found",
             "",
         ),
         (
@@ -676,8 +701,8 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "GET",
             format!("/v2/refusal-probe/blobs/{absent_digest}"),
             404,
-            "BLOB_UNKNOWN",
-            "blob unknown to registry",
+            "BLOB_UPLOAD_UNKNOWN",
+            "blob upload unknown to registry",
             "",
         ),
         (
@@ -685,8 +710,8 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "GET",
             "/v2/refusal-probe/blobs/not-a-digest".to_string(),
             404,
-            "BLOB_UNKNOWN",
-            "blob unknown to registry",
+            "BLOB_UPLOAD_UNKNOWN",
+            "blob upload unknown to registry",
             "",
         ),
         (
@@ -695,13 +720,14 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             format!("/v2/no-such-repository/blobs/{}", held.layer.0),
             404,
             "NAME_UNKNOWN",
-            "repository name not known to registry",
+            "The repository with name 'no-such-repository' does not exist in the registry with \
+             id '000000000000'",
             "",
         ),
         (
             "an endpoint this registry does not serve",
             "GET",
-            "/v2/refusal-probe/tags/list".to_string(),
+            "/v2/refusal-probe/referrers/sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             405,
             "UNSUPPORTED",
             "the operation is unsupported",
@@ -773,7 +799,14 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
     );
 }
 
-/// Only the credential this registry issued and still honours reaches a repository.
+/// Only the credential this registry issued and still honours reaches a repository, and
+/// what the refusal SAYS tells the two things that can be wrong with one apart: a request
+/// presenting no credential of this scheme at all, and one whose credential this registry
+/// issued but whose window has closed, are each challenged with `401` — a client
+/// authenticates, or fetches another token — while a credential this registry cannot read
+/// as one of its own is refused `400`, because no fresh token fixes a corrupt one. The
+/// refusal of a request that presented NOTHING is ECR's own plain sentence; one that
+/// presented a credential is answered in the registry API's error document.
 ///
 /// The rows differ along what the rule generalises over: no credential at all, a scheme
 /// this plane does not accept, a password this registry never minted (under the published
@@ -799,6 +832,7 @@ async fn only_an_honoured_credential_reaches_a_repository() {
         issued_at,
         issued_at + Duration::from_secs(60),
         "arn:aws:iam::000000000000:root",
+        "arn:aws:iam::000000000000:root",
     );
     let expired = format!(
         "Basic {}",
@@ -815,49 +849,65 @@ async fn only_an_honoured_credential_reaches_a_repository() {
     let not_base64 = "Basic ~~~not-base64~~~".to_string();
     let bearer = credential.replacen("Basic", "Bearer", 1);
 
-    // (case, the credential presented)
-    let rows: Vec<(&str, Option<String>)> = vec![
-        ("no credential at all", None),
-        ("a password this registry never minted", Some(never_minted)),
+    // (case, the credential presented, the status it is refused with)
+    let rows: Vec<(&str, Option<String>, u16)> = vec![
+        ("no credential at all", None, 401),
+        ("a scheme this plane does not accept", Some(bearer), 401),
+        ("a credential whose window has closed", Some(expired), 401),
+        (
+            "a password this registry never minted",
+            Some(never_minted),
+            400,
+        ),
         (
             "another user name with a password this registry never minted",
             Some(wrong_user),
+            400,
         ),
-        ("a credential whose window has closed", Some(expired)),
-        ("a scheme this plane does not accept", Some(bearer)),
-        ("a credential that is not base64", Some(not_base64)),
+        ("a credential that is not base64", Some(not_base64), 400),
     ];
 
-    for (case, presented) in &rows {
+    for (case, presented, status) in &rows {
         let fetched = fetch(&router, "GET", path, presented.as_deref(), None).await;
         assert_eq!(
-            fetched.status, 401,
-            "case {case:?}: expected HTTP 401, got {} with {:?}",
+            fetched.status, *status,
+            "case {case:?}: expected HTTP {status}, got {} with {:?}",
             fetched.status, fetched.body
         );
-        assert_eq!(
-            fetched.code(),
-            "UNAUTHORIZED",
-            "case {case:?}: expected the code UNAUTHORIZED, got {:?}",
-            fetched.body
-        );
-        assert_eq!(
-            fetched.message(),
-            "authentication required",
-            "case {case:?}: expected the registry's own message, got {:?}",
-            fetched.body
-        );
+        // A request presenting NO credential is refused in ECR's own plain sentence; one
+        // presenting a credential this registry cannot read is answered ABOUT that
+        // credential, in the registry API's own error document.
+        if *status == 401 {
+            assert_eq!(
+                fetched.body, "Not Authorized\n",
+                "case {case:?}: expected ECR's own refusal body, got {:?}",
+                fetched.body
+            );
+        } else {
+            assert_eq!(
+                (fetched.code(), fetched.message()),
+                ("DENIED".to_string(), "Not Authorized".to_string()),
+                "case {case:?}: expected the registry API's own refusal, got {:?}",
+                fetched.body
+            );
+        }
         assert!(
             !fetched.body.contains("schemaVersion"),
             "case {case:?}: a refused request must learn nothing about the manifest, got {:?}",
             fetched.body
         );
         // The challenge names the scheme and the registry endpoint a client fetches a
-        // credential for, which is how `docker login` discovers where to authenticate.
-        let expected_challenge = format!(
-            "Basic realm=\"https://{}/\",service=\"ecr.amazonaws.com\"",
-            registry_host()
-        );
+        // credential for, which is how `docker login` discovers where to authenticate. A
+        // corrupt credential is not challenged: there is nothing to fetch that would fix
+        // it.
+        let expected_challenge = if *status == 401 {
+            format!(
+                "Basic realm=\"https://{}/\",service=\"ecr.amazonaws.com\"",
+                registry_host()
+            )
+        } else {
+            String::new()
+        };
         assert_eq!(
             fetched.challenge, expected_challenge,
             "case {case:?}: expected the challenge {expected_challenge:?}, got {:?}",

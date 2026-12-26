@@ -397,10 +397,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
             }
             // A table in no open table format carries no Iceberg metadata, so there is no
             // document for this update to commit over: it is refused and NOTHING is written —
-            // not the catalog row, not an object. The two halves of that are the same ones the
-            // service's other Iceberg-only surface states, in the order it states them
-            // (`CreateTableOptimizer`): the metadata FILEPATH the update would read, and then
-            // the table's own type.
+            // not the catalog row, not an object. WHICH refusal it is follows from the table
+            // itself: a table that is not an Iceberg table at all is refused as such, naming
+            // the table the request addressed and the format the stored table declares
+            // ([`crate::state::messages::not_an_iceberg_table`]), BEFORE any metadata filepath
+            // is looked up — the filepath says nothing about a table that was never in this
+            // format. A table that IS marked as one and carries no filepath is the refusal
+            // this service's other Iceberg-only surface states for exactly that
+            // (`CreateTableOptimizer`): the metadata filepath the update would have read.
+            if !entry.is_iceberg_table() {
+                return Err(UpdateTableErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::not_an_iceberg_table(
+                            &addressed,
+                            entry.declared_table_format(),
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
             let Some(location) = entry.iceberg_metadata_location() else {
                 return Err(UpdateTableErrorModeled::InvalidInputException(
                     InvalidInputException {
@@ -410,15 +426,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
                 )
                 .into());
             };
-            if !entry.is_iceberg_table() {
-                return Err(UpdateTableErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(crate::state::messages::unsupported_table_type()),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
-            }
             location.to_string()
         };
 
@@ -477,10 +484,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
         {
             return Err(UpdateTableErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::messages::iceberg_metadata_not_written(
-                        &commit.metadata_location,
-                        &detail,
-                    )),
+                    message: Some(crate::state::messages::iceberg_metadata_not_written(&detail)),
                     from_federation_source: None,
                 },
             )

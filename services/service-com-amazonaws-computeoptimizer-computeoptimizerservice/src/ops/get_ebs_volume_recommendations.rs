@@ -12,7 +12,7 @@
 //!
 //! A request narrows the answer three ways, each applied before the page is cut:
 //! `accountIds` (one account id, as the model documents — naming an account this service
-//! answers nothing about is refused, see [`foreign_account`]), `volumeArns`
+//! answers nothing about is refused, see [`requested_account_id`]), `volumeArns`
 //! (the volumes asked about; one this service holds no recommendation for is absent from
 //! the answer rather than reported in `errors`) and `filters` (the `Finding`
 //! classification — the one name the model's `EBSFilterName` enum admits).
@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every malformed request is refused before the store is read, so
         // InvalidParameterValueException takes precedence over the opt-in gate below, as
         // it does in this service's other readers; so is every request that asks about an
-        // account this service cannot answer for (see [`foreign_account`]).
+        // account this service cannot answer for (see [`requested_account_id`]).
         let account_id = requested_account_id(
             &crate::state::organization_membership(&*self.engine),
             input.account_ids.as_deref(),
@@ -387,35 +387,23 @@ fn invalid_parameter(message: String) -> GetEBSVolumeRecommendationsError {
     .into()
 }
 
-/// What this operation answers when a request asks about an account other than the one
-/// this service answers for: the real service's constant refusal, stated once for the
-/// whole crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so no two readers word it
-/// differently.
-const CROSS_ACCOUNT_MESSAGE: &str = crate::state::CROSS_ACCOUNT_MESSAGE;
-
-/// A 400 `InvalidParameterValueException` for a request that asks about an account other
-/// than the one it is about.
-///
-/// `accountIds` is how a MANAGEMENT account names a member account of its organization:
-/// "If your account is the management account of an organization, use this parameter to
-/// specify the member account for which you want to return volume recommendations." The
-/// accounts this service answers for are the one the emulator presents
-/// (`::engine::emulator_account_id`) and the member accounts of the organization it records,
-/// so an `accountIds` outside that set — or a `volumeArns` entry whose account field names an
-/// account other than the one the request is about — is refused.
-fn foreign_account() -> GetEBSVolumeRecommendationsError {
-    invalid_parameter(CROSS_ACCOUNT_MESSAGE.to_string())
-}
-
 /// The account whose recommendations this request asks for: the one id `accountIds`
 /// carries, or the caller's own account when it carries none.
 ///
 /// The rule is the crate's ([`crate::state::requested_account_id`]): "Only one account ID
 /// can be specified per request" (`GetEBSVolumeRecommendations$accountIds`), an
 /// `AccountId` is a 12-digit Amazon Web Services account id (`Scope$value`), and an id
-/// that is well-formed but names an account this service answers nothing about is refused by
-/// [`foreign_account`]. This wrapper only lifts the reason into this operation's error
-/// channel.
+/// that is well-formed but names an account this service answers nothing about is refused
+/// with the real service's constant refusal, worded once for the whole crate
+/// ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so no two readers word it differently.
+/// `accountIds` is how a MANAGEMENT account names a member account of its organization:
+/// "If your account is the management account of an organization, use this parameter to
+/// specify the member account for which you want to return volume recommendations." The
+/// accounts this service answers for are the one the emulator presents
+/// (`::engine::emulator_account_id`) and the member accounts of the organization it records,
+/// so an `accountIds` outside that set — or a `volumeArns` entry whose account field names an
+/// account other than the one the request is about — is refused. This wrapper only lifts the
+/// reason into this operation's error channel.
 fn requested_account_id(
     membership: &crate::state::OrganizationMembership,
     account_ids: Option<&[String]>,
@@ -430,15 +418,20 @@ fn requested_account_id(
 /// entry name the same selection — which is why it is a set, and why it is also the value the
 /// walk's page tokens are minted for ([`crate::state::selected_identifiers`]).
 ///
-/// A request names none both by leaving `volumeArns` out and by sending it EMPTY, the crate's
-/// one rule for an identifier list ([`crate::state::named_identifiers`]) — which is also what
+/// A request names none both by leaving `volumeArns` out and by sending it EMPTY, and every
+/// step below is the crate's one rule for an identifier list
+/// ([`crate::state::requested_identifiers`]) — which is also what
 /// keeps that case apart from the distinct one of a list that names only volumes this endpoint
-/// does not observe: THAT list names volumes, and selects nothing.
+/// does not observe: THAT list names volumes, and selects nothing. What this reader states
+/// here is only the member's name, the ARN parser `volumeArns` documents, that parser's
+/// refusal sentence and the inventory identifier an entry resolves to; this wrapper lifts the
+/// reason into this operation's error channel.
 ///
 /// Every ARN has to be an Amazon EBS volume ARN — `volumeArns` is "the Amazon Resource
 /// Name (ARN) of the volumes for which to return recommendations" — so anything else is
 /// refused with [`INVALID_VOLUME_ARN_MESSAGE`], and one that names another account's
-/// volume with [`foreign_account`]. An ARN of ANOTHER Region names a volume this regional
+/// volume with the cross-account sentence the whole crate shares. An ARN of ANOTHER Region
+/// names a volume this regional
 /// endpoint does not observe, so it selects nothing, exactly as an unknown volume of this
 /// Region does. A list naming more volumes than this service answers for in one request is
 /// refused outright ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]).
@@ -447,35 +440,23 @@ fn requested_volume_ids(
     account_id: &str,
     region: &str,
 ) -> Result<Option<::std::collections::BTreeSet<String>>, GetEBSVolumeRecommendationsError> {
-    let Some(volume_arns) = crate::state::named_identifiers(volume_arns) else {
-        return Ok(None);
-    };
-    // The model bounds this list's length nowhere, so the service does: a request may name at
-    // most the crate's ceiling ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound
-    // every reader of this service applies to the identifier list it takes, so neither the
-    // answer nor the per-identifier work that builds it can be sized by the length of the list
-    // a caller sent. Refused before anything is parsed or allocated per identifier.
-    if let Some(reason) = crate::state::too_many_identifiers("volumeArns", volume_arns.len()) {
-        return Err(invalid_parameter(reason));
-    }
-    let mut volume_ids = ::std::collections::BTreeSet::new();
-    for arn in volume_arns {
-        let Some(volume) = crate::state::parse_volume_arn(arn) else {
-            return Err(invalid_parameter(INVALID_VOLUME_ARN_MESSAGE.to_string()));
-        };
-        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
-        // ([`crate::state::arn_names_other_account`]).
-        if crate::state::arn_names_other_account(volume.account_id, account_id) {
-            return Err(foreign_account());
-        }
-        // An ARN whose account field is EMPTY names no account at all, so it names no volume
-        // OF this account either: it selects nothing, exactly as an ARN of another Region
-        // does, rather than being refused or resolved to this account's volume of the same id.
-        if volume.region == region && !crate::state::arn_names_no_account(volume.account_id) {
-            volume_ids.insert(volume.volume_id.to_string());
-        }
-    }
-    Ok(Some(volume_ids))
+    crate::state::requested_identifiers(
+        "volumeArns",
+        INVALID_VOLUME_ARN_MESSAGE,
+        volume_arns,
+        account_id,
+        region,
+        &|arn: &str| {
+            crate::state::parse_volume_arn(arn).map(|volume| crate::state::RequestedArn {
+                account_id: volume.account_id,
+                region: volume.region,
+                // The selection is by EBS volume id, the key the observed inventory of this
+                // Region is held under.
+                identifier: volume.volume_id.into(),
+            })
+        },
+    )
+    .map_err(invalid_parameter)
 }
 
 /// One filter from the request, resolved to the test it applies to a recommendation.

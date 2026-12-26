@@ -224,9 +224,13 @@ impl Row {
             "resourceIdentifier".to_string(),
             self.expected_identifier.clone(),
         );
-        if self.expiration_date.is_none() {
-            expected.insert("suppressIndefinitely".to_string(), json!(true));
-        }
+        // "Indicates whether a suppression should exist indefinitely or not" is ANSWERED for
+        // every entry, whichever alternative the create stated: a suppression that expires
+        // at an instant is definitely not indefinite.
+        expected.insert(
+            "suppressIndefinitely".to_string(),
+            json!(self.expiration_date.is_none()),
+        );
         if let Some(description) = self.description {
             expected.insert("description".to_string(), json!(description));
         }

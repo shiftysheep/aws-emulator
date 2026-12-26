@@ -420,8 +420,8 @@ async fn untagging_a_router_input_the_clock_removed_is_not_found() {
         .await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
-        "deleting the fixture router input expected 200, got {status} {code:?}: {body}"
+        (202, None),
+        "deleting the fixture router input expected 202, got {status} {code:?}: {body}"
     );
 
     // Still on its way out: the record exists, so the removal is served.
@@ -433,8 +433,11 @@ async fn untagging_a_router_input_the_clock_removed_is_not_found() {
          {body}"
     );
 
-    // Past the span the removal was owed at, the record is gone and so is its tag map.
-    tokio::time::sleep(mc::TRANSITION_SPAN * 2).await;
+    // Past the instant the removal was owed at, the record is gone and so is its tag map. The
+    // owed instant is rewritten into the past rather than waited out, so the outcome is the
+    // store's rather than the host's (see
+    // `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, body) = untag_global(&emulator, &arn, &["env".to_string()]).await;
     assert_eq!(
         (status, code.as_deref()),

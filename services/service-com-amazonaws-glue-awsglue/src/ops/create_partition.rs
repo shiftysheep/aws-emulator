@@ -269,23 +269,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // or table the catalog does not hold still gets the precise
             // `EntityNotFoundException`.
             let store_has_room = store.can_store_partition();
-            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
-            else {
-                return Err(CreatePartitionErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::database_not_found(
-                            &input.database_name,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A call addressed to a RESOURCE LINK — a link database, a link table, or a link
+            // table inside one — WRITES to the TARGET it points at, followed exactly one hop
+            // ([`crate::state::resource_links`]): a partition created through a table link is
+            // a partition of the target table, which is what a read through the same link
+            // serves. A link whose target this catalog does not hold addresses no table at
+            // all, so nothing is written and the miss names that target.
+            let address = match store.table_address_through_links(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            ) {
+                Ok(address) => address,
+                Err(fault) => {
+                    return Err(CreatePartitionErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
-            let database_name = database.name.clone();
-            let Some(table) = database
-                .tables
-                .get_mut(&crate::state::fold_name(&input.table_name))
-            else {
+            let database_name = address.database_name.clone();
+            let Some(table) = store.table_at_mut(&address) else {
                 return Err(CreatePartitionErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::table_not_found(&input.table_name)),

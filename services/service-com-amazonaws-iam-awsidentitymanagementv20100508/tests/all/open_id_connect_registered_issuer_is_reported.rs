@@ -1,34 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The REGISTERED issuer is what a read of an IAM OIDC provider reports, over the awsQuery
-//! wire, whatever address of this emulator served the call.
+//! What a read of an IAM OIDC provider reports about the issuer it was REGISTERED with, over
+//! the awsQuery wire, at every address of this emulator the call may be served at.
 //!
 //! RULE: `CreateOpenIDConnectProvider` stores the `Url` the request carried with only its
-//! `https://` scheme removed, and every read of the provider reports that stored text
-//! character for character — "the URL that the IAM OIDC provider resource object is
-//! associated with" (`GetOpenIDConnectProvider$Url`) is the URL the provider was REGISTERED
-//! with. So the reported value's authority is the registered issuer's host, carrying a port
-//! exactly when the registered issuer carried one, and no part of it comes from the endpoint
-//! that served the create or the read: a client compares the value with the `iss` claim of
-//! the ID tokens it validates and builds the provider's condition keys and web-identity trust
-//! policies from it, so an authority the caller never registered makes every one of those
-//! comparisons fail.
+//! `https://` scheme removed, and that stored text is the provider's IDENTITY — its ARN is
+//! derived from it, a second create collides with it, and no read moves it. A read REPORTS it
+//! as a locator: "the URL that the IAM OIDC provider resource object is associated with"
+//! (`GetOpenIDConnectProvider$Url`) is the issuer a relying party dereferences, so an issuer
+//! registered on a host AWS publishes its OWN endpoints at is announced at the address this
+//! emulator is reached at, with the registered path kept, while an issuer on any other host —
+//! which nothing here hosts, and whose documents nothing here could answer for — is reported
+//! character for character as registered, port and all.
 //!
 //! The suite is a TABLE whose rows differ along what the rule generalises over — whether the
 //! issuer's host is one AWS itself publishes endpoints at (and which zone and service), how
 //! many path segments it carries, whether it carries a path or a port at all, and whether it
-//! is a third-party host — crossed with the address this emulator is SERVED at, which is the
-//! value a call could wrongly lift into the response. Beside the `Url` it pins the rest of the
-//! round trip the same calls exercise: the ARN derived from the registered text, the listing
-//! that resolves to it, the thumbprint IAM pins when the request named none, the
-//! `EntityAlreadyExists` refusal of a second create for the same issuer and that the refusal
-//! leaves the held provider untouched, and the `NoSuchEntity` refusal of an ARN the account
-//! holds no provider under.
+//! is a third-party host — crossed with the address this emulator is SERVED at. Beside the
+//! `Url` it pins the rest of the round trip the same calls exercise: the ARN derived from the
+//! registered text, the listing that resolves to it, the thumbprint IAM pins when the request
+//! named none, the `EntityAlreadyExists` refusal of a second create for the same issuer and
+//! that the refusal leaves the held provider untouched, and the `NoSuchEntity` refusal of an
+//! ARN the account holds no provider under.
 //!
 //! The awsQuery harness is `tests/all/user_lifecycle.rs`'s, the served router the one
-//! `tests/all/open_id_connect_published_url.rs` owns, and the ARN, absence-message and
-//! thumbprint readings are `tests/all/open_id_connect_providers.rs`'s.
+//! `tests/all/open_id_connect_published_url.rs` owns, the reported-locator expectation
+//! `tests/all/open_id_connect_announced_issuer_authority.rs`'s, and the ARN, absence-message
+//! and thumbprint readings are `tests/all/open_id_connect_providers.rs`'s.
 
+use crate::open_id_connect_announced_issuer_authority::announced_issuer;
 use crate::open_id_connect_providers::{
     absence_message, expected_arn, expected_thumbprints, issuer_of, list_members,
 };
@@ -88,8 +88,9 @@ fn issuer_authority(stored: &str) -> &str {
     stored.split('/').next().unwrap_or(stored)
 }
 
-/// RULE: the reported `Url` is the registered issuer with its scheme removed — its authority
-/// included — whichever address of this emulator served the create or the read.
+/// RULE: the reported `Url` is the registered issuer with its scheme removed, announced at the
+/// address this emulator is reached at where the registered host is one of AWS's own
+/// endpoints — and the ARN names the registered text whichever address served the call.
 #[tokio::test]
 async fn a_read_reports_the_registered_issuers_own_authority() {
     for (case, registered) in REGISTERED {
@@ -100,6 +101,7 @@ async fn a_read_reports_the_registered_issuers_own_authority() {
             // One account per pair, so the provider every read reports is this row's.
             let router = served_router(base);
             let serving_authority = authority_of(base);
+            let reported = announced_issuer(registered, Some(serving_authority));
 
             let (status, created) = call(
                 &router,
@@ -135,33 +137,52 @@ async fn a_read_reports_the_registered_issuers_own_authority() {
             );
             let url = element(&read, "Url");
             assert_eq!(
-                url, stored,
-                "case {case:?} served at {base:?}: expected the registered issuer with its \
-                 scheme stripped {stored:?}, got {url:?}"
+                url, reported,
+                "case {case:?} served at {base:?}: expected the issuer announced as \
+                 {reported:?}, got {url:?}"
             );
+            // The registered PATH survives whichever authority the locator is announced on:
+            // it names the resource whose documents a relying party is after.
+            let registered_path = stored.find('/').map_or("", |slash| &stored[slash..]);
+            let reported_path = url.find('/').map_or("", |slash| &url[slash..]);
             assert_eq!(
-                issuer_authority(&url),
-                issuer_authority(stored),
-                "case {case:?} served at {base:?}: expected the registered issuer's own \
-                 authority {:?}, got {:?}",
-                issuer_authority(stored),
-                issuer_authority(&url)
+                reported_path, registered_path,
+                "case {case:?} served at {base:?}: expected the registered path \
+                 {registered_path:?}, got {reported_path:?}"
             );
-            // A reported authority carrying a port the registered issuer never did is the
-            // serving endpoint's — "the URL should not contain a port number"
-            // (`CreateOpenIDConnectProvider$Url`), so one appears only where the caller put
-            // it.
-            assert_eq!(
-                issuer_authority(&url).contains(':'),
-                issuer_authority(stored).contains(':'),
-                "case {case:?} served at {base:?}: expected a port in the reported authority \
-                 only where the registered issuer carried one, got {url:?}"
-            );
-            assert!(
-                !url.contains(serving_authority),
-                "case {case:?} served at {base:?}: expected the reported issuer to carry none \
-                 of the serving authority {serving_authority:?}, got {url:?}"
-            );
+            // An issuer this emulator does not host keeps its own authority, port and all —
+            // "the URL should not contain a port number"
+            // (`CreateOpenIDConnectProvider$Url`), so one appears there only where the caller
+            // put it — and the serving authority reaches the value only where the registered
+            // host is one of AWS's own endpoints.
+            if reported == stored {
+                assert_eq!(
+                    issuer_authority(&url),
+                    issuer_authority(stored),
+                    "case {case:?} served at {base:?}: expected the registered issuer's own \
+                     authority {:?}, got {:?}",
+                    issuer_authority(stored),
+                    issuer_authority(&url)
+                );
+                assert_eq!(
+                    issuer_authority(&url).contains(':'),
+                    issuer_authority(stored).contains(':'),
+                    "case {case:?} served at {base:?}: expected a port in the reported \
+                     authority only where the registered issuer carried one, got {url:?}"
+                );
+                assert!(
+                    !url.contains(serving_authority),
+                    "case {case:?} served at {base:?}: expected the reported issuer to carry \
+                     none of the serving authority {serving_authority:?}, got {url:?}"
+                );
+            } else {
+                assert_eq!(
+                    issuer_authority(&url),
+                    serving_authority,
+                    "case {case:?} served at {base:?}: expected the serving authority \
+                     {serving_authority:?} in the announced issuer, got {url:?}"
+                );
+            }
 
             // The listing reads the SAME record, so the only ARN it reports is the one
             // derived from the registered issuer.
@@ -212,7 +233,6 @@ async fn a_read_reports_the_registered_issuers_own_authority() {
 #[tokio::test]
 async fn a_second_create_for_a_registered_issuer_is_refused_and_changes_nothing() {
     for (case, registered) in REGISTERED {
-        let stored = issuer_of(registered);
         let router = served_router(SERVED_BASES[0]);
 
         let (status, created) =
@@ -246,7 +266,10 @@ async fn a_second_create_for_a_registered_issuer_is_refused_and_changes_nothing(
             "case {case:?}: expected EntityAlreadyExists, got {refused}"
         );
         let message = element(&refused, "Message");
-        let expected = format!("Provider with url {registered} already exists.");
+        let expected = format!(
+            "An OIDC provider with the URL {registered} already exists. Review the existing \
+             providers and resolve the duplicate before trying again."
+        );
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
@@ -263,8 +286,9 @@ async fn a_second_create_for_a_registered_issuer_is_refused_and_changes_nothing(
             "case {case:?}: the held provider must still read back, got {status}: {read}"
         );
         let url = element(&read, "Url");
+        let reported = announced_issuer(registered, Some(authority_of(SERVED_BASES[0])));
         assert_eq!(
-            url, stored,
+            url, reported,
             "case {case:?}: a refused create must leave the registered issuer alone, got \
              {url:?}"
         );

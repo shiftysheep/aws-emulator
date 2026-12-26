@@ -328,11 +328,11 @@ async fn a_published_row_serves_the_hardware_of_its_own_type() {
             reboot_migration: "unsupported",
         },
         HardwareRow {
-            case: "the bare metal size, which shares its host's attachment pool",
+            case: "the bare metal size, whose volumes are attached to hardware of its own",
             instance_type: "c9gd.metal-48xl",
             ebs: (72_000.0, 288_000.0, 72_000.0, 288_000.0),
             attachments: 79.0,
-            attachment_limit: "shared",
+            attachment_limit: "dedicated",
             store: (3.0, 3_800.0),
             interfaces: 24.0,
             addresses_per_interface: 64.0,

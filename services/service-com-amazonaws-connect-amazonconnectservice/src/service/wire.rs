@@ -51,7 +51,14 @@
 //!   (`crate::service::EmulatedService::override_refusal`) and notes the class for this module,
 //!   which is the only place that can see the rendered response.
 //!
-//! None of the three is this service's alone, so none is written here:
+//! * THE SHAPE IN THE HEADER ALONE — the operations named by
+//!   [`SHAPE_IN_THE_HEADER_ALONE_OPERATIONS`], whose recorded refusals name their error shape in
+//!   `x-amzn-errortype` and carry, as the whole body, the error shape's own modelled members: for
+//!   a refusal those operations supply no text for, an EMPTY JSON object. The framework's JSON
+//!   renderers write the discriminator into every error body, so it is dropped for those
+//!   operations, and the member rule above still decides which key their text travels under.
+//!
+//! None of the four is this service's alone, so none is written here:
 //! [`service_common::error_detail_member::with_renamed_detail_member`] moves the member,
 //! [`service_common::error_type_locator`] owns both the qualified form and the dropping of the
 //! body's discriminator, and [`service_common::restated_refusal`] is the plumbing that carries
@@ -247,6 +254,49 @@ const MODELLED_ERROR_SHAPES: &[&str] = &[
     "ThrottlingException",
 ];
 
+/// The operations whose refusal DOCUMENT names no error shape at all: the class of the failure
+/// travels in `x-amzn-errortype` and the body carries the error shape's own modelled members and
+/// nothing else — which, for a refusal this service supplies no text for, is an EMPTY JSON object.
+///
+/// That is what `restJson1` prescribes and what the recorded refusals of the contact-attribute
+/// UPDATE carry: its not-found for an identifier it could not resolve is answered with the status,
+/// the shape in that header, and `{}` as the whole body — no discriminator and no sentence (the
+/// handler supplies none, `crate::state::resource_not_found_without_a_sentence`). The framework's
+/// own JSON renderers write the discriminator into every error body, which is right for the AWS
+/// JSON family and wrong here, so it is dropped for the operations listed
+/// ([`service_common::error_type_locator::without_error_shape_in_body`]).
+///
+/// An operation NOT listed keeps the body the framework rendered, discriminator and all, until its
+/// own recordings say otherwise — so adding an operation to this service changes nothing about how
+/// it answers.
+pub const SHAPE_IN_THE_HEADER_ALONE_OPERATIONS: &[&str] = &["UpdateContactAttributes"];
+
+/// `resp` as one of [`SHAPE_IN_THE_HEADER_ALONE_OPERATIONS`] answers it: the failure's text under
+/// the member this model declares it in, and no error shape named in the body.
+///
+/// Public because a layer that answers such a request BEFORE its operation runs
+/// ([`crate::service::absent_mandatory_parameter`]) renders its own response and has to state the
+/// same two facts over it.
+#[must_use]
+pub fn as_the_shape_in_the_header_alone(resp: RtResponse) -> RtResponse {
+    without_error_shape_in_body(with_renamed_detail_member(
+        resp,
+        MODELLED_ERROR_SHAPES,
+        WIRE_MESSAGE_KEY,
+        MODELLED_MESSAGE_MEMBER,
+    ))
+}
+
+/// Whether the operation being served is one whose refusal document names no error shape.
+///
+/// For the restatement, which is handed no operation: it reads the operation out of the scope
+/// [`LAYER`] opens, exactly as [`serving_a_lowercase_detail_operation`] does.
+fn serving_an_operation_that_names_its_shape_in_the_header_alone() -> bool {
+    service_common::restated_refusal::served_operation().is_some_and(|operation| {
+        SHAPE_IN_THE_HEADER_ALONE_OPERATIONS.contains(&operation.as_str())
+    })
+}
+
 /// The shape the validation layer in FRONT of this service's handlers names when it refuses a
 /// value, which this model declares for no operation at all: the recorded refusals that carry
 /// that layer's own envelope name it, and the modelled errors the handlers themselves answer
@@ -319,6 +369,12 @@ fn restate(req: &RtRequest, resp: RtResponse, noted: Option<String>) -> RtRespon
         // the gateway's, in the header, and the body names none. The status, that sentence and
         // every header stay as they were rendered.
         return without_error_shape_in_body(reported);
+    }
+    if serving_an_operation_that_names_its_shape_in_the_header_alone() {
+        // The same half of that document, for every refusal of an operation whose recorded wire
+        // names its error shape in the header alone: only the discriminator goes, so the status,
+        // the headers and the shape's own members stay as they were rendered.
+        return as_the_shape_in_the_header_alone(reported);
     }
     with_located_validation_shape(reported)
 }

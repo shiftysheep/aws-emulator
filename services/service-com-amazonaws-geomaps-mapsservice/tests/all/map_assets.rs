@@ -17,9 +17,9 @@
 //! * every asset's `ETag` is a hash of the bytes returned, so a repeat request
 //!   is byte-identical and carries the same `ETag`;
 //! * every asset is delivered under the media type its source names — a stored
-//!   object of the asset bucket under that bucket's stored type, a computed body
-//!   under its own catalog record's type — and its `Cache-Control` and
-//!   `PricingBucket` come from the catalog in engine state, not from the
+//!   object of the asset bucket under the media type of the document it is, a
+//!   computed body under its own catalog record's type — and its `Cache-Control`
+//!   and `PricingBucket` come from the catalog in engine state, not from the
 //!   handler;
 //! * an address the catalog does not carry is a `ResourceNotFoundException`,
 //!   and a parameter outside a documented rule is a `ValidationException`.
@@ -123,14 +123,37 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type a STORED asset is served with: the asset bucket's own stored
-/// type, which every object of it — a glyph range, the PNG sheet, the JSON
-/// index — is delivered under. Read from the catalog rather than written out
-/// here; the spelling itself is pinned by `asset_media_types.rs`.
-fn stored_asset_media_type(emulator: &Emulator) -> String {
+/// The media type a STORED asset is served with, for the kind of document
+/// `file_name` names: a sprite sheet is the PNG it carries, the index beside it
+/// the JSON. Read from the catalog rather than written out here; the spellings
+/// themselves are pinned by `asset_media_types.rs`.
+pub(crate) fn stored_sprite_media_type(emulator: &Emulator, file_name: &str) -> String {
+    let file = assets::sprite_file(file_name)
+        .unwrap_or_else(|| panic!("case {file_name:?}: the model admits this file name"));
     let catalog = emulator.catalog();
-    let media_type = catalog.lock().asset_delivery.content_type.clone();
+    let media_type = catalog
+        .lock()
+        .asset_delivery
+        .sprite_content_type(file.kind)
+        .to_string();
     media_type
+}
+
+/// The media type the catalog states for a glyph range.
+pub(crate) fn stored_glyph_media_type(emulator: &Emulator) -> String {
+    let catalog = emulator.catalog();
+    let media_type = catalog.lock().asset_delivery.glyph_content_type.clone();
+    media_type
+}
+
+/// The media type the asset at `path` is delivered under, by the kind of
+/// document that address serves.
+fn expected_asset_media_type(emulator: &Emulator, path: &str) -> String {
+    if path.starts_with("/v2/glyphs/") {
+        return stored_glyph_media_type(emulator);
+    }
+    let file_name = path.rsplit('/').next().unwrap_or_default();
+    stored_sprite_media_type(emulator, file_name)
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -315,8 +338,8 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
             }
 
             // The sprite sheet and its index, followed to GetSprites. The two
-            // files are two different documents, and both are delivered as
-            // objects of the asset bucket, under its stored media type.
+            // files are two different documents, and each is announced as the
+            // document it is.
             let sprite = document["sprite"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a style must declare a sprite URL"));
@@ -324,7 +347,7 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
                 let path = path_of(&format!("{sprite}{suffix}"));
                 let response = emulator.get(&path).await;
                 assert_ok(&format!("{case} sprite {suffix}"), &response);
-                let expected = stored_asset_media_type(&emulator);
+                let expected = expected_asset_media_type(&emulator, &path);
                 assert_eq!(
                     header(&response, "content-type"),
                     expected,
@@ -354,36 +377,36 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
 
 /// One row of [`style_references_are_rooted_at_an_address_of_this_emulator`]:
 /// the request's URI, its `Host`, the `x-forwarded-*` fields a front end put on
-/// it, and the credential-scope region it was signed for.
+/// it, the credential-scope region it was signed for, and the root every
+/// reference of the answer must carry.
 type AddressingCase = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
     Option<&'static str>,
+    &'static str,
 );
 
 /// Every reference a style document hands back is an absolute URL rooted at the
-/// address THIS PROCESS IS SERVED AT — never at an authority read off the
-/// request that asked for the document.
+/// address THIS REQUEST REACHED this emulator at.
 ///
-/// A reference in a published document is an address the client DIALS, and the
-/// document is cached, forwarded and re-read, so it has to lead back to the
-/// listener that served it: an authority a request carries (its `Host`, its
-/// absolute-form URI, a forwarded field) is the caller's own statement about
-/// where it dialled, so taking it would make one run announce as many
-/// authorities as its callers sent and would point a renderer at an address
-/// nothing here answers on. Where this emulator answers is a property of the
-/// PROCESS, which is why every row below is answered with the same root. The
-/// rows vary every authority signal a request can carry (an absolute URI with
-/// either scheme, origin-form, this service's AWS endpoint host, a host naming
-/// another service, a loopback address with a port, a forwarded host, port and
-/// protocol) and the signed region, none of which moves an address of this
-/// emulator.
+/// A reference in a published document is an address the client that fetched
+/// the document DIALS next — a renderer loads this style's sprites, glyphs and
+/// tiles from it — so it has to lead back to the endpoint that served the
+/// document: an address of another socket of this machine is one that caller
+/// cannot reach. The rows vary every authority signal a request can carry (an
+/// absolute URI with either scheme, origin-form, this service's AWS endpoint
+/// host, a host naming another service, a loopback address with the port
+/// dialled, a forwarded host, port and protocol) and the signed region, which
+/// decides nothing about where a request arrived: a host that names a SERVICE
+/// is an endpoint of AWS's own rather than of this deployment, so such a caller
+/// is answered the address this process is served at.
 #[tokio::test]
 async fn style_references_are_rooted_at_an_address_of_this_emulator() {
     let emulator = Emulator::new();
     // Row = (how the request addressed the emulator, its `Host`, its
-    // `x-forwarded-*` fields, the credential-scope region it was signed for).
+    // `x-forwarded-*` fields, the credential-scope region it was signed for,
+    // the root the answer must be written under).
     let cases: [AddressingCase; 10] = [
         // A caller that addressed an AWS endpoint host resolves those, so it is
         // handed the address this process is served at — not the host it
@@ -393,15 +416,17 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
             HOST,
             &[],
             None,
+            SERVED_AT,
         ),
         (
             "http://geo-maps.us-east-1.amazonaws.com/v2/styles/Standard/descriptor",
             HOST,
             &[],
             None,
+            SERVED_AT,
         ),
         // Origin-form, the shape a server really receives.
-        ("/v2/styles/Standard/descriptor", HOST, &[], None),
+        ("/v2/styles/Standard/descriptor", HOST, &[], None, SERVED_AT),
         // A host that names some OTHER service is an address of that service,
         // not of this emulator, so nothing of it reaches the document. (The
         // request is this service's by its credential scope, which is what
@@ -411,6 +436,7 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
             "places.geo.us-east-1.amazonaws.com",
             &[],
             Some(SIGNING_REGION),
+            SERVED_AT,
         ),
         // Which region the caller signed for moves no address of this
         // emulator, in any partition.
@@ -419,52 +445,59 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
             HOST,
             &[],
             Some("eu-west-1"),
+            SERVED_AT,
         ),
         (
             "/v2/styles/Standard/descriptor",
             HOST,
             &[],
             Some("cn-north-1"),
+            SERVED_AT,
         ),
-        // A caller that states a loopback address and a port of its own — the
-        // shape a replayed or proxied request carries — states an authority
-        // this process need not answer on, so none of it reaches the document.
+        // A caller that dialled a loopback address and a port — the shape a
+        // client on this machine carries — is handed the endpoint it reached,
+        // stated in the `Host` field or in an absolute-form target.
         (
             "/v2/styles/Standard/descriptor",
-            "127.0.0.1:35699",
+            DIALLED_ENDPOINT,
             &[],
             Some("us-west-2"),
+            DIALLED_ROOT,
         ),
         (
             "https://127.0.0.1:35699/v2/styles/Standard/descriptor",
-            "127.0.0.1:35699",
+            DIALLED_ENDPOINT,
             &[],
             Some(SIGNING_REGION),
+            DIALLED_ROOT,
         ),
-        // A front end's statement about the scheme the client dialled over is
-        // the client's statement once more: this emulator's own listener serves
-        // TLS, which is the scheme the address it publishes is dialled over.
+        // A front end states nothing about the address dialled unless it states
+        // the host: a scheme alone leaves the address this process is served at
+        // standing, over the scheme its own listeners present.
         (
             "/v2/styles/Standard/descriptor",
             HOST,
             &[("x-forwarded-proto", "http")],
             None,
+            SERVED_AT,
         ),
-        // ...and so is its statement about the address dialled.
+        // ...and where it states the host, the port and the scheme, that is the
+        // address the client dialled and the scheme it dialled it over.
         (
             "/v2/styles/Standard/descriptor",
-            "127.0.0.1:35699",
+            DIALLED_ENDPOINT,
             &[
                 ("x-forwarded-host", "192.168.1.9"),
                 ("x-forwarded-port", "8443"),
                 ("x-forwarded-proto", "http"),
             ],
             Some(SIGNING_REGION),
+            "http://192.168.1.9:8443",
         ),
     ];
 
     let mut served_bodies: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for (uri, host, forwarded, signed_region) in cases {
+    for (uri, host, forwarded, signed_region, root) in cases {
         let case = format!("{uri} host={host} forwarded={forwarded:?} signed={signed_region:?}");
         let mut builder = http::Request::builder()
             .method(http::Method::GET)
@@ -491,22 +524,25 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
         );
         for reference in &references {
             assert!(
-                reference.starts_with(&format!("{SERVED_AT}/v2/")),
-                "case {case:?}: expected a reference under {SERVED_AT}/v2/, got {reference}"
+                reference.starts_with(&format!("{root}/v2/")),
+                "case {case:?}: expected a reference under {root}/v2/, got {reference}"
             );
             assert!(
                 !reference.contains(".amazonaws.com"),
                 "case {case:?}: no reference may name a zone AWS serves, got {reference}"
             );
         }
-        served_bodies.insert(response.body().to_vec());
+        if root == SERVED_AT {
+            served_bodies.insert(response.body().to_vec());
+        }
     }
-    // Every row answered the SAME document, so the authority the caller sent,
-    // the scheme it stated and the region it signed for change nothing in it.
+    // Every row answered at the served address answered the SAME document, so
+    // the region the caller signed for and which AWS host it resolved change
+    // nothing in it.
     assert_eq!(
         served_bodies.len(),
         1,
-        "the document must not vary with the request's authority or signed region, got {} distinct bodies",
+        "the document must not vary with the signed region or the AWS host resolved, got {} distinct bodies",
         served_bodies.len()
     );
 }
@@ -518,25 +554,31 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
 /// The rows span what that rule generalises over, because one document proves
 /// nothing about the others: EVERY published (style, colour scheme) pair the
 /// catalog serves a descriptor for, and both ways a caller can address this
-/// emulator — one of AWS's own endpoint hosts, which resolves nothing here, and
-/// a loopback address and port a caller states for itself. Neither moves the
-/// root, because the address announced is the one this process is served at.
-/// Each reference is then followed where the document points, at the zoom and
-/// the font stack the document itself declares, so a route it names but does
-/// not serve fails here rather than in a renderer.
+/// emulator — one of AWS's own endpoint hosts, which resolves nothing here and
+/// is answered the address this process is served at, and the loopback address
+/// and port a client on this machine dialled, which is answered the endpoint it
+/// reached. Each reference is then followed where the document points, at the
+/// zoom and the font stack the document itself declares, so a route it names
+/// but does not serve fails here rather than in a renderer.
 #[tokio::test]
 async fn an_announced_reference_is_served_at_the_authority_it_names() {
     let emulator = Emulator::new();
-    // Row = (how the caller addressed this emulator, the `Host` it sent).
-    let addressings: [(&str, &str); 2] = [
-        ("a caller that resolves AWS's own endpoint hosts", HOST),
+    // Row = (how the caller addressed this emulator, the `Host` it sent, the
+    // root every reference of the answer must carry).
+    let addressings: [(&str, &str, &str); 2] = [
         (
-            "a caller that states a loopback endpoint of its own",
+            "a caller that resolves AWS's own endpoint hosts",
+            HOST,
+            SERVED_AT,
+        ),
+        (
+            "a caller that dialled a loopback endpoint of this machine",
             DIALLED_ENDPOINT,
+            DIALLED_ROOT,
         ),
     ];
 
-    for (addressing, host) in addressings {
+    for (addressing, host, root) in addressings {
         for style in MapStyleKind::ALL {
             for scheme in ColorSchemeKind::ALL {
                 let case = format!(
@@ -563,8 +605,8 @@ async fn an_announced_reference_is_served_at_the_authority_it_names() {
                 );
                 for reference in &references {
                     assert!(
-                        reference.starts_with(&format!("{SERVED_AT}/v2/")),
-                        "case {case:?}: expected a reference under {SERVED_AT}/v2/, got {reference}"
+                        reference.starts_with(&format!("{root}/v2/")),
+                        "case {case:?}: expected a reference under {root}/v2/, got {reference}"
                     );
                 }
                 // Every reference is followed at the authority it names: a
@@ -593,10 +635,11 @@ async fn an_announced_reference_is_served_at_the_authority_it_names() {
     }
 }
 
-/// A loopback endpoint a caller STATES for itself — an address and a port that
-/// need not be one this process answers on, which is the shape a replayed or
-/// proxied request carries.
+/// A loopback endpoint a client on this machine DIALS this emulator at, and the
+/// root a document served to such a client is written under: the endpoint that
+/// client reached, which is where it fetches this style's assets from next.
 const DIALLED_ENDPOINT: &str = "127.0.0.1:35699";
+const DIALLED_ROOT: &str = "https://127.0.0.1:35699";
 
 /// One `GET` addressed at `host`, signed for this service so it routes by its
 /// credential scope whichever host it names.
@@ -1216,15 +1259,13 @@ async fn the_sprite_index_describes_the_sheet_it_is_paired_with() {
                 assert_ok(&case, &index);
                 assert_eq!(
                     header(&sheet, "content-type"),
-                    stored_asset_media_type(&emulator),
-                    "case {case:?}: the sheet is an object of the asset bucket and reports its \
-                     stored media type"
+                    stored_sprite_media_type(&emulator, &format!("{file}.png")),
+                    "case {case:?}: the sheet reports the media type of the PNG document it is"
                 );
                 assert_eq!(
                     header(&index, "content-type"),
-                    stored_asset_media_type(&emulator),
-                    "case {case:?}: the index is an object of the asset bucket and reports its \
-                     stored media type"
+                    stored_sprite_media_type(&emulator, &format!("{file}.json")),
+                    "case {case:?}: the index reports the media type of the JSON document it is"
                 );
                 assert_eq!(
                     header(&sheet, "etag"),
@@ -1328,9 +1369,9 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                stored_asset_media_type(&emulator),
-                "case {case:?}: a glyph range is delivered under the asset bucket's stored media \
-                 type"
+                stored_glyph_media_type(&emulator),
+                "case {case:?}: a glyph range is delivered under the media type of the \
+                 protobuf document it is"
             );
             assert_eq!(
                 header(&response, "etag"),
@@ -1947,8 +1988,8 @@ fn stored_asset_paths() -> Vec<String> {
 
 /// A stored asset is served out of the object store, so every one of them —
 /// every glyph range and every sprite file — carries the delivery headers of the
-/// object version it was read from, and is delivered under that bucket's stored
-/// media type.
+/// object version it was read from, and is delivered under the media type of the
+/// document it carries.
 ///
 /// The version id identifies the stored content: it is the same on a repeat read
 /// of one asset, the same for two assets whose bytes are the same, and different
@@ -1967,8 +2008,9 @@ async fn stored_assets_carry_the_object_store_delivery_headers() {
         assert_ok(&path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            stored_asset_media_type(&emulator),
-            "case {path:?}: a stored asset reports the asset bucket's stored media type, got {:?}",
+            expected_asset_media_type(&emulator, &path),
+            "case {path:?}: a stored asset reports the media type of the document it carries, \
+             got {:?}",
             header(&response, "content-type")
         );
         assert_eq!(
@@ -2116,7 +2158,7 @@ async fn the_sprite_index_lists_the_published_iconography() {
         ("citydot-open", CITY_DOT_OPEN_BOX, CITY_DOT_OPEN_BOX),
         ("marker_transit", MARKER_BOX, MARKER_BOX),
         (
-            "shield-hgv-weight_restriction",
+            "shield-hgv-length_restriction",
             RESTRICTION_SHIELD_BOX,
             RESTRICTION_SHIELD_BOX,
         ),
@@ -2803,7 +2845,11 @@ async fn a_published_route_shield_keeps_its_own_plate() {
         ("shield-CN:expressway-long", 43, 28),
         ("shield-CR:CR", 23, 26),
         ("shield-CR:national", 23, 26),
-        ("shield-hgv-speed_limit", RESTRICTION_SHIELD_BOX, RESTRICTION_SHIELD_BOX),
+        (
+            "shield-hgv-length_restriction",
+            RESTRICTION_SHIELD_BOX,
+            RESTRICTION_SHIELD_BOX,
+        ),
     ];
 
     for style in MapStyleKind::ALL {
@@ -3354,13 +3400,18 @@ type PlatePerColourScheme = (&'static str, (u32, u32), (u32, u32));
 /// the family's box, including the widest and the tallest of the run, the
 /// widest plate of a kite family, a plate NARROWER than the box its own `-3`
 /// digit capacity would state, and the Moldovan plate, which the index reports
-/// taller than the family at a width of its own. Source: the `sprites.json`
-/// index the Maps asset endpoint publishes for a sheet (the icon catalog
-/// `GetSprites`' own model documentation points at).
+/// taller than the family at a width of its own. Then the heavy-goods-vehicle
+/// restriction signs of the same row whose published footprints this catalog
+/// reads: two the index reports TALLER than they are wide (one of them the
+/// tallest icon of the row) and twenty-one squares at the two widths this family
+/// publishes — a regulatory sign is drawn art exactly as a route plate is, so
+/// it is reported at its own rectangle and not at the family's square either.
+/// Source: the `sprites.json` index the Maps asset endpoint publishes for a
+/// sheet (the icon catalog `GetSprites`' own model documentation points at).
 #[tokio::test]
 async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
     let emulator = Emulator::new();
-    let plates: [PlatePerColourScheme; 14] = [
+    let plates: [PlatePerColourScheme; 37] = [
         ("shield-US-Hwy-1-2", (20, 20), (22, 22)),
         ("shield-US-Hwy-3", (24, 20), (26, 22)),
         ("shield-US-state", (25, 21), (25, 21)),
@@ -3375,6 +3426,33 @@ async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
         ("shield-green-hexagon", (40, 22), (40, 22)),
         ("shield-green-red-kite-long", (32, 27), (32, 27)),
         ("shield-md:national", (23, 26), (23, 26)),
+        ("shield-hgv-axle_number_restriction", (30, 38), (30, 38)),
+        ("shield-hgv-axle_number_restriction_usa", (34, 40), (34, 40)),
+        ("shield-hgv-general_truck_restriction", (30, 30), (30, 30)),
+        ("shield-hgv-general_truck_restriction_usa", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_any_jpn", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_any_usa", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_corrosive_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_explosives_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_explosivesandflammable_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_flammable_usa", (34, 34), (34, 34)),
+        (
+            "shield-hgv-hazmat_flammablesolid_combustible_usa",
+            (34, 34),
+            (34, 34),
+        ),
+        ("shield-hgv-hazmat_gas_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_general", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_harmful_for_water", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_harmfulforwater_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_organic_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_other_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_permit_required", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_water", (30, 30), (30, 30)),
+        ("shield-hgv-height_restriction", (30, 30), (30, 30)),
+        ("shield-hgv-height_restriction_usa", (34, 34), (34, 34)),
+        ("shield-hgv-speed_limit", (30, 30), (30, 30)),
+        ("shield-hgv-width_restriction_usa", (34, 34), (34, 34)),
     ];
 
     for style in MapStyleKind::ALL {
@@ -3655,12 +3733,15 @@ async fn a_sheet_is_the_raster_its_index_addresses_at_the_requested_ratio() {
 /// [`a_published_footprint_reaches_past_the_plate_it_belongs_to`] — spread
 /// across the plates whose footprints this catalog reads and the plates between
 /// them, so an offset is a figure the widths before it have to produce rather
-/// than a restatement of one plate. Source: the `sprites.json` index the Maps
-/// asset endpoint publishes for a sheet.
+/// than a restatement of one plate. Both schemes' rows run on into the
+/// heavy-goods-vehicle restriction signs of the same row; the dark rows end on
+/// the sign whose own footprint this catalog reads NO figure for, so that
+/// offset is produced entirely by the widths listed before it. Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet.
 #[tokio::test]
 async fn the_second_rows_offsets_follow_each_sheets_own_plates() {
     let emulator = Emulator::new();
-    let light: [(&str, u32); 8] = [
+    let light: [(&str, u32); 16] = [
         ("shield-US-Hwy-3", 518),
         ("shield-US-state", 542),
         ("shield-UY", 567),
@@ -3669,8 +3750,16 @@ async fn the_second_rows_offsets_follow_each_sheets_own_plates() {
         ("shield-autostrade-2-3", 631),
         ("shield-ch:national", 791),
         ("shield-cy:national", 827),
+        ("shield-hgv-general_truck_restriction", 1028),
+        ("shield-hgv-general_truck_restriction_usa", 1058),
+        ("shield-hgv-hazmat_any_jpn", 1088),
+        ("shield-hgv-hazmat_any_usa", 1118),
+        ("shield-hgv-hazmat_corrosive_usa", 1148),
+        ("shield-hgv-hazmat_explosives_usa", 1182),
+        ("shield-hgv-hazmat_explosivesandflammable_usa", 1216),
+        ("shield-hgv-hazmat_flammable_usa", 1250),
     ];
-    let dark: [(&str, u32); 7] = [
+    let dark: [(&str, u32); 15] = [
         ("shield-US-Hwy-3", 520),
         ("shield-US-state", 546),
         ("shield-UY", 571),
@@ -3678,6 +3767,14 @@ async fn the_second_rows_offsets_follow_each_sheets_own_plates() {
         ("shield-ZM-roads", 612),
         ("shield-autostrade-4-5", 660),
         ("shield-blue-pentagon-long", 699),
+        ("shield-hgv-hazmat_flammable_usa", 1254),
+        ("shield-hgv-hazmat_flammablesolid_combustible_usa", 1288),
+        ("shield-hgv-hazmat_gas_usa", 1322),
+        ("shield-hgv-hazmat_general", 1356),
+        ("shield-hgv-hazmat_harmful_for_water", 1386),
+        ("shield-hgv-hazmat_harmfulforwater_usa", 1416),
+        ("shield-hgv-hazmat_organic_usa", 1450),
+        ("shield-hgv-hazmat_other_usa", 1484),
     ];
 
     for style in MapStyleKind::ALL {

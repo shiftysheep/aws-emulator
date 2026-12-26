@@ -15,9 +15,11 @@
 //! the value the scope already carries changes nothing. A delete answers `DELETING`, the clock
 //! owes `DELETED`, and both states are still read back and listed. A principal is admitted
 //! `ASSOCIATING` and becomes `ASSOCIATED` — or `FAILED`, with the reason, for an account the
-//! access mode keeps out — always carrying the Regions of its scope; a disassociation leaves
-//! it `DISASSOCIATING` and the clock then removes it, after which no listing or request
-//! reaches it. A request addressed at a scope or a principal this account does not hold is a
+//! access mode keeps out — always carrying the Regions of its scope; the REMOVAL of one is the
+//! single route of this API the front door can place on no action to authorize, so it is
+//! refused there with that layer's 403 and the principal stays admitted. A request addressed
+//! at a scope or a
+//! principal this account does not hold is a
 //! 404, one addressed at a scope in the wrong state a 409, and a value no scope can carry a
 //! 400 naming the member.
 //!
@@ -66,8 +68,16 @@ const FAILED: &str = "FAILED";
 const ASSOCIATING: &str = "ASSOCIATING";
 /// See [`ASSOCIATING`].
 const ASSOCIATED: &str = "ASSOCIATED";
-/// See [`ASSOCIATING`].
-const DISASSOCIATING: &str = "DISASSOCIATING";
+
+/// The front door's refusal of a request it can place on no action to authorize: the status,
+/// the one fixed sentence it states, and the LOWERCASE member that sentence travels under
+/// (`::service_common::front_door::UNAUTHORIZABLE_REQUEST_*`) — never this service's modelled
+/// `AccessDeniedException`, which spells its sentence under `Message`.
+const UNAUTHORIZABLE_REQUEST: (u16, &str, &str) = (
+    403,
+    "Unable to determine service/operation name to be authorized",
+    "message",
+);
 
 /// Regions of the published catalog this emulator knows AWS to have, which is what a network
 /// scope's Regions are judged against.
@@ -825,10 +835,15 @@ async fn a_principal_is_admitted_and_settles_as_the_access_mode_decides() {
     }
 }
 
-/// A disassociation leaves the principal `DISASSOCIATING`, the clock then removes it, and the
-/// account can be admitted again once it is gone.
+/// The removal of one principal is refused by the front door, so a scope keeps every account
+/// it admitted: the listing reports them in account-id order, the selector narrows it to the
+/// account it names, and a refused removal leaves the principal exactly where it was.
+///
+/// What the door answers, and that it answers it whatever the request names, is tabled in
+/// [`the_removal_of_a_principal_is_refused_by_the_front_door`]; this asserts what a refused
+/// removal COSTS the scope it was addressed at, which is nothing.
 #[tokio::test]
-async fn a_disassociated_principal_is_removed_and_can_be_admitted_again() {
+async fn an_admitted_principal_outlives_a_removal_the_front_door_refuses() {
     let emulator = Emulator::new();
     let created = create_ok(&emulator, "removal", "principals", ACCOUNTS, &[REGIONS[0]]).await;
     let id = scope_id("removal", &created);
@@ -870,92 +885,119 @@ async fn a_disassociated_principal_is_removed_and_can_be_admitted_again() {
         "the selector narrows the listing to the account it names, got {selected:?}"
     );
 
-    let (status, removing) = disassociate(&emulator, &id, OTHER_ACCOUNT).await;
-    assert_eq!(
-        status, 200,
-        "DisassociateNetworkScopePrincipal expected 200, got {status} with {removing}"
-    );
-    assert_eq!(
-        removing["State"],
-        json!(DISASSOCIATING),
-        "a disassociate answers the principal DISASSOCIATING, got {removing}"
-    );
-    // The repeat while the removal is in flight answers it unchanged.
-    let (status, again) = disassociate(&emulator, &id, OTHER_ACCOUNT).await;
-    assert_eq!(
-        status, 200,
-        "the repeated disassociate expected 200, got {status} with {again}"
-    );
-    assert_eq!(
-        again["State"],
-        json!(DISASSOCIATING),
-        "the repeat answers the principal unchanged, got {again}"
-    );
-
-    poll_until("the removal completes", || async {
-        principal_of(&emulator, "the removal", &id, OTHER_ACCOUNT)
-            .await
-            .is_none()
-    })
-    .await;
-    assert!(
-        principal_of(&emulator, "the other account", &id, THIRD_ACCOUNT)
-            .await
-            .is_some(),
-        "removing one principal leaves the others"
-    );
-    let (status, refused) = disassociate(&emulator, &id, OTHER_ACCOUNT).await;
-    assert_eq!(
-        status, 404,
-        "a removed principal is no longer found, got {status} with {refused}"
-    );
-
-    // "To associate a principal again, disassociate it and wait until
-    // ListNetworkScopePrincipals no longer returns it."
-    let (status, readmitted) = associate(&emulator, &id, OTHER_ACCOUNT).await;
-    assert_eq!(
-        status, 200,
-        "the removed account can be admitted again, got {status} with {readmitted}"
-    );
-    assert_eq!(
-        readmitted["State"],
-        json!(ASSOCIATING),
-        "the fresh association starts over, got {readmitted}"
-    );
-
-    // Admitting and removing one account after another leaves the scope holding only the
-    // principals a reader reports: a removed one is gone, so what the listing carries is what
-    // the per-scope quota bounds however many cycles a caller runs.
-    for index in 0..5 {
-        let account = format!("4000000000{index:02}");
-        let (status, admitted) = associate(&emulator, &id, &account).await;
-        assert_eq!(
-            status, 200,
-            "AssociateNetworkScopePrincipal({account}) expected 200, got {status} \
-             with {admitted}"
-        );
-        let (status, removing) = disassociate(&emulator, &id, &account).await;
-        assert_eq!(
-            status, 200,
-            "DisassociateNetworkScopePrincipal({account}) expected 200, got {status} \
-             with {removing}"
-        );
-        poll_until("the cycle's principal is removed", || async {
-            principal_of(&emulator, "the cycle", &id, &account)
+    // Each account settles to ASSOCIATED, and the removal the door refuses leaves it there:
+    // the call reaches no handler, so nothing about the principal changes.
+    let (expected_status, expected_message, member) = UNAUTHORIZABLE_REQUEST;
+    for principal in [OTHER_ACCOUNT, THIRD_ACCOUNT] {
+        poll_until("the association settles", || async {
+            principal_of(&emulator, "the association", &id, principal)
                 .await
-                .is_none()
+                .is_some_and(|held| held["State"] == json!(ASSOCIATED))
         })
         .await;
+
+        let (status, refused) = disassociate(&emulator, &id, principal).await;
+        assert_eq!(
+            status, expected_status,
+            "case {principal:?}: the removal is refused at the door, expected \
+             {expected_status}, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused,
+            json!({ member: expected_message }),
+            "case {principal:?}: the refusal states the layer's one sentence and nothing \
+             else, got {refused}"
+        );
     }
-    let held: Vec<Value> = principals_of(&emulator, "after the cycles", &id, "")
+
+    // Nothing the refused removals asked for ran: both accounts are still admitted, in the
+    // same order and in the same state.
+    let held: Vec<Value> = principals_of(&emulator, "after the refusals", &id, "")
         .await
         .iter()
-        .map(|held| held["Principal"].clone())
+        .map(|held| json!([held["Principal"].clone(), held["State"].clone()]))
         .collect();
     assert_eq!(
         held,
-        vec![json!(OTHER_ACCOUNT), json!(THIRD_ACCOUNT)],
-        "only the principals still admitted are held, got {held:?}"
+        vec![
+            json!([OTHER_ACCOUNT, ASSOCIATED]),
+            json!([THIRD_ACCOUNT, ASSOCIATED])
+        ],
+        "a refused removal leaves every principal admitted, got {held:?}"
+    );
+}
+
+/// RULE: a request the front door can place on no action to authorize is refused there, with
+/// that layer's own 403 and its one fixed sentence under the lowercase `message` member, before
+/// the operation the model names for it is dispatched and before any resource is resolved. The
+/// one route of this API the door places on no action is the removal of a single principal,
+/// `DELETE /network-scopes/{NetworkScopeId}/principals/{Principal}`.
+///
+/// The rows differ along everything the answer must NOT depend on: whether the scope exists,
+/// whether the principal is one the scope admits, and the form of the principal (an account
+/// id, a value no account id can be, a percent-encoded ARN). The counter-rows are the sibling
+/// routes beneath the same scope, which ARE bound: the listing and the associate, both
+/// answered by their operations.
+#[tokio::test]
+async fn the_removal_of_a_principal_is_refused_by_the_front_door() {
+    let emulator = Emulator::new();
+    let created = create_ok(&emulator, "the door", "principals", ACCOUNTS, &[REGIONS[0]]).await;
+    let stored = scope_id("the door", &created);
+    poll_state(&emulator, "the door", &stored, AVAILABLE).await;
+    let (status, admitted) = associate(&emulator, &stored, OTHER_ACCOUNT).await;
+    assert_eq!(
+        status, 200,
+        "AssociateNetworkScopePrincipal expected 200, got {status} with {admitted}"
+    );
+
+    let (expected_status, expected_message, member) = UNAUTHORIZABLE_REQUEST;
+    let absent = "network-scope-0123456789abcdef0".to_string();
+    for (case, scope, principal) in [
+        (
+            "a stored scope and an admitted principal",
+            &stored,
+            OTHER_ACCOUNT,
+        ),
+        (
+            "a stored scope and an account it never admitted",
+            &stored,
+            THIRD_ACCOUNT,
+        ),
+        ("a scope id that names nothing", &absent, OTHER_ACCOUNT),
+        ("a principal no account id can be", &stored, "not-an-account"),
+        (
+            "a percent-encoded ARN where the principal belongs",
+            &stored,
+            "arn%3Aaws%3Aiam%3A%3A210987654321%3Aroot",
+        ),
+    ] {
+        let (status, refused) = disassociate(&emulator, scope, principal).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected {expected_status}, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused,
+            json!({ member: expected_message }),
+            "case {case:?}: the refusal states the layer's one sentence and nothing else, \
+             got {refused}"
+        );
+    }
+
+    // The sibling routes beneath the same scope are bound and are served by their operations:
+    // the listing still reports the principal the refused removals addressed, and an account
+    // the scope already admits is still the operation's own conflict.
+    assert!(
+        principal_of(&emulator, "after the refusals", &stored, OTHER_ACCOUNT)
+            .await
+            .is_some(),
+        "the refused removals left the principal admitted"
+    );
+    let (status, repeat) = associate(&emulator, &stored, OTHER_ACCOUNT).await;
+    assert_eq!(
+        (status, error_code(&repeat)),
+        (409, "ConflictException"),
+        "the sibling associate is answered by its operation, got {status} with {repeat}"
     );
 }
 
@@ -1003,10 +1045,6 @@ async fn every_refusal_names_what_is_at_fault() {
         ),
         ("delete", delete(&emulator, absent).await),
         ("associate", associate(&emulator, absent, OTHER_ACCOUNT).await),
-        (
-            "disassociate",
-            disassociate(&emulator, absent, OTHER_ACCOUNT).await,
-        ),
         ("list principals", list_principals(&emulator, absent, "").await),
     ] {
         assert_eq!(
@@ -1115,11 +1153,13 @@ async fn every_refusal_names_what_is_at_fault() {
         "ConflictException",
         "expected ConflictException, got {refused}"
     );
-    // An account the scope never admitted is not found.
+    // An account the scope never admitted is refused on the one route the front door can place
+    // on no action to authorize, exactly as an admitted one is: the store is never consulted
+    // ([`the_removal_of_a_principal_is_refused_by_the_front_door`]).
     let (status, refused) = disassociate(&emulator, &id, THIRD_ACCOUNT).await;
     assert_eq!(
-        status, 404,
-        "an account the scope does not admit is not found, got {status} with {refused}"
+        status, UNAUTHORIZABLE_REQUEST.0,
+        "the removal route is refused at the door, got {status} with {refused}"
     );
 }
 

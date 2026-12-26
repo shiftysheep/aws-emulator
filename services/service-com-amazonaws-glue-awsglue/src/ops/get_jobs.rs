@@ -76,6 +76,14 @@ use super::types::*;
 /// request that names none.
 const MAX_PAGE_SIZE: i32 = 1_000;
 
+/// The scope this listing's continuation tokens are bound to: the set being paged is the
+/// job definitions of ONE Region, so a token minted while listing them resolves against
+/// nothing else ([`crate::state::listing_scope`]) — a job exists only in the Region it was
+/// created in, exactly as the name listing of the same definitions binds its own tokens.
+fn page_token_scope(operation: &str, region: &str) -> String {
+    crate::state::listing_scope(operation, &[region])
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -171,22 +179,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each job's own assessment, where the clock had already made one due, is
         // materialised before the page is read, so a listing reports the same definitions a
         // `GetJob` of the same instant does
-        // ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
-        store.begin_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
+        // ([`crate::state::JobEntry::settle_due_upgrade_analysis`]).
+        store.settle_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
         // Only THIS Region's jobs are reported: a Glue job exists only in the Region it
         // was created in. `jobs_in` hands them back in name order, so one page follows
         // another deterministically however the store happens to hash its keys — the same
         // order `ListJobs` walks, so the two listings agree name for name.
         let stored: Vec<&crate::state::JobEntry> = store.jobs_in(&region);
 
-        // The token is the name of the last definition of the previous page, so the page
-        // resumes at the first stored name strictly after it — which stays correct across
-        // jobs created or deleted between two calls, exactly as the name listing's token
-        // does. A token this service never issued is DELIBERATELY a position in that order
-        // rather than a refusal, for the same reason: the cursor is a key in the listing's
-        // own order, so every string names one.
+        // The token names the last definition of the previous page, so the page resumes at
+        // the first stored name strictly after it — which stays correct across jobs created
+        // or deleted between two calls, exactly as the name listing's token does. It is
+        // OPAQUE and bound to THIS Region's listing ([`crate::state::pagination`]), so a
+        // value this store did not mint for it — a forged cursor, one minted for another
+        // Region or by another process — names no position and is refused rather than
+        // resolved against a name that happens to sort somewhere.
+        let token_key = store.page_tokens.clone();
+        let token_scope = page_token_scope(Self::NAME, &region);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => stored.partition_point(|job| job.name.as_str() <= cursor),
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(GetJobsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                stored.partition_point(|job| job.name.as_str() <= cursor.as_str())
+            }
             None => 0,
         };
         // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose
@@ -198,7 +223,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is no index arithmetic to underflow on an empty page, and is absent once the page
         // reaches the end of the listing.
         let next_token = if end < stored.len() {
-            page.last().map(|job| job.name.clone())
+            page.last().map(|job| {
+                crate::state::encode_page_token(&token_key, &token_scope, &job.name)
+            })
         } else {
             None
         };

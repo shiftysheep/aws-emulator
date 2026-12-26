@@ -537,6 +537,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version ran rather than as this update leaves it.
         let superseded = application.detail();
 
+        // And, for a RUNNING application, the state the restart below captures: a change to a
+        // running application is applied by stopping its job and starting it again, and an
+        // application whose snapshots are enabled is restarted from the state it was running
+        // under, so that state is read off the application as it STILL STANDS — before any of
+        // the updates below are merged onto it (`crate::state::system_snapshot_of`, which
+        // answers `None` for an application no restart captures).
+        let captured_state = (status == crate::state::STATUS_RUNNING)
+            .then(|| crate::state::system_snapshot_of(application))
+            .flatten();
+
         // Every update is applied to a COPY of the stored application and the copy stored
         // only once all of them have landed, so an update that names an element the
         // application does not hold leaves the stored record exactly as it was rather
@@ -610,6 +620,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // on the operation's own record: `DescribeApplicationOperation` reports it as the
         // `ApplicationVersionChangeDetails` of this operation.
         store.record_version_change(&name, &operation_id);
+
+        // The restart a RUNNING application goes through is taken behind a SYSTEM snapshot of
+        // the state its job was running under, recorded against the operation that caused the
+        // restart (`crate::state::system_snapshots`). The state was captured before this
+        // update was merged, so the snapshot reports the version and the key that were in
+        // force then.
+        if let Some(captured_state) = captured_state {
+            store.begin_system_snapshot(captured_state, &operation_id, now);
+        }
 
         // Read the answer back out of the store, so what the caller receives is exactly
         // what a later DescribeApplication will report.

@@ -23,8 +23,8 @@ use service_com_amazonaws_mediaconnect_mediaconnect::state as mc;
 
 use crate::flow_lifecycle::{Emulator, REGION};
 use crate::router_input_restart::{
-    create_body, create_router_input, get_router_input, minted_configuration_rows,
-    past_transition_span, union, union_member,
+    create_body, create_router_input, get_router_input, make_owed_transitions_due,
+    minted_configuration_rows, union, union_member,
 };
 use crate::router_network_interfaces::{create_network_interface, public_configuration};
 use crate::router_output_lifecycle::delete_router_output;
@@ -339,7 +339,7 @@ async fn a_replayed_client_token_answers_the_router_input_as_the_clock_leaves_it
 
     // Row 2: replayed once the clock has settled the create. The replay must report what the
     // reader reports at the same instant, not the state the first create answered with.
-    tokio::time::sleep(past_transition_span()).await;
+    make_owed_transitions_due(&emulator);
     let (_, _, read_back) = get_router_input(&emulator, &arn).await;
     assert_eq!(
         reported(&read_back)["state"].as_str(),
@@ -365,10 +365,10 @@ async fn a_replayed_client_token_answers_the_router_input_as_the_clock_leaves_it
     let (status, _, deleted) = delete_router_input(&emulator, &arn).await;
     assert_eq!(
         (status, deleted["state"].as_str()),
-        (200, Some(mc::ROUTER_INPUT_STATE_DELETING)),
+        (202, Some(mc::ROUTER_INPUT_STATE_DELETING)),
         "case \"delete accepted\": the input is reported DELETING, got {deleted}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    make_owed_transitions_due(&emulator);
 
     let (status, code, replay) = create_router_input(&emulator, body).await;
     assert_eq!(
@@ -460,7 +460,7 @@ async fn a_replayed_client_token_answers_the_sibling_router_resources_as_of_the_
 
     let (status, _, deleted) = delete_router_output(&emulator, &output_arn).await;
     assert_eq!(
-        status, 200,
+        status, 202,
         "case \"router output delete accepted\": got {deleted}"
     );
     crate::router_input_restart::make_owed_transitions_due(&emulator);

@@ -12,7 +12,7 @@
 //!    application, a service slug for an Amazon Web Services managed one), and its
 //!    `DisplayData$IconUrl` is the address THIS emulator serves the icon of the
 //!    entry's own asset at
-//!    (`<the endpoint this emulator is published on>/applicationProviders/app-<asset id>/icons/default.png`),
+//!    (`<the endpoint this emulator is published on>/app-<asset id>/icons/default.png`),
 //!    reported for EVERY entry.
 //!    `DescribeApplicationProvider` and
 //!    `ListApplicationProviders` compose both through the same builder, so they agree
@@ -47,9 +47,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::application_provider_published_icons::{
-    assert_published_icon_address, at_icon_addresses,
-};
+use crate::application_provider_published_icons::assert_published_icon_address;
 use crate::application_providers::assert_display_data;
 use crate::ssoadmin_permission_sets::{call, error_code, router};
 
@@ -233,8 +231,7 @@ async fn every_provider_is_described_as_its_display_name_as_an_application() {
             .find(|entry| entry["ApplicationProviderArn"].as_str() == Some(arn.as_str()))
             .unwrap_or_else(|| panic!("case {case:?}: the enumeration must list {arn}"));
         assert_eq!(
-            at_icon_addresses(&entry["DisplayData"]),
-            at_icon_addresses(&body["DisplayData"]),
+            entry["DisplayData"], body["DisplayData"],
             "case {case:?}: the listed DisplayData must be the described one, got {} vs {}",
             entry["DisplayData"], body["DisplayData"]
         );
@@ -415,11 +412,9 @@ async fn a_refused_describe_reports_no_provider() {
 /// Reporting a provider is a READ: two describes report the identical structure, and the
 /// catalog a later caller enumerates is unchanged.
 ///
-/// Compared [`at_icon_addresses`], as every other comparison of two reads in this crate is:
-/// an entry's `IconUrl` is signed per read for a window that starts at that read, so the
-/// query it carries is one read's own and the ADDRESS is what the catalog decides. Comparing
-/// the signed window instead would make the outcome depend on whether the two reads fall in
-/// the same second, which is how fast the host runs rather than what the catalog holds.
+/// Compared value for value, `IconUrl` included: an entry's icon address is a plain, static
+/// address of that entry's own asset, so nothing in a read's answer is a fact of WHEN the read
+/// happened.
 #[tokio::test]
 async fn reporting_a_provider_changes_nothing() {
     let router = router();
@@ -430,28 +425,24 @@ async fn reporting_a_provider_changes_nothing() {
     assert_eq!(status, 200, "expected 200, got {status} {first}");
     let (status, second) = describe(&router, &arn).await;
     assert_eq!(status, 200, "expected 200, got {status} {second}");
-    // What the catalog decides is compared, which is the entry's members and the ADDRESS of its
-    // icon ([`at_icon_addresses`]): an icon URL is presigned for the caller who read it, so the
-    // window each read signs for itself is a fact of WHEN that read happened — two reads either
-    // side of a second carry different ones, and comparing those would read the verdict off how
-    // fast the host ran rather than off what the two reads reported. That the address is still
-    // presigned at all is asserted here, so the comparison below cannot pass on an unsigned one.
+    // The icon address carries no query string at all, so it cannot differ between two reads
+    // that fell in different seconds; it is asserted here so the comparison below cannot pass
+    // on an address a read signed for itself.
     assert!(
         first["DisplayData"]["IconUrl"]
             .as_str()
-            .is_some_and(|url| url.contains("X-Amz-Signature=")),
-        "the icon URL a provider reports is presigned, got {first}"
+            .is_some_and(|url| !url.contains('?')),
+        "the icon URL a provider reports carries no query string, got {first}"
     );
     assert_eq!(
-        at_icon_addresses(&first),
-        at_icon_addresses(&second),
+        first, second,
         "two describes of one provider must report the identical record, got {first} then \
          {second}"
     );
     let after = list_all(&router).await;
     assert_eq!(
-        at_icon_addresses(&json!(before)),
-        at_icon_addresses(&json!(after)),
+        json!(before),
+        json!(after),
         "a read must not change what a later caller sees"
     );
 }
@@ -491,8 +482,7 @@ async fn a_published_entry_is_enumerated_at_its_published_position_with_its_publ
             "case {case:?}: a published entry must be describable, got {status} {described}"
         );
         assert_eq!(
-            at_icon_addresses(&described["DisplayData"]),
-            at_icon_addresses(&entry["DisplayData"]),
+            described["DisplayData"], entry["DisplayData"],
             "case {case:?}: the described DisplayData must be the listed one, got {} vs {}",
             described["DisplayData"], entry["DisplayData"]
         );

@@ -556,6 +556,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
             crate::state::provisioner::codeconnections_resources::HOST_ARN_ATTRIBUTE
         }
+        // ...and a connection of that API's earlier endpoint by the ARN that endpoint minted, the
+        // `ConnectionArn` its own calls take.
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_ARN_ATTRIBUTE
+        }
         // An AWS Auto Scaling scaling plan, identified by the plan's ARN ("Ref returns the
         // scaling plan ARN") — built around the name the plan was created under, which is the
         // `ScalingPlanName` every call of that service on a plan takes. The type publishes no
@@ -833,6 +838,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // the lexicon's ARN — the handle that service reports one under — built around the
         // name it is stored by rather than minted by Amazon Polly.
         POLLY_LEXICON => "Id",
+        // Each of the four Amazon Transcribe CUSTOM-INPUT types is identified by the `Arn` its
+        // own type publishes, which is the resource's ARN — the handle that service's tagging
+        // calls take for one — built around the name the declaration states rather than minted
+        // by Amazon Transcribe.
+        other
+            if crate::state::provisioner::transcribe_resources::resource_of(other).is_some() =>
+        {
+            crate::state::provisioner::transcribe_resources::TRANSCRIBE_ARN_ATTRIBUTE
+        }
         // The types whose own service assigns an opaque id: an experiment template, a
         // GuardDuty detector and IP set, a hosted zone, a health check, a KMS key, an
         // Amazon MQ broker and either kind of Amazon MSK cluster.

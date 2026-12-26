@@ -276,6 +276,11 @@ fn force_state(
             // all (`ActionInvocation::raised_by`).
             stored.action_invocation =
                 crate::state::alarm_actions::ActionInvocation::raised_by(&stored.alarm, now, None);
+            // The state is the CALLER'S, so it rests on no measurement of the series: the alarm
+            // has decided nothing over the data behind it, and the first evaluation that
+            // re-asserts this state over a real datapoint is a decision of the alarm's own
+            // (`crate::state::StoredAlarm::decided_over_measurement_secs`).
+            stored.decided_over_measurement_secs = None;
         }
         // "When the updated state differs from the previous value, the action configured
         // for the appropriate state is invoked. For example, if your alarm is configured

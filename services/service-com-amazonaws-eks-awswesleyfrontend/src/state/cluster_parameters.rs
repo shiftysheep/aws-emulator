@@ -235,6 +235,41 @@ pub fn provider_must_be_one_of_message(member_path: &str, accepted: &[String]) -
     )
 }
 
+/// The control-plane egress routing modes Amazon EKS OFFERS a cluster, in the order
+/// `VpcConfigRequest$controlPlaneEgressMode` documents them.
+///
+/// The member's own documentation states these two and no other: "If the cluster is
+/// set to `AWS_MANAGED`, Amazon EKS manages the egress path from the control plane …
+/// If the cluster is set to `CUSTOMER_ROUTED`, you manage the egress path from the
+/// control plane in your VPC subnets … The default value is `AWS_MANAGED`". The enum
+/// behind it (`ControlPlaneEgressModeType`, read through
+/// [`crate::ops::types::CONTROL_PLANE_EGRESS_MODE_TYPE_VALUES`]) declares a third
+/// value the documentation describes nowhere, so the options a caller is OFFERED —
+/// which is what a refusal of this member states — are these.
+pub const CONTROL_PLANE_EGRESS_MODES_OFFERED: &[&str] = &["AWS_MANAGED", "CUSTOMER_ROUTED"];
+
+/// The sentence a `controlPlaneEgressMode` this API does not offer is refused with:
+/// fixed text around the rejected value, echoed from the request, and the modes it
+/// offers ([`CONTROL_PLANE_EGRESS_MODES_OFFERED`]) quoted and joined with "and".
+///
+/// This member's OWN sentence, which is neither of the two value-set wordings above:
+/// it ECHOES the value that was rejected and states the options as a prose list
+/// rather than as the enum's bracketed value set, so a client repairing the request
+/// reads the modes Amazon EKS actually serves. The echo is bounded like every other
+/// value this service reports back ([`super::MAX_ECHOED_VALUE`]), the value's length
+/// being the caller's own choice.
+pub fn invalid_control_plane_egress_mode_message(value: &str) -> String {
+    let offered: Vec<String> = CONTROL_PLANE_EGRESS_MODES_OFFERED
+        .iter()
+        .map(|mode| format!("\"{mode}\""))
+        .collect();
+    format!(
+        "Invalid controlPlaneEgressMode \"{}\" specified. Valid options are {}",
+        super::elided_value(value, super::MAX_ECHOED_VALUE),
+        offered.join(" and ")
+    )
+}
+
 /// The sentence the cluster-version support-status filter is refused with when it
 /// carries a value this API does not publish: fixed text plus the rejected value from
 /// the request.

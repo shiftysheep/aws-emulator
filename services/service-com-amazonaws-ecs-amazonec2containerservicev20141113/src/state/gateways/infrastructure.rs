@@ -555,6 +555,12 @@ async fn provision_gateway_alb<Eng: ::std::marker::Send + ::std::marker::Sync + 
             // HTTPS at port 443" — the one listener every gateway of this type runs.
             listener_port: GATEWAY_LISTENER_PORT,
             listener_protocol: GATEWAY_LISTENER_PROTOCOL.to_string(),
+            // A gateway of this service's one type manages host-based SHARED Application Load
+            // Balancers, which is the family that seam names for such a service.
+            lb_type: elb::SERVICE_MANAGED_LOAD_BALANCER_TYPE.to_string(),
+            // The listener routes by RULE — one per service behind the gateway — so a request
+            // matching none of them is answered by the listener itself rather than forwarded.
+            default_target_group_arn: None,
         },
         now,
     )

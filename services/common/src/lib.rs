@@ -438,12 +438,15 @@ pub mod chime_family;
 /// instance's identity is registered under, keyed by its ARN, written by Chime SDK
 /// Identity — which owns the identity — and read by Chime SDK Messaging, which reports
 /// every participant as an ARN and a name.
-pub mod chime_identity_names;
-/// The ACCOUNT-level phone number settings the Amazon Chime family shares: the default
+pub mod chime_identity_names;/// The ACCOUNT-level phone number settings the Amazon Chime family shares: the default
 /// outbound calling name, written and read through the two routes the legacy Amazon Chime
 /// endpoint and the Chime SDK Voice endpoint bind identically, so whichever of the two
 /// serves a call reads and writes the one account setting.
 pub mod chime_phone_number_settings;
+/// The ONE in-process Amazon Chime SDK Meetings client a service RESOLVING a caller-supplied
+/// meeting asks `GetMeeting` through, and the one reading of what that control plane answered
+/// about a meeting it holds none of.
+pub mod chime_sdk_meetings_client;
 /// The TAG directory the Amazon Chime SDK family shares: the tags of a Chime resource,
 /// keyed by its ARN, so whichever member serves one of the generic tagging routes reads
 /// and writes the same tags.
@@ -858,6 +861,11 @@ pub mod pattern_syntax_fault;
 /// line and column — for every service whose refusal carries its JSON parser's own
 /// diagnostic.
 pub mod json_parse_fault;
+/// The ONE application of a caller-stored JSON SCHEMA to a caller-supplied document — what
+/// the evaluation may resolve, how the document's shape is measured, and the wording of the
+/// violation report a refusal carries — for every service that gates a call on whether a
+/// document satisfies a schema another call stored.
+pub mod json_schema_check;
 /// The ONE spelling of a request member as an RFC 6901 JSON pointer, built from the
 /// dotted path the framework's constraint walk reports — for every service whose refusal
 /// addresses a failing input that way rather than by the dotted path.
@@ -1007,6 +1015,9 @@ pub mod invoking_service;
 /// The ONE construction of the in-process Amazon S3 client a service writing an object
 /// drives, so no two services configure that hop differently.
 pub mod s3_client;
+/// The permissions the LOG DELIVERY service needs on a destination bucket, written into that
+/// bucket's own policy by the service that accepts the destination.
+pub mod s3_log_delivery_grants;
 /// The WRITE a service POINTED AT an Amazon S3 location makes into it to establish it can store
 /// there: where the check object stands under the location's path, and what the store's answer to
 /// that write established.
@@ -1125,6 +1136,9 @@ pub mod node_guest_modules;
 /// The framing of a response that carries no content: a success whose modelled output has
 /// no member answers 204 with no body, not the empty JSON object a serializer renders.
 pub mod no_content_responses;
+/// The REST error document an OBJECT STORE answers a refused download with, for every service
+/// that hands a caller a presigned address to fetch an object from later.
+pub mod object_store_refusal;
 /// The ONE way a service tells a continuation token it ISSUED from one a caller built,
 /// for every paginated read whose `NextToken` carries the position inside it.
 pub mod page_tokens;
@@ -1291,10 +1305,19 @@ pub mod member_path;
 /// is in flight, read by the service that has to authorize that call and cannot read the
 /// caller's store.
 pub mod service_principal_calls;
+/// The AWS API calls an emulated service is making FROM INSIDE A VPC — written by the service
+/// that placed the run in that VPC, read by the service that has to authorize those calls and
+/// cannot see the network path they travelled.
+pub mod vpc_attributed_calls;
 /// The secrets whose ROTATION another Amazon Web Services service manages — recorded by the
 /// service that created and owns the secret, read by Secrets Manager, which cannot see that
 /// service's resources and so can only ask it for the rotation of a credential it manages.
 pub mod managed_secret_rotations;
+/// The resources of one service that ANOTHER service created and MANAGES — recorded by the
+/// managing service, read by the service that owns the resource, which cannot see that
+/// service's store and so could not otherwise tell a resource it manages from one a caller
+/// of its own created.
+pub mod service_managed_resources;
 pub mod shared_path;
 /// The ONE derivation of an OpenSSH Ed25519 key pair's PUBLIC half from its private seed,
 /// for every service that hands out, records or re-reads Ed25519 key material in the

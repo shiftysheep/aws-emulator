@@ -215,6 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_commit_id: input.commit_id.clone(),
             auth_strategy: input.auth_strategy.clone(),
             auth_token: input.auth_token.clone(),
+            // Stamped where the synchronization is applied, for the reason the pull's own
+            // coordinates carry none ([`crate::state::JobEntry::synchronize_source_control`]).
+            last_sync_timestamp: None,
         };
 
         let region = crate::state::request_region(ctx.parts());

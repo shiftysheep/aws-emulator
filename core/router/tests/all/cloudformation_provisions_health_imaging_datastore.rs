@@ -330,6 +330,29 @@ fn is_a_rendered_instant(rendered: &str) -> bool {
     rendered.contains('T') && rendered.ends_with('Z') && rendered.len() >= "2026-01-01T00:00:00Z".len()
 }
 
+/// How many fractional-second digits `rendered` carries: the width an attribute publishes an
+/// instant at.
+fn fraction_digits(rendered: &str) -> usize {
+    rendered
+        .rsplit_once('.')
+        .map_or(0, |(_, fraction)| fraction.trim_end_matches('Z').len())
+}
+
+/// How far the instant an attribute publishes may sit from the one that service reported and
+/// still be the same instant: one millisecond, the width the attribute is published at.
+const SAME_INSTANT: f64 = 0.001;
+
+/// The instant `rendered` names, in seconds since the epoch, or `None` for text that is no
+/// date-time at all.
+fn instant_seconds(rendered: &str) -> Option<f64> {
+    ::aws_smithy_types::DateTime::from_str(
+        rendered,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .ok()
+    .map(|instant| instant.as_secs_f64())
+}
+
 /// What one row expects of the data store its stack declares.
 struct Row {
     case: &'static str,
@@ -509,12 +532,34 @@ async fn a_deployed_stack_publishes_the_health_imaging_datastore_that_service_mi
             );
         }
         if let Some((created, updated)) = row.instant_outputs {
-            for key in [created, updated] {
+            for (key, member) in [(created, "createdAt"), (updated, "updatedAt")] {
                 let published = output(case, &body, key);
                 assert!(
                     is_a_rendered_instant(&published),
                     "case {case:?}: expected {key} to publish the instant that service recorded \
                      as date-time text, got {published:?}"
+                );
+                // The attribute publishes the instant at the MILLISECOND precision that
+                // service publishes it at, three digits and an empty fraction included, so a
+                // client comparing the published value with the one its own `GetDatastore`
+                // answers reads one instant spelled one way.
+                assert_eq!(
+                    fraction_digits(&published),
+                    3,
+                    "case {case:?}: expected {key} to publish three fractional-second digits, \
+                     got {published:?}"
+                );
+                // And it is the instant that service reported, not one recomputed here.
+                let reported_seconds = reported[member].as_f64().unwrap_or_else(|| {
+                    panic!("case {case:?}: GetDatastore reported no {member} in {reported}")
+                });
+                let published_seconds = instant_seconds(&published).unwrap_or_else(|| {
+                    panic!("case {case:?}: {key} published no date-time, got {published:?}")
+                });
+                assert!(
+                    (published_seconds - reported_seconds).abs() <= SAME_INSTANT,
+                    "case {case:?}: expected {key} to publish the {member} that service \
+                     reported ({reported_seconds}), got {published:?} ({published_seconds})"
                 );
             }
         }

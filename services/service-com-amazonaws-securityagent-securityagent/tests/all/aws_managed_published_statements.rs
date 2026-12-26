@@ -12,14 +12,12 @@
 //!
 //! * the statements whose published wording is on record are asserted WHOLE, byte for
 //!   byte, through both readers of a stored requirement and on two independent boots;
-//! * a statement whose record quotes the words it opens on but not everything after them is
-//!   asserted to OPEN on those published words, byte for byte, so the recorded part is
-//!   pinned without claiming a wording for the part that is not recorded, and the
-//!   obligations the record quotes out of the middle or the end of a
+//! * the obligations the record quotes out of the middle or the end of a
 //!   statement — its enumerations, its parenthetical examples, its framework vocabulary —
 //!   are asserted to appear in it word for word;
 //! * every other statement of those packs is asserted to carry its pack's published form,
-//!   so a statement swapped for prose of another voice fails here even though no recording
+//!   so a statement swapped for prose of another voice, or abridged below the shortest
+//!   statement its own pack is recorded publishing, fails here even though no recording
 //!   quotes it.
 //!
 //! The base pack is a row of its own in the last case: its rules are published as single
@@ -94,7 +92,7 @@ async fn batch_get_one(
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
 /// statement varies with, and along the subject the statement is written about — the
 /// workload, its components, its accounts or its architecture document.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 21] = [
+const RECORDED_STATEMENTS: [(&str, &str, &str); 24] = [
     (
         "srp-am-nist-csf",
         "continuous-workload-cybersecurity-risk-management",
@@ -364,20 +362,6 @@ const RECORDED_STATEMENTS: [(&str, &str, &str); 21] = [
          reducing the risk of deploying systems with security vulnerabilities or \
          misconfigurations.",
     ),
-];
-
-/// The published `description` of a managed requirement whose record quotes the words it
-/// OPENS on but not the whole of it: the pack, the requirement and that opening, word for
-/// word.
-///
-/// Source: the recorded `description` of each of these requirements on its step of the
-/// `securityagent-catalog-list-security-requirements` fixture, as the reports that filed the
-/// paraphrases quote it — each quotes where the statement opens and breaks off before its
-/// end. Like the whole statements above, every opening is fixed catalog content: no id,
-/// region, limit or timestamp from a request or from state. It is asserted as an opening
-/// rather than as one string because the record does not say what the statement says after
-/// it, and the rows span the two packs whose statements are quoted this way.
-const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 2] = [
     (
         "srp-am-nist-csf",
         "incident-response-recovery-communication-planning",
@@ -386,48 +370,39 @@ const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 2] = [
          external stakeholders (such as customers, regulators, partners, and supply chain \
          contacts), defining notification timelines and escalation paths, and establishing \
          approved channels and messaging templates for both incident response and recovery \
-         updates.",
+         updates. Timely, accurate communication during and after an incident is critical \
+         to meeting legal breach-notification obligations, enabling coordinated response, \
+         and preserving stakeholder trust. Failure to plan communication pathways in \
+         advance can result in delayed notifications, regulatory penalties, and \
+         reputational harm.",
     ),
     (
         "srp-am-pci-dss",
         "cde-network-segmentation-and-traffic-control",
         "The workload architecture should enforce strict network segmentation around the \
          cardholder data environment (CDE), implementing deny-by-default traffic controls \
-         for both inbound and outbound flows.",
+         for both inbound and outbound flows. Network security controls (such as \
+         firewalls, security groups, network ACLs, or equivalent mechanisms) should ensure \
+         that only explicitly authorized and necessary traffic is permitted to and from \
+         components that process or store cardholder data. Systems storing cardholder data \
+         should not be directly accessible from untrusted networks, and anti-spoofing \
+         measures should be in place to prevent forged source addresses from reaching \
+         trusted network segments.",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-threat-intelligence-integration",
+        "Architecture documents must specify how threat intelligence and security updates \
+         will be integrated into the workload's security posture through automated \
+         mechanisms. The design must identify threat intelligence sources and automated \
+         services that provide continuous updates on emerging threats, vulnerabilities, \
+         and attack patterns. The architecture must demonstrate how threat intelligence \
+         informs the workload's detection, prevention, and response capabilities. The \
+         design must show preference for automated threat intelligence integration that \
+         stays current with evolving threats without requiring manual threat feed \
+         management or constant manual updates.",
     ),
 ];
-
-/// RULE: where the record quotes the words a managed requirement's published statement opens
-/// on, the emulator reproduces them in place — the statement opens on the published words —
-/// so the catalog says what the requirement published rather than what a restatement of it
-/// is about.
-///
-/// The rows are every statement recorded that way, crossed with the two readers that project
-/// a stored requirement, because catalog content does not vary with the reader.
-#[tokio::test]
-async fn a_recorded_statement_opens_on_its_published_words() {
-    let router = emulator();
-
-    for (pack_id, name, opening) in RECORDED_STATEMENT_OPENINGS {
-        let case = format!("{pack_id} / {name}");
-        let summaries = list_all(&router, pack_id, &case).await;
-        let summary = summaries
-            .iter()
-            .find(|summary| member(summary, "name").as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
-        let record = batch_get_one(&router, pack_id, name, &case).await;
-
-        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
-            let description = member(payload, "description")
-                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
-            assert!(
-                description.starts_with(opening),
-                "case {case:?} through {reader}: expected the statement to open on the \
-                 published words {opening:?}, got {description:?}"
-            );
-        }
-    }
-}
 
 /// RULE: a managed requirement's `description` is the statement its pack publishes, word
 /// for word — the whole string is the content, so a shortened, re-voiced or extended
@@ -494,7 +469,10 @@ const PUBLISHED_STATEMENT_FORM: [(&str, &[&str], &[&str], bool); 4] = [
     ("srp-am-pci-dss", &[], &[" should "], false),
     (
         "srp-am-well-architected",
-        &["Architecture documents must define "],
+        &[
+            "Architecture documents must define ",
+            "Architecture documents must specify ",
+        ],
         &["the design must "],
         false,
     ),
@@ -516,6 +494,28 @@ fn sentences(statement: &str) -> usize {
             }
         })
         .count()
+}
+
+/// The shortest statement a pack is RECORDED publishing: the fewest sentences and the
+/// fewest characters any [`RECORDED_STATEMENTS`] entry of that pack is written in.
+///
+/// A statement shorter than that is an abridgement of the pack's published prose rather
+/// than a statement of it, so this is the floor every statement of the pack has to clear —
+/// derived from the record instead of chosen, and it rises on its own as more of the
+/// catalog's wording is recorded.
+fn recorded_floor(pack_id: &str) -> (usize, usize) {
+    RECORDED_STATEMENTS
+        .iter()
+        .filter(|(pack, _, _)| *pack == pack_id)
+        .fold(
+            (usize::MAX, usize::MAX),
+            |(fewest_sentences, fewest_bytes), (_, _, statement)| {
+                (
+                    fewest_sentences.min(sentences(statement)),
+                    fewest_bytes.min(statement.len()),
+                )
+            },
+        )
 }
 
 /// RULE: the statements of one managed pack are published in ONE voice — the voice its
@@ -566,11 +566,14 @@ async fn every_managed_statement_carries_its_packs_published_form() {
                 continue;
             }
 
+            let (fewest_sentences, fewest_bytes) = recorded_floor(pack_id);
             assert!(
-                count >= 2 && description.len() >= 200,
+                count >= fewest_sentences && description.len() >= fewest_bytes,
                 "case {case:?}: expected the requirement's published prose — what the \
-                 workload must do and what the design must demonstrate — got {count} \
-                 sentence(s) of {} characters: {description:?}",
+                 workload must do, the specifics it enumerates and what its absence costs \
+                 — at least the {fewest_sentences} sentence(s) and {fewest_bytes} \
+                 characters of the shortest statement this pack is recorded publishing, \
+                 got {count} sentence(s) of {} characters: {description:?}",
                 description.len()
             );
             assert!(
@@ -604,9 +607,8 @@ async fn every_managed_statement_carries_its_packs_published_form() {
 /// content: none of it comes from a request or from state.
 ///
 /// These rows are what a paraphrase loses even when it keeps the statement's opening and
-/// its voice, so they are asserted separately from the whole statements above: they hold
-/// both for a statement whose whole wording is on record and for one whose record quotes
-/// only its edges, and they span the three framework packs.
+/// its voice, so they are asserted separately from the whole statements above, and they span
+/// the three framework packs.
 const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 7] = [
     (
         "srp-am-nist-csf",

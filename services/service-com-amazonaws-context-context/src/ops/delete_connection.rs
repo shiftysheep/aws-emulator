@@ -138,7 +138,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteConnection";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_CONNECTION_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_CONNECTION_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 204u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,

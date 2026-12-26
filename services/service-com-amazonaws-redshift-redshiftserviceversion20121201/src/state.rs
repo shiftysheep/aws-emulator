@@ -97,6 +97,8 @@ pub mod identity_center;
 
 /// The store's own operations, on the state struct this module declares.
 mod store;
+/// WHO waits out the span a resource this service is still bringing up takes.
+mod provisioning;
 /// The clock the due instants this store records, and the transitions it
 /// materialises, are measured against.
 mod clock;
@@ -182,6 +184,8 @@ pub use usage_limits::*;
 
 pub use cluster_metrics::*;
 
+pub use provisioning::*;
+
 pub use admin_password::*;
 pub use caller_identity::*;
 pub use clock::*;
@@ -210,67 +214,6 @@ pub use snapshot_backups::*;
 pub use snapshot_schedules::*;
 pub use tags::*;
 pub use time_intervals::*;
-
-/// How long after the call that starts it a provisioning transition falls due:
-/// a cluster or a snapshot reported `creating` becomes `available` this long
-/// after the `CreateCluster` / `CreateClusterSnapshot` / `DeleteCluster` call
-/// that minted it.
-///
-/// The span is the emulator's own choice — AWS documents no provisioning
-/// duration, which takes minutes there — and the one this emulator compresses
-/// every provisioning transition into: long enough that a client of the SERVED
-/// emulator READS the transient status, short enough that the same client's poll
-/// loop converges in a few rounds. A window the next request out-waits is
-/// indistinguishable from none at all — every read then finds the work already
-/// done, every gate keyed on the in-flight state passes, and a client cannot
-/// exercise its own wait path — so this one outlasts the round trip of the calls
-/// a client makes straight after the announcing one, whether they are made over
-/// the wire or inside this process. That is what keeps the state gates Amazon
-/// Redshift raises from the in-flight states (`PauseCluster` against a cluster
-/// that is still coming up, a second namespace call while a registration
-/// applies, `ModifyClusterDbRevision` against a cluster a resize is rebuilding,
-/// `DeleteIntegration` against an integration its warehouse has not finished
-/// taking) reachable rather than dead code, and a zero-ETL integration a delete
-/// accepted readable in `deleting` while the delete drains.
-///
-/// Every call that REPORTS on the record materialises what the clock owes it by
-/// then ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`]) —
-/// the one write a report may make, because it was due whether or not anybody
-/// called — so a client that polls a read converges on the settled status
-/// without any other call having to be made.
-///
-/// It is never zero, and it is three seconds: short enough for a client's poll
-/// loop, and far longer than the calls a client makes inside the window take.
-///
-/// BOTH sides of every transition stay observable without waiting for the span,
-/// because the clock it is measured against can be STOPPED
-/// (`::service_common::clock::stop`) and ADVANCED
-/// (`::service_common::clock::advance`): a stopped clock stands where the
-/// announcing call read it, which is before the due instant, so the transient
-/// status and the state gates that go with it stay reported for as long as the
-/// clock stands still — however long the host takes over the calls inside the
-/// window — and one advance by this span crosses it. The due instant is stored
-/// and nothing ever sleeps for it.
-pub const PROVISIONING_SPAN: Duration = Duration::from_secs(3);
-
-/// How long after the call that asks for it an IN-PLACE configuration change
-/// falls due: a cluster reported `modifying` because its IAM role set changed
-/// becomes `available` again, and each association leaves `adding` / `removing`,
-/// this long after the `ModifyClusterIamRoles` call that asked for it.
-///
-/// The same span as [`PROVISIONING_SPAN`], and for the same reason: Amazon
-/// Redshift documents neither duration, and both are long enough for a client
-/// reconciling a cluster's roles — attach one, read the association, see it
-/// `adding`, poll until it is `in-sync`, repeat per role — to observe the
-/// in-flight side on the read it takes next, and short enough for that poll loop
-/// to converge in a few rounds.
-///
-/// Named apart from [`PROVISIONING_SPAN`] because it is a different transition:
-/// the transient `modifying` status and the transient `ApplyStatus` are reported
-/// by the call that asked for the change, which is where a client reads them,
-/// and are held open for as long as the emulator's clock stands still. The due
-/// instant is stored and nothing ever sleeps for it.
-pub const IAM_ROLE_APPLY_SPAN: Duration = PROVISIONING_SPAN;
 
 /// The default `DBName` when `CreateCluster` does not carry one.
 ///

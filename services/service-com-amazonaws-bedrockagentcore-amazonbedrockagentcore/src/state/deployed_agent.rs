@@ -26,7 +26,7 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::
     self as package, PackageModule, ReadBudget,
 };
 
-use control_plane::ops::types::{AgentRuntimeArtifact, Code, S3Location};
+use control_plane::ops::types::{AgentRuntimeArtifact, Code, FilesystemConfiguration, S3Location};
 
 /// Why the deployment an invocation addresses cannot be run, with the sentence it is refused
 /// with. Which modelled error carries the sentence is the operation's own choice.
@@ -60,6 +60,38 @@ pub struct DeployedAgent {
     pub entry_point: Vec<String>,
     /// The environment the deployed code runs with, as the runtime version configures it.
     pub environment: BTreeMap<String, String>,
+    /// The `capacityProviderId` of the capacity provider this version runs its sessions on
+    /// (`AgentRuntimeVersion$capacityProviderConfiguration`), or `None` for a version that
+    /// runs on the compute AgentCore manages without one — which is what decides whether an
+    /// invocation provisions a session's own managed instance
+    /// ([`super::provision_capacity_provider_session`]).
+    pub capacity_provider_id: Option<String>,
+    /// Where the filesystems this version is configured with are MOUNTED, in the order the
+    /// deployment lists them: each `FilesystemConfiguration`'s own `mountPath`, whichever
+    /// member of that union carries it (source: smithy_query query="shape"
+    /// shape="FilesystemConfiguration" on the control plane's model, members
+    /// sessionStorage | s3FilesAccessPoint | efsAccessPoint | capacityProviderVolume |
+    /// s3BucketMount).
+    ///
+    /// A configured filesystem is part of the runtime's own filesystem, so these directories
+    /// are there for anything running in it whether or not a call has written under them yet.
+    pub mount_paths: Vec<String>,
+}
+
+/// Where every filesystem `version` is configured with is mounted.
+fn configured_mount_paths(version: &control_plane::state::AgentRuntimeVersionRecord) -> Vec<String> {
+    version
+        .filesystem_configurations
+        .iter()
+        .map(|configuration| match configuration {
+            FilesystemConfiguration::sessionStorage(storage) => storage.mount_path.clone(),
+            FilesystemConfiguration::s3FilesAccessPoint(s3_files) => s3_files.mount_path.clone(),
+            FilesystemConfiguration::efsAccessPoint(efs) => efs.mount_path.clone(),
+            FilesystemConfiguration::capacityProviderVolume(volume) => volume.mount_path.clone(),
+            FilesystemConfiguration::s3BucketMount(bucket) => bucket.mount_path.clone(),
+        })
+        .filter(|path| !path.is_empty())
+        .collect()
 }
 
 /// The deployment the endpoint `endpoint_name` of `agent_runtime_id` serves at `now`.
@@ -109,6 +141,8 @@ pub fn deployed_agent<Eng: Send + Sync + 'static>(
                 runtime: configuration.runtime.clone(),
                 entry_point: configuration.entry_point.clone(),
                 environment: version.environment_variables.clone(),
+                capacity_provider_id: version.capacity_provider_id().map(str::to_string),
+                mount_paths: configured_mount_paths(version),
             })
         }
         AgentRuntimeArtifact::containerConfiguration(configuration) => {

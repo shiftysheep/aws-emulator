@@ -851,7 +851,11 @@ async fn only_a_scheduled_service_software_update_can_be_cancelled() {
 }
 
 /// `POST /2021-01-01/opensearch/serviceSoftwareUpdate/cancel`.
-async fn cancel(emulator: &Emulator, name: &str) -> Answer {
+///
+/// Visible to the crate's other suites because this is the ONE wrapper for that call:
+/// [`super::service_software_update_window`] reaches it rather than writing a second
+/// copy.
+pub(crate) async fn cancel(emulator: &Emulator, name: &str) -> Answer {
     emulator
         .call(
             "POST",

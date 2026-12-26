@@ -330,12 +330,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // clients of the definition's environment, so that configuration has to be deployed
         // THERE: a definition whose configuration profile nothing ever deployed into its
         // environment — a profile deployed only into a sibling environment of the same
-        // application included — has no audience to split, so the start conflicts with the
-        // state those records are in and no run number is issued.
+        // application included — has no audience to split, so no run number is issued.
+        //
+        // The refusal is the BAD REQUEST pair: nothing in flight has to settle for this
+        // start to be served, so there is nothing for a retry of the same request to wait
+        // for — a deployment the caller has yet to make is what the sentence
+        // [`crate::state::undelivered_configuration`] states asks for.
         if let Some(message) = crate::state::undelivered_configuration(application, definition) {
-            return Err(StartExperimentRunErrorModeled::ConflictException(
-                ConflictException {
+            return Err(StartExperimentRunErrorModeled::BadRequestException(
+                BadRequestException {
                     message: Some(message),
+                    reason: None,
+                    details: None,
                 },
             )
             .into());

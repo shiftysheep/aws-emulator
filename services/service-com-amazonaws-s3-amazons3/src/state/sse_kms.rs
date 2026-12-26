@@ -678,12 +678,57 @@ fn unusable(key: &kms_store::Cmk) -> Relay {
 
 /// The relay for a reference this endpoint holds no key for, worded by KMS for the form the
 /// reference took.
+///
+/// One form is worded by the relay itself: a KEY ARN whose key-id segment names no key id KMS
+/// ever issued ([`unusable_key_id`]). Recorded behaviour of this surface is that S3 reports
+/// that id — the segment, alone, with nothing of the ARN around it
+/// ([`invalid_key_id_message`]); a segment that IS a key id names a key this endpoint could
+/// have held, so there the refusal is KMS's own sentence naming the key ARN it would have had
+/// ([`kms_store::key_not_found_message`], which also words every reference that is no key ARN).
 fn not_found(region: &str, reference: &str) -> Relay {
     Relay {
         code: KMS_NOT_FOUND_CODE,
         status: KMS_NOT_FOUND_STATUS,
-        message: kms_store::key_not_found_message(region, reference),
+        message: match unusable_key_id(reference) {
+            Some(key_id) => invalid_key_id_message(key_id),
+            None => kms_store::key_not_found_message(region, reference),
+        },
     }
+}
+
+/// The key-id segment of `reference` when `reference` is a KEY ARN carrying a segment that is
+/// no key id KMS ever issued, and `None` for every other reference.
+///
+/// A key ARN addresses one key by the id after its `key/` resource prefix
+/// ([`kms_store::names_a_key_arn`] is what reads a reference as one), and the FORM of an issued
+/// id is the tree's one statement of it ([`::service_common::kms_key::names_a_key_id`]) — so a
+/// segment outside that form names no key KMS ever held, whatever endpoint it is asked of. That
+/// is what tells the two sentences of a failed lookup apart ([`not_found`]), and the segment is
+/// read off the ARN through the tree's one ARN parse ([`::service_common::arn::parse`]), so
+/// this reading cannot disagree with any other about which field of an ARN carries the
+/// resource.
+fn unusable_key_id(reference: &str) -> Option<&str> {
+    if !kms_store::names_a_key_arn(reference) {
+        return None;
+    }
+    let resource = ::service_common::arn::parse(reference)?.resource;
+    let key_id = resource.strip_prefix(KEY_ARN_RESOURCE_PREFIX)?;
+    (!::service_common::kms_key::names_a_key_id(key_id)).then_some(key_id)
+}
+
+/// The resource prefix a KMS KEY ARN addresses its key by: `arn:<partition>:kms:<region>:
+/// <account>:key/<key id>`.
+const KEY_ARN_RESOURCE_PREFIX: &str = "key/";
+
+/// The `<Message>` this relay carries for a key ARN whose key-id segment is no key id KMS ever
+/// issued ([`unusable_key_id`]): fixed text naming the KEY ID that segment carried and nothing
+/// else — not the ARN it was written in, and not the Region or the account that ARN names.
+///
+/// Recorded behaviour of this surface: the refusal is raised inside KMS and relayed under its
+/// exception's name ([`KMS_NOT_FOUND_CODE`]), and what it names is the identifier of the key,
+/// which is the part of the reference the caller has to replace.
+fn invalid_key_id_message(key_id: &str) -> String {
+    format!("Invalid keyId {key_id}")
 }
 
 /// Why KMS mints no data key under `key` whatever its key state and whoever asks — it is the

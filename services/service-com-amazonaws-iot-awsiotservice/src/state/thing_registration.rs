@@ -284,6 +284,10 @@ pub struct ProvisioningTemplate {
     /// The `Properties` of the template's thing resource, with their `Ref`s unsubstituted:
     /// the same properties serve every line of the file.
     thing_properties: Map<String, Value>,
+    /// The LOGICAL NAME that thing resource is declared under, which is the key the ARN it
+    /// generates is reported under (`RegisterThing$resourceArns`, and the per-line rows of a
+    /// bulk task's `RESULTS` report).
+    thing_resource_name: String,
     /// `DeviceConfiguration`: what a provisioned device is told about itself, with its `Ref`s
     /// unsubstituted — the section the fleet-provisioning exchange answers a device with
     /// ([`super::mqtt_provisioning`]), empty for a template that declares none.
@@ -314,20 +318,58 @@ impl ProvisioningTemplate {
         let Some(resources) = template.get(RESOURCES_MEMBER).and_then(Value::as_object) else {
             return Err(TemplateRejection::NoResources);
         };
-        let thing_properties = resources
-            .values()
-            .filter(|resource| {
+        let (thing_resource_name, thing_properties) = resources
+            .iter()
+            .filter(|(_, resource)| {
                 resource.get(TYPE_MEMBER).and_then(Value::as_str) == Some(THING_RESOURCE_TYPE)
             })
-            .find_map(|resource| resource.get(PROPERTIES_MEMBER).and_then(Value::as_object))
-            .ok_or(TemplateRejection::NoThingResource)?
-            .clone();
+            .find_map(|(logical_id, resource)| {
+                resource
+                    .get(PROPERTIES_MEMBER)
+                    .and_then(Value::as_object)
+                    .map(|properties| (logical_id.clone(), properties.clone()))
+            })
+            .ok_or(TemplateRejection::NoThingResource)?;
         Ok(Self {
             defaults,
             mappings,
             thing_properties,
+            thing_resource_name,
             device_configuration,
         })
+    }
+
+    /// WHY one line of an input file provisions no thing, for a line whose parameter values
+    /// this template's thing resource cannot be rendered from.
+    ///
+    /// A reference the template uses that the line gives no value for — and the template
+    /// declares no `Default` for — is a fault about the REFERENCE, so it is stated in the
+    /// sentence this service already words that fault in
+    /// ([`super::thing_provisioning::unresolvable_reference_message`]), with the reference
+    /// written as the template states it: the bulk path and the single-device path tell a
+    /// caller the same thing about the same template. Anything else the rendering could not
+    /// carry out is stated as the line provisioning no thing
+    /// ([`UNPROVISIONABLE_LINE_MESSAGE`]).
+    #[must_use]
+    pub fn unprovisionable_line_message(&self, parameters: &Map<String, Value>) -> String {
+        let substitutions = self.substitutions(parameters);
+        match self
+            .thing_properties
+            .values()
+            .find_map(|property| unresolved_reference(property, &substitutions))
+        {
+            Some(parameter) => {
+                super::thing_provisioning::unresolvable_reference_message(parameter)
+            }
+            None => UNPROVISIONABLE_LINE_MESSAGE.to_string(),
+        }
+    }
+
+    /// The LOGICAL NAME the template declares its thing resource under: the key a reader of
+    /// what a provisioning generated finds that thing's ARN under.
+    #[must_use]
+    pub fn thing_resource_name(&self) -> &str {
+        &self.thing_resource_name
     }
 
     /// The template's `DeviceConfiguration` section, with its `Ref`s unsubstituted: an empty
@@ -364,6 +406,7 @@ impl ProvisioningTemplate {
         };
         Some(ProvisionedThing {
             thing_name,
+            resource_name: self.thing_resource_name.clone(),
             configuration: ThingConfiguration {
                 thing_type_name,
                 attributes: self.rendered_attributes(&substitutions, &mut line)?,
@@ -711,6 +754,11 @@ fn scalar_text(value: &Value) -> Option<String> {
 pub struct ProvisionedThing {
     /// The name the thing is registered under — the registry's key.
     pub thing_name: String,
+    /// The LOGICAL NAME the template declares its thing resource under
+    /// ([`ProvisioningTemplate::thing_resource_name`]): the key the ARN of the resource a
+    /// provisioning generated is reported under, the way the single-device path reports it
+    /// (`RegisterThing$resourceArns`, "ARNs for the generated resources").
+    pub resource_name: String,
     /// Everything about the thing that is not its name, in the form the registry keeps and
     /// compares it ([`ThingConfiguration`]).
     pub configuration: ThingConfiguration,
@@ -728,6 +776,13 @@ pub struct LineReport {
     /// Which line of the input file this is about, counted from 1 as a reader of the file
     /// counts its lines — blank ones included, so the number addresses the line itself.
     pub line_number: usize,
+    /// The BYTE OFFSET the line ENDS at in the input file: every byte of the file up to and
+    /// including this line's own terminator, which is the byte the NEXT line begins at.
+    ///
+    /// It is what maps a row of a report back to the line's POSITION in the file rather than
+    /// to its place in the order the lines were read, which is what a consumer locating the
+    /// record in a large input needs beside the number.
+    pub offset: usize,
     /// The thing the line provisioned ([`RegisteredLine`]), or the reason it provisioned none.
     pub provisioned: Result<RegisteredLine, String>,
 }
@@ -742,6 +797,9 @@ pub struct LineReport {
 pub struct RegisteredLine {
     /// The name the thing is registered under — the registry's key.
     pub thing_name: String,
+    /// The logical name the template declares the thing resource under
+    /// ([`ProvisionedThing::resource_name`]): the key the ARN below is reported under.
+    pub resource_name: String,
     /// `arn:aws:iot:<region>:<account>:thing/<thingName>`, as the registry recorded it
     /// ([`crate::state::thing_arn`]).
     pub thing_arn: String,
@@ -797,45 +855,61 @@ pub fn planned_things(
     };
     // A newline delimited JSON file: every line is one device, and a blank line is no
     // device at all (a trailing newline ends the last line rather than starting an empty
-    // one).
-    let lines: Vec<(usize, &str)> = text
-        .lines()
+    // one). Each line is taken WITH its terminator, so the byte OFFSET every line ENDS at is
+    // counted as the file is read: a row of the task's report attributes its outcome to the
+    // line's position in the input as well as to its number ([`PlannedLine::offset`]).
+    let mut offset = 0usize;
+    let lines: Vec<(usize, usize, &str)> = text
+        .split_inclusive('\n')
         // ENUMERATED before the blank ones are dropped, so a row of the task's report names
         // the line of the FILE it is about ([`PlannedLine::line_number`]).
         .enumerate()
-        .map(|(index, line)| (index + 1, line))
-        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, raw)| {
+            offset += raw.len();
+            (
+                index + 1,
+                offset,
+                raw.trim_end_matches('\n').trim_end_matches('\r'),
+            )
+        })
+        .filter(|(_, _, line)| !line.trim().is_empty())
         .collect();
     if lines.len() > MAX_INPUT_FILE_LINES {
         return Err(RegistrationOutcome::unperformed(too_many_lines_message()));
     }
     Ok(lines
         .into_iter()
-        .map(|(line_number, line)| PlannedLine {
+        .map(|(line_number, offset, line)| PlannedLine {
             line_number,
+            offset,
             thing: planned_thing(template, line),
         })
         .collect())
 }
 
-/// One line of the input file, and the thing it provisions: `None` for a line that provisions
-/// nothing, which the task counts as a failure and reports as one rather than refusing.
+/// One line of the input file, and the thing it provisions: the REASON it provisions none for
+/// a line that describes no thing, which the task counts as a failure and reports as one
+/// rather than refusing.
 #[derive(Debug, Clone)]
 pub struct PlannedLine {
     /// Which line of the input file this is, counted from 1 — see [`LineReport::line_number`].
     pub line_number: usize,
-    /// The thing the line provisions, or `None` when it describes none.
-    pub thing: Option<ProvisionedThing>,
+    /// The BYTE OFFSET this line ENDS at in the input file — see [`LineReport::offset`].
+    pub offset: usize,
+    /// The thing the line provisions, or WHY it describes none.
+    pub thing: Result<ProvisionedThing, String>,
 }
 
-/// The thing the one line `line` provisions, or `None` when it provisions none.
-fn planned_thing(template: &ProvisioningTemplate, line: &str) -> Option<ProvisionedThing> {
+/// The thing the one line `line` provisions, or why it provisions none.
+fn planned_thing(template: &ProvisioningTemplate, line: &str) -> Result<ProvisionedThing, String> {
     // "Each line contains the parameter values to provision one device": a line that is not
     // a JSON object of parameter values provisions nothing.
     let Ok(Value::Object(parameters)) = ::serde_json::from_str::<Value>(line) else {
-        return None;
+        return Err(UNPROVISIONABLE_LINE_MESSAGE.to_string());
     };
-    template.provisioned_thing(&parameters)
+    template
+        .provisioned_thing(&parameters)
+        .ok_or_else(|| template.unprovisionable_line_message(&parameters))
 }
 
 /// Register the things the file's lines planned, and answer what the run amounted to.
@@ -862,14 +936,18 @@ pub fn register_planned(
         // sentence below where the line described no thing to write at all — which is what
         // the task's `ERRORS` report states for that line.
         let provisioned = match line.thing {
-            None => Err(UNPROVISIONABLE_LINE_MESSAGE.to_string()),
-            Some(thing) => store
-                .register_thing(region, thing.thing_name, thing.configuration)
-                .map(|registered| RegisteredLine {
-                    thing_name: registered.thing_name,
-                    thing_arn: registered.thing_arn,
-                })
-                .map_err(|refusal| refusal.message()),
+            Err(reason) => Err(reason),
+            Ok(thing) => {
+                let resource_name = thing.resource_name.clone();
+                store
+                    .register_thing(region, thing.thing_name, thing.configuration)
+                    .map(|registered| RegisteredLine {
+                        thing_name: registered.thing_name,
+                        resource_name,
+                        thing_arn: registered.thing_arn,
+                    })
+                    .map_err(|refusal| refusal.message())
+            }
         };
         if provisioned.is_ok() {
             outcome.success_count += 1;
@@ -878,6 +956,7 @@ pub fn register_planned(
         }
         outcome.lines.push(LineReport {
             line_number: line.line_number,
+            offset: line.offset,
             provisioned,
         });
     }
@@ -1684,8 +1763,10 @@ mod tests {
 
         let planned = vec![PlannedLine {
             line_number: 1,
-            thing: Some(ProvisionedThing {
+            offset: 49,
+            thing: Ok(ProvisionedThing {
                 thing_name: "past-the-ceiling".to_string(),
+                resource_name: "device".to_string(),
                 configuration: ThingConfiguration::default(),
             }),
         }];

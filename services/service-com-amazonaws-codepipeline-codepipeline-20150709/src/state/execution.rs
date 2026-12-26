@@ -553,16 +553,18 @@ pub struct StageRun {
     pub status: Option<String>,
     /// When this execution's ENTRY into the stage becomes due.
     ///
-    /// CROSSING a stage boundary is a clock-owed step, a span long like every other one
-    /// ([`ACTION_STEP`]), whether or not anything held the execution there: an execution
-    /// the pipeline has just admitted, and one that has just finished the stage before
-    /// this, is AT this stage's inbound boundary until the instant recorded here, and only
-    /// then inside the stage. A boundary that does hold it — the turn of a stage another
-    /// execution holds, a disabled transition, a gate a caller overrode — records a fresh
-    /// instant for every step it stays held, so the stage keeps reporting the run that
-    /// just left it until the next execution really enters. `None` is a boundary this
-    /// execution has not reached yet ([`plan_stage_at`]); the first step that reaches it
-    /// records the instant its crossing falls due.
+    /// CROSSING from one stage of the plan to the NEXT is a clock-owed step, a span long
+    /// like every other one ([`ACTION_STEP`]), whether or not anything held the execution
+    /// there: an execution that has just finished the stage before this is AT this stage's
+    /// inbound boundary until the instant recorded here, and only then inside the stage.
+    /// The stage an execution is ADMITTED into is not crossed into but STARTED in, so it is
+    /// entered at the instant the pipeline admits the execution. A boundary that holds the
+    /// execution out — the turn of a stage another execution holds, a disabled transition,
+    /// a gate a caller overrode — records a fresh instant for every step it stays held, so
+    /// the stage keeps reporting the run that just left it until the next execution really
+    /// enters. `None` is a boundary this execution has not reached yet
+    /// ([`plan_stage_at`]); the first step that reaches it records the instant its entry
+    /// falls due.
     pub entry_due: Option<SystemTime>,
     /// This stage's actions, in declaration order.
     pub actions: Vec<ActionRun>,
@@ -728,16 +730,17 @@ pub fn plan_stage(
 /// One declared stage, as the engine will run it.
 ///
 /// Every stage of the plan starts with no entry instant recorded: the boundary has not
-/// been reached yet. The step that reaches it records when its crossing falls due
-/// (`StageRun::entry_due`), so an execution is AT a stage's inbound boundary for a span
-/// before it is inside the stage — the run the pipeline has just admitted included, and a
-/// boundary that really holds the execution out (a stage another execution is running, a
-/// disabled transition, a gate a caller overrode) records a fresh instant for as long as
-/// it stays held.
+/// been reached yet. The step that reaches it records when its entry falls due
+/// (`StageRun::entry_due`), so an execution that finished the stage before this one is AT
+/// the next stage's inbound boundary for a span before it is inside it, while the stage the
+/// pipeline ADMITS the execution into is entered at once — the call that started the
+/// execution is what puts it in that stage. A boundary that really holds the execution out
+/// (a stage another execution is running, a disabled transition, a gate a caller overrode)
+/// records a fresh instant for as long as it stays held.
 ///
 /// A run that has not entered a stage is WAITING at its boundary, whatever keeps it there
-/// — another execution's turn, a disabled transition, or only the span the crossing takes
-/// — which is what `Superseded` is for: a start that catches up with a run at a boundary it
+/// — another execution's turn, a disabled transition, or only the span a crossing takes —
+/// which is what `Superseded` is for: a start that catches up with a run at a boundary it
 /// has not crossed takes that stage instead of queueing behind it, because a run that is
 /// not inside a stage holds it against nobody (`super::driver`).
 fn plan_stage_at(
@@ -891,20 +894,25 @@ pub fn stage_states(
     // One pass over the executions, newest first, builds both indexes: the newest
     // execution that ENTERED each stage, and the non-terminal ones still waiting to enter
     // it. Without it this walk would rescan every execution for every declared stage. An
-    // execution WAITS at exactly one stage — the first it has not entered — so a stage
-    // further down the pipeline reports no inbound execution for it.
+    // execution WAITS at exactly one stage — the first it has not entered, and only while
+    // it is not running another one, because an execution inside a stage has not reached
+    // the next stage's boundary yet — so a stage further down the pipeline reports no
+    // inbound execution for it.
     let mut entered: HashMap<&str, (&super::PipelineExecutionRecord, &StageRun)> = HashMap::new();
     let mut waiting: HashMap<&str, Vec<&super::PipelineExecutionRecord>> = HashMap::new();
     for record in executions {
         let mut waits_at: Option<&str> = None;
+        let mut running_a_stage = false;
         for run in &record.stages {
             if run.status.is_some() {
                 entered.entry(run.name.as_str()).or_insert((record, run));
+                running_a_stage |= run.is_in_progress();
             } else if waits_at.is_none() {
                 waits_at = Some(run.name.as_str());
             }
         }
-        if let (false, Some(stage)) = (is_terminal_status(&record.status), waits_at) {
+        let settled = is_terminal_status(&record.status);
+        if let (false, false, Some(stage)) = (settled, running_a_stage, waits_at) {
             waiting.entry(stage).or_default().push(record);
         }
     }

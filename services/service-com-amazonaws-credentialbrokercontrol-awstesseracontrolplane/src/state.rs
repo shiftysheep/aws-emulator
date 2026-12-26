@@ -605,7 +605,7 @@ pub enum CreateRefusal {
     /// modelled 402.
     QuotaExceeded { limit: usize },
     /// A name the account, or the pool, already holds: the modelled 409.
-    NameTaken { name: String, resource_id: String },
+    NameTaken { name: String },
     /// A `clientToken` already used with other parameters: the modelled 400.
     IdempotentParameterMismatch { client_token: String },
     /// The parent pool's current status cannot accept a provider: the modelled 409.
@@ -672,7 +672,7 @@ pub enum UpdateRefusal {
     /// The identifier names no resource this account holds: the modelled 404.
     Missing,
     /// The new name is one a sibling resource already holds: the modelled 409.
-    NameTaken { name: String, resource_id: String },
+    NameTaken { name: String },
     /// The resource's current status cannot serve the request: the modelled 409.
     /// `resource_type` says WHICH resource the conflict is about, so a provider's
     /// own conflict is never reported as its pool's.
@@ -960,10 +960,9 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
                 };
             }
         }
-        if let Some(held) = self.pools.values().find(|pool| pool.name == new_pool.name) {
+        if self.pools.values().any(|pool| pool.name == new_pool.name) {
             return Err(CreateRefusal::NameTaken {
                 name: new_pool.name,
-                resource_id: held.id.clone(),
             });
         }
         // The account's quota is checked after the replay and the name, so a retry
@@ -1048,10 +1047,9 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
                 };
             }
         }
-        if let Some(held) = pool.provider_named(&new_provider.name) {
+        if pool.provider_named(&new_provider.name).is_some() {
             return Err(CreateRefusal::NameTaken {
                 name: new_provider.name,
-                resource_id: held.id.clone(),
             });
         }
         if pool.providers.len() >= PROVIDERS_PER_POOL_QUOTA {
@@ -1114,14 +1112,13 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             return Err(UpdateRefusal::Missing);
         }
         if let Some(name) = update.name.as_deref() {
-            if let Some(held) = self
+            if self
                 .pools
                 .values()
-                .find(|pool| pool.name == name && pool.id != pool_id)
+                .any(|pool| pool.name == name && pool.id != pool_id)
             {
                 return Err(UpdateRefusal::NameTaken {
                     name: name.to_string(),
-                    resource_id: held.id.clone(),
                 });
             }
         }
@@ -1211,14 +1208,13 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             "a configuration of another provider type is refused before it is stored"
         );
         if let Some(name) = update.name.as_deref() {
-            if let Some(sibling) = pool
+            if pool
                 .providers
                 .values()
-                .find(|provider| provider.name == name && provider.id != provider_id)
+                .any(|provider| provider.name == name && provider.id != provider_id)
             {
                 return Err(UpdateRefusal::NameTaken {
                     name: name.to_string(),
-                    resource_id: sibling.id.clone(),
                 });
             }
         }
@@ -1444,6 +1440,24 @@ pub fn page_size(max_results: Option<i32>) -> usize {
     }
 }
 
+/// A `ResourceNotFoundException` worded as this service words every one of them:
+/// the @required `message` and nothing else.
+///
+/// `resourceId` ("echoed from the request") and `resourceType` ("the type of the
+/// resource named by `resourceId`, when present") are OPTIONAL members this service
+/// does not fill on a not-found: it reports that the resource could not be found
+/// rather than attributing the miss to a resource descriptor, so a client that
+/// branches on either member's presence sees it absent on every one of these
+/// refusals. Every not-found this crate words goes through here, so the read path
+/// and the write path cannot drift apart.
+fn not_found(message: String) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message,
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
 /// The `ResourceNotFoundException` for a pool identifier that names no pool: one
 /// never created, or one whose deletion has finished.
 ///
@@ -1457,11 +1471,7 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// service reports a resource it cannot find by its message alone.
 pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
     let pool_id = resolved_pool_id(identifier);
-    ResourceNotFoundException {
-        message: format!("CredentialProviderPool [{pool_id}] not found"),
-        resource_id: None,
-        resource_type: None,
-    }
+    not_found(format!("CredentialProviderPool [{pool_id}] not found"))
 }
 
 /// The `ResourceNotFoundException` for a provider identifier that names no
@@ -1475,11 +1485,9 @@ pub fn provider_not_found(pool_identifier: &str, identifier: &str) -> ResourceNo
     let provider_id = provider_ref_from_identifier(identifier)
         .map(|(_, provider_id)| provider_id)
         .unwrap_or_else(|| identifier.to_string());
-    ResourceNotFoundException {
-        message: format!("CredentialProvider [{provider_id}] not found in pool [{pool_id}]"),
-        resource_id: None,
-        resource_type: None,
-    }
+    not_found(format!(
+        "CredentialProvider [{provider_id}] not found in pool [{pool_id}]"
+    ))
 }
 
 /// The pool id an identifier names, or the identifier itself when it names no pool
@@ -1493,15 +1501,9 @@ fn resolved_pool_id(identifier: &str) -> String {
 ///
 /// A tagging operation addresses its resource by ARN alone, whatever kind of
 /// resource that ARN names, so the refusal names the ARN the request carried and
-/// nothing else: `resourceId` and `resourceType` stay unset, as they are on the
-/// not-found refusals this service already words ("present only when the service
-/// attributes the failure to a single resource").
+/// nothing else — as [`not_found`] leaves every not-found of this service.
 pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: format!("Resource not found: {resource_arn}"),
-        resource_id: None,
-        resource_type: None,
-    }
+    not_found(format!("Resource not found: {resource_arn}"))
 }
 
 /// The `ValidationException` a tagging operation answers when the request would
@@ -1516,6 +1518,22 @@ pub fn tag_ceiling_exceeded(limit: usize) -> ValidationException {
     ValidationException {
         message: format!("The resultant tag set must not have more than {limit} user tags."),
         reason: REASON_INVALID_FIELD_VALUE.to_string(),
+    }
+}
+
+/// The `ValidationException` `TagResource` answers a request that carries the `tags`
+/// member with nothing in it.
+///
+/// `TagResource`'s own `tags` member is `@required` with `@length` 1..50, so a tag set
+/// of no entries is a request the operation does not serve: there is no tag to apply,
+/// and answering it as a success would tell a caller whose own code produced an empty
+/// set that the tagging landed. The sentence is FIXED — it names no key, no value and
+/// no resource — because the member itself is what is missing, which is the reason the
+/// refusal carries.
+pub fn tags_missing() -> ValidationException {
+    ValidationException {
+        message: "Tags are missing from request".to_string(),
+        reason: REASON_MISSING_REQUIRED_FIELD.to_string(),
     }
 }
 
@@ -1552,21 +1570,27 @@ pub fn invalid_resource_arn(resource_arn: &str) -> Option<ValidationException> {
 
 /// The `ConflictException` for a pool name the account already holds: the create
 /// "may require different input (for example a name that is not already taken)".
-pub fn pool_name_taken(name: &str, pool_id: &str) -> ConflictException {
+///
+/// `resourceId` and `resourceType` stay unset: an already-exists conflict is
+/// attributed to the NAME the request asked for, not to the resource that happens to
+/// hold it, and both members are reported only when the service attributes the failure
+/// to a single resource.
+pub fn pool_name_taken(name: &str) -> ConflictException {
     ConflictException {
         message: format!("CredentialProviderPool with name [{name}] already exists"),
-        resource_id: Some(pool_id.to_string()),
-        resource_type: Some(POOL_ARN_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
         reason: REASON_RESOURCE_ALREADY_EXISTS.to_string(),
     }
 }
 
-/// The `ConflictException` for a provider name the pool already holds.
-pub fn provider_name_taken(name: &str, pool_id: &str, provider_id: &str) -> ConflictException {
+/// The `ConflictException` for a provider name the pool already holds, attributed to
+/// the name and the pool it was asked for in for the reason [`pool_name_taken`] gives.
+pub fn provider_name_taken(name: &str, pool_id: &str) -> ConflictException {
     ConflictException {
         message: format!("Credential provider [{name}] in pool [{pool_id}] already exists"),
-        resource_id: Some(provider_id.to_string()),
-        resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
         reason: REASON_RESOURCE_ALREADY_EXISTS.to_string(),
     }
 }
@@ -1685,16 +1709,25 @@ fn configuration_member_of(provider_type: &str) -> (&'static str, &'static str) 
     }
 }
 
-/// The `ValidationException` for a `nextToken` this service did not issue, or that
-/// no longer names a provider of the pool being listed.
-pub fn invalid_next_token(next_token: &str) -> ValidationException {
-    invalid_field_value(
-        "nextToken",
-        &format!(
-            "{next_token} is not a pagination token this service issued. Pass back the nextToken \
-             from the previous response, unchanged."
-        ),
-    )
+/// The `ValidationException` for a `nextToken` this service did not issue, or that is
+/// no longer current — one naming a resource the account, or the pool, no longer
+/// holds.
+///
+/// "There is no dedicated error for a token that is invalid or no longer current, so
+/// one is rejected as `ValidationException`", and the two are refused with ONE
+/// sentence: a caller cannot act differently on them, and the remedy is the same for
+/// both — start the listing again and page it with the rest of the request unchanged,
+/// which is what the sentence states. It is FIXED text: a pagination token is opaque
+/// and is a value the caller already holds, so the refusal quotes neither it nor
+/// anything else of the request, and a client may match the message exactly. Shared by
+/// every listing this service pages, so the two cannot word one refusal two ways.
+pub fn invalid_next_token() -> ValidationException {
+    ValidationException {
+        message: "The provided nextToken is invalid or expired. Restart pagination from the \
+                  first page, and keep all other request parameters unchanged across pages."
+            .to_string(),
+        reason: REASON_INVALID_FIELD_VALUE.to_string(),
+    }
 }
 
 /// The `ServiceQuotaExceededException` for a resource the account, or the pool,
@@ -1734,11 +1767,9 @@ impl CreateRefusal {
             Self::QuotaExceeded { limit } => {
                 RefusedCreate::Quota(quota_exceeded(resource_type, limit))
             }
-            Self::NameTaken { name, resource_id } => match pool_id {
-                Some(pool_id) => {
-                    RefusedCreate::Conflict(provider_name_taken(&name, pool_id, &resource_id))
-                }
-                None => RefusedCreate::Conflict(pool_name_taken(&name, &resource_id)),
+            Self::NameTaken { name } => match pool_id {
+                Some(pool_id) => RefusedCreate::Conflict(provider_name_taken(&name, pool_id)),
+                None => RefusedCreate::Conflict(pool_name_taken(&name)),
             },
             Self::IdempotentParameterMismatch { .. } => {
                 RefusedCreate::Validation(idempotent_parameter_mismatch(operation))

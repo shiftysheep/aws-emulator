@@ -454,11 +454,14 @@ fn external_cases() -> Vec<ExternalCase> {
             entity: LOCAL_RESOURCE,
             external: false,
         },
+        // A resource of another account never reaches a share at all (RAM refuses it
+        // with `OperationNotPermittedException`), so a RESOURCE association is always
+        // in the owning account and there is no external row for one.
         ExternalCase {
-            case: "a resource in another account",
+            case: "a second resource in the owning account",
             association_type: "RESOURCE",
-            entity: FOREIGN_RESOURCE,
-            external: true,
+            entity: LOCAL_RESOURCE_TWO,
+            external: false,
         },
         ExternalCase {
             case: "a source account inside the owning account",

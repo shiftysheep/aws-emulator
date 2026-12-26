@@ -256,12 +256,18 @@ const TOO_MANY_CONTAINERS_MESSAGE: &str = "Too many containers.";
 /// `placementConstraints`' own doc publishes: "You can specify up to 10 constraints for each
 /// task (including constraints in the task definition and those specified at runtime)").
 ///
-/// RECORDED behaviour of this operation: the whole sentence is fixed text, naming neither the
-/// member the list arrived in nor the limit it crossed — the same shape of sentence this
-/// operation states a container list past its own quota by ([`TOO_MANY_CONTAINERS_MESSAGE`]),
-/// rather than the shared list-length one every other bounded list of this API states
-/// ([`crate::state::at_most_items_message`]).
-const TOO_MANY_CONSTRAINTS_MESSAGE: &str = "Too many constraints.";
+/// RECORDED behaviour of this operation: the sentence states the MAXIMUM the list is held to
+/// and names neither the member the list arrived in nor how many entries it carried — this
+/// operation publishes its own sentence for the condition rather than the shared list-length
+/// one every other bounded list of this API states
+/// ([`crate::state::at_most_items_message`]). The maximum is the published bound, so the
+/// sentence cannot drift from the limit that refused the request.
+fn too_many_constraints_message() -> String {
+    format!(
+        "maximum number of constraints is {}.",
+        crate::state::MAX_PLACEMENT_CONSTRAINTS
+    )
+}
 
 /// The `RegisterTaskDefinition` operation.
 ///
@@ -582,6 +588,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The DEVICES this container reserves have to be an amount their own kind of
+            // resource takes: a count of GPUs or every GPU on the instance, the name of an
+            // accelerator, or every Neuron device — each from that kind's own sentence
+            // ([`crate::state::resource_requirement_violation`]). A revision asking for an
+            // amount Amazon ECS could never assign is refused here rather than at the
+            // placement nobody is there to be told about.
+            if let Some(message) = crate::state::resource_requirement_violation(
+                definition.resource_requirements.as_deref().unwrap_or_default(),
+            ) {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // The `linuxParameters` values Amazon ECS publishes a closed catalog for: the
             // Linux capabilities the container adds to or drops from the set Docker gives it,
             // and the mount options of each tmpfs volume it mounts. The model targets a plain
@@ -814,6 +836,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the Neuron devices a container reserves are allocated whole to it, so a task may
+        // reserve them in at most ONE of its containers
+        // ([`crate::state::neuron_device_container_violation`]) and only in a revision validated
+        // against the capacity those devices belong to
+        // ([`crate::state::neuron_device_compatibility_violation`]). Weighed over the whole
+        // list, before any revision is allocated.
+        if let Some(message) =
+            crate::state::neuron_device_container_violation(&input.container_definitions).or_else(
+                || {
+                    crate::state::neuron_device_compatibility_violation(
+                        &input.container_definitions,
+                        input.requires_compatibilities.as_deref().unwrap_or_default(),
+                    )
+                },
+            )
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A port mapping is addressed BY NAME from a service's Service Connect and VPC
         // Lattice configurations, and its own member documents the characters that name
         // admits, so a mapping named outside them can be addressed by nothing
@@ -955,7 +1001,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
-                    message: Some(TOO_MANY_CONSTRAINTS_MESSAGE.to_string()),
+                    message: Some(too_many_constraints_message()),
                 },
             )
             .into());

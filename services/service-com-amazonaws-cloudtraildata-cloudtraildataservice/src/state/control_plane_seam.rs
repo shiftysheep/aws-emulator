@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two control-plane seams of this registry, driven through the served operation.
+//! The control-plane seams of this registry, driven through the served operation.
 //!
-//! [`super::set_channel_resource_policy`] is the ONE seam that carries a channel's
+//! [`super::register_channel`] is the ONE seam that makes a channel ingestible at all,
+//! [`super::set_channel_resource_policy`] the ONE seam that carries a channel's
 //! resource policy — and therefore its `externalId` requirement — into this registry, and
 //! [`super::channel_ingestion`] is the ONE reader the control plane reports this data
 //! plane's ingestion facts through, which answers the channel's MOST RECENT accepted
-//! event. Both are exercised here against `PutAuditEvents` as a client reaches it, so the
+//! event. Each is exercised here against `PutAuditEvents` as a client reaches it, so the
 //! seam this module documents is the seam a request actually goes through.
 
 use std::sync::Arc;
 
-use super::{channel_ingestion, service_state, set_channel_resource_policy, Channel};
+use super::{
+    channel_ingestion, parse_channel_arn, register_channel, service_state,
+    set_channel_resource_policy, Channel,
+};
 use crate::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -94,6 +98,25 @@ impl Served {
         let body =
             ::serde_json::from_slice(response.body()).unwrap_or(::serde_json::Value::Null);
         (status, body)
+    }
+
+    /// The registration this registry holds for `arn`, if any.
+    fn registration(&self, arn: &str) -> Option<Channel> {
+        let reference = super::parse_channel_ref(arn)?;
+        service_state(&*self.engine)
+            .expect("the shared engine holds this service's state")
+            .lock()
+            .channel(&reference)
+            .cloned()
+    }
+
+    /// How many channels this registry holds at all, whatever ARN each is keyed by.
+    fn registration_count(&self) -> usize {
+        service_state(&*self.engine)
+            .expect("the shared engine holds this service's state")
+            .lock()
+            .channels
+            .len()
     }
 
     /// The event id the channel assigned to the OLDEST retained entry carrying
@@ -359,5 +382,265 @@ async fn the_channel_reports_the_newest_event_id_it_assigned() {
         "case \"a refused attempt\": expected the per-event error code the response reported, \
          got {:?}",
         reported.latest_error_code
+    );
+}
+
+/// One case of the registration-seam table: the `channelArn` value the control plane's
+/// create hands the seam, whether that value names a channel at all, and what the very
+/// next ingest onto it is answered with.
+struct RegistrationRow<'a> {
+    case: &'a str,
+    arn: String,
+    registers: bool,
+    /// `(HTTP status, wire error code)` the served `PutAuditEvents` answers, or `None` for
+    /// a value `PutAuditEvents$channelArn`'s own `@pattern ^arn:.*$` refuses at the
+    /// boundary before any handler runs.
+    ingest: Option<(u16, &'a str)>,
+}
+
+/// The event source the control plane's create carries for a custom integration.
+const SEAM_SOURCE: &str = "Custom";
+
+/// Whether a value is a channel ARN is decided by ONE parse, and the registration
+/// [`super::register_channel`] writes is built from exactly what that parse read: the seam
+/// registers a channel for every channel ARN and for nothing else, each registration
+/// carries the channel id and owner account of its own ARN, and the channel it registered
+/// ingests the way one built from the ARN STRING does — the two entry points into a
+/// registration answer the same.
+#[tokio::test]
+async fn the_registration_seam_registers_what_its_one_parse_read() {
+    let served = Served::new();
+    let minted = channel_arn("60718293-a4b5-c6d7-e8f9-012345678901");
+    let fields = parse_channel_arn(&minted).expect("the control plane mints a channel ARN");
+    // A partition other than the one this emulator serves, chosen against that same parse
+    // rather than written here as the one this emulator happens to serve.
+    let other_partition = if fields.partition == "aws" {
+        "aws-cn"
+    } else {
+        "aws"
+    };
+    let field_by_field = |partition: &str, vendor: &str, account: &str, resource: &str| {
+        format!(
+            "arn:{partition}:{vendor}:{}:{account}:{resource}",
+            fields.region
+        )
+    };
+
+    let rows: Vec<RegistrationRow<'_>> = vec![
+        RegistrationRow {
+            case: "the ARN the control plane mints",
+            arn: minted.clone(),
+            registers: true,
+            ingest: Some((200, "")),
+        },
+        RegistrationRow {
+            case: "another Region of the same partition",
+            arn: ::engine::emulator_arn(
+                "cloudtrail",
+                "eu-west-1",
+                "channel/718293a4-b5c6-d7e8-f901-234567890123",
+            ),
+            registers: true,
+            ingest: Some((200, "")),
+        },
+        RegistrationRow {
+            case: "another CloudTrail resource type",
+            arn: ::engine::emulator_arn(
+                "cloudtrail",
+                REGION,
+                "trail/8293a4b5-c6d7-e8f9-0123-456789012345",
+            ),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "another service's ARN carrying a channel resource",
+            arn: ::engine::emulator_arn(
+                "s3",
+                REGION,
+                "channel/93a4b5c6-d7e8-f901-2345-678901234567",
+            ),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "a channel id the control plane never writes",
+            arn: ::engine::emulator_arn("cloudtrail", REGION, "channel/not-a-channel-id"),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "a non-canonical spelling of a channel id",
+            arn: ::engine::emulator_arn(
+                "cloudtrail",
+                REGION,
+                "channel/A4B5C6D7-E8F9-0123-4567-890123456789",
+            ),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "no channel id at all",
+            arn: ::engine::emulator_arn("cloudtrail", REGION, "channel/"),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "an account field that is not an account id",
+            arn: field_by_field(
+                &fields.partition,
+                "cloudtrail",
+                "12345",
+                "channel/b5c6d7e8-f901-2345-6789-012345678901",
+            ),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "a partition this emulator does not serve",
+            arn: field_by_field(
+                other_partition,
+                "cloudtrail",
+                &fields.account_id,
+                "channel/c6d7e8f9-0123-4567-8901-234567890123",
+            ),
+            registers: false,
+            ingest: Some((400, "InvalidChannelARN")),
+        },
+        RegistrationRow {
+            case: "the bare channel id rather than an ARN",
+            arn: "d7e8f901-2345-6789-0123-456789012345".to_string(),
+            registers: false,
+            ingest: None,
+        },
+        RegistrationRow {
+            case: "an empty value",
+            arn: String::new(),
+            registers: false,
+            ingest: None,
+        },
+    ];
+
+    let mut expected_registrations = 0_usize;
+    for (index, row) in rows.iter().enumerate() {
+        let registered = register_channel(&*served.engine, &row.arn, SEAM_SOURCE);
+        assert_eq!(
+            registered, row.registers,
+            "case {:?}: expected the seam to answer {}, got {registered}",
+            row.case, row.registers
+        );
+        if row.registers {
+            expected_registrations += 1;
+        }
+        let held_count = served.registration_count();
+        assert_eq!(
+            held_count, expected_registrations,
+            "case {:?}: expected {expected_registrations} registered channel(s), got {held_count}",
+            row.case
+        );
+
+        if row.registers {
+            let held = served
+                .registration(&row.arn)
+                .unwrap_or_else(|| panic!("case {:?}: the registry holds no channel", row.case));
+            let built = Channel::from_arn(&row.arn, SEAM_SOURCE)
+                .unwrap_or_else(|| panic!("case {:?}: the ARN parses as a channel", row.case));
+            assert_eq!(
+                (
+                    held.arn.as_str(),
+                    held.channel_id.as_str(),
+                    held.owner_account_id.as_str(),
+                    held.source.as_str(),
+                    held.resource_policy.as_deref(),
+                ),
+                (
+                    built.arn.as_str(),
+                    built.channel_id.as_str(),
+                    built.owner_account_id.as_str(),
+                    built.source.as_str(),
+                    built.resource_policy.as_deref(),
+                ),
+                "case {:?}: the seam's registration must be the one built from the ARN string, \
+                 got {held:?}",
+                row.case
+            );
+        }
+
+        let Some((status, code)) = row.ingest else {
+            continue;
+        };
+        // A distinct event id per row, so no row is answered for another row's event.
+        let source_id = format!("evt-{index}");
+        let (actual_status, body) = served
+            .put(&row.arn, None, &[(source_id.as_str(), AUDIT_EVENT)])
+            .await;
+        assert_eq!(
+            actual_status, status,
+            "case {:?}: expected HTTP {status}, got {actual_status} with body {body}",
+            row.case
+        );
+        let actual_code = error_code(&body);
+        assert_eq!(
+            actual_code, code,
+            "case {:?}: expected error code {code:?}, got {actual_code:?}",
+            row.case
+        );
+        if status == 200 {
+            let assigned = assigned_event_id(&body, &source_id);
+            assert!(
+                assigned.is_some(),
+                "case {:?}: the registered channel must ingest the event, got {body}",
+                row.case
+            );
+        }
+    }
+
+    // The other entry point into a registration — a channel built from the ARN string and
+    // written straight into the registry, as a caller holding only the string does —
+    // ingests exactly as the seam's own registration does.
+    let seeded = channel_arn("e8f90123-4567-8901-2345-678901234567");
+    served.register(Channel::from_arn(&seeded, SEAM_SOURCE).expect("a channel ARN"));
+    let (status, body) = served
+        .put(&seeded, None, &[("evt-seeded", AUDIT_EVENT)])
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a channel built from the ARN string\": expected HTTP 200, got {status} with \
+         body {body}"
+    );
+    let assigned = assigned_event_id(&body, "evt-seeded");
+    assert!(
+        assigned.is_some(),
+        "case \"a channel built from the ARN string\": it must ingest the event, got {body}"
+    );
+
+    // And the seam is idempotent over it: an ARN this registry already holds keeps its
+    // registration AND its ingest log rather than being rebuilt from the ARN again.
+    let repeated = register_channel(&*served.engine, &seeded, "AnotherSource");
+    assert!(
+        repeated,
+        "case \"registering a channel the registry already holds\": expected true, got {repeated}"
+    );
+    let held = served
+        .registration(&seeded)
+        .expect("case \"registering a channel the registry already holds\": no registration");
+    assert_eq!(
+        held.source, SEAM_SOURCE,
+        "case \"registering a channel the registry already holds\": the first registration \
+         stands, got {:?}",
+        held.source
+    );
+    assert_eq!(
+        held.retained_event_count(),
+        1,
+        "case \"registering a channel the registry already holds\": the ingest log survives, \
+         got {}",
+        held.retained_event_count()
+    );
+    assert_eq!(
+        channel_ingestion(&*served.engine, &seeded).and_then(|facts| facts.latest_success_event_id),
+        assigned,
+        "case \"registering a channel the registry already holds\": the channel still reports \
+         the event it accepted"
     );
 }

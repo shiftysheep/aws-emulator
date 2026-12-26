@@ -61,6 +61,10 @@ pub mod iot_target;
 /// deployment is published to.
 pub mod deployment_delivery;
 
+/// The `iotJobConfiguration` a deployment carries, as the IoT job that rolls it out records
+/// it — and the one member of it this service checks rather than merely keeps.
+pub mod iot_job_configuration;
+
 /// The ONE request this service makes to another emulated service.
 pub mod in_process_calls;
 
@@ -692,10 +696,19 @@ impl ComAmazonawsGreengrassv2Greengrassv2State {
     /// deployment across every target — so neither the number of revisions per target nor
     /// the number of distinct targets, both caller-chosen, can grow the store without
     /// bound.
-    pub fn insert_deployment(&mut self, entry: DeploymentEntry) {
+    ///
+    /// Answers the `iotJobId` of the revision it took out of `ACTIVE`, where that revision
+    /// had one: "when you create a new deployment for a target that has an existing
+    /// deployment, you replace the previous deployment" (`CreateDeployment`), and the
+    /// replaced deployment stops being applied — so the IoT job that was rolling IT out
+    /// stops too. The job lives in the plane that owns jobs, which this store cannot reach,
+    /// so the id is REPORTED to the caller, which cancels it there
+    /// ([`deployment_delivery::cancel_deployment_job`]).
+    pub fn insert_deployment(&mut self, entry: DeploymentEntry) -> Option<String> {
         let target = entry.target_arn.clone();
         let id = entry.deployment_id.clone();
 
+        let mut superseded_job_id = None;
         if let Some(previous) = self
             .latest_deployment_by_target
             .insert(target.clone(), id.clone())
@@ -704,6 +717,7 @@ impl ComAmazonawsGreengrassv2Greengrassv2State {
                 superseded.is_latest_for_target = false;
                 if superseded.deployment_status == DEPLOYMENT_STATUS_ACTIVE {
                     superseded.deployment_status = DEPLOYMENT_STATUS_INACTIVE.to_string();
+                    superseded_job_id = superseded.iot_job_id.clone();
                 }
             }
         }
@@ -747,6 +761,8 @@ impl ComAmazonawsGreengrassv2Greengrassv2State {
             self.deployment_order.pop_front();
             self.forget_deployment(&oldest);
         }
+
+        superseded_job_id
     }
 
     /// Drop one stored deployment and every index entry that referred to it.

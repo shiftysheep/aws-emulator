@@ -13,10 +13,10 @@
 //!   a bucket. Include this code in your email to support when you have
 //!   questions about a Lightsail bucket. This code enables our support team to
 //!   look up your Lightsail information" — is an OPAQUE support-lookup code: it
-//!   names the account the service holds the bucket's STORE in and the
-//!   identifier that store has there, and so carries no identifier the caller
-//!   chose or already holds — not the bucket name the request named, and not the
-//!   record's own id, which belongs to the ARN.
+//!   is KEYED to the STORE the object-storage plane holds the bucket in, and so
+//!   carries no identifier the caller chose or already holds — not the bucket
+//!   name the request named, not the account the call was signed for, and not
+//!   the record's own id, which belongs to the ARN.
 //! * `Operation$operationDetails` (string) — "Details about the operation
 //!   (Debian-1GB-Ohio-1)" — is a member BESIDE `Operation$resourceName`
 //!   (`ResourceName`), which already names the resource the entry is keyed to.
@@ -128,22 +128,30 @@ fn support_code(case: &str, record: &Value) -> String {
         .to_string()
 }
 
-/// The store the support code of `record` names: the field after the account
-/// the code opens with.
-fn store_of(case: &str, record: &Value) -> String {
-    let code = support_code(case, record);
-    code.split_once('/')
-        .map(|(_, store)| store.to_string())
-        .unwrap_or_else(|| {
-            panic!("case {case}: expected an <account>/<store> support code, got {code:?}")
-        })
+/// The store the object-storage plane holds `record`'s bucket in: the handle it
+/// minted for the record, which is what the entries of that plane's calls
+/// detail.
+fn store_of(case: &str, region: &str, record: &Value) -> String {
+    state::backing_bucket_store_id(&record_id(case, region, record))
 }
 
-/// RULE: a bucket's support code names the STORE the object-storage plane holds
-/// it in — the account that plane holds the store in and the identifier it has
-/// there — so it publishes neither the name the caller chose nor the record's
-/// own id, it is the same value on the create and on every read, and no two
-/// buckets of one account share one.
+/// The store handle of the bucket `record`, read from the record's own ARN — the
+/// one member a client holds the record's id through.
+///
+/// `pub(crate)` so every suite that has to name the handle the entries of the
+/// object-storage plane's calls detail states it from here, rather than each
+/// deriving it its own way: the handle is NOT published as a field of the
+/// bucket's support code, which is an opaque code keyed to it.
+pub(crate) fn bucket_store_handle(record: &Value) -> Option<String> {
+    let arn = record["arn"].as_str()?;
+    let id = arn.rsplit('/').next()?;
+    Some(state::backing_bucket_store_id(id))
+}
+
+/// RULE: a bucket's support code is an opaque code keyed to the STORE the
+/// object-storage plane holds it in, so it publishes neither the name the caller
+/// chose nor the record's own id, it is the same value on the create and on every
+/// read, and no two buckets of one account share one.
 #[tokio::test]
 async fn a_bucket_support_code_names_its_store_and_never_what_the_caller_chose() {
     // ONE account holding every row, so the uniqueness assertion is made over
@@ -181,8 +189,8 @@ async fn a_bucket_support_code_names_its_store_and_never_what_the_caller_chose()
              the caller's, got {code:?}"
         );
         assert!(
-            code.split('/').all(|field| !field.is_empty()),
-            "case {case}: every field of a support code carries a value, got {code:?}"
+            !code.is_empty() && !code.chars().any(char::is_whitespace),
+            "case {case}: a support code is a NonEmptyString matching \\S, got {code:?}"
         );
         assert!(
             codes.insert(code.clone()),
@@ -220,7 +228,7 @@ async fn every_bucket_plane_entry_details_the_store_and_not_a_resource_name() {
         let case = row.case;
         let emulator = Emulator::new();
         let created = create(&emulator, row).await;
-        let store = store_of(case, &created["bucket"]);
+        let store = store_of(case, row.region, &created["bucket"]);
 
         // The create's own entry: the plane stood the store up, which is what
         // the entry has to detail beside the bucket it names.
@@ -278,7 +286,7 @@ async fn both_entries_of_a_bucket_access_call_detail_the_store_the_access_was_se
             json!({"bucketName": bucket, "bundleId": "small_1_0"}),
         )
         .await;
-    let store = store_of(case, &created["bucket"]);
+    let store = store_of(case, "us-east-1", &created["bucket"]);
 
     for access in ["allow", "deny"] {
         let answered = emulator

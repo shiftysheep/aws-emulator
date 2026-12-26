@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProtectConfigurationRuleSetNumberOverride
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProtectConfigurationRuleSetNumberOverride`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProtectConfigurationRuleSetNumberOverride::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the rule override one destination phone number carries on a stored
+//! protect configuration ([`crate::state::RuleSetNumberOverride`]) and answers the record it
+//! removed, so every later read of that configuration reports the override no more. The
+//! number is the override's identity within the configuration, so a delete finds the record
+//! however the request spells the number, and a number the configuration holds no override
+//! for removes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -126,6 +124,11 @@ impl From<DeleteProtectConfigurationRuleSetNumberOverrideErrorModeled> for Delet
     }
 }
 
+/// The `ResourceType` a refusal names a destination phone number by, one of the model's
+/// `ResourceType` values. Declared here as the operations that refuse an origination identity
+/// declare it, since this service holds no shared constant for it.
+const PHONE_NUMBER_RESOURCE: &str = "phone-number";
+
 /// The `DeleteProtectConfigurationRuleSetNumberOverride` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -162,18 +165,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProtectConfigurationRuleSetNumberOverride` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProtectConfigurationRuleSetNumberOverrideErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProtectConfigurationRuleSetNumberOverride"))
+        // Every member of the answer is read off the records this call removes from, so this
+        // handler needs nothing out of `ctx`: the configuration's ARN was stamped when it
+        // was created.
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteProtectConfigurationRuleSetNumberOverrideErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the protect-configuration store is unavailable".to_string(),
+                        ),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = store.lock();
+
+        // An override lives ON one protect configuration, so the configuration must be one
+        // this account holds. `ProtectConfigurationId` is an `…IdOrArn`, so either form
+        // names it; the store is keyed by the bare id.
+        let protect_configuration_id =
+            crate::state::name_from_name_or_arn(&input.protect_configuration_id).to_string();
+        let Some(record) = state
+            .protect_configurations
+            .get_mut(&protect_configuration_id)
+        else {
+            return Err(not_found(
+                crate::state::PROTECT_CONFIGURATION_RESOURCE,
+                &protect_configuration_id,
+            ));
+        };
+
+        // The write: the entry stops existing, so every later read of the configuration
+        // reports the override no more. It is found however the request spells the number,
+        // since the optional `+` is not part of a destination number's identity — and the
+        // answer's `CreatedTimestamp`, `Action` and `DestinationPhoneNumber` are members a
+        // record has to exist to fill, so a number the configuration overrides not at all
+        // removes nothing and is refused as a number this account holds no rule for.
+        let key = crate::state::destination_phone_number_key(&input.destination_phone_number);
+        let Some(removed) = record.rule_set_number_overrides.remove(&key) else {
+            return Err(not_found(
+                PHONE_NUMBER_RESOURCE,
+                &input.destination_phone_number,
+            ));
+        };
+
+        // The response is the record that was REMOVED, read out of the entry rather than
+        // echoed from the request: the number as the put that created the override spelled
+        // it, and the instant, the rule and the expiry that entry carried.
+        Ok(DeleteProtectConfigurationRuleSetNumberOverrideOutput {
+            protect_configuration_arn: record.arn.clone(),
+            protect_configuration_id: record.id.clone(),
+            destination_phone_number: removed.destination_phone_number,
+            created_timestamp: crate::state::to_timestamp(removed.created_timestamp),
+            action: removed.action,
+            iso_country_code: removed.iso_country_code,
+            expiration_timestamp: removed.expiration_timestamp.map(crate::state::to_timestamp),
+        })
     }
+}
+
+/// The refusal a delete answers when the resource it addresses is one this account does not
+/// hold: the protect configuration itself, named by its `protect-configuration` type and its
+/// id, or the destination number the configuration holds no override for, named by the
+/// `phone-number` type and the number as the request spelled it. Both are
+/// `ResourceType` values the model declares.
+fn not_found(
+    resource_type: &str,
+    resource_id: &str,
+) -> DeleteProtectConfigurationRuleSetNumberOverrideError {
+    DeleteProtectConfigurationRuleSetNumberOverrideErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::resource_not_found_message(
+                resource_type,
+                resource_id,
+            )),
+            resource_type: Some(resource_type.to_string()),
+            resource_id: Some(resource_id.to_string()),
+        },
+    )
+    .into()
 }

@@ -749,10 +749,10 @@ async fn a_pool_or_identity_this_service_does_not_hold_is_not_found() {
 
 /// RULE: naming an existing identity links the developer user identifier to THAT identity
 /// — "you can do so by providing the existing IdentityId" — so the identifier resolves to
-/// it afterwards, and the identity keeps the logins it already had. An identity an identity
-/// PROVIDER's login already proves is that provider's user, so a developer user is not
-/// joined to it this way: such a call is refused `ResourceConflictException`, and the
-/// identity is left exactly as it was.
+/// it afterwards, and the identity keeps the logins it already had. An identity a login
+/// REACHES is reached through a login of it, so a call naming one and presenting none of its
+/// logins has shown no authority over it: such a call is refused `NotAuthorizedException`, and
+/// the identity is left exactly as it was.
 #[tokio::test]
 async fn naming_an_existing_identity_links_the_developer_login_to_it() {
     let emulator = Emulator::new();
@@ -799,13 +799,13 @@ async fn naming_an_existing_identity_links_the_developer_login_to_it() {
                 .await;
             assert_eq!(
                 status, 400,
-                "case {case:?}: expected HTTP 400 for a developer login joined to a \
-                 provider-proven identity, got {status} with {body}"
+                "case {case:?}: expected HTTP 400 for a developer login named onto an identity \
+                 the call shows no login of, got {status} with {body}"
             );
             assert_eq!(
                 error_code(&body),
-                "ResourceConflictException",
-                "case {case:?}: expected ResourceConflictException, got {body}"
+                "NotAuthorizedException",
+                "case {case:?}: expected NotAuthorizedException, got {body}"
             );
             // The refusal wrote nothing: the identity still carries exactly its own logins.
             let mut expected: Vec<String> = existing_logins

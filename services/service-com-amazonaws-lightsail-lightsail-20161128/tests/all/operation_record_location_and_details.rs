@@ -374,9 +374,9 @@ fn entry_of_type(case: &str, entries: &[Value], operation_type: &str) -> Value {
 /// object-storage plane serves the bucket from where that plane served the call,
 /// and the empty string where the call had no second party at all.
 ///
-/// The store is read off the bucket's own support code — the field after the
-/// account the code opens with — so it is asked of the record rather than
-/// rebuilt here, and it is read while the bucket is still there.
+/// The store handle is the one minted for the bucket's record, named through the
+/// shared helper (`crate::bucket_store_identity::bucket_store_handle`) off the
+/// record the read reports, while the bucket is still there.
 async fn expected_detail(emulator: &Emulator, row: &Row) -> String {
     if row.kind.details_itself() {
         return row.name.to_string();
@@ -393,12 +393,9 @@ async fn expected_detail(emulator: &Emulator, row: &Row) -> String {
             json!({"bucketName": row.name}),
         )
         .await;
-    listed["buckets"][0]["supportCode"]
-        .as_str()
-        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
-        .unwrap_or_else(|| {
-            panic!("case {case}: expected an <account>/<store> support code, got {listed:?}")
-        })
+    crate::bucket_store_identity::bucket_store_handle(&listed["buckets"][0]).unwrap_or_else(|| {
+        panic!("case {case}: expected a bucket record to read the store handle off, got {listed:?}")
+    })
 }
 
 /// Assert the `location` of `record` is the one `row`'s resource lives at.

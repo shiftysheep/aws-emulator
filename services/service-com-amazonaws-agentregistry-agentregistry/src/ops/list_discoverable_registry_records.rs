@@ -158,8 +158,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A filter's `name` and its `values` are as much part of a well-formed request
         // as each other: one filter narrows ONE dimension to the SET of values it carries,
-        // so a name no dimension is read in, or a value the named dimension does not have,
-        // is refused rather than applied. Checked for every filter before the caller is
+        // so a name no dimension is read in, a value the named dimension does not have, and
+        // a count of values the named dimension does not admit are refused rather than
+        // applied. Checked for every filter before the caller is
         // authorized, before the registry is resolved and before any record is read, so
         // whether a request is well formed never depends on who asked or on what the store
         // holds.
@@ -194,6 +195,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         filter.name
                     )));
                 }
+            }
+            // HOW MANY values one filter of this dimension may carry is the dimension's own
+            // ([`FilterDimension::values_per_filter`]), inside the 1..10 the model puts on
+            // every filter's `values`: a dimension a record has ONE value in is narrowed to
+            // one value, so a filter of it carrying any other number is refused rather than
+            // read as a set of alternatives. Asked of values the dimension HAS, so a filter
+            // carrying a value no record could have is reported as that value first.
+            if dimension.values_per_filter == FilterCardinality::ExactlyOne
+                && filter.values.len() != 1
+            {
+                return Err(validation(&format!(
+                    "Filter {} must specify exactly one value.",
+                    filter.name
+                )));
             }
             narrowed.push((
                 dimension,
@@ -434,6 +449,20 @@ fn refused_token(refusal: TokenRefusal) -> ListDiscoverableRegistryRecordsError 
 /// value the filter carries.
 type DimensionMatches = fn(&RegistryRecord, &str) -> bool;
 
+/// How many values ONE filter of a dimension may carry, inside the `length 1..10` the model
+/// puts on every filter's `values`
+/// (`smithy_query(query="shape",shape="RegistryRecordFilter")`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterCardinality {
+    /// One value, because a record has exactly ONE value in this dimension: narrowing it to
+    /// a set of alternatives would ask for records of several kinds at once, which this read
+    /// refuses instead of answering.
+    ExactlyOne,
+    /// Any set the model admits, because a record has a SET of values in this dimension, so a
+    /// filter of it is read as the alternatives it carries.
+    AnySet,
+}
+
 /// One dimension a registry-record filter narrows.
 struct FilterDimension {
     /// The `RegistryRecordFilterName` member a filter spells to narrow this dimension.
@@ -443,6 +472,8 @@ struct FilterDimension {
     /// ([`crate::state::DESCRIPTOR_TYPE_KEYS`]) for the descriptor entry keys a record
     /// carries. Neither set is spelled here.
     admissible_values: &'static [&'static str],
+    /// How many values one filter of this dimension may carry.
+    values_per_filter: FilterCardinality,
     /// How a record is read in this dimension.
     matches: DimensionMatches,
 }
@@ -469,6 +500,10 @@ const RECORD_FILTER_DIMENSIONS: &[FilterDimension] = &[
     FilterDimension {
         name: FILTER_DESCRIPTOR_TYPE,
         admissible_values: &crate::state::DESCRIPTOR_TYPE_KEYS,
+        // A record carries a SET of descriptor entries
+        // ([`crate::state::RegistryRecord::descriptor_types`]), so a filter of this
+        // dimension is read as the alternatives it names.
+        values_per_filter: FilterCardinality::AnySet,
         matches: |record: &RegistryRecord, value: &str| {
             record
                 .descriptor_types()
@@ -479,6 +514,9 @@ const RECORD_FILTER_DIMENSIONS: &[FilterDimension] = &[
     FilterDimension {
         name: FILTER_RECORD_TYPE,
         admissible_values: RECORD_TYPE_VALUES,
+        // A record has ONE `recordType`, so a filter of this dimension narrows it to one
+        // value.
+        values_per_filter: FilterCardinality::ExactlyOne,
         matches: |record: &RegistryRecord, value: &str| record.record_type == value,
     },
 ];
@@ -507,8 +545,10 @@ fn filter_dimension_names() -> Vec<&'static str> {
 /// A filter's `values` are "[t]he values to match for the attribute" and each element is
 /// "[a] single filter value", so ONE filter holds for a record whose own value in the
 /// dimension it names is ANY of the values it carries — the list is a set of alternatives,
-/// not a conjunction a record could never satisfy. Separate filters narrow separate
-/// dimensions and are conjunctive: a record is on the page when every filter holds for it.
+/// not a conjunction a record could never satisfy. How many values a dimension's filter may
+/// carry is the dimension's own ([`FilterDimension::values_per_filter`]), settled before this
+/// runs. Separate filters narrow separate dimensions and are conjunctive: a record is on the
+/// page when every filter holds for it.
 ///
 /// Each value is read through the reader the one table pairs with the values that dimension
 /// admits, so what is applied here cannot drift from what was validated.

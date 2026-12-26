@@ -174,7 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         let control_group = framework.control_group(&input.control_id).ok_or_else(|| {
             GetControlGroupErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::control_group_not_found_message(&input.control_id),
+                message: crate::state::control_group_not_found_message(
+                    &input.framework,
+                    &input.control_id,
+                ),
             })
         })?;
 

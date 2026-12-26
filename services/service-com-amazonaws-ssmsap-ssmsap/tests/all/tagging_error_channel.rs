@@ -139,7 +139,9 @@ struct StorelessEngine;
 /// suite.
 pub(crate) fn storeless_router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
-    router.register_service(EmulatedService::new(std::sync::Arc::new(StorelessEngine)));
+    router.register_service(EmulatedService::with_engine(std::sync::Arc::new(
+        StorelessEngine,
+    )));
     router
 }
 

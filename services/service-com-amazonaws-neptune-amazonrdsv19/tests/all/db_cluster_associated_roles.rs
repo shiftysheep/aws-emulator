@@ -109,6 +109,9 @@ impl Reply {
 /// One emulator with this service mounted, driven over HTTP in-process.
 struct Neptune {
     router: MultiServiceRouter,
+    /// The SAME shared engine the service runs on, so a test can read the directory a
+    /// cluster's own data plane reads.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Neptune {
@@ -117,8 +120,8 @@ impl Neptune {
         let mut router = MultiServiceRouter::new();
         // The test asserts service behaviour, not SigV4 verification.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     async fn call(&self, action: &str, params: &[(&str, &str)]) -> Reply {
@@ -598,6 +601,77 @@ async fn a_cluster_that_is_not_available_refuses_the_association() {
         "an available cluster takes the association: got {} with body {}",
         taken.status, taken.body
     );
+}
+
+#[tokio::test]
+async fn an_association_is_recorded_where_the_clusters_data_plane_reads_it() {
+    let neptune = Neptune::new();
+    let identifier = "data-plane-graph";
+    neptune.available_cluster(identifier).await;
+    let directory = ::service_common::graph_db_clusters::GraphDbClusters::of(&*neptune.engine)
+        .expect("the shared engine vends the graph cluster directory");
+
+    // A cluster nothing has been associated with holds no role, so its data plane can load
+    // credentials for an ML call from none.
+    let provisioned = directory
+        .configuration(identifier)
+        .expect("the create recorded the cluster");
+    assert!(
+        provisioned.associated_roles.is_empty(),
+        "case \"a fresh cluster\": expected no associations, got {:?}",
+        provisioned.associated_roles
+    );
+
+    // Two roles, one of them under an IAM path: both are what the cluster HOLDS once their
+    // associations are in force, and a role nothing associated is never among them.
+    let associated = [role_arn("NeptuneMLRole"), role_arn("service-role/NeptuneML")];
+    for arn in &associated {
+        let added = neptune
+            .call(
+                "AddRoleToDBCluster",
+                &[("DBClusterIdentifier", identifier), ("RoleArn", arn)],
+            )
+            .await;
+        assert_eq!(
+            added.status, 200,
+            "case {arn:?}: expected HTTP 200, got {} with body {}",
+            added.status, added.body
+        );
+    }
+
+    // The association is not in force the instant the call returns, so the test waits for
+    // the CONDITION the clock owes rather than for a span.
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let held = directory
+            .configuration(identifier)
+            .expect("the cluster is still recorded");
+        let in_force = held.roles_in_force(std::time::SystemTime::now());
+        if associated
+            .iter()
+            .all(|arn| in_force.contains(&arn.as_str()))
+        {
+            assert!(
+                !held.holds_role_in_force(&role_arn("NobodyAssociatedThis"), std::time::SystemTime::now()),
+                "case \"a role nothing associated\": expected it never to be held, got \
+                 {in_force:?}"
+            );
+            // The rest of the configuration the create recorded is untouched: only the
+            // associations were written.
+            assert_eq!(
+                held.engine_version, provisioned.engine_version,
+                "case \"the recorded configuration\": expected the create's engine version \
+                 {:?}, got {:?}",
+                provisioned.engine_version, held.engine_version
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the clock owed these associations their force, in force: {in_force:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One row of the unknown-cluster table: the case name and the value the request names.

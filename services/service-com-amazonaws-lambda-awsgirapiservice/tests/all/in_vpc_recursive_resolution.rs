@@ -8,7 +8,9 @@
 //! records — `NOERROR` with what it holds, the answer NOT authoritative because the authority for
 //! the name is the zone's — a name that zone holds nothing at is answered as the name that does not
 //! exist the zone says it is, a host naming one of this emulator's own SERVICE ENDPOINTS is
-//! answered with the address that endpoint is served at, and only a name under a zone nothing of
+//! answered with the globally routable address that endpoint is reached at from inside the VPC
+//! (never a loopback address, which in any VPC is the querying client's own machine), and only a
+//! name under a zone nothing of
 //! this account publishes is left as a query this resolver could not answer.
 //!
 //! RULE (recursion is all it serves): that resolver serves its VPC's clients' RECURSIVE queries, so
@@ -62,12 +64,17 @@ const UNPUBLISHED_NAME: &str = "broker.nowhere-published.com";
 
 /// The host an AWS SDK resolves for a service's own ENDPOINT, in the form AWS names one
 /// (`<prefix>.<region>.<zone>`) — a name this emulator itself serves, so the resolver answers it
-/// with the address it is served at.
+/// with the address that endpoint is reached at from inside the VPC.
 const SERVICE_ENDPOINT_NAME: &str = "lambda.us-east-1.amazonaws.com";
 
-/// The address this emulator serves its whole surface at, which is the machine's own loopback
-/// address: the address a client inside the VPC really reaches an endpoint of it at.
-const SERVED_ADDRESS: &str = "127.0.0.1";
+/// The address a client INSIDE the VPC reaches an endpoint of this emulator at: the globally
+/// routable address this emulator's own interface stands at inside a VPC
+/// (`service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS`), and never an address of the
+/// loopback interface the core binds its listeners on, which from any VPC is the querying
+/// client's own machine and reaches nothing of this emulator.
+fn served_address() -> String {
+    ::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string()
+}
 
 /// The address the zone's own record set holds, from the block RFC 5737 §3 reserves for
 /// documentation (TEST-NET-3), so nothing routable is published here.
@@ -155,7 +162,7 @@ fn rows() -> Vec<Row> {
             name: SERVICE_ENDPOINT_NAME,
             qtype: TYPE_A,
             rcode: RCODE_NOERROR,
-            records: vec![(TYPE_A, SERVED_ADDRESS.to_string())],
+            records: vec![(TYPE_A, served_address())],
         },
         Row {
             case: "the zone's own name, asked without recursion",

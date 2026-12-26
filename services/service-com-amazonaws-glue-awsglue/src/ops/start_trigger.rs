@@ -325,7 +325,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &started_jobs).await;
         // A trigger this start armed is owed its firings by the CLOCK, so the store's pump is
         // started for it: the firings then happen with no request waiting on any of them.
-        crate::state::drive_clock(ctx.callback(), &state);
+        crate::state::drive_clock(
+            ctx.callback(),
+            &state,
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
+        );
 
         Ok(StartTriggerOutput {
             // "The name of the trigger that was started."

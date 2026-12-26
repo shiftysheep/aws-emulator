@@ -26,6 +26,17 @@ tracing = { workspace = true }
 # the ONE parse of a caller-supplied resource ARN (`arn`), which resolves the ARN form
 # this service's `*Identifier` members accept.
 service-common = { path = "../common" }
+# The Data Catalog the tables an `ExecuteSql` statement reads live in: the columns and the
+# location of a table a `glueTableArn` names are the ones Glue's own store holds, rather
+# than a second copy kept here.
+service-com-amazonaws-glue-awsglue = { workspace = true }
+# The object store the DATA under a catalog table's location lives in, which the rows an
+# `ExecuteSql` statement reads are decoded from.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Reads an `ExecuteSql` statement to tell the one read-only query its `statement` member
+# admits from a write or a definition, with the maintained SQL parser this workspace
+# already parses statements with rather than a text scan written here.
+sqlparser = "0.59"
 # RFC 3986 percent-encoding for the `signInUrl` that `mcpServerUrl` carries as its
 # `login_hint` query parameter.
 percent-encoding = "2"

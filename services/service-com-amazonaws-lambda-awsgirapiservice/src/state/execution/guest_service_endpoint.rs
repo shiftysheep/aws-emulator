@@ -186,9 +186,18 @@ pub fn addresses_the_api(host: &str, port: u16) -> bool {
 
 /// Whether `host` is the address a service endpoint host resolves to in this environment —
 /// written as a loopback address itself or as one of this machine's own names, which the
-/// resolver answers with that same address.
+/// resolver of the environment answers with that same address, or as the address this emulator's
+/// own interface is reached at from INSIDE A VPC
+/// (`service_common::data_plane_addressing::names_the_in_vpc_served_address`), which is what the
+/// VPC's own Resolver answers a client there for such a host
+/// (`crate::state::execution::vpc_network::VpcAttachment::served_endpoint`): a client that
+/// resolved the endpoint through either resolver and connected to what it was answered reaches
+/// this emulator's API.
 fn resolves_here(host: &str) -> bool {
     let named = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if ::service_common::data_plane_addressing::names_the_in_vpc_served_address(named) {
+        return true;
+    }
     named.parse::<::std::net::IpAddr>().map_or_else(
         |_| ::service_common::data_plane_addressing::names_the_loopback_interface(named),
         |address| address.is_loopback(),

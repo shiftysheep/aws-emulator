@@ -215,11 +215,13 @@ pub fn custom_data_identifier_names(document: &serde_json::Value) -> Vec<String>
 
 /// The refusal for a `DataIdentifier` entry that names neither the ARN of a managed data
 /// identifier ([`is_data_identifier_arn`]) nor a custom one the document declares
-/// ([`custom_data_identifier_names`]): the sentence this surface states each of a policy
-/// document's own rules with, naming the member and the entry the document wrote, so a caller
-/// reads which of its identifiers it has to spell as an ARN.
+/// ([`custom_data_identifier_names`]).
+///
+/// The fixed text is ` is not a valid Data Identifier`, behind the entry the document wrote,
+/// taken verbatim from the request's policy document — so a caller reads which of its
+/// identifiers the service could not resolve.
 pub fn invalid_data_identifier_message(entry: &str) -> String {
-    format!("the DataIdentifier '{entry}' in policyDocument must be the ARN of a data identifier")
+    format!("{entry} is not a valid Data Identifier")
 }
 
 /// What a match of one selected identifier is judged by: the identifier itself, the

@@ -10,16 +10,16 @@
 //! must be able to tell "nobody has written this yet" from a stored answer.
 //!
 //! The rows are every operation the update added that is still a stub, which is what makes
-//! this suite the census of that contract for them: the listing and the delete of the
-//! dataset-generation family and the three agent insight operations (a read, an update and a
-//! listing). Each row carries a request the model admits — the boundary validator runs BEFORE
-//! the handler, so a request it refuses would never reach the stub and the row would assert
-//! nothing about it.
+//! this suite the census of that contract for them: the three agent insight operations (a read,
+//! an update and a listing). Each row carries a request the model admits — the boundary
+//! validator runs BEFORE the handler, so a request it refuses would never reach the stub and
+//! the row would assert nothing about it.
 //!
 //! The web search invocation the same update added is no longer among them: it is
 //! implemented, and its own suite (`tests/all/web_search.rs`) is where it is asserted. Neither
-//! are the START and the READ of a dataset generation, which are implemented and asserted in
-//! `tests/all/dataset_generations.rs`.
+//! is the dataset-generation family — its START and READ are asserted in
+//! `tests/all/dataset_generations.rs`, and its LISTING and DELETE in
+//! `tests/all/dataset_generation_results.rs`.
 //!
 //! When one of these operations is implemented, its row moves to that operation's own
 //! suite; this one holds only what is still a stub.
@@ -92,13 +92,6 @@ fn error_code(error_type: &str, body: &Value) -> String {
         .to_string()
 }
 
-/// A dataset the generation routes address. `DatasetId` is `^[a-zA-Z0-9_-]{1,110}$`.
-const DATASET_ID: &str = "demo_dataset";
-
-/// A generation the read and the delete address. `DatasetGenerationId` is
-/// `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`.
-const GENERATION_ID: &str = "nightly-1a2b3c4d5e";
-
 /// An insight the read and the update address. `AgentInsightId` is `^[a-z0-9]+$`.
 const AGENT_INSIGHT_ID: &str = "insight01";
 
@@ -106,18 +99,6 @@ const AGENT_INSIGHT_ID: &str = "insight01";
 /// each route: this crate's `OPERATIONS.md` (the `Route:` line of the operation).
 fn added_operations() -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     vec![
-        (
-            "ListDatasetGenerations",
-            "GET",
-            format!("/datasets/{DATASET_ID}/generations"),
-            None,
-        ),
-        (
-            "DeleteDatasetGeneration",
-            "DELETE",
-            format!("/datasets/{DATASET_ID}/generations/{GENERATION_ID}"),
-            None,
-        ),
         (
             "GetAgentInsight",
             "GET",

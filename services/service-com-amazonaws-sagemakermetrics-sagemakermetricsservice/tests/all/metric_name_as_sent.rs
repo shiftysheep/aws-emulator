@@ -5,12 +5,13 @@
 //!
 //! RULE: a name that states a value WITHIN the constraints its member models is an opaque
 //! series key — the point is stored under that name exactly as sent and reads back under the
-//! same name, whatever its characters or surrounding blanks; the only names not stored are
-//! the ones the per-index codes own, a name stating no value at all (`INTERNAL_ERROR`) and a
-//! name outside the modelled `@length 1..255`/`@pattern ^.+$` (`VALIDATION_ERROR`), each
-//! refused for its own index while every sibling point of the batch is ingested. The store's
-//! own name cap ([`MAX_NAME_BYTES`]) sits BEHIND that modelled maximum, so no request this
-//! service serves reaches it.
+//! same name, whatever its characters or surrounding blanks, a name made of nothing but
+//! blanks included; the only names not stored are the ones outside the modelled
+//! `@length 1..255`/`@pattern ^.+$`, which is metric data that failed validation
+//! (`VALIDATION_ERROR`) — a name carrying no character at all among them — each refused for
+//! its own index while every sibling point of the batch is ingested. The store's own name cap
+//! ([`MAX_NAME_BYTES`]) sits BEHIND that modelled maximum, so no request this service serves
+//! reaches it.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request) through `BatchPutMetrics` and reads every stored name back through
@@ -174,11 +175,11 @@ fn store_holds_series(
 }
 
 /// RULE: every `MetricName` that states a value within the constraints its member models is
-/// stored as sent and reads back under that same name; a name stating no value is
-/// `INTERNAL_ERROR` and a name outside those constraints is `VALIDATION_ERROR`, each at its
-/// own index, storing nothing and leaving the batch's other points ingested.
+/// stored as sent and reads back under that same name; a name outside those constraints is
+/// `VALIDATION_ERROR` at its own index, storing nothing and leaving the batch's other points
+/// ingested.
 #[tokio::test]
-async fn a_metric_name_is_stored_as_sent_unless_it_states_nothing_or_breaks_its_modelled_bounds()
+async fn a_metric_name_is_stored_as_sent_unless_it_breaks_its_modelled_bounds()
 {
     let (router, engine) = emulator_with_engine();
     let component = "tc-name-rule";
@@ -213,14 +214,12 @@ async fn a_metric_name_is_stored_as_sent_unless_it_states_nothing_or_breaks_its_
             6.5,
             Fate::Stored,
         ),
-        ("nothing at all", "", 7.5, Fate::Refused("INTERNAL_ERROR")),
-        ("one space", " ", 8.5, Fate::Refused("INTERNAL_ERROR")),
-        (
-            "blanks of several kinds",
-            " \t\r\n ",
-            9.5,
-            Fate::Refused("INTERNAL_ERROR"),
-        ),
+        // The modelled expression `^.+$` finds a run of any characters that are not line
+        // breaks, blanks among them, so a name of blanks is a series key like any other; a
+        // name carrying no character at all is outside it.
+        ("nothing at all", "", 7.5, Fate::Refused("VALIDATION_ERROR")),
+        ("one space", " ", 8.5, Fate::Stored),
+        ("blanks of several kinds", " \t\r\n ", 9.5, Fate::Refused("VALIDATION_ERROR")),
         (
             "one character past the modelled maximum length",
             &past_modelled_length,

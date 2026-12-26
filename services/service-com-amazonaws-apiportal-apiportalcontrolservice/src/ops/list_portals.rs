@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPortals
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPortals`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPortals::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the portals this service's store holds, in one deterministic
+//! order, bounded by `maxResults` and resumed by the `nextToken` a truncated page hands
+//! back — so every created portal appears on exactly one page of a walk. `@readonly` — it
+//! writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -87,12 +82,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `ListPortalsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#ListPortals")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#ListPortals",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListPortalsErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -146,18 +150,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPortals` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPortalsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPortals"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListPortalsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        // The token names the portal the previous page stopped on, so a resumed listing
+        // continues strictly after it — and keeps working when that portal has since been
+        // deleted. The coding is the one every listing of this service shares
+        // (`crate::state::encode_page_token`).
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(portal_id) => Some(portal_id),
+                None => {
+                    return Err(ListPortalsErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: "The value of nextToken is not valid: it is not a token \
+                                      this service issued."
+                                .to_string(),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // A listing is always bounded: the model bounds `maxResults` to 1..100, so the
+        // boundary validator has already refused a value outside it; an absent one pages
+        // at the service's own default rather than collecting the whole store.
+        let page_size = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .map_or(crate::state::DEFAULT_MAX_RESULTS, |max_results| {
+                max_results.clamp(1, crate::state::DEFAULT_MAX_RESULTS)
+            });
+
+        let store = state.lock();
+        let matching: Vec<&crate::state::Portal> = store
+            .portals
+            .values()
+            .filter(|portal| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| portal.portal_id.as_str() > after)
+            })
+            .collect();
+
+        let truncated = matching.len() > page_size;
+        // `take` rather than a slice index: the page is bounded by construction, so no
+        // caller-supplied page size can reach an out-of-range index.
+        let page: Vec<&crate::state::Portal> = matching.into_iter().take(page_size).collect();
+
+        Ok(ListPortalsOutput {
+            items: Some(page.iter().map(|portal| portal.summary()).collect()),
+            // A token only when portals remain after this page.
+            next_token: if truncated {
+                page.last()
+                    .map(|portal| crate::state::encode_page_token(&portal.portal_id))
+            } else {
+                None
+            },
+        })
     }
 }

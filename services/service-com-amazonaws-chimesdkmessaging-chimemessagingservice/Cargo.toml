@@ -58,6 +58,10 @@ tokio = { workspace = true, features = ["time"] }
 # Declares one module per `tests/all/<name>.rs`, so this crate's single test target is its
 # root file alone.
 automod = { workspace = true }
+# Chime SDK Identity, mounted BESIDE this service on one engine by the suites that pin the
+# hand-offs between the two — the identity's existence, its name and the `AppInstanceAdmin`
+# role — where the record is written by that crate and reported by this one.
+service-com-amazonaws-chimesdkidentity-chimeidentityservice = { path = "../service-com-amazonaws-chimesdkidentity-chimeidentityservice" }
 
 [lints]
 workspace = true

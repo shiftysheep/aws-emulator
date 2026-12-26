@@ -647,12 +647,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut request_ids: Vec<String> = Vec::with_capacity(wanted);
         for _ in 0..wanted {
             request_ids.push(store.insert_spot_instance_request(
-                view.clone(),
-                Some(fulfillment.clone()),
-                valid_until_at,
-                &region,
-                input.client_token.as_deref(),
-                iam_instance_profile.clone(),
+                crate::state::SpotRequestPlacement {
+                    view: view.clone(),
+                    fulfillment: Some(fulfillment.clone()),
+                    valid_until_at,
+                    region: &region,
+                    client_token: input.client_token.as_deref(),
+                    iam_instance_profile: iam_instance_profile.clone(),
+                    // "The key-value pair for tagging the Spot Instance request on creation"
+                    // (`$TagSpecifications`) tags the REQUEST, which this call has already
+                    // applied, so the instance its fulfilment launches carries none.
+                    launch_tags: crate::state::LaunchTags::default(),
+                },
             ));
         }
         if let Some(token) = input.client_token.clone() {

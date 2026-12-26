@@ -186,8 +186,8 @@ async fn termination_protection_blocks_terminate_job_flows_until_it_is_unlocked(
              got state {state:?} in {locked}"
         );
         assert!(
-            at(&locked, &["Status", "StateChangeReason"]).is_null(),
-            "case {label:?}: nothing changed a locked cluster's state, got {locked}"
+            at(&locked, &["Status", "StateChangeReason", "Code"]).is_null(),
+            "case {label:?}: nothing shut a locked cluster down, got {locked}"
         );
         assert!(
             at(&locked, &["Status", "Timeline", "EndDateTime"]).is_null(),
@@ -373,8 +373,8 @@ fn long_running_request(name: &str, release: &str, subnet: &str, core_instances:
 }
 
 /// That `cluster` is a live cluster carrying the lock `locked`, with nothing of a shutdown
-/// on it: it is in neither shutdown state, it records no reason for a state change and it
-/// has not ended.
+/// on it: it is in neither shutdown state, it records no reason CODE — every shutdown this
+/// service brings records one ([`crate::job_flow_lifecycle`]) — and it has not ended.
 fn assert_up_and_locked(case: &str, cluster: &Value, locked: bool) {
     let state = at(cluster, &["Status", "State"]).as_str().unwrap_or_default();
     assert!(
@@ -387,8 +387,8 @@ fn assert_up_and_locked(case: &str, cluster: &Value, locked: bool) {
         "case {case:?}: the reported lock must be {locked}, got {cluster}"
     );
     assert!(
-        at(cluster, &["Status", "StateChangeReason"]).is_null(),
-        "case {case:?}: nothing changed the cluster's state, got {cluster}"
+        at(cluster, &["Status", "StateChangeReason", "Code"]).is_null(),
+        "case {case:?}: nothing shut the cluster down, got {cluster}"
     );
     assert!(
         at(cluster, &["Status", "Timeline", "EndDateTime"]).is_null(),

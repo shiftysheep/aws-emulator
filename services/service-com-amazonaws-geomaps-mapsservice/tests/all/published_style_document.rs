@@ -498,10 +498,10 @@ async fn the_document_declares_the_published_layer_catalogue() {
                 }
                 assert_eq!(
                     layer["minzoom"].as_u64(),
-                    (spec.min_zoom > 0).then_some(u64::from(spec.min_zoom)),
-                    "case {case:?}: layer {} must come in at zoom {}, got {}",
+                    style_layers::published_min_zoom(spec).map(u64::from),
+                    "case {case:?}: layer {} must come in at zoom {:?}, got {}",
                     spec.id,
-                    spec.min_zoom,
+                    style_layers::published_min_zoom(spec),
                     layer["minzoom"]
                 );
             }
@@ -1583,44 +1583,62 @@ async fn a_published_layer_states_the_properties_its_role_needs() {
 }
 
 /// One row of [`the_sprite_base_addresses_the_endpoint_that_served_the_descriptor`]:
-/// the request's URI, its `Host`, and the `x-forwarded-*` fields a front end
-/// put on it.
+/// the request's URI, its `Host`, the `x-forwarded-*` fields a front end put on
+/// it, and the root the document must publish for it.
 type SpriteAddressingCase = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
+    &'static str,
 );
 
 /// The sprite base the document advertises addresses the ENDPOINT THAT SERVED
-/// IT — the address this process is served at, whatever authority the request
-/// carried — and names it in the path form the model binds `GetSprites` at
+/// IT — the address THIS REQUEST reached this emulator at — and names it in the
+/// path form the model binds `GetSprites` at
 /// (`/v2/styles/{Style}/{ColorScheme}/{Variant}/sprites/{FileName}`, with
 /// `FileName` matching `^sprites(@2x)?\.(png|json)$`) — so a client that
 /// fetched the style can fetch its icons from the same place it fetched the
 /// style.
 ///
-/// The rows vary every authority signal a request can carry, because that is
-/// what the announced address must NOT be read from: a caller that states a
-/// loopback address and port of its own, a caller that resolved a service
-/// hostname, and a caller behind a front end that states a host, a port and a
-/// protocol all read back the one address this emulator answers on. Each row's
-/// base is then FETCHED, with each file name the model admits, at the authority
-/// it names.
+/// The rows vary every way a request can state where it arrived, because that
+/// is what the announced address is read from: a caller that dialled a loopback
+/// address and port, the same stated in an absolute-form target, a caller
+/// behind a front end that states a host, a port and a plaintext protocol, a
+/// caller that resolved one of AWS's own endpoint hosts onto this deployment at
+/// a port of this emulator's front door — which is announced as that port under
+/// the address this process is served at, because the host itself is AWS's and
+/// resolves nothing here — and a caller that resolved such a host at its
+/// scheme's own port, which says nothing about this process and reads back the
+/// address it is served at. Each row's base is then FETCHED, with each file
+/// name the model admits, at the authority it names.
 #[tokio::test]
 async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
     let emulator = Emulator::new();
-    let rows: [SpriteAddressingCase; 4] = [
+    let rows: [SpriteAddressingCase; 5] = [
         (
             "/v2/styles/Standard/descriptor?color-scheme=Dark",
             "127.0.0.1:35699",
             &[],
+            "https://127.0.0.1:35699",
         ),
         (
             "https://127.0.0.1:41955/v2/styles/Monochrome/descriptor?color-scheme=Light",
             "127.0.0.1:41955",
             &[],
+            "https://127.0.0.1:41955",
         ),
-        ("/v2/styles/Standard/descriptor?color-scheme=Light", HOST, &[]),
+        (
+            "/v2/styles/Standard/descriptor?color-scheme=Light",
+            HOST,
+            &[],
+            SERVED_AT,
+        ),
+        (
+            "/v2/styles/Monochrome/descriptor?color-scheme=Dark",
+            "geo-maps.us-east-1.amazonaws.com:40065",
+            &[],
+            "https://127.0.0.1:40065",
+        ),
         (
             "/v2/styles/Hybrid/descriptor?color-scheme=Dark",
             HOST,
@@ -1629,10 +1647,11 @@ async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
                 ("x-forwarded-port", "8443"),
                 ("x-forwarded-proto", "http"),
             ],
+            "http://192.168.1.9:8443",
         ),
     ];
 
-    for (uri, host, forwarded) in rows {
+    for (uri, host, forwarded, root) in rows {
         let case = format!("{uri} host={host} forwarded={forwarded:?}");
         let mut builder = http::Request::builder()
             .method(http::Method::GET)
@@ -1663,8 +1682,8 @@ async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
 
         // The base is rooted at the endpoint that answered this very request.
         assert!(
-            sprite.starts_with(&format!("{SERVED_AT}/v2/styles/")),
-            "case {case:?}: expected a sprite base under {SERVED_AT}, got {sprite}"
+            sprite.starts_with(&format!("{root}/v2/styles/")),
+            "case {case:?}: expected a sprite base under {root}, got {sprite}"
         );
         // ...in the path form the model binds the sprite routes at: the style,
         // the colour scheme and the variant, then the sheet the client appends

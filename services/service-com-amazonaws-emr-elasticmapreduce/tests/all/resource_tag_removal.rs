@@ -225,7 +225,7 @@ async fn remove_tags_takes_the_named_keys_off_and_the_describe_reports_what_is_l
                 &format!("{case_name}, before the removal"),
                 kind,
                 resource_id,
-                &case.held,
+                &crate::resource_tags::as_held(&case.held),
             )
             .await;
 

@@ -2,9 +2,10 @@
 
 //! @op DeleteStage
 //! IMPLEMENTED: removes the stored `Stage` of `restApiId` named by `stageName`, so every
-//! later read of it answers the modelled `NotFoundException`, and drops the `apiStages`
+//! later read of it answers the modelled `NotFoundException`, drops the `apiStages`
 //! association every usage plan held on that stage, so no plan meters a stage that no
-//! longer exists.
+//! longer exists, and releases the web ACL WAF had in front of the stage, so no web ACL
+//! protects a stage that is gone ([`crate::state::release_web_acl_association`]).
 //!
 //! ## Shape of an operation
 //!
@@ -173,13 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both identifiers are resolved as ONE lookup for the stage the URI addresses,
         // before anything is removed — the same lookup `GetStage` makes — so an identifier
         // no stored API answers to is reported as the stage that cannot be resolved.
-        store
+        let region = store
             .api_and_stage(&input.rest_api_id, &input.stage_name)
             .map_err(|message| {
                 DeleteStageErrorModeled::NotFoundException(NotFoundException {
                     message: Some(message),
                 })
-            })?;
+            })?
+            .0
+            .arn_region()
+            .to_string();
         // "Deletes a Stage resource": removing the record is what makes a later `GetStage`
         // — and the API's `GetStages` listing — stop reporting it. A stage name that names
         // no stage is nothing to delete, so the call is refused rather than answering a
@@ -237,6 +241,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store lock is released before the record is formatted: the critical section
         // covers the state change only.
         drop(store);
+        // A stage that is GONE presents nothing, so a Certificate Manager certificate it was
+        // presenting is no longer in use by it — a fact the service holding that certificate
+        // reports and protects its deletion with, and one it cannot read out of this store.
+        // See `crate::state::stage_client_certificate`.
+        crate::state::stage_client_certificate::release_stage_certificate(
+            &*self.engine,
+            &crate::state::stage_arn(&region, &input.rest_api_id, &input.stage_name),
+        );
+        // The web ACL WAF had in front of this stage was bound to the stage's own ARN, and
+        // a web ACL protects a resource that EXISTS — so the binding goes with the stage
+        // ([`crate::state::release_web_acl_association`]): the web ACL stops listing it,
+        // reports no web ACL for its ARN and is deletable again. WAFv2's record, so it is
+        // released with this service's store already given up.
+        let unprotected = crate::state::release_web_acl_association(
+            &*self.engine,
+            &region,
+            &input.rest_api_id,
+            &input.stage_name,
+        );
         // The access record for a state-changing operation: who, what, and the outcome —
         // the one record `crate::state::AUDIT_TARGET` documents, as the sibling
         // `DeleteApiKey` handler emits it. Metadata only; a stage's variables and tags
@@ -248,6 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             rest_api_id = ?input.rest_api_id,
             stage_name = ?input.stage_name,
             unmetered,
+            unprotected = ?unprotected,
             outcome = "deleted",
             "stage deleted",
         );

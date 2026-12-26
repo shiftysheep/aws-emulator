@@ -1081,9 +1081,10 @@ const POLICY_NOT_FOUND: &str = "Policy does not exist";
 /// chosen by the operation it drives.
 const POLICY_NOT_FOUND_ON_WRITE: &str = "Policy was not found";
 
-/// The operations that answer [`POLICY_NOT_FOUND_ON_WRITE`]; every other row of this
+/// The operations that answer [`POLICY_NOT_FOUND_ON_WRITE`] — the policy's own writes, and
+/// the two calls the corpus records answering that same sentence; every other row of this
 /// suite's table answers the sentence [`policy_not_found_sentence`] picks for it.
-const POLICY_WRITES: [&str; 4] = [
+const WORDED_AS_A_POLICY_WRITE: [&str; 5] = [
     "UpdateAutomatedReasoningPolicy",
     "DeleteAutomatedReasoningPolicy",
     // A build is started ON the policy, which is a write of the policy itself rather than a
@@ -1094,6 +1095,10 @@ const POLICY_WRITES: [&str; 4] = [
     // the one the policy's own writes answer, not the one its reads and its children's calls
     // answer.
     "StartAutomatedReasoningPolicyTestWorkflow",
+    // The read of ONE of the policy's tests answers that sentence too, as the corpus records
+    // it for a test read after the policy it belonged to was deleted — which is what makes
+    // this one class worded per operation rather than per resource.
+    "GetAutomatedReasoningPolicyTestCase",
 ];
 
 /// The same class as [`POLICY_NOT_FOUND`] as a LISTING words it: the same words, terminated.
@@ -1119,7 +1124,7 @@ const POLICY_LISTINGS: [&str; 3] = [
 /// words this one error class per operation, so the row's expectation is chosen by the
 /// operation it drives rather than by the resource it addressed.
 fn policy_not_found_sentence(operation: &str) -> &'static str {
-    if POLICY_WRITES.contains(&operation) {
+    if WORDED_AS_A_POLICY_WRITE.contains(&operation) {
         POLICY_NOT_FOUND_ON_WRITE
     } else if POLICY_LISTINGS.contains(&operation) {
         POLICY_NOT_FOUND_ON_LISTING

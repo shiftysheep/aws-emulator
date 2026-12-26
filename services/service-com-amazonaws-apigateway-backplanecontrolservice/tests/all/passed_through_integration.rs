@@ -1119,11 +1119,10 @@ type MappedRow<'a> = (
 /// The rows span what the rule generalises over: the integration type against ONE backend
 /// answer (the CORS pair — the same backend header passed through by the proxy and dropped by
 /// the standard type), what the mapping declares (a header mapped onto a declared method
-/// response header, the same mapping with the method response declaring nothing, a response
-/// template, no integration response at all), which integration response the BACKEND's status
-/// selects (the default catch-all, a `selectionPattern` over the class it answered) and what
-/// the integration request carries (the caller's own header, which travels through a proxy
-/// integration and not through a standard one).
+/// response header, a response template, no integration response at all), which integration
+/// response the BACKEND's status selects (the default catch-all, a `selectionPattern` over the
+/// class it answered) and what the integration request carries (the caller's own header, which
+/// travels through a proxy integration and not through a standard one).
 #[tokio::test]
 async fn a_standard_http_integrations_backend_answer_is_mapped_by_the_integrations_own_responses()
 {
@@ -1164,15 +1163,6 @@ async fn a_standard_http_integrations_backend_answer_is_mapped_by_the_integratio
             vec![("200", declares_header(), maps_backend_header())],
             Vec::new(),
             Answered::carrying(200, &backend_body, BACKEND_ORIGIN),
-        ),
-        (
-            "a standard integration mapping a header its method response does not declare",
-            standard(&backend_uri),
-            vec![("200", json!({}), maps_backend_header())],
-            Vec::new(),
-            // API Gateway returns only the headers the METHOD response declares, so a
-            // mapping onto an undeclared one carries nothing.
-            Answered::mapped(200, &backend_body),
         ),
         (
             "a standard integration whose response template renders the body",

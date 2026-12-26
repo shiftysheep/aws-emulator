@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeVpcEndpointServicePermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeVpcEndpointServicePermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeVpcEndpointServicePermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -142,20 +133,218 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeVpcEndpointServicePermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeVpcEndpointServicePermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeVpcEndpointServicePermissions"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // The service id's own form first: an id that is not a VPC endpoint service id at all
+        // is refused as malformed, so "not an id of this kind" never reads as "no such
+        // service".
+        let service_id = input.service_id.as_str();
+        state::require_well_formed_id(
+            state::VPC_ENDPOINT_SERVICE_ID_PREFIX,
+            service_id,
+            state::INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
+        )?;
+
+        // "This value can be between 5 and 1,000" (`MaxResults`): the lower end is a bound on
+        // the REQUEST, so a smaller page size is refused rather than served. The upper end is
+        // not an error — "if MaxResults is given a value larger than 1,000, only 1,000 results
+        // are returned" — so a larger page size is clamped below.
+        if input
+            .max_results
+            .is_some_and(|max_results| max_results < MIN_PAGE_SIZE)
+        {
+            return Err(state::max_results_below_published_minimum(
+                input.max_results.unwrap_or_default(),
+                MIN_PAGE_SIZE,
+            ));
+        }
+
+        // Matching cost is filters x values x held values x stored permissions and the model
+        // bounds none of them, so the request-controlled factors are capped here, before any
+        // work proportional to them is done, and their PRODUCT is charged to one
+        // [`crate::state::MatchBudget`] below.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > state::MAX_FILTERS {
+            return Err(state::invalid_parameter_value(format!(
+                "The request carries {supplied} filters, above the maximum of {maximum}",
+                supplied = filters.len(),
+                maximum = state::MAX_FILTERS,
+            )));
+        }
+        // A filter name this operation does not document is refused whether or not any
+        // permission would have matched it, so an unsupported filter can never read as "no
+        // results".
+        let mut selectors: Vec<state::CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            if !VPC_ENDPOINT_SERVICE_PERMISSION_FILTERS.contains(&name) {
+                return Err(state::invalid_parameter_value(format!(
+                    "The filter '{name}' is invalid"
+                )));
+            }
+            let values = filter.values.as_deref().unwrap_or_default();
+            if values.len() > state::MAX_FILTER_VALUES {
+                return Err(state::filter_limit_exceeded());
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so each value's size is bounded
+            // too, before any matching runs under the lock.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > state::MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {supplied} bytes, above the \
+                     maximum of {maximum}",
+                    supplied = oversize.len(),
+                    maximum = state::MAX_FILTER_VALUE_BYTES,
+                )));
+            }
+            // Each value is parsed into its pattern ONCE here, not once per candidate.
+            selectors.push(state::CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "The token to retrieve the next page of results" (`NextToken`) — anything else is
+        // refused rather than read as a cursor. The token is SCOPED to the service whose
+        // permissions it was minted while paging, each service having its own position order,
+        // so one minted on another service names no page here.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, service_id)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // DryRun sits AFTER every parameter has been validated: the flag asks whether the
+        // request WOULD have succeeded, so one that would have been refused is refused with
+        // that reason instead. "If you have the required permissions, the error response is
+        // DryRunOperation" (`DryRun`), and every caller of this emulator is permitted.
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let store = state_handle.lock();
+
+        // "Describes the principals (service consumers) that are permitted to discover YOUR VPC
+        // endpoint service": the service the request names must be one of the account's own, so
+        // a `ServiceId` naming none is refused rather than read as "no principals" — which is
+        // what lets a client tell a service it does not own from one nobody is permitted on.
+        if !store.vpc_endpoint_services.contains_key(service_id) {
+            return Err(state::invalid_vpc_endpoint_service_id_not_found(service_id));
+        }
+
+        // Every permission granted on the service, in grant order, narrowed by the filters
+        // ("if you specify multiple filters, the filters are joined with an AND" — `Filter`).
+        // Every comparison is charged to ONE budget — one step per candidate even when no
+        // filter was given — so the PRODUCT of permissions, filters, values and value length is
+        // bounded however the caller combines them, which is also what bounds how long this
+        // holds the state lock.
+        let mut budget = state::MatchBudget::new(state::MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<&AllowedPrincipal> = Vec::new();
+        for permission in store.vpc_endpoint_service_permissions_of(service_id) {
+            if budget.exhausted() {
+                break;
+            }
+            if state::matches_every_filter(&selectors, &mut budget, &|name| {
+                filter_values(permission, name)
+            }) {
+                selected.push(permission);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "The request's filters would take more than {steps} comparisons to evaluate; \
+                 narrow them or page with MaxResults",
+                steps = state::MAX_FILTER_MATCH_STEPS,
+            )));
+        }
+
+        // A request that names no page size gets the largest page this service serves, and one
+        // that asks for more than that gets that same largest page: "if MaxResults is given a
+        // value larger than 1,000, only 1,000 results are returned".
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(state::MAX_PAGE_SIZE)
+            .clamp(1, state::MAX_PAGE_SIZE);
+        // "This value is null when there are no more results to return" (`NextToken`): a token
+        // exactly when a permission follows this page, through the shared cursor paging, whose
+        // position is the permission id the page ended on.
+        let (page, next_token) = state::scoped_page_from_cursor(
+            service_id,
+            &selected,
+            cursor.as_deref(),
+            Some(limit),
+            state::PageTokenRule::WhenAnotherItemFollows,
+            |permission| {
+                permission
+                    .service_permission_id
+                    .as_deref()
+                    .unwrap_or_default()
+            },
+        );
+
+        // The permissions as the store holds them, so this read and the modify that granted one
+        // cannot drift apart.
+        Ok(DescribeVpcEndpointServicePermissionsOutput {
+            allowed_principals: Some(
+                page.iter()
+                    .map(|permission| (*permission).clone())
+                    .collect(),
+            ),
+            next_token,
+        })
+    }
+}
+
+/// The smallest page size this operation serves: "This value can be between 5 and 1,000"
+/// (`DescribeVpcEndpointServicePermissionsRequest$MaxResults`). The largest is
+/// [`crate::state::MAX_PAGE_SIZE`], the same 1,000 that sentence names.
+const MIN_PAGE_SIZE: i32 = 5;
+
+/// The filter names this operation documents, from
+/// `DescribeVpcEndpointServicePermissionsRequest$Filters` ("principal - The ARN of the
+/// principal. principal-type - The principal type (All | Service | OrganizationUnit | Account |
+/// User | Role)"):
+///
+/// ```text
+/// smithy_query(query="doc",shape="DescribeVpcEndpointServicePermissionsRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+///
+/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact. Every entry
+/// must be answered by [`filter_values`].
+const VPC_ENDPOINT_SERVICE_PERMISSION_FILTERS: [&str; 2] = ["principal", "principal-type"];
+
+/// The values the EC2 filter `name` compares against this permission.
+///
+/// A filter naming an attribute the permission does not carry compares against NO values, so it
+/// selects nothing rather than everything. `name` is one of
+/// [`VPC_ENDPOINT_SERVICE_PERMISSION_FILTERS`], every other name having been refused already.
+fn filter_values<'a>(
+    permission: &'a AllowedPrincipal,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
+        value.map(Cow::Borrowed).into_iter().collect()
+    };
+    match name {
+        "principal" => text(permission.principal.as_deref()),
+        // The type in the spelling the filter's own doc list publishes, which is what
+        // `AllowedPrincipal$PrincipalType` carries — see
+        // [`crate::state::endpoint_service_principal_type`].
+        "principal-type" => text(permission.principal_type.as_deref()),
+        // Unreachable: every other name has already been refused. An undefined name compares
+        // against nothing, so it could never widen a result even if that check were bypassed.
+        _ => Vec::new(),
     }
 }

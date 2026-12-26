@@ -54,17 +54,15 @@ pub(in crate::state) fn kendra_ranking_quotas() -> Vec<QuotaRow> {
         .fixed(),
         // The UNIQUE DOCUMENTS one Rescore request may carry, at the limit the recorded
         // listing states for the row: a hard limit of the request shape, like the three above,
-        // so it is published as not adjustable. Its own sentence is not among the data
-        // available here, so it carries this service's per-request class wording around the
-        // plane its own name states, and it is replaced the moment that sentence can be
-        // sourced.
-        described(
-            "L-B524EEB2",
-            "Maximum unique documents per Rescore request",
-            "unique documents per Rescore request",
-            25.0,
-        )
-        .fixed(),
+        // so it is published as not adjustable. Its published sentence states what the limit
+        // counts in the alternative AWS words it — unique documents OR unique groups — which
+        // is the text this service serves under the code.
+        quota("Maximum unique documents per Rescore request", 25.0)
+            .code("L-B524EEB2")
+            .fixed()
+            .describe(
+                "The maximum number of unique documents (or unique groups) per Rescore request.",
+            ),
         // The rescore capacity the ACCOUNT may provision. Its published sentence words the
         // plane by the rescore EXECUTION PLANS of the account rather than by the capacity units
         // the row's own name counts, which is the text this service serves under the code.

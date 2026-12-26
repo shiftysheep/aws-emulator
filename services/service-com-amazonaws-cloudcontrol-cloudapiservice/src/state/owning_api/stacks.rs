@@ -38,14 +38,51 @@
 //! ([`refusal_of`]): the error code it named decides the `HandlerErrorCode` the resource
 //! operation request fails with, and the message it worded is the diagnostic. Nothing here
 //! re-words it.
+//!
+//! WHICH verdict that is follows the error CLASS the called operation's own model declares
+//! for the answer: a refusal that service models — the stack already there, the account at
+//! its quota, capabilities the template needs that the request did not acknowledge — is
+//! reported under the handler verdict its class states, and an error code that model declares
+//! no shape for at all is one this handler cannot classify, which is exactly what
+//! `GeneralServiceException` is for ("the downstream service generated an error that doesn't
+//! map to any other handler error code"). `InvalidRequest` — "invalid input from the user has
+//! generated a generic exception" — stays the verdict for a fault this handler itself judges
+//! in the resource model against what the type's registry schema publishes
+//! ([`DesiredStack::read`]), which no call is made to settle.
+//!
+//! Either way the diagnostic is CloudFormation's own sentence followed by the clause this
+//! handler's client states around the call it relayed ([`relayed`]), so a client reads which
+//! service answered, with what status and under which request id.
 
 use ::serde_json::{Map, Value};
+use ::service_common::relayed_refusal::{relayed_refusal_message, RelayedCall};
 
 use super::{
-    answered_error, count, flag, tag_entries, text, text_list, Progress, Refusal, MAX_OWNING_PAGES,
-    TAGS, TAG_KEY, TAG_VALUE,
+    answered_error, count, flag, in_process_cloudformation, tag_entries, text, text_list, Progress,
+    Refusal, MAX_OWNING_PAGES, TAGS, TAG_KEY, TAG_VALUE,
 };
-use crate::state::native::HANDLER_ERROR_INVALID_REQUEST;
+
+/// The owning service's SDK CLIENT this handler reports a CloudFormation error through, named
+/// as that client's rendering of an exception names the service: this handler RELAYS what that
+/// service answered, so the refusal a client reads carries CloudFormation's own sentence inside
+/// the account of the refused call rather than a sentence of this service's.
+const SDK_CLIENT: &str = "CloudFormation";
+
+/// The status CloudFormation's own model declares for the refusals this handler relays —
+/// `AlreadyExistsException`, `LimitExceededException` and `InsufficientCapabilitiesException`
+/// are each HTTP 400 (`smithy_query(query="operation",operation="CreateStack")`) — used where
+/// its answer carried no status of its own.
+const REFUSED_STATUS: u16 = 400;
+
+/// The error code CloudFormation answers a call it will not carry out AT ALL under.
+///
+/// The model of the calls this handler makes declares no error shape for it
+/// (`smithy_query(query="operation",operation="CreateStack,UpdateStack,DescribeStacks,
+/// DeleteStack")`), so it is an error this handler cannot classify — with the one exception
+/// its own reads state: "the name or the unique stack ID that's associated with the stack...
+/// If the stack doesn't exist, a ValidationError is returned", which is that service holding
+/// no such stack ([`described`]).
+const VALIDATION_ERROR: &str = "ValidationError";
 
 /// The `TypeName` this module stands behind.
 pub const TYPE_NAME: &str = "AWS::CloudFormation::Stack";
@@ -324,18 +361,45 @@ const NO_STACK_ID: &str = "CloudFormation reported no StackId for the stack it c
 /// it, and the changed one where something did. A model carrying no template at all is
 /// CloudFormation's own `UsePreviousTemplate` update: the stack's own template with the
 /// parameters, tags, capabilities, topics and role the model carries.
+///
+/// A property the owning service's own UPDATE does not take is applied by the call that does
+/// take it: termination protection is `cloudformation:UpdateTerminationProtection`, made
+/// before the template is deployed, so what a patch asks for is carried out by the owning
+/// service rather than dropped.
+///
+/// And an update the owning service answers would deploy NOTHING is the update being asked for:
+/// the stack already is what the model states, so the work is done rather than refused
+/// ([`Update::Nothing`]) — which is what a patch of a property its own update declares no member
+/// for leaves to deploy.
 pub async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     identifier: &str,
     properties: &Value,
-) -> Result<(), Refusal> {
+) -> Result<Update, Refusal> {
     let client = in_process_cloudformation(ctx, region);
     let stack = held(&client, identifier)
         .await
         .filter(|stack| status_of(stack) != DELETE_COMPLETE)
         .ok_or(Refusal::NotFound)?;
     let desired = DesiredStack::read(properties, Some(&model(&stack)))?;
+    // "Whether to enable termination protection on the specified stack": CloudFormation's own
+    // update declares no member for it — `UpdateTerminationProtection` is the call that
+    // carries it — so a model asking for a value the stack does not already hold is applied
+    // with that call. A model carrying the value the read reported asks for nothing, so
+    // nothing is called for it.
+    let protection = desired
+        .enable_termination_protection
+        .filter(|wanted| stack.enable_termination_protection != Some(*wanted));
+    if let Some(wanted) = protection {
+        client
+            .update_termination_protection()
+            .stack_name(identifier)
+            .enable_termination_protection(wanted)
+            .send()
+            .await
+            .map_err(refusal_of)?;
+    }
     let mut request = client
         .update_stack()
         .stack_name(identifier)
@@ -371,8 +435,45 @@ pub async fn update(
                 .build(),
         );
     }
-    request.send().await.map_err(refusal_of).map(|_| ())
+    match request.send().await {
+        Ok(_) => Ok(Update::Started),
+        Err(error) => {
+            let answered = answered_refusal(error);
+            // "No updates are to be performed.": the stack already carries everything this
+            // update would have deployed, so the owning service started no deployment and the
+            // resource already IS what the model asks for — which is the update being asked
+            // for rather than a refusal of it. A patch of a property that service's own update
+            // declares no member for (the termination protection above) is exactly such an
+            // update, and so is one that re-states the model a read reported.
+            if answered.code != VALIDATION_ERROR || answered.sentence != NO_UPDATES {
+                return Err(answered.refusal);
+            }
+            // The model the stack reports NOW — the protection this update applied above is
+            // part of it — because nothing was started for the request to follow. A read that
+            // does not answer says nothing about the resource, so the stack this update was
+            // applied to is what is reported then.
+            let current = held(&client, identifier).await.unwrap_or(stack);
+            Ok(Update::Nothing(
+                with_template(&client, identifier, model(&current)).await,
+            ))
+        }
+    }
 }
+
+/// What an update the owning service took leaves the request owing.
+#[derive(Debug)]
+pub enum Update {
+    /// That service started a deployment, so the request follows the stack's own lifecycle
+    /// ([`progress`]).
+    Started,
+    /// There was nothing for it to deploy, so no lifecycle was started and nothing is waited
+    /// for: the request is complete, carrying the resource model the stack reports.
+    Nothing(Value),
+}
+
+/// CloudFormation's own refusal of an update that would change nothing, which about a stack
+/// this service addresses says the stack is already as the resource model asks.
+const NO_UPDATES: &str = "No updates are to be performed.";
 
 /// Remove the stack `identifier` names in `region`.
 ///
@@ -486,11 +587,10 @@ async fn described(client: &::aws_sdk_cloudformation::Client, identifier: &str) 
         // doesn't exist, a ValidationError is returned": that one answer is this service
         // holding no such stack, and every other failure is a call that did not succeed.
         Err(error) => {
-            return match refusal_of(error) {
-                Refusal::Refused { code, .. } if code == HANDLER_ERROR_INVALID_REQUEST => {
-                    Described::Absent
-                }
-                refusal => Described::Failed(refusal),
+            let answered = answered_refusal(error);
+            return match answered.code == VALIDATION_ERROR {
+                true => Described::Absent,
+                false => Described::Failed(answered.refusal),
             };
         }
     };
@@ -788,54 +888,82 @@ where
         ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
     >: ::aws_smithy_types::error::metadata::ProvideErrorMetadata + ::std::fmt::Display,
 {
+    answered_refusal(error).refusal
+}
+
+/// What a call CloudFormation refused ANSWERED, read once: that service's own answer and the
+/// refusal this service reports for it.
+struct Answered {
+    /// The error code CloudFormation named.
+    code: String,
+    /// The sentence it worded, as it worded it.
+    sentence: String,
+    /// The refusal this service reports for them.
+    refusal: Refusal,
+}
+
+/// [`refusal_of`] with CloudFormation's own answer beside it, for the callers that have to
+/// tell WHICH refusal came back as well as report it: the read that tells a stack that is not
+/// there from a call that failed ([`described`]), and the update that tells a deployment that
+/// would change nothing from one that was refused ([`update`]).
+///
+/// The verdict follows the error CLASS that service's own model declares for the call: the
+/// refusals it models map to the handler verdict their class states, and a code its model
+/// declares no shape for is an error of the downstream service this handler maps to no verdict
+/// of its own — which is what `GeneralServiceException` is the code for. A fault in the
+/// resource model against the type's registry schema is judged HERE rather than by a call
+/// ([`DesiredStack::read`]), and is the one that keeps `InvalidRequest`.
+fn answered_refusal<E>(
+    error: ::aws_smithy_runtime_api::client::result::SdkError<
+        E,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> Answered
+where
+    ::aws_smithy_runtime_api::client::result::SdkError<
+        E,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >: ::aws_smithy_types::error::metadata::ProvideErrorMetadata + ::std::fmt::Display,
+{
+    // The status that service ANSWERED the refused call with, read off its own answer, so the
+    // clause states the status the call really came back with; the status the refusal's own
+    // modelled class carries stands in where the answer carried none.
+    let answered = error
+        .raw_response()
+        .map(|response| response.status().as_u16());
     let (code, detail) = answered_error(error);
-    match code.as_str() {
+    let reported = relayed(&detail, answered.unwrap_or(REFUSED_STATUS));
+    let refusal = match code.as_str() {
         // "The specified stack already exists" / "a stack with the same name already
         // exists": the resource is already there, which is the create handler's own
         // already-exists verdict.
-        "AlreadyExistsException" => Refusal::already_exists(detail),
+        "AlreadyExistsException" => Refusal::already_exists(reported),
         // "The quota for the resource has already been reached."
-        "LimitExceededException" => Refusal::at_capacity(detail),
-        // CloudFormation's own answer to a request it will not take at all, which for this
-        // type is a fault in the resource model the request carried.
-        "ValidationError" => Refusal::invalid(detail),
-        _ => Refusal::rejected(detail),
+        "LimitExceededException" => Refusal::at_capacity(reported),
+        // "The template contains resources with capabilities that weren't specified in the
+        // Capabilities parameter": the acknowledgement is a property of the resource model
+        // this request carried, so that is invalid input from the user.
+        "InsufficientCapabilitiesException" => Refusal::invalid(reported),
+        // Every other answer — `ValidationError` above all, which that service's model
+        // declares no shape for — is an error the downstream service generated that this
+        // handler maps to no verdict of its own.
+        _ => Refusal::rejected(reported),
+    };
+    Answered {
+        code,
+        sentence: detail,
+        refusal,
     }
 }
 
-/// A CloudFormation client whose transport is the framework's IN-PROCESS callback into this
-/// same emulator — the one way this crate reaches the service that owns this type.
+/// CloudFormation's own sentence as this handler reports it: that sentence verbatim, then the
+/// clause its client states around the call it relayed — which service answered, with what
+/// status, that call's own request id and the attempts its SDK made at it.
 ///
-/// The callback is the framework's documented seam for calling another emulated service: it
-/// dispatches to the service mounted beside this one INSIDE this process. No socket is
-/// opened, no host name is resolved, nothing outside this process is reachable through it,
-/// and nothing a request carries can steer it elsewhere — the endpoint URL exists because
-/// the SDK requires one, and the only part of it a caller contributes is the Region token
-/// its own credential scope named, which `crate::state::request_region` has already
-/// narrowed to the characters a Region name is made of. The credentials are the emulator's
-/// own; the caller's `Authorization` header is never forwarded.
-fn in_process_cloudformation(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-) -> ::aws_sdk_cloudformation::Client {
-    let config = ::aws_sdk_cloudformation::Config::builder()
-        .behavior_version(::aws_sdk_cloudformation::config::BehaviorVersion::latest())
-        .region(::aws_sdk_cloudformation::config::Region::new(
-            region.to_string(),
-        ))
-        .endpoint_url(format!("https://cloudformation.{region}.amazonaws.com"))
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: nothing to retry, time out or watch for a stalled
-        // stream, and each would need a sleep implementation this client is not given.
-        .retry_config(::aws_sdk_cloudformation::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_cloudformation::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_cloudformation::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_cloudformation::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_cloudformation::Client::from_conf(config)
+/// The workspace's ONE rendering of that clause, so a client parsing the service or the status
+/// back out of a message reads one form whichever emulated service relayed the call.
+fn relayed(reason: &str, status: u16) -> String {
+    relayed_refusal_message(reason, RelayedCall::once(SDK_CLIENT, status))
 }
 
 #[cfg(test)]

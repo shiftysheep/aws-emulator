@@ -402,10 +402,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // "within the PUT request header, the user-defined metadata is limited to 2 KB in size"
         // (Amazon S3 User Guide), and the refusal S3 answers a write past it with is about the
         // metadata HEADERS the request carried — so the total is summed over the
-        // `x-amz-meta-` fields as submitted ([`crate::state::submitted_metadata_bytes`]),
-        // which counts a name the request repeats once per field where the pairs the object
-        // would hold collapse it. Nothing is stored past the ceiling, and the refusal names
-        // the request's own total beside it
+        // `x-amz-meta-` fields as submitted together with every other header whose value S3
+        // keeps in that same metadata ([`crate::state::submitted_metadata_bytes`], which names
+        // the one the model says it does), counting a name the request repeats once per field
+        // where the pairs the object would hold collapse it. Nothing is stored past the ceiling,
+        // and the refusal names the request's own total beside it
         // ([`crate::scaffolded::Scaffolded::metadata_too_large`]).
         let submitted_metadata = crate::state::submitted_metadata_bytes(ctx.parts());
         if crate::state::metadata_is_too_large(submitted_metadata) {

@@ -226,6 +226,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The rest of that same rule, which needs the DATASET each end names: a deduplication
+        // field a dataset end's strategy ranks records by must be a field of that dataset and
+        // must not be part of its primary key, so a strategy naming any other field is refused
+        // with the modelled 400 rather than stored as a strategy that deduplicates by nothing.
+        if let Some(problem) =
+            store.flow_dedupe_field_problem(&input.instance_id, &input.sources, &input.target)
+        {
+            return Err(CreateDataIntegrationFlowErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(problem),
+                },
+            )
+            .into());
+        }
+
         let key = crate::state::flow_key(&input.instance_id, &input.name);
         // The instance's STATE MACHINE, asked once the address has resolved and every value
         // the request carries has been judged: an accepted deletion leaves the instance, and

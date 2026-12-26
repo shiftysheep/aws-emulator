@@ -23,8 +23,8 @@
 //! ([`crate::state::DATA_QUALITY_RUN_ID_PREFIX`]) — is NOT such an absence: it addresses no
 //! run that could ever exist, so one of them anywhere in `RunIds` makes the whole request
 //! malformed and it is refused with the operation's modelled `InvalidInputException` before
-//! any lookup, the way every other read of a data quality run refuses one
-//! ([`crate::ops::get_data_quality_ruleset_evaluation_run`]).
+//! any id is partitioned into `Runs` and `RunsNotFound`, the way every other read of a data
+//! quality run refuses one ([`crate::ops::get_data_quality_ruleset_evaluation_run`]).
 //!
 //! What that refusal SAYS is this operation's own: the recorded refusal of a `RunIds` the
 //! service rejects carries the error class alone and no message, where the reads that address
@@ -91,6 +91,24 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// This operation's refusal of a `RunIds` it rejects: its own modelled
+/// `InvalidInputException`, carrying the error CLASS alone.
+///
+/// RECORDED: where the reads that address ONE run state the grammar a run id has
+/// ([`crate::state::messages::invalid_data_quality_run_id`]), this batch's refusal of an id
+/// outside that grammar carries no sentence at all — as the batch reads of data quality
+/// RESULTS beside it refuse an id list they reject
+/// (`crate::ops::batch_get_data_quality_result`) — so none is invented for it.
+fn rejected_run_ids() -> BatchGetDataQualityRulesetEvaluationRunError {
+    BatchGetDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
+        InvalidInputException {
+            message: None,
+            from_federation_source: None,
+        },
+    )
+    .into()
+}
 
 /// The member path a constraint clause names ONE element of `RunIds` by: the list member as
 /// the wire spells it, lower-camel-cased, then the element's index and the list's own member
@@ -176,9 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // admits at all, so it is refused BEFORE anything is read, in the operation's own
         // modelled `InvalidInputException` naming the element the clause fired on. ONE such
         // element refuses the whole batch, because what is malformed is the request's `RunIds`
-        // and not one answer within it. Every value the expression DOES admit is an address
-        // like any other: this surface publishes no further grammar for an element, so an id
-        // nothing was minted under is reported in `RunsNotFound` below.
+        // and not one answer within it. A value the expression admits still has to be written
+        // in the grammar a run id of this service takes, which is read per element below: an
+        // id nothing was minted under but that COULD have been is the absence reported in
+        // `RunsNotFound`.
         for (index, run_id) in input.run_ids.iter().enumerate() {
             if let Some(message) =
                 crate::service::hash_string_pattern_refusal(&run_ids_member_path(index), run_id)
@@ -192,6 +211,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
+            }
+            // A value the expression admits that is written in no form a run id of this
+            // service takes ([`crate::state::is_data_quality_run_id`]) addresses no run that
+            // could ever exist, so it is a MALFORMED request and not a miss this answer could
+            // report: the same reading the reads that address ONE run perform
+            // (`crate::ops::get_data_quality_ruleset_evaluation_run`), applied here before any
+            // id is partitioned, so a caller can tell "this can never be a run id" from "that
+            // run is not in this account". Both readings are per element and in the request's
+            // own order, so the FIRST element either breaks decides which refusal answers: the
+            // request is refused on the earliest thing wrong with it, rather than on whichever
+            // reading was run first over the whole list.
+            if !crate::state::is_data_quality_run_id(run_id) {
+                return Err(rejected_run_ids());
             }
         }
 
@@ -211,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `RunIds` is `@required` with `length 1..100`, and each of its elements
         // `length 1..255`, so a batch too large to serve and an id too long or too short to
         // address a run are both refused at the request boundary, and each element's pattern
-        // was applied above: reaching here, the only question per id is whether
+        // and grammar were applied above: reaching here, the only question per id is whether
         // this account holds a run under it. The
         // walk keeps the request's order and its repeats — one answer per REQUESTED id, not
         // per distinct id — in a critical section scoped to the lookups alone, bounded above

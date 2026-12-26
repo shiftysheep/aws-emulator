@@ -14,11 +14,12 @@
 //! > service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
 //! > DISABLED."
 //!
-//! So the create answers with the value it resolves, and an update that names none leaves the
-//! value the service already reports standing — whatever else that update changes, the
-//! placement it states included: no later call recomputes or drops the value the create
-//! resolved, and the closing sentence's `DISABLED` is what a record carrying no value at all
-//! would read as.
+//! So the create answers with the value it resolves, and an update that names none defaults to
+//! the existing service's value, leaving it standing — whatever else that update changes, the
+//! placement it states included: no later call recomputes a value already resolved. The
+//! closing sentence's never-set case is a service from before the member existed, which no
+//! create of this emulator leaves behind, and the RECORDED updates of services whose create
+//! named none report the value the create resolved.
 //! `CreateService`,
 //! `DescribeServices`, `UpdateService`
 //! and `DeleteService` all answer with the same `Service` record, so all four report the one
@@ -69,8 +70,8 @@ struct Row {
     update_also: fn() -> Value,
     /// What the create, and the read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, the read after it and the delete must report: the value a REQUEST
-    /// set, the off position where none ever was, or the one this update named.
+    /// What the update, the read after it and the delete must report: the value the service
+    /// already carries, or the one this update named.
     expect_after_update: &'static str,}
 
 /// A row that states nothing beyond the members every row carries.
@@ -220,8 +221,9 @@ async fn describe(router: &MultiServiceRouter, service_name: &str, case: &str) -
 }
 
 /// RULE: the `availabilityZoneRebalancing` every call that reports the service renders is the
-/// one its record holds — an update that names none leaves that value standing, whatever else
-/// that update changes, and only a request naming a value replaces it.
+/// one its record holds — an update that names none leaves the value a REQUEST set standing,
+/// whatever else that update changes, settles a service that never had one set at the off
+/// position, and only a request naming a value replaces it.
 #[tokio::test]
 async fn every_view_of_a_service_reports_the_rebalancing_value_it_carries() {
     let router = service();

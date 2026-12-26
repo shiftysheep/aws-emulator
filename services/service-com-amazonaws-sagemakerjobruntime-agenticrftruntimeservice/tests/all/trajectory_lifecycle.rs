@@ -699,10 +699,11 @@ fn seal_refusal_sentence(trajectory_id: &str, target: &str, current: &str) -> St
 
 /// RULE: `CompleteRollout` seals the trajectory with its terminal status; that seal is
 /// the trajectory's status from then on, and because the lifecycle runs forwards once,
-/// every later seal of it is refused `400 ValidationException` with the transition
+/// every later seal of it is refused `409 ConflictException` with the transition
 /// sentence, including one asking for the status it already holds, and no further turn
-/// can be appended either. (The identifier a later seal carries changes nothing about
-/// that; see `every_later_seal_is_refused_by_the_transition_the_recorded_one_took`.)
+/// can be appended either. (A later seal under the identifier the recorded one was made
+/// under is that seal arriving again; see
+/// `a_later_seal_is_the_recorded_one_again_only_under_its_own_identifier`.)
 #[tokio::test]
 async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
     // Rows: the status the first call asks for (including the omitted form,
@@ -789,8 +790,8 @@ async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
             let replay = complete_rollout(&router, &arn, "traj-1", asked, token).await;
             assert_eq!(
                 (replay.status, replay.error_code().as_str()),
-                (400, "ValidationException"),
-                "case {case:?}/{replay_case:?}: expected 400 ValidationException for a later \
+                (409, "ConflictException"),
+                "case {case:?}/{replay_case:?}: expected 409 ConflictException for a later \
                  seal, got {} {:?} / {}",
                 replay.status,
                 replay.error_type,
@@ -1039,8 +1040,8 @@ async fn a_never_sampled_rollout_is_sealed_only_by_a_failed_mark() {
                 again.error_code().as_str(),
                 again.message().as_str()
             ),
-            (400, "ValidationException", sentence.as_str()),
-            "case {case:?}: expected 400 ValidationException {sentence:?} for a second mark, got \
+            (409, "ConflictException", sentence.as_str()),
+            "case {case:?}: expected 409 ConflictException {sentence:?} for a second mark, got \
              {} {:?} / {}",
             again.status,
             again.error_type,
@@ -1048,17 +1049,26 @@ async fn a_never_sampled_rollout_is_sealed_only_by_a_failed_mark() {
         );
 
         // And the reward submission is answered by the status the mark established: a
-        // terminal `failed` admits no reward at all, while a trajectory sealed `ready`
-        // gets past the transition and is held to one score per captured turn — of which
-        // a never-sampled rollout has none.
+        // terminal `failed` admits no reward at all — a conflict with the trajectory's
+        // state, not a bad request — while a trajectory sealed `ready` gets past the
+        // transition and is held to one score per captured turn, of which a never-sampled
+        // rollout has none, which IS a statement about the request's parameters.
         let rewarded = update_reward(&router, &arn, trajectory_id, &[0.5], "tok-r2").await;
-        let expected_message = if sealed_with == "ready" {
-            format!(
-                "Rewards list must contain one reward value per turn in the trajectory; \
-                 trajectory {trajectory_id} has 0 turn(s) but 1 reward value(s) were provided"
+        let (expected_status, expected_code, expected_message) = if sealed_with == "ready" {
+            (
+                400,
+                "ValidationException",
+                format!(
+                    "Rewards list must contain one reward value per turn in the trajectory; \
+                     trajectory {trajectory_id} has 0 turn(s) but 1 reward value(s) were provided"
+                ),
             )
         } else {
-            transition_sentence(trajectory_id, "reward_received", sealed_with)
+            (
+                409,
+                "ConflictException",
+                transition_sentence(trajectory_id, "reward_received", sealed_with),
+            )
         };
         assert_eq!(
             (
@@ -1066,9 +1076,9 @@ async fn a_never_sampled_rollout_is_sealed_only_by_a_failed_mark() {
                 rewarded.error_code().as_str(),
                 rewarded.message().as_str()
             ),
-            (400, "ValidationException", expected_message.as_str()),
-            "case {case:?}: expected 400 ValidationException {expected_message:?} for the reward \
-             submission, got {} {:?} / {}",
+            (expected_status, expected_code, expected_message.as_str()),
+            "case {case:?}: expected {expected_status} {expected_code} {expected_message:?} for \
+             the reward submission, got {} {:?} / {}",
             rewarded.status,
             rewarded.error_type,
             rewarded.text()
@@ -1170,8 +1180,8 @@ async fn simultaneous_marks_of_one_rollout_commit_exactly_once() {
                     reply.error_code().as_str(),
                     reply.message().as_str()
                 ),
-                (400, "ValidationException", sentence.as_str()),
-                "case {case:?}: expected every losing mark to be refused 400 ValidationException \
+                (409, "ConflictException", sentence.as_str()),
+                "case {case:?}: expected every losing mark to be refused 409 ConflictException \
                  {sentence:?}, got {} {:?} / {}",
                 reply.status,
                 reply.error_type,
@@ -1303,7 +1313,7 @@ async fn a_mark_that_would_create_a_trajectory_past_the_store_bound_is_a_quota()
 /// RULE: `UpdateReward` records the reward list on a trajectory sealed `ready`
 /// and moves it to `reward_received` — the one transition that status admits — so a
 /// trajectory that is not sealed, one sealed `failed`, and one already rewarded (by
-/// the same list or another) are all refused `400 ValidationException` with the
+/// the same list or another) are all refused `409 ConflictException` with the
 /// transition sentence.
 #[tokio::test]
 async fn update_reward_records_scores_only_on_a_ready_trajectory() {
@@ -1354,8 +1364,8 @@ async fn update_reward_records_scores_only_on_a_ready_trajectory() {
                 early.message().as_str()
             ),
             (
-                400,
-                "ValidationException",
+                409,
+                "ConflictException",
                 transition_sentence("traj-1", "reward_received", "in_progress").as_str()
             ),
             "case {case:?}: expected the transition refusal for an un-sealed trajectory, got {} \
@@ -1422,8 +1432,8 @@ async fn update_reward_records_scores_only_on_a_ready_trajectory() {
                     reply.message().as_str()
                 ),
                 (
-                    400,
-                    "ValidationException",
+                    409,
+                    "ConflictException",
                     replayed_sentence.as_str()
                 ),
                 "case {case:?}/{replay_case:?}: expected the transition refusal for an already \
@@ -1472,8 +1482,8 @@ async fn update_reward_records_scores_only_on_a_ready_trajectory() {
                 on_failed.message().as_str()
             ),
             (
-                400,
-                "ValidationException",
+                409,
+                "ConflictException",
                 transition_sentence("traj-2", "reward_received", "failed").as_str()
             ),
             "case {case:?}: expected the transition refusal for a trajectory sealed failed, got \
@@ -1657,8 +1667,8 @@ async fn an_unresolvable_or_unsealed_trajectory_is_answered_before_the_reward_co
                 unsealed.message().as_str()
             ),
             (
-                400,
-                "ValidationException",
+                409,
+                "ConflictException",
                 transition_sentence("traj-1", "reward_received", "in_progress").as_str()
             ),
             "case {case:?}: expected the transition refusal for an un-sealed trajectory, got {} \
@@ -2192,8 +2202,9 @@ struct LaterSeal {
     asks_for: Option<&'static str>,
     /// The `ClientToken` the later call carries, omitted when `None`.
     token: Option<&'static str>,
-    /// The `(target, current)` statuses the seal refusal is worded from.
-    refused: (&'static str, &'static str),
+    /// The `(target, current)` statuses the seal refusal is worded from, or `None` where
+    /// the later call is the recorded seal arriving again and is answered as it was.
+    refused: Option<(&'static str, &'static str)>,
 }
 
 fn later_seal_rows() -> Vec<LaterSeal> {
@@ -2208,7 +2219,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: ("failed", "failed"),
+            refused: None,
         },
         LaterSeal {
             case: "a ready seal repeated under its own identifier",
@@ -2218,7 +2229,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            refused: None,
         },
         LaterSeal {
             case: "a repeat that omits the Status the recorded seal spelled",
@@ -2228,7 +2239,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: None,
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            refused: None,
         },
         LaterSeal {
             case: "a repeat that spells the Status the recorded seal omitted",
@@ -2238,7 +2249,17 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            refused: None,
+        },
+        LaterSeal {
+            case: "a repeat of a mark that established the trajectory, Status omitted twice",
+            trajectory_id: "traj-both-default".to_string(),
+            turns: 1,
+            sealed_with: None,
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: None,
+            token: Some(RECORDED_TOKEN),
+            refused: None,
         },
         LaterSeal {
             case: "a seal under a fresh identifier",
@@ -2248,7 +2269,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(FRESH_TOKEN),
-            refused: ("ready", "ready"),
+            refused: Some(("ready", "ready")),
         },
         LaterSeal {
             case: "a seal whose identifier differs only in case",
@@ -2258,7 +2279,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some("tok-recorded"),
             asks_for: Some("ready"),
             token: Some("TOK-RECORDED"),
-            refused: ("ready", "ready"),
+            refused: Some(("ready", "ready")),
         },
         LaterSeal {
             case: "a seal carrying no identifier at all",
@@ -2268,7 +2289,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: None,
-            refused: ("failed", "failed"),
+            refused: Some(("failed", "failed")),
         },
         LaterSeal {
             case: "a repeat of a seal that carried no identifier either",
@@ -2278,7 +2299,17 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: None,
             asks_for: Some("failed"),
             token: None,
-            refused: ("failed", "failed"),
+            refused: Some(("failed", "failed")),
+        },
+        LaterSeal {
+            case: "an identifier presented where the recorded seal carried none",
+            trajectory_id: "traj-elsewhere".to_string(),
+            turns: 1,
+            sealed_with: Some("ready"),
+            recorded_token: None,
+            asks_for: Some("ready"),
+            token: Some(RECORDED_TOKEN),
+            refused: Some(("ready", "ready")),
         },
         LaterSeal {
             case: "the recorded identifier asking for the other terminal status",
@@ -2288,7 +2319,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: ("failed", "ready"),
+            refused: Some(("failed", "ready")),
         },
         LaterSeal {
             case: "the recorded identifier asking to revive a platform-failed rollout",
@@ -2298,27 +2329,28 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "failed"),
+            refused: Some(("ready", "failed")),
         },
     ]
 }
 
-/// RULE: sealing a rollout is ONE transition of the stored trajectory, so a trajectory
-/// already in a terminal status admits no further seal and every later `CompleteRollout`
-/// against it is refused `400 ValidationException` with the sentence the lifecycle words
-/// such a refusal with — including one asking for the status the trajectory already holds,
-/// and one repeating the `ClientToken` the recorded seal was made under: the identifier is
-/// recorded with the seal and does not convert a later mark into a replay of the answer the
-/// first one got.
+/// RULE: `CompleteRollout` is `@idempotent` and binds a `@idempotencyToken` `ClientToken`,
+/// "a unique, case-sensitive identifier that you provide to ensure the idempotency of the
+/// request", so the identifier a seal carries is what says whether it is a NEW seal or the
+/// same one arriving again: a call repeating the identifier the recorded seal was made
+/// under, for the terminal status that seal established, is that seal and is answered 200 the
+/// way it was answered then, writing nothing; every other later seal is a new one and is
+/// refused `409 ConflictException` with the sentence the lifecycle words such a refusal
+/// with, sealing a rollout being ONE transition of the stored trajectory.
 ///
 /// Rows span what the rule generalises over: the terminal status sealed with (both modelled
 /// values and the omitted form), whether the rollout was sampled and how many turns it
 /// captured, the trajectory id's length (both modelled bounds), whether each call carries an
 /// identifier at all, and how the later call's identifier and `Status` relate to the
-/// recorded ones — equal, equal but for case, fresh, absent, or asking for the other
-/// terminal status.
+/// recorded ones — equal, equal but for case, fresh, absent, recorded on another
+/// trajectory, or asking for the other terminal status.
 #[tokio::test]
-async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
+async fn a_later_seal_is_the_recorded_one_again_only_under_its_own_identifier() {
     for row in later_seal_rows() {
         let case = row.case;
         let (engine, router) = mounted_service();
@@ -2356,12 +2388,14 @@ async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
             let reply =
                 complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
                     .await;
-            let (target, current) = row.refused;
-            let expected = (
-                400,
-                "ValidationException",
-                seal_refusal_sentence(&row.trajectory_id, target, current),
-            );
+            let expected = match row.refused {
+                Some((target, current)) => (
+                    409,
+                    "ConflictException",
+                    seal_refusal_sentence(&row.trajectory_id, target, current),
+                ),
+                None => (200, "", String::new()),
+            };
             assert_eq!(
                 (
                     reply.status,
@@ -2378,7 +2412,7 @@ async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
                 reply.text()
             );
 
-            // The refused seal wrote nothing: the trajectory the
+            // Neither the retry nor the refused seal wrote anything: the trajectory the
             // next caller reads is the one the recorded seal left.
             let after = recorded(&engine, &arn, &row.trajectory_id);
             assert_eq!(
@@ -2457,13 +2491,13 @@ fn seal_after_reward_rows() -> Vec<SealAfterReward> {
 /// RULE: the one lifecycle predicate admits a seal out of the in-progress status alone, so
 /// a trajectory that has moved ON from a seal — one whose scores `UpdateReward` has
 /// recorded — admits no `CompleteRollout` either: every such call is refused
-/// `400 ValidationException`, naming the error shape in `x-amzn-errortype` and carrying the
+/// `409 ConflictException`, naming the error shape in `x-amzn-errortype` and carrying the
 /// sentence the lifecycle words such a refusal with, whichever of the identifiers the
 /// trajectory's own transitions were made under the call quotes, and it writes nothing.
 ///
 /// This is the fourth stored status the rule ranges over; the terminal statuses a seal
 /// itself leaves are spanned by
-/// `every_later_seal_is_refused_by_the_transition_the_recorded_one_took`. Rows differ along
+/// `a_later_seal_is_the_recorded_one_again_only_under_its_own_identifier`. Rows differ along
 /// the trajectory id's length (both modelled bounds), how many turns were captured and
 /// scored, the `Status` the later seal asks for (both modelled values and the omitted
 /// form), and which identifier it carries — the one the seal was made under, the one the
@@ -2536,8 +2570,8 @@ async fn a_scored_trajectory_admits_no_further_seal() {
                     reply.error_code().as_str(),
                     reply.message().as_str()
                 ),
-                (400, "ValidationException", sentence.as_str()),
-                "case {case:?} (attempt {attempt}): expected 400 \"ValidationException\" \
+                (409, "ConflictException", sentence.as_str()),
+                "case {case:?} (attempt {attempt}): expected 409 \"ConflictException\" \
                  {sentence:?}, got {} {:?} / {}",
                 reply.status,
                 reply.error_type,
@@ -2740,8 +2774,8 @@ async fn a_retried_reward_submission_is_answered_as_the_call_it_repeats() {
             .await;
             let expected = if row.refused {
                 (
-                    400,
-                    "ValidationException",
+                    409,
+                    "ConflictException",
                     transition_sentence(&row.trajectory_id, "reward_received", "reward_received"),
                 )
             } else {
@@ -2861,9 +2895,10 @@ fn shared_token_store(
 
 /// RULE: the identifier a `CompleteRollout` carries is RECORDED on the trajectory that call
 /// names and on no other, so presenting it for another trajectory names no earlier seal of
-/// one and is a NEW seal, served on its own record — while a later seal of a trajectory that
-/// is already sealed is refused by the transition the recorded seal took, whether it repeats
-/// that trajectory's own identifier or carries another.
+/// one and is a NEW seal, served on its own record — and a later seal of a trajectory that is
+/// already sealed is the recorded seal arriving again when it repeats THAT trajectory's own
+/// identifier for the status it established, and is refused by the transition the recorded
+/// seal took when it carries another.
 ///
 /// Rows span WHICH record of one store an identifier is matched against (a sibling
 /// trajectory of one job, the same trajectory id under another job, another job category,
@@ -2929,14 +2964,21 @@ async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
 
     let before = shared_token_store(&engine, &rows);
 
-    // Every later seal of each rollout is refused by the transition the recorded one took,
-    // and writes nothing — not to the trajectory it names, and not to any of the others
-    // holding that same identifier. The rows differ in the identifier the later call
-    // carries: the trajectory's own, and one no seal of it was made under.
+    // No later seal of any rollout writes anything — not to the trajectory it names, and
+    // not to any of the others holding that same identifier. The rows differ in the
+    // identifier the later call carries: the trajectory's own, which is the recorded seal
+    // arriving again and is answered as it was, and one no seal of it was made under, which
+    // is a new seal and is refused by the transition the recorded one took.
     for row in &rows {
         let case = row.case;
         let sentence = seal_refusal_sentence(row.trajectory_id, row.sealed_with, row.sealed_with);
-        for token in [RECORDED_TOKEN, FRESH_TOKEN] {
+        for (token, expected) in [
+            (RECORDED_TOKEN, (200, "", String::new())),
+            (
+                FRESH_TOKEN,
+                (409, "ConflictException", sentence.clone()),
+            ),
+        ] {
             for attempt in 1..=LATER_ATTEMPTS {
                 let reply = complete_rollout_with(
                     &router,
@@ -2952,9 +2994,12 @@ async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
                         reply.error_code().as_str(),
                         reply.message().as_str()
                     ),
-                    (400, "ValidationException", sentence.as_str()),
-                    "case {case:?} (identifier {token:?}, attempt {attempt}): expected 400 \
-                     ValidationException {sentence:?}, got {} {:?} / {}",
+                    (expected.0, expected.1, expected.2.as_str()),
+                    "case {case:?} (identifier {token:?}, attempt {attempt}): expected {} {:?} \
+                     {:?}, got {} {:?} / {}",
+                    expected.0,
+                    expected.1,
+                    expected.2,
                     reply.status,
                     reply.error_type,
                     reply.text()
@@ -2963,9 +3008,297 @@ async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
                 assert_eq!(
                     after, before,
                     "case {case:?} (identifier {token:?}, attempt {attempt}): expected the \
-                     refused seal to have written nothing, got {after:?}"
+                     later seal to have written nothing, got {after:?}"
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Which class refuses a rollout-lifecycle call
+// ---------------------------------------------------------------------------
+
+/// How far a rollout got before the call under test reaches it, which is what decides the
+/// status that call meets.
+#[derive(Debug, Clone, Copy)]
+enum Reached {
+    /// Sampled, never sealed: `in_progress`.
+    InProgress,
+    /// Sampled and sealed with the terminal status this carries.
+    Sealed(&'static str),
+    /// Sampled, sealed `ready`, and scored: `reward_received`.
+    Rewarded,
+}
+
+impl Reached {
+    /// The status the stored trajectory holds once this much has happened.
+    const fn status(self) -> &'static str {
+        match self {
+            Self::InProgress => "in_progress",
+            Self::Sealed(status) => status,
+            Self::Rewarded => "reward_received",
+        }
+    }
+}
+
+/// One rollout-lifecycle call: a seal asking for the `Status` it carries (omitted when
+/// `None`, which the model leaves optional), or a reward submission.
+#[derive(Debug, Clone, Copy)]
+enum Lifecycle {
+    Seal(Option<&'static str>),
+    Reward,
+}
+
+impl Lifecycle {
+    /// The status this call would move the trajectory to. An omitted `Status` asks for
+    /// `ready`, the status the seal's own documentation describes.
+    fn target(self) -> &'static str {
+        match self {
+            Self::Seal(None | Some("ready")) => "ready",
+            Self::Seal(_) => "failed",
+            Self::Reward => "reward_received",
+        }
+    }
+}
+
+/// Drive one rollout to `reached` on a fresh engine, asserting every seeding call was
+/// served, and answer the engine and the router it is held in.
+///
+/// One captured turn and one score, so neither the seal claiming the rollout completed
+/// successfully nor the reward submission is refused for a rule of its own.
+async fn rollout_at(
+    case: &str,
+    arn: &str,
+    trajectory_id: &str,
+    reached: Reached,
+) -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
+    let (engine, router) = mounted_service();
+    create_job(&engine, arn);
+    assert_eq!(
+        sample(&router, arn, trajectory_id, &chat_payload("go"), false)
+            .await
+            .status,
+        200,
+        "case {case:?}: expected the seeding turn to answer 200"
+    );
+    // The seal the row needs before the call under test: none while the rollout is still
+    // in progress, the row's own terminal status where it is sealed, and the `ready` seal
+    // that makes a rollout eligible for the scoring that follows it.
+    let seal_with = match reached {
+        Reached::InProgress => None,
+        Reached::Sealed(status) => Some(status),
+        Reached::Rewarded => Some("ready"),
+    };
+    if let Some(status) = seal_with {
+        let sealed = complete_rollout(&router, arn, trajectory_id, Some(status), "tok-seed").await;
+        assert_eq!(
+            sealed.status,
+            200,
+            "case {case:?}: expected the seeding seal to answer 200, got {} / {}",
+            sealed.status,
+            sealed.text()
+        );
+    }
+    if matches!(reached, Reached::Rewarded) {
+        let scored = update_reward(&router, arn, trajectory_id, &[0.5], "tok-seed-reward").await;
+        assert_eq!(
+            scored.status,
+            200,
+            "case {case:?}: expected the seeding reward submission to answer 200, got {} / {}",
+            scored.status,
+            scored.text()
+        );
+    }
+    (engine, router)
+}
+
+/// RULE: a rollout-lifecycle call the model admits but the trajectory's current status does
+/// not is refused the modelled `409 ConflictException` — the error the model declares for
+/// exactly the two operations that transition a trajectory, documented as "The request
+/// conflicts with the current state of the resource" — while the `400 ValidationException`
+/// the model documents as "The request is not valid. Check the request syntax and
+/// parameters" stays what a request whose own syntax or values this service will not accept
+/// gets. A caller can therefore tell a bad request from a rollout that has already moved on.
+///
+/// The grid spans what the rule generalises over: every status a stored trajectory can hold
+/// (in progress, sealed with either value of the modelled `CompletionStatus` enum, and
+/// reward-received) against every rollout-lifecycle call (a seal asking for either modelled
+/// status or carrying none at all, and a reward submission). The two transitions the
+/// lifecycle admits answer 200; every other cell is the conflict, and writes nothing.
+#[tokio::test]
+async fn a_refused_lifecycle_transition_is_answered_as_a_conflict() {
+    let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "class-run");
+    let trajectory_id = "traj-class";
+
+    for reached in [
+        Reached::InProgress,
+        Reached::Sealed("ready"),
+        Reached::Sealed("failed"),
+        Reached::Rewarded,
+    ] {
+        for call in [
+            Lifecycle::Seal(Some("ready")),
+            Lifecycle::Seal(Some("failed")),
+            Lifecycle::Seal(None),
+            Lifecycle::Reward,
+        ] {
+            let current = reached.status();
+            let target = call.target();
+            let case = format!("{current} + {call:?}");
+            let (engine, router) = rollout_at(&case, &arn, trajectory_id, reached).await;
+            let before = recorded(&engine, &arn, trajectory_id);
+
+            let reply = match call {
+                Lifecycle::Seal(status) => {
+                    complete_rollout_with(&router, &arn, trajectory_id, status, Some("tok-later"))
+                        .await
+                }
+                Lifecycle::Reward => {
+                    update_reward(&router, &arn, trajectory_id, &[0.5], "tok-later").await
+                }
+            };
+
+            // The lifecycle runs forwards once: a seal is admitted out of the in-progress
+            // status alone, and the reward transition out of the `ready` seal alone.
+            let admitted = match call {
+                Lifecycle::Seal(_) => current == "in_progress",
+                Lifecycle::Reward => current == "ready",
+            };
+            let expected = if admitted {
+                (200, "", String::new())
+            } else if matches!(call, Lifecycle::Seal(_)) {
+                (
+                    409,
+                    "ConflictException",
+                    seal_refusal_sentence(trajectory_id, target, current),
+                )
+            } else {
+                (
+                    409,
+                    "ConflictException",
+                    transition_sentence(trajectory_id, target, current),
+                )
+            };
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (expected.0, expected.1, expected.2.as_str()),
+                "case {case:?}: expected {} {:?} {:?}, got {} {:?} / {}",
+                expected.0,
+                expected.1,
+                expected.2,
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+
+            // A refused call wrote nothing: the trajectory the next caller reads is the one
+            // the seeding calls left.
+            if !admitted {
+                let after = recorded(&engine, &arn, trajectory_id);
+                assert_eq!(
+                    after, before,
+                    "case {case:?}: expected the refused call to have written nothing, got \
+                     {after:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE (the other half of the same rule): a rollout-lifecycle request whose own syntax or
+/// values this service will not accept is refused the `400 ValidationException` the model
+/// documents as being about the request's syntax and parameters — never the 409 — even
+/// where the trajectory's status would admit the transition it asks for.
+///
+/// Rows span the kinds of request fault either operation can carry: a `Status` outside the
+/// modelled `CompletionStatus` value set (including the same value in another case, which
+/// the member documents as case-sensitive), a `Rewards` list with no score in it, and a
+/// `Rewards` list whose length is not the trajectory's turn count — the class of fault
+/// stated once for each operation that can carry it.
+#[tokio::test]
+async fn a_request_the_service_will_not_accept_is_answered_as_a_validation_error() {
+    // (case, how far the rollout got, the call to drive, the sentence it earns)
+    enum Faulty {
+        /// A seal carrying a `Status` the modelled enum does not declare.
+        Seal(&'static str),
+        /// A reward submission carrying these scores.
+        Reward(Vec<f64>),
+    }
+
+    // The enum clause the framework words a value outside a modelled value set with, and
+    // the two sentences `UpdateReward` states about a submission's own list: the modelled
+    // `CompletionStatus` values are `ready` and `failed`
+    // (`smithy_query(query="shape",shape="CompletionStatus")`).
+    let enum_clause = |value: &str| {
+        format!(
+            "1 validation error detected: Value '{value}' at 'status' failed to satisfy \
+             constraint: Member must satisfy enum value set: [ready, failed]"
+        )
+    };
+
+    for (case, reached, faulty, sentence) in [
+        (
+            "a Status the model does not declare",
+            Reached::InProgress,
+            Faulty::Seal("completed"),
+            enum_clause("completed"),
+        ),
+        (
+            "the modelled value in another case",
+            Reached::InProgress,
+            Faulty::Seal("READY"),
+            enum_clause("READY"),
+        ),
+        (
+            "a reward submission with no score at all",
+            Reached::Sealed("ready"),
+            Faulty::Reward(vec![]),
+            "Rewards list cannot be empty".to_string(),
+        ),
+        (
+            "more scores than the trajectory captured turns",
+            Reached::Sealed("ready"),
+            Faulty::Reward(vec![0.5, 1.5, 2.5]),
+            "Rewards list must contain one reward value per turn in the trajectory; trajectory \
+             traj-fault has 1 turn(s) but 3 reward value(s) were provided"
+                .to_string(),
+        ),
+    ] {
+        let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "fault-run");
+        let trajectory_id = "traj-fault";
+        let (engine, router) = rollout_at(case, &arn, trajectory_id, reached).await;
+        let before = recorded(&engine, &arn, trajectory_id);
+
+        let reply = match &faulty {
+            Faulty::Seal(status) => {
+                complete_rollout(&router, &arn, trajectory_id, Some(status), "tok-fault").await
+            }
+            Faulty::Reward(rewards) => {
+                update_reward(&router, &arn, trajectory_id, rewards, "tok-fault").await
+            }
+        };
+        assert_eq!(
+            (
+                reply.status,
+                reply.error_code().as_str(),
+                reply.message().as_str()
+            ),
+            (400, "ValidationException", sentence.as_str()),
+            "case {case:?}: expected 400 ValidationException {sentence:?}, got {} {:?} / {}",
+            reply.status,
+            reply.error_type,
+            reply.text()
+        );
+
+        let after = recorded(&engine, &arn, trajectory_id);
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected the refused request to have written nothing, got {after:?}"
+        );
     }
 }

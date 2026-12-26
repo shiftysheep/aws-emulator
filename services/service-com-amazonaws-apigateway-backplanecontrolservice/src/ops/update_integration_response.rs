@@ -135,6 +135,7 @@ use crate::state::{
 fn apply_patch(
     entry: &mut GetIntegrationResponseOutput,
     patch: &Patch,
+    declared: &::std::collections::BTreeSet<String>,
 ) -> Result<(), PatchFailure> {
     match patch.member() {
         // "Specifies the regular expression (regex) pattern used to choose an integration
@@ -166,6 +167,16 @@ fn apply_patch(
                 if !is_integration_response_mapping_value(value) {
                     return Err(PatchFailure::BadRequest(
                         invalid_integration_response_mapping(value),
+                    ));
+                }
+                // ...and the key names a header the method response this record maps to
+                // DECLARES, the rule `PutIntegrationResponse` holds the same key to
+                // ([`declared_response_headers`]): a mapping onto a header no method
+                // response declares maps onto nothing. Asked after both sides of the
+                // mapping are read, so a malformed expression is stated as one.
+                if !declared.contains(&name) {
+                    return Err(PatchFailure::BadRequest(
+                        super::put_method::invalid_mapping_expression_parameter(&name),
                     ));
                 }
             }
@@ -344,9 +355,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a method standing with an empty slot — which carries no integration responses
         // either — as the integration
         // (`crate::state::integration_address`).
-        let integration = resource
+        let method = resource
             .method_mut(&input.http_method)
-            .map_err(|message| not_found(&message))?
+            .map_err(|message| not_found(&message))?;
+        // WHICH method response headers a patched `responseParameters` entry may name: the
+        // ones the method response this record maps to declares, read off the method before
+        // the integration is taken from it — the same rule `PutIntegrationResponse` holds a
+        // written mapping to.
+        let declared = super::put_integration_response::declared_response_headers(
+            method,
+            &input.status_code,
+        );
+        let integration = method
             .integration_mut()
             .map_err(|message| not_found(&message))?;
         // Patched on a COPY: a list whose later op is refused leaves the stored response
@@ -359,7 +379,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD_RESPONSE))?;
 
         for patch in &patches {
-            apply_patch(&mut updated, patch).map_err(patch_failure)?;
+            apply_patch(&mut updated, patch, &declared).map_err(patch_failure)?;
         }
 
         integration

@@ -203,7 +203,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// at a route the model does not declare (see [`otlp_traces`]). Held on the
     /// service for the same reason, and built from the shared engine because the
     /// authorization decision in front of it reads the caller's identity through it.
+    /// This one takes an export authenticated by an X-Ray API KEY, which it verifies
+    /// itself.
     otlp_traces: otlp_traces::OtlpTraces<Eng>,
+    /// The same export, for a SIGV4-SIGNED request: the front door verifies the
+    /// signature before this dispatch is reached, exactly as it does for every
+    /// modelled operation ([`otlp_traces::Credential`]).
+    otlp_traces_signed: otlp_traces::OtlpTraces<Eng>,
     /// One [`Gated`] per modelled operation, keyed by the routing key the model
     /// names that operation by ([`Operation::NAME`], the same key the generated
     /// routing table uses). Built once here, never per request; each entry
@@ -213,19 +219,26 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     gated: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The generated entry is built FIRST: its routing table holds the one
         // instance of each generated operation, which is what each wrapper below
         // delegates to and reads the auth schemes of the operation it fronts
         // from.
         let entry = crate::ServiceDefinition::new(Arc::clone(&engine));
         Self {
-            gated: gated_table::<Eng>(&engine, &entry),
-            otlp_traces: otlp_traces::OtlpTraces::new(Arc::clone(&engine)),
+            gated: gated_table::<::engine::InMemoryEngine>(&engine, &entry),
+            otlp_traces: otlp_traces::OtlpTraces::new(
+                Arc::clone(&engine),
+                otlp_traces::Credential::BearerApiKey,
+            ),
+            otlp_traces_signed: otlp_traces::OtlpTraces::new(
+                Arc::clone(&engine),
+                otlp_traces::Credential::SigV4,
+            ),
             entry,
             unreadable_body: request_layer::UnreadableBody::new(),
             constraint_refusal: request_layer::ConstraintRefusal::new(),
@@ -254,10 +267,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
+        if let Some(key) = smithy_server_runtime::resolve_route_key(parts) {
+            if key == self.entry.identity().signing_name() {
+                return true;
+            }
         }
+        // And the OpenTelemetry protocol's trace export, which this service's model binds no
+        // operation for: such a request may carry a bearer credential rather than a SigV4 one
+        // and addresses a path of its own, so the front door can resolve no target service for
+        // it ([`otlp_traces`]).
+        otlp_traces::claims_parts(parts)
     }
 
     fn override_operation(
@@ -288,8 +307,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let protocol = self.entry.protocol();
         // The OpenTelemetry protocol's trace export is an HTTP route this endpoint
         // serves that the model does not declare, so the routing key names no
-        // operation for it and it is named here instead ([`otlp_traces`]).
+        // operation for it and it is named here instead ([`otlp_traces`]). WHICH dispatch
+        // serves it is the credential it presents: a SIGNED export is served by the dispatch
+        // the front door authenticates (it declares no scheme override, so the router verifies
+        // the signature before the dispatch is reached), and anything else by the dispatch that
+        // verifies an X-Ray API key itself.
         if otlp_traces::is_export(req) {
+            if otlp_traces::presents_sigv4(req) {
+                return Some(&self.otlp_traces_signed);
+            }
             return Some(&self.otlp_traces);
         }
         if let Ok(key) = protocol.routing_key(req) {

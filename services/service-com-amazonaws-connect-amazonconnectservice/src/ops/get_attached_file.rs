@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAttachedFile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAttachedFile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAttachedFile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the attached file the request names, out of the record the upload wrote, and
+//! publishes the pre-signed target its content is downloaded from — the attached-file plane in
+//! `crate::service` serves exactly the bytes that arrived at the upload target, so a download
+//! URL this operation hands out can be followed.
+//!
+//! A file whose upload nothing has confirmed yet is reported with no download target at all:
+//! the operation is documented as providing a URL for an attached file, and an upload that is
+//! still open has no content to serve.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +178,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAttachedFile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAttachedFileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAttachedFile"))
+        // An `InstanceId` label this service could never read as an identifier is refused
+        // ahead of any lookup, in the one wording the instance plane states for it.
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(GetAttachedFileErrorModeled::InvalidRequestException(refusal).into());
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetAttachedFileErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        // A read of the store, apart from the window this call announces (recorded below),
+        // which is part of MINTING the URL the operation is documented to provide.
+        let mut store = state.lock();
+
+        // The instance is the CONTAINER the file lives in, so one this account does not hold
+        // keeps this service's fixed not-found sentence, while the file this read ADDRESSES is
+        // named when the resource holds none under that identifier — which is also what a file
+        // a delete has removed reports.
+        let Some(instance) = store.instances.get(&input.instance_id) else {
+            return Err(GetAttachedFileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+        let Some(file) =
+            instance.attached_file_of_resource(&input.file_id, &input.associated_resource_arn)
+        else {
+            return Err(GetAttachedFileErrorModeled::ResourceNotFoundException(
+                crate::state::attached_file_not_found(&input.file_id),
+            )
+            .into());
+        };
+        let reported = file.to_attached_file();
+        let publishes_download = file.is_complete();
+
+        // "Specifies how a browser handles the file at the pre-signed URL": the disposition the
+        // caller asked for, or the one `ContentDisposition` documents as the default when it
+        // asked for none. The member's modelled value set is enforced before this handler runs,
+        // so the fallback keeps the signed URL on that default whatever reaches here. The
+        // disposition is read through the one reader of that member in this emulator, so a
+        // published URL and the plane that serves it cannot disagree about it.
+        let disposition = ::service_com_amazonaws_connectparticipant_amazonconnectparticipantservicelambda::state::content_disposition_header(
+            input
+                .url_content_disposition
+                .as_deref()
+                .unwrap_or(CONTENT_DISPOSITION_DEFAULT),
+        )
+        .unwrap_or(DISPOSITION_DEFAULT);
+
+        let download = publishes_download
+            .then(|| {
+                crate::state::attached_file_url(
+                    ctx,
+                    ::http::Method::GET,
+                    &input.instance_id,
+                    &input.file_id,
+                    Some(disposition),
+                    crate::state::url_expiry(input.url_expiry_in_seconds),
+                )
+            })
+            .flatten();
+        // The ONE write this operation makes, and it is part of minting what the operation is
+        // documented to provide: the window of the URL just published, so the plane serves the
+        // content for exactly as long as the longest window a caller was handed and refuses a
+        // download offered after it — the judgement a pre-signed URL's own signature makes.
+        // Nothing else a later caller sees changes.
+        if let Some(signed) = download.as_ref() {
+            if let Some(file) = store
+                .instances
+                .get_mut(&input.instance_id)
+                .and_then(|instance| {
+                    instance.attached_file_of_resource_mut(
+                        &input.file_id,
+                        &input.associated_resource_arn,
+                    )
+                })
+            {
+                file.downloadable_until(signed.expires_at());
+            }
+        }
+
+        Ok(GetAttachedFileOutput {
+            file_arn: Some(reported.file_arn),
+            file_id: Some(reported.file_id),
+            creation_time: Some(reported.creation_time),
+            file_status: Some(reported.file_status),
+            file_name: Some(reported.file_name),
+            file_size_in_bytes: reported.file_size_in_bytes,
+            associated_resource_arn: reported.associated_resource_arn,
+            file_use_case_type: reported.file_use_case_type,
+            created_by: reported.created_by,
+            download_url_metadata: download.map(|signed| {
+                crate::state::download_url_metadata(signed.as_str(), signed.expires_at())
+            }),
+            tags: reported.tags,
+        })
     }
 }
+
+/// `ContentDisposition$ATTACHMENT`, from `CONTENT_DISPOSITION_VALUES`: the value
+/// `UrlContentDisposition` documents as downloading the file, which is the behaviour a request
+/// naming no disposition gets.
+const CONTENT_DISPOSITION_DEFAULT: &str = "ATTACHMENT";
+
+/// The `Content-Disposition` header value that downloads the file: what the default above means
+/// on the wire, and the token a published URL carries when the member cannot be read as one of
+/// its modelled values.
+const DISPOSITION_DEFAULT: &str = "attachment";

@@ -471,7 +471,13 @@ impl Environment {
             self.date_terminated = Some(pending.due_date);
             // The termination the clock has now completed deleted the
             // environment's Amazon Web Services resources with it, so there are
-            // none left to report.
+            // none left to report — and the queues among them live in Amazon SQS,
+            // so the delete each of them is owed there is recorded for the pass
+            // that makes it ([`worker_queues::release_environment_queues`]).
+            if let Some(resources) = self.resources.as_ref() {
+                self.released_queues
+                    .extend(released_environment_queues(resources));
+            }
             self.resources = None;
         }
         // The deployment this change was carrying out is no longer in flight.

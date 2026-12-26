@@ -20,9 +20,10 @@
 //!    none: a caller can tell "no deployment target chosen" from one it chose. The rows
 //!    span the modelled `TargetDeployment` values and the absence.
 //! 3. A mapping summary reports the run's `statusDetails` and its `progress`: the steps the
-//!    run is made of, each with the status its share of the run's span gives it, and the
+//!    run DID, each with the status its share of the run's span gives it, and the
 //!    segment counts on the step that translates them — counted from the source
-//!    configurations the definition names. The rows span that count.
+//!    configurations the definition names. A run with no segment to translate reports
+//!    neither the steps that work on segments nor any counter. The rows span that count.
 //! 4. An execution's status follows the work of the stage it is at: `PENDING` until
 //!    something starts one, `STARTED` while that work is in flight, and `SUCCEEDED` once the
 //!    clock reaches the instant it is due to have finished — and the stage and the activity
@@ -81,15 +82,17 @@ const STAGE_CODE_GENERATION: &str = "CODE_GENERATION";
 /// `smithy_query(query="shape",shape="NetworkMigrationJobStatus")` → `values`.
 const JOB_STATUSES: [&str; 4] = ["PENDING", "STARTED", "SUCCEEDED", "FAILED"];
 
-/// The steps a MAPPING run reports, in the order it runs them, and whether the segment
-/// counters belong to each. Source: the progress this service answers a mapping listing
-/// with (`crate::state::MAPPING_JOB_STEPS`), stated here from the wire side.
-const MAPPING_STEPS: [(&str, bool); 5] = [
-    ("Preparing", false),
+/// The steps a MAPPING run reports whatever it translated, in the order it runs them, and
+/// whether the segment counters belong to each. Source: the progress this service answers a
+/// mapping listing with (`crate::state::mapping_job_steps`), stated here from the wire side.
+const MAPPING_OPENING_STEP: (&str, bool) = ("Preparing", false);
+const MAPPING_CLOSING_STEP: (&str, bool) = ("Saving", false);
+
+/// The steps a MAPPING run reports only when it HAS segments to work on, likewise.
+const MAPPING_SEGMENT_STEPS: [(&str, bool); 3] = [
     ("Translating", true),
     ("Linking Segments", false),
     ("Validating", false),
-    ("Saving", false),
 ];
 
 /// The steps a CODE-GENERATION run reports before the ones named after an output format,
@@ -123,12 +126,21 @@ fn code_generation_steps(labels: &[&str]) -> Vec<(String, bool)> {
     steps
 }
 
-/// The step list a mapping run reports, in the same form.
-fn mapping_steps() -> Vec<(String, bool)> {
-    MAPPING_STEPS
-        .iter()
-        .map(|(name, counted)| ((*name).to_string(), *counted))
-        .collect()
+/// The step list a mapping run translating `segments` segments reports, in the same form.
+fn mapping_steps(segments: usize) -> Vec<(String, bool)> {
+    let mut steps: Vec<(String, bool)> = vec![(
+        MAPPING_OPENING_STEP.0.to_string(),
+        MAPPING_OPENING_STEP.1,
+    )];
+    if segments > 0 {
+        steps.extend(
+            MAPPING_SEGMENT_STEPS
+                .iter()
+                .map(|(name, counted)| ((*name).to_string(), *counted)),
+        );
+    }
+    steps.push((MAPPING_CLOSING_STEP.0.to_string(), MAPPING_CLOSING_STEP.1));
+    steps
 }
 
 /// Assert that `item`'s `progress` is the one a run of `expected` steps working on
@@ -664,7 +676,7 @@ async fn a_job_summary_reports_the_step_progress_of_its_own_stage() {
         // carried to its due instant.
         let code_generation = formats.is_some();
         let expected = match formats.as_ref() {
-            None => mapping_steps(),
+            None => mapping_steps(sources),
             Some(formats) => {
                 // The code-generation stage runs on a mapped execution, so the mapping run
                 // is carried to its due instant first.

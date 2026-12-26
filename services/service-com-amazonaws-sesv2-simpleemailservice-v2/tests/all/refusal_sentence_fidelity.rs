@@ -703,13 +703,12 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case.case
         );
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports the structure stating only the mode such a set is
-        // delivered under.
+        // own, so it overrides no delivery behaviour and the read reports no such member.
         assert_eq!(
             ses.get_set(case.set).await.member("DeliveryOptions"),
             reported_delivery_options(json!({})),
-            "case {:?}: a set nobody configured delivery for must report the structure under \
-             the account's mode, got {:?}",
+            "case {:?}: a set nobody configured delivery for must report no DeliveryOptions \
+             member, got {:?}",
             case.case,
             ses.get_set(case.set).await.member("DeliveryOptions")
         );

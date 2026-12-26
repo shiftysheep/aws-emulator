@@ -528,10 +528,12 @@ async fn a_reference_the_account_no_longer_holds_is_refused() {
         .await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
-        "the delete of {name:?} expected 200, got {status} {code:?}: {deleted_input}"
+        (202, None),
+        "the delete of {name:?} expected 202, got {status} {code:?}: {deleted_input}"
     );
-    tokio::time::sleep(mc::TRANSITION_SPAN * 2).await;
+    // The removal the accepted delete owes is made due by rewriting its instant rather than by
+    // waiting the span out (see `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     // The interface leaves the store one transition span after its delete is accepted.
     let (status, code, deleted) = emulator
@@ -546,7 +548,7 @@ async fn a_reference_the_account_no_longer_holds_is_refused() {
         (200, None),
         "DeleteRouterNetworkInterface expected 200, got {status} {code:?}: {deleted}"
     );
-    tokio::time::sleep(mc::TRANSITION_SPAN * 2).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     let (status, code, flow_deleted) = emulator
         .send("DELETE", &format!("/v1/flows/{flow_arn}"), None)

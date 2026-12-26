@@ -469,11 +469,9 @@ async fn a_connectivity_update_lands_once_the_clock_makes_it_due() {
 
 /// RULE: the `NotFoundException` a request gets for a resource the service does
 /// not hold carries ONE wording, the service's own, whichever operation answers
-/// it and however the resource came to be missing. The writer of the cluster's
-/// CONNECTION surface is not among them — a call over that surface reaches no grant
-/// when the target carries no resource-based policy, which
-/// `connectivity_absent_cluster_refusal.rs` drives — so the rows here are the
-/// operations that rest on the caller's own identity-based documents.
+/// it and however the resource came to be missing — the writer of the cluster's
+/// CONNECTION surface included, since it rests on the caller's own identity-based
+/// documents exactly as the other rows do.
 #[tokio::test]
 async fn an_absent_cluster_gets_one_wording_from_every_operation() {
     let emulator = Emulator::new();
@@ -519,6 +517,15 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
                     "enhancedMonitoring": "PER_BROKER",
                 })),
             ),
+            (
+                "UpdateConnectivity",
+                "PUT",
+                "/connectivity".to_string(),
+                Some(json!({
+                    "currentVersion": "K3AEGXETSR30VB",
+                    "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
+                })),
+            ),
         ];
         for (operation, method, suffix, body) in calls {
             let reply = emulator
@@ -548,11 +555,10 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
 
 /// RULE: a connectivity update is refused — changing nothing — for a `ClusterArn`
 /// this endpoint cannot parse (`BadRequestException`), for a well-formed one this
-/// endpoint holds no cluster for (the authorization refusal: the connection surface's
-/// grant can rest on a document attached to the target cluster, and a cluster this
-/// endpoint holds no record of carries none), for the same ARN in another account
-/// (the same refusal, nothing this endpoint holds being able to grant a call over
-/// another account's cluster), for a cluster that is not
+/// endpoint holds no cluster for (the reported absence, as every other call on a
+/// cluster of the caller's own account answers it), for the same ARN in another
+/// account (the authorization refusal, nothing this endpoint holds being able to
+/// grant a call over another account's cluster), for a cluster that is not
 /// `ACTIVE`, for a `CurrentVersion` that is not the one the cluster is at, and for
 /// a request that names neither thing the operation can change.
 #[tokio::test]
@@ -602,8 +608,8 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     // empty region are cluster references identifying no cluster, which
     // authorization refuses before anything resolves; a well-formed ARN no
     // cluster holds, and this cluster's own ARN seen from another region's
-    // endpoint, carry no document that could grant a call over this cluster's
-    // connection surface, so both reach no grant either.
+    // endpoint, resolve to no cluster this endpoint holds, which is reported as
+    // the absence it is.
     let rows: Vec<(&str, String, &str, Value, u16, &str)> = vec![
         (
             "not-an-arn",
@@ -652,16 +658,16 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ),
             REGION,
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "another-region",
             arn.clone(),
             "us-east-1",
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            403,
-            "AccessDeniedException",
+            404,
+            "NotFoundException",
         ),
         (
             "stale-version",
@@ -724,11 +730,9 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         }
     }
 
-    // A cluster this endpoint's Region holds no record of carries no resource-based
-    // policy, and that document is what can grant a call over the surface clients
-    // connect to a cluster over: the call reaches no grant, and the refusal names the
-    // ARN exactly as the request submitted it rather than telling the caller whether
-    // the cluster is there.
+    // A cluster this endpoint's Region holds no record of is reported as the absence
+    // it is: the service's one fixed not-found sentence, naming the member that
+    // carried the reference and nothing of the request's own value.
     let absent_arn = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/11111111-2222-4333-8444-555555555555-1"
     );
@@ -741,27 +745,19 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     .await;
     assert_eq!(
         absent.body["message"].as_str(),
-        Some(
-            format!(
-                "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
-                 {absent_arn} because no resource-based policy allows the \
-                 kafka:UpdateConnectivity action",
-                caller_principal()
-            )
-            .as_str()
-        ),
-        "case absent-cluster: expected the authorization refusal's wording, got {}",
+        Some("The requested resource doesn\u{2019}t exist."),
+        "case absent-cluster: expected the service's not-found wording, got {}",
         absent.body
     );
     assert_eq!(
-        absent.body["invalidParameter"],
-        Value::Null,
-        "case absent-cluster: an authorization refusal names no parameter at fault, got {}",
+        absent.body["invalidParameter"].as_str(),
+        Some("clusterArn"),
+        "case absent-cluster: expected the refusal to name clusterArn at fault, got {}",
         absent.body
     );
 
-    // The same ARN in an account this emulator does not serve is allowed by nothing
-    // it holds either, so THAT target reaches no grant in the same words.
+    // The same ARN in an account this emulator does not serve names a resource it can
+    // hold neither a record nor a policy of, so THAT target reaches no grant instead.
     let foreign_arn = absent_arn.replace(ACCOUNT, "999999999999");
     let foreign = update_in(
         &emulator,

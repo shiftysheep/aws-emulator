@@ -15,6 +15,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sqs-amazonsqs.json");
 #[derive(Debug, Clone, Default)]
 pub struct SetQueueAttributesInput {
     pub queue_url: String,
-    pub attributes: std::collections::HashMap<String, String>,
+    // Kept in the order the request wrote its entries, which is part of what decides WHICH of
+    // several faulty attributes the call is refused for ([`insertion_ordered`]).
+    pub attributes: insertion_ordered::HashMap<String, String>,
 }
 

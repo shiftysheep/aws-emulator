@@ -305,6 +305,7 @@ impl Ses {
             feedback_forwarding: None,
             email_tags: Vec::new(),
             headers: Vec::new(),
+            engagement_tracking: Default::default(),
             sent_at: now,
         });
         store.settle(now);

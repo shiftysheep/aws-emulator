@@ -2808,6 +2808,30 @@ pub(in crate::state) fn instant_text(value: &Value) -> Option<String> {
 const MICROS_PER_SECOND: f64 = 1_000_000.0;
 const NANOS_PER_MICRO: u32 = 1_000;
 
+/// One timestamp a service's answer carries, as the ISO 8601 `YYYY-MM-DDThh:mm:ss.sssZ` text
+/// an attribute publishes it in: the instant [`instant_text`] reads out of the answer, rendered
+/// at MILLISECOND precision — three fractional digits, an empty fraction included.
+///
+/// For the arms whose OWNING service publishes an instant at that width: a client comparing the
+/// attribute a stack published with the value its own read of the resource answers then reads
+/// one instant spelled one way, rather than two spellings that differ in how many digits the
+/// fraction kept. Both halves are the tree's own — the reading of a date-time string, which
+/// admits the UTC offset RFC 3339 also allows, and the millisecond rendering of the instant it
+/// names ([`::service_common::date_time_json`]) — and `None` is text that is no instant at all,
+/// which leaves the attribute off rather than publishing text nothing read.
+///
+/// Published to this module's siblings because more than one arm publishes its service's
+/// instants at that width ([`super::location_resources`],
+/// [`super::health_imaging_datastores`]), so the width cannot drift between them.
+pub(in crate::state) fn millisecond_instant_text(value: &Value) -> Option<String> {
+    let reported = instant_text(value)?;
+    let instant = ::service_common::date_time_json::date_time_of(&reported)?;
+    ::service_common::date_time_json::date_time_text_with(
+        &instant,
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // AWS Certificate Manager: AWS::CertificateManager::AcmeEndpoint
 // ---------------------------------------------------------------------------

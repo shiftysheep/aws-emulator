@@ -316,6 +316,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "An optional tag specified when a task is started ... Up to 36 letters (uppercase and
+        // lowercase), numbers, hyphens (-), forward slash (/), and underscores (_) are
+        // allowed": the same tag the other placement carries, bounded at the length THIS
+        // operation's own member publishes ([`crate::state::member_length_violation`]) and
+        // refused before any task is placed.
+        if let Some(message) = crate::state::member_length_violation(
+            crate::state::STARTED_BY_MEMBER,
+            input.started_by.as_deref(),
+            crate::state::MAX_START_TASK_STARTED_BY_LENGTH,
+        ) {
+            return Err(StartTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A caller-supplied tag may not write into the namespace Amazon Web Services keeps
         // for its own tags, whichever operation carries the `tags` list.
         if let Some(message) =
@@ -416,9 +434,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let definition = match guard.usable_revision(&region, &family, requested_revision) {
             Ok(definition) => definition.clone(),
             Err(refusal) => {
-                let message = Some(refusal.message().to_string());
+                let message = Some(refusal.message());
                 return Err(match refusal {
-                    crate::state::TaskDefinitionRefusal::Inactive => {
+                    crate::state::TaskDefinitionRefusal::Unusable(_) => {
                         StartTaskErrorModeled::InvalidParameterException(
                             InvalidParameterException { message },
                         )

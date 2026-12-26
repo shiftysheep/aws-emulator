@@ -32,7 +32,7 @@ use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::ops::type
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
     connector_profile_arn, connector_profile_credentials_secret_name, new_credentials_secret_id,
     no_connector_with_label, registered_connector_is_in_use, service_state,
-    ConnectorProfileRecord, CONNECTOR_TYPE_CUSTOM,
+    ConnectorProfileRecord, CONNECTOR_TYPE_CUSTOM, CONNECTOR_TYPE_CUSTOM_TOKEN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -240,7 +240,7 @@ async fn an_update_re_points_the_registration_its_label_addresses() {
             ),
             (
                 Some(row.label),
-                Some(CONNECTOR_TYPE_CUSTOM),
+                Some(CONNECTOR_TYPE_CUSTOM_TOKEN),
                 Some(LAMBDA),
                 Some(expected_arn(row.label)),
             ),

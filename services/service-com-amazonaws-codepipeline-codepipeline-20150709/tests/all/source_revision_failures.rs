@@ -23,13 +23,11 @@
 //! real actions through the emulated S3 service and every assertion goes through the
 //! router.
 
-use std::time::SystemTime;
-
 use serde_json::json;
 
 use crate::execution_engine::{
-    action_detail, artifact_bucket, creation_run, declaration, deploy_stage, latest_execution,
-    source_stage, wait_for_terminal, Emulator, WAIT,
+    action_detail, artifact_bucket, declaration, deploy_stage, latest_execution, source_stage,
+    wait_for_terminal, Emulator,
 };
 
 /// The bucket the source object lives in.
@@ -302,12 +300,23 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
                 ),
             )
             .await;
-        // The run the creation started is held at the pipeline's first boundary, so the
-        // start below catches it there and supersedes it: this row is about the run whose
-        // revision could not be read, and holding its predecessor keeps a second run of
-        // the same declaration out of the deploy bucket however fast the host runs.
-        let creation = creation_run(&emulator, &pipeline).await;
-        emulator.hold_steps_of(case, &creation, SystemTime::now() + WAIT);
+        // Nothing but the run under test may put an object in the delivery bucket: the
+        // DELIVERY stage's inbound transition is held closed, so the run the pipeline's
+        // creation started — which sources the object's latest version and would otherwise
+        // deliver it — is kept at that boundary however fast the host runs, and the only
+        // thing this row's assertion can then be about is the run whose revision was never
+        // read.
+        emulator
+            .ok(
+                "DisableStageTransition",
+                &json!({
+                    "pipelineName": pipeline,
+                    "stageName": "Deploy",
+                    "transitionType": "Inbound",
+                    "reason": "holding the delivery stage for this row",
+                }),
+            )
+            .await;
         let mut start = json!({"name": pipeline});
         if let Some(version) = pinned {
             start["sourceRevisions"] = json!([{
@@ -343,9 +352,8 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             "case {case:?}: the reason names {named:?}, got {message:?}"
         );
         // Nothing downstream comes from the revision that was never read: the run that
-        // pinned it delivers nothing, and the run the creation started was superseded at
-        // the boundary before it entered a stage, so it reads no source either.
-        wait_for_terminal(&emulator, &pipeline, &creation).await;
+        // pinned it delivers nothing, and no other run of the declaration can reach the
+        // delivery stage while its inbound transition is held closed.
         let (status, _) = emulator.get_object(DEPLOY_BUCKET, "gone.zip").await;
         assert_eq!(
             status, 404,
@@ -355,7 +363,18 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
 
         // A run of the same declaration that pins NO revision sources the object's latest
         // version, so it delivers exactly where that version can be read: the failure
-        // above is the revision this row asked for, not the declaration.
+        // above is the revision this row asked for, not the declaration. The delivery
+        // stage is released first, so a run that reads its source really can reach it.
+        emulator
+            .ok(
+                "EnableStageTransition",
+                &json!({
+                    "pipelineName": pipeline,
+                    "stageName": "Deploy",
+                    "transitionType": "Inbound",
+                }),
+            )
+            .await;
         let plain = emulator
             .ok("StartPipelineExecution", &json!({"name": pipeline}))
             .await["pipelineExecutionId"]

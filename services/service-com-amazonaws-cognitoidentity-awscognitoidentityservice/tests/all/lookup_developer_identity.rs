@@ -237,18 +237,15 @@ async fn an_identity_answers_every_identifier_linked_to_it_one_page_at_a_time() 
     // order the identifiers were written in.
     let identifiers = ["m-user", "a-user", "z-user", "c-user", "b-user"];
     let identity_id = register(&emulator, &pool_id, developer_provider, identifiers[0], None).await;
+    // The mint registers ONE developer user per identity per developer provider, so the rest
+    // are registered against that identity the way the service's own join leaves them
+    // ([`crate::identity_pool_flow::Emulator::register_developer_user_identifier`]).
     for identifier in &identifiers[1..] {
-        let linked = register(
-            &emulator,
+        emulator.register_developer_user_identifier(
             &pool_id,
             developer_provider,
             identifier,
-            Some(&identity_id),
-        )
-        .await;
-        assert_eq!(
-            linked, identity_id,
-            "identifier {identifier:?} must link to the identity the call named"
+            &identity_id,
         );
     }
     let mut expected: Vec<String> = identifiers.iter().map(|id| (*id).to_string()).collect();
@@ -351,14 +348,12 @@ async fn a_request_the_mapping_cannot_answer_is_refused() {
     // A pagination token ANOTHER pool issued: two identifiers on one identity of that
     // pool, listed one at a time, so the first page carries a token scoped to that pool.
     let foreign_identity = register(&emulator, &other_pool, developer_provider, "a-user", None).await;
-    register(
-        &emulator,
+    emulator.register_developer_user_identifier(
         &other_pool,
         developer_provider,
         "b-user",
-        Some(&foreign_identity),
-    )
-    .await;
+        &foreign_identity,
+    );
     let foreign_page = emulator
         .ok(
             OPERATION,

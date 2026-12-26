@@ -5,17 +5,23 @@
 //!
 //! `Cluster$MasterPublicDnsName` is the DNS name of the master node — the private DNS
 //! name while the cluster runs on a private subnet, the public one while it runs on a
-//! public subnet. A master node is one Amazon EC2 instance, and nothing here gives that
-//! instance a PUBLIC address: no address of this emulator is reachable from outside the
-//! process, so none is reported as one. What a cluster reports is therefore the
-//! Amazon-provided PRIVATE hostname of the address its master node holds, which is the
-//! name AWS reports for a master node that holds no public address.
+//! public subnet. A master node is one Amazon EC2 instance, and WHICH of the two names a
+//! cluster reports follows the node Amazon EC2 launched for it
+//! ([`super::ClusterRecord::master_public_dns_name`]):
 //!
-//! The address is decided when the cluster is LAUNCHED and kept on its record
-//! ([`super::ClusterRecord`]), so every later read reports the same name and no two
-//! clusters of the account hold the same address. WHEN a cluster reports it is
-//! [`super::ClusterRecord::master_public_dns_name`]: only once the clock has brought the
-//! master node up.
+//! * a node on a PRIVATE subnet holds a private address alone, and is named by the
+//!   Amazon-provided private hostname of it — `ip-` followed by that address and the Region's
+//!   private DNS domain, as AWS builds it, which is the very `PrivateDnsName` `ListInstances`
+//!   reports for that node;
+//! * a node on a PUBLIC subnet holds a public address too, and its public name is an address a
+//!   client DIALS. No public address of this process is reachable, so the one address such a
+//!   node can be reached at is the endpoint this emulator answers on
+//!   ([`served_master_host`]) — a name, never an address literal.
+//!
+//! The private name is decided when the cluster is LAUNCHED and kept on its record
+//! ([`super::ClusterRecord`]) for a cluster this emulator launched no instance for, so every
+//! later read reports the same name and no two clusters of the account hold the same address.
+//! WHEN a cluster reports a name at all: only once the clock has brought the master node up.
 
 /// How many host addresses one `10.0.<subnet>.0/24` of the master network offers: the
 /// first and the last address of an IPv4 subnet are its network and broadcast addresses,
@@ -65,18 +71,26 @@ pub fn master_dns_name(region: &str, sequence: u64) -> String {
     format!("ip-{host}.{domain}", domain = private_dns_domain(region))
 }
 
-/// The host this emulator ANSWERS on for the request being served, or `None` when it answers
-/// on none.
+/// The host this emulator ANSWERS on for the request being served, as a NAME a client can
+/// resolve, or `None` when it answers on none.
 ///
-/// A cluster's `MasterPublicDnsName` is an address a client CONNECTS to, so where this
-/// emulator is served on a host, that host is the one it can be reached at and the one a
-/// cluster names its master node by ([`super::ClusterRecord::master_public_dns_name`]). The
-/// reading is the tree's one reading of that question
-/// ([`::service_common::data_plane_addressing`]), in the order every announced address here
-/// resolves it: the emulator's OWN endpoint when the request addressed it — a client that
-/// resolves nothing else — and otherwise the address this process is served at, which is
-/// what an in-process call of another service is told. The PORT is dropped, because what
-/// this names is a host.
+/// What a cluster on a PUBLIC subnet names its master node by: `Cluster$MasterPublicDnsName`
+/// is "the public DNS name" there, an address a client DIALS, and no public address of this
+/// process is reachable — so the one address such a node can be reached at is the endpoint
+/// this emulator answers on ([`super::ClusterRecord::master_public_dns_name`]).
+///
+/// Both halves are the tree's one reading of their question
+/// ([`::service_common::data_plane_addressing`]):
+///
+/// * WHICH authority this emulator answers on, in the order every announced address here
+///   resolves it — the emulator's OWN endpoint when the request addressed it (a client that
+///   resolves nothing else) and otherwise the address this process is served at, which is what
+///   an in-process call of another service is told;
+/// * how that authority is SPELLED for a member carrying a name
+///   ([`::service_common::data_plane_addressing::announced_dialable_authority`]): an address
+///   literal of the loopback interface becomes the name RFC 6761 reserves for that interface,
+///   which is the same socket under a name a client can resolve and put in a host field. The
+///   PORT is dropped, because what this member names is a host.
 pub fn served_master_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Option<String> {
     let parts = ctx.parts();
     let header = parts
@@ -90,7 +104,7 @@ pub fn served_master_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -
     .or_else(|| {
         ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str())
     })?;
-    Some(
-        ::service_common::data_plane_addressing::host_only(&authority).to_string(),
-    )
+    let dialable =
+        ::service_common::data_plane_addressing::announced_dialable_authority(&authority);
+    Some(::service_common::data_plane_addressing::host_only(&dialable).to_string())
 }

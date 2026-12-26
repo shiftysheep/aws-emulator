@@ -69,7 +69,7 @@ use ::service_com_amazonaws_wafv2_awswaf_20190729::service::edge as waf_edge;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::execution::{self, GraphqlRequest};
-use super::{authorizer, caller, field_auth, field_logs, PlaneContext};
+use super::{authorizer, caller, field_auth, field_logs, xray_tracing, PlaneContext};
 use crate::service::event_api::{self, PresentedAuth};
 
 /// The response field every answer this endpoint writes carries the request's own id in, as
@@ -391,29 +391,59 @@ pub async fn served_buffered_request(
     stamped(answered, &request_id, None)
 }
 
-/// Answer one framed request: the GraphQL route, and the refusals every other request to
-/// this endpoint meets.
+/// Answer one framed request, under the TRACE the API serves it in where it is tracing.
+///
+/// A GraphQL API with active tracing is one hop of a request chain, so which chain this
+/// request belongs to is decided ONCE here — before anything of it is read — and every answer
+/// this endpoint may give it names that chain in the field the caller named one in
+/// ([`xray_tracing`]), whether the request was executed or refused. An API that is not tracing
+/// names nothing and records nothing.
 async fn served_request(
     context: &PlaneContext,
     parts: &::http::request::Parts,
     body: &[u8],
     request_id: &str,
 ) -> ::http::Response<Full<Bytes>> {
+    let traced = xray_tracing::traced(context, parts, SystemTime::now());
+    let answered = served_api_request(context, parts, body, request_id, traced.as_ref()).await;
+    match &traced {
+        Some(traced) => with_headers(
+            answered,
+            &[(
+                xray_tracing::TRACE_HEADER.to_string(),
+                traced.reported_header(),
+            )],
+        ),
+        None => answered,
+    }
+}
+
+/// Answer one framed request: the GraphQL route, and the refusals every other request to
+/// this endpoint meets.
+async fn served_api_request(
+    context: &PlaneContext,
+    parts: &::http::request::Parts,
+    body: &[u8],
+    request_id: &str,
+    traced: Option<&xray_tracing::Traced>,
+) -> ::http::Response<Full<Bytes>> {
     // When this request began and the clock its latency is measured on: both are what the
     // API's own records of it state ([`field_logs`]).
     let started = SystemTime::now();
     let clock = Instant::now();
+    // Every refusal below is a refusal of THIS request, reported against the same facts
+    // ([`Answering`]).
+    let answering = Answering {
+        context,
+        traced,
+        request_id,
+        started,
+        clock,
+    };
     if !serves_path(parts.uri.path()) {
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            404,
-            NOT_FOUND_ERROR_TYPE,
-            NO_SUCH_ROUTE,
-        )
-        .await;
+        return answering
+            .refused(404, NOT_FOUND_ERROR_TYPE, NO_SUCH_ROUTE)
+            .await;
     }
     // The CORS PREFLIGHT a browser makes before the real request, which this endpoint
     // answers itself: nothing of the API is reached by it, so it presents no authorization
@@ -424,28 +454,14 @@ async fn served_request(
         return preflight_response(parts);
     }
     if parts.method == ::http::Method::OPTIONS {
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            404,
-            UNKNOWN_OPERATION_ERROR_TYPE,
-            NO_SUCH_ROUTE,
-        )
-        .await;
+        return answering
+            .refused(404, UNKNOWN_OPERATION_ERROR_TYPE, NO_SUCH_ROUTE)
+            .await;
     }
     if parts.method != ::http::Method::POST {
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            405,
-            BAD_REQUEST_ERROR_TYPE,
-            A_QUERY_IS_A_POST,
-        )
-        .await;
+        return answering
+            .refused(405, BAD_REQUEST_ERROR_TYPE, A_QUERY_IS_A_POST)
+            .await;
     }
     // The API's own ARN, which is what a web ACL is associated with and what says the API
     // still exists at all.
@@ -480,16 +496,13 @@ async fn served_request(
         super::refused(&store, &context.engine, &context.api_id, &auth)
     };
     if let Some(refused) = refused {
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            refused.status(),
-            refused.error_type(),
-            refused.message(),
-        )
-        .await;
+        return answering
+            .refused(
+                refused.status(),
+                refused.error_type(),
+                refused.message(),
+            )
+            .await;
     }
     // WHO the call speaks for, resolved once: it is both what a resolver reads as
     // `$context.identity` and what the API's fields are authorized for ([`caller`]). A call
@@ -524,16 +537,13 @@ async fn served_request(
                 reason = %refused.reason,
                 "the token this call presented authorizes no call on this API"
             );
-            return refusal_logged(
-                context,
-                request_id,
-                started,
-                clock,
-                UNAUTHORIZED_STATUS,
-                event_api::UNAUTHORIZED_ERROR_TYPE,
-                refused.message,
-            )
-            .await;
+            return answering
+                .refused(
+                    UNAUTHORIZED_STATUS,
+                    event_api::UNAUTHORIZED_ERROR_TYPE,
+                    refused.message,
+                )
+                .await;
         }
         super::TokenDecision::Admitted {
             identity: admitted,
@@ -545,28 +555,14 @@ async fn served_request(
         }
     }
     let Ok(document) = ::serde_json::from_slice::<Json>(body) else {
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            400,
-            BAD_REQUEST_ERROR_TYPE,
-            BODY_IS_A_DOCUMENT,
-        )
-        .await;
+        return answering
+            .refused(400, BAD_REQUEST_ERROR_TYPE, BODY_IS_A_DOCUMENT)
+            .await;
     };
     let Some(query) = document.get(QUERY_MEMBER).and_then(Json::as_str) else {
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            400,
-            BAD_REQUEST_ERROR_TYPE,
-            BODY_CARRIES_A_QUERY,
-        )
-        .await;
+        return answering
+            .refused(400, BAD_REQUEST_ERROR_TYPE, BODY_CARRIES_A_QUERY)
+            .await;
     };
     let request = GraphqlRequest {
         query: query.to_string(),
@@ -620,16 +616,9 @@ async fn served_request(
             status = refusal.status,
             "this API's Lambda authorizer did not admit this call"
         );
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            refusal.status,
-            refusal.error_type,
-            &refusal.message,
-        )
-        .await;
+        return answering
+            .refused(refusal.status, refusal.error_type, &refusal.message)
+            .await;
     }
     if let authorizer::Decided::Admitted { identity, denied } = decided {
         // What the authorizer published about the caller IS this call's identity, and the
@@ -689,16 +678,13 @@ async fn served_request(
             api_id = %context.api_id,
             "this API serves no schema, so there is nothing to execute this request against"
         );
-        return refusal_logged(
-            context,
-            request_id,
-            started,
-            clock,
-            SCHEMA_EXCEPTION_STATUS,
-            SCHEMA_EXCEPTION_ERROR_TYPE,
-            NO_SCHEMA_CONFIGURED,
-        )
-        .await;
+        return answering
+            .refused(
+                SCHEMA_EXCEPTION_STATUS,
+                SCHEMA_EXCEPTION_ERROR_TYPE,
+                NO_SCHEMA_CONFIGURED,
+            )
+            .await;
     }
     let answered = execution::execute(context, &request).await;
     // A request that reached no OPERATION of the API is refused by the HTTP front door rather
@@ -717,6 +703,25 @@ async fn served_request(
             started,
             latency: clock.elapsed(),
             answer: Some(&answered),
+        },
+    )
+    .await;
+    // And what the API RECORDS about having served it, where it is tracing: its own span over
+    // the whole request, carrying one span per field a resolver of the API resolved
+    // ([`xray_tracing`]).
+    xray_tracing::reported(
+        context,
+        traced,
+        &xray_tracing::Served {
+            request_id,
+            status,
+            started,
+            latency: clock.elapsed(),
+            answer: Some(&answered),
+            // Which kind of operation the request executed, read only for an API that reports
+            // it ([`execution::selected_operation_type`]).
+            operation_type: traced
+                .and_then(|_| execution::selected_operation_type(&request)),
         },
     )
     .await;
@@ -752,35 +757,73 @@ async fn served_request(
 /// was reached.
 const REFUSED_REQUEST_STATUS: u16 = 400;
 
-/// One refusal the API's own logs report: the answer, and the record the API logs about
-/// having refused the request.
+/// What every refusal of ONE request is reported against: this API's socket context, the trace
+/// the request is served under where the API is tracing, the id its answer carries, when the
+/// endpoint began answering it and the clock its latency is measured on.
 ///
-/// A request the API itself refused is one it SERVED — the status it was answered with is
-/// what a request-level record states — so it is logged like any other, with no execution to
-/// report because none ran, and counted like any other
-/// ([`super::metrics::GraphqlApiMetrics::request_answered`]).
-async fn refusal_logged(
-    context: &PlaneContext,
-    request_id: &str,
+/// One value rather than a parameter per fact at each refusal site, because every refusal this
+/// endpoint writes reports the SAME request.
+struct Answering<'a> {
+    context: &'a PlaneContext,
+    traced: Option<&'a xray_tracing::Traced>,
+    request_id: &'a str,
     started: SystemTime,
     clock: Instant,
-    status: u16,
-    error_type: &str,
-    message: &str,
-) -> ::http::Response<Full<Bytes>> {
-    field_logs::delivered(
-        context,
-        &field_logs::Served {
+}
+
+impl Answering<'_> {
+    /// One refusal the API's own logs report: the answer, and the record the API logs about
+    /// having refused the request.
+    ///
+    /// A request the API itself refused is one it SERVED — the status it was answered with is
+    /// what a request-level record states — so it is logged like any other, with no execution
+    /// to report because none ran, and counted like any other
+    /// ([`super::metrics::GraphqlApiMetrics::request_answered`]).
+    async fn refused(
+        &self,
+        status: u16,
+        error_type: &str,
+        message: &str,
+    ) -> ::http::Response<Full<Bytes>> {
+        let Self {
+            context,
+            traced,
             request_id,
-            status,
             started,
-            latency: clock.elapsed(),
-            answer: None,
-        },
-    )
-    .await;
-    context.metrics.request_answered(status, clock.elapsed());
-    error_response(status, error_type, message)
+            clock,
+        } = *self;
+        field_logs::delivered(
+            context,
+            &field_logs::Served {
+                request_id,
+                status,
+                started,
+                latency: clock.elapsed(),
+                answer: None,
+            },
+        )
+        .await;
+        // And what the API RECORDS about having served it, where it is tracing: a request the
+        // API refused is a request it served, so its own span covers the refusal — with no
+        // field of the API to report a span for, because none was reached ([`xray_tracing`]).
+        xray_tracing::reported(
+            context,
+            traced,
+            &xray_tracing::Served {
+                request_id,
+                status,
+                started,
+                latency: clock.elapsed(),
+                answer: None,
+                // Nothing of the document was executed, so the request selected no operation
+                // of the API to report.
+                operation_type: None,
+            },
+        )
+        .await;
+        context.metrics.request_answered(status, clock.elapsed());
+        error_response(status, error_type, message)
+    }
 }
 
 /// What IAM decided about the FIELDS one call selects.

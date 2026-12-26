@@ -1439,6 +1439,25 @@ pub const APIS: &[Api] = &[
         },
         answer_model: Some(&FSX_ANSWERS),
     },
+    // `services/service-com-amazonaws-athena-amazonathena/smithy-model/
+    // com-amazonaws-athena-amazonathena.json`: restJson1, sigv4Name `athena`, endpointPrefix
+    // `athena`, sdkId `Athena`. Its requests are bound per operation out of that same model
+    // ([`ATHENA`]).
+    //
+    // THE QUERY a function submits over the data a workload has landed is this service's: a
+    // handler that exists to run analytics starts the submission (`StartQueryExecution`), reads
+    // what became of it (`GetQueryExecution`) and reads the rows it produced
+    // (`GetQueryResults`), and administers the workgroup those queries run in
+    // (`CreateWorkGroup`, `GetWorkGroup`) — so a handler that cannot reach this service can
+    // neither submit a query nor report an id a later read resolves.
+    Api {
+        sdk_token: "athena",
+        signing_name: "athena",
+        endpoint_prefix: "athena",
+        model: Some(ATHENA_MODEL),
+        protocol: Protocol::RestJson(&ATHENA),
+        answer_model: Some(&ATHENA_ANSWERS),
+    },
 ];
 
 /// Whether `named` and `asked` name the ONE service.
@@ -1702,6 +1721,10 @@ static FSX_ANSWERS: super::blob_members::ServiceModel = super::blob_members::Ser
     source: FSX_MODEL,
     plan: ::std::sync::OnceLock::new(),
 };
+static ATHENA_ANSWERS: super::blob_members::ServiceModel = super::blob_members::ServiceModel {
+    source: ATHENA_MODEL,
+    plan: ::std::sync::OnceLock::new(),
+};
 
 /// The Bedrock Agent runtime plane's own model, which a call to it is bound by — embedded
 /// exactly as [`APIGATEWAY`] is, and for the same reason: the wire facts of each operation are
@@ -1845,6 +1868,15 @@ static SCHEDULER: super::rest_json::RestApi = super::rest_json::RestApi {
 static BATCH: super::rest_json::RestApi = super::rest_json::RestApi {
     model: BATCH_MODEL,
     namespace: "com.amazonaws.batch",
+    parsed: ::std::sync::OnceLock::new(),
+};
+
+/// Amazon Athena's own model, which a call to it is bound by — embedded exactly as the models
+/// above are and for the same reason: the wire facts of each of its operations are that
+/// model's, so this seam states none of them.
+static ATHENA: super::rest_json::RestApi = super::rest_json::RestApi {
+    model: ATHENA_MODEL,
+    namespace: "com.amazonaws.athena",
     parsed: ::std::sync::OnceLock::new(),
 };
 

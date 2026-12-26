@@ -65,13 +65,13 @@ const LEAST_READ_LAG: f64 = 0.5;
 
 /// The resolution a caller's own write is stamped at.
 ///
-/// The service keeps its clock to whole milliseconds (`crate::state::now`), while a due
-/// instant a schedule names is an exact second, so a write that arrives inside the same
-/// millisecond as such an instant is stamped AT it rather than after it. Rule 4's rows
-/// wait for the clock to clear that millisecond before they write, so what their
-/// comparison against the sentinel's due instant asserts is the RULE and not how quickly
-/// the host got from the sentinel settling to the write.
-const STAMP_RESOLUTION: f64 = 0.001;
+/// The service reads its clock at WHOLE seconds (`crate::state::now`), the resolution it
+/// reports every instant at, while a due instant a schedule names is an exact second — so a
+/// write that arrives inside the same second as such an instant is stamped AT it rather
+/// than after it. Rule 4's rows wait for the clock to clear that second before they write,
+/// so what their comparison against the sentinel's due instant asserts is the RULE and not
+/// how quickly the host got from the sentinel settling to the write.
+const STAMP_RESOLUTION: f64 = 1.0;
 
 /// A fresh emulator holding the channel group, channel and origin endpoint a harvest job
 /// needs, and no harvest job yet.
@@ -713,10 +713,14 @@ async fn a_due_transition_never_rewinds_a_later_caller_write() {
              {settled}"
         );
         let stamped = instant(&settled, "ModifiedAt", label);
+        // The write is stamped from the service's own clock, which reports whole seconds, so
+        // the instant it carries is the second the write arrived IN: at or after the second
+        // the test's clock stood in when it sent the write, and no later than the instant
+        // the test's clock read when the answer came back.
         assert!(
-            stamped >= before_write - SAME_INSTANT,
-            "case {label:?}: expected ModifiedAt at or after the caller write at \
-             {before_write}, got {stamped} in {settled}"
+            stamped >= before_write.floor() - SAME_INSTANT,
+            "case {label:?}: expected ModifiedAt at or after the second the caller write at \
+             {before_write} arrived in, got {stamped} in {settled}"
         );
         assert!(
             stamped <= after_write + SAME_INSTANT,

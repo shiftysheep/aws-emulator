@@ -20,6 +20,13 @@
 //! endpoint nothing here serves answers nothing, and the pull reports that rather than
 //! inventing an image.
 //!
+//! A blob is served from wherever the registry KEEPS it: Amazon ECR answers the fetch of one
+//! with a redirect to the pre-signed address its bytes come from, which is the same answer
+//! its `GetDownloadUrlForLayer` hands an API client, so this client follows that redirect the
+//! way every container client does ([`MAX_REDIRECTS`]) and the credential it presented is NOT
+//! carried onto it — a pre-signed address authorises itself, and a `docker login` credential
+//! belongs only to the registry it was issued for.
+//!
 //! WHETHER the build's role may pull is decided before any of this
 //! ([`super::docker_cli`]): the registry endpoint authorizes a request by the credential it
 //! presents, and the credential a build holds was minted for this emulator's own caller, so
@@ -58,6 +65,14 @@ const MANIFEST_ACCEPT: &str = "application/vnd.docker.distribution.manifest.v2+j
 /// bounded with how many a composition may stack. A manifest naming more is one this
 /// environment does not pull rather than one it grows this process for.
 const MAX_PULLED_BLOBS: usize = container_image::MAX_IMAGE_LAYERS + 1;
+
+/// How many redirects one fetch follows.
+///
+/// The registry API's own contract has ONE hop: a blob fetch is answered the address its
+/// bytes are served from, and that address serves them. A chain longer than this is not a
+/// registry answering a pull, so it is reported as the refusal it is rather than followed for
+/// as long as something keeps answering.
+const MAX_REDIRECTS: usize = 1;
 
 /// What a pull delivered: the image the registry holds, and the digest the registry addresses
 /// it by (the digest of the manifest served).
@@ -197,20 +212,98 @@ fn fetched_bytes(
     path: &str,
     accept: &str,
 ) -> Result<Vec<u8>, String> {
+    let credential = ::aws_smithy_types::base64::encode(format!("{TOKEN_USER}:{password}"));
+    // The first request is the registry's own address, presenting the credential; a redirect
+    // is followed to the address it names, and the credential is left behind with the
+    // registry it was issued for.
+    let mut address = format!("https://{registry}{path}");
+    let mut presented = Some(format!("Basic {credential}"));
+    for _hop in 0..=MAX_REDIRECTS {
+        let answer = answered(tools, registry, path, &address, presented.as_deref(), accept)?;
+        let status = answer.status().as_u16();
+        let body = answer
+            .body()
+            .bytes()
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        if let Some(elsewhere) = redirected_to(&answer) {
+            address = elsewhere;
+            presented = None;
+            continue;
+        }
+        if status != 200 {
+            return Err(refusal(registry, path, status, &body));
+        }
+        // What one fetch may bring into this process, bounded here where the bytes arrive: an
+        // answer larger than one image is not one this environment pulls.
+        if body.len() > container_image::MAX_IMAGE_BYTES {
+            return Err(format!(
+                "Error response from daemon: a pull carries at most {} bytes, and \
+                 https://{registry}{path} answered more",
+                container_image::MAX_IMAGE_BYTES
+            ));
+        }
+        return Ok(body);
+    }
+    Err(format!(
+        "Error response from daemon: Get \"https://{registry}{path}\": the registry redirected \
+         the fetch more than {MAX_REDIRECTS} time(s)"
+    ))
+}
+
+/// The address an answer REDIRECTS the fetch to, and `None` for an answer that is not a
+/// redirect or names no address to follow.
+///
+/// A location that is not an absolute address is not one a client can follow on its own, so
+/// such an answer is reported as what it is rather than guessed at.
+fn redirected_to(
+    answer: &::aws_smithy_runtime_api::http::Response<
+        ::aws_smithy_types::body::SdkBody,
+    >,
+) -> Option<String> {
+    if !matches!(answer.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let location = answer.headers().get(::http::header::LOCATION.as_str())?;
+    location
+        .starts_with("https://")
+        .then(|| location.to_string())
+}
+
+/// One request of this client, dispatched over the in-process callback inside what this
+/// build's commands have left of their call budget ([`super::TOOL_CALL_BUDGET`]).
+fn answered(
+    tools: &BuildTools,
+    registry: &str,
+    path: &str,
+    address: &str,
+    presented: Option<&str>,
+    accept: &str,
+) -> Result<
+    ::aws_smithy_runtime_api::http::Response<::aws_smithy_types::body::SdkBody>,
+    String,
+> {
     use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 
-    let credential = ::aws_smithy_types::base64::encode(format!("{TOKEN_USER}:{password}"));
-    let request = ::http::Request::builder()
+    let reached = address
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or(registry)
+        .to_string();
+    let mut request = ::http::Request::builder()
         .method("GET")
-        .uri(format!("https://{registry}{path}"))
-        .header(::http::header::HOST, registry)
-        .header(::http::header::AUTHORIZATION, format!("Basic {credential}"))
-        .header(::http::header::ACCEPT, accept)
+        .uri(address)
+        .header(::http::header::HOST, reached)
+        .header(::http::header::ACCEPT, accept);
+    if let Some(presented) = presented {
+        request = request.header(::http::header::AUTHORIZATION, presented);
+    }
+    let request = request
         .body(::aws_smithy_types::body::SdkBody::empty())
         .map_err(|_| format!("Error response from daemon: {registry} is not a registry address"))?;
     let request = ::aws_smithy_runtime_api::http::Request::try_from(request)
         .map_err(|_| format!("Error response from daemon: {registry} is not a registry address"))?;
-    let answer = tools.made(|| async {
+    tools.made(|| async {
         tools
             .callback
             .http_connector()
@@ -219,26 +312,7 @@ fn fetched_bytes(
             .map_err(|_| {
                 format!("Error response from daemon: Get \"https://{registry}{path}\": the registry endpoint could not be reached")
             })
-    })?;
-    let status = answer.status().as_u16();
-    let body = answer
-        .body()
-        .bytes()
-        .map(<[u8]>::to_vec)
-        .unwrap_or_default();
-    if status != 200 {
-        return Err(refusal(registry, path, status, &body));
-    }
-    // What one fetch may bring into this process, bounded here where the bytes arrive: an
-    // answer larger than one image is not one this environment pulls.
-    if body.len() > container_image::MAX_IMAGE_BYTES {
-        return Err(format!(
-            "Error response from daemon: a pull carries at most {} bytes, and \
-             https://{registry}{path} answered more",
-            container_image::MAX_IMAGE_BYTES
-        ));
-    }
-    Ok(body)
+    })
 }
 
 /// What a registry answered a request it did not serve, as a client reports it: the code and

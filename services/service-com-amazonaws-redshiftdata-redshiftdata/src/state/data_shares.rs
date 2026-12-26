@@ -47,6 +47,21 @@ pub use statements::*;
 /// refused rather than reported as created.
 pub const MAX_WAREHOUSE_DATA_SHARES: usize = 128;
 
+/// How many WAREHOUSES this service tracks datashares for at all.
+///
+/// The record above is held per warehouse, under a key built from the
+/// connection target a submission NAMES — caller-chosen names, exactly as the
+/// key an engine is opened under is
+/// ([`ComAmazonawsRedshiftdataRedshiftdataState::reserve_database`]) — so a
+/// client naming a fresh warehouse each time must not be able to make this
+/// service retain one record per name: a bound per warehouse bounds no map
+/// whose number of warehouses is the caller's to choose. Above
+/// [`super::MAX_OPEN_DATABASES`], because a warehouse keeps its datashares after
+/// the engines of its databases have been closed again, and far above any
+/// workflow an emulator serves. A `CREATE DATASHARE` on a further warehouse is
+/// refused rather than reported as created.
+pub const MAX_SHARING_WAREHOUSES: usize = 64;
+
 /// How many OBJECTS of the database one datashare carries, bounded for the same
 /// reason.
 pub const MAX_DATA_SHARE_OBJECTS: usize = 512;
@@ -120,7 +135,28 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
     ) -> Result<(), String> {
         let now = SystemTime::now();
         let name = statement.data_share().to_string();
-        let held = self.data_shares.entry(target.key()).or_default();
+        let key = target.key();
+        if !self.data_shares.contains_key(&key) {
+            // Nothing is RECORDED for a warehouse until a share is created on
+            // it: every other statement of this family is about a share the
+            // warehouse holds, and one holding no record holds no share — so a
+            // statement naming a warehouse this service tracks nothing for is
+            // answered exactly as one naming a share that is not there, and
+            // leaves no record behind for having asked.
+            if !matches!(statement, DataShareStatement::Create { .. }) {
+                return Err(does_not_exist(&name));
+            }
+            // The key is the caller's to choose, so the number of warehouses
+            // tracked is bounded as the shares of one warehouse are
+            // ([`MAX_SHARING_WAREHOUSES`]).
+            if self.data_shares.len() >= MAX_SHARING_WAREHOUSES {
+                return Err(format!(
+                    "ERROR: datashare limit exceeded: this emulator holds datashares for at most \
+                     {MAX_SHARING_WAREHOUSES} data warehouses"
+                ));
+            }
+        }
+        let held = self.data_shares.entry(key).or_default();
         let position = held
             .iter()
             .position(|share| share.name.eq_ignore_ascii_case(&name));
@@ -229,8 +265,8 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
     }
 
     /// The datashares the warehouse `target` holds, in the order they were
-    /// created — and `None` for a warehouse no datasharing statement has ever
-    /// run on, which this service knows nothing about rather than knows to hold
+    /// created — and `None` for a warehouse no datashare has ever been created
+    /// on, which this service knows nothing about rather than knows to hold
     /// none.
     ///
     /// The difference matters to the control plane that READS these: a warehouse
@@ -304,7 +340,7 @@ pub fn resolve_schemas(
 /// here rather than keeping a second copy of a share nothing of its own creates.
 ///
 /// `None` when this emulator's engine vends no Data API store, and for a
-/// warehouse no datasharing statement has run on — nothing is claimed from
+/// warehouse no datashare has been created on — nothing is claimed from
 /// silence (see
 /// [`ComAmazonawsRedshiftdataRedshiftdataState::warehouse_data_shares`]).
 #[must_use]
@@ -315,4 +351,101 @@ pub fn producer_data_shares<Eng: Send + Sync + 'static>(
     let state = service_state(engine)?;
     let held = state.lock();
     held.warehouse_data_shares(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `CREATE DATASHARE` of this name, as the grammar reads one.
+    fn create(name: &str) -> DataShareStatement {
+        DataShareStatement::Create {
+            name: name.to_string(),
+            publicly_accessible: false,
+            managed_by: None,
+        }
+    }
+
+    /// RULE: the warehouse key these records are held under is the caller's to
+    /// choose, so the number of warehouses tracked is bounded exactly as the
+    /// shares of one warehouse are — a `CREATE DATASHARE` naming a further
+    /// warehouse is refused rather than recorded.
+    #[test]
+    fn datashares_are_tracked_for_a_bounded_number_of_warehouses() {
+        let mut state = ComAmazonawsRedshiftdataRedshiftdataState::default();
+        // One share on each of as many warehouses as this service tracks, named
+        // the way a submission names one: a fresh cluster each time.
+        for index in 0..MAX_SHARING_WAREHOUSES {
+            let target = ConnectionTarget::Cluster(format!("warehouse-{index}"));
+            let applied = state.apply_data_share(&target, "dev", &create("shared"));
+            assert_eq!(
+                applied,
+                Ok(()),
+                "case warehouse {index}: a share of a tracked warehouse is created, got {applied:?}"
+            );
+        }
+        let beyond = ConnectionTarget::Cluster("warehouse-beyond".to_string());
+        let refused = state.apply_data_share(&beyond, "dev", &create("shared"));
+        assert_eq!(
+            refused,
+            Err(format!(
+                "ERROR: datashare limit exceeded: this emulator holds datashares for at most \
+                 {MAX_SHARING_WAREHOUSES} data warehouses"
+            )),
+            "case one warehouse past the bound: expected the limit refusal, got {refused:?}"
+        );
+        assert_eq!(
+            state.warehouse_data_shares(&beyond),
+            None,
+            "case one warehouse past the bound: a refused statement records nothing for it"
+        );
+    }
+
+    /// RULE: a statement about a share is answered by the warehouse's own
+    /// records, and a warehouse no share was created on holds none — so every
+    /// statement but a create is refused as naming a share that is not there,
+    /// and leaves no record behind for having asked.
+    #[test]
+    fn a_statement_on_an_untracked_warehouse_records_nothing() {
+        let mut state = ComAmazonawsRedshiftdataRedshiftdataState::default();
+        let target = ConnectionTarget::Cluster("warehouse".to_string());
+        let statements = [
+            DataShareStatement::Drop {
+                name: "shared".to_string(),
+            },
+            DataShareStatement::SetPubliclyAccessible {
+                name: "shared".to_string(),
+                publicly_accessible: true,
+            },
+        ];
+        for statement in statements {
+            let refused = state.apply_data_share(&target, "dev", &statement);
+            assert_eq!(
+                refused,
+                Err("ERROR: datashare \"shared\" does not exist".to_string()),
+                "case {:?}: expected the share to be reported as not there, got {refused:?}",
+                statement.verb()
+            );
+            assert_eq!(
+                state.warehouse_data_shares(&target),
+                None,
+                "case {:?}: a refused statement leaves the warehouse untracked",
+                statement.verb()
+            );
+        }
+        // And the create that follows is recorded, which is what makes the
+        // warehouse one this service answers for.
+        let applied = state.apply_data_share(&target, "dev", &create("shared"));
+        assert_eq!(
+            applied,
+            Ok(()),
+            "case the create: a share is created on the warehouse, got {applied:?}"
+        );
+        let held = state.warehouse_data_shares(&target).unwrap_or_default();
+        assert_eq!(
+            held.iter().map(|share| share.name.as_str()).collect::<Vec<&str>>(),
+            vec!["shared"],
+            "case the create: the warehouse now holds exactly that share, got {held:?}"
+        );
+    }
 }

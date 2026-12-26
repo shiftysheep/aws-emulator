@@ -313,7 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: now,
             last_modified_time: now,
             last_state_change_reason: None,
-            tags: input.tags.unwrap_or_default(),
+            // Each tag as the UI HOLDS it: a tag submitted without a `Value` carries the
+            // empty one (`crate::state::held_tags`), so every read reports the pair.
+            tags: crate::state::held_tags(input.tags.unwrap_or_default()),
             attached_due_at: Some(now + PERSISTENT_APP_UI_ATTACH_SPAN),
         };
 

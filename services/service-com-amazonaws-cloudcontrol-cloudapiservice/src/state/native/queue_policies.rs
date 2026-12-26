@@ -42,7 +42,7 @@
 //! carry either and a read reports the document the queue holds — the same reading the
 //! CloudFormation provisioner of these two types reports a deployed policy by.
 
-use ::std::collections::{BTreeMap, HashMap};
+use ::std::collections::BTreeMap;
 use ::std::time::SystemTime;
 
 use ::serde_json::{Map, Value};
@@ -363,8 +363,10 @@ impl QueuePolicyProvider {
     /// ([`sqs::stored_policy_principals`]). Taken before the queue store is locked, since it
     /// is about the document rather than about any queue.
     fn accepted_document(&self, document: &str) -> Result<BTreeMap<String, String>, NativeRefusal> {
-        let supplied: HashMap<String, String> =
-            HashMap::from([(sqs::POLICY.to_string(), document.to_string())]);
+        let supplied = sqs::AttributeMap::from_iter([(
+            sqs::POLICY.to_string(),
+            document.to_string(),
+        )]);
         // The form the attribute itself takes, which for the policy is that the value is a JSON
         // document at all and within the size that attribute admits.
         if let Err(refused) = sqs::validate_attributes(&supplied, false, false) {

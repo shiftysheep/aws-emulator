@@ -250,10 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata is not read by this operation: every member it needs is
-        // bound into `input` by the centralized request walk, and the ARN it reports is
-        // the one minted when the test was created.
-        let _ = ctx;
+        // Request metadata is read for the region the execution role is resolved in; every
+        // other member this operation needs is bound into `input` by the centralized request
+        // walk, and the ARN it reports is the one minted when the test was created.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateABTestErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the shared engine does not carry this service's state".to_string()),
@@ -273,6 +272,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if crate::state::total_variant_weight(variants) != crate::state::TOTAL_VARIANT_WEIGHT
             {
                 return Err(validation(crate::state::variant_weight_total_message()));
+            }
+        }
+
+        // An update that names a NEW execution role is resolved against this account's IAM
+        // before anything is written, on the rule the create holds: the test RUNS AS that
+        // role, so one this service cannot assume is refused and the test keeps the role it
+        // had.
+        if let Some(role_arn) = input.role_arn.as_deref() {
+            if ::service_common::iam_role::role_is_unassumable(
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                role_arn,
+                crate::state::AB_TEST_SERVICE_PRINCIPAL,
+            )
+            .await
+            {
+                return Err(validation(
+                    crate::state::ab_test_role_validation_failed_message(),
+                ));
             }
         }
 

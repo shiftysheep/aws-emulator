@@ -47,11 +47,19 @@ pub mod saml;
 pub mod outbound_web_identity;
 
 /// The MFA CHALLENGE a mint presents and what decides it: the device the account holds under
-/// the serial a request names, the codes it answers, and the refusal a code it does not
-/// answer earns. One concern, one file — it is what every MFA-gated mint of this service
-/// asks, so the sentence AWS refuses such a challenge with is stated once.
+/// the serial a request names, the codes it answers, the refusal a code it does not answer
+/// earns, and the record that keeps a code single-use. One concern, one file — it is what
+/// every MFA-gated mint of this service asks, so the sentence AWS refuses such a challenge
+/// with is stated once.
 mod mfa_challenge;
 pub use mfa_challenge::*;
+
+/// Whether the identity-based documents in force on the CALLER authorize one operation of this
+/// service, and how a refusal of one is worded. One concern, one file — the operations this
+/// service decides on the caller's own documents (rather than on a role's trust policy) must
+/// not word the same refusal differently.
+mod operation_authorization;
+pub use operation_authorization::*;
 
 /// What a PRIVILEGED ROOT session is decided from: which value names the member account
 /// `AssumeRoot` launches one on, which AWS-managed task policy may scope it, and whether the
@@ -570,6 +578,10 @@ pub struct ComAmazonawsStsAwssecuritytokenservicev20110615State {
     /// Every trade-in token the account holds and has not pruned. At most
     /// [`MAX_TRADE_IN_TOKENS`] entries. See [`TradeInTokens`].
     pub trade_in_tokens: TradeInTokens,
+    /// The one-time pass codes the MFA challenges of this account's mints have already
+    /// validated, so none of them authenticates a second request. Bounded by its own window
+    /// and record cap; see [`SpentPassCodes`].
+    pub spent_pass_codes: SpentPassCodes,
 }
 
 /// Shorthand for this service's state, for use inside the crate.
@@ -1652,8 +1664,35 @@ pub fn caller_identity_denies(
     context: &[(String, String)],
     published: &[&str],
 ) -> bool {
+    caller_identity_decision(documents, caller, action, resource, context, published)
+        == ::service_common::iam_authorization::Decision::Denied
+}
+
+/// What the identity-based documents in force on the caller say about `action` on `resource`:
+/// an `Allow` nothing denies, an explicit `Deny`, or nothing about the request at all.
+///
+/// The whole verdict, for the operations whose authorization needs more of it than the deny
+/// ([`caller_identity_denies`] asks for that one alone): an operation AWS requires a GRANT for
+/// is refused unless the documents ALLOW it, and the refusal of a request a statement DENIED is
+/// worded differently from one nothing allowed. The three answers are
+/// [`::service_common::iam_authorization::Decision`]'s own, and the DECISION is that module's —
+/// the tree's one evaluation of policy documents against a request, read as the IDENTITY-based
+/// documents they are.
+///
+/// Documents the account holds none of state nothing, which is [`Decision::NotStated`]: an
+/// identity with no policy at all neither grants nor denies, so an operation that needs a grant
+/// is refused for it and one that needs none is served.
+#[must_use]
+pub fn caller_identity_decision(
+    documents: &[String],
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+    published: &[&str],
+) -> ::service_common::iam_authorization::Decision {
     if documents.is_empty() {
-        return false;
+        return ::service_common::iam_authorization::Decision::NotStated;
     }
     // Which principal the request is decided FOR, which is what a policy variable naming the
     // caller is substituted from: the principal the credential speaks for, and — for a role
@@ -1666,7 +1705,75 @@ pub fn caller_identity_denies(
         .with_context(context)
         .with_published_keys(published);
     ::service_common::iam_authorization::identity_decision(documents, &request)
-        == ::service_common::iam_authorization::Decision::Denied
+}
+
+/// The tags the CALLING PRINCIPAL carries, which is what `aws:PrincipalTag/<key>` answers for
+/// every request its credential signs, and whether that set is known in full.
+///
+/// A principal carries two sources of tags, and one overrides the other: the tags the IAM
+/// identity itself holds — a role's or a user's, as the account tagged it — and the SESSION tags
+/// the mint of the credential attached. "Session tags override role tags with the same key" (AWS,
+/// *Passing session tags in STS*), and principal tag keys "are not case sensitive, but case is
+/// preserved" (`AssumeRoleRequest$Tags`), so a session tag whose key spells a role tag's in
+/// ANOTHER case replaces it rather than being carried beside it — which is what the identity
+/// service's own reading of a principal tag key decides ([`TagListTarget::Principal`]).
+///
+/// WHOSE tags are read is the identity whose policies are in force for the credential
+/// ([`Caller::identity_policies_arn`]): the ROLE of a role session, and the IAM user that holds a
+/// long-term key or whose own session was vended. A FEDERATED-USER session is the one credential
+/// with none to read — the principal it speaks for is the federated user, which is no IAM entity
+/// and carries no tags of its own — so its principal tags are the ones its mint attached and
+/// nothing else.
+///
+/// `known` says whether a clause over a key this set does not hold can be DECIDED: a session's
+/// tag set is known in full from the registry, and an identity the account holds answers for its
+/// own tags, including answering that it carries none — while an identity no store here holds
+/// leaves such a question unanswerable rather than answered "untagged"
+/// (`IamState::resource_tags`).
+///
+/// A READ of both stores, and the tags are COPIED OUT, so no caller holds the IAM guard and this
+/// service's registry at once.
+#[must_use]
+pub fn caller_principal_tags(
+    iam: Option<&::engine::ServiceState<IamState>>,
+    caller: &Caller,
+) -> PrincipalTags {
+    let mut pairs = caller.tags.clone();
+    // A federated user carries no IAM tags of its own; every other credential's principal is
+    // the identity whose policies are in force for it.
+    let tagged = match caller.kind {
+        Some(SessionKind::FederationToken) => None,
+        _ => Some(caller.identity_policies_arn()),
+    };
+    let held = tagged.zip(iam).and_then(|(arn, iam)| {
+        let store = iam.lock();
+        store.resource_tags(arn).map(|tags| {
+            tags.iter()
+                .map(|tag| (tag.key.clone(), tag.value.clone()))
+                .collect::<Vec<(String, String)>>()
+        })
+    });
+    let known = caller.kind.is_some() || held.is_some();
+    for (key, value) in held.unwrap_or_default() {
+        if !pairs.iter().any(|(held_key, _)| {
+            ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::TagListTarget::Principal
+                .same_tag_key(held_key, &key)
+        }) {
+            pairs.push((key, value));
+        }
+    }
+    PrincipalTags { pairs, known }
+}
+
+/// The tags one principal carries, as [`caller_principal_tags`] resolved them.
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalTags {
+    /// The pairs `aws:PrincipalTag/<key>` answers, session tags first: one entry per key the
+    /// principal carries, in the case the thing that set it spelled it.
+    pub pairs: Vec<(String, String)>,
+    /// Whether the set is known in full, so a clause over a key it does NOT hold is decided as
+    /// absent rather than left undecided.
+    pub known: bool,
 }
 
 /// Whether the account no longer holds the role a session was minted from, so that session's
@@ -2124,12 +2231,13 @@ pub fn not_authorized_message(caller_arn: &str, action: &str, resource: &str) ->
 /// states no requirement on the credential class that asked: `GetAccessKeyInfo` "returns
 /// the account identifier for the specified access key ID", `GetCallerIdentity` the
 /// identity the calling credential speaks for, `DecodeAuthorizationMessage` the decision
-/// behind an encoded authorization message. `GetAccessKeyInfo` declares no errors at all
-/// (`smithy_query(query="operation",operation="GetAccessKeyInfo")`), which is the model
-/// saying the same thing: there is no condition under which it refuses.
+/// behind an encoded authorization message.
 ///
 /// So a report is answered whatever credential asked for it, and only the vending
-/// operations are decided by the caller's class.
+/// operations are decided by the caller's class. What a report is still subject to is the
+/// identity-based documents in force on the caller: a statement that DENIES the action
+/// refuses it ([`operation_authorization`]), except for `GetCallerIdentity`, which "requires
+/// no permissions" and is answered through any document.
 pub const REPORTING_OPERATIONS: &[&str] = &[
     "GetCallerIdentity",
     "GetAccessKeyInfo",
@@ -2232,21 +2340,21 @@ pub use ::service_common::attached_session_tags::{
 /// A family is published only by a caller that can answer for EVERY key in it, including
 /// answering that it carries none ([`::service_common::iam_authorization`]). The tags one
 /// mint sets are whatever this request determines, so `aws:RequestTag/` is always
-/// answerable; the tags the CALLING principal carries are answerable only for a principal
-/// whose tags this registry holds, which is a session it minted — an IAM user's own tags
-/// live in IAM and are not read here, so a long-term caller publishes no principal-tag
-/// family and a clause over one stays undecided rather than claiming the caller is
-/// untagged.
+/// answerable; the tags the CALLING principal carries are answerable for a principal whose
+/// tag set this emulator holds in full — a session this registry minted, and an identity the
+/// account's IAM holds — which is what `principal_tags_known` says
+/// ([`caller_principal_tags`]). A principal neither store holds answers for none of them, so a
+/// clause over one stays undecided rather than claiming the caller is untagged.
 ///
 /// Publishing them is what makes the multi-tenancy pattern decide: a clause that tests
 /// whether a session carries a tag at all (`Null`), or that every value satisfies it
 /// (`ForAllValues:`), or that a value differs from one (`StringNotEquals`), needs the
 /// request to answer for an ABSENT key, which an unpublished key cannot.
 #[must_use]
-pub fn assume_role_published_condition_keys(caller: &Caller) -> Vec<&'static str> {
+pub fn assume_role_published_condition_keys(principal_tags_known: bool) -> Vec<&'static str> {
     let mut published = ASSUME_ROLE_PUBLISHED_CONDITION_KEYS.to_vec();
     published.push(REQUEST_TAG_CONDITION_KEY_FAMILY);
-    if caller.kind.is_some() {
+    if principal_tags_known {
         published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
     }
     published
@@ -2288,15 +2396,43 @@ pub fn federated_claim_keys(claims: &[(String, String)]) -> Vec<&str> {
 /// `mfa_challenge_satisfied` says whether THIS request presented an MFA challenge the
 /// caller's own device answered, which is what the global MFA key is answered from beside
 /// the calling credential's own value ([`assume_role_multi_factor_auth_present`]).
+///
+/// `principal_tags` are the tags the CALLING principal carries
+/// ([`caller_principal_tags`]): the tags of the identity in force with the session tags of the
+/// credential's own mint over them, which is what `aws:PrincipalTag/<key>` answers.
+pub struct AssumeRoleFacts<'a> {
+    /// The name the mint would give the session, which `sts:RoleSessionName` answers.
+    pub role_session_name: &'a str,
+    /// The request's `ExternalId`, where it names one.
+    pub external_id: Option<&'a str>,
+    /// The source identity the mint would set — the one the request names, or the one the
+    /// calling session carries forward.
+    pub source_identity: Option<&'a str>,
+    /// The tags the CALLING principal carries ([`caller_principal_tags`]).
+    pub principal_tags: &'a [(String, String)],
+    /// The session tags this mint would SET on the new session.
+    pub tags: &'a [(String, String)],
+    /// The transitive tag keys it would set.
+    pub transitive_tag_keys: &'a [String],
+    /// Whether this request presented an MFA challenge the caller's device answered.
+    pub mfa_challenge_satisfied: bool,
+}
+
+/// The condition keys one `AssumeRole` mint by `caller` publishes, out of the facts
+/// [`AssumeRoleFacts`] holds.
 pub fn assume_role_condition_context(
     caller: &Caller,
-    role_session_name: &str,
-    external_id: Option<&str>,
-    source_identity: Option<&str>,
-    tags: &[(String, String)],
-    transitive_tag_keys: &[String],
-    mfa_challenge_satisfied: bool,
+    facts: &AssumeRoleFacts<'_>,
 ) -> Vec<(String, String)> {
+    let AssumeRoleFacts {
+        role_session_name,
+        external_id,
+        source_identity,
+        principal_tags,
+        tags,
+        transitive_tag_keys,
+        mfa_challenge_satisfied,
+    } = *facts;
     let mut context = vec![
         (
             "sts:RoleSessionName".to_string(),
@@ -2334,8 +2470,10 @@ pub fn assume_role_condition_context(
         ));
     }
     // The tags the CALLING principal already carries, which is what a target role's trust
-    // policy tests when it gates a chained assume on the session it is being made from.
-    for (key, value) in &caller.tags {
+    // policy tests when it gates a chained assume on the session it is being made from — the
+    // role's or user's own tags with the credential's session tags over them
+    // ([`caller_principal_tags`]).
+    for (key, value) in principal_tags {
         context.push((format!("aws:PrincipalTag/{key}"), value.clone()));
     }
     context.extend(attached_tag_condition_context(tags));
@@ -3110,6 +3248,20 @@ pub fn duplicate_tag_key(tags: Option<&[Tag]>) -> Option<&str> {
 /// inherited tag, the operation fails" (`AssumeRoleRequest$Tags`, this service's model).
 /// Keys are compared without case, as a repeat within one request is
 /// ([`duplicate_tag_key`]).
+/// How AWS words the refusal of a request that passes a tag key an inherited transitive tag
+/// already holds.
+///
+/// Entirely fixed text: the sentence states that ONE of the keys the request named conflicts
+/// with a transitive tag key of the calling session, and names neither the key nor its value —
+/// the conflict is a fact about the calling session, so the refusal reports it rather than
+/// echoing the request back. It is the sentence whichever letter case the request spelled the
+/// key in, because tag keys "are not case sensitive, but case is preserved"
+/// (`AssumeRoleRequest$Tags`, this service's model) and so one spelling names the same tag as
+/// another.
+pub const TRANSITIVE_TAG_KEY_CONFLICT_MESSAGE: &str =
+    "One of the specified transitive tag keys can't be set because it conflicts with a \
+     transitive tag key from the calling session.";
+
 pub fn inherited_tag_key_collision<'a>(
     caller: &'a Caller,
     requested: &[(String, String)],

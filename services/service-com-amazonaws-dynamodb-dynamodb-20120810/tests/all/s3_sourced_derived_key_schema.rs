@@ -15,6 +15,11 @@
 //! stated is the first element the schema declares, which `CreateTable` holds to be the `HASH`
 //! one.
 //!
+//! An item SHORT of a declared key is held to the schema's TYPES first, by pairing the key
+//! values it carries with the schema's elements in order, so a row whose
+//! remaining key value is of a type the omitted element does not declare is told that type
+//! mismatch instead of being told which column is missing.
+//!
 //! The attribute name is the entire value of that refusal, and it is worth something only
 //! where the client does not already know it: here the names, their roles and their scalar
 //! types are read out of a CSV object's header and first data row, so nothing about the schema
@@ -47,6 +52,15 @@ const BUCKET: &str = "derived-schema-landing";
 /// naming the attribute the table's key schema declares.
 fn missing_the_key(attribute: &str) -> String {
     format!("{INVALID_PARAMETER}: Missing the key {attribute} in the item")
+}
+
+/// The sentence it states instead where the key value the item still carries is read for
+/// another element than the one it was supplied under, and that element declares another type.
+fn type_mismatch(element: &str, declared: &str, supplied: &str) -> String {
+    format!(
+        "{INVALID_PARAMETER}: Type mismatch for key {element} expected: {declared} actual: \
+         {supplied}"
+    )
 }
 
 /// One column as a CSV object's header row and first data row declare it.
@@ -200,7 +214,9 @@ fn table_of(key: &str) -> String {
 
 /// One row: the CSV object the schema is derived from, whether the table carries secondary
 /// indexes over the columns the key schema does not declare, the key columns the write's item
-/// gives no value for, and the attribute the refusal must name.
+/// gives no value for, the attribute the refusal must name, and the two types it must state
+/// where the key value the item still carries is PAIRED with the element it left out (see the
+/// module doc).
 struct Row {
     case: &'static str,
     key: &'static str,
@@ -208,6 +224,7 @@ struct Row {
     indexed: bool,
     omitted: &'static [&'static str],
     named: &'static str,
+    paired: Option<(&'static str, &'static str)>,
 }
 
 /// Store one CSV object in Amazon S3 and read it back from there: what the schema is derived
@@ -269,6 +286,7 @@ fn rows() -> Vec<Row> {
             indexed: false,
             omitted: &["warehouse_id"],
             named: "warehouse_id",
+            paired: None,
         },
         Row {
             case: "the same object, no value for the partition column",
@@ -277,6 +295,7 @@ fn rows() -> Vec<Row> {
             indexed: false,
             omitted: &["item_id"],
             named: "item_id",
+            paired: None,
         },
         Row {
             case: "the same object, no value for either column",
@@ -285,6 +304,7 @@ fn rows() -> Vec<Row> {
             indexed: false,
             omitted: &["item_id", "warehouse_id"],
             named: "item_id",
+            paired: None,
         },
         Row {
             case: "a numeric sort column",
@@ -293,6 +313,7 @@ fn rows() -> Vec<Row> {
             indexed: false,
             omitted: &["received_at"],
             named: "received_at",
+            paired: None,
         },
         Row {
             case: "a dashed partition column and a dotted sort column, under an index",
@@ -301,14 +322,18 @@ fn rows() -> Vec<Row> {
             indexed: true,
             omitted: &["Line.Item_2"],
             named: "Line.Item_2",
+            paired: None,
         },
         Row {
             case: "the same object, no value for the dashed partition column",
             key: "shipments.csv",
             csv: "order-id,Line.Item_2,qty\no-1,7,3\n",
             indexed: true,
+            // The dotted sort column's NUMBER is what the item still carries, read for the
+            // dashed partition column it left out, which that header's data row declares `S`.
             omitted: &["order-id"],
             named: "order-id",
+            paired: Some(("S", "N")),
         },
         Row {
             case: "a one-column header named by its position: the only key, numeric",
@@ -317,6 +342,7 @@ fn rows() -> Vec<Row> {
             indexed: false,
             omitted: &["1"],
             named: "1",
+            paired: None,
         },
     ]
 }
@@ -385,7 +411,10 @@ async fn a_write_names_the_key_column_its_s3_derived_schema_declared() {
             json!({"TableName": table, "Item": derived.item_without(row.omitted)}),
         )
         .await;
-        let expected = missing_the_key(row.named);
+        let expected = match row.paired {
+            Some((declared, supplied)) => type_mismatch(row.named, declared, supplied),
+            None => missing_the_key(row.named),
+        };
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"

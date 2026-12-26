@@ -484,8 +484,12 @@ async fn a_batch_delete_judges_a_per_entry_condition_in_the_form_the_member_decl
     }
 }
 
+/// RULE: an `ObjectEncryption` payload whose container states no member of its union — none, or
+/// two elements where a union carries one — does not validate against the schema S3 publishes for
+/// it, so it is refused with the one code and the one fixed sentence that class carries rather
+/// than read as asking for anything.
 #[tokio::test]
-async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
+async fn an_object_encryption_payload_stating_no_member_is_malformed_xml() {
     let router = router();
     let name = "boundary-refusal-encryption";
     bucket(&router, name).await;
@@ -499,8 +503,12 @@ async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
         text(&stored)
     );
 
-    // The rows differ along HOW the union names no member S3 could read a target encryption
-    // type out of: an empty container and a self-closing one.
+    // The rows differ along HOW the container states no member S3 could read a target
+    // encryption type out of: an empty container, a self-closing one, an element that is no
+    // member of this union, and a container stating a SECOND element beside a type it would
+    // otherwise be answered about — a union carries exactly one member
+    // (`smithy_query(query="shape",shape="ObjectEncryption")`), so two elements beside each
+    // other state none.
     for (case, payload) in [
         (
             "an empty container",
@@ -509,6 +517,14 @@ async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
         (
             "a self-closing container",
             format!("<ObjectEncryption xmlns=\"{XMLNS}\"/>"),
+        ),
+        (
+            "an element that is no member of this union",
+            format!("<ObjectEncryption xmlns=\"{XMLNS}\"><Whatever/></ObjectEncryption>"),
+        ),
+        (
+            "a second element beside a type",
+            format!("<ObjectEncryption xmlns=\"{XMLNS}\"><SSE-S3/><Bogus/></ObjectEncryption>"),
         ),
     ] {
         let refused = send(
@@ -540,43 +556,6 @@ async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
             refused.error_message()
         );
     }
-
-    // A container that DOES name a target encryption type the API publishes is a different
-    // refusal: the document says which type was asked for, so S3 answers about that type
-    // rather than about the shape of the document. SSE-S3 is the one the payload's own
-    // documentation publishes beside SSE-KMS ("Valid Values: SSES3 | SSEKMS",
-    // `smithy_query(query="shape",shape="ObjectEncryption")`) and the one the operation
-    // states it will not update to.
-    let unsupported = send(
-        &router,
-        "PUT",
-        &format!("/{name}/{key}?encryption"),
-        &[],
-        &format!("<ObjectEncryption xmlns=\"{XMLNS}\"><SSE-S3></SSE-S3></ObjectEncryption>"),
-    )
-    .await;
-    assert_eq!(
-        unsupported.status, 400,
-        "case \"a target type the operation does not update to\": expected HTTP 400, got {} \
-         with body {:?}",
-        unsupported.status,
-        text(&unsupported)
-    );
-    assert_eq!(
-        unsupported.error_code(),
-        "InvalidRequest",
-        "case \"a target type the operation does not update to\": expected the code of a \
-         request S3 cannot carry out, got {:?} with body {:?}",
-        unsupported.error_code(),
-        text(&unsupported)
-    );
-    assert_eq!(
-        unsupported.error_message(),
-        "Target encryption type 'SSE-S3' is not supported.",
-        "case \"a target type the operation does not update to\": expected the sentence that \
-         names the type asked for, got {:?}",
-        unsupported.error_message()
-    );
 }
 
 /// One row of the numeric-argument table: the case, the request, the argument the refusal

@@ -221,9 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The principal every credential this call issues speaks for, recorded with each
-        // issue so the pull time of an image pulled with it is withheld exactly when that
-        // principal is excluded from pull time recording.
-        let principal_arn = crate::state::authorization::caller(&*self.engine, ctx).arn;
+        // issue so a pull made with it is decided — and its pull time withheld — for exactly
+        // that principal: the session AWS reports for this call, and the IAM entity whose
+        // documents and exclusions are in force on it.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
+        let principal_arn = caller.arn.clone();
+        let entity_arn = caller.entity_arn.unwrap_or_else(|| caller.arn.clone());
         // The tokens are for the registry of the Region the call was made against: an Amazon
         // ECR registry is one account's in one Region, so a pull presenting one of these
         // credentials addresses that Region's registry.
@@ -270,6 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     issued_at,
                     expires_at,
                     &principal_arn,
+                    &entity_arn,
                 );
                 // Issuing a registry credential is the security-relevant event of this
                 // operation, so each issue is attributable in the emulator's log: which

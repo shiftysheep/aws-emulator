@@ -140,8 +140,14 @@ async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> Valu
     rpc(router, "logs", "Logs_20140328", operation, body).await
 }
 
-/// One Amazon S3 call, answered as (status, body text).
-async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+/// One Amazon S3 call, answered as (status, body text). `pub(crate)` for the sibling suite that
+/// watches the children's own objects.
+pub(crate) async fn s3(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, String) {
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
@@ -157,7 +163,9 @@ async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) 
 
 /// The network the tasks are placed in: a VPC, one subnet, one security group and a way off the
 /// VPC, all minted through Amazon EC2's own API. Answers (subnet, security group).
-async fn network(router: &MultiServiceRouter) -> (String, String) {
+///
+/// `pub(crate)` for the sibling suite, whose tasks need the same way to the registry.
+pub(crate) async fn network(router: &MultiServiceRouter) -> (String, String) {
     let vpc = element(
         &ec2(router, "CreateVpc", &[("CidrBlock", "10.97.0.0/16")]).await,
         "vpcId",

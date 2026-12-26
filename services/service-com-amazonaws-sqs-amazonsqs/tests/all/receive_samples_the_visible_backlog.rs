@@ -23,9 +23,10 @@
 //! The rows differ along what the rule generalises over: how big the backlog is against the
 //! bound one receive carries (under it, at it, several times it), the bound itself (1, 2,
 //! 10), and whether the message looked for arrived BEFORE the backlog was first polled or
-//! after it. A FIFO row is here as the counter-case: order inside a message group is strict
-//! there, so that queue hands its group's messages over from the head every time and the
-//! sampling rule does not reach it.
+//! after it. A FIFO row is here as the counter-case: a message group is not sampled at all —
+//! it is handed over in the order its messages became available, so a group nothing has
+//! released comes over from its head in send order, and a batch handed back goes BEHIND the
+//! members that have been waiting since they were sent.
 //!
 //! Nothing here sleeps: a receive asking for `VisibilityTimeout: 0` leaves the messages it
 //! hands over visible ("the parameter is applied to the messages that Amazon SQS returns in
@@ -267,14 +268,16 @@ async fn a_message_that_arrives_behind_a_visible_backlog_is_still_handed_over() 
     }
 }
 
-/// The counter-case: a FIFO queue's message group is handed over "one at a time, in strict
-/// order", so its receives are NOT a sample of what is visible — the head of the group comes
-/// first every time, and nothing behind a message that is still in flight is handed over.
+/// The counter-case: a FIFO queue's message group is not sampled. Its messages come over in
+/// the order they became available — which for a group nothing has handed back is the order
+/// they were sent in, from the group's head — and a batch a consumer RELEASES becomes
+/// available again at the release, so the next receive resumes at the group's current head:
+/// the members that have been waiting since their send, not the batch just handed back.
 ///
-/// A receive asking for `VisibilityTimeout: 0` hands the batch straight back, so the next
-/// receive of this queue is the same strict run from the group's head.
+/// A receive asking for `VisibilityTimeout: 0` hands its batch straight back, which is how
+/// this row releases one without waiting a window out.
 #[tokio::test]
-async fn a_fifo_group_is_handed_over_from_its_head_every_time() {
+async fn a_fifo_group_resumes_at_its_current_head_after_a_release() {
     let case = "one message group holding more messages than one receive carries";
     let router = emulator();
     let url = create_ok(&router, "sampled-backlog.fifo", &fifo_attributes(&[])).await;
@@ -296,13 +299,39 @@ async fn a_fifo_group_is_handed_over_from_its_head_every_time() {
         sent.push(body);
     }
 
+    // Nothing has been handed back yet, so the group comes over from its head in send order.
     let head: Vec<String> = sent.iter().take(MAX_RECEIVE).cloned().collect();
-    for poll in 0..3 {
-        let handed = polled(&router, &url, MAX_RECEIVE, &[]).await;
-        assert_eq!(
-            handed, head,
-            "case {case:?}: poll {poll} of a FIFO group must hand over its head in order, got \
-             {handed:?}"
-        );
+    let first = polled(&router, &url, MAX_RECEIVE, &[]).await;
+    assert_eq!(
+        first, head,
+        "case {case:?}: the first poll of a FIFO group must hand over its head in send order, \
+         got {first:?}"
+    );
+
+    // That batch was released, so the group's head is now the oldest member it never handed
+    // over: the next poll resumes there instead of serving the released head again.
+    let waiting: Vec<String> = sent.iter().skip(MAX_RECEIVE).cloned().collect();
+    let second = polled(&router, &url, MAX_RECEIVE, &[]).await;
+    assert_eq!(
+        second.iter().take(waiting.len()).cloned().collect::<Vec<String>>(),
+        waiting,
+        "case {case:?}: the poll after a release must resume at the group's current head, got \
+         {second:?}"
+    );
+
+    // And no member is withheld behind the released ones: a consumer that keeps polling is
+    // handed every message of the group.
+    let mut reached: BTreeSet<String> = first.into_iter().chain(second).collect();
+    for _ in 0..backlog {
+        if reached.len() == backlog {
+            break;
+        }
+        reached.extend(polled(&router, &url, MAX_RECEIVE, &[]).await);
     }
+    let expected: BTreeSet<String> = sent.iter().cloned().collect();
+    assert_eq!(
+        reached, expected,
+        "case {case:?}: repeated polls must reach every message of the group; missing {:?}",
+        expected.difference(&reached).collect::<Vec<_>>()
+    );
 }

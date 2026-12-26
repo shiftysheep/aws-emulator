@@ -41,6 +41,15 @@ pub const THREAT_STATUS_OPEN: &str = "OPEN";
 /// analyses a threat model's inputs, so no record here carries it.
 pub const THREAT_ACTOR_CUSTOMER: &str = "CUSTOMER";
 
+/// The sentence a refusal of a threat the named agent space does not hold states.
+///
+/// CHOSEN, not recorded: the corpus carries no such refusal for a threat, so the sentence
+/// takes the form the threat model class's own recorded one takes
+/// ([`super::THREAT_MODEL_NOT_FOUND`]) — it names the resource class and carries nothing the
+/// caller sent. Stated here once, so every operation that fails to resolve a threat answers
+/// the same sentence.
+pub const THREAT_NOT_FOUND: &str = "Threat not found";
+
 /// The most threats ONE threat model job holds before `CreateThreat` answers the service's
 /// `ServiceQuotaExceededException`.
 ///

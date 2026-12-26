@@ -196,10 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(next_token) => match crate::state::decode_page_token(next_token) {
-                Some(provider_id) => Some((next_token.to_string(), provider_id)),
+                Some(provider_id) => Some(provider_id),
                 None => {
                     return Err(ListCredentialProvidersErrorModeled::ValidationException(
-                        crate::state::invalid_next_token(next_token),
+                        crate::state::invalid_next_token(),
                     )
                     .into())
                 }
@@ -222,13 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A token this service issued for a provider the pool no longer holds is no
         // longer current, which is the same refusal as a token it never issued.
-        if let Some((next_token, provider_id)) = resume_after.as_ref() {
+        if let Some(provider_id) = resume_after.as_ref() {
             if store
                 .pool(&pool_id)
                 .is_none_or(|pool| !pool.providers.contains_key(provider_id))
             {
                 return Err(ListCredentialProvidersErrorModeled::ValidationException(
-                    crate::state::invalid_next_token(next_token),
+                    crate::state::invalid_next_token(),
                 )
                 .into());
             }
@@ -241,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &pool_id,
             &filters,
             page_size,
-            resume_after.as_ref().map(|(_, provider_id)| provider_id.as_str()),
+            resume_after.as_deref(),
         ) else {
             return Err(ListCredentialProvidersErrorModeled::ResourceNotFoundException(
                 crate::state::pool_not_found(&input.credential_provider_pool_identifier),

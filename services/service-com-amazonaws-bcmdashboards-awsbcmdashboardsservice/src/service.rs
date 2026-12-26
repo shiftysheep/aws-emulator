@@ -94,18 +94,18 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// header). Held in a field, built once, because [`Service::override_operation`] hands
     /// back a borrow of it.
     media_type: ResponseMediaTypeOperation,
-    /// The same wrapper for the dashboard LISTING, whose recorded wire carries the
-    /// protocol-implied media type on SUCCESS and the front door's on the error it raises
-    /// about stored state
-    /// ([`response_media_type::an_error_a_dashboard_listing_raised`]).
+    /// The same wrapper for the operations that report stored dashboards, whose recorded wire
+    /// carries the protocol-implied media type on SUCCESS and the front door's on the error
+    /// they raise about stored state
+    /// ([`response_media_type::an_error_a_dashboard_read_raised`]).
     read_media_type: ResponseMediaTypeOperation,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             media_type: ResponseMediaTypeOperation::announcing(
@@ -114,7 +114,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             ),
             read_media_type: ResponseMediaTypeOperation::announcing(
                 response_media_type::RESPONSE_MEDIA_TYPE,
-                response_media_type::an_error_a_dashboard_listing_raised,
+                response_media_type::an_error_a_dashboard_read_raised,
             ),
         }
     }
@@ -147,18 +147,21 @@ fn answered_by_the_tagging_tier<Eng: Send + Sync + 'static>(key: &str) -> bool {
     .contains(&key)
 }
 
-/// The dashboard LISTING, read off the operation's own `Operation::NAME` so the routing key
-/// comes from the model rather than being spelled here.
+/// The operations that REPORT stored dashboards — the single dashboard READ and the dashboard
+/// LISTING — read off each operation's own `Operation::NAME` so the routing keys come from the
+/// model rather than being spelled here.
 ///
-/// Its recorded SUCCESS carries the media type the model's protocol trait implies while the
-/// error it raises about stored state carries the front door's own, so it is served through
+/// Their recorded SUCCESS carries the media type the model's protocol trait implies while the
+/// error they raise about stored state carries the front door's own, so they are served through
 /// a wrapper whose pair reaches only that error
-/// ([`response_media_type::an_error_a_dashboard_listing_raised`]). The dashboard READ is NOT
-/// one of them: its recorded 200 carries the front door's own value, as every other answer of
-/// that door does.
+/// ([`response_media_type::an_error_a_dashboard_read_raised`]).
 fn reports_stored_dashboards<Eng: Send + Sync + 'static>(key: &str) -> bool {
     use smithy_server_runtime::Operation as _;
-    [crate::ops::list_dashboards::ListDashboards::<Eng>::NAME].contains(&key)
+    [
+        crate::ops::get_dashboard::GetDashboard::<Eng>::NAME,
+        crate::ops::list_dashboards::ListDashboards::<Eng>::NAME,
+    ]
+    .contains(&key)
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {

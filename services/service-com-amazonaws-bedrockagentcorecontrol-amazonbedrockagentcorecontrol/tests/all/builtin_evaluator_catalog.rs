@@ -231,6 +231,108 @@ async fn a_fresh_account_is_served_the_builtin_catalog() {
     }
 }
 
+/// One published row of the catalog: the position the service declares it at, the token after
+/// `Builtin.`, and the description sentence published for it.
+struct PublishedRow {
+    position: usize,
+    name: &'static str,
+    description: &'static str,
+}
+
+/// The published rows of the catalog, read off the service's own answers rather than written
+/// by this emulator: each is served at that position, with that token as its `evaluatorId`,
+/// its `evaluatorName` and the resource of its ARN, and with that sentence as its
+/// `description` (`EvaluatorDescription`, `@length(1, 200)`,
+/// `smithy_query(query="shape",shape="EvaluatorSummary")` \u2014 the model fixes the shape of an
+/// entry and states no membership, no order and no text for the catalog).
+///
+/// The rows differ along the position they hold and along the entry itself, and they cover
+/// published entries beyond the ones the latest report of a divergence cited.
+const PUBLISHED_ROWS: [PublishedRow; 5] = [
+    PublishedRow {
+        position: 0,
+        name: "Correctness",
+        description: "Response Quality Metric. Evaluates whether the information in the agent's \
+                      response is factually accurate",
+    },
+    PublishedRow {
+        position: 1,
+        name: "Faithfulness",
+        description: "Response Quality Metric. Evaluates whether information in the response is \
+                      supported by provided context/sources",
+    },
+    PublishedRow {
+        position: 2,
+        name: "Helpfulness",
+        description: "Response Quality Metric. Evaluates from user's perspective how useful and \
+                      valuable the agent's response is",
+    },
+    PublishedRow {
+        position: 3,
+        name: "ResponseRelevance",
+        description: "Response Quality Metric. Evaluates whether the response appropriately \
+                      addresses the user's query",
+    },
+    PublishedRow {
+        position: 4,
+        name: "Conciseness",
+        description: "Response Quality Metric. Evaluates whether the response is appropriately \
+                      brief without missing key information",
+    },
+];
+
+/// Every published row is served at its published position, carrying the id, name, ARN and
+/// description the service publishes for THAT evaluator — none of them text this emulator
+/// worded for it — and no two entries of the catalog name the same evaluator.
+#[tokio::test]
+async fn every_published_row_is_served_as_published() {
+    let router = router();
+    let case = "the published rows of the catalog";
+    let published: Vec<Value> = whole_catalog(&router, case, MAX_PAGE_SIZE)
+        .await
+        .into_iter()
+        .filter(|entry| text(entry, "evaluatorId").starts_with(BUILTIN_PREFIX))
+        .collect();
+
+    for row in &PUBLISHED_ROWS {
+        let evaluator_id = format!("{BUILTIN_PREFIX}{}", row.name);
+        let row_case = format!("{case}: {evaluator_id} at position {}", row.position);
+        let entry = published.get(row.position).unwrap_or_else(|| {
+            panic!(
+                "case {row_case:?}: expected the catalog to hold a {}. entry, got {} entries",
+                row.position + 1,
+                published.len()
+            )
+        });
+        assert_eq!(
+            (
+                text(entry, "evaluatorId"),
+                text(entry, "evaluatorName"),
+                text(entry, "evaluatorArn"),
+                text(entry, "description"),
+            ),
+            (
+                evaluator_id.clone(),
+                evaluator_id.clone(),
+                format!("arn:aws:bedrock-agentcore:::evaluator/{evaluator_id}"),
+                row.description.to_string(),
+            ),
+            "case {row_case:?}: expected the published entry, got {entry}"
+        );
+    }
+
+    let ids: Vec<String> = published
+        .iter()
+        .map(|entry| text(entry, "evaluatorId"))
+        .collect();
+    let distinct: BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        ids.len(),
+        "case {case:?}: expected each published evaluator once, got {ids:?}"
+    );
+}
+
 /// The catalog holds the builtin evaluators AWS publishes, including entries no report cites.
 #[tokio::test]
 async fn the_catalog_holds_the_published_builtin_evaluators() {
@@ -244,14 +346,17 @@ async fn the_catalog_holds_the_published_builtin_evaluators() {
 
     // The response-quality metrics the AgentCore models name as the service's own, and —
     // beyond the ones any report cites — the tool-use and goal evaluators the same family
-    // publishes.
+    // publishes, including the ones a batch evaluation of the AgentCore data plane runs by id.
     for expected in [
         "Builtin.Correctness",
         "Builtin.Faithfulness",
         "Builtin.Helpfulness",
         "Builtin.ResponseRelevance",
+        "Builtin.Conciseness",
         "Builtin.ToolUse",
         "Builtin.Goal.Accuracy",
+        "Builtin.GoalSuccessRate",
+        "Builtin.TrajectoryExactOrderMatch",
     ] {
         assert!(
             listed.contains(expected),

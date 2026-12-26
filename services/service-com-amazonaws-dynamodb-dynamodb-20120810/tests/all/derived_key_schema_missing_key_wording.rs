@@ -14,6 +14,11 @@
 //! either key of a composite schema, the key named is the first element the schema
 //! declares, which `CreateTable` holds to be the `HASH` one.
 //!
+//! An item SHORT of a declared key is held to the schema's TYPES first, by pairing the key
+//! values it carries with the schema's elements in order, so a row whose
+//! remaining key value is of a type the omitted element does not declare is told that type
+//! mismatch instead of being told which column is missing — which is what the rows state.
+//!
 //! The rows below span what the rule generalises over: the attribute's NAME (words,
 //! underscores, dashes, dots, digits), the scalar TYPE it was defined as (`S`, `N`, `B`),
 //! the ROLE it plays (`HASH`, `RANGE`), the schema's ARITY (one key attribute and two),
@@ -42,6 +47,15 @@ fn missing_the_key(attribute: &str) -> String {
     format!("{INVALID_PARAMETER}: Missing the key {attribute} in the item")
 }
 
+/// The sentence a key value of a type the element it was read for does not declare earns,
+/// naming that element and the two types.
+fn type_mismatch(element: &str, declared: &str, supplied: &str) -> String {
+    format!(
+        "{INVALID_PARAMETER}: Type mismatch for key {element} expected: {declared} actual: \
+         {supplied}"
+    )
+}
+
 /// The sentence the STATEMENT surface states for the same gap: a PartiQL `INSERT` spells
 /// its item as a tuple, and the key attribute that tuple gave no value for is named in the
 /// statement surface's own wording.
@@ -54,13 +68,13 @@ fn missing_the_statement_key(attribute: &str) -> String {
 type DeclaredKey = (&'static str, &'static str, &'static str);
 
 /// One case: a derived key schema, the declared keys the item gives no value for, and the
-/// attribute the refusal must name.
+/// whole message the refusal must state.
 struct Row {
     case: &'static str,
     table: &'static str,
     keys: Vec<DeclaredKey>,
     omitted: Vec<&'static str>,
-    named: &'static str,
+    stated: String,
 }
 
 /// Create a table from `keys`, as `(attribute, key type, attribute type)` rows, and wait
@@ -138,63 +152,67 @@ async fn a_put_names_the_declared_key_its_item_gave_no_value_for() {
     let router = emulator();
 
     // The rows: a key schema a client derived, the key attributes its item gives no value
-    // for, and the attribute the refusal must name.
+    // for, and the whole message the refusal must state.
     let rows: Vec<Row> = vec![
         Row {
             case: "a two-column header, no value for the sort column",
             table: "InventoryWords",
             keys: vec![("item_id", "HASH", "S"), ("warehouse_id", "RANGE", "S")],
             omitted: vec!["warehouse_id"],
-            named: "warehouse_id",
+            stated: missing_the_key("warehouse_id"),
         },
         Row {
             case: "the same schema, no value for the partition column",
             table: "InventoryWords",
             keys: vec![("item_id", "HASH", "S"), ("warehouse_id", "RANGE", "S")],
             omitted: vec!["item_id"],
-            named: "item_id",
+            stated: missing_the_key("item_id"),
         },
         Row {
             case: "the same schema, no value for either column",
             table: "InventoryWords",
             keys: vec![("item_id", "HASH", "S"), ("warehouse_id", "RANGE", "S")],
             omitted: vec!["item_id", "warehouse_id"],
-            named: "item_id",
+            stated: missing_the_key("item_id"),
         },
         Row {
             case: "a numeric sort column",
             table: "ReceiptsNumeric",
             keys: vec![("sku", "HASH", "S"), ("received_at", "RANGE", "N")],
             omitted: vec!["received_at"],
-            named: "received_at",
+            stated: missing_the_key("received_at"),
         },
         Row {
+            // The value left is the sort column's string, paired with the binary partition
+            // column it was read for, so the refusal is that pairing's type mismatch.
             case: "a binary partition column",
             table: "PartsBinary",
             keys: vec![("checksum", "HASH", "B"), ("part", "RANGE", "S")],
             omitted: vec!["checksum"],
-            named: "checksum",
+            stated: type_mismatch("checksum", "B", "S"),
         },
         Row {
             case: "columns spelled with a dash, a dot and digits",
             table: "PunctuatedColumns",
             keys: vec![("order-id", "HASH", "S"), ("Line.Item_2", "RANGE", "N")],
             omitted: vec!["Line.Item_2"],
-            named: "Line.Item_2",
+            stated: missing_the_key("Line.Item_2"),
         },
         Row {
+            // The same pairing with the columns named by position: the string left is
+            // paired with the numeric column it was read for.
             case: "columns named by their position in the header",
             table: "PositionalColumns",
             keys: vec![("1", "HASH", "N"), ("2", "RANGE", "S")],
             omitted: vec!["1"],
-            named: "1",
+            stated: type_mismatch("1", "N", "S"),
         },
         Row {
             case: "a one-column header: the only key",
             table: "SingleColumn",
             keys: vec![("row", "HASH", "N")],
             omitted: vec!["row"],
-            named: "row",
+            stated: missing_the_key("row"),
         },
     ];
 
@@ -215,7 +233,7 @@ async fn a_put_names_the_declared_key_its_item_gave_no_value_for() {
             }),
         )
         .await;
-        let expected = missing_the_key(row.named);
+        let expected = row.stated.clone();
         let case = row.case;
         assert_eq!(
             stated, expected,

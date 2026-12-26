@@ -1183,3 +1183,280 @@ async fn the_deprecated_discovery_url_is_the_reported_issuer() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Where the reported endpoint URLs POINT
+// ---------------------------------------------------------------------------
+
+/// The path an OpenID Connect provider publishes its discovery document under
+/// (OpenID Connect Discovery 1.0 section 4), which is where a relying party
+/// holding an issuer starts.
+const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
+
+/// The DNS zone AWS publishes its OWN service endpoints in. No URL this emulator
+/// hands a caller to fetch later may announce a host inside it: nothing on the
+/// machine this emulator runs on answers there.
+const AWS_ENDPOINT_ZONE: &str = ".amazonaws.com";
+
+/// The authority and the path of an absolute `https` URL — the two halves a client
+/// needs to dial it: the host it resolves, and the path it asks that host for.
+fn dialled_parts(url: &str) -> (&str, &str) {
+    let rest = url
+        .strip_prefix("https://")
+        .unwrap_or_else(|| panic!("a published URL is an absolute https URL, got {url:?}"));
+    match rest.find('/') {
+        Some(slash) => (&rest[..slash], &rest[slash..]),
+        None => (rest, "/"),
+    }
+}
+
+/// DIAL `url` the way a relying party fetches a published document: an anonymous
+/// GET of its path, at the authority the URL itself names.
+async fn fetch(router: &MultiServiceRouter, url: &str) -> (u16, Value) {
+    let (authority, path) = dialled_parts(url);
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", authority)
+        .body(bytes::Bytes::new())
+        .expect("the fetch request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    (status, body)
+}
+
+/// Both URL members one reader reports for a Cognito source: the `issuer` of its
+/// configuration detail and the deprecated `details.discoveryUrl`.
+fn reported_endpoint_urls(case: &str, reader: &str, reported: &Value) -> (String, String) {
+    let member = |name: &str, value: &Value| {
+        value.as_str().map(str::to_string).unwrap_or_else(|| {
+            panic!("case {case:?} read through {reader}: {name} is reported, got {reported}")
+        })
+    };
+    (
+        member(
+            "configuration.cognitoUserPoolConfiguration.issuer",
+            &reported["configuration"]["cognitoUserPoolConfiguration"]["issuer"],
+        ),
+        member("details.discoveryUrl", &reported["details"]["discoveryUrl"]),
+    )
+}
+
+/// Assert both URL members of one reader's report carry `expected` — the issuer
+/// the referenced pool publishes — and that neither announces an address of AWS's
+/// own, which this emulator does not answer on.
+fn assert_endpoint_urls(case: &str, reader: &str, reported: &Value, expected: &str) {
+    let (issuer, discovery) = reported_endpoint_urls(case, reader, reported);
+    assert_eq!(
+        issuer, expected,
+        "case {case:?} read through {reader}: expected the issuer the pool publishes \
+         {expected:?}, got {issuer:?}"
+    );
+    assert_eq!(
+        discovery, issuer,
+        "case {case:?} read through {reader}: the deprecated discoveryUrl carries that same \
+         issuer {issuer:?}, got {discovery:?}"
+    );
+    for (name, url) in [("issuer", &issuer), ("discoveryUrl", &discovery)] {
+        let (authority, _) = dialled_parts(url);
+        // The HOST the authority names, read with the workspace's own reading of it
+        // so a port does not hide the zone behind it.
+        let host = service_common::data_plane_addressing::host_only(authority);
+        assert!(
+            !host.ends_with(AWS_ENDPOINT_ZONE),
+            "case {case:?} read through {reader}: {name} has to announce an address this \
+             emulator answers on, got the AWS endpoint host {host:?} in {url:?}"
+        );
+    }
+}
+
+/// RULE: a URL this emulator hands a caller to FETCH or FOLLOW later carries the
+/// authority of the emulator endpoint the resource it describes is reached at,
+/// with the published path shape unchanged — so for a Cognito user-pool identity
+/// source both URL members of the reported detail
+/// (`CognitoUserPoolConfigurationDetail$issuer`, "the OpenID Connect (OIDC)
+/// `issuer` ID of the Amazon Cognito user pool", and the deprecated
+/// `IdentitySourceDetails$discoveryUrl` it replaced) are the issuer the referenced
+/// POOL itself publishes: the pool's id under the endpoint of this emulator that
+/// pool was created through.
+///
+/// The rows differ along what the rule generalises over: which endpoint of this
+/// emulator the pool was created through (an IPv4 loopback literal with a port and
+/// without one, the loopback name with a port, a bracketed IPv6 literal with a
+/// port), the pool's Region, and how many app clients the source names beside the
+/// URLs. Every row is read through all three readers of a stored source —
+/// `GetIdentitySource`, `ListIdentitySources`, and `GetIdentitySource` once more
+/// after an `UpdateIdentitySource` has rewritten the source, so the two write paths
+/// cannot drift — and each reported URL is then DIALLED, which is what shows the
+/// announced address is one this emulator answers on.
+#[tokio::test]
+async fn reported_endpoint_urls_lead_back_to_this_emulator() {
+    // (case, the endpoint of this emulator the pool was created through, the
+    //  pool's Region, how many app clients the source names)
+    let cases: &[(&str, &str, &str, usize)] = &[
+        ("ipv4-loopback-with-port", "127.0.0.1:9297", "us-east-1", 0),
+        ("loopback-name-with-port", "localhost:4566", "eu-west-1", 1),
+        ("ipv4-loopback-no-port", "127.0.0.1", "us-west-2", 2),
+        ("ipv6-loopback-with-port", "[::1]:9297", "ap-southeast-2", 1),
+    ];
+
+    let router = router();
+    for (case, endpoint, region, clients) in cases {
+        // The pool is created THROUGH this endpoint, which is the address it keeps
+        // as the one it publishes its documents on, and so the authority an
+        // identity source referencing it reports.
+        let pool = super::harness::user_pool_at(
+            &router,
+            endpoint,
+            region,
+            &format!("endpoint-pool-{case}"),
+        )
+        .await;
+        let arn = user_pool_arn(region, &pool);
+        // `clientIds` names app clients OF the pool the source points at, so each
+        // one is minted by the service that owns pools.
+        let mut client_ids: Vec<String> = Vec::new();
+        for index in 0..*clients {
+            let created = super::harness::cognito_at(
+                &router,
+                endpoint,
+                region,
+                "CreateUserPoolClient",
+                &json!({
+                    "UserPoolId": pool,
+                    "ClientName": format!("endpoint-client-{case}-{index}"),
+                }),
+            )
+            .await;
+            client_ids.push(
+                created["UserPoolClient"]["ClientId"]
+                    .as_str()
+                    .expect("a minted app client id")
+                    .to_string(),
+            );
+        }
+        // The issuer this pool publishes: its own id under the address it was
+        // created through, which is the one authority a client that reached this
+        // emulator resolves.
+        let expected = format!("https://{endpoint}/{pool}");
+
+        let store_id = super::harness::store_with_validation_off_in(&router, region).await;
+        let created = super::harness::ok_in(
+            &router,
+            region,
+            "CreateIdentitySource",
+            &json!({
+                "policyStoreId": store_id,
+                "configuration": {
+                    "cognitoUserPoolConfiguration": {
+                        "userPoolArn": arn,
+                        "clientIds": client_ids,
+                    }
+                },
+            }),
+        )
+        .await;
+        let id = created["identitySourceId"]
+            .as_str()
+            .expect("identitySourceId is required on the CreateIdentitySource response")
+            .to_string();
+
+        let got = super::harness::ok_in(
+            &router,
+            region,
+            "GetIdentitySource",
+            &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+        )
+        .await;
+        assert_endpoint_urls(case, "GetIdentitySource", &got, &expected);
+
+        let listed = super::harness::ok_in(
+            &router,
+            region,
+            "ListIdentitySources",
+            &json!({ "policyStoreId": store_id }),
+        )
+        .await;
+        let item = listed["identitySources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|item| item["identitySourceId"] == json!(id))
+            .unwrap_or_else(|| panic!("case {case:?}: {id} must be listed, got {listed}"));
+        assert_endpoint_urls(case, "ListIdentitySources", &item, &expected);
+
+        // The source is rewritten — the app clients it names are dropped — and the
+        // pool it points at, so the URLs both members carry, is unchanged: the
+        // update path announces the address the create path announced.
+        super::harness::ok_in(
+            &router,
+            region,
+            "UpdateIdentitySource",
+            &json!({
+                "policyStoreId": store_id,
+                "identitySourceId": id,
+                "updateConfiguration": {
+                    "cognitoUserPoolConfiguration": {
+                        "userPoolArn": arn,
+                        "clientIds": [],
+                    }
+                },
+            }),
+        )
+        .await;
+        let after = super::harness::ok_in(
+            &router,
+            region,
+            "GetIdentitySource",
+            &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+        )
+        .await;
+        assert_endpoint_urls(
+            case,
+            "GetIdentitySource after UpdateIdentitySource",
+            &after,
+            &expected,
+        );
+
+        // And the announced address really leads back here: the discovery document
+        // under the reported issuer is served by this emulator and STATES that same
+        // issuer, which is what a relying party checks before it trusts the key set
+        // the document locates.
+        let (issuer, _) = reported_endpoint_urls(case, "GetIdentitySource", &got);
+        let (status, document) = fetch(&router, &format!("{issuer}{DISCOVERY_PATH}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the discovery document under the reported issuer {issuer:?} is \
+             served by this emulator, got {status} with {document}"
+        );
+        assert_eq!(
+            document["issuer"].as_str(),
+            Some(issuer.as_str()),
+            "case {case:?}: the document under {issuer:?} states that issuer as its own, got \
+             {:?}",
+            document["issuer"]
+        );
+        // The key set that document locates is served here too, so a party that
+        // bootstrapped from the reported URL can verify a token of this pool.
+        let jwks_uri = document["jwks_uri"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the document locates a key set, got {document}")
+            })
+            .to_string();
+        let (status, key_set) = fetch(&router, &jwks_uri).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the key set at {jwks_uri:?} is served by this emulator, got {status} \
+             with {key_set}"
+        );
+        assert!(
+            key_set["keys"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty()),
+            "case {case:?}: the key set at {jwks_uri:?} publishes a signing key, got {key_set}"
+        );
+    }
+}

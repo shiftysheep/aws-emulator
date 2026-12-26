@@ -177,7 +177,8 @@ async fn start(emu: &Emulator, policy_arn: &str, workflow_type: &str, source: Va
         .await;
     assert_eq!(
         started.status, 200,
-        "StartAutomatedReasoningPolicyBuildWorkflow must answer 200, got {} {:?}",
+        "case {workflow_type:?}: StartAutomatedReasoningPolicyBuildWorkflow must answer 200, \
+         got {} {:?}",
         started.status, started.body
     );
     started.text("buildWorkflowId")
@@ -212,6 +213,9 @@ fn source_for(workflow_type: &str) -> Value {
             },
         }),
         "ITERATIVELY_REFINE_POLICY" => json!({
+            // A refinement is built FROM the definition the request carries, beside the
+            // documents that guide it.
+            "policyDefinition": { "version": "1", "types": [], "variables": [], "rules": [] },
             "workflowContent": {
                 "iterativeRefinementContent": {
                     "documents": [{
@@ -223,7 +227,23 @@ fn source_for(workflow_type: &str) -> Value {
                 },
             },
         }),
-        _ => json!({}),
+        // An import builds the policy FROM the definition the request carries, so its source
+        // states one (under the definition format version this service publishes).
+        "IMPORT_POLICY" => json!({
+            "policyDefinition": { "version": "1", "types": [], "variables": [], "rules": [] },
+        }),
+        // A type the model names no `workflowContent` form for is built from the policy
+        // itself, so no form is wrong for it — but `sourceContent` still has to carry
+        // CONTENT, so these are started from the document list every kind of build admits.
+        _ => json!({
+            "workflowContent": {
+                "documents": [{
+                    "document": DOCUMENT_BLOB,
+                    "documentContentType": "txt",
+                    "documentName": "returns.txt",
+                }],
+            },
+        }),
     }
 }
 

@@ -30,6 +30,7 @@ use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 use crate::cluster_lifecycle::{all_text, Answer, Emulator};
 use crate::cluster_subnet_group_network::{
     assert_network, assert_refused, call, describe_group, modify_group, placements,
+    two_vpcs_refusal,
 };
 
 /// An identifier of the `subnet-` form EC2 mints no subnet for, so it reaches the
@@ -51,8 +52,6 @@ const ABSENT_SUBNET: &str = "subnet-0dddddddddddddddd";
 /// branch is not what this row covers and is unreachable over this wire.
 const NO_SUBNET_LIST_REFUSAL: &str = "1 validation error detected: Value null at 'subnetIds' \
      failed to satisfy constraint: Member must not be null";
-const TWO_VPCS_REFUSAL: &str =
-    "The requested subnet is not valid, or not all of the subnets are in the same VPC.";
 const QUOTA_REFUSAL: &str =
     "The request would exceed the allowed number of subnets in a cluster subnet group (20).";
 
@@ -291,7 +290,7 @@ async fn a_list_outside_the_bounds_is_refused_and_changes_nothing() {
             "at the documented maximum, but spanning two VPCs",
             two_vpcs,
             "InvalidSubnet",
-            TWO_VPCS_REFUSAL.to_string(),
+            two_vpcs_refusal(&past_the_maximum[0], &elsewhere[0]),
         ),
         (
             "an identifier the account has no subnet for, between real ones",

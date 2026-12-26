@@ -237,10 +237,12 @@ const VERSION_COMPONENT_WIDTH: usize = 10;
 /// account: no operation of this API creates or deletes one, which is why they are held here
 /// rather than in the account's store, and why this operation only ever reads.
 ///
-/// The pairs are the ones this service's own model publishes for this operation
-/// (`smithy_query(query="operation",operation="ListProxyVersions")` names the example they
-/// are taken from), under the one type `ProxyType` carries.
-const PROXY_VERSIONS: &[(&str, &str)] = &[("envoy", "1.40"), ("envoy", "1.41")];
+/// The table holds exactly the versions the service publishes for each type and nothing
+/// else: a version here is one a caller may name, so an entry the service does not publish
+/// would offer a configuration that cannot be deployed. The only type `ProxyType` carries
+/// (`smithy_query(query="shape",shape="ProxyType")` — values: `["envoy"]`) publishes a single
+/// version; a type the service publishes nothing for has no entry and lists nothing.
+const PROXY_VERSIONS: &[(&str, &str)] = &[("envoy", "1.40")];
 
 #[cfg(test)]
 mod tests {

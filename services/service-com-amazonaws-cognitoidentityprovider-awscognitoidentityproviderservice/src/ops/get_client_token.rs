@@ -191,29 +191,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::UserPool::region_withholds_pool_write`]): the app
         // client in the body names the pool, and
         // `ClientMetadata` is "input for any custom workflows that this action triggers"
-        // through "Lambda functions to user pool triggers" (this operation's own doc),
-        // which this emulator invokes none of.
+        // through "Lambda functions to user pool triggers" (this operation's own doc), which
+        // for this grant is the pool's pre-token-generation function, fired below.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
         let region = crate::state::named_request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let mut guard = state.lock();
 
-        // Every refusal this grant owes is decided first, under the one lock, so nothing
-        // is minted for a request a later check refuses.
+        // Every refusal this grant owes is decided first, under ONE lock, so nothing
+        // is minted for a request a later check refuses — and that lock is released before
+        // the pool's own trigger is invoked.
         let Grant {
             user_pool_id,
             scopes,
-        } = resolve(&guard, &input, region.as_deref(), now)?;
+        } = resolve(&state.lock(), &input, region.as_deref(), now)?;
 
-        let result = guard
-            .issue_client_token(&user_pool_id, &input.client_id, &scopes, now)
+        // The token this grant answers is the next stage, and the pool's pre-token-generation
+        // trigger precedes it: the trigger source of a machine-to-machine grant is this
+        // generation's own ([`crate::state::lambda_triggers::TokenGeneration::ClientCredentials`]),
+        // and what the function answers is what the token carries.
+        let overrides = crate::state::lambda_triggers::fire_pre_token_generation_for_app_client(
+            ctx,
+            &state,
+            &user_pool_id,
+            &input.client_id,
+            &scopes,
+            crate::state::lambda_triggers::Caller::of(ctx.parts(), Some(&input.client_id)),
+            input.client_metadata.as_ref(),
+        )
+        .await
+        .map_err(trigger_failed)?;
+
+        let result = state
+            .lock()
+            .issue_client_token(&user_pool_id, &input.client_id, &scopes, now, &overrides)
             .ok_or_else(internal_error)?;
         Ok(GetClientTokenOutput {
             client_authentication_result: Some(result),
         })
     }
+}
+
+/// What a gating trigger's failure is for THIS operation: the token it precedes is not
+/// minted, so the grant is refused.
+///
+/// This operation's model declares no Lambda error class of its own — no
+/// `UserLambdaValidationException`, `UnexpectedLambdaException` or
+/// `InvalidLambdaResponseException` is bound to it — so every outcome of a function that
+/// left this grant nothing to proceed on is the one class that reports an error of the
+/// service itself, carrying the message the invocation built: "Amazon Cognito encounters an
+/// internal error" (`InternalErrorException` in this service's model).
+fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> GetClientTokenError {
+    let message = match failure {
+        crate::state::lambda_triggers::Failure::Reported(message)
+        | crate::state::lambda_triggers::Failure::NotInvokable(message)
+        | crate::state::lambda_triggers::Failure::Unrecognized(message) => message,
+    };
+    GetClientTokenErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some(message),
+    })
+    .into()
 }
 
 /// This service's state, as the handler holds it under the lock.

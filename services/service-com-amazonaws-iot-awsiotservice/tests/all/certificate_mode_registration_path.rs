@@ -12,10 +12,10 @@
 //! qualifier "in DEFAULT mode" is what decides the registered case: a certificate
 //! `RegisterCertificate` resolved a signing CA for is in the mode that CA is registered in, a
 //! certificate `RegisterCertificateWithoutCA` registered is in `SNI_ONLY` mode and under no
-//! `caCertificateId`, and the ACCOUNT's listing reports the member only where the certificate
-//! is not in the default mode. `ListCertificatesByCA` reports it nowhere: every certificate
-//! that listing enumerates is one registered with an issuer CA, so its entries carry the
-//! identity, the status and the creation date alone (recorded behaviour).
+//! `caCertificateId`, and a LISTING of certificates reports the member nowhere: a listing's
+//! item is served with the identity, the status and the creation date alone (recorded
+//! behaviour), whichever mode the certificate is in, and the mode is read back per
+//! certificate.
 //!
 //! The rows span what that rule generalises over rather than one request: both
 //! `CertificateMode`s the signing CA is registered in, the registration naming the signing CA
@@ -216,10 +216,9 @@ async fn a_certificate_registered_under_an_issuer_ca_carries_the_signing_cas_mod
             "case {label:?}: expected the signing CA's id on the record, got {described:?}"
         );
 
-        // …and the CA's own listing enumerates it with no mode: every certificate that
-        // listing reports is one registered with an issuer CA, whichever mode the CA — and
-        // so the certificate — is in.
-        let listed_mode = (case.ca_mode != CERTIFICATE_MODE_DEFAULT).then_some(case.ca_mode);
+        // …and the CA's own listing enumerates it with no mode: a listing's item is served
+        // with the certificate's identity, status and creation date, whichever mode the CA —
+        // and so the certificate — is in.
         let page = list_by_ca(&emulator, &ca_certificate_id).await;
         assert_eq!(
             page.status, 200,
@@ -240,8 +239,8 @@ async fn a_certificate_registered_under_an_issuer_ca_carries_the_signing_cas_mod
              {entry:?}"
         );
 
-        // The account-wide listing reads the same record and reports the mode where it is
-        // not the default one.
+        // The account-wide listing reads the same record and serves its item the same way:
+        // the mode is the single-certificate reader's to report, not a listing's.
         let certificates = list_certificates(&emulator).await;
         let listing_entry = listed(&certificates, &certificate_id).unwrap_or_else(|| {
             panic!(
@@ -250,9 +249,9 @@ async fn a_certificate_registered_under_an_issuer_ca_carries_the_signing_cas_mod
             )
         });
         assert_eq!(
-            listing_entry.get("certificateMode").and_then(Value::as_str),
-            listed_mode,
-            "case {label:?}: expected the account's listing to report {listed_mode:?}, got \
+            listing_entry.get("certificateMode"),
+            None,
+            "case {label:?}: expected the account's listing to report no certificateMode, got \
              {listing_entry:?}"
         );
     }
@@ -385,7 +384,8 @@ async fn a_certificate_registered_without_an_issuer_ca_is_in_the_sni_only_mode()
              {described:?}"
         );
 
-        // A mode that is NOT the default one is exactly what a listing has to report.
+        // The listing enumerates it whichever mode it is in, and serves its item without the
+        // mode: that is the single-certificate reader's to report.
         let certificates = list_certificates(&emulator).await;
         let entry = listed(&certificates, &certificate_id).unwrap_or_else(|| {
             panic!(
@@ -394,10 +394,9 @@ async fn a_certificate_registered_without_an_issuer_ca_is_in_the_sni_only_mode()
             )
         });
         assert_eq!(
-            entry.get("certificateMode").and_then(Value::as_str),
-            Some(CERTIFICATE_MODE_SNI_ONLY),
-            "case {label:?}: expected the listing to report {CERTIFICATE_MODE_SNI_ONLY}, got \
-             {entry:?}"
+            entry.get("certificateMode"),
+            None,
+            "case {label:?}: expected the listing to report no certificateMode, got {entry:?}"
         );
 
         // No CA signed it, so no CA's listing enumerates it.

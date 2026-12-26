@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS an endpoint publishes, and what this emulator answers there.
+//! The NAME an endpoint publishes, and what this emulator answers there.
 //!
-//! RULE: `domainName` is "the domain name assigned to the endpoint" — the address the
-//! endpoint is SERVED at, which a client reads off the endpoint and issues its HTTP
-//! request to — so it is an address this emulator answers on, and the endpoint's own
-//! requests are served there: a request for an endpoint that is not serving traffic is a
+//! RULE: `domainName` is "the domain name assigned to the endpoint" — a DNS name of the
+//! form the modelled `DomainName` declares, which a client reads off the endpoint and
+//! issues its HTTP request to — and the endpoint's own requests are served at the address
+//! that name resolves to, the socket this emulator opened for it: a request for an endpoint
+//! that is not serving traffic is a
 //! `404`, an `IamAuth` endpoint ("requests ... must be signed with Signature Version 4")
 //! refuses a request presenting no SigV4 credential with the `403 Forbidden` PAGE — which
 //! names the response it is, in the `lambda-web-request-id` header the page's `Request ID:`
@@ -30,8 +31,9 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
-use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::is_a_modelled_domain_name;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::service_state;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
 
 use super::revision_build_outcome::{archive, create_bucket, stage_object, BUCKET};
 use super::web_function_endpoint::poll_until_active;
@@ -339,14 +341,30 @@ fn header_of(response: &::http::Response<Vec<u8>>, name: &str) -> String {
         .to_string()
 }
 
-/// RULE: the published `domainName` is an address this emulator answers on — a `host:port`
-/// whose host is the loopback interface the emulator's listeners bind — and it is the same
-/// value every reader of the endpoint reports. Two endpoints never publish one address.
+/// The `host:port` this emulator answers the endpoint `endpoint` of `function` at: the
+/// address kept BESIDE the published `domainName`, which a dotted DNS name cannot carry
+/// (`src/state/endpoint_domain.rs`). It is what a client that resolved the published name
+/// opens its connection to.
+fn dialable_authority(emulator: &Emulator, function: &str, endpoint: &str) -> String {
+    let state = service_state(&**emulator.engine()).expect("this service's store");
+    let address = state
+        .lock()
+        .functions
+        .get(&FunctionKey::new(REGION, function))
+        .and_then(|stored| stored.endpoints.get(endpoint))
+        .map(|stored| stored.published_authority.clone());
+    address.unwrap_or_else(|| panic!("the endpoint {endpoint} of {function} is stored"))
+}
+
+/// RULE: the published `domainName` is a DNS name of the modelled form — dotted, with no
+/// port in it — and it is the same value every reader of the endpoint reports; the address
+/// this emulator answers it at is carried beside it, as a `host:port` of the loopback
+/// interface the emulator's listeners bind. Two endpoints never publish one name.
 #[tokio::test]
-async fn a_published_domain_name_is_an_address_the_emulator_answers_on() {
+async fn a_published_domain_name_is_a_dns_name_the_emulator_answers_for() {
     let emulator = Emulator::with_object_store();
     stage_packages(&emulator).await;
-    // The rows span the `authType` values, since the address is published for both.
+    // The rows span the `authType` values, since the name is published for both.
     let mut published = Vec::new();
     for (case, auth_type) in [
         ("iam-authorized", "IamAuth"),
@@ -354,19 +372,28 @@ async fn a_published_domain_name_is_an_address_the_emulator_answers_on() {
     ] {
         let name = format!("published-{case}");
         let domain_name = create_with_endpoint(&emulator, &name, auth_type).await;
-        let host = service_common::data_plane_addressing::host_only(&domain_name);
-        let port = service_common::data_plane_addressing::addressed_port(Some(&domain_name));
+        assert!(
+            is_a_modelled_domain_name(&domain_name) && !domain_name.contains(':'),
+            "case {case:?}: expected a DomainName matching ^([a-z0-9-]+\\.)+[a-z]+$ and no \
+             port, got {domain_name:?}"
+        );
+        assert!(
+            !service_common::data_plane_addressing::addresses_an_aws_endpoint(&domain_name),
+            "case {case:?}: a published name must not sit in a zone AWS publishes its own \
+             endpoints in, got {domain_name:?}"
+        );
+        // The port is carried OUTSIDE the member: the address beside the name is a socket
+        // of this emulator's own, on the interface its listeners bind.
+        let address = dialable_authority(&emulator, &name, "ep");
+        let host = service_common::data_plane_addressing::host_only(&address);
+        let port = service_common::data_plane_addressing::addressed_port(Some(&address));
         assert!(
             emulator_server::is_loopback_host(host) && port.is_some_and(|port| port > 0),
-            "case {case:?}: expected an address this emulator answers on, got {domain_name:?}"
-        );
-        assert!(
-            !service_common::data_plane_addressing::names_a_service(&domain_name),
-            "case {case:?}: a published address must not be a host that names an AWS \
-             service, got {domain_name:?}"
+            "case {case:?}: expected an address this emulator answers on beside the name, got \
+             {address:?}"
         );
 
-        // Every reader of the endpoint reports the one stored address.
+        // Every reader of the endpoint reports the one stored name.
         let read = emulator
             .send(
                 "GET",
@@ -383,14 +410,14 @@ async fn a_published_domain_name_is_an_address_the_emulator_answers_on() {
         assert_eq!(
             read.string("domainName").as_deref(),
             Some(domain_name.as_str()),
-            "case {case:?}: the read reports another address, got {:?}",
+            "case {case:?}: the read reports another name, got {:?}",
             read.body
         );
         published.push(domain_name);
     }
     assert_ne!(
         published[0], published[1],
-        "two endpoints must not publish one address, got {published:?}"
+        "two endpoints must not publish one name, got {published:?}"
     );
 }
 
@@ -953,6 +980,7 @@ async fn a_client_that_dials_the_published_address_is_answered_there() {
     let emulator = Emulator::with_object_store();
     stage_packages(&emulator).await;
     let domain_name = create_with_endpoint(&emulator, "dialled-endpoint", "IamAuth").await;
+    let address = dialable_authority(&emulator, "dialled-endpoint", "ep");
     // The address answers the endpoint's own decisions once the endpoint is `Active`.
     poll_until_active(&emulator, "dialled-endpoint", "ep").await;
     poll_until_the_build_settles(&emulator, "dialled-endpoint").await;
@@ -969,7 +997,7 @@ async fn a_client_that_dials_the_published_address_is_answered_there() {
         ),
     ];
     for (case, headers, expected, body) in rows {
-        let answered = dial(&domain_name, headers).await;
+        let answered = dial(&address, &domain_name, headers).await;
         assert!(
             answered.starts_with(expected),
             "case {case:?}: expected the address to answer {expected:?}, got {answered:?}"
@@ -987,21 +1015,27 @@ async fn a_client_that_dials_the_published_address_is_answered_there() {
     }
 }
 
-/// One HTTP/1.1 `GET /` to the published address `authority`, carrying `headers`, read
-/// back as text.
+/// One HTTP/1.1 `GET /` to the published endpoint, carrying `headers`, read back as text.
 ///
-/// The dial names the LOOPBACK interface itself: the address a published endpoint carries
-/// is one of this emulator's own listeners (asserted above), so only its port is taken
-/// from the published value and the host is this process's own loopback address. Nothing
-/// outside this machine is reachable from here.
-async fn dial(authority: &str, headers: &str) -> String {
-    dial_request(authority, "GET", "/", headers).await
+/// `address` is the `host:port` the published name resolves to — the loopback interface the
+/// emulator's listeners bind, on the port carried BESIDE the modelled `domainName`
+/// ([`dialable_authority`]) — and `host` the published name itself, which is what a client
+/// that followed `domainName` writes as its `Host`. Nothing outside this machine is
+/// reachable from here.
+async fn dial(address: &str, host: &str, headers: &str) -> String {
+    dial_request(address, host, "GET", "/", headers).await
 }
 
 /// [`dial`] for a request of any method and request target, which is what a client that
 /// followed `domainName` issues: the handler's answer is computed from both.
-async fn dial_request(authority: &str, method: &str, target: &str, headers: &str) -> String {
-    dial_body(authority, method, target, headers, "").await
+async fn dial_request(
+    address: &str,
+    host: &str,
+    method: &str,
+    target: &str,
+    headers: &str,
+) -> String {
+    dial_body(address, host, method, target, headers, "").await
 }
 
 /// [`dial_request`] for a request carrying a BODY, which is another part of the request a
@@ -1011,7 +1045,8 @@ async fn dial_request(authority: &str, method: &str, target: &str, headers: &str
 /// in process ([`is_the_saturation_answer`]): the dial is made again until the answer is the
 /// endpoint's own, or until a deadline far longer than a run takes has passed.
 async fn dial_body(
-    authority: &str,
+    address: &str,
+    host: &str,
     method: &str,
     target: &str,
     headers: &str,
@@ -1019,7 +1054,7 @@ async fn dial_body(
 ) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        let answered = dialled(authority, method, target, headers, body).await;
+        let answered = dialled(address, host, method, target, headers, body).await;
         let saturated = status_on_the_wire(&answered) == 503 && answered.ends_with(SATURATED_BODY);
         if !saturated || std::time::Instant::now() >= deadline {
             return answered;
@@ -1028,9 +1063,10 @@ async fn dial_body(
     }
 }
 
-/// ONE dial of the published address, written and read back off the socket.
+/// ONE dial of the published endpoint, written and read back off the socket.
 async fn dialled(
-    authority: &str,
+    address: &str,
+    host: &str,
     method: &str,
     target: &str,
     headers: &str,
@@ -1038,17 +1074,18 @@ async fn dialled(
 ) -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let host = service_common::data_plane_addressing::host_only(authority);
+    let dialled_host = service_common::data_plane_addressing::host_only(address);
     assert!(
-        emulator_server::is_loopback_host(host),
-        "the published address {authority} must be one of this emulator's own listeners"
+        emulator_server::is_loopback_host(dialled_host),
+        "the address beside the published name, {address}, must be one of this emulator's own \
+         listeners"
     );
-    let port = service_common::data_plane_addressing::addressed_port(Some(authority))
+    let port = service_common::data_plane_addressing::addressed_port(Some(address))
         .and_then(|port| u16::try_from(port).ok())
-        .unwrap_or_else(|| panic!("the published address {authority} must name a port"));
+        .unwrap_or_else(|| panic!("the address {address} must name a port"));
     let mut socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
         .await
-        .unwrap_or_else(|error| panic!("the published address {authority} must accept a connection: {error}"));
+        .unwrap_or_else(|error| panic!("the address {address} must accept a connection: {error}"));
     // The length of what is written, stated once: a caller that states it in `headers`
     // itself keeps that value, so no request ever carries the header twice.
     let stated_length = headers
@@ -1061,7 +1098,7 @@ async fn dialled(
         format!("content-length: {}\r\n", body.len())
     };
     let request = format!(
-        "{method} {target} HTTP/1.1\r\nhost: {authority}\r\n{headers}{length}\
+        "{method} {target} HTTP/1.1\r\nhost: {host}\r\n{headers}{length}\
          connection: close\r\n\r\n{body}"
     );
     socket
@@ -1119,13 +1156,14 @@ async fn a_dialled_unsigned_request_is_served_the_page_and_its_id() {
     stage_packages(&emulator).await;
     let name = "dialled-refusal";
     let domain_name = create_with_endpoint(&emulator, name, "IamAuth").await;
+    let address = dialable_authority(&emulator, name, "ep");
     // The address answers the endpoint's own decisions once the endpoint is `Active`.
     poll_until_active(&emulator, name, "ep").await;
 
     // Two dials, so the per-response id is proved over the wire and not just once.
     let mut named = Vec::new();
     for case in ["the first dial", "the second dial"] {
-        let answered = dial(&domain_name, "").await;
+        let answered = dial(&address, &domain_name, "").await;
         assert!(
             answered.starts_with("HTTP/1.1 403 Forbidden"),
             "case {case:?}: expected a 403, got {answered:?}"
@@ -1207,6 +1245,7 @@ async fn a_signed_request_to_an_active_endpoints_domain_name_is_served_the_handl
         .to_string();
 
     let signed = format!("authorization: {SIGNED}\r\nx-amz-content-sha256: {EMPTY_BODY_SHA256}\r\n");
+    let address = dialable_authority(&emulator, name, "ep");
     poll_until_the_build_settles(&emulator, name).await;
     // The other presentation a client authorizes with: a COMPLETE presigned request target.
     let presigned = format!("/?{}", presigned_query());
@@ -1259,7 +1298,7 @@ async fn a_signed_request_to_an_active_endpoints_domain_name_is_served_the_handl
         ),
     ];
     for (case, headers, method, target, status, content_type, body) in rows {
-        let answered = dial_request(&domain_name, method, target, &headers).await;
+        let answered = dial_request(&address, &domain_name, method, target, &headers).await;
         assert_eq!(
             status_on_the_wire(&answered),
             status,
@@ -1445,7 +1484,7 @@ async fn an_authorized_request_is_served_at_the_same_address_that_refuses_an_uns
         format!("authorization: {SIGNED}\r\nx-amz-content-sha256: {EMPTY_BODY_SHA256}\r\n");
     for (row, (name, address)) in rows.iter().zip(published) {
         let case = row.case;
-        // The address a client uses is the one the READ reports, taken once that same read
+        // The name a client uses is the one the READ reports, taken once that same read
         // says the endpoint is serving traffic.
         let active = poll_until_active(&emulator, &name, "ep").await;
         let domain_name = active
@@ -1455,8 +1494,9 @@ async fn an_authorized_request_is_served_at_the_same_address_that_refuses_an_uns
             .to_string();
         assert_eq!(
             domain_name, address,
-            "case {case:?}: the Active read must report the published address, got {active:?}"
+            "case {case:?}: the Active read must report the published name, got {active:?}"
         );
+        let dialled_at = dialable_authority(&emulator, &name, "ep");
         poll_until_the_build_settles(&emulator, &name).await;
 
         // The positive control, in both forms a client presents a SigV4 credential in.
@@ -1471,7 +1511,7 @@ async fn an_authorized_request_is_served_at_the_same_address_that_refuses_an_uns
         ];
         let mut named = Vec::new();
         for (presentation, target, headers) in presentations {
-            let answered = dial_request(&domain_name, "GET", target, &headers).await;
+            let answered = dial_request(&dialled_at, &domain_name, "GET", target, &headers).await;
             assert_eq!(
                 status_on_the_wire(&answered),
                 row.status,
@@ -1504,7 +1544,7 @@ async fn an_authorized_request_is_served_at_the_same_address_that_refuses_an_uns
         }
 
         // The SAME request at that same address, presenting no credential at all.
-        let unsigned = dial_request(&domain_name, "GET", "/", "").await;
+        let unsigned = dial_request(&dialled_at, &domain_name, "GET", "/", "").await;
         if row.auth_type == "IamAuth" {
             assert_eq!(
                 status_on_the_wire(&unsigned),
@@ -1551,7 +1591,7 @@ async fn an_authorized_request_is_served_at_the_same_address_that_refuses_an_uns
 
         // Nothing was consumed by either answer: the next authorized request earns the same
         // answer the first did, under an id of its own.
-        let again = dial_request(&domain_name, "GET", "/", &signed).await;
+        let again = dial_request(&dialled_at, &domain_name, "GET", "/", &signed).await;
         assert_eq!(
             status_on_the_wire(&again),
             row.status,
@@ -1716,15 +1756,19 @@ async fn an_unsigned_request_to_an_application_managed_endpoint_is_served_the_ha
         .to_string();
     assert_eq!(
         domain_name, served,
-        "the Active read must report the published address, got {active:?}"
+        "the Active read must report the published name, got {active:?}"
     );
+    let served_at = dialable_authority(&emulator, "unsigned-served", "ep");
+    let refused_at = dialable_authority(&emulator, "unsigned-refused", "ep");
     poll_until_active(&emulator, "unsigned-refused", "ep").await;
     poll_until_the_build_settles(&emulator, "unsigned-served").await;
 
     let mut named: Vec<String> = Vec::new();
     for row in unsigned_served_rows() {
         let case = row.case;
-        let answered = dial_body(&domain_name, row.method, row.target, row.headers, row.body).await;
+        let answered =
+            dial_body(&served_at, &domain_name, row.method, row.target, row.headers, row.body)
+                .await;
         assert_eq!(
             status_on_the_wire(&answered),
             row.status,
@@ -1756,7 +1800,8 @@ async fn an_unsigned_request_to_an_application_managed_endpoint_is_served_the_ha
         named.push(request_id);
 
         // The other arm of `authType`, answering the identical unsigned request.
-        let refused = dial_body(&refusing, row.method, row.target, row.headers, row.body).await;
+        let refused =
+            dial_body(&refused_at, &refusing, row.method, row.target, row.headers, row.body).await;
         assert_eq!(
             status_on_the_wire(&refused),
             403,

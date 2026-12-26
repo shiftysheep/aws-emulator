@@ -10,13 +10,15 @@
 //! holds nothing for — and the refusal hands the caller no authorization id, console address or
 //! any other pointer at the decision behind it.
 //!
-//! The classes on the other side of that line are the ones whose grant is BEYOND the caller's
-//! reach, where AWS hands its caller the pointer at the decision's authorization detail: a grant
-//! narrowed by a `Condition` over the calling credential's MULTI-FACTOR claim, refused to a
-//! request that answers no value for that claim, and a grant that would have to be written into
-//! a trust document the account cannot write — a role the identity service linked to a service.
-//! One of each is driven here, to keep both sides of the line in one place; the tables for those
-//! classes are `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs` and
+//! The classes on the other side of that line are the ones that rest on a decision about THIS
+//! request rather than on a document or an enrolment the account has yet to put in place, where
+//! AWS hands its caller the pointer at the decision's authorization detail: a grant narrowed by a
+//! `Condition` over the calling credential's MULTI-FACTOR claim, refused to a request that
+//! answers no value for that claim while the account holds that principal a multi-factor device,
+//! and a grant that would have to be written into a trust document the account cannot write — a
+//! role the identity service linked to a service. The service-linked one is driven here, to keep
+//! both sides of the line in one place; the tables for those classes are
+//! `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs` and
 //! `tests/all/service_linked_role_assume_refusal_detail_pointer.rs`.
 //!
 //! The rows differ along what the rule generalises over: WHICH condition key the trust policy's
@@ -152,10 +154,11 @@ enum Expect {
     /// The documents in force admit it, so a session is minted.
     Minted,
     /// Refused, naming `action`, with the message stopping at the sentence.
+    ///
+    /// Every row of this table is on that side of the line; the classes that close with the
+    /// pointer at the decision's authorization detail have their own tables (see the module
+    /// docs), and the service-linked role driven after the table below is one of them.
     SentenceAlone(&'static str),
-    /// Refused, naming `action`, with the message closing with the pointer at the
-    /// authorization detail of the decision.
-    PointsAtItsDetail(&'static str),
 }
 
 /// One row: the trust policy the role carries, what the assume carries, who signs it and what
@@ -275,7 +278,12 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
     let rows: Vec<Row> = vec![
         // The recorded case: the trust policy admits this caller to assume the role and
         // narrows that grant to a request backed by multi-factor authentication, which a
-        // long-term key presenting no challenge is not.
+        // long-term key presenting no challenge is not. The key here is the account's own
+        // published credential, which the identity service holds no user record of and so holds
+        // no multi-factor device for, so no request it could make answers that claim — the
+        // refusal names an enrolment to perform rather than a decision to read and stops at its
+        // sentence (`tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs` drives the
+        // enrolled principal, whose refusal does close with the pointer).
         Row {
             case: "the assume gated on multi-factor authentication, which the key does not \
                    present",
@@ -287,7 +295,7 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
             )])),
             extra: Vec::new(),
             signer: Signer::LongTermKey,
-            expect: Expect::PointsAtItsDetail(ASSUME),
+            expect: Expect::SentenceAlone(ASSUME),
         },
         // The same shape over the external id, under an equality: the request carries a value,
         // and it is not the one the clause names.
@@ -557,22 +565,10 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
         let head = format!(
             "User: {principal} is not authorized to perform: {action} on resource: {role_arn}"
         );
-        let expected = match expect {
-            // The id is minted per refused request, so it is read back OUT of the message and
-            // the whole message compared against the sentence closed by the pointer naming it.
-            Expect::PointsAtItsDetail(_) => {
-                let id = authorization_id(&message).unwrap_or_else(|| {
-                    panic!(
-                        "case {case:?}: expected the refusal to close with the pointer at its \
-                         authorization detail, got {message:?}"
-                    )
-                });
-                format!(
-                    "{head}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}"
-                )
-            }
-            _ => denial_sentence_alone(&head, &message),
-        };
+        // A refusal of this class states its sentence alone, so a message carrying a pointer at
+        // the decision's record is compared against the head plus a sentinel naming the id it
+        // handed out, and the assertion says what was extra.
+        let expected = denial_sentence_alone(&head, &message);
         assert_eq!(
             message, expected,
             "case {case:?}: expected the refusal to name the principal, the action and the role, \
@@ -634,6 +630,6 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
 fn refused_action(expect: Expect) -> Option<&'static str> {
     match expect {
         Expect::Minted => None,
-        Expect::SentenceAlone(action) | Expect::PointsAtItsDetail(action) => Some(action),
+        Expect::SentenceAlone(action) => Some(action),
     }
 }

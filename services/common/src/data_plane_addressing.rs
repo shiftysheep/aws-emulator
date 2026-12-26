@@ -494,6 +494,83 @@ pub fn loopback_address_of(host: &str) -> Option<::std::net::Ipv4Addr> {
     )
 }
 
+/// The address the interface this emulator serves its endpoints on is reached at from INSIDE A
+/// VPC.
+///
+/// The loopback interface the core binds on ([`SERVED_LOOPBACK_ADDRESS`]) is reachable from the
+/// machine this process runs on and from nowhere else: for a client in a VPC, every address of
+/// that interface is that CLIENT's own machine, so an answer carrying one sends it to itself
+/// rather than to this emulator. A client in a VPC reaches an endpoint of AWS's own at a
+/// GLOBALLY ROUTABLE UNICAST address, and it reads the class of the answer as well as its value
+/// — it connects to it, writes it into a record or an allow list of its own, or simply asks
+/// whether the name is published at all — so an address out of a block IANA reserves for a
+/// special purpose (loopback, private use, link-local, documentation) is one such a client
+/// rejects or routes to itself.
+///
+/// The address is CHOSEN, like the public addresses this emulator's Amazon EC2 store hands out
+/// and for the same reason: `3.0.0.0/8` is registered to Amazon and carries no special purpose,
+/// so an address out of it is public address space by this tree's one reading of that question
+/// (`service_com_amazonaws_ec2_amazonec2::state::cidr_block_is_public`), and its host part is
+/// neither `.0` nor `.255`, which no interface is given. ONE address, because ONE interface is
+/// what every plane this emulator opens is served on: the PORT is what tells those planes apart,
+/// exactly as it does on the loopback address they are bound at.
+pub const IN_VPC_SERVED_ADDRESS: ::std::net::Ipv4Addr = ::std::net::Ipv4Addr::new(3, 0, 0, 7);
+
+/// The IPv6 counterpart of [`IN_VPC_SERVED_ADDRESS`], for an endpoint published at an IPv6
+/// address of that same interface — out of `2600:1f00::/24`, the block this emulator's Amazon
+/// EC2 store hands Amazon-provided IPv6 ranges out of, which is global unicast space.
+pub const IN_VPC_SERVED_ADDRESS_V6: ::std::net::Ipv6Addr =
+    ::std::net::Ipv6Addr::new(0x2600, 0x1f00, 0, 0, 0, 0, 0, 7);
+
+/// The address a host naming the interface this emulator serves its endpoints on resolves to
+/// for a client INSIDE A VPC, and `None` for every other host.
+///
+/// The in-VPC half of [`loopback_address_of`]: which hosts name that interface is
+/// [`names_the_loopback_interface`]'s reading, and what one stands for THERE is this one —
+/// the address that interface is reached at from inside a VPC ([`IN_VPC_SERVED_ADDRESS`]),
+/// whichever of its addresses or names the host spells, in the family the host was written in.
+///
+/// THE reading for a resolver answering a query a client sent from inside a VPC, so the VPC's
+/// own Resolver and the resolver of a function attached to a VPC cannot disagree about the
+/// address such a host stands for there.
+#[must_use]
+pub fn in_vpc_served_address_of(host: &str) -> Option<::std::net::IpAddr> {
+    if !names_the_loopback_interface(host) {
+        return None;
+    }
+    Some(match address_literal_of(host) {
+        Some(::std::net::IpAddr::V6(_)) => ::std::net::IpAddr::V6(IN_VPC_SERVED_ADDRESS_V6),
+        _named_or_ipv4 => ::std::net::IpAddr::V4(IN_VPC_SERVED_ADDRESS),
+    })
+}
+
+/// Whether `host` IS the address this emulator's own interface is reached at from inside a VPC
+/// ([`in_vpc_served_address_of`]), in either family — the address a client in a VPC was answered
+/// for one of this emulator's endpoints and then dials.
+#[must_use]
+pub fn names_the_in_vpc_served_address(host: &str) -> bool {
+    match address_literal_of(host) {
+        Some(::std::net::IpAddr::V4(address)) => address == IN_VPC_SERVED_ADDRESS,
+        Some(::std::net::IpAddr::V6(address)) => address == IN_VPC_SERVED_ADDRESS_V6,
+        None => false,
+    }
+}
+
+/// The ADDRESS `host` spells, for a host that is an address literal rather than a name — read
+/// as written (a bracketed IPv6 literal carrying no port), and then without its userinfo, port
+/// and the trailing dot of a fully qualified form.
+fn address_literal_of(host: &str) -> Option<::std::net::IpAddr> {
+    let host = host.trim();
+    let bare = |literal: &str| {
+        literal
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<::std::net::IpAddr>()
+            .ok()
+    };
+    bare(host).or_else(|| bare(host_only(host).trim_end_matches('.')))
+}
+
 /// The most octets ONE DNS label may hold (RFC 1035).
 pub const MAX_DNS_LABEL_LENGTH: usize = 63;
 
@@ -2256,6 +2333,72 @@ mod tests {
             assert_eq!(
                 answered, *expected,
                 "case {host:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a host naming the interface this emulator serves its endpoints on resolves, for a
+    /// client INSIDE a VPC, to the globally routable address that interface is reached at there
+    /// — never to an address of the loopback interface, which from any VPC is the querying
+    /// client's own machine — and that address is read back as this emulator's own; every other
+    /// host resolves to nothing here.
+    ///
+    /// The rows span what the reading generalises over: the served address itself, another
+    /// address of the same interface, a literal carrying a port and a rooted one, the reserved
+    /// name and names under its zone, an IPv6 literal bracketed and bare (answered in its own
+    /// family), and the hosts outside the class — a routable address and a name of another zone.
+    #[test]
+    fn a_host_of_the_served_interface_resolves_to_a_routable_address_inside_a_vpc() {
+        let v4 = ::std::net::IpAddr::V4(IN_VPC_SERVED_ADDRESS);
+        let v6 = ::std::net::IpAddr::V6(IN_VPC_SERVED_ADDRESS_V6);
+        // (case, the host, the address a client inside a VPC is answered)
+        let rows: &[(&str, &str, Option<::std::net::IpAddr>)] = &[
+            ("the served address itself", "127.0.0.1", Some(v4)),
+            ("another address of the interface", "127.0.0.2", Some(v4)),
+            ("a literal carrying a port", "127.0.0.53:9297", Some(v4)),
+            ("a rooted literal", "127.0.0.9.", Some(v4)),
+            ("the reserved name", "localhost", Some(v4)),
+            ("the reserved name in another case", "LOCALHOST:8443", Some(v4)),
+            ("a name under the reserved zone", "db.localhost", Some(v4)),
+            (
+                "a name a service announced an endpoint under",
+                "a1b2c3.lambda-url.us-west-2.localhost",
+                Some(v4),
+            ),
+            ("a bare IPv6 literal", "::1", Some(v6)),
+            ("a bracketed IPv6 literal with a port", "[::1]:9297", Some(v6)),
+            ("a routable address of another host", "10.0.0.1", None),
+            ("a name of another zone", "rds.us-west-2.amazonaws.com", None),
+            ("no host at all", "", None),
+        ];
+        for (case, host, expected) in rows {
+            let answered = in_vpc_served_address_of(host);
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected {expected:?} for {host:?}, got {answered:?}"
+            );
+            // Every address answered here is read back as this emulator's own, which is what
+            // lets a client that dials what it resolved reach the plane it was answered for.
+            let dialled = answered
+                .map(|address| names_the_in_vpc_served_address(&address.to_string()))
+                .unwrap_or_default();
+            assert_eq!(
+                dialled,
+                expected.is_some(),
+                "case {case:?}: expected the answer to be read back as this emulator's, got \
+                 {answered:?}"
+            );
+        }
+        // The addresses OUTSIDE the class are not read back as this emulator's: a client
+        // dialling one of them is dialling somebody else's host.
+        for (case, host) in [
+            ("the loopback address", "127.0.0.1"),
+            ("the IPv6 loopback address", "[::1]"),
+            ("a routable address of another host", "3.0.0.8"),
+        ] {
+            assert!(
+                !names_the_in_vpc_served_address(host),
+                "case {case:?}: expected {host:?} not to name this emulator's in-VPC address"
             );
         }
     }

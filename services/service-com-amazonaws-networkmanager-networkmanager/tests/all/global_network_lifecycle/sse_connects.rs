@@ -1229,3 +1229,161 @@ async fn the_sse_connect_surface_states_its_own_constraint_refusals() {
     );
     await_available(&emulator, "two regions", &id).await;
 }
+
+/// The sentence this surface states for a member it declares `@required` that the request left
+/// out: fixed text naming the member as the MODEL declares it, with nothing of the request
+/// echoed back.
+fn must_include(member: &str) -> String {
+    format!(
+        "The request must include the {member} parameter. Add the required parameter and retry \
+         the request."
+    )
+}
+
+/// RULE: a failure one of this service's operations answers reports its text in the `Message`
+/// member every error shape this model declares spells it under — whatever layer produced the
+/// body, so a refusal the framework raised before any handler ran carries its sentence there
+/// too, under exactly one member.
+///
+/// The rows span what the rule generalises over: every constraint class this surface states a
+/// sentence of (an id outside its `@pattern`, a Region list below its `@length` minimum, a
+/// required member left out), all three places a faulted member travels (a path label, a query
+/// parameter, a body member), eight operations, and — as the controls — a refusal of another
+/// surface, which carries the clause envelope in that same member, and an error a HANDLER
+/// serialized from the model's own shape, which already carried it.
+#[tokio::test]
+async fn every_modelled_refusal_reports_its_text_in_the_message_member() {
+    let emulator = Emulator::new();
+    // A connect id of the form the model admits: the required-member and page-size refusals
+    // below are raised by the walk ahead of any handler, so no stored connect is needed.
+    let well_formed = "sse-connect-00000000000000999";
+    // (case, method, uri, body, the sentence the refusal must carry)
+    let rows: Vec<(&str, &str, String, Option<Value>, String)> = vec![
+        (
+            "GetSseConnect, a connect id outside the hex alphabet",
+            "GET",
+            "/sse-connects/sse-connect-zzzzzzzzz".to_string(),
+            None,
+            INVALID_SSE_CONNECT_ID.to_string(),
+        ),
+        (
+            "GetSseConnectRoutes without the Region it reads routes in",
+            "POST",
+            format!("/sse-connects/{well_formed}/routes"),
+            Some(json!({})),
+            must_include("RegionName"),
+        ),
+        (
+            "DeleteSseConnectTransitGatewayAttachment, an attachment id outside the alphabet",
+            "DELETE",
+            "/sse-connect-tgw-attachments/sse-connect-tgw-attach-zzzzzzzzzzzzzzzzz".to_string(),
+            None,
+            INVALID_SSE_ATTACHMENT_ID.to_string(),
+        ),
+        (
+            "GetSseConnectTransitGatewayAttachment, an attachment id one digit short",
+            "GET",
+            "/sse-connect-tgw-attachments/sse-connect-tgw-attach-0123456789abcde".to_string(),
+            None,
+            INVALID_SSE_ATTACHMENT_ID.to_string(),
+        ),
+        (
+            "UpdateSseConnect naming fewer Regions than the list admits",
+            "PATCH",
+            format!("/sse-connects/{well_formed}"),
+            Some(json!({ "SseRegions": ["us-west-2"] })),
+            TOO_FEW_SSE_REGIONS.to_string(),
+        ),
+        (
+            "ListSseConnectTransitGatewayAttachments, a connect id in a query parameter",
+            "GET",
+            "/sse-connect-tgw-attachments?sseConnectId=sse-connect-nope".to_string(),
+            None,
+            INVALID_SSE_CONNECT_ID.to_string(),
+        ),
+        (
+            "CreateSseConnect without the Regions it peers in",
+            "POST",
+            "/sse-connects".to_string(),
+            Some(json!({ "SseVendor": "no-regions" })),
+            must_include("SseRegions"),
+        ),
+        (
+            "CreateSseConnect without the provider it connects to",
+            "POST",
+            "/sse-connects".to_string(),
+            Some(json!({ "SseRegions": ["us-west-2", "eu-west-1"] })),
+            must_include("SseVendor"),
+        ),
+        (
+            "CreateSseConnectTransitGatewayAttachment without the connect it attaches to",
+            "POST",
+            "/sse-connect-tgw-attachments".to_string(),
+            Some(json!({
+                "TransitGatewayArn":
+                    "arn:aws:ec2:us-west-2:123456789012:transit-gateway/tgw-0123456789abcdef0",
+            })),
+            must_include("SseConnectId"),
+        ),
+        (
+            "GetSiteToSiteVpnAttachment, a refusal of another surface",
+            "GET",
+            "/site-to-site-vpn-attachments/attachment-b18bd4a".to_string(),
+            None,
+            ATTACHMENT_ENVELOPE.to_string(),
+        ),
+    ];
+
+    for (case, method, uri, body, expected) in &rows {
+        let (status, refused) = emulator.call(method, uri, body.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
+        );
+        assert_eq!(
+            refused["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the sentence {expected:?} in the Message member, got \
+             {refused}"
+        );
+        assert!(
+            refused["message"].is_null(),
+            "case {case:?}: the text must be carried under ONE member, got {refused}"
+        );
+    }
+
+    // The control: an error a HANDLER serialized from the model's own shape already reports its
+    // text in that member, and is answered byte for byte as the model declares it.
+    let (status, missing) = get(&emulator, well_formed).await;
+    assert_eq!(
+        status, 404,
+        "case \"a well-formed id naming no connect\": expected 404, got {status} with {missing}"
+    );
+    assert_eq!(
+        error_code(&missing),
+        "ResourceNotFoundException",
+        "case \"a well-formed id naming no connect\": unexpected error in {missing}"
+    );
+    assert!(
+        missing["Message"].as_str().is_some_and(|text| !text.is_empty())
+            && missing["message"].is_null(),
+        "case \"a well-formed id naming no connect\": the sentence belongs in Message alone, got \
+         {missing}"
+    );
+
+    // The other control: the front door answers a caller it has nothing to authorize under a
+    // shape this model declares nowhere, and states its sentence under the LOWERCASE member —
+    // which is part of what tells a client which layer answered, so the rename leaves it alone.
+    let (status, unauthorized) = emulator.get("/network-scopes/not-a-network-scope-id").await;
+    assert_eq!(
+        (status, unauthorized),
+        (401, json!({ "message": "Unauthorized" })),
+        "case \"a call the front door has no resource to authorize\": the door's own answer must \
+         survive unchanged"
+    );
+}

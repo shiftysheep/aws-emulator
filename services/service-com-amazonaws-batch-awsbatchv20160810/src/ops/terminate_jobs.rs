@@ -17,6 +17,11 @@
 //! ([`crate::state::limits::MAX_BULK_JOBS`]) is refused whole, with the modelled
 //! `ClientException` (HTTP 400): nothing in it is processed.
 //!
+//! The report is per ELEMENT of `jobs`: "Batch reports the result for each job individually
+//! in the response", so the two lists together carry exactly as many entries as the request
+//! sent and an id the request repeats is reported once per occurrence, while the WORK stays
+//! per job ([`crate::state::BulkJobEntries`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -199,9 +204,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // list rather than as a termination the caller may believe was accepted
         // ([`batch::split_bulk_job_entries`]).
         let entries = batch::split_bulk_job_entries(&input.jobs);
-        // "A list of the job IDs whose termination request was accepted": the entries this
-        // call addresses, each named once however often the request repeats it.
-        let successful = entries.addressable;
         // The store's lock lives in THIS block and no longer, so nothing holds it while
         // the state changes below are published (that call reaches another service
         // in-process).
@@ -210,7 +212,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Materialise what the clock owed BEFORE terminating, so each job is judged on
             // the status it has at `now`, exactly as the singular operation judges it.
             state.materialize_due(now);
-            for job in &successful {
+            // The REPORT is per request element; the WORK is per job, so a repeated id is
+            // terminated once, exactly as one call per job would terminate it.
+            for job in entries.distinct_addressable() {
                 // "Jobs that can't be found are treated as successfully processed", so the
                 // answer is the same whether or not the store held the job: what differs
                 // is only whether anything changed.
@@ -225,9 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(TerminateJobsOutput {
-            successful,
-            // "One for each job that couldn't be terminated": the entries this call would
-            // not address, reported under their own code and sentence.
+            // "Batch reports the result for each job individually in the response": the
+            // lists mirror the request ELEMENT BY ELEMENT, so an id the request repeats is
+            // reported once per occurrence and a caller can reconcile the response against
+            // its own request by position or by count.
+            successful: entries.addressable,
+            // "One for each job that couldn't be terminated": the elements this call would
+            // not address, reported under their own code and sentence — one entry per
+            // element, as `successful` is.
             errors: entries
                 .refused
                 .into_iter()

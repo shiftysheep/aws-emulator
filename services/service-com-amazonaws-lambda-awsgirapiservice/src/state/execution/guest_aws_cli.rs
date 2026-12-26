@@ -326,7 +326,7 @@ impl SandboxAwsCli {
                 let contents = files
                     .read_bytes(path)
                     .ok_or_else(|| format!("The user-provided path {path} does not exist."))?;
-                self.put(destination, &contents, region)?;
+                self.put(destination, &contents, region, Some(path))?;
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
@@ -343,7 +343,7 @@ impl SandboxAwsCli {
                 let contents = standard_input.ok_or_else(|| {
                     "The command was given no standard input to upload.".to_string()
                 })?;
-                self.put(destination, contents.as_bytes(), region)?;
+                self.put(destination, contents.as_bytes(), region, None)?;
                 Ok(None)
             }
             // A download TO it answers the object's own text, which the caller writes onto that
@@ -451,7 +451,7 @@ impl SandboxAwsCli {
                 let contents = files
                     .read_bytes(&path)
                     .ok_or_else(|| format!("The user-provided path {path} does not exist."))?;
-                self.put(&target, &contents, region)?;
+                self.put(&target, &contents, region, Some(&path))?;
                 Ok(format!("upload: {path} to {}", cli::object_shown(&target)))
             }
             (SyncEnd::Prefix { .. }, SyncEnd::Local(_)) => {
@@ -572,13 +572,31 @@ impl SandboxAwsCli {
     }
 
     /// Write `contents` as the object at `address`, up to the same bound.
-    fn put(&self, address: &ObjectAddress, contents: &[u8], region: &str) -> Result<(), String> {
+    ///
+    /// `carrying` is the name of the FILE those bytes came from, which is what the object's
+    /// media type is guessed from ([`::service_common::aws_s3_cli::put_object_write`]); `None`
+    /// for an upload from the command's own standard input, which names no file.
+    fn put(
+        &self,
+        address: &ObjectAddress,
+        contents: &[u8],
+        region: &str,
+        carrying: Option<&str>,
+    ) -> Result<(), String> {
         self.admits("PutObject", address, region)?;
         let client = self.client(region)?;
         let address = address.clone();
         let contents = contents.to_vec();
+        let carrying = carrying.map(str::to_string);
         self.made(async move {
-            cli::put_object_write(&client, &address, &contents, MAX_TRANSFERRED_BYTES).await
+            cli::put_object_write(
+                &client,
+                &address,
+                &contents,
+                MAX_TRANSFERRED_BYTES,
+                carrying.as_deref(),
+            )
+            .await
         })
     }
 

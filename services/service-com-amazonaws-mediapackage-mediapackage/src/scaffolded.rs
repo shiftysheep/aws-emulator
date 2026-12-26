@@ -464,7 +464,8 @@ impl ServiceError {
             .iter()
             .flat_map(|(key, reasons)| reasons.iter().map(move |reason| format!("{key} {reason}")))
             .collect::<Vec<String>>()
-            .join("; ")    }
+            .join("; ")
+    }
 
     /// The wire error code (the modelled shape's name).
     pub fn code(&self) -> &'static str {
@@ -672,6 +673,257 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Service(_) => None,
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reasons, ServiceError, SERVICE_ERROR_SCHEMA};
+    use aws_smithy_schema_server::ServerProtocol;
+    use serde_json::{json, Value};
+
+    /// The page-size bound this service enforces and states in the requirement a refused
+    /// `maxResults` failed (`crate::state::MIN_PAGE_SIZE`..=`MAX_PAGE_SIZE`, read off the
+    /// parameter `MaxResults` binds as `@httpQuery("maxResults")`).
+    const PAGE_SIZE_BOUND: (usize, usize) = (1, 50);
+
+    /// The requirement every refused page size states, with the enforced bound in it.
+    fn page_size_requirement() -> String {
+        let (low, high) = PAGE_SIZE_BOUND;
+        format!("must be an integer between {low} and {high}")
+    }
+
+    /// The error the page-size gate raises for a listing whose query string carries
+    /// `query`, which must be a value outside the bound.
+    fn refused_page_size(query: &str) -> ServiceError {
+        crate::state::page_size_violation(query)
+            .unwrap_or_else(|| panic!("the query {query:?} must be refused as a page size"))
+    }
+
+    /// The body this service answers `error` with: its HTTP status, the code it names in
+    /// `x-amzn-errortype`, and the parsed JSON — serialized by the very protocol the
+    /// service serves every modelled answer through.
+    fn answered(error: &ServiceError) -> (u16, String, Value) {
+        let service =
+            crate::EmulatedService::new(std::sync::Arc::new(engine::InMemoryEngine::new()));
+        let response = service
+            .serialize_error(error, &SERVICE_ERROR_SCHEMA, error.code(), error.status())
+            .expect("this service's error envelope serializes");
+        let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .unwrap_or_default()
+            .to_string();
+        let body: Value = response
+            .body()
+            .bytes()
+            .map(|bytes| serde_json::from_slice(bytes).expect("the envelope is JSON"))
+            .unwrap_or(Value::Null);
+        (status, error_type, body)
+    }
+
+    /// One refusal and the whole envelope it must answer with.
+    struct Row {
+        /// What this row is, for the assertion messages.
+        case: &'static str,
+        /// The refusal, built by the helper the service raises it through.
+        error: ServiceError,
+        /// The modelled status and wire code it carries.
+        status: u16,
+        code: &'static str,
+        /// The `errors` object the body must carry, VALUE TYPES included —
+        /// `Value::Null` for a refusal the service words as one sentence of its own,
+        /// which reports no key at all.
+        errors: Value,
+        /// The sentence `message` must state.
+        message: String,
+    }
+
+    /// THE RULE: an `errors` entry is written in the form its refusing step states it in —
+    /// the bare requirement STRING for a value the request validator refused in a QUERY
+    /// PARAMETER, and the LIST of reasons for a resource type or a member of the request
+    /// BODY — and `message` states the same keys and reasons either way.
+    ///
+    /// Every helper the service raises a refusal through is a row, so neither form can be
+    /// collapsed into the other: a client decoding a page-size refusal reads the
+    /// requirement as the reason string the service documents, and a client decoding a
+    /// member or resource refusal reads a list it can hold several reasons in.
+    #[test]
+    fn an_errors_entry_is_written_in_the_form_its_step_states() {
+        let requirement = page_size_requirement();
+        let (low, high) = PAGE_SIZE_BOUND;
+        let rows = vec![
+            // Every rejected page size — below the bound, above it, not a number at all,
+            // and the parameter sent with an empty value — fails the one requirement, and
+            // states it as a bare string under the parameter's own name.
+            Row {
+                case: "a page size below the enforced bound",
+                error: refused_page_size(&format!("maxResults={}", low - 1)),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "maxResults": requirement.clone() }),
+                message: format!("maxResults {requirement}"),
+            },
+            Row {
+                case: "a page size above the enforced bound",
+                error: refused_page_size(&format!("maxResults={}", high + 1)),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "maxResults": requirement.clone() }),
+                message: format!("maxResults {requirement}"),
+            },
+            Row {
+                case: "a page size the modelled range admits but the service does not",
+                error: refused_page_size("maxResults=1000"),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "maxResults": requirement.clone() }),
+                message: format!("maxResults {requirement}"),
+            },
+            Row {
+                case: "a page size that is not a number",
+                error: refused_page_size("maxResults=abc"),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "maxResults": requirement.clone() }),
+                message: format!("maxResults {requirement}"),
+            },
+            Row {
+                case: "a page size sent with no value",
+                error: refused_page_size("maxResults="),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "maxResults": requirement.clone() }),
+                message: format!("maxResults {requirement}"),
+            },
+            // A member of the request BODY: the list form, which is what a client reading
+            // the entry as the reasons for its key decodes.
+            Row {
+                case: "a required body member the request left out",
+                error: crate::state::member_invalid("id", "is required"),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "id": ["is required"] }),
+                message: "id is required".to_string(),
+            },
+            Row {
+                case: "a body member this operation does not accept",
+                error: crate::state::member_not_permitted("channelId"),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "channelId": ["is not permitted"] }),
+                message: "channelId is not permitted".to_string(),
+            },
+            Row {
+                case: "a body member the service needs and the request did not supply",
+                error: crate::state::member_not_specified("cmafPackage.hlsManifests"),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "cmafPackage.hlsManifests": ["must be specified"] }),
+                message: "cmafPackage.hlsManifests must be specified".to_string(),
+            },
+            Row {
+                case: "a body member naming a resource that cannot be resolved",
+                error: crate::state::member_not_found("channelId"),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "channelId": ["not found"] }),
+                message: "channelId not found".to_string(),
+            },
+            // A decision about a RESOURCE: the same list form, under the resource type.
+            Row {
+                case: "a resource addressed by an id this service does not hold",
+                error: crate::state::resource_not_found("channel", "live-channel"),
+                status: 404,
+                code: "NotFoundException",
+                errors: json!({ "channel": ["with id=live-channel not found"] }),
+                message: "channel with id=live-channel not found".to_string(),
+            },
+            Row {
+                case: "a delete blocked by the children still attached",
+                error: crate::state::has_attached_children("channel", "OriginEndpoint", 2),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({
+                    "channel": ["cannot be deleted because 2 OriginEndpoints are attached to it"],
+                }),
+                message: "channel cannot be deleted because 2 OriginEndpoints are attached to it"
+                    .to_string(),
+            },
+            Row {
+                case: "a store that has reached its entry cap",
+                error: crate::state::resource_limit_reached("channel", 1000),
+                status: 429,
+                code: "TooManyRequestsException",
+                errors: json!({ "channel": ["limit of 1000 for this account has been reached"] }),
+                message: "channel limit of 1000 for this account has been reached".to_string(),
+            },
+            // The list form is what lets one key carry SEVERAL reasons, which the bare
+            // requirement cannot: both are stated, in the order the entry holds them.
+            Row {
+                case: "two reasons reported for one key",
+                error: ServiceError::new(
+                    super::UNPROCESSABLE_ENTITY_CODE,
+                    super::UNPROCESSABLE_ENTITY_STATUS,
+                    "channel",
+                    Reasons::new(vec!["is first".to_string(), "is second".to_string()]),
+                ),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: json!({ "channel": ["is first", "is second"] }),
+                message: "channel is first; channel is second".to_string(),
+            },
+            // A refusal the service words as its OWN sentence reports no key, so the body
+            // carries `message` alone rather than an empty object.
+            Row {
+                case: "a pagination token this service did not issue",
+                error: crate::state::invalid_page_token(),
+                status: 422,
+                code: "UnprocessableEntityException",
+                errors: Value::Null,
+                message: crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string(),
+            },
+        ];
+
+        for row in &rows {
+            let case = row.case;
+            let (status, error_type, body) = answered(&row.error);
+            assert_eq!(
+                status, row.status,
+                "case {case:?}: expected status {}, got {status} {body:?}",
+                row.status
+            );
+            assert_eq!(
+                error_type, row.code,
+                "case {case:?}: expected x-amzn-errortype {:?}, got {error_type:?}",
+                row.code
+            );
+            let answered_code = body
+                .get("__type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .rsplit(['#', ':'])
+                .next()
+                .unwrap_or_default();
+            assert_eq!(
+                answered_code, row.code,
+                "case {case:?}: expected __type {:?}, got {body:?}",
+                row.code
+            );
+            let errors = body.get("errors").cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                errors, row.errors,
+                "case {case:?}: expected errors {}, got {body:?}",
+                row.errors
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(row.message.as_str()),
+                "case {case:?}: expected message {:?}, got {body:?}",
+                row.message
+            );
         }
     }
 }

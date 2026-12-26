@@ -56,9 +56,9 @@ const REGION: &str = "us-west-2";
 /// `PutEventsRequestEntryList`'s modelled `@length` maximum, written out here rather than
 /// imported so a wrong constant in the implementation cannot make a row pass.
 ///
-/// `pub(crate)` with the harness below it: the sibling suite for the OTHER axes of this arm
-/// ([`crate::events_rule_state_arm_on_a_started_emulator`]) drives the same started binary the
-/// same way, so it reads this bound and that harness rather than keeping a second copy.
+/// `pub(crate)` with the harness below it: the harness is written for sharing — the suites of
+/// this arm that drive the same started binary the same way read this bound and that harness
+/// rather than keeping a second copy of either.
 pub(crate) const MAX_ENTRIES: usize = 10;
 
 /// The `DetailType` every entry below carries, and the service principal a delivery to a

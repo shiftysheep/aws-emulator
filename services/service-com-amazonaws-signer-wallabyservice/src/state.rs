@@ -2422,9 +2422,15 @@ fn certificate_hash_length_violations(
 /// framework's boundary walk before any handler of the route runs, so it preempts
 /// every rule a handler takes. The endpoint whose own copy of the model carries
 /// the constraint has that walk take it; this endpoint's copy carries neither of
-/// these two, so both are taken HERE, at that same point — before anything the
-/// handler decides — and one request is refused for the same member at either
-/// endpoint of the route.
+/// these two, so both are taken at that same point — and one request is refused
+/// for the same member at either endpoint of the route.
+///
+/// This is the refusal of a request whose OTHER published constraints that walk
+/// admitted, which the handler states before anything it decides. A request that
+/// violates one of these BESIDE a constraint this copy of the model carries never
+/// reaches a handler at all, so its clauses are stated beside the walk's own, at
+/// the boundary ([`crate::service`] and
+/// [`omitted_published_constraint_violations`]); the words are these, either way.
 ///
 /// Stated as ONE refusal: that walk reports every violation of a request in a
 /// single envelope, in the order the model declares the members (`platformId`
@@ -2440,6 +2446,33 @@ pub fn omitted_published_constraint_refusal(
     certificate_hashes_member: &str,
     certificate_hashes: &[String],
 ) -> Option<String> {
+    ::aws_smithy_schema_server::envelope(&omitted_published_constraint_violations(
+        platform_id_member,
+        platform_id,
+        certificate_hashes_member,
+        certificate_hashes,
+    ))
+}
+
+/// The violations of those same two published constraints, before they are put in
+/// an envelope — empty when the request satisfies both.
+///
+/// The clauses of ONE refusal rather than a refusal of their own, because a
+/// published constraint is judged at the request boundary TOGETHER with every
+/// other published constraint of the route: a request that violates one of these
+/// beside one this service's own copy of the model DOES carry is refused for all
+/// of them in the single envelope the boundary walk states, in the order the model
+/// declares the members. The walk refuses a constraint its own copy carries before
+/// any handler of the route runs, so the handler is not where that merge can
+/// happen — [`crate::service`] stands the two sets side by side at the boundary
+/// itself, and [`omitted_published_constraint_refusal`] states these alone for the
+/// request the walk admits.
+pub fn omitted_published_constraint_violations(
+    platform_id_member: &str,
+    platform_id: &str,
+    certificate_hashes_member: &str,
+    certificate_hashes: &[String],
+) -> Vec<::aws_smithy_schema_server::Violation> {
     let mut violations = Vec::new();
     violations.extend(platform_id_pattern_violation(
         platform_id_member,
@@ -2450,7 +2483,7 @@ pub fn omitted_published_constraint_refusal(
         certificate_hashes,
     ));
     violations.truncate(::service_common::validation::MAX_VIOLATIONS);
-    ::aws_smithy_schema_server::envelope(&violations)
+    violations
 }
 
 /// Which `overrides.signingConfiguration` member an override refusal is about.

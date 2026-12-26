@@ -685,14 +685,6 @@ fn locate_trail<'store>(
         })?;
     let record = match located {
         crate::state::TrailForMutation::Found(record) => record,
-        crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
-            return Err(PutInsightSelectorsErrorModeled::InvalidHomeRegionException(
-                InvalidHomeRegionException {
-                    message: Some(crate::state::invalid_home_region_message(region, &addressed)),
-                },
-            )
-            .into())
-        }
         crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
             return Err(PutInsightSelectorsErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {

@@ -760,7 +760,18 @@ const KNOWN_PUBLISHED_SKU_CODES: &[&str] = &[
     "OR-HSZHMMF",
     "OR-HUZEI16",
     "OR-O5R8AD6",
+    "OR-OSG3N6V",
 ];
+
+/// How many hardware configurations the catalog publishes altogether.
+///
+/// The size of the offer is published reference data exactly as the rows are: a client
+/// that pages the catalog, or cross-checks it against a SKU list of its own, finds
+/// every published configuration and no more. It is stated once so that publishing a
+/// configuration whose own code becomes known ([`KNOWN_PUBLISHED_SKU_CODES`]) REPLACES
+/// the stand-in this service chose for that hardware rather than growing the catalog
+/// past the size it offers.
+const PUBLISHED_CONFIGURATIONS: usize = 37;
 
 /// The catalog of orderable hardware configurations this service publishes: one row
 /// per configuration AWS offers, each a single piece of hardware carrying its own
@@ -1163,6 +1174,10 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         capacities: &[("m7i", 2)],
         sku_code: "OR-K9B7MJ3",
     },
+    // The configuration published as OR-OSG3N6V: five whole m7i hosts, the figures
+    // published under that code. It is the multi-rack general-purpose configuration of
+    // this generation, so it is published here rather than beside a configuration of
+    // this service's own choosing carrying the same hardware.
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_2,
@@ -1170,14 +1185,14 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 11.9,
-        weight_lbs: 1418,
-        supported_uplink_gbps: &[10, 100],
+        power_kva: 14.378,
+        weight_lbs: 1527,
+        supported_uplink_gbps: &[10, 40, 100],
         supported_storage: &[SUPPORTED_STORAGE_EBS],
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
-        capacities: &[("m7i", 4)],
-        sku_code: "OR-KD4T2WR",
+        capacities: &[("m7i", 5)],
+        sku_code: "OR-OSG3N6V",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1675,6 +1690,14 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
         }),
         "a rack configuration is published in the rack enclosure, a server in its own \
          form factor, and every one of them is at least one rack unit high"
+    );
+    // The catalog publishes one offer of a fixed size, so a configuration added under a
+    // code that became known takes the place of the stand-in this service chose for that
+    // hardware instead of being published beside it.
+    debug_assert_eq!(
+        CATALOG_ITEMS.len(),
+        PUBLISHED_CONFIGURATIONS,
+        "the catalog publishes exactly the configurations it offers"
     );
     let instance_types = instance_type_specifications();
     // Every configuration publishes the capacity OF one piece of hardware: whole

@@ -178,29 +178,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifier is correct": an identifier no create stored in this Region — and one
         // whose delete has already run its course — is the modelled not-found fault, which is
         // what a caller deleting if-exists and one waiting for a delete to finish both branch
-        // on. The sentence echoes the identifier as the REQUEST spelled it.
+        // on. The sentence is the one every front door of this resource answers the fault with
+        // ([`crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE`]).
         let Some(record) = store.db_cluster_groups.get(&key) else {
             return Err(DeleteDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
                 DBClusterGroupNotFoundFault {
-                    message: Some(crate::state::db_cluster_group_not_found_message(named)),
+                    message: Some(crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());
         };
-        // "You can't delete a DB cluster group that has deletion protection enabled" — a
-        // SETTING of the group the request conflicts with, not a state the group is passing
-        // through: the caller turns it off with `ModifyDBClusterGroup` and calls again, so the
-        // refusal is the Query API's `InvalidParameterCombination` a client treats as
-        // terminal, worded as every delete of this front door words it
-        // ([`crate::state::deletion_protection_refusal_message`]). The modelled
-        // `InvalidDBClusterGroupStateFault` stays for the states a delete really cannot be
-        // taken in.
+        // "You can't delete a DB cluster group that has deletion protection enabled" — the
+        // group's own setting conflicts with the request, and the caller's way out is to turn it
+        // off with `ModifyDBClusterGroup` and call again. It is the modelled
+        // `InvalidDBClusterGroupStateFault` (400, `InvalidDBClusterGroupState`), worded as this
+        // front door words it
+        // ([`crate::state::DELETION_PROTECTED_CLUSTER_GROUP_MESSAGE`]), and it is answered
+        // BEFORE anything is written, so a refused delete leaves the group and its automated
+        // backups exactly as they were.
         if record.deletion_protection {
-            return Err(DeleteDBClusterGroupError::invalid_parameter_combination(
-                crate::state::deletion_protection_refusal_message(
-                    crate::state::DELETION_PROTECTED_CLUSTER_GROUP,
-                ),
-            ));
+            return Err(
+                DeleteDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(
+                            crate::state::DELETION_PROTECTED_CLUSTER_GROUP_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
         // A delete "can't be canceled or reverted after it begins", so a second delete inside
         // the window is the modelled state fault rather than a second acknowledgement. Every
@@ -271,7 +277,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => {
                 return Err(DeleteDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
                     DBClusterGroupNotFoundFault {
-                        message: Some(crate::state::db_cluster_group_not_found_message(named)),
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into())

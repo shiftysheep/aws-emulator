@@ -20,7 +20,7 @@ use ::aws_smithy_schema_server::envelope;
 
 use crate::ops::types::{
     Challenge, ChallengeMetadata, ChallengeMetadataSummary, Connector, ConnectorSummary,
-    MobileDeviceManagement, OpenIdConfiguration, ResourceNotFoundException,
+    MobileDeviceManagement, OpenIdConfiguration, ResourceNotFoundException, ValidationException,
 };
 
 /// The error CHANNEL the resource-tagging endpoints answer through, over the tagging layer's
@@ -137,8 +137,13 @@ pub const NOT_FOUND_CERTIFICATE_AUTHORITY_ARN: &str =
 /// connector reference in.
 pub const NOT_FOUND_CONNECTOR_ARN: &str = NotFoundReference::ConnectorArn.as_str();
 
-/// `ValidationExceptionReason` for a call that names a connector whose status does not
-/// allow it (smithy_query: shape ValidationExceptionReason).
+/// `ValidationExceptionReason` for a call a resource's status does not allow — whether the
+/// call NAMES that resource or merely REFERENCES it, and whether this service or another owns
+/// it. The enum carries members about a referenced private CA as well as about the connector a
+/// call is addressed at (`CA_CERT_VALIDITY_TOO_SHORT`, `INVALID_CA_USAGE_MODE`), so what picks
+/// this value is the KIND of the precondition — a state that does not admit the call — and not
+/// which of the request's resources the state belongs to (smithy_query: shape
+/// ValidationExceptionReason).
 pub const REASON_INVALID_STATE: &str = "INVALID_STATE";
 /// `ValidationExceptionReason` for a call that does not apply to the connector's `Type`.
 pub const REASON_INVALID_CONNECTOR_TYPE: &str = "INVALID_CONNECTOR_TYPE";
@@ -1137,9 +1142,29 @@ fn precondition_message(clause: impl ::std::fmt::Display) -> String {
 /// The one place this service words that refusal, for every operation that has such a
 /// precondition — `CreateConnector` over the private certificate authority it links, and
 /// `CreateChallenge` over the connector it mints a password under — so no two of them can
-/// state one precondition in two sentences.
+/// state one precondition in two sentences. The whole refusal, `Reason` included, is
+/// [`resources_not_active`]; this is its sentence, kept public for the places that need the
+/// wording alone.
 pub fn resources_not_active_message(resource_arn: &str) -> String {
     precondition_message(format_args!("Resource(s) are not active: {resource_arn}"))
+}
+
+/// The WHOLE `ValidationException` a call is refused with when a resource it names, or
+/// references, is not in the state that lets it be used: the sentence above, and the
+/// `ValidationExceptionReason` the model carries for a call a resource's status does not allow
+/// ([`REASON_INVALID_STATE`]).
+///
+/// One precondition is one refusal, so the `Reason` is decided here beside the sentence rather
+/// than in each handler that applies the precondition: `CreateConnector`, over the private
+/// certificate authority it links, and `CreateChallenge`, over the connector it mints a
+/// password under, can no longer answer one condition with two different payloads. Which
+/// resource of the request the status belongs to does not enter into it — the member reports
+/// why the call was refused, not whose state was read.
+pub fn resources_not_active(resource_arn: &str) -> ValidationException {
+    ValidationException {
+        message: resources_not_active_message(resource_arn),
+        reason: Some(REASON_INVALID_STATE.to_string()),
+    }
 }
 
 /// The sentence a call is refused with when the connector it names is of a `ConnectorType`

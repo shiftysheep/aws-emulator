@@ -183,17 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
-        // "Supply it to read a product shared with you by another account." This emulator
-        // presents exactly one account and holds only that account's products, so a
-        // request naming any other account names a product it holds no record of.
-        if input
-            .resource_owner_account_id
-            .as_deref()
-            .is_some_and(|account_id| !crate::state::is_emulator_account(account_id))
-        {
-            return Err(product_not_found().into());
-        }
-
+        // "Supply it to read a product shared with you by another account." WHICH account's
+        // resources a caller may read is authorized by the door in front of this service
+        // (`crate::service::resource_owner_scope`), ahead of every member-level requirement,
+        // so a request that reaches this handler names the one account whose products this
+        // store holds.
+        //
         // A listing is always bounded: the model bounds `maxResults` to 1..100, so the
         // boundary validator has already refused a value outside it; an absent one pages
         // at the service's own default rather than collecting every page into one answer.

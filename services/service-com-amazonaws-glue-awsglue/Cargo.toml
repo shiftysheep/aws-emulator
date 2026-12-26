@@ -165,6 +165,11 @@ aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio",
 # client feature is enabled: the transport is the emulator's own, so no socket is opened and no
 # host is resolved.
 aws-sdk-secretsmanager = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The account's own Amazon EC2 inventory, reached through the same shared engine: the elastic
+# network interfaces a job run or an interactive session holds in its connection's subnet are
+# EC2's resources, so they are written into the inventory `ec2:DescribeNetworkInterfaces` answers
+# from rather than kept a second time here (`state::vpc_interfaces`).
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The AWS CodeCommit client a synchronization of a job FROM source control reads that job's
 # artifacts through: the repository is CodeCommit's resource, so the definition a pull applies
 # is read from that service's own API over the in-process callback into this same emulator
@@ -222,6 +227,13 @@ service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # repository holding its artifacts (`tests/all/job_source_control_pull.rs`): the artifacts that
 # suite commits through that service's own API are the ones the pull reads back.
 service-com-amazonaws-codecommit-codecommit-20150413 = { workspace = true }
+# Amazon EC2, mounted beside Glue on one engine in the suite that asserts the network
+# interfaces a job run and a session hold in their connection's subnet
+# (`tests/all/job_run_connection_interfaces.rs`): those interfaces are EC2's resources, so the
+# suite creates the VPC, the subnet and the security group through its own API and reads the
+# interfaces back from it. The crate itself is a dependency above; this is the client the suite
+# drives it with, over the in-process callback (no network client feature is enabled).
+aws-sdk-ec2 = { version = "1", default-features = false }
 # The CloudFormation client that suite deploys the stack with, over the in-process callback
 # into this same emulator (no network client feature is enabled: the transport is the
 # emulator's own). The Amazon SQS client it reads the delivered envelope with is the one the

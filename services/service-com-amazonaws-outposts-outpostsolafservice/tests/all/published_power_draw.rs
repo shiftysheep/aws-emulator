@@ -48,6 +48,7 @@ const PUBLISHED_POWER_DRAWS: &[(&str, f64)] = &[
     ("OR-H2X6KJ3", 14.162),
     ("OR-HSZHMMF", 14.53),
     ("OR-O5R8AD6", 13.16),
+    ("OR-OSG3N6V", 14.378),
     ("OR-J5QK9WN", 15.6),
 ];
 

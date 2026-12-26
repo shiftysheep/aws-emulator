@@ -11,7 +11,9 @@
 //! then the run's raw data — as one object per result file for the packaging that creates "the
 //! raw data in the output bucket" and as one archive for the packaging that creates "a ZIP file
 //! with the raw data". A group that exports nowhere, and a run whose declared files held
-//! nothing, have nothing written for them. The write is made AS the build's service role, so
+//! nothing, have nothing written for them — so a build producing a run for an exporting group
+//! and a run for a group that exports nowhere writes the exporting group's result file alone.
+//! The write is made AS the build's service role, so
 //! raw data the permissions in force on that role withhold is not written at all: the
 //! `UPLOAD_ARTIFACTS` phase then ends FAILED carrying the object store's own refusal and the
 //! build ends FAILED.
@@ -73,6 +75,10 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
+/// One `reports` section of a buildspec: the group it names, the files of the working tree it
+/// declares for that group, and the `file-format` it declares when it declares one.
+type Section<'a> = (&'a str, &'a [&'a str], Option<&'a str>);
+
 /// A buildspec whose build writes each of `written` and declares the report group `group` to
 /// be read from the files `declared` names, in `file_format` when the row declares one.
 ///
@@ -84,6 +90,12 @@ fn buildspec(
     declared: &[&str],
     file_format: Option<&str>,
 ) -> String {
+    buildspec_declaring(written, &[(group, declared, file_format)])
+}
+
+/// A buildspec whose build writes each of `written` and declares ONE `reports` section per
+/// entry of `sections` — the form a build that produces a run for SEVERAL groups takes.
+fn buildspec_declaring(written: &[(&str, &str)], sections: &[Section<'_>]) -> String {
     let mut commands = String::new();
     for (path, document) in written {
         if let Some((directory, _)) = path.rsplit_once('/') {
@@ -92,16 +104,19 @@ fn buildspec(
         let command = format!("echo '{document}' > {path}").replace('"', "\\\"");
         commands.push_str(&format!("      - \"{command}\"\n"));
     }
-    let listed: String = declared
-        .iter()
-        .map(|pattern| format!("      - \"{pattern}\"\n"))
-        .collect();
-    let format_line = file_format
-        .map(|format| format!("    file-format: {format}\n"))
-        .unwrap_or_default();
+    let mut declarations = String::new();
+    for (group, declared, file_format) in sections {
+        let listed: String = declared
+            .iter()
+            .map(|pattern| format!("      - \"{pattern}\"\n"))
+            .collect();
+        let format_line = file_format
+            .map(|format| format!("    file-format: {format}\n"))
+            .unwrap_or_default();
+        declarations.push_str(&format!("  \"{group}\":\n    files:\n{listed}{format_line}"));
+    }
     format!(
-        "version: 0.2\nphases:\n  build:\n    commands:\n{commands}reports:\n  \"{group}\":\n    \
-         files:\n{listed}{format_line}"
+        "version: 0.2\nphases:\n  build:\n    commands:\n{commands}reports:\n{declarations}"
     )
 }
 
@@ -127,16 +142,21 @@ async fn create_group(
         .to_string()
 }
 
-/// The identifier of the ONE run `build` minted: the part of the report's ARN after the group
-/// it belongs to, which is what the key its raw data is exported under carries.
-fn report_id(case: &str, build: &Value) -> String {
-    let arn = build["reportArns"][0]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: the build must mint a run, got {build}"));
+/// The identifier the report ARN `arn` carries: the part after the group it belongs to, which
+/// is what the key the run's raw data is exported under carries.
+fn run_id(case: &str, arn: &str) -> String {
     arn.rsplit_once(':')
         .unwrap_or_else(|| panic!("case {case:?}: a report ARN carries its run's id, got {arn:?}"))
         .1
         .to_string()
+}
+
+/// The identifier of the ONE run `build` minted.
+fn report_id(case: &str, build: &Value) -> String {
+    let arn = build["reportArns"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the build must mint a run, got {build}"));
+    run_id(case, arn)
 }
 
 /// The body of the object `key` of `bucket`, as text — `None` when the store serves no such
@@ -231,6 +251,45 @@ fn rows() -> Vec<Row> {
             declared: vec!["unit.xml"],
             file_format: None,
             exported: vec![("team/raw", "unit.xml")],
+            contents: Some(TEST_DOCUMENT),
+        },
+        Row {
+            // The packaging named EXPLICITLY, beside the rows above that leave it out and so
+            // take it as the default: "NONE: CodeBuild creates the raw data in the output
+            // bucket" (`S3ReportExportConfig$packaging`), so the raw data is the result file
+            // itself rather than an archive of it.
+            case: "a group naming the packaging that creates the raw data itself",
+            report_type: TYPE_TEST,
+            export_config: json!({
+                "exportConfigType": "S3",
+                "s3Destination": {
+                    "bucket": BUCKET_PLACEHOLDER,
+                    "path": "raw",
+                    "packaging": "NONE",
+                    "encryptionDisabled": true,
+                },
+            }),
+            written: vec![("unit.xml", TEST_DOCUMENT)],
+            declared: vec!["unit.xml"],
+            file_format: None,
+            exported: vec![("raw", "unit.xml")],
+            contents: Some(TEST_DOCUMENT),
+        },
+        Row {
+            case: "a group naming that packaging and no path to export under",
+            report_type: TYPE_TEST,
+            export_config: json!({
+                "exportConfigType": "S3",
+                "s3Destination": {
+                    "bucket": BUCKET_PLACEHOLDER,
+                    "packaging": "NONE",
+                    "encryptionDisabled": true,
+                },
+            }),
+            written: vec![("results/junit.xml", TEST_DOCUMENT)],
+            declared: vec!["results/junit.xml"],
+            file_format: Some("JUNITXML"),
+            exported: vec![("", "results/junit.xml")],
             contents: Some(TEST_DOCUMENT),
         },
         Row {
@@ -704,4 +763,140 @@ async fn the_next_build_exports_once_its_role_may_write_the_groups_path() {
         Some(2),
         "case {case:?}: expected the group to list both runs, got {listed}"
     );
+}
+
+/// The identifier of the run `build` minted for the group `group`, out of the several runs one
+/// build whose buildspec declares several groups mints.
+fn run_of_group(case: &str, build: &Value, group: &str) -> String {
+    let needle = format!(":report/{group}:");
+    let arn = build["reportArns"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|arn| arn.as_str().map(str::to_string))
+        .find(|arn| arn.contains(&needle))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a run of {group:?} among the build's, got {build}")
+        });
+    run_id(case, &arn)
+}
+
+/// RULE: WHICH group a run belongs to decides whether its raw data is exported — one build that
+/// produces a run for a group exporting to a bucket and a run for a group exporting nowhere
+/// writes the exporting group's result file there and nothing of the other, both runs being
+/// produced and readable either way.
+#[tokio::test]
+async fn only_the_group_configured_to_export_has_its_raw_data_written() {
+    let router = emulator();
+    let case = "one build producing a run for an exporting group and one for a group that \
+                exports nowhere";
+    let bucket = "codebuild-report-export-pair";
+    create_bucket(case, &router, bucket).await;
+    let role = role_stating(
+        &router,
+        "codebuild-report-export-pair-role",
+        json!([
+            {"Effect": "Allow", "Action": LOG_ACTIONS, "Resource": "*"},
+            {"Effect": "Allow", "Action": PUT_OBJECT, "Resource": format!("arn:aws:s3:::{bucket}/*")},
+        ]),
+    )
+    .await;
+
+    let exporting = "report-export-pair-s3";
+    let exporting_arn = create_group(
+        &router,
+        case,
+        exporting,
+        TYPE_TEST,
+        json!({
+            "exportConfigType": "S3",
+            "s3Destination": {
+                "bucket": bucket,
+                "path": "raw",
+                "packaging": "NONE",
+                "encryptionDisabled": true,
+            },
+        }),
+    )
+    .await;
+    let withholding = "report-export-pair-kept";
+    let withholding_arn = create_group(
+        &router,
+        case,
+        withholding,
+        TYPE_TEST,
+        json!({"exportConfigType": "NO_EXPORT"}),
+    )
+    .await;
+
+    // Each section declares a file of its own, so the object the bucket holds names WHICH
+    // group's raw data arrived there.
+    let project = "report-export-pair-proj";
+    codebuild(
+        &router,
+        case,
+        "CreateProject",
+        &project_body(
+            project,
+            &role,
+            &buildspec_declaring(
+                &[
+                    ("exported.xml", TEST_DOCUMENT),
+                    ("withheld.xml", TEST_DOCUMENT),
+                ],
+                &[
+                    (&exporting_arn, &["exported.xml"], Some("JUNITXML")),
+                    (&withholding_arn, &["withheld.xml"], Some("JUNITXML")),
+                ],
+            ),
+            json!({}),
+        ),
+    )
+    .await;
+
+    let build = settled_build(&router, case, project).await;
+    assert_eq!(
+        build["buildStatus"],
+        json!("SUCCEEDED"),
+        "case {case:?}: every command exited zero and the role may write, got {build}"
+    );
+    let minted = build["reportArns"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        minted.len(),
+        2,
+        "case {case:?}: expected one run per declared group, got {build}"
+    );
+
+    let run = run_of_group(case, &build, exporting);
+    let key = format!("raw/{exporting}/{TYPE_TEST}/{exporting}-{run}/{exporting}-raw/exported.xml");
+    let held = keys_held(case, &router, bucket).await;
+    assert_eq!(
+        held,
+        vec![key.clone()],
+        "case {case:?}: expected the exporting group's file {key} alone, got {held:?}"
+    );
+    let text = object_text(&router, bucket, &key).await;
+    assert_eq!(
+        text.as_deref(),
+        Some(TEST_DOCUMENT),
+        "case {case:?}: expected {key} to hold the document the build wrote, got {text:?}"
+    );
+
+    // Both runs were produced: only the raw data of the group that exports nowhere stays out
+    // of the bucket.
+    let read = codebuild(&router, case, "BatchGetReports", &json!({"reportArns": minted})).await;
+    let reports = read["reports"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        reports.len(),
+        2,
+        "case {case:?}: expected both runs to be readable, got {read}"
+    );
+    for report in &reports {
+        assert_eq!(
+            report["status"],
+            json!("SUCCEEDED"),
+            "case {case:?}: expected each run to have been read from its own file, got {report}"
+        );
+    }
 }

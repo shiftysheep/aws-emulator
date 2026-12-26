@@ -285,9 +285,9 @@ async fn the_sentence_a_refused_value_reads_follows_where_the_request_carried_it
             withheld: vec![long_topic.clone(), "topicsToExclude".to_string()],
         },
         Refused {
-            case: "ListClusters: maxResults above the modelled maximum",
+            case: "ListNodes: maxResults above the modelled maximum",
             method: "GET",
-            uri: "/v1/clusters?maxResults=101".to_string(),
+            uri: format!("/v1/clusters/{}/nodes?maxResults=101", pct(&cluster)),
             body: None,
             expected: PARAMETERS_NOT_VALID,
             withheld: vec!["101".to_string(), "maxResults".to_string()],

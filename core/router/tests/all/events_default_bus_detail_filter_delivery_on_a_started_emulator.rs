@@ -12,13 +12,13 @@
 //!
 //! Who holds that matcher now:
 //! `services/service-com-amazonaws-eventbridge-awsevents/tests/all/nested_content_matcher_queue_delivery.rs`,
-//! which pins it in process, and the started-binary suites of the same arm that remain beside
-//! this file, [`crate::events_custom_bus_delivery_for_a_long_polling_consumer`] and
-//! [`crate::events_rule_state_arm_on_a_started_emulator`], which drive a custom bus.
+//! which pins it in process, and the started-binary suite of the same arm that remains beside
+//! this file, [`crate::events_custom_bus_delivery_for_a_long_polling_consumer`], which drives a
+//! custom bus.
 //!
 //! What is knowingly given up: the DEFAULT bus leg of that arm on the started binary. The bus
 //! itself is the same resource in both, the started configuration of the delivery stays covered
-//! by the two suites named above, and the emulator is still built, booted and served on every
+//! by the suite named above, and the emulator is still built, booted and served on every
 //! submit by the merge gate's own boot-and-serve check.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the

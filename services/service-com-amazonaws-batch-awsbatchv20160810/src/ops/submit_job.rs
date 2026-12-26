@@ -39,9 +39,8 @@
 //!
 //! Parts of the surface this slice does NOT implement answer 501 rather than accept a
 //! request they would then answer wrongly: `nodeOverrides` (a multi-node parent whose
-//! children nothing would create), and
-//! `ecsPropertiesOverride`/`eksPropertiesOverride` or a job definition whose body is
-//! `ecsProperties`/`eksProperties` (their detail projection is not built here).
+//! children nothing would create), and `ecsPropertiesOverride` (the merge of a submit's task
+//! overrides into the definition's task is not built here).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -353,12 +352,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             };
+            // `SubmitJob` "submits an Batch job from a job definition", whichever of the bodies
+            // a registration accepts the stored revision carries — a single container, a
+            // multi-node range, an Amazon EKS pod or an Amazon ECS task — so a definition this
+            // service itself registered is submittable here. A revision carrying NONE of them
+            // describes no work at all and could only have been stored by a slice of
+            // `RegisterJobDefinition` this one does not model.
             if definition.container_properties.is_none()
                 && definition.node_properties.is_none()
                 && definition.eks_properties.is_none()
+                && definition.ecs_properties.is_none()
             {
                 return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "SubmitJob against an ecsProperties job definition",
+                    "SubmitJob against a job definition with no body",
                 ));
             }
 
@@ -549,6 +555,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     definition.eks_properties.as_ref(),
                     input.eks_properties_override.as_ref(),
                 ),
+                // And the Amazon ECS task it runs as, for a definition whose body is one: the
+                // revision's own `ecsProperties`, which is what `DescribeJobs` reports for the
+                // job (`state::described_ecs_properties`) and what it reserves capacity for
+                // (`state::ecs_task_resource_requirements`).
+                ecs_properties: definition.ecs_properties.clone(),
                 retry_strategy: input.retry_strategy.or(definition.retry_strategy),
                 timeout: input.timeout.or(definition.timeout),
                 depends_on: input.depends_on,

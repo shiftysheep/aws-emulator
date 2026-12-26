@@ -70,6 +70,18 @@ pub fn not_authorized_message(
         vpc_region,
         &format!("{VPC_ARN_RESOURCE_KIND}/{vpc_id}"),
     );
+    not_authorized_for_resource(caller_arn, operation, &resource)
+}
+
+/// The one sentence this service refuses a caller that may not reach the resource a request
+/// named with, whichever resource that is: the principal that signed the request, the action
+/// it performs under this service's own IAM prefix, and the ARN of what it addressed.
+///
+/// The ONE wording of that refusal, so the sentence cannot drift between the refusals built
+/// over it — the association a caller is not authorized to make ([`not_authorized_message`])
+/// and the read of a hosted zone an Amazon Web Services service owns
+/// ([`super::endpoint_service_zones::service_owned_zone_denial`]).
+pub fn not_authorized_for_resource(caller_arn: &str, operation: &str, resource: &str) -> String {
     format!(
         "User: {caller_arn} is not authorized to perform: {ACTION_PREFIX}:{operation} on \
          resource: {resource}"

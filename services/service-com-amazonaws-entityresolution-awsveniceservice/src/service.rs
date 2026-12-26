@@ -98,11 +98,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     batch_delete_unique_id: crate::ops::batch_delete_unique_id::BatchDeleteUniqueId<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             batch_delete_unique_id:
@@ -141,13 +141,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        let schema = <crate::ops::batch_delete_unique_id::BatchDeleteUniqueId<Eng> as Operation>::INPUT_SCHEMA;
+        let schema = <crate::ops::batch_delete_unique_id::BatchDeleteUniqueId<
+            ::engine::InMemoryEngine,
+        > as Operation>::INPUT_SCHEMA;
         service_common::addresses_modeled_http_route(req, schema)
             .then_some(&self.batch_delete_unique_id as &dyn ErasedOperation)
     }
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

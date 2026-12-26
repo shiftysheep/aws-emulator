@@ -914,33 +914,38 @@ fn parent_of(name: &str) -> Option<&str> {
 }
 
 /// The answer for a query about a host this emulator SERVES one of its own endpoints at: the
-/// address that host resolves to, and `None` for every other name.
+/// address that host is reached at INSIDE THIS VPC, and `None` for every other name.
 ///
 /// What a control plane of this emulator publishes for a resource of its own is the `host[:port]`
 /// of a listener this process answers at, and that host is the LOOPBACK interface of the machine
 /// it runs on rather than a name of AWS's own naming — so a client handed such an endpoint
 /// resolves a host naming that interface, and a resolver that answered nothing for it would leave
-/// an address this process really answers at unreachable by name. Which hosts those are and what
-/// each resolves to is the tree's one reading of that interface
-/// (`service_common::data_plane_addressing::loopback_address_of`, which answers an address
-/// literal with the address it names and every other spelling with the address this emulator
-/// serves on), shared with the name service of an execution environment, so two resolvers of
-/// this emulator cannot disagree about what such a host stands for.
+/// an address this process really answers at unreachable by name. Which hosts those are is the
+/// tree's one reading of that interface, and what one stands for FOR A CLIENT OF THIS VPC is its
+/// in-VPC half (`service_common::data_plane_addressing::in_vpc_served_address_of`): the globally
+/// routable address that interface is reached at from inside a VPC. A loopback address is, from
+/// any VPC, the querying client's OWN machine and reaches nothing of this emulator, so it is
+/// never what this resolver answers — which is also the class a client in a VPC reads off a name
+/// AWS serves publicly, and what the register of this emulator's planes resolves back to the
+/// listener the endpoint was published on
+/// (`service_common::dialable_data_planes::DialablePlanes::dialable`), so a client that dials
+/// what it was answered reaches the plane.
 ///
 /// The answer carries no record for a type such a host holds none of — an endpoint of this
-/// emulator stands at an IPv4 address and nothing else — rather than reporting a name that is not
+/// emulator stands at one address and nothing else — rather than reporting a name that is not
 /// there. NOT authoritative: this resolver holds no zone of those hosts, and what it answers for
 /// one is what a recursion for it comes to in this process.
 fn served_endpoint_answer(asked: &str, record_type: &str) -> Option<Answer> {
-    let address = ::service_common::data_plane_addressing::loopback_address_of(asked)?;
+    let address = ::service_common::data_plane_addressing::in_vpc_served_address_of(asked)?;
+    let kind = if address.is_ipv4() { TYPE_A } else { TYPE_AAAA };
     Some(Answer {
         code: ResponseCode::NoError,
         authoritative: false,
-        records: if record_type == TYPE_A {
+        records: if record_type == kind {
             vec![AnsweredRecord {
                 name: asked.to_string(),
                 ttl: DEFAULT_TTL,
-                record_type: TYPE_A.to_string(),
+                record_type: kind.to_string(),
                 value: address.to_string(),
             }]
         } else {
@@ -1797,8 +1802,8 @@ mod tests {
     /// RULE: a chain is FOLLOWED past the zone that holds it — a `CNAME` whose canonical name the
     /// zone does not hold is answered with the alias and then with what the canonical name
     /// resolves to — and a canonical name that is an ENDPOINT this emulator published resolves to
-    /// the address that endpoint is served at. A canonical name nothing published resolves to
-    /// nothing, which leaves the chain as the zone answered it.
+    /// the address that endpoint is reached at inside this VPC. A canonical name nothing published
+    /// resolves to nothing, which leaves the chain as the zone answered it.
     ///
     /// The rows span what the rule generalises over: the forms a published endpoint takes (the
     /// `host:port` of a listener, the name announced beside it) and a value nothing of this
@@ -1811,6 +1816,10 @@ mod tests {
         let announced = "d-a1b2c3d4e5.execute-api.us-east-1.localhost";
         published.publish("127.0.0.1:41234", "execute-api");
         published.publish(announced, "execute-api");
+        // The address this emulator's own interface is reached at from inside a VPC, which is
+        // what a client of the VPC is answered for an endpoint served on that interface.
+        let reached =
+            ::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string();
         let link_local = Ipv4Addr::from(VPC_RESOLVER_LINK_LOCAL_OCTETS).to_string();
         /// One row: what the caller's record points at, and the records the answer carries.
         struct Row {
@@ -1826,7 +1835,7 @@ mod tests {
                 target: "127.0.0.1:41234".to_string(),
                 records: vec![
                     (TYPE_CNAME, "127.0.0.1:41234".to_string()),
-                    (TYPE_A, "127.0.0.1".to_string()),
+                    (TYPE_A, reached.clone()),
                 ],
             },
             Row {
@@ -1834,7 +1843,7 @@ mod tests {
                 target: announced.to_string(),
                 records: vec![
                     (TYPE_CNAME, announced.to_string()),
-                    (TYPE_A, "127.0.0.1".to_string()),
+                    (TYPE_A, reached.clone()),
                 ],
             },
             Row {
@@ -2040,20 +2049,22 @@ mod tests {
     }
 
     /// RULE: a host this emulator serves one of its own endpoints at resolves, through this
-    /// resolver too, to the address that host stands for — never to a server failure.
+    /// resolver too, to the address that host is reached at FROM INSIDE THIS VPC — a globally
+    /// routable address, never a loopback one, which from any VPC is the querying client's own
+    /// machine — and never to a server failure.
     ///
     /// The rows span what the rule generalises over: the loopback address written as a literal
-    /// and another address of the same interface, each answering the address it names; the name
-    /// the `localhost` zone reserves for that interface and a name under it, each answering the
-    /// address this emulator serves on; a type such a host holds no record of; and the
-    /// addresses and names OUTSIDE the class, which stay what they were — a public address
-    /// nothing of this process answers at, and an ordinary public name.
+    /// and another address of the same interface, the name the `localhost` zone reserves for that
+    /// interface and a name under it, and a name a service announced an endpoint under, each
+    /// answering the address that interface is reached at inside the VPC; a type such a host
+    /// holds no record of; and the addresses and names OUTSIDE the class, which stay what they
+    /// were — a public address nothing of this process answers at, and an ordinary public name.
     #[test]
     fn a_host_this_emulator_serves_its_endpoints_at_resolves_to_that_address() {
         let view = view();
         let link_local = Ipv4Addr::from(VPC_RESOLVER_LINK_LOCAL_OCTETS).to_string();
-        let served =
-            ::service_common::data_plane_addressing::SERVED_LOOPBACK_ADDRESS.to_string();
+        let reached =
+            ::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string();
         // (case, the name asked for, the type, the response code, the values answered)
         let rows: &[(&str, &str, &str, ResponseCode, &[&str])] = &[
             (
@@ -2061,28 +2072,35 @@ mod tests {
                 "127.0.0.1",
                 TYPE_A,
                 ResponseCode::NoError,
-                &[served.as_str()],
+                &[reached.as_str()],
             ),
             (
                 "another address of the same interface",
                 "127.0.0.2",
                 TYPE_A,
                 ResponseCode::NoError,
-                &["127.0.0.2"],
+                &[reached.as_str()],
             ),
             (
                 "the name the standard reserves for that interface",
                 "localhost",
                 TYPE_A,
                 ResponseCode::NoError,
-                &[served.as_str()],
+                &[reached.as_str()],
             ),
             (
                 "a name under that zone",
                 "endpoint.localhost",
                 TYPE_A,
                 ResponseCode::NoError,
-                &[served.as_str()],
+                &[reached.as_str()],
+            ),
+            (
+                "a name a service announced an endpoint under",
+                "a1b2c3d4.lambda-url.us-east-1.localhost",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[reached.as_str()],
             ),
             (
                 "a type such a host holds no record of",
@@ -2129,6 +2147,122 @@ mod tests {
                 "case {case:?}: expected the values {values:?}, got {answer:?}"
             );
         }
+    }
+
+    /// RULE: every address this resolver answers a client INSIDE the VPC with for a name outside
+    /// the VPC's own zones is one that client can route to — globally routable unicast address
+    /// space — and never an address of the machine this emulator runs on, which from any VPC is
+    /// the querying client's own interface and reaches nothing of this emulator.
+    ///
+    /// The class itself is asked of the tree's one reading of that question
+    /// (`service_com_amazonaws_ec2_amazonec2::state::cidr_block_is_public`, over the blocks the
+    /// IANA Special-Purpose Address Registries mark as not globally reachable), so this pins the
+    /// CLASS rather than this module's opinion of it — and the reading is checked against an
+    /// address of each reserved class, so a row passing it is saying something.
+    ///
+    /// The rows span what the rule generalises over: the spellings of the interface this emulator
+    /// serves its endpoints on (an address literal, another address of that interface, the name
+    /// the standard reserves for it, a name under its zone, and a name a service announced an
+    /// endpoint under), and an endpoint a service of this emulator PUBLISHED, reached both
+    /// directly and through a `CNAME` of the VPC's own zone.
+    #[test]
+    fn every_address_answered_inside_the_vpc_is_one_the_client_can_route_to() {
+        let engine = ::engine::InMemoryEngine::new();
+        let published = ::service_common::published_data_planes::PublishedPlanes::of(&engine)
+            .expect("the engine vends the register of published endpoints");
+        let announced = "d-a1b2c3d4e5.execute-api.us-east-1.localhost";
+        published.publish("127.0.0.1:41234", "execute-api");
+        published.publish(announced, "execute-api");
+        let link_local = Ipv4Addr::from(VPC_RESOLVER_LINK_LOCAL_OCTETS).to_string();
+        // (case, the name asked for, whether it is reached through the zone's own CNAME)
+        let rows: &[(&str, &str, bool)] = &[
+            ("the served address written as a literal", "127.0.0.1", false),
+            ("another address of the same interface", "127.0.0.2", false),
+            (
+                "the name the standard reserves for that interface",
+                "localhost",
+                false,
+            ),
+            ("a name under that zone", "endpoint.localhost", false),
+            (
+                "a name a service announced an endpoint under",
+                "a1b2c3d4.lambda-url.us-east-1.localhost",
+                false,
+            ),
+            ("an endpoint this emulator published", announced, false),
+            (
+                "an endpoint reached through a CNAME of the VPC's own zone",
+                announced,
+                true,
+            ),
+        ];
+        for (case, name, through_a_chain) in rows {
+            let (view, asked) = if *through_a_chain {
+                (view_over(&engine, name), "front.example.internal")
+            } else {
+                let mut view = view();
+                view.stores = StoredVpcDns::of(&engine);
+                (view, *name)
+            };
+            let answered = view.answer(&link_local, asked, TYPE_A, PROTOCOL_UDP);
+            let Resolution::Answered(answer) = answered else {
+                panic!("case {case:?}: expected an answer, got {answered:?}");
+            };
+            assert_eq!(
+                answer.code,
+                ResponseCode::NoError,
+                "case {case:?}: expected NOERROR, got {answer:?}"
+            );
+            let addresses: Vec<&AnsweredRecord> = answer
+                .records
+                .iter()
+                .filter(|record| record.record_type == TYPE_A)
+                .collect();
+            assert!(
+                !addresses.is_empty(),
+                "case {case:?}: expected an address record, got {answer:?}"
+            );
+            for record in addresses {
+                let address: IpAddr = record.value.parse().unwrap_or_else(|_| {
+                    panic!("case {case:?}: expected an address, got {record:?}")
+                });
+                assert!(
+                    !address.is_loopback(),
+                    "case {case:?}: expected no address of the client's own machine, got \
+                     {address:?}"
+                );
+                assert!(
+                    routable_from_a_vpc(address),
+                    "case {case:?}: expected a globally routable address, got {address:?}"
+                );
+            }
+        }
+        // The reading the rows are judged by tells public address space from the classes no
+        // client in a VPC can route to, so a row passing it is saying something.
+        for (case, written) in [
+            ("the loopback address", "127.0.0.1"),
+            ("private use", "10.4.1.9"),
+            ("the shared address space", "100.64.0.1"),
+            ("link-local", "169.254.169.253"),
+            ("a documentation block", "203.0.113.7"),
+            ("the reserved space", "240.0.0.1"),
+        ] {
+            let address: IpAddr = written.parse().expect("the row is an address");
+            assert!(
+                !routable_from_a_vpc(address),
+                "case {case:?}: expected {written:?} to be outside globally routable space"
+            );
+        }
+    }
+
+    /// Whether `address` is GLOBALLY ROUTABLE unicast space, asked of the tree's one reading of
+    /// that question over the one address as its own block — the way every suite of this tree
+    /// that asserts the public class of an address asks it.
+    fn routable_from_a_vpc(address: IpAddr) -> bool {
+        let prefix_length = if address.is_ipv4() { 32 } else { 128 };
+        ::service_com_amazonaws_ec2_amazonec2::state::cidr_block_is_public(&format!(
+            "{address}/{prefix_length}"
+        ))
     }
 
     /// RULE: a value that is no DOMAIN NAME is a query this resolver has no answer for, whatever

@@ -28,9 +28,10 @@
 //! dimensions each able to fail: the path's own authority serves the manifest; the SAME path
 //! addressed to the registry host of ANOTHER Region of the same account — which holds no such
 //! repository — is refused as that API's own `NAME_UNKNOWN`; and the pull presenting no `docker
-//! login` credential at all is refused `UNAUTHORIZED`, because that plane authorises itself
-//! rather than by SigV4. The pull is dispatched at the router, with the authority the path names
-//! as its `Host`: what is under test is that this emulator ANSWERS that address for that image —
+//! login` credential at all is refused in ECR's own plain words, because that plane authorises
+//! itself rather than by SigV4. The pull is dispatched at the router, with the authority the path
+//! names as its `Host`: what is under test is that this emulator ANSWERS that address for that
+//! image —
 //! resolving the name through the machine's own resolver is out of scope here, as it is for every
 //! address this emulator publishes.
 //!
@@ -69,8 +70,10 @@ const FOREIGN_REGION: &str = "eu-central-1";
 /// not hold, and the status it is answered with.
 const NAME_UNKNOWN: (u16, &str) = (404, "NAME_UNKNOWN");
 
-/// Its entry for a request presenting no credential this registry honours.
-const UNAUTHORIZED: (u16, &str) = (401, "UNAUTHORIZED");
+/// The body ECR refuses a `/v2` request presenting no `docker login` credential with, and the
+/// status it carries: a plain sentence rather than the registry API's error document, which is
+/// what that plane answers a request it was presented nothing to authorise with.
+const NOT_AUTHORIZED: (u16, &str) = (401, "Not Authorized\n");
 
 /// The `docker login` credential this registry issues for `region`, as a client presents it: the
 /// token IS the base64 of `AWS:<password>` "for private registry authentication using `docker
@@ -356,8 +359,8 @@ async fn a_deployed_image_path_is_pulled_back_at_the_registry_it_names() {
         // `GetAuthorizationToken` minted, so a pull presenting none reaches no repository.
         let anonymous = registry_get(&emulator, authority, &path, None).await;
         assert_eq!(
-            (anonymous.status, anonymous.code.as_str()),
-            UNAUTHORIZED,
+            (anonymous.status, anonymous.body.as_str()),
+            NOT_AUTHORIZED,
             "case {case:?}: expected {path:?} to reach no repository without a credential, got \
              {} with {:?}",
             anonymous.status,

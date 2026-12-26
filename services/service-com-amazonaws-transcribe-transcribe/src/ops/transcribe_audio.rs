@@ -14,29 +14,32 @@
 //! containers that library does not read ([`signature_format`]). Together they answer
 //! what `TranscribeAudioMetadata` reports "as detected by Amazon Transcribe": the
 //! `MediaFormat`, the `MediaSampleRateHertz`, the `NumberOfChannels` and how long the
-//! audio is. The WORDS come from the audio's own samples, read exactly as a job of this
-//! service reads them ([`crate::state::speech_in_media`]), so one file transcribes alike
-//! whichever path is asked.
+//! audio is. The WORDS come from the audio ITSELF, read exactly as a job of this service
+//! reads them ([`crate::state::speech_in_media`]) — out of the samples that carry them, and
+//! out of the container's own metadata for a stream whose encoding keeps no samples to
+//! carry them — so one file transcribes alike whichever path is asked.
 //!
 //! WHAT IS NOT INVENTED. No word that the audio did not carry: the result holds the
-//! speech recovered from the samples and nothing else, with every member of a result
+//! speech recovered from the media and nothing else, with every member of a result
 //! present, exactly as the document a finished job serves does
 //! ([`crate::state::transcript_document`]) — so audio this service can recover no speech
 //! from answers an EMPTY transcript rather than an invented one. A member only decoding
-//! the audio could fill is left absent rather than guessed. The LAYERS over that word
-//! stream are the ones the request asked for, read the way a batch job reads them: the
-//! speakers the audio's own speech names, where `ShowSpeakerLabels` asked for the
-//! partitioning ([`crate::state::SpeakerPartition`]), and the personally identifiable
-//! information taken out of the redacted results, where `ContentRedaction` asked for it
-//! ([`crate::state::PiiRedaction`]).
+//! the audio could fill is left absent rather than guessed. What a transcript ADDS to that
+//! word stream is its punctuation, which a transcript is written with ([`results_of`]).
+//! The LAYERS over the stream are the ones the request asked for, read the way a batch job
+//! reads them: the speakers the audio's own speech names, where `ShowSpeakerLabels` asked
+//! for the partitioning ([`crate::state::SpeakerPartition`]), and the personally
+//! identifiable information taken out of the redacted results, where `ContentRedaction`
+//! asked for it ([`crate::state::PiiRedaction`]).
 //!
 //! WHAT IS REFUSED, AND WITH WHICH CODE. `BadRequestException$Reason` is "A code that
 //! identifies why the audio in your request was rejected. Currently, `TranscribeAudio`
 //! returns this field, and only for problems with your audio. It isn't returned for
 //! other validation errors" (`smithy_query(query="doc", shape="BadRequestException",
 //! member="Reason")`) — which is why that member is filled here and nowhere else in this
-//! service, and why each audio refusal carries the sentence that doc gives for its own
-//! code ([`reason_message`]).
+//! service. The code says which class of audio problem it is; the MESSAGE beside it is the
+//! sentence this service words that class with, which is not a restatement of the doc of
+//! the code ([`reason_message`]).
 //!
 //! A request carrying `OutputConfiguration` is answered with the location this service
 //! WROTE the transcript at — the document is stored at that very address in this
@@ -937,39 +940,58 @@ struct AudioRefusal {
 }
 
 impl AudioRefusal {
-    /// The refusal for `reason`, worded as the model documents that code.
+    /// The refusal for `reason`, worded as this service words that class
+    /// ([`reason_message`]).
     fn of(reason: &'static str) -> Self {
         Self {
             reason,
-            message: reason_message(reason).to_string(),
+            message: reason_message(reason),
         }
     }
 }
 
-/// What each `BadRequestExceptionReason` code MEANS, verbatim from the member's own
-/// documentation (`smithy_query(query="doc", shape="BadRequestException",
-/// member="Reason")`). Entirely FIXED text: no value a caller sent appears in a refusal.
-fn reason_message(reason: &str) -> &'static str {
-    if reason == REASON_AUDIO_TOO_LONG {
-        return "The audio is longer than the maximum duration of 1 hour.";
-    }
+/// The MESSAGE a refusal carrying `reason` states.
+///
+/// A `BadRequestException$Reason` value's own documentation says what the CODE means; it is
+/// not the sentence Amazon Transcribe answers with, so a class whose sentence is known is
+/// worded as the service words it:
+///
+/// * an address that resolves to no object is the one condition this operation raises
+///   `mediaDownloadFailed` for ([`read_media`]), and every member of this service that
+///   names an object is refused with one sentence about an absent object
+///   ([`crate::state::URI_NAMES_NO_OBJECT`]);
+/// * audio under the published floor is refused with the sentence this service states for
+///   that class, carrying the floor it is judged against ([`MIN_AUDIO_SECONDS`]) rather
+///   than a figure written twice.
+///
+/// A class nothing evidences a sentence for keeps the prose the model documents the code
+/// with, which is the only wording there is grounds for. Entirely FIXED text either way
+/// apart from the published limit: no value a caller sent appears in a refusal.
+fn reason_message(reason: &str) -> String {
     if reason == REASON_AUDIO_TOO_SHORT {
-        return "The audio is shorter than 0.5 seconds.";
-    }
-    if reason == REASON_AUDIO_FILE_TOO_LARGE {
-        return "The audio is larger than the maximum size.";
-    }
-    if reason == REASON_UNSUPPORTED_AUDIO_FORMAT {
-        return "The media format isn't supported.";
-    }
-    if reason == REASON_UNSUPPORTED_CHANNEL_COUNT {
-        return "You enabled ChannelIdentification and the audio has more than two channels.";
+        return format!(
+            "Your audio is too short to transcribe. Provide audio at least \
+             {MIN_AUDIO_SECONDS} seconds long and try your request again."
+        );
     }
     if reason == REASON_MEDIA_DOWNLOAD_FAILED {
-        return "Amazon Transcribe couldn't download the audio at your MediaFileUri.";
+        return crate::state::URI_NAMES_NO_OBJECT.to_string();
+    }
+    if reason == REASON_AUDIO_TOO_LONG {
+        return "The audio is longer than the maximum duration of 1 hour.".to_string();
+    }
+    if reason == REASON_AUDIO_FILE_TOO_LARGE {
+        return "The audio is larger than the maximum size.".to_string();
+    }
+    if reason == REASON_UNSUPPORTED_AUDIO_FORMAT {
+        return "The media format isn't supported.".to_string();
+    }
+    if reason == REASON_UNSUPPORTED_CHANNEL_COUNT {
+        return "You enabled ChannelIdentification and the audio has more than two channels."
+            .to_string();
     }
     // The remaining code, and where a reason this service does not raise falls.
-    "Amazon Transcribe couldn't decode the audio."
+    "Amazon Transcribe couldn't decode the audio.".to_string()
 }
 
 /// The first thing wrong with the audio in hand, or `None` for audio this operation
@@ -1284,10 +1306,23 @@ fn unsupported_redaction_language_message() -> String {
 ///
 /// `TranscribeAudioResults$Transcript` is "The full text of your transcript" and `$Items`
 /// "The words and punctuation in your transcript": both are the speech the audio carried
-/// ([`crate::state::speech_in_media`]), one item per word with the stretch of audio it is
-/// spoken over, so audio carrying no speech this service could read answers the empty text
-/// and an empty item list — never an invented word. Present rather than absent, so a
-/// client that walks the items finds a list it can read to its end.
+/// ([`crate::state::speech_in_media`]), so audio carrying no speech this service could read
+/// answers the empty text and an empty item list — never an invented word. Present rather
+/// than absent, so a client that walks the items finds a list it can read to its end.
+///
+/// AN ITEM IS "A word or punctuation mark" (`smithy_query(query="doc", shape="SyncItem")`),
+/// which is why the items are not the words alone:
+///
+/// * a WORD is one item carrying its `Content` and the stretch of audio it is spoken over,
+///   "The time, in seconds from the start of your audio, when this item starts" and ends;
+/// * the END OF AN UTTERANCE — a stretch of speech the audio bounds, which is what the
+///   recovered speech is divided into — is the end of a sentence, and a transcript marks
+///   one with a full stop. That item carries no times: no stretch of audio is spoken for a
+///   punctuation mark, so there is none to report ([`SENTENCE_PUNCTUATION`]).
+///
+/// `Transcript` is the same reading as text: the words of each utterance separated by
+/// single spaces with its punctuation attached to the word it follows, which is how a
+/// transcript is written.
 ///
 /// Two LAYERS over that word stream are reported where the request asked for them, exactly
 /// as the batch families report them in their transcript documents: the SPEAKER each word
@@ -1303,15 +1338,16 @@ fn results_of(
     redaction: Option<&crate::state::PiiRedaction>,
 ) -> TranscribeAudioResults {
     let mut items = Vec::new();
-    let mut transcript: Vec<String> = Vec::new();
+    let mut sentences: Vec<String> = Vec::new();
     for (index, utterance) in speech.iter().enumerate() {
         let speaker = partition.and_then(|partition| partition.label_of(index));
+        let mut spoken: Vec<String> = Vec::new();
         for word in &utterance.words {
             let content = match redaction {
                 Some(redaction) => redaction.written(&word.text),
                 None => word.text.clone(),
             };
-            transcript.push(content.clone());
+            spoken.push(content.clone());
             items.push(SyncItem {
                 id: i32::try_from(items.len()).ok(),
                 content: Some(content),
@@ -1324,12 +1360,36 @@ fn results_of(
                 redactions: None,
             });
         }
+        if spoken.is_empty() {
+            continue;
+        }
+        // The sentence this utterance is, closed: the mark belongs to the speaker who
+        // spoke it, and is spoken over no stretch of audio at all.
+        items.push(SyncItem {
+            id: i32::try_from(items.len()).ok(),
+            content: Some(SENTENCE_PUNCTUATION.to_string()),
+            start_time: None,
+            end_time: None,
+            language_code: None,
+            channel_label: None,
+            speaker_label: speaker.map(str::to_string),
+            vocabulary_filter_match: None,
+            redactions: None,
+        });
+        sentences.push(format!("{}{SENTENCE_PUNCTUATION}", spoken.join(" ")));
     }
     TranscribeAudioResults {
-        transcript: Some(transcript.join(" ")),
+        transcript: Some(sentences.join(" ")),
         items: Some(items),
     }
 }
+
+/// The punctuation mark a transcript closes a sentence with.
+///
+/// The speech recovered from the media is divided into UTTERANCES — stretches of speech
+/// the audio itself bounds — and the end of one is the end of what was said, which a
+/// transcript writes as a full stop.
+const SENTENCE_PUNCTUATION: &str = ".";
 
 /// Where a request's `OutputConfiguration` has this service write the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1666,9 +1726,161 @@ mod tests {
         }
     }
 
+    /// One utterance of `words`, spoken a word every 400 ms from `start_ms` — the speech
+    /// of a recording as it reaches this operation.
+    fn utterance(start_ms: u64, words: &[&str]) -> crate::state::SpokenUtterance {
+        crate::state::SpokenUtterance {
+            start_ms,
+            language: None,
+            voice: None,
+            words: words
+                .iter()
+                .enumerate()
+                .map(|(index, text)| crate::state::SpokenWord {
+                    text: (*text).to_string(),
+                    start_ms: start_ms + index as u64 * 400,
+                    end_ms: start_ms + index as u64 * 400 + 350,
+                })
+                .collect(),
+        }
+    }
+
+    /// RULE: the items of a result are the words and the punctuation of the transcript —
+    /// one item per word, carrying the stretch of audio it is spoken over, and one closing
+    /// a sentence at the end of every utterance, carrying no times — and `Transcript` is
+    /// that same reading as text.
+    ///
+    /// The rows differ along what the rule generalises over: how many words the audio
+    /// carries, how many utterances it is divided into, and audio carrying no speech at
+    /// all.
     #[test]
-    fn an_output_location_is_a_key_or_a_prefix_the_call_names_a_file_under() {
-        let request_id = "7f7b9f54-0a1e-4c3a-9a1f-2f0d1c5b8e21";
+    fn the_items_are_the_words_of_the_audio_and_the_punctuation_of_the_transcript() {
+        // (case, the utterances of the audio, the transcript they read as)
+        let rows: &[(&str, &[&[&str]], &str)] = &[
+            ("one word", &[&["Please"]], "Please."),
+            (
+                "a dictated sentence, with a figure in it",
+                &[&["Please", "send", "12", "boxes", "today"]],
+                "Please send 12 boxes today.",
+            ),
+            (
+                "two utterances",
+                &[&["Please", "send", "12", "boxes"], &["Thank", "you"]],
+                "Please send 12 boxes. Thank you.",
+            ),
+            ("audio carrying no speech", &[], ""),
+            ("an utterance no word was recovered from", &[&[]], ""),
+        ];
+        for (case, utterances, expected) in rows {
+            let speech: Vec<crate::state::SpokenUtterance> = utterances
+                .iter()
+                .enumerate()
+                .map(|(index, words)| utterance(index as u64 * 3_000, words))
+                .collect();
+            let results = results_of(&speech, None, None);
+            assert_eq!(
+                results.transcript.as_deref(),
+                Some(*expected),
+                "case {case:?}: expected the transcript {expected:?}, got {results:?}"
+            );
+            let items = results
+                .items
+                .as_ref()
+                .unwrap_or_else(|| panic!("case {case:?}: the items are present, got {results:?}"));
+            // One item per spoken word, plus one closing each utterance that carried any.
+            let spoken: usize = utterances.iter().map(|words| words.len()).sum();
+            let sentences = utterances.iter().filter(|words| !words.is_empty()).count();
+            assert_eq!(
+                items.len(),
+                spoken + sentences,
+                "case {case:?}: expected one item a word and one a sentence, got {items:?}"
+            );
+            for (position, item) in items.iter().enumerate() {
+                assert_eq!(
+                    item.id,
+                    i32::try_from(position).ok(),
+                    "case {case:?}: item {position} reports its position, got {item:?}"
+                );
+                let punctuation = item.content.as_deref() == Some(SENTENCE_PUNCTUATION);
+                assert_eq!(
+                    item.start_time.is_some() && item.end_time.is_some(),
+                    !punctuation,
+                    "case {case:?}: item {position} is timed only where a word was spoken \
+                     for it, got {item:?}"
+                );
+                if let (Some(start), Some(end)) = (item.start_time, item.end_time) {
+                    assert!(
+                        end > start,
+                        "case {case:?}: item {position} lasts, got {start} to {end}"
+                    );
+                }
+            }
+            // The last item of a transcript that carries any is the mark closing its last
+            // sentence.
+            if sentences > 0 {
+                let last = items.last().expect("a transcript carrying items");
+                assert_eq!(
+                    last.content.as_deref(),
+                    Some(SENTENCE_PUNCTUATION),
+                    "case {case:?}: the reading ends with its punctuation, got {last:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the message a refusal carries is the sentence this service words that error
+    /// class with, and never a restatement of what the model's documentation says the
+    /// `Reason` code MEANS — while the code itself still names the class.
+    ///
+    /// The rows are the classes whose sentence this service states: an address that
+    /// resolves to no object, worded as every member of this service that names an object
+    /// is, and audio under the published floor, carrying the floor it is judged against.
+    #[test]
+    fn an_audio_refusal_is_worded_as_the_service_words_that_class() {
+        // (case, the code, the sentence the refusal states)
+        let rows: Vec<(&str, &'static str, String)> = vec![
+            (
+                "an address that resolves to no object",
+                REASON_MEDIA_DOWNLOAD_FAILED,
+                crate::state::URI_NAMES_NO_OBJECT.to_string(),
+            ),
+            (
+                "audio under the published floor",
+                REASON_AUDIO_TOO_SHORT,
+                "Your audio is too short to transcribe. Provide audio at least 0.5 seconds \
+                 long and try your request again."
+                    .to_string(),
+            ),
+        ];
+        for (case, reason, expected) in &rows {
+            let refusal = AudioRefusal::of(reason);
+            assert_eq!(
+                refusal.message, *expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+            assert_eq!(
+                refusal.reason, *reason,
+                "case {case:?}: the code still names the class of audio problem, got \
+                 {refusal:?}"
+            );
+            // No value of a request appears in a refusal, and no member of one is named.
+            assert!(
+                !refusal.message.contains("MediaFileUri"),
+                "case {case:?}: the sentence carries no member or value of the request, got \
+                 {refusal:?}"
+            );
+        }
+        // The floor the sentence cites is the floor the audio is judged against, so the two
+        // cannot disagree.
+        assert!(
+            reason_message(REASON_AUDIO_TOO_SHORT).contains(&MIN_AUDIO_SECONDS.to_string()),
+            "the sentence states the floor it is judged against, got {:?}",
+            reason_message(REASON_AUDIO_TOO_SHORT)
+        );
+    }
+
+    #[test]
+    fn an_output_location_is_a_key_or_a_prefix_the_call_names_a_file_under() {        let request_id = "7f7b9f54-0a1e-4c3a-9a1f-2f0d1c5b8e21";
         // (case, the value the request sent, the key the transcript is written at)
         let rows: &[(&str, &str, Option<&str>)] = &[
             (

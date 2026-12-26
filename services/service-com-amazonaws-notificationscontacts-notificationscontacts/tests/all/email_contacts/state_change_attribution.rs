@@ -21,8 +21,16 @@
 //! service that write ([`CreateEmailContact`, `SendActivationCode`,
 //! `ActivateEmailContact`, `TagResource`, `UntagResource`, `DeleteEmailContact`]), the
 //! three reads beside them, how a call ended (a change, a no-op success, a refusal, a
-//! store that is not there), and which identity the request presented — including a
-//! request that presents none.
+//! store that is not there, a value the call could not draw), and which identity the
+//! request presented — including a request that presents none.
+//!
+//! A SERVER error is how the emulator says it could not serve a call, so its record names
+//! that fault rather than the refusal a record carries when a handler named no outcome
+//! ([`a_server_fault_is_attributed_as_a_fault_rather_than_as_a_refusal`],
+//! [`a_code_that_could_not_be_drawn_is_attributed_as_a_server_fault`]). Neither fault is
+//! reachable over the wire — the router mounts this service on the engine its store lives
+//! in, and a served request draws its code from the system's generator — so those rows
+//! drive the handlers directly, with the engine and the code source as their variables.
 //!
 //! This suite is a child module of `tests/all/email_contacts.rs`, the suite that owns
 //! the harness every case drives, so the wire path, the engine and the request builder
@@ -33,7 +41,22 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::activate_email_contact::ActivateEmailContact;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::create_email_contact::CreateEmailContact;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::delete_email_contact::DeleteEmailContact;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::send_activation_code::{
+    ActivationCodeSource, SendActivationCode,
+};
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::tag_resource::TagResource;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::types::{
+    ActivateEmailContactInput, CreateEmailContactInput, DeleteEmailContactInput,
+    SendActivationCodeInput, TagResourceInput, UntagResourceInput,
+};
+use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::untag_resource::UntagResource;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::state::MAX_EMAIL_CONTACTS;
+use smithy_server_runtime::{
+    EmbeddedEmulator, MultiServiceRouter, Operation, OperationContext, Service,
+};
 
 use super::{
     call_signed_for, emulator, emulator_with_notifications, issued_code, label, unknown_arn,
@@ -57,6 +80,8 @@ const REPORTING_AKID: &str = "AKIDAUDITREPORTING";
 const FIRST_IDENTITY_AKID: &str = "AKIDAUDITFIRSTCALLER";
 const SECOND_IDENTITY_AKID: &str = "AKIDAUDITSECONDCALLER";
 const ASSOCIATION_AKID: &str = "AKIDAUDITASSOCIATIONS";
+const SERVER_FAULT_AKID: &str = "AKIDAUDITSERVERFAULTS";
+const CODE_SOURCE_AKID: &str = "AKIDAUDITCODESOURCE";
 
 /// What `::emulator_server::extract_akid` attributes a request that presents no
 /// credential scope to.
@@ -738,6 +763,261 @@ async fn a_delete_records_how_many_associations_it_dropped() {
             akid,
             "deleted",
             associations,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The server faults: a call this emulator could not SERVE.
+// ---------------------------------------------------------------------------
+
+/// An engine that is NOT the one this service's store lives in, so
+/// `state::service_state` answers `None` for it and every handler takes its
+/// store-unavailable exit. The router mounts this service on the engine its store lives
+/// in, so a server fault is reached by handing a handler another engine rather than over
+/// the wire.
+#[derive(Debug)]
+struct StorelessEngine;
+
+/// The request metadata and the service identity a handler driven directly is handed.
+///
+/// A handler reads the request through its context and the store through its own engine,
+/// so the engine is what each fault row below varies; the context is this one.
+struct DirectCall {
+    service: service_com_amazonaws_notificationscontacts_notificationscontacts::EmulatedService<
+        engine::InMemoryEngine,
+    >,
+    router: MultiServiceRouter,
+    parts: http::request::Parts,
+}
+
+impl DirectCall {
+    /// A context for a request presenting `akid`, built the way the framework's dispatch
+    /// builds one.
+    fn new(akid: &str) -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_notificationscontacts_notificationscontacts::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        Self {
+            service:
+                service_com_amazonaws_notificationscontacts_notificationscontacts::EmulatedService::new(
+                    engine,
+                ),
+            router,
+            parts: request_as(akid, "POST", "/emailcontacts", None)
+                .into_parts()
+                .0,
+        }
+    }
+
+    fn ctx(&self) -> OperationContext<'_> {
+        OperationContext::new(
+            &self.parts,
+            self.service.definition().identity(),
+            EmbeddedEmulator::from_router(self.router.clone()),
+        )
+    }
+}
+
+/// The error an answer carries, rendered through `Debug` so one assertion covers every
+/// operation's own error enum, or `None` for a call that was served.
+fn answered_error<T, E: std::fmt::Debug>(answered: Result<T, E>) -> Option<String> {
+    answered.err().map(|error| format!("{error:?}"))
+}
+
+/// `operation`'s own answer when its handler is driven over an engine holding no store.
+async fn store_unavailable_answer(
+    operation: &str,
+    ctx: &OperationContext<'_>,
+) -> Option<String> {
+    let engine = Arc::new(StorelessEngine);
+    let arn = unknown_arn('q');
+    match operation {
+        "CreateEmailContact" => answered_error(
+            CreateEmailContact::new(engine)
+                .handle(
+                    CreateEmailContactInput {
+                        name: "store-unavailable".to_string(),
+                        email_address: "store-unavailable@example.com".to_string(),
+                        tags: None,
+                    },
+                    ctx,
+                )
+                .await,
+        ),
+        "SendActivationCode" => answered_error(
+            SendActivationCode::new(engine)
+                .handle(SendActivationCodeInput { arn }, ctx)
+                .await,
+        ),
+        "ActivateEmailContact" => answered_error(
+            ActivateEmailContact::new(engine)
+                .handle(
+                    ActivateEmailContactInput {
+                        arn,
+                        code: "abc1234".to_string(),
+                    },
+                    ctx,
+                )
+                .await,
+        ),
+        "TagResource" => answered_error(
+            TagResource::new(engine)
+                .handle(
+                    TagResourceInput {
+                        arn,
+                        tags: std::collections::HashMap::from([(
+                            "team".to_string(),
+                            "infra".to_string(),
+                        )]),
+                    },
+                    ctx,
+                )
+                .await,
+        ),
+        "UntagResource" => answered_error(
+            UntagResource::new(engine)
+                .handle(
+                    UntagResourceInput {
+                        arn,
+                        tag_keys: vec!["team".to_string()],
+                    },
+                    ctx,
+                )
+                .await,
+        ),
+        "DeleteEmailContact" => answered_error(
+            DeleteEmailContact::new(engine)
+                .handle(DeleteEmailContactInput { arn }, ctx)
+                .await,
+        ),
+        other => panic!("{other:?} is not a state-changing operation of this service"),
+    }
+}
+
+/// RULE: a state-changing call that ends in a SERVER error is attributed as the emulator
+/// failing to serve it, never as a refusal of the caller's request — the outcome the
+/// record carries names the fault, so a consumer of the audit target cannot read a 500
+/// as something the caller was told no to.
+///
+/// The rows span the operations the rule generalises over: every state-changing call of
+/// this service, each driven over an engine whose store is out of reach.
+#[tokio::test]
+async fn a_server_fault_is_attributed_as_a_fault_rather_than_as_a_refusal() {
+    let capture = audit_capture();
+    let akid = SERVER_FAULT_AKID;
+    let direct = DirectCall::new(akid);
+    let ctx = direct.ctx();
+    let _ = capture.drain_for(akid);
+
+    for operation in [
+        "CreateEmailContact",
+        "SendActivationCode",
+        "ActivateEmailContact",
+        "TagResource",
+        "UntagResource",
+        "DeleteEmailContact",
+    ] {
+        let case = format!("{operation} over a store it could not reach");
+        let answered = store_unavailable_answer(operation, &ctx).await;
+        assert!(
+            answered
+                .as_deref()
+                .is_some_and(|error| error.contains("InternalServerException")),
+            "case {case:?}: expected the modelled InternalServerException, got {answered:?}"
+        );
+        assert_attributed(
+            &capture.drain_for(akid),
+            &case,
+            operation,
+            akid,
+            "unavailable",
+            0,
+        );
+    }
+}
+
+/// A code source that cannot be read, the server fault `SendActivationCode` answers when
+/// the system's random generator is unreadable.
+fn no_code() -> Option<String> {
+    None
+}
+
+/// A code source that answers one — `^[a-z0-9]{7}$`, the form the modelled activation
+/// code takes.
+fn one_code() -> Option<String> {
+    Some("abc1234".to_string())
+}
+
+/// RULE (the same rule, at the other server-error exit of the one handler that has two):
+/// a send whose code could not be drawn is the emulator failing to serve the call, so its
+/// record names that fault rather than the refusal fallback — and it persists nothing,
+/// while the send that did draw a code records the code it issued.
+#[tokio::test]
+async fn a_code_that_could_not_be_drawn_is_attributed_as_a_server_fault() {
+    let capture = audit_capture();
+    let akid = CODE_SOURCE_AKID;
+    let em = emulator();
+    let arn = create_ok_as(&em, akid, "undrawable").await;
+    let direct = DirectCall::new(akid);
+    let ctx = direct.ctx();
+    let _ = capture.drain_for(akid);
+
+    // (case, where the send draws its code from, the outcome recorded, the code persisted)
+    for (case, source, outcome, persisted) in [
+        (
+            "a generator that could not be read",
+            no_code as ActivationCodeSource,
+            "failed",
+            None,
+        ),
+        (
+            "a generator that answered a code",
+            one_code,
+            "code-issued",
+            one_code(),
+        ),
+    ] {
+        let answered = answered_error(
+            SendActivationCode::with_code_source(Arc::clone(&em.engine), source)
+                .handle(
+                    SendActivationCodeInput {
+                        arn: arn.clone(),
+                    },
+                    &ctx,
+                )
+                .await,
+        );
+        assert_eq!(
+            answered.is_some(),
+            persisted.is_none(),
+            "case {case:?}: a send answers the modelled server error exactly when it drew no \
+             code, got {answered:?}"
+        );
+        if let Some(error) = answered.as_deref() {
+            assert!(
+                error.contains("InternalServerException"),
+                "case {case:?}: expected the modelled InternalServerException, got {error:?}"
+            );
+        }
+        assert_attributed(
+            &capture.drain_for(akid),
+            case,
+            "SendActivationCode",
+            akid,
+            outcome,
+            0,
+        );
+        let held = issued_code(&em, &arn);
+        assert_eq!(
+            held, persisted,
+            "case {case:?}: expected the store to hold {persisted:?} for the contact, got \
+             {held:?}"
         );
     }
 }

@@ -175,9 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
-        // The host a client reaches this proxy at, read off the request being served
-        // (`crate::state::announced_dns_host`).
-        let dns_name = crate::state::announced_dns_host(ctx);
+        // The zone the name this proxy publishes is written over
+        // (`crate::state::announced_zone`).
+        let zone = crate::state::announced_zone(ctx);
         let store = state.lock();
 
         let Some(proxy) = store.proxy(&input.proxy_identifier) else {
@@ -188,6 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(proxy.to_get_output(now, &dns_name))
+        Ok(proxy.to_get_output(now, &zone))
     }
 }

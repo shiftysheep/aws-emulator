@@ -850,19 +850,6 @@ pub fn new_rule_id() -> String {
     hex::encode(bytes)
 }
 
-/// The canonical form a collection member enters a [`fingerprint`] in: its entries in
-/// sorted order.
-///
-/// A collection whose STORED form carries no order — a list the handler keys by one of
-/// its members, or a map — is a set as far as an idempotent replay is concerned, so the
-/// incidental order the request happened to list it in must not reach the hash: two
-/// requests whose parameters are equal fingerprint equal, however each listed them.
-pub fn canonical_collection(entries: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut entries: Vec<String> = entries.into_iter().collect();
-    entries.sort();
-    entries
-}
-
 /// Encode ONE value as a self-describing fingerprint part: the value's length in bytes, a
 /// `:`, then the value itself.
 ///
@@ -885,15 +872,46 @@ pub fn fingerprint_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String
     parts.into_iter().map(length_prefixed).collect()
 }
 
-/// Encode a whole COLLECTION member into ONE fingerprint field: its entries in canonical
-/// order ([`canonical_collection`]), each length-prefixed.
+/// Encode a whole COLLECTION member whose stored form carries NO order into ONE
+/// fingerprint field: its entries sorted, each length-prefixed.
+///
+/// A collection whose STORED form carries no order — a list the handler keys by one of
+/// its members, so that the entry a key names is the whole of what is stored, or a map — is
+/// a set as far as an idempotent replay is concerned, so the incidental order the request
+/// happened to list it in must not reach the hash: two requests whose parameters are equal
+/// fingerprint equal, however each listed them.
+///
+/// A member the store keeps as a SEQUENCE is the other case and enters through
+/// [`fingerprint_sequence`]: there the order IS one of the parameters.
 ///
 /// A collection occupies a single field of the fingerprint, so an entry of one collection
 /// can never stand in for an entry of another: two collection members are two parameters,
 /// and a request that leaves one empty and fills the other is not the request that did the
 /// reverse.
 pub fn fingerprint_collection(entries: impl IntoIterator<Item = String>) -> String {
-    let entries = canonical_collection(entries);
+    let mut entries: Vec<String> = entries.into_iter().collect();
+    entries.sort();
+    // Through [`fingerprint_parts`], so the ONE encoding of a run of values lives in one
+    // place: a collection field differs from a structure's parts in what it holds and in
+    // the order it holds it, not in how it is written.
+    fingerprint_parts(entries.iter().map(String::as_str))
+}
+
+/// Encode a whole SEQUENCE member into ONE fingerprint field: its entries in the order the
+/// request gave them, each length-prefixed.
+///
+/// This is the field a member whose STORED form is a sequence takes: a list the handler
+/// stores entry for entry, in the order the request listed it, and that a read reports back
+/// in that order. The order such a member was listed in is therefore part of what the
+/// request asked for and part of what the store would hold, so it belongs in the hash: a
+/// second request under one token that lists the same entries in another order asks for a
+/// rule that differs from the stored one, which is the "repeated with a changed parameter"
+/// an idempotency token refuses — it is not a request whose parameters are equal.
+///
+/// Like [`fingerprint_collection`], the whole member is ONE field, so no entry of it can
+/// stand in for an entry of another collection.
+pub fn fingerprint_sequence(entries: impl IntoIterator<Item = String>) -> String {
+    let entries: Vec<String> = entries.into_iter().collect();
     fingerprint_parts(entries.iter().map(String::as_str))
 }
 
@@ -904,9 +922,11 @@ pub fn fingerprint_collection(entries: impl IntoIterator<Item = String>) -> Stri
 /// The fingerprint is INJECTIVE in the parameters: requests that differ in any parameter
 /// fingerprint differently, because every field enters [`fingerprint_parts`]
 /// length-prefixed, and a field holding a collection or a structure is itself built that
-/// way ([`fingerprint_collection`]). Each collection member folded in here goes through
-/// [`canonical_collection`] first, so the fingerprint is a function of the parameters and
-/// not of the order they were listed in on the wire.
+/// way. Each collection member folded in here enters as the STORED form of that member
+/// determines: a member stored as a sequence through [`fingerprint_sequence`], so the order
+/// it was listed in is one of the parameters, and a member whose stored form carries no
+/// order of its own through [`fingerprint_collection`], so the hash does not depend on the
+/// order such a member happened to be written in.
 pub fn fingerprint(fields: &[String]) -> String {
     sha256_hex(&fingerprint_parts(fields.iter().map(String::as_str)))
 }

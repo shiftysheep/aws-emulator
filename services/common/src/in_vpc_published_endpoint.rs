@@ -11,9 +11,11 @@
 //! record of its OWN pointing at that value, which is what the member is for ("you set up this
 //! association by adding a DNS record that points the custom domain name to this regional domain
 //! name"), so a resolver following that record arrives at the published value and has to answer
-//! the ADDRESSES it stands for. That is the one reading here, and it is the same one Route 53
-//! answers an ALIAS whose target names such an endpoint with
-//! (`service_com_amazonaws_route53_awsdnsv20130401::state::ServedPlanes::served_address`).
+//! the ADDRESSES it stands for. That is the one reading here, for every resolver answering a
+//! query asked INSIDE a VPC; a resolver answering one from the machine this emulator runs on
+//! answers the same endpoint the address it is served at there
+//! (`service_com_amazonaws_route53_awsdnsv20130401::state::ServedPlanes::served_address`), which
+//! is the same interface read from the one vantage that can dial it.
 //!
 //! INSIDE A VPC one more fact decides it. "Indicates whether to associate a private hosted zone
 //! with the specified VPC. The private hosted zone contains a record set for the default public
@@ -28,6 +30,13 @@
 //! ([`crate::data_plane_addressing::partition_service_endpoint_host`]), the very name such an
 //! endpoint intercepts.
 //!
+//! Where the VPC holds no such endpoint, the answer is the address the published endpoint itself is
+//! reached at FROM INSIDE THE VPC ([`served_address`]): an endpoint this emulator serves on the
+//! loopback interface the core binds its listeners on is reached there at the globally routable
+//! address that interface stands at inside a VPC
+//! ([`crate::data_plane_addressing::in_vpc_served_address_of`]), because a loopback address is the
+//! querying client's own machine in every VPC and reaches nothing of this emulator.
+//!
 //! Read at the instant a query is carried, off the registers the publishing services write, so an
 //! endpoint whose listener has closed resolves to nothing again and an interface endpoint that has
 //! just come into service is observed by the next query. Nothing is duplicated and nothing is
@@ -37,7 +46,7 @@
 //! LOCK ORDER: both registers are taken LAST by their own lock order, and this reading holds
 //! neither while it asks the other.
 
-use ::std::net::{IpAddr, Ipv4Addr};
+use ::std::net::IpAddr;
 
 use crate::published_data_planes::PublishedPlanes;
 use crate::vpc_resource_names::{InVpcNameAnswer, VpcResourceNameRegister};
@@ -98,24 +107,35 @@ fn private_endpoint_addresses(
     (!addresses.is_empty()).then_some(addresses)
 }
 
-/// The address the published endpoint `authority` is SERVED at: the address it spells where it is
-/// one, and the loopback interface where it is a name this emulator announces its own endpoints
-/// under — the zone RFC 6761 reserves for the interface the core binds its listeners on
-/// ([`crate::data_plane_addressing::names_the_loopback_interface`]).
+/// The address the published endpoint `authority` is reached at INSIDE A VPC: the address it
+/// spells where that address is one a client of the VPC can route to, and the address this
+/// emulator's own interface is reached at from inside a VPC
+/// ([`crate::data_plane_addressing::in_vpc_served_address_of`]) where the authority names the
+/// LOOPBACK interface the core binds its listeners on — as an address literal of that interface
+/// or as a name this emulator announces its own endpoints under, the zone RFC 6761 reserves for
+/// it ([`crate::data_plane_addressing::names_the_loopback_interface`]).
+///
+/// A loopback address is, from any VPC, the querying client's OWN machine and reaches nothing of
+/// this emulator, so it is never what such a client is answered; the address that interface is
+/// reached at from a VPC is globally routable unicast, which is the class a client in a VPC
+/// reads off a name AWS serves publicly. Nothing is DIALLED here either way: a client inside a
+/// VPC reaches the plane through the register the owning service published it in
+/// ([`crate::dialable_data_planes`], which resolves that address against the listener it was
+/// published on), exactly as it reaches one by the name the service announced.
 ///
 /// `None` for a value that is neither, whose address nothing here knows.
 fn served_address(authority: &str) -> Option<IpAddr> {
+    if let Some(reached) = crate::data_plane_addressing::in_vpc_served_address_of(authority) {
+        return Some(reached);
+    }
     let host = crate::data_plane_addressing::host_only(authority);
     let literal = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(address) = literal.parse::<IpAddr>() {
-        return Some(address);
-    }
-    crate::data_plane_addressing::names_the_loopback_interface(host)
-        .then_some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    literal.parse::<IpAddr>().ok()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
     use std::sync::Arc;
 
     use super::*;
@@ -145,10 +165,13 @@ mod tests {
         }
     }
 
-    /// RULE: a value a service of this emulator published an endpoint at resolves to the address
-    /// that endpoint is served at — and, inside a VPC holding an available interface endpoint
-    /// with private DNS to the service answering there, to that endpoint's own interface
-    /// addresses instead. A value nothing published resolves to nothing at all.
+    /// RULE: a value a service of this emulator published an endpoint at resolves, inside a VPC,
+    /// to the address that endpoint is reached at THERE — the globally routable address this
+    /// emulator's own interface stands at inside a VPC for an endpoint served on that interface,
+    /// and never a loopback address, which from any VPC is the querying client's own machine —
+    /// and, inside a VPC holding an available interface endpoint with private DNS to the service
+    /// answering there, to that endpoint's own interface addresses instead. A value nothing
+    /// published resolves to nothing at all.
     ///
     /// The rows span what the reading generalises over: the forms a published endpoint takes (the
     /// `host:port` of a listener, a bracketed IPv6 authority, the NAME announced beside the
@@ -156,35 +179,41 @@ mod tests {
     /// name, another case), and the values outside the class (an address nothing published,
     /// another port of a published host, a name of somebody else's zone).
     #[test]
-    fn a_published_endpoint_resolves_to_the_address_it_is_served_at() {
+    fn a_published_endpoint_resolves_to_the_address_it_is_reached_at_in_the_vpc() {
         let engine = ::engine::InMemoryEngine::new();
         let published = PublishedPlanes::of(&engine).expect("the engine vends the register");
         let name = "d-a1b2c3d4e5.execute-api.us-east-1.localhost";
         for authority in ["127.0.0.1:41234", "[::1]:41235", name] {
             published.publish(authority, SERVICE);
         }
+        let reached = crate::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string();
+        let reached_v6 = crate::data_plane_addressing::IN_VPC_SERVED_ADDRESS_V6.to_string();
         // (case, the value a record points at, the addresses it resolves to)
         let rows: &[(&str, &str, Option<&[&str]>)] = &[
             (
                 "the address of the listener the endpoint is served on",
                 "127.0.0.1:41234",
-                Some(&["127.0.0.1"]),
+                Some(&[reached.as_str()]),
             ),
             (
                 "the same address as a resolver hands a canonical name",
                 "127.0.0.1:41234.",
-                Some(&["127.0.0.1"]),
+                Some(&[reached.as_str()]),
             ),
-            ("a bracketed IPv6 authority", "[::1]:41235", Some(&["::1"])),
+            (
+                "a bracketed IPv6 authority",
+                "[::1]:41235",
+                Some(&[reached_v6.as_str()]),
+            ),
             (
                 "the name announced beside that address",
                 name,
-                Some(&["127.0.0.1"]),
+                Some(&[reached.as_str()]),
             ),
             (
                 "the same name in another case",
                 "D-A1B2C3D4E5.EXECUTE-API.US-EAST-1.LOCALHOST.",
-                Some(&["127.0.0.1"]),
+                Some(&[reached.as_str()]),
             ),
             ("another port of a published host", "127.0.0.1:41236", None),
             ("an address nothing published", "10.0.1.7:443", None),
@@ -202,6 +231,14 @@ mod tests {
                 reported, wanted,
                 "case {case:?}: expected {wanted:?} for {endpoint:?}, got {reported:?}"
             );
+            // No address a client inside a VPC is answered is one of its own machine's.
+            for address in answered.into_iter().flatten() {
+                assert!(
+                    !address.is_loopback(),
+                    "case {case:?}: expected no loopback address for {endpoint:?}, got \
+                     {address:?}"
+                );
+            }
         }
     }
 
@@ -227,24 +264,26 @@ mod tests {
             }),
         );
         // (case, the VPC the query is asked in, the Region, the addresses answered)
-        let rows: &[(&str, &str, &str, &[Ipv4Addr])] = &[
+        let reached = IpAddr::V4(crate::data_plane_addressing::IN_VPC_SERVED_ADDRESS);
+        let privatised: Vec<IpAddr> = interfaces.iter().copied().map(IpAddr::V4).collect();
+        let rows: &[(&str, &str, &str, &[IpAddr])] = &[
             (
                 "inside the VPC that holds the interface endpoint",
                 VPC,
                 REGION,
-                &interfaces,
+                &privatised,
             ),
             (
                 "inside another VPC of the account",
                 "vpc-0a0a0a",
                 REGION,
-                &[Ipv4Addr::LOCALHOST],
+                &[reached],
             ),
             (
                 "asked for another Region, which that endpoint does not privatise",
                 VPC,
                 "eu-west-3",
-                &[Ipv4Addr::LOCALHOST],
+                &[reached],
             ),
         ];
         for (case, vpc_id, region, expected) in rows {
@@ -255,7 +294,7 @@ mod tests {
                 region,
                 "127.0.0.1:41234",
             );
-            let wanted: Vec<IpAddr> = expected.iter().copied().map(IpAddr::V4).collect();
+            let wanted: Vec<IpAddr> = expected.to_vec();
             assert_eq!(
                 answered,
                 Some(wanted.clone()),

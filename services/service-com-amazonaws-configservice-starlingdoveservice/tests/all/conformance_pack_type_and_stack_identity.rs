@@ -43,8 +43,7 @@ use service_com_amazonaws_configservice_starlingdoveservice::ops::types::{
 };
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
     self, service_state, ConformancePackEntry, CONFORMANCE_PACK_STACK_NAME_PREFIX,
-    CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS, CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
-    CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS,
+    CONFORMANCE_PACK_STATE_CREATE_COMPLETE, CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS,
     CONFORMANCE_PACK_TYPE_CUSTOM, CONFORMANCE_PACK_TYPE_MANAGED,
 };
 
@@ -200,13 +199,10 @@ pub(crate) async fn settled(case: &str, emulator: &Emulator, name: &str) -> Valu
     let give_up_at = Instant::now() + SETTLE_DEADLINE;
     loop {
         let entry = status(case, emulator, name).await;
-        // A deployment is still running while it reports one of the IN_PROGRESS states —
-        // the creation's, or the update's for a pack that was redeployed
-        // (`ConformancePackState`).
+        // A deployment is still running while the pack reports the state a deployment in
+        // flight is in, whichever call requested it (`ConformancePackState`).
         let state = entry["ConformancePackState"].as_str();
-        if state != Some(CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS)
-            && state != Some(CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS)
-        {
+        if state != Some(CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS) {
             return entry;
         }
         assert!(
@@ -401,8 +397,9 @@ async fn a_packs_stack_arn_is_the_cloudformation_stack_it_is_deployed_as() {
         );
         assert_eq!(
             redeployed["ConformancePackState"].as_str(),
-            // The pack was already there, so this deployment UPDATES it.
-            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
+            // The pack was already there, and a redeploy of it keeps reporting the pack's
+            // creation states.
+            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
             "case {case:?}: the redeployment settles, got {redeployed}"
         );
     }
@@ -473,9 +470,6 @@ fn seed_managed_pack(
             input_parameters: Vec::new(),
             deployed_rule_names: Vec::new(),
             failure_reason: None,
-            // The seeded pack stands for one Config deployed: its own creation is the
-            // deployment it reports, and that deployment is over.
-            deployment_updates_the_pack: false,
             last_update_requested_at: deployed_at,
             deployment_completes_at: deployed_at,
             previous_deployment_finished_at: None,

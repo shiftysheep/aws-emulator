@@ -49,6 +49,15 @@ pub(crate) fn declares_the_same_replacing_properties(
     ))
     .all(|property| existing.properties.get(&property) == resource.properties.get(&property));
     same_properties
+        // ...and a property the owning service cannot take back OFF the resource, where this
+        // declaration no longer states it: there is no call that clears it, so the resource the
+        // stack has cannot become the one declared now
+        // ([`template::unclearable_properties`]).
+        && !template::removal_replaces(
+            &resource.resource_type,
+            &existing.properties,
+            &resource.properties,
+        )
         && template::conditionally_replacing_paths(&resource.resource_type)
             .iter()
             .all(|path| {

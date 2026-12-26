@@ -14,13 +14,12 @@
 //! leaves NO channel behind. Where nothing is KNOWN about the role the create is SERVED — an
 //! emulator with no IAM mounted to ask is the complement the last test pins.
 //!
-//! SECOND RULE: the resources the request NAMES are resolved BEFORE the role is, so a create
-//! naming a source stream this account and Region hold nothing for is refused for that missing
-//! resource whatever the role beside it names — a role IAM answered about as unassumable
-//! included — and a role this service cannot assume refuses only a create whose named streams
-//! all resolve, in whatever state they are held. What the request says ON ITS OWN is judged
-//! ahead of both, so a create naming no destination configuration or both of them is refused
-//! for that.
+//! SECOND RULE: the role is resolved BEFORE the resources the request NAMES are, so a create
+//! whose role IAM answered about as unassumable is refused for THAT role whatever the state of
+//! the streams beside it — a source stream this account and Region hold nothing for included —
+//! and a missing source stream refuses only a create whose role this service can assume. What
+//! the request says ON ITS OWN is judged ahead of both, so a create naming no destination
+//! configuration or both of them is refused for that.
 //!
 //! The rows differ along what the rules generalise over: whether this account's IAM holds the
 //! role at all, what its trust policy says (this principal admitted, admitted beside another,
@@ -492,22 +491,34 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
     }
 }
 
-/// The source streams are resolved BEFORE the role is: a create naming a source stream this
-/// account and Region hold nothing for is refused for that MISSING RESOURCE whatever the role
-/// beside it names — one IAM holds nothing under, one whose trust policy admits another service
-/// only, or one IAM holds and trusts — while a create whose named stream IS held is refused for
-/// the role, whichever state that stream is in.
+/// The role is resolved BEFORE the source streams are: a create whose role IAM answered about
+/// as unassumable — one this account's IAM holds nothing under, one whose trust policy admits
+/// another service only — is refused for THAT role whichever state the stream it names is in,
+/// a stream nothing ever created included, while a create whose role this service CAN assume is
+/// refused for the source stream this account and Region hold nothing for.
+///
+/// The rows span both halves at once: the standing of the role (absent from IAM, held and
+/// untrusting, held and trusted) against the state of the source stream (ACTIVE, still inside
+/// the `CREATING` -> `ACTIVE` transition its own create armed, and one nothing ever created).
 #[tokio::test]
-async fn the_source_streams_are_resolved_before_the_role() {
+async fn the_role_is_resolved_before_the_source_streams() {
     let emulator = Emulator::new();
     // Two roles IAM ANSWERED about, differing in WHY the answer refuses: one this account's
     // IAM holds nothing under, and one it holds whose trust policy admits another service only.
+    // The third is one IAM holds and whose trust policy admits this service.
     let absent_role = role_arn_of("channel-role-before-streams");
     let untrusting_role = emulator
         .role(
             "channel-role-untrusting",
             "channel-role-untrusting",
             &trust("Allow", json!(OTHER_PRINCIPAL), json!("sts:AssumeRole")),
+        )
+        .await;
+    let trusted_role = emulator
+        .role(
+            "channel-role-trusted-before-streams",
+            "channel-role-trusted-before-streams",
+            &trusted_by_kinesis(),
         )
         .await;
     // A source stream in each state a create can name one in: ACTIVE, still inside the
@@ -519,88 +530,76 @@ async fn the_source_streams_are_resolved_before_the_role() {
         .creating_stream("channel-role-creating-source", "channel-role-creating-source")
         .await;
     let absent_stream = stream_arn(REGION, "channel-role-no-such-source");
-    let trusted_role = emulator
-        .role(
-            "channel-role-trusted-before-streams",
-            "channel-role-trusted-before-streams",
-            &trusted_by_kinesis(),
-        )
-        .await;
+    let stream_missing = stream_not_found_message(&absent_stream);
 
-    // Every pairing of a stream nothing holds with a role of ANY standing earns the MISSING
-    // RESOURCE refusal, naming that stream: the role is not reached at all.
-    let absent_rows: [(&str, &String); 3] = [
-        ("a stream nothing holds under an absent role", &absent_role),
+    // (case, role, source stream, the error code and sentence the pairing earns). A role IAM
+    // answered about refuses the create whatever the stream beside it is; the stream nothing
+    // holds is reached only under the role this service can assume.
+    let rows: [(&str, &String, &String, &str, &str); 7] = [
         (
-            "a stream nothing holds under an untrusting role",
+            "an absent role over a stream nothing holds",
+            &absent_role,
+            &absent_stream,
+            "ValidationException",
+            UNASSUMABLE_ROLE_SENTENCE,
+        ),
+        (
+            "an untrusting role over a stream nothing holds",
             &untrusting_role,
+            &absent_stream,
+            "ValidationException",
+            UNASSUMABLE_ROLE_SENTENCE,
         ),
         (
-            "a stream nothing holds under a trusted role",
+            "a trusted role over a stream nothing holds",
             &trusted_role,
+            &absent_stream,
+            "ResourceNotFoundException",
+            stream_missing.as_str(),
         ),
-    ];
-    for (index, (case, role)) in absent_rows.into_iter().enumerate() {
-        let name = format!("channel-streams-before-role-{index}");
-        let (status, response) = emulator
-            .call("CreateChannel", &create_body(&name, role, &absent_stream))
-            .await;
-        assert_eq!(
-            (status, error_code(&response).as_str()),
-            (400, "ResourceNotFoundException"),
-            "case {case:?}: expected the missing source stream ahead of the role, got {status} \
-             with body {response}"
-        );
-        assert_eq!(
-            error_message(&response),
-            stream_not_found_message(&absent_stream),
-            "case {case:?}: expected the sentence this service states for a stream nothing \
-             holds, naming that stream, got {}",
-            error_message(&response)
-        );
-        assert!(
-            !emulator.lists_channel(case, &name).await,
-            "case {case:?}: a refused create leaves no channel behind"
-        );
-    }
-
-    // The complement: with a source stream this account and Region DO hold, the role IAM
-    // answered about is what the create is refused for — whichever state that stream is in,
-    // because the role is reached as soon as the stream resolved.
-    let rows: [(&str, &String, &String); 4] = [
-        ("an absent role over an active stream", &absent_role, &active),
+        (
+            "an absent role over an active stream",
+            &absent_role,
+            &active,
+            "ValidationException",
+            UNASSUMABLE_ROLE_SENTENCE,
+        ),
         (
             "an absent role over a creating stream",
             &absent_role,
             &creating,
+            "ValidationException",
+            UNASSUMABLE_ROLE_SENTENCE,
         ),
         (
             "an untrusting role over an active stream",
             &untrusting_role,
             &active,
+            "ValidationException",
+            UNASSUMABLE_ROLE_SENTENCE,
         ),
         (
             "an untrusting role over a creating stream",
             &untrusting_role,
             &creating,
+            "ValidationException",
+            UNASSUMABLE_ROLE_SENTENCE,
         ),
     ];
-    for (index, (case, role, source)) in rows.into_iter().enumerate() {
-        let name = format!("channel-role-over-held-stream-{index}");
+    for (index, (case, role, source, code, says)) in rows.into_iter().enumerate() {
+        let name = format!("channel-role-before-streams-{index}");
         let (status, response) = emulator
             .call("CreateChannel", &create_body(&name, role, source))
             .await;
         assert_eq!(
             (status, error_code(&response).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: expected the role refusal once the source stream resolved, got \
-             {status} with body {response}"
+            (400, code),
+            "case {case:?}: expected {code}, got {status} with body {response}"
         );
         assert_eq!(
             error_message(&response),
-            UNASSUMABLE_ROLE_SENTENCE,
-            "case {case:?}: expected the sentence the service states for a role it cannot \
-             assume, got {}",
+            says,
+            "case {case:?}: expected the sentence the service states for that refusal, got {}",
             error_message(&response)
         );
         assert!(

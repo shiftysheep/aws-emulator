@@ -7,10 +7,10 @@
 //! project report it; a project whose builds are public carries the
 //! `publicProjectAlias` the public build APIs address it by and a private one carries
 //! none; a named `resourceAccessRole` replaces the stored one and an omitted one leaves
-//! it; and a `projectArn` that is not a project ARN, a `resourceAccessRole` that is not
-//! an IAM role ARN, or a visibility outside `ProjectVisibilityType`, is refused as
-//! invalid input while an ARN that resolves no project of this account, region and
-//! partition is refused as a missing resource — in every case persisting nothing.
+//! it; and a `resourceAccessRole` that is not an IAM role ARN, a visibility outside
+//! `ProjectVisibilityType` or a `projectArn` no project could be named by is refused as
+//! invalid input while a `projectArn` that identifies no project of this account, region
+//! and partition is refused as a missing resource — in every case persisting nothing.
 //!
 //! The harness (`call`, `create_project`, `emulator`, `error_type`, `expected_arn`) is
 //! the one `project_build_lifecycle` already drives this service with.
@@ -338,10 +338,12 @@ async fn an_update_touches_only_the_visibility_members_and_last_modified() {
     );
 }
 
-/// RULE: a `projectArn` that is not a CodeBuild project ARN, a `resourceAccessRole`
-/// that is not an IAM role ARN, and a visibility outside `ProjectVisibilityType`, are
-/// refused as invalid input; an ARN that resolves no project of this account, region
-/// and partition is refused as a missing resource; and a refused call persists nothing.
+/// RULE: a `resourceAccessRole` that is not an IAM role ARN, a visibility outside
+/// `ProjectVisibilityType`, and a `projectArn` no project could be NAMED by, are refused as
+/// invalid input; a `projectArn` that could name a project but identifies none of this
+/// account, region and partition — a bare name as much as an ARN — is refused as a missing
+/// resource; and a refused call persists nothing. The line between those two classes is
+/// spanned by `crate::update_project_visibility_project_arn`.
 #[tokio::test]
 async fn a_request_that_names_no_project_or_no_modeled_visibility_is_refused() {
     let router = emulator();
@@ -356,9 +358,12 @@ async fn a_request_that_names_no_project_or_no_modeled_visibility_is_refused() {
             "ResourceNotFoundException",
         ),
         (
+            // The member takes the project's ARN, so a bare name — the held project's own
+            // included — identifies no project: the model puts no form on the member, so the
+            // value is resolved rather than refused for not being an ARN.
             "not an ARN at all",
             json!({"projectArn": "refusal-probe", "projectVisibility": "PUBLIC_READ"}),
-            "InvalidInputException",
+            "ResourceNotFoundException",
         ),
         (
             "an ARN of another service",

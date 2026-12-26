@@ -30,7 +30,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::DEFAULT_STRIP_BASE_PATH;
 
-use crate::api_lifecycle::{as_str, call_in_region, emulator};
+use crate::api_lifecycle::{
+    as_str, call_in_region, emulator_with_rest_apis, routing_rule_target_api,
+};
 
 /// The region every request in this suite is signed for. Deliberately NOT the emulator's
 /// `us-east-1` default, so nothing region-derived can be hardcoded.
@@ -40,8 +42,9 @@ const REGION: &str = "ap-south-1";
 const DOMAIN: &str = "stripped.example.com";
 
 /// The stages the seeded api carries, so an action's target can vary without inventing a
-/// stage.
-const STAGE: &str = "$default";
+/// stage. Both are names the control plane that owns REST APIs admits for a stage of its own
+/// (`a-zA-Z0-9_`), since the api a rule invokes is one of those.
+const STAGE: &str = "live";
 const OTHER_STAGE: &str = "canary";
 
 /// Send one request signed for [`REGION`] and answer `(status, body)`.
@@ -101,7 +104,7 @@ async fn list_routing_rules(emulator: &MultiServiceRouter) -> (u16, Value) {
 /// A fresh emulator holding [`DOMAIN`] and one api carrying both stages. Answers
 /// `(emulator, api_id)`.
 async fn seeded() -> (MultiServiceRouter, String) {
-    let emulator = emulator();
+    let emulator = emulator_with_rest_apis();
     let (status, body) = call(
         &emulator,
         "POST",
@@ -124,31 +127,9 @@ async fn seeded() -> (MultiServiceRouter, String) {
         "seeding domain name {DOMAIN:?}: expected 201 from CreateDomainName, got {status} {body}"
     );
 
-    let (status, body) = call(
-        &emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": "stripped-api", "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding the api: expected 201 from CreateApi, got {status} {body}"
-    );
-    let api_id = as_str(&body, "apiId");
-    for stage_name in [STAGE, OTHER_STAGE] {
-        let (status, stage) = call(
-            &emulator,
-            "POST",
-            &format!("/v2/apis/{api_id}/stages"),
-            Some(json!({ "stageName": stage_name })),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "seeding stage {stage_name:?}: expected 201 from CreateStage, got {status} {stage}"
-        );
-    }
+    // A matched request is routed to a REST api alone, so the api the rows' actions name is
+    // one of the other control plane's, carrying both stages.
+    let api_id = routing_rule_target_api(&emulator, "stripped-api", &[STAGE, OTHER_STAGE]).await;
     (emulator, api_id)
 }
 

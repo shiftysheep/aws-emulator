@@ -264,9 +264,9 @@ fn refused(
             )
             .into()
         }
-        crate::state::UpdateRefusal::NameTaken { name, resource_id } => {
+        crate::state::UpdateRefusal::NameTaken { name } => {
             UpdateCredentialProviderErrorModeled::ConflictException(
-                crate::state::provider_name_taken(&name, pool_id, &resource_id),
+                crate::state::provider_name_taken(&name, pool_id),
             )
             .into()
         }

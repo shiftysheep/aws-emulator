@@ -28,6 +28,9 @@ use crate::ops::types::{
 pub mod data_profile;
 /// The `FormatOptions` a dataset's data is interpreted with, as its record holds them.
 pub mod dataset_format;
+/// The write PROBE performed against the encryption key a job names, before the job is
+/// stored.
+pub mod job_encryption;
 /// What a recipe job RUN does: reads the dataset's object, applies the recipe version's
 /// steps and writes the result to the job's outputs.
 pub mod job_execution;

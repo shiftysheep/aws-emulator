@@ -10,7 +10,8 @@
 //! `ParameterName` order, every row with `Source` `engine-default` and with the columns that
 //! parameter publishes — its data type, the domain the engine publishes for it, the value the
 //! engine runs it at, and the engine's own text for it — where a column the engine publishes
-//! nothing for is reported as an ABSENT member rather than an empty one. The required
+//! nothing for is reported as an ABSENT member rather than an empty one, while the VALUE the
+//! published list pins is reported even where that value is the empty one. The required
 //! `DBParameterGroupFamily` is resolved against the published engine-version catalogue, so
 //! every family that catalogue names is answered and every other value is refused; `Filters`,
 //! which the model states is "not currently supported", is refused as well.
@@ -196,8 +197,9 @@ async fn every_member_of_a_row_is_the_published_column() {
     // A row's members are the catalogue entry's own columns: the name, the value the engine runs
     // the parameter at, the engine's text for it, the engine-default source, when a change takes
     // effect, the data type, the published domain and whether it can be modified. A column the
-    // engine publishes nothing for is an ABSENT member, and an engine-default report carries no
-    // apply method at all, because it is about no group.
+    // engine publishes nothing for is an ABSENT member, the value the published list pins is
+    // reported even where it is the empty value, and an engine-default report carries no apply
+    // method at all, because it is about no group.
     let neptune = Neptune::new();
     let family = example_published_family();
     for level in LEVELS {
@@ -215,7 +217,7 @@ async fn every_member_of_a_row_is_the_published_column() {
             .iter()
             .map(|spec| Row {
                 name: Some(spec.name.to_string()),
-                value: (!spec.default_value.is_empty()).then(|| spec.default_value.to_string()),
+                value: spec.published_default().map(str::to_string),
                 description: Some(spec.description.to_string()),
                 source: Some(ENGINE_DEFAULT.to_string()),
                 apply_type: Some(spec.apply_type.to_string()),

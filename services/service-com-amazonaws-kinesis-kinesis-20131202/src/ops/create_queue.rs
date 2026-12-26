@@ -450,9 +450,11 @@ fn create_queue(
         max_receive_count,
         tags: input.tags.clone().unwrap_or_default(),
         // A queue this call has just minted has drawn no record from the stream yet, so it
-        // tracks none and its cursor stands at the position delivery begins at.
+        // tracks none, its cursor stands at the position delivery begins at, and it has issued
+        // no receipt handle.
         cursor: ::std::collections::BTreeMap::new(),
         tracked: Vec::new(),
+        issued_handles: ::std::collections::VecDeque::new(),
     };
 
     let description = queue.to_description(now, trim_horizon);

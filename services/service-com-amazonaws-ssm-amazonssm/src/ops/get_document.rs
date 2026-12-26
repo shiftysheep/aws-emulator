@@ -326,9 +326,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(crate::state::DocumentVersionRejection::Version(requested)) => {
                 return Err(GetDocumentErrorModeled::InvalidDocumentVersion(
                     InvalidDocumentVersion {
-                        message: Some(format!(
-                            "Document version: {requested} is invalid, latest version is {}",
-                            record.latest_version()
+                        message: Some(crate::state::invalid_document_version_message(
+                            &requested,
+                            record.latest_version(),
                         )),
                     },
                 )

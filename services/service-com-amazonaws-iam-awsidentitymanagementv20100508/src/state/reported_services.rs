@@ -185,12 +185,32 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("chatbot", "AWS Chatbot"),
     PublishedService::new("chime", "Amazon Chime"),
     PublishedService::new("cleanrooms", "AWS Clean Rooms"),
+    // The collaboration service is published under two prefixes, one for the service itself
+    // and one for its machine-learning capability, and last-accessed data reports an entry
+    // for each under the name it publishes for that prefix: a capability prefix is not
+    // uncovered by being one, so this row is filed at its place in the ascending order
+    // rather than left out, where a missing row would push every later entry of a report
+    // read positionally one place along.
+    PublishedService::new("cleanrooms-ml", "AWS Clean Rooms ML"),
     PublishedService::new("cloud9", "AWS Cloud9"),
-    PublishedService::new("cloudcontrolapi", "AWS Cloud Control API"),
+    // The prefix of the uniform resource API that acts on ANOTHER service's resources for
+    // the caller, which last-accessed data reports no entry for: what it does is reported
+    // under the prefix of the service owning the resource it acted on, so a policy can name
+    // an action of it and a report enumerates nothing for it.
+    PublishedService::unreported("cloudcontrolapi", "AWS Cloud Control API"),
     PublishedService::new("clouddirectory", "Amazon Cloud Directory"),
     PublishedService::new("cloudformation", "AWS CloudFormation"),
     PublishedService::new("cloudfront", "Amazon CloudFront"),
-    PublishedService::new("cloudfront-keyvaluestore", "Amazon CloudFront KeyValueStore"),
+    // The prefix the key-value store capability of the content-delivery service publishes
+    // its own data-plane calls under, which last-accessed data reports no entry for — the
+    // service itself is reported under its own prefix (`cloudfront`) — so a policy can name
+    // an action of it and a report enumerates nothing for it. It sorts between `cloudfront`
+    // and `cloudhsm`, which is where an entry enumerated for a prefix the data does not
+    // cover pushes every later entry of a report along.
+    PublishedService::unreported(
+        "cloudfront-keyvaluestore",
+        "Amazon CloudFront KeyValueStore",
+    ),
     PublishedService::new("cloudhsm", "AWS CloudHSM"),
     PublishedService::new("cloudsearch", "Amazon CloudSearch"),
     PublishedService::new("cloudshell", "AWS CloudShell"),
@@ -206,6 +226,13 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("codeguru-reviewer", "Amazon CodeGuru Reviewer"),
     PublishedService::new("codeguru-security", "Amazon CodeGuru Security"),
     PublishedService::new("codepipeline", "AWS CodePipeline"),
+    // The prefix of the development service itself, beside the two prefixes of its
+    // connection and notification capabilities below: last-accessed data reports an entry
+    // for a service's OWN prefix even once the service is no longer offered to new accounts
+    // (the catalog's first row is such a service), so this row is filed at its place in the
+    // ascending order rather than left out, where a missing row pushes every later entry of
+    // a report read positionally one place along.
+    PublishedService::new("codestar", "AWS CodeStar"),
     PublishedService::new("codestar-connections", "AWS CodeStar Connections"),
     PublishedService::new("codestar-notifications", "AWS CodeStar Notifications"),
     PublishedService::new("cognito-identity", "Amazon Cognito Identity"),
@@ -297,9 +324,17 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("elemental-inference", "AWS Elemental Inference"),
     PublishedService::unreported("elemental-support-cases", "AWS Elemental Support Cases"),
     PublishedService::unreported("elemental-support-content", "AWS Elemental Support Content"),
-    PublishedService::new("emr-containers", "Amazon EMR on EKS"),
+    // The name last-accessed data publishes for the container deployment option of the
+    // big-data service carries the option's own former name in parentheses beside the one it
+    // is marketed under, which is why the name is carried per prefix rather than derived
+    // from the product: the recorded report binds this prefix to it.
+    PublishedService::new("emr-containers", "Amazon EMR on EKS (EMR Containers)"),
     PublishedService::new("emr-serverless", "Amazon EMR Serverless"),
-    PublishedService::new("entityresolution", "AWS Entity Resolution"),
+    // A prefix the Service Authorization Reference publishes, so a policy can name an action
+    // of it, that last-accessed data reports no entry for: the recorded report enumerates
+    // the search prefix immediately after the serverless big-data one, with nothing between
+    // them, and an entry carried here pushes every later entry of a report along.
+    PublishedService::unreported("entityresolution", "AWS Entity Resolution"),
     PublishedService::new("es", "Amazon OpenSearch Service"),
     PublishedService::new("events", "Amazon EventBridge"),
     PublishedService::new("evidently", "Amazon CloudWatch Evidently"),

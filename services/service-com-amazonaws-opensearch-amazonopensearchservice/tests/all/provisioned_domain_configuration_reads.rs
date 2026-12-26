@@ -56,9 +56,12 @@ fn service_default_catalog() -> Value {
 /// of the Region the domain lives in, read as a time of the UTC day, which
 /// [`crate::domain_descriptor_projection`] states beside every window a caller can ask for
 /// and [`crate::off_peak_window_default`] holds across Regions. This harness signs every
-/// request for `crate::domain_lifecycle::REGION`, whose standard time runs five hours behind
-/// UTC.
-const SERVICE_WINDOW_START: (i64, i64) = (3, 0);
+/// request for `crate::domain_lifecycle::REGION`, so it is ten at night of the place that
+/// Region is in, read at the instant of the case
+/// (`crate::domain_lifecycle::region_window_start`).
+fn service_window_start() -> (i64, i64) {
+    crate::domain_lifecycle::region_window_start()
+}
 
 /// One domain to read: the name a failure reports the case by, the domain it mints, the
 /// `CreateDomain` body it sends, and what every reader of that domain has to report for the
@@ -79,14 +82,14 @@ fn rows() -> Vec<Row> {
             domain: "provisioned-bare",
             body: json!({}),
             catalog: service_default_catalog(),
-            window_start: SERVICE_WINDOW_START,
+            window_start: service_window_start(),
         },
         Row {
             case: "a create carrying every option container the baseline sends",
             domain: "provisioned-baseline",
             body: baseline_create("provisioned-baseline"),
             catalog: service_default_catalog(),
-            window_start: SERVICE_WINDOW_START,
+            window_start: service_window_start(),
         },
         Row {
             case: "a create that asks for a catalog integration",
@@ -101,7 +104,7 @@ fn rows() -> Vec<Row> {
                 "Enabled": true,
                 "Catalog": { "ServiceManagedS3Tables": {} },
             }),
-            window_start: SERVICE_WINDOW_START,
+            window_start: service_window_start(),
         },
         Row {
             case: "a create that names the first hour of the day as its window",

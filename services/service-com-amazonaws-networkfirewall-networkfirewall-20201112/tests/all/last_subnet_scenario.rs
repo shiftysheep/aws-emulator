@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::harness::{availability_zones, error_code, error_message, string_at, Harness};
+use crate::harness::{error_code, error_message, string_at, vpc_with_subnets, Harness};
 
 /// The fixed text of the refusal that keeps a firewall's last subnet mapping, with the
 /// request's own `SubnetIds` filling the parameter brackets.
@@ -37,58 +37,6 @@ fn last_mapping_message(named: &[String]) -> String {
          subnet mapping, parameter: [{named}]",
         named = named.join(", "),
     )
-}
-
-/// One VPC with one subnet per entry of `subnet_cidrs`, each in an Availability Zone of its
-/// own, created through Amazon EC2's own API; every id is the one EC2 minted.
-async fn create_network(
-    ec2: &::aws_sdk_ec2::Client,
-    case: &str,
-    vpc_cidr: &str,
-    subnet_cidrs: &[&str],
-) -> (String, Vec<String>) {
-    let created = ec2
-        .create_vpc()
-        .cidr_block(vpc_cidr)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: EC2 must create {vpc_cidr}: {error:?}"));
-    let vpc_id = created
-        .vpc()
-        .and_then(::aws_sdk_ec2::types::Vpc::vpc_id)
-        .unwrap_or_else(|| panic!("case {case:?}: CreateVpc must report the VPC it minted"))
-        .to_string();
-
-    let zones = availability_zones(ec2, case).await;
-    assert!(
-        subnet_cidrs.len() <= zones.len(),
-        "case {case:?}: expected at most one subnet per Availability Zone, {count} subnets \
-         against the zones {zones:?}",
-        count = subnet_cidrs.len()
-    );
-    let mut subnet_ids = Vec::with_capacity(subnet_cidrs.len());
-    for (cidr, zone) in subnet_cidrs.iter().zip(&zones) {
-        let created = ec2
-            .create_subnet()
-            .vpc_id(&vpc_id)
-            .cidr_block(*cidr)
-            .availability_zone(zone)
-            .send()
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: EC2 must create the subnet {cidr}: {error:?}")
-            });
-        subnet_ids.push(
-            created
-                .subnet()
-                .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: CreateSubnet must report the subnet it minted")
-                })
-                .to_string(),
-        );
-    }
-    (vpc_id, subnet_ids)
 }
 
 /// The VPC endpoint ids Amazon EC2 holds in `vpc_id`.
@@ -233,7 +181,7 @@ async fn a_firewalls_last_subnet_mapping_cannot_be_removed_and_the_rest_of_the_w
         let ec2 = harness.ec2();
         let label = case.label;
         let (vpc_id, subnet_ids) =
-            create_network(&ec2, label, case.vpc_cidr, case.subnet_cidrs).await;
+            vpc_with_subnets(&ec2, label, case.vpc_cidr, case.subnet_cidrs).await;
 
         let policy_arn = harness.shared_policy("last-subnet-policy").await;
         let created = harness

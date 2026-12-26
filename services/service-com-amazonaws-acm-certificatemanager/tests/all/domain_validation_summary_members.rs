@@ -6,11 +6,10 @@
 //!
 //! RULE: every summary carries `DomainName` plus `RequestedValidationConfiguration` — the
 //! method the certificate was requested with, the status that validation stands at, and the
-//! challenge NAMING the evidence that method asks for, carrying none of it — and carries
+//! challenge ARM of that method, carrying none of the evidence ACM minted for it — and carries
 //! `ActiveValidationConfiguration`, the configuration "currently in effect", exactly while one
 //! is: not on a read that follows the request straight away, and from the instant the
-//! requested configuration takes effect on, where it is the member that carries the evidence
-//! ACM published.
+//! requested configuration takes effect on, carrying that evidence.
 //!
 //! The table spans what the rule generalises over: every modelled `ValidationMethod`
 //! and the absence of one, a public request (whose names nobody can prove control of)
@@ -83,9 +82,9 @@ async fn paged_summaries(
 
 /// Assert the member rule on one summary: `DomainName` plus the requested configuration,
 /// the configuration in effect beside it exactly while one is (`in_effect`), and the method,
-/// status and challenge arm the stored record implies — with the evidence ACM published
-/// carried by the configuration in effect and by neither the requested one nor the summary
-/// itself.
+/// status and challenge arm the stored record implies — with the configuration IN EFFECT
+/// carrying the evidence ACM minted for the name, the one merely REQUESTED carrying none of
+/// it, and the summary itself carrying none of it either.
 fn assert_configuration_member(
     case: &str,
     summary: &Value,
@@ -103,10 +102,7 @@ fn assert_configuration_member(
         "case {case}: expected exactly {expected:?}, got {summary}"
     );
 
-    for (member, published) in [
-        (CONFIGURATION_MEMBER, false),
-        (ACTIVE_CONFIGURATION_MEMBER, true),
-    ] {
+    for member in [CONFIGURATION_MEMBER, ACTIVE_CONFIGURATION_MEMBER] {
         let configuration = &summary[member];
         if configuration.is_null() {
             continue;
@@ -122,9 +118,10 @@ fn assert_configuration_member(
             "case {case}: expected {member} to report ValidationStatus {status}, got {summary}"
         );
 
-        // The challenge lives under the arm of that same configuration, never beside it,
-        // and carries the evidence ACM published only where that configuration is the one
-        // in effect.
+        // The challenge lives under the arm of that same configuration, never beside it:
+        // the configuration ASKED for names the arm of the method the request stated, and
+        // the one IN EFFECT carries the evidence ACM minted for the name.
+        let requested = member == CONFIGURATION_MEMBER;
         let challenge = &configuration["ValidationChallenge"];
         match method {
             "EMAIL" => {
@@ -134,30 +131,41 @@ fn assert_configuration_member(
                     "case {case}: an email-validated domain carries the EmailValidationChallenge \
                      arm under {member}, got {summary}"
                 );
-                if !published {
-                    assert_eq!(
-                        reported_mailboxes(&arm["ValidationEmails"]),
-                        Vec::<String>::new(),
-                        "case {case}: {member} names no mailbox ACM wrote to, got {summary}"
-                    );
-                }
+                // The arm names the domain this summary is ABOUT, beside whatever mailbox
+                // list the stored record holds.
+                assert_eq!(
+                    arm["ValidationDomain"], summary["DomainName"],
+                    "case {case}: {member}'s challenge names the domain it is about, got \
+                     {summary}"
+                );
+                assert!(
+                    reported_mailboxes(&arm["ValidationEmails"])
+                        .iter()
+                        .all(|mailbox| mailbox.contains('@')),
+                    "case {case}: {member} names mailboxes, got {summary}"
+                );
+                assert!(
+                    !requested || arm["ValidationEmails"].is_null(),
+                    "case {case}: {member} names no mailbox ACM wrote to, got {summary}"
+                );
             }
             "DNS" => {
-                // The arm carries the CNAME ACM created for the name — `DnsValidationChallenge`
-                // "contains the CNAME record that you must add to your DNS configuration to
-                // validate domain ownership" — which is the record the certificate's own detail
-                // publishes at `DomainValidationOptions[*].ResourceRecord` too; the requested
-                // configuration names the arm and carries no record at all.
+                // The arm of the configuration in effect carries the CNAME ACM created for
+                // the name — `DnsValidationChallenge` "contains the CNAME record that you must
+                // add to your DNS configuration to validate domain ownership" — which is the
+                // record the certificate's own detail publishes at
+                // `DomainValidationOptions[*].ResourceRecord` too.
                 let record = &challenge["DnsValidationChallenge"]["ResourceRecord"];
                 assert!(
                     challenge["DnsValidationChallenge"].is_object(),
                     "case {case}: a DNS-validated domain names the DNS arm under {member}, got \
                      {summary}"
                 );
-                if !published {
+                if requested {
                     assert!(
                         record.is_null(),
-                        "case {case}: {member} publishes no record, got {summary}"
+                        "case {case}: {member} carries none of the CNAME ACM minted, got \
+                         {summary}"
                     );
                     continue;
                 }

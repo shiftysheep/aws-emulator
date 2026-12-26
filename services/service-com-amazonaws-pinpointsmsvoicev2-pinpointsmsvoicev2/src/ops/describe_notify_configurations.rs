@@ -269,9 +269,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
 
         Ok(DescribeNotifyConfigurationsOutput {
-            // `NotifyConfigurationInformationList` is `len 1..100`, so a page holding
-            // nothing is reported as no member at all rather than as an empty list.
-            notify_configurations: (!page.is_empty()).then_some(page),
+            // A page holding nothing is reported as an EMPTY list, not as an absent member:
+            // the modelled `len 1..100` constrains what a request may send, not how this
+            // service answers a result set with nothing in it, which every listing of this
+            // service reports with the member present.
+            notify_configurations: Some(page),
             next_token,
         })
     }

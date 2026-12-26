@@ -25,7 +25,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_b2bi_b2bi::scaffolded::NOT_FOUND_STATUS;
 
-use crate::edi_parsing::{given_object, BUCKET, X12_850};
+use crate::edi_parsing::{given_object, BUCKET, X12_850, X12_850_TWO_TRANSACTIONS};
 use crate::onboarding_loop::{b2bi_router, call, error_code, s3};
 
 /// The prefix a job's output file is written under in these tests.
@@ -447,7 +447,7 @@ async fn a_transformation_this_emulator_cannot_perform_fails_the_job() {
         );
         assert_eq!(
             report["outputFiles"],
-            Value::Null,
+            json!([]),
             "case {case:?}: a failed job reports no output file, got {report}"
         );
     }
@@ -515,7 +515,7 @@ async fn a_mapping_that_runs_away_fails_its_job() {
         );
         assert_eq!(
             report["outputFiles"],
-            Value::Null,
+            json!([]),
             "case {case:?}: a job stopped by a bound writes no output file, got {report}"
         );
     }
@@ -1259,7 +1259,7 @@ async fn the_first_read_of_a_job_reports_what_the_run_reached() {
             );
             assert_eq!(
                 first["outputFiles"],
-                Value::Null,
+                json!([]),
                 "case {case:?}: a failed run reports no output file, got {first}"
             );
         }
@@ -1399,6 +1399,195 @@ async fn a_succeeded_job_names_its_output_after_the_file_it_read() {
                  interchange it names, got {code} {text:?}"
             );
         }
+    }
+}
+
+/// The keys an Amazon S3 list-objects response reports, read off the `<Key>` elements of
+/// the listing it answers with.
+fn listed_keys(listing: &str) -> Vec<String> {
+    listing
+        .split("<Key>")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("</Key>"))
+        .map(|(key, _after)| key.to_string())
+        .collect()
+}
+
+/// RULE: every object a succeeded job writes under its output prefix is named after the run
+/// that produced it, so a run that transformed MORE than one document — a transformer
+/// splitting its input by transaction set transforms each transaction set on its own — names
+/// each of them with the position it holds within the run, ahead of the one instant the whole
+/// run carries; the prefix holds those documents and the acknowledgments the run owes the
+/// FILE, and nothing named anything else.
+///
+/// The rows differ along what the rule generalises over here — how many documents one run
+/// transforms, which is the file's transaction sets against the transformer's split
+/// configuration — rather than along the input file's own name, which
+/// [`a_succeeded_job_names_its_output_after_the_file_it_read`] spans.
+#[tokio::test]
+async fn a_job_names_every_document_of_one_run_after_the_file_it_read() {
+    let router = b2bi_router();
+    given_object(&router, "inbound/sets/one-set.x12", X12_850).await;
+    given_object(
+        &router,
+        "inbound/sets/two-sets.x12",
+        X12_850_TWO_TRANSACTIONS,
+    )
+    .await;
+
+    // Each row: the case, whether the transformer splits by transaction set, the key the
+    // input file is stored under, and how many documents the run therefore transforms.
+    let cases: Vec<(&str, bool, &str, usize)> = vec![
+        (
+            "no splitting: a file of two transaction sets is one document",
+            false,
+            "inbound/sets/two-sets.x12",
+            1,
+        ),
+        (
+            "splitting a file that holds one transaction set",
+            true,
+            "inbound/sets/one-set.x12",
+            1,
+        ),
+        (
+            "splitting a file that holds two transaction sets",
+            true,
+            "inbound/sets/two-sets.x12",
+            2,
+        ),
+    ];
+
+    for (index, (case, split, input_key, documents)) in cases.into_iter().enumerate() {
+        let mut configuration = inbound(Some(
+            json!({ "templateLanguage": "JSONATA", "template": "$" }),
+        ));
+        if split {
+            // The member `TestParsing` reads on the same `advancedOptions`
+            // (`smithy_query(query="shape",shape="X12SplitOptions")` -> `splitBy`).
+            configuration["inputConversion"]["advancedOptions"] =
+                json!({ "x12": { "splitOptions": { "splitBy": "TRANSACTION" } } });
+        }
+        let transformer_id =
+            given_transformer_with(&router, &format!("numbered-{index}"), configuration).await;
+        set_status(&router, &transformer_id, "active").await;
+
+        // One prefix per row, so the listing below reports exactly what THIS run wrote.
+        let prefix = format!("numbered-{index}/");
+        let (code, started) = call(
+            &router,
+            "StartTransformerJob",
+            json!({
+                "transformerId": transformer_id,
+                "inputFile": { "bucketName": BUCKET, "key": input_key },
+                "outputLocation": { "bucketName": BUCKET, "key": prefix }
+            }),
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the job must start, got {code} {started}"
+        );
+        let job_id = started["transformerJobId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let report = await_job(&router, &transformer_id, &job_id).await;
+        assert_eq!(
+            report["status"],
+            json!("succeeded"),
+            "case {case:?}: the job must succeed, got {report}"
+        );
+
+        let keys: Vec<String> = report["outputFiles"]
+            .as_array()
+            .map(|files| {
+                files
+                    .iter()
+                    .map(|file| file["key"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            keys.len(),
+            documents,
+            "case {case:?}: expected {documents} output file(s), got {keys:?} in {report}"
+        );
+
+        let read_name = input_key
+            .rsplit_once('/')
+            .map_or(input_key, |(_prefix, name)| name);
+        let mut stamps: Vec<String> = Vec::new();
+        for (at, key) in keys.iter().enumerate() {
+            let name = key.strip_prefix(&prefix).unwrap_or_default();
+            let derived = name
+                .strip_prefix(&format!("{read_name}."))
+                .and_then(|rest| rest.strip_suffix(".json"));
+            // The whole file transformed as one document carries no position; one document of
+            // several carries its own, counted from 1, ahead of the run's instant.
+            let stamp = if documents == 1 {
+                derived.map(str::to_string)
+            } else {
+                derived
+                    .and_then(|rest| rest.strip_prefix(&format!("{}.", at + 1)))
+                    .map(str::to_string)
+            };
+            assert!(
+                stamp.as_deref().is_some_and(is_millisecond_stamp),
+                "case {case:?}: expected {prefix:?}, then {read_name:?}, then the position of \
+                 document {} of {documents} where a run transformed several, then the instant \
+                 to the millisecond and .json, got {key:?}",
+                at + 1
+            );
+            stamps.push(stamp.unwrap_or_default());
+
+            let (code, body) = s3(&router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
+            assert_eq!(
+                code, 200,
+                "case {case:?}: the document {key:?} must be readable, got {code}"
+            );
+            assert!(
+                serde_json::from_slice::<Value>(&body).is_ok(),
+                "case {case:?}: the document {key:?} must be JSON, got {:?}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+        assert!(
+            stamps.windows(2).all(|pair| pair[0] == pair[1]),
+            "case {case:?}: every document of one run must carry the one instant the run was \
+             performed at, got {stamps:?}"
+        );
+
+        // The acknowledgments answer the FILE, so one run generates one pair however many
+        // documents the file was transformed into, named after the whole file under the
+        // prefix's own ACK/.
+        let stamp = stamps.first().cloned().unwrap_or_default();
+        let mut expected: Vec<String> = keys.clone();
+        for document in ["997", "TA1"] {
+            expected.push(format!("{prefix}ACK/{read_name}.{stamp}.json.{document}"));
+        }
+
+        // Nothing else is under the prefix: every object the run wrote is one of the names
+        // the rule derives, so no delivered object is an unattributable one.
+        let (code, listed) = s3(
+            &router,
+            "GET",
+            &format!("/{BUCKET}?list-type=2&prefix={prefix}"),
+            b"",
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: listing {prefix:?} must succeed, got {code}"
+        );
+        let listing = String::from_utf8_lossy(&listed).to_string();
+        let mut found = listed_keys(&listing);
+        found.sort();
+        expected.sort();
+        assert_eq!(
+            found, expected,
+            "case {case:?}: expected exactly the derived names under {prefix:?}, got {found:?}"
+        );
     }
 }
 

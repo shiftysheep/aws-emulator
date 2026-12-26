@@ -1,30 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How the ASSESSMENT FINDINGS listing reads the page size it was asked for.
+//! How this service reads the page size a LISTING was asked for.
 //!
-//! `ListAssessmentFindings` binds `MaxResults` to the `maxResults` query parameter
-//! and targets a shape declaring the interval the page size is admitted by
-//! (`smithy_query(query="operation",operation="ListAssessmentFindings")` ->
-//! `MaxResults`), and Amazon MSK answers a value that is not a page size within that
-//! interval a `BadRequestException` naming that member and STATING the interval
-//! ([`page_size_range_message`]) rather than the service's generic parameter sentence
-//! — so a caller learns the page size this listing admits, which is not the one the
-//! other listings of this service page by. The sentence states what the member
-//! admits, so a value past either bound and text that is no page size at all read it
-//! alike, and it comes back before anything the request names is resolved: it is a
-//! fact of the request alone, so a call naming no cluster this endpoint holds reads
-//! it just the same.
+//! Every paginated operation of this service binds `MaxResults` to the `maxResults`
+//! query parameter and targets a shape declaring the interval the page size is
+//! admitted by (`smithy_query(query="operation",operation="<listing>")` ->
+//! `MaxResults`). Amazon MSK reads that parameter ITSELF rather than off a shape, so
+//! a value it will not serve is answered the modelled `BadRequestException` naming
+//! that member in `InvalidParameter` — the machine-readable half of the refusal, by
+//! which a caller learns WHICH parameter to correct — beside the sentence stating
+//! why.
 //!
-//! ZERO is the one value outside that interval the listing does not refuse: it names
-//! no page at all rather than a page of a size, so the listing serves it as though
-//! the request had bound no page size — which is what makes the absence of a resource
-//! such a request names the answer it gets ([`SubmittedPageSize::NoPageAtAll`]).
+//! Three readings, one per listing ([`PageSizeAdmission`]), because what MSK does
+//! with a page size differs by listing: most state nothing about the interval, the
+//! findings listing states the one its member declares, and the cluster listings
+//! apply no interval at all.
 //!
-//! The framework's own walk range-checks a modelled member ahead of every handler,
-//! and in the service's generic wording, so the reading lives here, in one function
-//! both the handler ([`crate::ops::list_assessment_findings`]) and the seam that
-//! keeps the walk from answering first ([`crate::service::page_size_order`]) ask, and
-//! the two cannot disagree about which page sizes this listing admits.
+//! The framework's own walk range-checks a modelled member ahead of every handler —
+//! in a refusal channel that carries a code and a sentence and no member at all — and
+//! answers a value it cannot read as the member's type in the deserializer's own
+//! words. So the reading lives here, in one function the seam in front of that walk
+//! asks ([`crate::service::page_size_order`]), and every listing of this service is
+//! read by it.
 //!
 //! The interval itself is never spelled here: it is read off the operation's own
 //! input schema, which is the same trait map the framework's walk checks a value
@@ -46,57 +43,55 @@ pub fn page_size_range_message(min: &str, max: &str) -> String {
     format!("{MAX_RESULTS_MEMBER} must be between {min} and {max}.")
 }
 
-/// What the page size a request asked for is to this listing.
-///
-/// The reading a handler takes, and the one the seam in front of the modelled walk
-/// takes, are the same reading: both the refused values and the one that names no
-/// page at all have to be kept from that walk, which would answer every value outside
-/// the declared interval alike and in the service's generic wording, and a value it
-/// cannot read as the member's type in the deserializer's own words.
+/// Which page sizes ONE listing of this service admits, and what it says about one it
+/// does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageSizeAdmission {
+    /// The listing serves a page size inside the interval its member declares and
+    /// refuses every other value in the service's generic parameter sentence
+    /// ([`crate::state::BAD_REQUEST_MESSAGE`]), which states neither the member nor
+    /// the interval: what the recorded refusals of this service's listings carry.
+    TheGenericSentence,
+    /// The same interval, stated: the refusal names the bounds the member declares
+    /// ([`page_size_range_message`]), so a caller learns the page size this listing
+    /// admits rather than only that the one it asked for was refused.
+    TheStatedInterval,
+    /// The service applies NO interval to this listing: every page size that is a
+    /// page size at all is served, bounded into the interval the member declares,
+    /// which is the largest page the listing pages by and the smallest page that
+    /// names anything. The modelled `@range` is a client-side hint the service does
+    /// not apply here, so a caller asking for a larger page than the hint allows is
+    /// answered with results rather than refused.
+    BoundedIntoTheInterval,
+}
+
+/// What the page size a request asked for is to the listing it was asked of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmittedPageSize {
-    /// A page size this listing serves as asked: a value inside the declared
-    /// interval, or a request binding no page size at all.
+    /// A page size served as asked: a value inside the declared interval, or a
+    /// request binding no page size at all. The modelled walk reads the request
+    /// exactly as it arrived.
     AsAsked,
-    /// ZERO: no page at all rather than a page of a size, so the listing serves the
-    /// request as though it had bound no page size.
-    NoPageAtAll,
-    /// A page size the listing does not serve, with the sentence stating the interval
-    /// it admits: answered from the REQUEST alone, before anything the request names
-    /// is resolved. Every value bound to the member that is not a page size within
-    /// that interval reads it — one past either bound, and text that is no page size
-    /// at all, since the sentence states what the member admits rather than what
-    /// arrived.
+    /// Served, at this page size: what the caller asked for, bounded into the
+    /// interval the member declares, for the listings the service applies no
+    /// interval to ([`PageSizeAdmission::BoundedIntoTheInterval`]).
+    BoundedTo(String),
+    /// A page size the listing does not serve, with the sentence stating why:
+    /// answered from the REQUEST alone, before anything the request names is
+    /// resolved. Every value bound to the member that is not a page size the listing
+    /// admits reads it — one past either bound, and text that is no page size at all.
     Refused(String),
 }
 
-impl SubmittedPageSize {
-    /// The sentence this reading states, or `None` for a page size the listing
-    /// serves.
-    pub fn refusal(&self) -> Option<&str> {
-        match self {
-            Self::AsAsked | Self::NoPageAtAll => None,
-            Self::Refused(message) => Some(message),
-        }
-    }
-
-    /// Whether the modelled walk has to be kept from answering this page size: it
-    /// range-checks the member against the interval the model declares, so every
-    /// value outside that interval is one this reading answers instead — the refused
-    /// ones and the one that names no page at all alike.
-    pub fn kept_from_the_modelled_walk(&self) -> bool {
-        !matches!(self, Self::AsAsked)
-    }
-}
-
 /// Where the page size `query` binds sits against the interval the member of
-/// `input_schema` declares.
+/// `input_schema` declares, read as the listing's own `admission` admits one.
 ///
 /// `input_schema` is the operation's own, so the member read and the interval
 /// stated are the model's rather than this file's.
 pub fn submitted_page_size(
     query: Option<&str>,
     input_schema: &::aws_smithy_schema::Schema,
+    admission: PageSizeAdmission,
 ) -> SubmittedPageSize {
     let Some(asked) = query
         .and_then(|query| ::service_common::bound_query_parameter(query, MAX_RESULTS_MEMBER))
@@ -114,28 +109,39 @@ pub fn submitted_page_size(
     let (Ok(low), Ok(high)) = (min.parse::<i128>(), max.parse::<i128>()) else {
         return SubmittedPageSize::AsAsked;
     };
+    let refused = || {
+        SubmittedPageSize::Refused(match admission {
+            PageSizeAdmission::TheStatedInterval => page_size_range_message(min, max),
+            PageSizeAdmission::TheGenericSentence
+            | PageSizeAdmission::BoundedIntoTheInterval => {
+                crate::state::BAD_REQUEST_MESSAGE.to_string()
+            }
+        })
+    };
     // Compared on the DECIMAL INTEGER the request wrote, whatever its magnitude,
     // rather than on the width of the member's own type: a value no integer type of
     // this emulator holds is still past the bound its digits run past. Text that is
-    // no decimal integer at all is no page size either, and reads the same sentence,
-    // which states what the member admits rather than what arrived.
-    let asked = match decimal_integer(&asked) {
-        None => return SubmittedPageSize::Refused(page_size_range_message(min, max)),
-        Some(asked) => asked,
+    // no decimal integer at all is no page size either, and is refused by every
+    // listing — a listing the service applies no interval to still pages by a
+    // NUMBER of results.
+    let Some(asked) = decimal_integer(&asked) else {
+        return refused();
     };
     if (low..=high).contains(&asked) {
-        SubmittedPageSize::AsAsked
-    } else if asked == 0 {
-        SubmittedPageSize::NoPageAtAll
-    } else {
-        SubmittedPageSize::Refused(page_size_range_message(min, max))
+        return SubmittedPageSize::AsAsked;
+    }
+    match admission {
+        PageSizeAdmission::BoundedIntoTheInterval => {
+            SubmittedPageSize::BoundedTo(asked.clamp(low, high).to_string())
+        }
+        PageSizeAdmission::TheGenericSentence | PageSizeAdmission::TheStatedInterval => refused(),
     }
 }
 
 /// `text` read as a decimal integer, or `None` when it is not one — which includes a
 /// value whose digits run past the widest integer this emulator holds, since such a
-/// value is past the bound on that side and reads the same sentence as any other
-/// value that is no page size.
+/// value is past the bound on that side and reads the same answer as any other value
+/// of that magnitude.
 ///
 /// A Smithy integer is written in decimal on the wire, so an optional sign and at
 /// least one ASCII digit is the whole grammar a page size can arrive in.
@@ -152,101 +158,233 @@ mod tests {
     use super::*;
 
     /// The findings listing's own input schema: the shape whose `MaxResults`
-    /// declares the interval under test.
+    /// declares the widest interval of this service's listings.
     const FINDINGS: &::aws_smithy_schema::Schema =
         crate::ops::types::LIST_ASSESSMENT_FINDINGS_INPUT_SCHEMA;
 
-    /// RULE: every value bound to the page-size member that is not a page size
-    /// within the interval the member declares reads the sentence stating that
-    /// interval — one past either bound and text that is no page size at all alike;
-    /// zero names no page at all and is served as though no page size had been bound;
-    /// and a page size inside the interval, either published bound, or no page size
-    /// bound at all is served as asked.
+    /// A cluster listing's input schema, whose `MaxResults` declares the interval
+    /// every other listing of this service declares.
+    const CLUSTERS: &::aws_smithy_schema::Schema = crate::ops::types::LIST_CLUSTERS_INPUT_SCHEMA;
+
+    /// RULE: a page size inside the interval its member declares, either published
+    /// bound, or no page size at all is served as asked; every other value bound to
+    /// the member is refused — in the service's generic sentence, or in the one
+    /// stating that interval where the listing states it — except on a listing the
+    /// service applies no interval to, where a value that IS a page size is served,
+    /// bounded into that interval.
     ///
     /// The rows differ along where the value sits relative to each bound, the form
-    /// the value takes, and the other pairs the request line carries.
+    /// the value takes, the other pairs the request line carries, and the admission
+    /// the listing reads it by.
     #[test]
-    fn a_page_size_outside_the_declared_interval_states_that_interval() {
-        let stated = page_size_range_message("1", "500");
-        let refused = SubmittedPageSize::Refused(stated.clone());
-        let no_page = SubmittedPageSize::NoPageAtAll;
-        // (case, the query string, how the page size is read)
-        let rows: Vec<(&str, Option<&str>, SubmittedPageSize)> = vec![
-            ("one above the declared maximum", Some("maxResults=501"), refused.clone()),
-            ("far above it", Some("maxResults=100000"), refused.clone()),
-            ("zero, which names no page at all", Some("maxResults=0"), no_page.clone()),
-            ("negative", Some("maxResults=-1"), refused.clone()),
+    fn a_page_size_is_read_by_the_admission_of_the_listing_it_was_asked_of() {
+        let generic = SubmittedPageSize::Refused(crate::state::BAD_REQUEST_MESSAGE.to_string());
+        let stated = SubmittedPageSize::Refused(page_size_range_message("1", "500"));
+        let as_asked = SubmittedPageSize::AsAsked;
+        // (case, the query string, the schema, the admission, how it is read)
+        let rows: Vec<(
+            &str,
+            Option<&str>,
+            &::aws_smithy_schema::Schema,
+            PageSizeAdmission,
+            SubmittedPageSize,
+        )> = vec![
             (
-                "wider than the member's own type, and still past the maximum",
-                Some("maxResults=2147483648"),
-                refused.clone(),
+                "one above the declared maximum, refused in the generic sentence",
+                Some("maxResults=101"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                generic.clone(),
             ),
             (
-                "wider than any integer this emulator holds, past the maximum",
-                Some("maxResults=99999999999999999999999999999999999999999999"),
-                refused.clone(),
+                "far above it",
+                Some("maxResults=100000"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                generic.clone(),
             ),
             (
-                "wider than that type below, and still under the minimum",
-                Some("maxResults=-2147483649"),
-                refused.clone(),
+                "zero",
+                Some("maxResults=0"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                generic.clone(),
             ),
             (
-                "wider than any integer this emulator holds, under the minimum",
-                Some("maxResults=-99999999999999999999999999999999999999999999"),
-                refused.clone(),
+                "negative",
+                Some("maxResults=-1"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                generic.clone(),
             ),
-            (
-                "written with a sign, above the maximum",
-                Some("maxResults=%2B501"),
-                refused.clone(),
-            ),
-            (
-                "zero, beside the other pairs the listing binds",
-                Some("category=CAPACITY&maxResults=0&nextToken=a"),
-                no_page.clone(),
-            ),
-            (
-                "above it, beside those pairs",
-                Some("category=CAPACITY&maxResults=501&nextToken=a"),
-                refused.clone(),
-            ),
-            ("at the declared maximum", Some("maxResults=500"), SubmittedPageSize::AsAsked),
-            ("at the declared minimum", Some("maxResults=1"), SubmittedPageSize::AsAsked),
-            ("inside it", Some("maxResults=250"), SubmittedPageSize::AsAsked),
             (
                 "text that is no decimal integer",
                 Some("maxResults=abc"),
-                refused.clone(),
-            ),
-            (
-                "a number that is no decimal integer",
-                Some("maxResults=5e2"),
-                refused.clone(),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                generic.clone(),
             ),
             (
                 "a bound with no value at all",
                 Some("maxResults="),
-                refused.clone(),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                generic.clone(),
             ),
-            ("no page size bound at all", Some("nextToken=a"), SubmittedPageSize::AsAsked),
-            ("no query at all", None, SubmittedPageSize::AsAsked),
+            (
+                "at the declared maximum",
+                Some("maxResults=100"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                as_asked.clone(),
+            ),
+            (
+                "at the declared minimum",
+                Some("maxResults=1"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                as_asked.clone(),
+            ),
+            (
+                "no page size bound at all",
+                Some("nextToken=a"),
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                as_asked.clone(),
+            ),
+            (
+                "no query at all",
+                None,
+                CLUSTERS,
+                PageSizeAdmission::TheGenericSentence,
+                as_asked.clone(),
+            ),
+            (
+                "one above the declared maximum, with the interval stated",
+                Some("maxResults=501"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "zero, with the interval stated",
+                Some("maxResults=0"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "wider than the member's own type, and still past the maximum",
+                Some("maxResults=2147483648"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "wider than any integer this emulator holds, past the maximum",
+                Some("maxResults=99999999999999999999999999999999999999999999"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "wider than any integer this emulator holds, under the minimum",
+                Some("maxResults=-99999999999999999999999999999999999999999999"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "written with a sign, above the maximum",
+                Some("maxResults=%2B501"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "a number that is no decimal integer",
+                Some("maxResults=5e2"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "outside it, beside the other pairs the listing binds",
+                Some("category=CAPACITY&maxResults=501&nextToken=a"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                stated.clone(),
+            ),
+            (
+                "at the declared maximum of the widest interval",
+                Some("maxResults=500"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                as_asked.clone(),
+            ),
+            (
+                "inside it",
+                Some("maxResults=250"),
+                FINDINGS,
+                PageSizeAdmission::TheStatedInterval,
+                as_asked.clone(),
+            ),
+            (
+                "above the interval the service does not apply",
+                Some("maxResults=101"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                SubmittedPageSize::BoundedTo("100".to_string()),
+            ),
+            (
+                "far above it",
+                Some("maxResults=100000"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                SubmittedPageSize::BoundedTo("100".to_string()),
+            ),
+            (
+                "zero, which bounds to the smallest page that names anything",
+                Some("maxResults=0"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                SubmittedPageSize::BoundedTo("1".to_string()),
+            ),
+            (
+                "negative",
+                Some("maxResults=-7"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                SubmittedPageSize::BoundedTo("1".to_string()),
+            ),
+            (
+                "wider than the member's own type",
+                Some("maxResults=2147483648"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                SubmittedPageSize::BoundedTo("100".to_string()),
+            ),
+            (
+                "no page size at all, which no listing pages by",
+                Some("maxResults=abc"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                generic.clone(),
+            ),
+            (
+                "inside the interval, which needs no bounding",
+                Some("maxResults=10"),
+                CLUSTERS,
+                PageSizeAdmission::BoundedIntoTheInterval,
+                as_asked.clone(),
+            ),
         ];
 
-        for (case, query, expected) in rows {
-            let answered = submitted_page_size(query, FINDINGS);
+        for (case, query, schema, admission, expected) in rows {
+            let answered = submitted_page_size(query, schema, admission);
             assert_eq!(
                 answered, expected,
-                "case {case:?}: expected {expected:?}, got {answered:?}"
-            );
-            // Every page size this reading answers instead of the modelled walk — the
-            // refused ones and the one that names no page at all — is one that walk
-            // has to be kept from.
-            assert_eq!(
-                answered.kept_from_the_modelled_walk(),
-                expected != SubmittedPageSize::AsAsked,
-                "case {case:?}: the walk must be kept from exactly the page sizes this \
-                 reading answers, got {answered:?}"
+                "case {case:?} read as {admission:?}: expected {expected:?}, got {answered:?}"
             );
         }
     }

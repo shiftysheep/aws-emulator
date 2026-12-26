@@ -143,13 +143,18 @@ async fn an_integration_reports_its_transfer_mode_in_every_reading_of_it() {
             "BUFFERED",
         ),
         (
-            "an http integration that asks to stream",
-            "http-stream",
+            // The STREAM mode belongs to a PROXY integration, whose backend's answer is
+            // relayed rather than mapped; the refusal of it on every other type is pinned by
+            // the sibling `proxy_invocation_uri_and_transfer_mode` suite.
+            "a lambda proxy integration that asks to stream",
+            "lambda-stream",
             "PUT",
             json!({
-                "type": "HTTP",
-                "httpMethod": "GET",
-                "uri": "https://example.com/pets",
+                "type": "AWS_PROXY",
+                "httpMethod": "POST",
+                "uri": aws_integration_uri(
+                    "lambda:path/2021-11-15/functions/arn:aws:lambda:us-east-1:123456789012:function:pets/response-streaming-invocations"
+                ),
                 "responseTransferMode": "STREAM"
             }),
             "STREAM",
@@ -245,7 +250,22 @@ async fn a_patched_transfer_mode_takes_every_declared_value_and_clearing_it_rest
         "case the service's own transfer mode: expected one of the modelled values {RESPONSE_TRANSFER_MODE_VALUES:?}, got {DEFAULT_RESPONSE_TRANSFER_MODE:?}"
     );
     let resource = resource_with_a_method(&gateway, &api, &root, "pets", "GET", json!({})).await;
-    let created = put_integration(&gateway, &api, &resource, "GET", json!({ "type": "MOCK" })).await;
+    // A PROXY integration, because the STREAM mode is one only a proxy integration supports
+    // and this table patches the member to every value the model declares.
+    let created = put_integration(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        json!({
+            "type": "AWS_PROXY",
+            "httpMethod": "POST",
+            "uri": aws_integration_uri(
+                "lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:pets/invocations"
+            ),
+        }),
+    )
+    .await;
     assert_eq!(
         created.status, 201,
         "case the seeded integration: expected 201, got {} with {:?}",
@@ -347,9 +367,14 @@ async fn an_imported_integration_reports_the_connection_type_its_definition_decl
             "/stream",
             "GET",
             json_operation(
-                "{\"type\": \"mock\", \"responseTransferMode\": \"STREAM\"}",
+                "{\"type\": \"aws_proxy\", \"httpMethod\": \"post\", \
+                  \"uri\": \"arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/\
+                  arn:aws:lambda:us-east-1:123456789012:function:pets/invocations\", \
+                  \"responseTransferMode\": \"STREAM\"}",
             ),
-            None,
+            // The type reaches a backend, so the service fills the documented connection
+            // default in beside the declared mode.
+            Some(DEFAULT_CONNECTION_TYPE),
             "STREAM",
         ),
     ];

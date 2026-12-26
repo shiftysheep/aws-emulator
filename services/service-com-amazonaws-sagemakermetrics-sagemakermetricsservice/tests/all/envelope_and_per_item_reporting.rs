@@ -583,10 +583,10 @@ async fn every_put_reports_errors_even_when_nothing_failed() {
     }
 }
 
-/// RULE: a point that never became a measurement is reported at ITS index with the code
-/// this service states for that class, while every sibling point in the same batch is
-/// ingested and readable back — and a point that IS a measurement (an infinite value is a
-/// number) is stored.
+/// RULE: a point whose own data failed validation is reported at ITS index with the modelled
+/// code the service documents for that class, while every sibling point in the same batch is
+/// ingested and readable back — and a point that IS a measurement under a name the modelled
+/// expression finds (an infinite value is a number, a name of blanks is a key) is stored.
 ///
 /// The forms a request can carry a non-finite value in are the quoted ones this protocol's
 /// codec reads a float from (`NaN`, `Infinity`, `-Infinity`); a bare non-finite literal is
@@ -604,7 +604,7 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
         ("unbounded above", "series", "\"Infinity\"", false),
         ("unbounded below", "series", "\"-Infinity\"", false),
         ("no name at all", "", "2.5", true),
-        ("a name with nothing in it", "   ", "2.5", true),
+        ("a name with nothing but blanks", "   ", "2.5", false),
     ];
 
     for (index, (case, name, value, reported)) in cases.into_iter().enumerate() {
@@ -654,8 +654,8 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
             "case {case:?}: code {code:?} is not a modelled PutMetricsErrorCode"
         );
         assert_eq!(
-            code, "INTERNAL_ERROR",
-            "case {case:?}: expected INTERNAL_ERROR, got {code:?}"
+            code, "VALIDATION_ERROR",
+            "case {case:?}: expected VALIDATION_ERROR, got {code:?}"
         );
 
         // The sibling point was ingested and reads back; the refused one left nothing.
@@ -817,7 +817,7 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
     // in front of the store judges its length: the member's modelled grammar refuses no
     // call of this operation, so this cap is what keeps one caller from growing the store
     // by the SIZE of the name it chooses. A batch naming one longer is reported for every
-    // point's own index as the store's own resource fault and leaves no entry behind.
+    // point's own index as a fault in the data it sent and leaves no entry behind.
     let long_component = "c".repeat(MAX_NAME_BYTES + 1);
     let answer = send(
         &router,
@@ -842,9 +842,9 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
             .iter()
             .map(|entry| (entry["Code"].as_str(), entry["MetricIndex"].as_i64()))
             .collect::<Vec<_>>(),
-        vec![(Some("METRIC_LIMIT_EXCEEDED"), Some(0))],
+        vec![(Some("VALIDATION_ERROR"), Some(0))],
         "case \"a trial component name past the store's cap\": expected \
-         METRIC_LIMIT_EXCEEDED at the point's own index, got {errors:?}"
+         VALIDATION_ERROR at the point's own index, got {errors:?}"
     );
     let read = send(
         &router,
@@ -869,7 +869,8 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
 /// RULE: an item that states less than the model requires is an item with those members
 /// UNSET — a query that names no series selects nothing, a point is stored from what it did
 /// say — rather than a refusal of the whole call. A point that states no MEASUREMENT is the
-/// one exception, reported at its own index like any other value that is not a number.
+/// one exception, reported at its own index like any other value its metric data failed
+/// validation on.
 #[tokio::test]
 async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
     let router = emulator();
@@ -901,7 +902,7 @@ async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
             put.body["Errors"][0]["Code"].as_str(),
             put.body["Errors"][0]["MetricIndex"].as_i64()
         ),
-        (Some("INTERNAL_ERROR"), Some(1)),
+        (Some("VALIDATION_ERROR"), Some(1)),
         "the point that states no measurement is reported at its index, got {:?}",
         put.body
     );

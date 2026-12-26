@@ -174,6 +174,11 @@ use crate::ops::types::{
     MESSAGE_SYSTEM_ATTRIBUTE_NAME_FOR_SENDS_VALUES, QUEUE_ATTRIBUTE_NAME_VALUES,
 };
 
+/// The `Attributes` map a call hands this store, as the two calls that take one carry it:
+/// entries in the order the REQUEST wrote them, which is part of what decides which of several
+/// faulty attributes such a call is refused for ([`validate_attributes`]).
+pub type AttributeMap = crate::ops::types::insertion_ordered::HashMap<String, String>;
+
 /// Whether the policies in force let a request act on the queue it addresses — the gate
 /// every operation that acts on a queue runs before it reports or changes anything — and
 /// what a `Policy` attribute value has to look like to be stored at all.
@@ -297,6 +302,11 @@ pub const DEDUPLICATION_SCOPE: &str = "DeduplicationScope";
 /// level the attribute's own documentation names as the alternative.
 pub const DEDUPLICATION_SCOPE_MESSAGE_GROUP: &str = "messageGroup";
 
+/// The [`DEDUPLICATION_SCOPE`] value that scopes a deduplication token to the whole
+/// queue, which is the level a FIFO queue is on when nothing named the other one — the
+/// value such a queue reports.
+pub const DEDUPLICATION_SCOPE_QUEUE: &str = "queue";
+
 /// The attribute that says whether the FIFO throughput quota "applies to the entire
 /// queue or per message group": "Valid values are perQueue and perMessageGroupId."
 pub const FIFO_THROUGHPUT_LIMIT: &str = "FifoThroughputLimit";
@@ -305,6 +315,11 @@ pub const FIFO_THROUGHPUT_LIMIT: &str = "FifoThroughputLimit";
 /// "is allowed only when the value for DeduplicationScope is messageGroup", which is
 /// what [`attribute_combination_refusal`] enforces.
 pub const FIFO_THROUGHPUT_LIMIT_PER_MESSAGE_GROUP: &str = "perMessageGroupId";
+
+/// The [`FIFO_THROUGHPUT_LIMIT`] value that scopes the quota to the entire queue, which is
+/// where a FIFO queue's throughput is counted when nothing named the other value — the
+/// value such a queue reports.
+pub const FIFO_THROUGHPUT_LIMIT_PER_QUEUE: &str = "perQueue";
 
 /// How long a deduplication token suppresses a resend: a message carrying a
 /// `MessageDeduplicationId` already seen is "accepted successfully but aren't delivered
@@ -513,12 +528,16 @@ pub const SETTABLE_ATTRIBUTES: &[AttributeSpec] = &[
     },
     AttributeSpec {
         // "Specifies whether message deduplication occurs at the message group or
-        // queue level. Valid values are messageGroup and queue."
+        // queue level. Valid values are messageGroup and queue." A FIFO queue always
+        // carries the attribute: one whose create named no level reads back as the
+        // queue-level deduplication it is on, which is the documented default — a client
+        // reading the pair back to decide whether high-throughput mode is on cannot tell
+        // "absent" from "unsupported".
         name: DEDUPLICATION_SCOPE,
-        kind: AttributeKind::OneOf(&[DEDUPLICATION_SCOPE_MESSAGE_GROUP, "queue"]),
+        kind: AttributeKind::OneOf(&[DEDUPLICATION_SCOPE_MESSAGE_GROUP, DEDUPLICATION_SCOPE_QUEUE]),
         create_only: false,
         fifo_only: true,
-        default: None,
+        default: Some(DEDUPLICATION_SCOPE_QUEUE),
     },
     AttributeSpec {
         // "Valid values: An integer from 0 to 900 seconds (15 minutes). Default: 0."
@@ -539,12 +558,18 @@ pub const SETTABLE_ATTRIBUTES: &[AttributeSpec] = &[
         default: None,
     },
     AttributeSpec {
-        // "Valid values are perQueue and perMessageGroupId."
+        // "Valid values are perQueue and perMessageGroupId." Carried by every FIFO queue
+        // for the same reason as the deduplication scope it is read with: a queue whose
+        // create named no limit reads back as the per-queue throughput it is on, the
+        // documented default.
         name: FIFO_THROUGHPUT_LIMIT,
-        kind: AttributeKind::OneOf(&["perQueue", FIFO_THROUGHPUT_LIMIT_PER_MESSAGE_GROUP]),
+        kind: AttributeKind::OneOf(&[
+            FIFO_THROUGHPUT_LIMIT_PER_QUEUE,
+            FIFO_THROUGHPUT_LIMIT_PER_MESSAGE_GROUP,
+        ]),
         create_only: false,
         fifo_only: true,
-        default: None,
+        default: Some(FIFO_THROUGHPUT_LIMIT_PER_QUEUE),
     },
     AttributeSpec {
         // "An integer representing seconds, between 60 seconds (1 minute) and 86,400
@@ -1048,16 +1073,36 @@ pub struct StoredMessage {
     /// queue hands over "one at a time, in strict order". A standard queue stores it
     /// too — the send may carry it there — but does not order by it.
     pub message_group_id: Option<String>,
-    /// The `MessageDeduplicationId` this message was accepted under, either the one the
-    /// send supplied or the one `ContentBasedDeduplication` derived from the body. Only
-    /// a FIFO queue has one, and it "is available to the consumer of the message".
+    /// The `MessageDeduplicationId` the PRODUCER of this message provided, which is what a
+    /// receive reports under that name: it "[r]eturns the value provided by the producer
+    /// that calls the SendMessage action"
+    /// (`ReceiveMessageRequest$MessageSystemAttributeNames`), so it "is available to the
+    /// consumer of the message" unchanged for as long as the message exists, whichever queue
+    /// holds it.
+    ///
+    /// `None` for a message whose producer provided none: a standard queue's message, which
+    /// takes no such parameter at all, and a FIFO message whose queue DERIVED a token for it
+    /// from the body under `ContentBasedDeduplication`. That derived token deduplicates the
+    /// send — it is remembered in [`Queue::deduplication`] like every other token — but it is
+    /// nothing a producer provided, so it is not reported as one. A FIFO queue that ENQUEUES
+    /// such a message — a dead-letter target taking in a message whose sender named no id —
+    /// records the identity it took the message in under instead, since no message of a FIFO
+    /// queue is held without a deduplication id
+    /// ([`ComAmazonawsSqsAmazonsqsState::dead_letter_due`]).
     pub message_deduplication_id: Option<String>,
     /// The sequence number a FIFO queue assigned this message; `None` on a standard
     /// queue, which assigns none.
     pub sequence_number: Option<String>,
-    /// When `SendMessage` accepted it. What a receive reports under `SentTimestamp`, and
-    /// the instant the message was SENT whatever queue it is in now: moving a message
-    /// between queues — to a dead-letter queue, or back out of one — does not re-send it.
+    /// When the queue holding this message was SENT it. What a receive reports under
+    /// `SentTimestamp`: "the time the message was sent to the queue" a receive reads it
+    /// from (`ReceiveMessage`'s `MessageSystemAttributeNames`).
+    ///
+    /// A `RedrivePolicy` moving a message to a dead-letter queue does not re-send it — the
+    /// enqueue instant a dead-lettered message carries is unchanged by the move, so the
+    /// copy keeps both this instant and its id — while a message movement task DELIVERS
+    /// each message it takes to its destination queue, which is a send of that queue: the
+    /// copy that arrives there carries a fresh id and this instant stamped at the move
+    /// (see [`ComAmazonawsSqsAmazonsqsState::advance_message_move_tasks`]).
     pub sent_at: SystemTime,
     /// When the queue holding this message ENQUEUED it, which is where its
     /// `MessageRetentionPeriod` is counted from.
@@ -1372,10 +1417,6 @@ pub struct Queue {
     /// purge inside [`PURGE_QUEUE_INTERVAL`] of that instant is what
     /// `PurgeQueueInProgress` reports.
     pub purged_at: Option<SystemTime>,
-    /// The message group this queue last handed a message over FROM, on a FIFO queue:
-    /// where the next receive's walk over the eligible groups starts (see
-    /// [`Queue::delivery_order`]). `None` until a receive has handed anything over.
-    pub group_cursor: Option<String>,
     /// The message this queue last handed over, on a standard queue: where the next
     /// receive's sample of the visible messages ENTERS their arrival order, so a backlog
     /// larger than one receive may carry does not withhold the messages behind it (see
@@ -1457,10 +1498,8 @@ impl Queue {
             // A queue nobody has purged holds no purge instant, so the first `PurgeQueue`
             // on it is accepted.
             purged_at: None,
-            // No receive has handed anything over yet, so the first FIFO receive starts
-            // its walk at the oldest message group, and the first receive of a standard
+            // No receive has handed anything over yet, so the first receive of a standard
             // queue samples from its oldest message.
-            group_cursor: None,
             delivery_cursor: None,
             // Nothing has been sent to, received from or deleted out of this queue yet, so
             // its counters have nothing to publish.
@@ -1763,21 +1802,23 @@ impl Queue {
     /// A FIFO queue
     /// hands over each message group's messages "one at a time, in strict order,
     /// ensuring that no two messages from the same group are processed simultaneously":
-    /// the oldest message of a group that is not visible — because it is in flight with
-    /// another consumer, or because its delay has not elapsed — stops that group, so
-    /// nothing behind it is handed over until it is deleted or becomes visible again.
+    /// a group holding a message in flight with a consumer hands over nothing more until
+    /// that message is deleted or comes back, so one group member is in flight at a time.
     /// Other groups are unaffected, which is what lets several ordered streams share
     /// one queue.
     ///
-    /// Which group a FIFO receive serves FIRST rotates: the walk starts at the group
-    /// after the one the last delivery came from ([`group_cursor`](Self::group_cursor)),
-    /// so consecutive receives take their first message from different groups and every
-    /// eligible group is reached within as many receives as the queue has groups. Order
-    /// is defined WITHIN a message group only, so the cross-group interleaving is this
-    /// queue's to choose — but a group that is eligible has to be reachable, which serving
-    /// the globally oldest visible message every time does not make it: a consumer that
-    /// hands each message it is not ready for straight back would be handed the same one
-    /// again forever and never see the groups behind it.
+    /// Inside a group and across the groups alike, the order is the order the messages became
+    /// AVAILABLE for delivery ([`StoredMessage::available_since`]): for a message nothing has
+    /// delivered that is the order it was sent in, so a group being drained is handed over in
+    /// send order, and for a message a delivery hid and that came BACK — its visibility window
+    /// lapsed, or a consumer handed it back by changing that window to zero — it is the instant
+    /// it came back. So a consumer that releases a message is handed the group's CURRENT head
+    /// next, the member that has been waiting longest, rather than the message it just handed
+    /// back; the released one is handed over again once nothing that became available before it
+    /// is left. Order is defined WITHIN a message group only, so which group a receive serves
+    /// first follows from the same comparison — and every eligible group stays reachable,
+    /// because a message handed back is a message that became available now and so goes behind
+    /// the groups waiting in front of it, instead of being served for ever.
     pub fn delivery_order(&self, now: SystemTime, max: usize) -> Vec<usize> {
         if !self.is_fifo() {
             let visible: Vec<usize> = self
@@ -1820,71 +1861,46 @@ impl Queue {
             return taking;
         }
 
-        // Each eligible group's deliverable run, in the arrival order of the group's
-        // oldest message: the messages from its head on while they are visible, stopping
-        // at the first that is not — `(group, the run, whether the group has stopped)`. A
-        // group whose head is not visible is blocked and contributes nothing.
-        let mut runs: Vec<(&str, Vec<usize>, bool)> = Vec::new();
-        for (index, message) in self.messages.iter().enumerate() {
-            let group = message.group();
-            let visible = message.visibility(now) == Visibility::Visible;
-            match runs.iter_mut().find(|(named, _, _)| *named == group) {
-                // A group already stopped hands over nothing more, whatever lies behind
-                // the message that stopped it.
-                Some((_, _, true)) => continue,
-                Some((_, run, stopped)) => {
-                    if visible {
-                        run.push(index);
-                    } else {
-                        *stopped = true;
-                    }
-                }
-                None => runs.push((group, if visible { vec![index] } else { Vec::new() }, !visible)),
-            }
-        }
-        // Start after the group the last delivery came from, wrapping around: the groups
-        // keep their arrival order, only where the walk ENTERS that order rotates.
-        let start = self
-            .group_cursor
-            .as_deref()
-            .and_then(|served| runs.iter().position(|(group, _, _)| *group == served))
-            .map_or(0, |position| position + 1);
-        let mut taking: Vec<usize> = Vec::new();
-        for offset in 0..runs.len() {
-            if taking.len() >= max {
-                break;
-            }
-            let Some((_, run, _)) = runs.get((start + offset) % runs.len()) else {
-                continue;
-            };
-            for index in run {
-                if taking.len() >= max {
-                    break;
-                }
-                taking.push(*index);
-            }
-        }
-        taking
-    }
-
-    /// Remember which message group the delivery this receive is making came from, so the
-    /// next one starts at the group after it (see [`delivery_order`](Self::delivery_order)).
-    ///
-    /// Only a FIFO queue rotates over groups; on a standard queue there is no group order
-    /// to keep, so nothing is remembered.
-    pub fn record_delivered_group(&mut self, group: &str) {
-        if self.is_fifo() {
-            self.group_cursor = Some(group.to_string());
-        }
+        // A group one of whose messages is IN FLIGHT with a consumer is blocked: one message
+        // of a group is processed at a time, so nothing more of that group is handed over
+        // until the message in flight is deleted or comes back.
+        let blocked: BTreeSet<&str> = self
+            .messages
+            .iter()
+            .filter(|message| message.visibility(now) == Visibility::InFlight)
+            .map(StoredMessage::group)
+            .collect();
+        // What is left is deliverable, in the order its messages became available — which
+        // inside one group is the send order of the members nothing has delivered, so a group
+        // being drained keeps its order, and for members that became available at the same
+        // instant is the order they arrived in.
+        let mut deliverable: Vec<usize> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| {
+                message.visibility(now) == Visibility::Visible
+                    && !blocked.contains(message.group())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        deliverable.sort_by_key(|index| {
+            (
+                self.messages.get(*index).map(StoredMessage::available_since),
+                *index,
+            )
+        });
+        deliverable.truncate(max);
+        deliverable
     }
 
     /// Remember which message the delivery this receive is making came from, so the next
     /// one samples the visible messages that arrived after it
     /// ([`delivery_order`](Self::delivery_order)).
     ///
-    /// Only a standard queue samples over messages; a FIFO queue rotates over message
-    /// GROUPS instead ([`record_delivered_group`](Self::record_delivered_group)), because
-    /// order inside a group is strict there.
+    /// Only a standard queue samples over messages: a FIFO queue hands its groups over in the
+    /// order their messages became available, which is read off the messages themselves, so
+    /// there is no cursor of its own to keep.
     pub fn record_delivered_message(&mut self, message_id: &str) {
         if !self.is_fifo() {
             self.delivery_cursor = Some(message_id.to_string());
@@ -1904,9 +1920,7 @@ impl Queue {
     /// to the messages that Amazon SQS returns in the response"), carries the instant it
     /// was handed over, and gets a freshly minted receipt handle — "if you receive a
     /// message more than once, each time you receive it, you get a different receipt
-    /// handle" — which supersedes the handle an earlier delivery of it minted. On a FIFO
-    /// queue the group this batch came from is remembered, so the next delivery starts at
-    /// the group after it.
+    /// handle" — which supersedes the handle an earlier delivery of it minted.
     ///
     /// The messages are left IN the queue: only a delete removes one, and a delivery whose
     /// consumer never deletes it is exactly the case the queue's `RedrivePolicy` bounds. Each
@@ -1923,11 +1937,8 @@ impl Queue {
     ) -> Vec<(usize, DeliveredMessage)> {
         let taking = self.delivery_order(now, max);
         let mut handed: Vec<(usize, DeliveredMessage)> = Vec::with_capacity(taking.len());
-        // The message group the last of these deliveries came from, which is where the next
-        // delivery's walk over the groups starts.
-        let mut served_group: Option<String> = None;
-        // And the message the last of them came from, which is where the next receive of a
-        // standard queue enters the arrival order of what is visible then.
+        // The message the last of these deliveries came from, which is where the next receive
+        // of a standard queue enters the arrival order of what is visible then.
         let mut served_message: Option<String> = None;
         for index in taking {
             // The handle is minted for a message this queue really holds, so an index it does
@@ -1950,7 +1961,6 @@ impl Queue {
             // visibility change may still ask for is counted from.
             message.last_received_at = Some(now);
             message.invisible_until = Some(invisible_until);
-            served_group = Some(message.group().to_string());
             served_message = Some(message.message_id.clone());
             handed.push((
                 index,
@@ -1960,9 +1970,6 @@ impl Queue {
                     invisible_until,
                 },
             ));
-        }
-        if let Some(group) = served_group {
-            self.record_delivered_group(&group);
         }
         if let Some(message_id) = served_message {
             self.record_delivered_message(&message_id);
@@ -2951,8 +2958,10 @@ impl ComAmazonawsSqsAmazonsqsState {
     /// original enqueue timestamp" — being dead-lettered does not buy a message a fresh
     /// retention period there. A FIFO queue enqueues what it is handed, so a message
     /// arriving in one is enqueued AT the move and the retention period runs from there.
-    /// Neither re-sends it: `SentTimestamp` is the instant the message was sent, whichever
-    /// queue holds it. The receipt handles the source queue minted
+    /// Neither re-sends it: being dead-lettered leaves the enqueue instant unchanged, so
+    /// the copy reports the `SentTimestamp` it was sent to the source queue under — unlike
+    /// a message movement task, which DELIVERS the message to its destination queue and so
+    /// re-stamps it ([`Self::advance_message_move_tasks`]). The receipt handles the source queue minted
     /// for it go with the message leaving that queue, exactly as they do when a message
     /// movement task takes it: a handle is only ever valid for the queue that minted it.
     ///
@@ -3070,15 +3079,27 @@ impl ComAmazonawsSqsAmazonsqsState {
             // keeps the message for runs from the move. A standard queue takes the
             // message as the one it already was, where "the expiration of a message is
             // always based on its original enqueue timestamp", so being dead-lettered
-            // buys it no fresh retention there. Neither re-SENDS it: the message was sent
-            // once, and `SentTimestamp` is the instant its sender was answered under
-            // whichever queue holds it now.
+            // buys it no fresh retention there. Neither re-SENDS it: a dead-letter move
+            // leaves the enqueue instant unchanged, so the copy keeps the `SentTimestamp`
+            // of the send that put the message on the queue it is leaving.
             let enqueued_at = target.is_fifo().then_some(now);
             let groups: Vec<String> = moved
                 .iter()
                 .map(|message| message.group().to_string())
                 .collect();
             for message in moved {
+            // What the copy is deduplicated under, on a FIFO target: a FIFO queue ENQUEUES
+            // the message it is handed, and no message of such a queue is held without a
+            // deduplication id, so a message whose SENDER provided none — one its own queue
+            // derived a token for from the body — is taken in under the identity of the
+            // message the copy was made from. A sender's own value is what the copy keeps
+            // whenever there is one, whatever the target's type: it "is available to the
+            // consumer of the message", and a dead-letter move does not re-write it.
+            let deduplication_id = message.message_deduplication_id.clone().or_else(|| {
+                target
+                    .is_fifo()
+                    .then(|| message.message_id.clone())
+            });
                 target.messages.push_back(StoredMessage {
                     // "SQS moves the message to the dead-letter queue", where a consumer
                     // of that queue can take it: it is deliverable from the move.
@@ -3094,6 +3115,7 @@ impl ComAmazonawsSqsAmazonsqsState {
                     // Whatever the dead-letter queue's type, it took the message in at the
                     // move: the age of the oldest message it holds is counted from there.
                     arrived_at: now,
+                    message_deduplication_id: deduplication_id,
                     // Where the message came FROM: a dead-letter queue is routinely shared
                     // by several source queues, so the moved message carries the ARN of
                     // the queue the move took it out of and a consumer of the dead-letter
@@ -3862,6 +3884,13 @@ pub fn maximum_batch_payload_bytes() -> i64 {
 /// FIFO queue, which is what makes the suffix part of the rule — and makes the refusal
 /// state the whole rule a FIFO name has to satisfy, suffix included.
 pub fn queue_name_refusal(name: &str, fifo: bool) -> Option<String> {
+    // A name holding no character at all names NOTHING to create, so the refusal states that
+    // rather than the form a name has to be written in: there is no name to repair against the
+    // rule. RECORDED: a create whose `QueueName` carries no character is refused with this
+    // sentence, where a name that is written but breaks the rule draws the rule itself.
+    if name.is_empty() {
+        return Some(EMPTY_QUEUE_NAME.to_string());
+    }
     // The suffix is part of a FIFO queue's name and of nothing else: a standard queue's
     // name may hold only the characters the member lists, so a `.fifo` name is accepted
     // for a FIFO queue and refused for a standard one.
@@ -3894,6 +3923,12 @@ pub fn queue_name_refusal(name: &str, fifo: bool) -> Option<String> {
         )
     })
 }
+
+/// How a refusal states that a create carried a `QueueName` holding no character: such a
+/// request named no queue to make, so the refusal says the name is empty rather than restating
+/// the form a name has to be written in ([`queue_name_refusal`]). Fixed text — nothing of the
+/// request is in it, because the request carried nothing to quote back.
+pub const EMPTY_QUEUE_NAME: &str = "Queue name cannot be empty";
 
 /// How this service refuses a call that would create, change or remove a tag in the
 /// reserved [`RESERVED_TAG_KEY_PREFIX`] namespace, SPELLED AS THE RESERVATION SPELLS IT:

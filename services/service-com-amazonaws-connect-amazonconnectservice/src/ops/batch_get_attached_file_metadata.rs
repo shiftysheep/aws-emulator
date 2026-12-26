@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetAttachedFileMetadata
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetAttachedFileMetadata`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetAttachedFileMetadata::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the metadata of several attached files of one associated resource at once, out of
+//! the records the uploads wrote: "Each attached file provided in the input list must be
+//! associated with the input AssociatedResourceArn", so an identifier that names a file of
+//! that resource is reported among the files and every other identifier is reported among the
+//! errors — one entry per identifier the request named, either way.
 //!
 //! ## Shape of an operation
 //!
@@ -152,20 +149,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetAttachedFileMetadata` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetAttachedFileMetadataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetAttachedFileMetadata"))
+        // An `InstanceId` label this service could never read as an identifier is refused
+        // ahead of any lookup, in the one wording the instance plane states for it.
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(
+                BatchGetAttachedFileMetadataErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchGetAttachedFileMetadataErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let store = state.lock();
+
+        // The instance is the resource this batch read addresses, so one this account does not
+        // hold is the modelled not-found rather than a batch of per-file errors.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            BatchGetAttachedFileMetadataErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // One answer per identifier the request named, in the order it named them: the metadata
+        // of the file when this resource holds one under that identifier, and otherwise the
+        // per-file error this batch reports for it — which is the same refusal the single read
+        // of such a file answers, carried inside the batch instead of as the call's own.
+        let mut files = Vec::new();
+        let mut errors = Vec::new();
+        for file_id in &input.file_ids {
+            match instance.attached_file_of_resource(file_id, &input.associated_resource_arn) {
+                Some(file) => files.push(file.to_attached_file()),
+                None => errors.push(AttachedFileError {
+                    error_code: Some(FILE_NOT_FOUND_CODE.to_string()),
+                    error_message: crate::state::attached_file_not_found(file_id).message,
+                    file_id: Some(file_id.clone()),
+                }),
+            }
+        }
+
+        Ok(BatchGetAttachedFileMetadataOutput {
+            files: Some(files),
+            errors: Some(errors),
+        })
     }
 }
+
+/// The `AttachedFileError$ErrorCode` this batch reports for an identifier that names no file of
+/// the associated resource: the member is documented as a "Status code describing the failure",
+/// so it carries the STATUS the single read of such a file is refused with rather than the name
+/// of the error shape — the modelled `ResourceNotFoundException` is HTTP 404.
+const FILE_NOT_FOUND_CODE: &str = "404";

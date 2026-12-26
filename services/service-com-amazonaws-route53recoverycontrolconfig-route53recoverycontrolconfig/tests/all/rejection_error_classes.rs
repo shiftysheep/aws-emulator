@@ -31,16 +31,28 @@
 //! * that kind gate applies to every ARN member of this service that names one kind of
 //!   resource, the parent and the dependency a create REFERENCES included: an ARN naming
 //!   another kind is malformed input (`Malformed Arn <arn>`), and the create's
-//!   absent-resource sentence is reserved for an ARN of the kind the member admits.
+//!   absent-resource sentence is reserved for an ARN of the kind the member admits;
+//! * a create refused because the per-kind store that would hold the new resource is at its
+//!   ceiling is refused for what the account already HOLDS rather than for anything the
+//!   request says, so every create of this service answers it in the service's quota class —
+//!   `ServiceQuotaExceededException` (402) — and not as invalid input.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::ops::types::RuleConfig;
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::{
+    self, ClusterRecord, ControlPanelRecord, RoutingControlRecord, SafetyRuleControls,
+    SafetyRuleRecord, Store,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{
     call, create_cluster, create_control_panel, create_routing_control, enc, error_code, router,
+    router_with_engine, REGION,
 };
+use super::recovery_control_lifecycle::ACCOUNT;
 
 /// The ARN prefix this service mints under:
 /// `arn:aws:route53-recovery-control::<account>:...`.
@@ -1754,4 +1766,345 @@ async fn a_create_refuses_a_referenced_arn_of_the_wrong_kind_as_input() {
         "case a rule over a stored routing control ({control_arn}): expected CreateSafetyRule \
          200 in {panel_arn}, got {status} {created:?}"
     );
+}
+
+/// The marker every record a ceiling row fills a store with carries in its ARN and name, so
+/// a row can tell its own filler from the tree it created through the API.
+const FILLER: &str = "ceiling-filler";
+
+/// The error code this service answers a create it has no room for with: the shape the
+/// SERVICE models for that condition (`smithy_query(query="shape",
+/// shape="ServiceQuotaExceededException")`), whatever one operation's own error list
+/// happens to declare.
+const QUOTA_CODE: &str = "ServiceQuotaExceededException";
+
+/// The HTTP status that shape's own `smithy.api#httpError` declares, restated here so a
+/// change to the class a create states this condition in fails this suite.
+const QUOTA_STATUS: u16 = 402;
+
+/// The smallest real tree a ceiling row makes its create against: one cluster, one control
+/// panel under it, one routing control under that.
+struct Tree {
+    cluster_arn: String,
+    panel_arn: String,
+    control_arn: String,
+}
+
+/// One per-kind ceiling of this service: the store it bounds, the create that is refused
+/// past it, and the sentence that refusal states.
+struct Ceiling {
+    label: &'static str,
+    /// Fill the store this ceiling bounds up to it, with records that are nobody's
+    /// dependents.
+    fill: fn(&mut Store),
+    /// Give one record back, making room for exactly one more create.
+    free: fn(&mut Store),
+    /// Whether the store is at its ceiling — the condition the create reads.
+    full: fn(&Store) -> bool,
+    sentence: String,
+    path: &'static str,
+    /// The create's body, over the tree the row's own router holds.
+    body: fn(&Tree) -> Value,
+}
+
+/// A stored record's ARN and name for filler number `n` under `kind`.
+fn filler_arn(kind: &str, n: usize) -> String {
+    format!("{ARN_PREFIX}{kind}/{FILLER}-{n}")
+}
+
+/// A filler control panel's ARN — the parent the routing-control and safety-rule fillers
+/// hang under, which no request of this suite names.
+fn filler_panel_arn() -> String {
+    filler_arn("controlpanel", 0)
+}
+
+fn fill_clusters(guard: &mut Store) {
+    while !guard.clusters_full() {
+        let n = guard.clusters.len();
+        let arn = filler_arn("cluster", n);
+        let seq = guard.next_seq();
+        guard.clusters.insert(
+            arn.clone(),
+            ClusterRecord {
+                seq,
+                arn,
+                name: format!("{FILLER}-{n}"),
+                owner: ACCOUNT.to_string(),
+                network_type: "IPV4".to_string(),
+                home_region: REGION.to_string(),
+                tags: BTreeMap::new(),
+                default_control_panel_arn: filler_panel_arn(),
+                deploy_due: state::deploy_due(),
+            },
+        );
+    }
+}
+
+fn fill_control_panels(guard: &mut Store) {
+    while !guard.control_panels_full() {
+        let n = guard.control_panels.len();
+        let arn = filler_arn("controlpanel", n + 1);
+        let seq = guard.next_seq();
+        guard.control_panels.insert(
+            arn.clone(),
+            ControlPanelRecord {
+                seq,
+                arn,
+                cluster_arn: filler_arn("cluster", 0),
+                name: format!("{FILLER}-{n}"),
+                owner: ACCOUNT.to_string(),
+                default_control_panel: false,
+                tags: BTreeMap::new(),
+                deploy_due: state::deploy_due(),
+            },
+        );
+    }
+}
+
+fn fill_routing_controls(guard: &mut Store) {
+    while !guard.routing_controls_full() {
+        let n = guard.routing_controls.len();
+        let arn = format!("{}/routingcontrol/{FILLER}-{n}", filler_panel_arn());
+        let seq = guard.next_seq();
+        guard.routing_controls.insert(
+            arn.clone(),
+            RoutingControlRecord {
+                seq,
+                arn,
+                control_panel_arn: filler_panel_arn(),
+                cluster_arn: filler_arn("cluster", 0),
+                name: format!("{FILLER}-{n}"),
+                owner: ACCOUNT.to_string(),
+                tags: BTreeMap::new(),
+                deploy_due: state::deploy_due(),
+                health_check_sequence_number: state::FIRST_HEALTH_CHECK_SEQUENCE_NUMBER,
+            },
+        );
+    }
+}
+
+fn fill_safety_rules(guard: &mut Store) {
+    while !guard.safety_rules_full() {
+        let n = guard.safety_rules.len();
+        let arn = format!("{}/safetyrule/{FILLER}-{n}", filler_panel_arn());
+        let seq = guard.next_seq();
+        guard.safety_rules.insert(
+            arn.clone(),
+            SafetyRuleRecord {
+                seq,
+                arn,
+                control_panel_arn: filler_panel_arn(),
+                name: format!("{FILLER}-{n}"),
+                owner: ACCOUNT.to_string(),
+                wait_period_ms: 5_000,
+                rule_config: RuleConfig {
+                    inverted: false,
+                    threshold: 1,
+                    r#type: "ATLEAST".to_string(),
+                },
+                controls: SafetyRuleControls::Assertion {
+                    asserted_controls: Vec::new(),
+                },
+                tags: BTreeMap::new(),
+                deploy_due: state::deploy_due(),
+            },
+        );
+    }
+}
+
+/// Remove one filler record from `keys`-selected store, by the marker every filler carries.
+macro_rules! free_filler {
+    ($guard:expr, $map:ident) => {{
+        let key = $guard
+            .$map
+            .keys()
+            .find(|key| key.contains(FILLER))
+            .cloned()
+            .expect("a filler record to give back");
+        $guard.$map.remove(&key);
+    }};
+}
+
+fn free_cluster(guard: &mut Store) {
+    free_filler!(guard, clusters);
+}
+
+fn free_control_panel(guard: &mut Store) {
+    free_filler!(guard, control_panels);
+}
+
+fn free_routing_control(guard: &mut Store) {
+    free_filler!(guard, routing_controls);
+}
+
+fn free_safety_rule(guard: &mut Store) {
+    free_filler!(guard, safety_rules);
+}
+
+/// What a create answers once the per-kind store that would hold the new resource is at its
+/// ceiling.
+///
+/// A ceiling bounds how many resources the account already HOLDS, not anything the request
+/// says, so every create of this service refuses it in the service's quota class —
+/// `ServiceQuotaExceededException` (402) — where a refusal about the request's own values
+/// stays `ValidationException` (400).
+///
+/// The table spans every create this service declares, and so every per-kind ceiling it
+/// enforces, each row stating the sentence its create answers with — restated here from the
+/// public ceiling constants rather than read off the handler. Each row fills its store
+/// through this service's own state (the seam `tests/all/resource_policy.rs` writes
+/// through), so a ceiling of ten thousand costs no API calls, then makes ONE real create
+/// through the router, gives one record back and watches the same create succeed: the bound
+/// is a ceiling, not a dead end.
+#[tokio::test]
+async fn a_create_past_a_store_ceiling_is_refused_in_the_quota_class() {
+    let rows: Vec<Ceiling> = vec![
+        Ceiling {
+            label: "CreateCluster past MAX_CLUSTERS",
+            fill: fill_clusters,
+            free: free_cluster,
+            full: Store::clusters_full,
+            // This create stores a cluster AND the default control panel it comes with, so
+            // its sentence names both ceilings.
+            sentence: format!(
+                "this account may hold at most {} clusters and {} control panels",
+                state::MAX_CLUSTERS,
+                state::MAX_CONTROL_PANELS
+            ),
+            path: "/cluster",
+            body: |_tree| json!({ "ClusterName": "one-past-the-ceiling" }),
+        },
+        Ceiling {
+            label: "CreateControlPanel past MAX_CONTROL_PANELS",
+            fill: fill_control_panels,
+            free: free_control_panel,
+            full: Store::control_panels_full,
+            sentence: format!(
+                "this account may hold at most {} control panels",
+                state::MAX_CONTROL_PANELS
+            ),
+            path: "/controlpanel",
+            body: |tree| {
+                json!({
+                    "ClusterArn": tree.cluster_arn,
+                    "ControlPanelName": "one-past-the-ceiling"
+                })
+            },
+        },
+        Ceiling {
+            label: "CreateRoutingControl past MAX_ROUTING_CONTROLS",
+            fill: fill_routing_controls,
+            free: free_routing_control,
+            full: Store::routing_controls_full,
+            sentence: format!(
+                "this account may hold at most {} routing controls",
+                state::MAX_ROUTING_CONTROLS
+            ),
+            path: "/routingcontrol",
+            body: |tree| {
+                json!({
+                    "ClusterArn": tree.cluster_arn,
+                    "ControlPanelArn": tree.panel_arn,
+                    "RoutingControlName": "one-past-the-ceiling"
+                })
+            },
+        },
+        Ceiling {
+            label: "CreateSafetyRule past MAX_SAFETY_RULES",
+            fill: fill_safety_rules,
+            free: free_safety_rule,
+            full: Store::safety_rules_full,
+            sentence: format!(
+                "this account may hold at most {} safety rules",
+                state::MAX_SAFETY_RULES
+            ),
+            path: "/safetyrule",
+            body: |tree| {
+                json!({
+                    "AssertionRule": {
+                        "AssertedControls": [tree.control_arn],
+                        "ControlPanelArn": tree.panel_arn,
+                        "Name": "one-past-the-ceiling",
+                        "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                        "WaitPeriodMs": 5000
+                    }
+                })
+            },
+        },
+    ];
+
+    for row in rows {
+        // Each row gets its own engine: the stores it fills are what the NEXT row's create
+        // would otherwise be refused for.
+        let (router, engine) = router_with_engine();
+        let cluster = create_cluster(&router, json!({ "ClusterName": "ceiling-cluster" })).await;
+        let cluster_arn = cluster["ClusterArn"].as_str().unwrap_or_default().to_string();
+        let panel = create_control_panel(
+            &router,
+            json!({ "ClusterArn": cluster_arn, "ControlPanelName": "ceiling-panel" }),
+        )
+        .await;
+        let panel_arn = panel["ControlPanelArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let control = create_routing_control(
+            &router,
+            json!({
+                "ClusterArn": cluster_arn,
+                "ControlPanelArn": panel_arn,
+                "RoutingControlName": "ceiling-control"
+            }),
+        )
+        .await;
+        let tree = Tree {
+            cluster_arn,
+            panel_arn,
+            control_arn: control["RoutingControlArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        };
+
+        let store =
+            state::service_state(&*engine).expect("the test engine carries this service's state");
+        {
+            let mut guard = store.lock();
+            (row.fill)(&mut guard);
+            assert!(
+                (row.full)(&guard),
+                "case {}: the store must be at its ceiling before the create",
+                row.label
+            );
+        }
+
+        let (status, answer) = call(&router, "POST", row.path, Some((row.body)(&tree))).await;
+        let actual = (status, error_code(&answer), message(&answer));
+        let expected = (
+            QUOTA_STATUS,
+            QUOTA_CODE.to_string(),
+            row.sentence.clone(),
+        );
+        assert_eq!(
+            actual, expected,
+            "case {}: expected {expected:?}, got {actual:?}",
+            row.label
+        );
+
+        {
+            let mut guard = store.lock();
+            (row.free)(&mut guard);
+            assert!(
+                !(row.full)(&guard),
+                "case {}: giving one record back must leave room",
+                row.label
+            );
+        }
+        let (status, served) = call(&router, "POST", row.path, Some((row.body)(&tree))).await;
+        assert_eq!(
+            status, 200,
+            "case {} after making room: expected the same create served, got {status} {served:?}",
+            row.label
+        );
+    }
 }

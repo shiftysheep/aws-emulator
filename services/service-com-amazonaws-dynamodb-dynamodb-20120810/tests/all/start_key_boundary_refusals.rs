@@ -11,10 +11,9 @@
 //!    names an attribute that schema declares no key for, carries a spare one beside the key,
 //!    leaves a declared key attribute out, or states one of them in another type than
 //!    declared; the read that DETAILS a mismatch (`Scan`) states the schema's own mismatch
-//!    behind that sentence for the two cases that ARE a mismatch against the key schema — a
-//!    declared key attribute left out, and one stated in another type — while a token that
-//!    names an attribute the schema declares no key for is no key of it to begin with and
-//!    keeps the sentence alone;
+//!    behind that sentence for every token that STATES a key element the schema does not
+//!    match, while a token carrying no attribute at all states no element for the schema to
+//!    match and keeps the sentence alone;
 //! 2. a `Query` token that IS a key of that schema but names a key the
 //!    `KeyConditionExpression` does not select is refused by the HALF of the condition it
 //!    falls outside, each with its own fixed sentence: a token in another partition is
@@ -46,8 +45,7 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// That sentence with the key schema's own mismatch behind it: what the read that DETAILS a
-/// mismatch states for a token that carries every key attribute of the schema and states one
-/// of them in another type than the schema declares.
+/// mismatch states for a token that STATES a key element the schema does not match.
 const START_KEY_MISMATCH_DETAILED: &str =
     "The provided starting key is invalid: The provided key element does not match the schema";
 
@@ -364,13 +362,13 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() 
             "an attribute the schema does not declare",
             json!({"nope": {"S": "x"}}),
             START_KEY_INVALID,
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "only the partition key of a composite schema",
             json!({"pk": {"S": "one"}}),
             START_KEY_INVALID,
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the sort key with the type the schema does not declare",
@@ -388,7 +386,7 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() 
             "a third attribute beside both keys",
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
             START_KEY_INVALID,
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "no attribute at all",

@@ -286,6 +286,23 @@ pub struct IndexedField {
 /// it ([`crate::ops::types::INDEX_TYPE_VALUES`]).
 pub const FIELDS_ARRAY_INDEX_TYPE: &str = "FIELD_INDEX";
 
+/// Whether a field index policy document names NO field index at all through its own form:
+/// nothing in it, or a JSON object carrying no member. Either way there is no field index in it
+/// and nothing malformed about it ([`EMPTY_INDEX_POLICY_DOCUMENT_MESSAGE`]).
+fn names_no_field_index(document: &str) -> bool {
+    let trimmed = document.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(trimmed)
+        .ok()
+        .and_then(|parsed| match parsed {
+            serde_json::Value::Object(members) => Some(members.is_empty()),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// Judge a field index policy document, answering the message to refuse it with, or the
 /// field indexes it creates — `Fields` in the order the array lists them, then the
 /// `FieldsV2` names.
@@ -304,6 +321,15 @@ pub fn check_field_index_policy_document(document: &str) -> Result<Vec<IndexedFi
     // cannot read ([`MALFORMED_POLICY_DOCUMENT_MESSAGE`]); what a readable document SAYS is
     // refused below with the sentence of the rule it breaks.
     let malformed = || MALFORMED_POLICY_DOCUMENT_MESSAGE.to_string();
+    // A document with NOTHING in it, and one whose JSON object carries no member, name no field
+    // index — which is what this type's documented requirement is about ("It must contain at
+    // least one field index") rather than a form the service could not read: there is no
+    // structure in either to be malformed, so both carry the sentence a document naming no field
+    // index carries ([`EMPTY_INDEX_POLICY_DOCUMENT_MESSAGE`]), the same as an empty `Fields`
+    // array below.
+    if names_no_field_index(document) {
+        return Err(EMPTY_INDEX_POLICY_DOCUMENT_MESSAGE.to_string());
+    }
     let members = policy_object(document).map_err(|_| malformed())?;
     let fields = match members.get("Fields") {
         Some(fields) => fields
@@ -1235,24 +1261,64 @@ pub struct DataProtectionPolicyShape {
     pub findings_destination_log_groups: Vec<String>,
 }
 
+/// The one version a data protection policy document may state. Source:
+/// `PutDataProtectionPolicy$policyDocument`, whose documents carry `"Version": "2021-06-01"`.
+pub const DATA_PROTECTION_POLICY_VERSION: &str = "2021-06-01";
+
+/// How CloudWatch Logs refuses a document stating any other version: the fixed text, whose one
+/// variable part is the version a document has to state ([`DATA_PROTECTION_POLICY_VERSION`]).
+pub fn data_protection_policy_version_message() -> String {
+    format!("Policy Version must be {DATA_PROTECTION_POLICY_VERSION}")
+}
+
+/// How many blocks a data protection policy document holds: "This policy must include two JSON
+/// blocks" — the Audit block and the Deidentify block
+/// (`PutDataProtectionPolicy$policyDocument`).
+pub const DATA_PROTECTION_POLICY_STATEMENTS: usize = 2;
+
+/// How CloudWatch Logs refuses a document holding any other number of them, which is one
+/// sentence naming both blocks: fixed text that carries nothing of the request — not how many
+/// the document stated, and not the policy's name.
+pub const DATA_PROTECTION_POLICY_STATEMENT_COUNT_MESSAGE: &str =
+    "Policy can only have two statements. One for Audit Operation and one for Deidentify \
+     Operation";
+
+/// How CloudWatch Logs refuses a document whose blocks do not state exactly ONE masking
+/// configuration: the policy masks through the one Deidentify action its second block states, so
+/// a document carrying a second masking configuration, and one whose Deidentify action carries
+/// none, are refused alike. Fixed text, like the sentence above.
+pub const DATA_PROTECTION_POLICY_ONE_DEIDENTIFY_MESSAGE: &str =
+    "Only one de-identify config is allowed";
+
+/// How CloudWatch Logs refuses a block whose `DataIdentifier` array lists nothing — and one that
+/// carries no such array at all, which lists nothing either. Fixed text: it names neither the
+/// block nor the policy.
+pub const DATA_PROTECTION_EMPTY_IDENTIFIERS_MESSAGE: &str =
+    "Statement DataIdentifier cannot be empty";
+
 /// Judge a `PutDataProtectionPolicy$policyDocument`, answering the message to refuse it
 /// with, or what the accepted document says.
 ///
 /// Every rule here is one that member's own documentation states:
 ///
 /// * "Specify the data protection policy, in JSON" — and "This policy must include two
-///   JSON blocks", so the document is a JSON object carrying a `Statement` array;
+///   JSON blocks", so the document is a JSON object whose `Statement` array holds exactly
+///   those two ([`DATA_PROTECTION_POLICY_STATEMENTS`]), stating the one policy version the
+///   member publishes ([`DATA_PROTECTION_POLICY_VERSION`]);
 /// * "The first block must include both a `DataIdentifer` array and an `Operation`
 ///   property with an `Audit` action", whose `FindingsDestination` object lists where the
 ///   findings go and which a document may leave out ("you can OPTIONALLY use that
 ///   `FindingsDestination` object to list one or more destinations to send audit findings to");
 /// * "The second block must include both a `DataIdentifer` array and an `Operation`
 ///   property with an `Deidentify` action", which "must contain the `"MaskConfig": {}`
-///   object. The `"MaskConfig": {}` object must be empty";
-/// * "The contents of the two `DataIdentifer` arrays must match exactly", and every entry of
-///   them names a data identifier the document can resolve: the ARN of a managed one, or the
-///   name of a custom one the document itself declares
-///   ([`super::data_protection::is_data_identifier_arn`],
+///   object. The `"MaskConfig": {}` object must be empty" — and is the ONE masking
+///   configuration the policy acts through
+///   ([`DATA_PROTECTION_POLICY_ONE_DEIDENTIFY_MESSAGE`]);
+/// * each block's `DataIdentifer` array LISTS something
+///   ([`DATA_PROTECTION_EMPTY_IDENTIFIERS_MESSAGE`]), "the contents of the two `DataIdentifer`
+///   arrays must match exactly", and every entry of them names a data identifier the document
+///   can resolve: the ARN of a managed one, or the name of a custom one the document itself
+///   declares ([`super::data_protection::is_data_identifier_arn`],
 ///   [`super::data_protection::custom_data_identifier_names`]);
 /// * "The JSON specified in `policyDocument` can be up to 30,720 characters."
 ///
@@ -1282,24 +1348,40 @@ pub fn check_data_protection_policy_document(
                     .to_string()
             })
         })?;
+    // "The policy version. The only valid value is 2021-06-01": a document stating any other
+    // version, and one stating none, is written in a policy language this service does not
+    // read, so it is refused before anything in it is read.
+    if parsed.get("Version").and_then(serde_json::Value::as_str)
+        != Some(DATA_PROTECTION_POLICY_VERSION)
+    {
+        return Err(data_protection_policy_version_message());
+    }
     let statements = parsed
         .get("Statement")
         .and_then(serde_json::Value::as_array)
-        .filter(|statements| !statements.is_empty())
-        .ok_or_else(|| {
-            "policyDocument must include a Statement array of the policy's two blocks".to_string()
-        })?;
+        .filter(|statements| statements.len() == DATA_PROTECTION_POLICY_STATEMENTS)
+        .ok_or_else(|| DATA_PROTECTION_POLICY_STATEMENT_COUNT_MESSAGE.to_string())?;
 
     // One block per action: the Audit block that finds the sensitive data terms, and the
     // Deidentify block that masks them.
-    let block = |action: &str| {
-        statements.iter().find(|statement| {
-            statement
-                .get("Operation")
-                .and_then(|operation| operation.get(action))
-                .is_some_and(serde_json::Value::is_object)
-        })
+    let blocks = |action: &str| {
+        statements
+            .iter()
+            .filter(|statement| {
+                statement
+                    .get("Operation")
+                    .and_then(|operation| operation.get(action))
+                    .is_some_and(serde_json::Value::is_object)
+            })
+            .collect::<Vec<_>>()
     };
+    // The policy masks through ONE Deidentify action: the document's two blocks are an Audit
+    // action and a Deidentify action, so a second block carrying a masking configuration is one
+    // configuration too many.
+    if blocks("Deidentify").len() > 1 {
+        return Err(DATA_PROTECTION_POLICY_ONE_DEIDENTIFY_MESSAGE.to_string());
+    }
+    let block = |action: &str| blocks(action).into_iter().next();
     let audit = block("Audit").ok_or_else(|| {
         "policyDocument must include a Statement block whose Operation has an Audit action"
             .to_string()
@@ -1323,9 +1405,11 @@ pub fn check_data_protection_policy_document(
         .and_then(|operation| operation.get("Deidentify"))
         .and_then(|action| action.get("MaskConfig"))
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            "the Deidentify action in policyDocument must contain a MaskConfig object".to_string()
-        })?;
+        // A Deidentify action carrying NO masking configuration configures no de-identification
+        // at all, which is the same count rule as a document carrying several: the policy acts
+        // through exactly one de-identify config
+        // ([`DATA_PROTECTION_POLICY_ONE_DEIDENTIFY_MESSAGE`]).
+        .ok_or_else(|| DATA_PROTECTION_POLICY_ONE_DEIDENTIFY_MESSAGE.to_string())?;
     if !mask_config.is_empty() {
         return Err("the MaskConfig object in policyDocument must be empty".to_string());
     }
@@ -1343,14 +1427,10 @@ pub fn check_data_protection_policy_document(
             .map(|identifier| identifier.as_str().map(str::to_string))
             .collect()
     };
-    let audit_identifiers = identifiers(audit).ok_or_else(|| {
-        "the Audit block in policyDocument must include a DataIdentifier array of data identifiers"
-            .to_string()
-    })?;
-    let deidentify_identifiers = identifiers(deidentify).ok_or_else(|| {
-        "the Deidentify block in policyDocument must include a DataIdentifier array of data identifiers"
-            .to_string()
-    })?;
+    let audit_identifiers =
+        identifiers(audit).ok_or_else(|| DATA_PROTECTION_EMPTY_IDENTIFIERS_MESSAGE.to_string())?;
+    let deidentify_identifiers = identifiers(deidentify)
+        .ok_or_else(|| DATA_PROTECTION_EMPTY_IDENTIFIERS_MESSAGE.to_string())?;
     // Every entry names a data identifier the document can resolve: the ARN of a managed one
     // ([`super::data_protection::is_data_identifier_arn`]), or the name of a CUSTOM one this
     // document declares ([`super::data_protection::custom_data_identifier_names`]). An entry

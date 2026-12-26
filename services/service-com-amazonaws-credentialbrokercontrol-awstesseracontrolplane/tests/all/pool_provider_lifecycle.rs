@@ -29,7 +29,10 @@
 //!   pool is gone from the store after the deletion finishes;
 //! * `DeleteCredentialProvider` answers `DELETING` and the provider leaves its pool
 //!   once the deletion finishes — after which a read, a listing and a repeated
-//!   delete all report the resource-not-found error, and the name it held is free.
+//!   delete all report the resource-not-found error, and the name it held is free;
+//! * a client that polls a read to observe one of those asynchronous deletes ends on
+//!   the not-found refusal worded as the API words it — the resource type the API
+//!   names, the id the identifier resolves to in square brackets, and nothing else.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1297,6 +1300,19 @@ async fn the_listing_reports_the_filtered_paged_providers_of_one_pool() {
             "ValidationException",
             "case {case:?}: it must be a ValidationException, got {refused:?}"
         );
+        // One listing's refusal of a token it is not paging on is every listing's: the
+        // sentence belongs to the service and not to the operation, so this suite reads
+        // the very constant the pool-listing suite asserts, and it quotes no token.
+        assert_eq!(
+            refused.text("message"),
+            crate::pool_listing_pages::INVALID_NEXT_TOKEN_MESSAGE,
+            "case {case:?}: expected the refusal this service states for a token it is not \
+             paging on, got {refused:?}"
+        );
+        assert!(
+            !refused.text("message").contains(token),
+            "case {case:?}: the refusal must quote nothing of the request, got {refused:?}"
+        );
     }
 
     // A page of no providers is no page: `maxResults` below one is refused.
@@ -2067,4 +2083,220 @@ async fn a_deleted_pool_leaves_the_store_once_it_is_empty() {
         pool_id,
         "the new pool must be a new pool, got {reused:?}"
     );
+}
+
+/// The sentence this API answers for a pool identifier that resolves to no pool.
+///
+/// Fixed text, with the id the identifier resolves to as its one variable part: the
+/// refusal states the resource type as the API spells it and that id in square
+/// brackets, and carries nothing else — no account, no Region, no prose rename of the
+/// resource.
+fn expected_pool_not_found(pool_id: &str) -> String {
+    format!("CredentialProviderPool [{pool_id}] not found")
+}
+
+/// The same sentence for a provider identifier that resolves to no provider of the
+/// pool the request named: the provider's id, and the pool it was looked for in.
+fn expected_provider_not_found(pool_id: &str, provider_id: &str) -> String {
+    format!("CredentialProvider [{provider_id}] not found in pool [{pool_id}]")
+}
+
+/// RULE: a pool delete is observed by polling the read until it answers the modelled
+/// not-found error, whose message is the API's own sentence naming the pool the
+/// identifier resolves to — so the refusal every delete-and-wait sequence ends on is
+/// the same sentence whatever the pool held before, and whichever of the two spellings
+/// `CredentialProviderPoolIdentifier` admits the poller carries.
+///
+/// The rows differ along what the rule generalises over: how many providers the pool
+/// held before its delete (so whether the sequence passes through the conflict refusal
+/// first), and which spelling the polling read addresses the pool by.
+#[tokio::test]
+async fn a_pool_delete_and_wait_poll_ends_on_the_api_worded_not_found() {
+    let broker = Broker::new();
+    // (case, how many providers the pool holds when its delete is first asked for,
+    // whether the polling read spells the identifier as the pool's ARN)
+    let cases: &[(&str, usize, bool)] = &[
+        ("an already empty pool, polled by its id", 0, false),
+        ("an already empty pool, polled by its ARN", 0, true),
+        ("a pool emptied of one provider, polled by its id", 1, false),
+        (
+            "a pool emptied of two providers, polled by its ARN",
+            2,
+            true,
+        ),
+    ];
+
+    for (index, (case, held, by_arn)) in cases.iter().enumerate() {
+        let pool_id = broker.ready_pool(&format!("delete-and-wait-{index}")).await;
+        let mut providers = Vec::new();
+        for which in 0..*held {
+            providers.push(
+                broker
+                    .ready_provider(
+                        &pool_id,
+                        &format!("held-provider-{which}"),
+                        &api_key_configuration(&format!("key-{index}-{which}")),
+                    )
+                    .await,
+            );
+        }
+
+        if !providers.is_empty() {
+            let refused = broker.delete_pool(&pool_id).await;
+            assert_eq!(
+                refused.status, 409,
+                "case {case:?}: a pool still holding a provider must refuse its delete, \
+                 got {refused:?}"
+            );
+            assert_eq!(
+                refused.text("message"),
+                format!("Cannot delete CredentialProviderPool [{pool_id}]: child providers exist"),
+                "case {case:?}: the conflict must be worded as the API words it, got {refused:?}"
+            );
+            for provider_id in &providers {
+                let released = broker.delete_provider(&pool_id, provider_id).await;
+                assert_eq!(
+                    released.status, 202,
+                    "case {case:?}: the provider's delete must be accepted, got {released:?}"
+                );
+            }
+            broker.settle_now();
+        }
+
+        let accepted = broker.delete_pool(&pool_id).await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {case:?}: the emptied pool's delete must be accepted, got {accepted:?}"
+        );
+        assert_eq!(
+            accepted.text("status"),
+            "DELETING",
+            "case {case:?}: the delete must report the transitional status, got {accepted:?}"
+        );
+
+        // Poll the read exactly as a delete-and-wait client does: look again until the
+        // removal the clock owes has been made due, bounded by a generous deadline
+        // rather than by how fast the host runs.
+        let identifier = if *by_arn {
+            expected_pool_arn(&pool_id)
+        } else {
+            pool_id.clone()
+        };
+        let started = std::time::Instant::now();
+        let gone = loop {
+            let polled = broker.get_pool(&identifier).await;
+            if polled.status != 200 {
+                break polled;
+            }
+            assert_eq!(
+                polled.text("status"),
+                "DELETING",
+                "case {case:?}: a pool whose delete is in flight carries the transitional \
+                 status, got {polled:?}"
+            );
+            assert!(
+                started.elapsed() < CLOCK_DEADLINE,
+                "case {case:?}: the pool must finish deleting on its own, got {polled:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+        assert_eq!(
+            gone.status, 404,
+            "case {case:?}: the poll must end on the modelled not-found status, got {gone:?}"
+        );
+        assert_eq!(
+            gone.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: the poll must end on the modelled error, got {gone:?}"
+        );
+        assert_eq!(
+            gone.text("message"),
+            expected_pool_not_found(&pool_id),
+            "case {case:?}: the refusal must be worded as the API words it, got {gone:?}"
+        );
+    }
+}
+
+/// RULE: the same wording holds for the sibling refusal a provider identifier that
+/// resolves to no provider of its pool is answered with, so polling a provider read to
+/// observe its asynchronous delete ends on the API's own sentence naming the provider
+/// and the pool it was looked for in.
+///
+/// The rows differ along what the rule generalises over: which spelling each of the two
+/// identifiers the request carries uses, since each slot of the sentence names the
+/// resource its identifier resolves to.
+#[tokio::test]
+async fn a_provider_delete_and_wait_poll_ends_on_the_api_worded_not_found() {
+    let broker = Broker::new();
+    let pool_id = broker.ready_pool("provider-delete-and-wait").await;
+
+    for (case, pool_by_arn, provider_by_arn) in [
+        ("both identifiers as ids", false, false),
+        ("the pool by its ARN", true, false),
+        ("the provider by its ARN", false, true),
+        ("both identifiers as ARNs", true, true),
+    ] {
+        let provider_id = broker
+            .ready_provider(
+                &pool_id,
+                &format!("doomed-{pool_by_arn}-{provider_by_arn}"),
+                &api_key_configuration("poll-key"),
+            )
+            .await;
+        let accepted = broker.delete_provider(&pool_id, &provider_id).await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {case:?}: the provider's delete must be accepted, got {accepted:?}"
+        );
+        assert_eq!(
+            accepted.text("status"),
+            "DELETING",
+            "case {case:?}: the delete must report the transitional status, got {accepted:?}"
+        );
+
+        let pool_identifier = if pool_by_arn {
+            expected_pool_arn(&pool_id)
+        } else {
+            pool_id.clone()
+        };
+        let provider_identifier = if provider_by_arn {
+            expected_provider_arn(&pool_id, &provider_id)
+        } else {
+            provider_id.clone()
+        };
+        let started = std::time::Instant::now();
+        let gone = loop {
+            let polled = broker
+                .get_provider(&pool_identifier, &provider_identifier)
+                .await;
+            if polled.status != 200 {
+                break polled;
+            }
+            assert_eq!(
+                polled.text("status"),
+                "DELETING",
+                "case {case:?}: a provider whose delete is in flight carries the transitional \
+                 status, got {polled:?}"
+            );
+            assert!(
+                started.elapsed() < CLOCK_DEADLINE,
+                "case {case:?}: the provider must finish deleting on its own, got {polled:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+        assert_eq!(
+            gone.status, 404,
+            "case {case:?}: the poll must end on the modelled not-found status, got {gone:?}"
+        );
+        assert_eq!(
+            gone.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: the poll must end on the modelled error, got {gone:?}"
+        );
+        assert_eq!(
+            gone.text("message"),
+            expected_provider_not_found(&pool_id, &provider_id),
+            "case {case:?}: the refusal must be worded as the API words it, got {gone:?}"
+        );
+    }
 }

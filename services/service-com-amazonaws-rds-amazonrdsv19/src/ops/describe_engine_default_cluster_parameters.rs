@@ -2045,17 +2045,32 @@ const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
     "aurora_fwd_writer_max_connections_pct",
 ];
 
-/// Where the value a CLUSTER-level report carries for the parameter `name` comes from, as
-/// `Parameter$Source` names it: [`crate::state::PARAMETER_SOURCE_SYSTEM`] for a value the
-/// managed service supplies ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`]) and
+/// Where the value a CLUSTER-level report carries for the parameter `name` of the family
+/// `family` comes from, as `Parameter$Source` names it:
+/// [`crate::state::PARAMETER_SOURCE_SYSTEM`] for a value the managed service supplies and
 /// [`crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT`] for one the engine's own build settles.
+///
+/// It is answered for the family's ENGINE as well as for the parameter, because which values a
+/// managed service supplies is a fact about that service around that engine: the relational
+/// engines' cluster catalogs publish a service-supplied PAIR
+/// ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`]) beside entries the engine's build settles, while
+/// EVERY cluster parameter the document engine publishes bounds a facility the service runs
+/// around that engine and is reported under the one source its catalog states
+/// ([`crate::state::DOCDB_PUBLISHED_PARAMETER_SOURCE`]). A value naming no engine this front
+/// door serves reports the engine's source, since nothing names a service-supplied value for
+/// it.
 ///
 /// The CLUSTER-level sibling of
 /// [`super::describe_engine_default_parameters::parameter_value_source`], which answers the
 /// same question for the DB-parameter list of a family. A value a CALLER set is neither: a
 /// group reports its own settings under `crate::state::PARAMETER_SOURCE_USER`, whichever
 /// source the published entry has.
-pub(crate) fn cluster_parameter_value_source(name: &str) -> &'static str {
+pub(crate) fn cluster_parameter_value_source(family: &str, name: &str) -> &'static str {
+    if super::describe_engine_default_parameters::family_engine(family)
+        .is_some_and(|engine| engine.eq_ignore_ascii_case(crate::state::DOCDB_ENGINE))
+    {
+        return crate::state::DOCDB_PUBLISHED_PARAMETER_SOURCE;
+    }
     if SERVICE_SUPPLIED_CLUSTER_PARAMETERS.contains(&name) {
         crate::state::PARAMETER_SOURCE_SYSTEM
     } else {

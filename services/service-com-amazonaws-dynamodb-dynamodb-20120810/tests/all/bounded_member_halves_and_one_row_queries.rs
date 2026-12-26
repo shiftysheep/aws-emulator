@@ -4,9 +4,10 @@
 //! than one recorded request:
 //!
 //! 1. a text an `N` carries that denotes no number is refused with that class's fixed
-//!    sentence, and the text the request sent is named behind it as `: <text>` — the sentence
-//!    WITH its separator is the fixed half of the template, so a literal of no characters fills
-//!    the variable half with nothing;
+//!    sentence, and the text the request sent is named behind it as `: <text>` — the separator
+//!    INTRODUCES that text, so the batched write, which names a text only where the request
+//!    carried one, ends the sentence at its fixed half for a literal with nothing to name, while
+//!    the single-item write names that nothing behind the separator;
 //! 2. an ATTRIBUTE NAME a legacy condition carries — the name its entry is keyed by, and the
 //!    key of any map inside an operand — is held to the ceiling the model declares on the
 //!    shape every member carrying a name targets (`smithy_query(query="shape",
@@ -68,9 +69,13 @@ async fn refusal(
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// That sentence over `literal`: the sentence, its separator and the literal the request sent
-/// behind it — the separator belonging to the SENTENCE, so a request that sent no characters at
-/// all is named behind it as the nothing it is.
+/// behind it — the separator INTRODUCING that literal, so a surface that names a text only where
+/// the request carried one ends the sentence at its fixed half where the literal has nothing to
+/// name.
 fn conversion_clause(literal: &str) -> String {
+    if literal.trim().is_empty() {
+        return NOT_NUMERIC.to_string();
+    }
     format!("{NOT_NUMERIC}: {literal}")
 }
 
@@ -80,11 +85,13 @@ async fn a_numeric_literal_is_named_behind_the_separator_that_introduces_it() {
     create_active_table(&router, TABLE, &[("pk", "HASH", "S"), ("sk", "RANGE", "N")]).await;
 
     // The literals span the forms a text that is no number takes, the text of NO characters
-    // among them — the one that shows which half of the template the separator belongs to.
+    // among them — the one that shows which half of the template the separator belongs to on each
+    // surface.
     for literal in ["", "abc", "-", "1.2.3", "1e", "0x10"] {
         let clause = conversion_clause(literal);
         // Each surface states a clause about a value it was handed in its own form: a
-        // batched write states it bare, a single-item write counts it in the envelope.
+        // batched write states it bare and names a text only where the request carried one, a
+        // single-item write counts it in the envelope and names the nothing behind the separator.
         let surfaces: Vec<(&str, &str, Value, String)> = vec![
             (
                 "a key a batched write deletes",
@@ -99,7 +106,7 @@ async fn a_numeric_literal_is_named_behind_the_separator_that_introduces_it() {
                 "PutItem",
                 json!({"TableName": TABLE,
                        "Item": {"pk": {"S": "a"}, "sk": {"N": "1"}, "v": {"N": literal}}}),
-                format!("{ENVELOPE}{clause}"),
+                format!("{ENVELOPE}{NOT_NUMERIC}: {literal}"),
             ),
         ];
         for (position, operation, request, expected) in surfaces {

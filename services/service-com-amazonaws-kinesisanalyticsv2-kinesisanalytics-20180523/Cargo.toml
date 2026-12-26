@@ -16,6 +16,11 @@ service-common = { path = "../common" }
 # store in the shared engine, so this is a cross-service READ of it rather than a copy of
 # the value the request carried. No cycle: that crate does not depend on this one.
 service-com-amazonaws-glue-awsglue = { workspace = true }
+# Amazon S3, for the ONE write an export makes: the savepoint an accepted `ExportSnapshot`
+# owes the destination bucket is written through the shared in-process hop
+# (`service_common::s3_client`), and the server-side encryption that write asks the object to
+# be stored under is named by this crate's types (`crate::state::owed_savepoint_objects`).
+aws-sdk-s3 = { version = "1", default-features = false }
 # AWS KMS, for the key an application is encrypted at rest under: a create or an update that
 # names a customer managed key resolves that key and reads its KEY POLICY before it stores the
 # encryption configuration, over the emulator's own in-process transport
@@ -47,9 +52,6 @@ emulator-core-build-support = { workspace = true }
 # reads (and an export writes). Both ask the object store in-process, so S3 has to be mounted
 # beside this service for there to be anything to ask. Test-only.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
-# The Amazon S3 client those suites stage their objects through — the same in-process hop
-# `service_common::s3_client` builds for the service itself. Test-only.
-aws-sdk-s3 = { version = "1", default-features = false }
 # IAM, for the SUITE that pins the service-execution-role gate: the gate asks IAM
 # in-process for the role a create or an update names, so IAM has to be mounted beside
 # this service for there to be anything to ask. Test-only.

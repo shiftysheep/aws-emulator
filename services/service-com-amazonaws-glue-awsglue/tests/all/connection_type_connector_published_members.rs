@@ -251,12 +251,19 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
 /// the kind of authentication it is — so the wording is read per connection type and not per
 /// kind alone.
 ///
+/// A connector whose OWN catalog records an account of a mechanism publishes that account —
+/// a provider that names the credential it issues names the mechanism after it — and every
+/// other type is published with the account the catalog carries for the value.
+///
 /// ONE copy, shared: `crate::connection_type_authentication_descriptor` walks every entry of
 /// the catalog against the same wording, so neither suite can expect a different one.
 pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'static str {
     match (connection_type, authentication_type) {
-        // The connector whose credential is the personal access token its provider issues.
+        // The work-tracking platform names the mechanism after the personal access token its
+        // accounts issue, and the business-intelligence platform ends its own account of the
+        // OAuth2 mechanism with a full stop.
         ("ASANA", "CUSTOM") => "PAT Authentication",
+        ("DOMO", "OAUTH2") => "OAUTH2 Authentication.",
         (_, "CUSTOM") => "Custom Authentication",
         (_, "OAUTH2") => "OAUTH2 Authentication",
         // An account's own user name and password are published as the WORD the kind is named

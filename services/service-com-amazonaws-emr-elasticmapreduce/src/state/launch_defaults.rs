@@ -141,6 +141,17 @@ pub fn effective_os_release_label(
         .map(|&label| label.to_string())
 }
 
+/// The application Amazon EMR installs on a cluster whose launch requested none.
+///
+/// Every Amazon EMR cluster runs Hadoop: the release's Hadoop distribution is what provides
+/// the cluster's HDFS and its YARN resource manager, which is what the steps a cluster runs
+/// are submitted to, and `RunJobFlow$Applications` names what is installed BESIDE it. So a
+/// launch that requested no application still installs it, and the cluster is described with
+/// that one application at the version its release ships. Spelled as the catalog publishes
+/// the name ([`APPLICATION_CATALOG`]), so the entry carries the version resolution every
+/// requested name goes through.
+pub const DEFAULT_INSTALLED_APPLICATION: &str = "Hadoop";
+
 /// The applications a cluster launched on `release_label` installs, out of the ones its
 /// launch asked for.
 ///
@@ -153,6 +164,11 @@ pub fn effective_os_release_label(
 /// the one catalog ([`APPLICATION_CATALOG`]). The name is reported in the single spelling
 /// the catalog publishes, since the request's is matched without regard to case.
 ///
+/// A launch that asked for NO application installs the one every cluster runs
+/// ([`DEFAULT_INSTALLED_APPLICATION`]), resolved against the release like a requested name:
+/// a cluster that has applications installed on it reports them whether or not its launch
+/// listed any.
+///
 /// A name no release of the catalog bundles, and a request that named no release label at
 /// all, resolve to no version: there is nothing installed to state one for, so the
 /// application is reported exactly as it was asked for.
@@ -161,6 +177,13 @@ pub fn installed_applications(
     requested: Vec<Application>,
 ) -> Vec<Application> {
     let release = release_label.and_then(catalog_release);
+    let requested = match requested.is_empty() {
+        true => vec![Application {
+            name: Some(DEFAULT_INSTALLED_APPLICATION.to_string()),
+            ..Application::default()
+        }],
+        false => requested,
+    };
     requested
         .into_iter()
         .map(|application| {

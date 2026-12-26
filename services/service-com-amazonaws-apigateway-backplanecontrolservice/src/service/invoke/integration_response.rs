@@ -62,6 +62,7 @@ pub fn mapped(
                     ),
                 });
             };
+            mapped_onto_a_method_response(method, selected)?;
             rendered(method, selected, call, answer, Untemplated::TheAnswer)
         }
         AnswerMapping::FunctionError(error) => {
@@ -79,6 +80,7 @@ pub fn mapped(
                         .to_string(),
                 });
             };
+            mapped_onto_a_method_response(method, selected)?;
             rendered(method, selected, call, answer, Untemplated::TheAnswer)
         }
         AnswerMapping::Mock(code) => {
@@ -116,6 +118,43 @@ pub fn mapped(
             rendered(method, selected, call, answer, Untemplated::Nothing)
         }
     }
+}
+
+/// Whether the method declares a `MethodResponse` for the status the integration response
+/// `selected` names, which is the response it maps a BACKEND's answer ONTO — and the
+/// configuration error a call that maps onto none is answered through.
+///
+/// `IntegrationResponse$statusCode` is "the status code that is used to map the integration
+/// response to an existing MethodResponse", so a response keyed by a status the method declares
+/// no response for maps the answer onto nothing: the call is answered through the api's own
+/// configuration error rather than with a status and headers no method response of the method
+/// declares. That is what makes DECLARING the method response the step that lets a backend's own
+/// answer — a refusal it earned included — reach the caller under the status that answer was
+/// mapped to.
+///
+/// The lookup is the one the headers of that response are read from
+/// ([`super::mapped_response_headers`]), so what decides that the answer maps to a method
+/// response and what decides which headers it carries cannot disagree.
+///
+/// Asked of the answer a BACKEND gave — the status a service answered, and the error a Lambda
+/// run reported. A `MOCK` integration answers out of the api's OWN records with no backend
+/// answer to relay, so that path is left as it stands.
+fn mapped_onto_a_method_response(
+    method: Option<&MethodEntry>,
+    selected: &GetIntegrationResponseOutput,
+) -> Result<(), UnservedIntegration> {
+    let status = selected.status_code.as_deref().unwrap_or_default();
+    if method.is_some_and(|method| method.method_responses.contains_key(status)) {
+        return Ok(());
+    }
+    Err(UnservedIntegration {
+        refusal: API_CONFIGURATION_ERROR,
+        reason: format!(
+            "the integration response this backend answer maps to names the status {status:?}, \
+             which the method declares no method response for, so the answer maps to no method \
+             response"
+        ),
+    })
 }
 
 /// The integration whose own responses map the answer, or the configuration error a method

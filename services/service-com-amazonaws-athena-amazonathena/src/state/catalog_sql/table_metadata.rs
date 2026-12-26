@@ -36,6 +36,13 @@ const COLUMN_NAME_COLUMN: &str = "field";
 /// The columns a `SHOW TBLPROPERTIES` result set carries: the property and its value.
 const PROPERTY_COLUMNS: [&str; 2] = ["prpt_name", "prpt_value"];
 
+/// What the Hive DDL engine writes between a property's name and its value where it reports
+/// the two in ONE column: the single TAB the reader of such an answer splits the pair on.
+///
+/// RECORDED behaviour: the narrowed form of `SHOW TBLPROPERTIES` answers one column holding
+/// the pair joined this way.
+const PROPERTY_SEPARATOR: char = '\t';
+
 /// The column a `SHOW CREATE TABLE` result set carries.
 const CREATE_TABLE_COLUMN: &str = "createtab_stmt";
 
@@ -85,9 +92,13 @@ pub fn show_columns(
 ///
 /// One row per property, as the property and the value the catalog records for it, in name
 /// order — the catalog holds a table's properties as a mapping, so the order a listing reports
-/// them in is the one order every reader sees. A statement that NAMES one property answers
-/// that property's value alone, which is what the single-property form of the statement asks
-/// for.
+/// them in is the one order every reader sees. A statement that NARROWS its answer to one
+/// named property answers with that ONE property, reported the way the Hive DDL engine writes
+/// a property it was asked for: a single column carrying the property's name as the statement
+/// wrote it, a TAB, and the value the catalog records for it — never the value alone, which
+/// would leave the reader of the answer no name to key the value by. A property the table does
+/// not carry has no value to report, so the answer is the engine's sentence about it instead
+/// ([`property_absent`]).
 pub fn show_table_properties(
     store: &glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
@@ -97,13 +108,14 @@ pub fn show_table_properties(
     let table = stored_table(store, catalog_id, target)?;
     let held = table_properties(table);
     if let Some(named) = property {
-        let value = held
+        let reported = held
             .iter()
             .find(|(name, _)| name == named)
-            .map(|(_, value)| value.clone());
+            .map(|(_, value)| named_property(named, value))
+            .unwrap_or_else(|| property_absent(&table.name, named));
         return Ok(ddl::single_column_result(
             PROPERTY_COLUMNS[1],
-            vec![value.unwrap_or_else(|| property_absent(&table.name, named))],
+            vec![reported],
         ));
     }
     let rows = held
@@ -111,6 +123,13 @@ pub fn show_table_properties(
         .map(|(name, value)| vec![name, value])
         .collect();
     Ok(result_set(&PROPERTY_COLUMNS, rows))
+}
+
+/// What the Hive DDL engine answers for the ONE property a narrowed statement named: the
+/// property's own name, the separator that engine writes between a property and its value, and
+/// the value itself.
+fn named_property(property: &str, value: &str) -> String {
+    format!("{property}{PROPERTY_SEPARATOR}{value}")
 }
 
 /// What the Hive DDL engine answers for a property the table does not carry: the sentence it

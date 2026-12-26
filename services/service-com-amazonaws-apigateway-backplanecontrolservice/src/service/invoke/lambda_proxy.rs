@@ -142,9 +142,11 @@ use crate::ops::put_integration::{APIGATEWAY_VENDOR, PATH_FORM_PREFIX};
 /// The subdomain field that names AWS Lambda, which is the service whose function-invoking
 /// action this module performs.
 ///
-/// `pub(super)` because the NON-PROXY integration to that same action is named by the same
-/// subdomain ([`super::aws_integration`]): one spelling, read rather than written twice.
-pub(super) const LAMBDA_SUBDOMAIN: &str = "lambda";
+/// `pub` because the NON-PROXY integration to that same action is named by the same
+/// subdomain ([`super::aws_integration`]), and because the operation that STORES an
+/// `AWS_PROXY` `uri` holds it to naming that service's invoking action
+/// (`crate::ops::put_integration`): one spelling, read rather than written three times.
+pub const LAMBDA_SUBDOMAIN: &str = "lambda";
 
 /// The segment of that path that the function's own name or ARN follows.
 const FUNCTIONS_SEGMENT: &str = "/functions/";
@@ -565,10 +567,12 @@ pub(super) fn invoked_function(uri: &str) -> Option<(&str, &str)> {
 /// ([`INVOCATION_SUFFIXES`]). `None` for a resource that is not that path, which names no
 /// function to invoke.
 ///
-/// `pub(super)` because the NON-PROXY integration to the same action names its function in the
+/// `pub` because the NON-PROXY integration to the same action names its function in the
 /// same path, read after that resource's `{placeholder}`s have been resolved against the
-/// request ([`super::aws_integration`]) — so the two types read ONE path form.
-pub(super) fn invoked_function_path(resource: &str) -> Option<&str> {
+/// request ([`super::aws_integration`]) — so the two types read ONE path form — and because
+/// the operation that STORES an `AWS_PROXY` `uri` holds it to naming that action at all
+/// (`crate::ops::put_integration`), which is the same reading of the same path.
+pub fn invoked_function_path(resource: &str) -> Option<&str> {
     let path = resource.strip_prefix(PATH_FORM_PREFIX)?;
     let invoked = INVOCATION_SUFFIXES
         .iter()
@@ -999,11 +1003,14 @@ fn invocation_failed() -> IntegratedResponse {
 /// WHICH records decide it is what `Integration$credentials` chooses: an integration naming a
 /// ROLE has the call made under that role, so the role has to be one this service can take on
 /// at all ([`role_unassumable`]) and then the role's own permissions admit the invocation
-/// ([`role_unpermitted`]); one naming none has it made as this service's own principal, so the
-/// FUNCTION's resource-based policy admits it. The phrase a refusal carries is the same
-/// whichever of them withheld the invocation: the one AWS states in the execution log of a
-/// method whose integration may not invoke its function ([`INVALID_PERMISSIONS_REASON`]), with
-/// the deciding record's own diagnosis kept on the process log instead.
+/// ([`role_unpermitted`]); one asking for the CALLER's identity to be passed through has it
+/// made as the principal this request speaks for, so that principal's own permissions admit it
+/// ([`super::passed_through_caller`]); one naming neither has it made as this service's own
+/// principal, so the FUNCTION's resource-based policy admits it. The phrase a refusal carries
+/// is the same whichever of them withheld the invocation: the one AWS states in the execution
+/// log of a method whose integration may not invoke its function
+/// ([`INVALID_PERMISSIONS_REASON`]), with the deciding record's own diagnosis kept on the
+/// process log instead.
 ///
 /// The two role readings are answered through DIFFERENT gateway responses: a role that could
 /// not be ASSUMED is a failure API Gateway places in no specific response type
@@ -1017,6 +1024,34 @@ async fn unpermitted(
     call: &MethodRequest,
     credentials: Option<&str>,
 ) -> Option<UnservedIntegration> {
+    // The CALLER's own identity passed through: the invocation is made as the principal this
+    // request speaks for, so that principal's own permissions are what admit it — this
+    // service's grant on the function is not consulted, because the call is not made as this
+    // service. The resource the decision is taken on is the function's own ARN, resolved from
+    // Lambda, which is what a grant names it by.
+    if super::passed_through_caller::passes_the_caller_through(credentials) {
+        let function_arn = resolved_function_arn(client, function).await;
+        return super::passed_through_caller::withholds(
+            call.signing_caller(),
+            INVOKE_FUNCTION_ACTION,
+            &function_arn,
+            Decision::NotStated,
+        )
+        .map(|withheld| {
+            // The DIAGNOSIS is this emulator's, on the process log; what the execution log
+            // states is the configuration error API Gateway words for a function it may not
+            // invoke, the same sentence every other withheld invocation earns.
+            ::tracing::warn!(
+                withheld,
+                "the caller the proxy integration passes through may not invoke the function, \
+                 so no invocation was made"
+            );
+            UnservedIntegration {
+                refusal: API_CONFIGURATION_ERROR,
+                reason: INVALID_PERMISSIONS_REASON.to_string(),
+            }
+        });
+    }
     if let Some(role_arn) = stated_role(credentials) {
         if let Some(reason) = role_unassumable(ctx, region, role_arn).await {
             return Some(super::aws_integration::unassumable_role(&reason));

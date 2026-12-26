@@ -310,6 +310,45 @@ fn provider_arn(pool_id: &str, provider_id: &str) -> String {
     format!("{}/credentialprovider/{provider_id}", pool_arn(pool_id))
 }
 
+/// A request body addressing a resource by the one identifier the route takes.
+type IdentifiedRequest = fn(&str) -> Value;
+
+/// Every operation that addresses a pool by `credentialProviderPoolIdentifier`, with
+/// the smallest body each takes, so a rule about the pool-not-found refusal can be
+/// driven over all of them rather than over the one the issue cited.
+fn pool_identifier_routes() -> Vec<(&'static str, IdentifiedRequest)> {
+    vec![
+        ("/GetCredentialProviderPool", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier})
+        }),
+        ("/UpdateCredentialProviderPool", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier, "name": "renamed"})
+        }),
+        ("/DeleteCredentialProviderPool", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier})
+        }),
+        ("/ListCredentialProviders", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier})
+        }),
+        ("/CreateCredentialProvider", |identifier| {
+            json!({
+                "credentialProviderPoolIdentifier": identifier,
+                "name": "orphan",
+                "providerConfigurationInput": {
+                    "apiKeyConfiguration": {"apiKeySecretInput": {"apiKey": "sk-live-2"}}
+                },
+            })
+        }),
+    ]
+}
+
+/// Every operation that addresses a provider by `credentialProviderIdentifier`.
+const PROVIDER_IDENTIFIER_ROUTES: [&str; 3] = [
+    "/GetCredentialProvider",
+    "/UpdateCredentialProvider",
+    "/DeleteCredentialProvider",
+];
+
 /// The message the boundary envelope states for `clauses`, each a member path and the
 /// requirement its value broke.
 fn stated_refusal(clauses: &[(&str, &str)]) -> String {
@@ -1461,30 +1500,7 @@ async fn a_not_found_refusal_names_the_resource_its_identifier_resolves_to() {
 
     // Every operation that addresses a pool by `credentialProviderPoolIdentifier`, each
     // asked for a pool that is not there in both spellings of it.
-    type PoolRequest = fn(&str) -> Value;
-    let pool_routes: Vec<(&str, PoolRequest)> = vec![
-        ("/GetCredentialProviderPool", |identifier| {
-            json!({"credentialProviderPoolIdentifier": identifier})
-        }),
-        ("/UpdateCredentialProviderPool", |identifier| {
-            json!({"credentialProviderPoolIdentifier": identifier, "name": "renamed"})
-        }),
-        ("/DeleteCredentialProviderPool", |identifier| {
-            json!({"credentialProviderPoolIdentifier": identifier})
-        }),
-        ("/ListCredentialProviders", |identifier| {
-            json!({"credentialProviderPoolIdentifier": identifier})
-        }),
-        ("/CreateCredentialProvider", |identifier| {
-            json!({
-                "credentialProviderPoolIdentifier": identifier,
-                "name": "orphan",
-                "providerConfigurationInput": {
-                    "apiKeyConfiguration": {"apiKeySecretInput": {"apiKey": "sk-live-2"}}
-                },
-            })
-        }),
-    ];
+    let pool_routes = pool_identifier_routes();
     let missing_pools = [
         ("a pool nothing minted", unminted_pool.clone()),
         ("a pool whose delete finished", gone_pool.clone()),
@@ -1516,11 +1532,7 @@ async fn a_not_found_refusal_names_the_resource_its_identifier_resolves_to() {
     // Every operation that addresses a provider, asked for a provider that is not
     // there — with BOTH identifiers it carries spelled each way, because each slot of
     // the sentence names the resource its identifier resolves to.
-    let provider_routes = [
-        "/GetCredentialProvider",
-        "/UpdateCredentialProvider",
-        "/DeleteCredentialProvider",
-    ];
+    let provider_routes = PROVIDER_IDENTIFIER_ROUTES;
     let missing_providers = [
         ("a provider nothing minted", unminted_provider.clone()),
         ("a provider whose delete finished", gone_provider.clone()),
@@ -1620,42 +1632,22 @@ async fn a_not_found_refusal_attributes_the_failure_to_no_resource_descriptor() 
     // One row per request that reports a resource it cannot find: the pool-addressing
     // operations, the provider-addressing ones, and the tagging operations, which
     // address whatever resource an ARN names.
-    let mut rows: Vec<(String, &str, Value)> = Vec::new();
+    let mut rows: Vec<(String, &'static str, Value)> = Vec::new();
     for (why, pool_id) in [
         ("a pool nothing minted", unminted_pool.clone()),
         ("a pool whose delete finished", gone_pool.clone()),
     ] {
         for (spelling, identifier) in [("its id", pool_id.clone()), ("its ARN", pool_arn(&pool_id))]
         {
-            rows.push((
-                format!("GetCredentialProviderPool for {why} by {spelling}"),
-                "/GetCredentialProviderPool",
-                json!({"credentialProviderPoolIdentifier": identifier}),
-            ));
-            rows.push((
-                format!("UpdateCredentialProviderPool for {why} by {spelling}"),
-                "/UpdateCredentialProviderPool",
-                json!({"credentialProviderPoolIdentifier": identifier, "name": "renamed"}),
-            ));
-            rows.push((
-                format!("DeleteCredentialProviderPool for {why} by {spelling}"),
-                "/DeleteCredentialProviderPool",
-                json!({"credentialProviderPoolIdentifier": identifier}),
-            ));
-            rows.push((
-                format!("ListCredentialProviders for {why} by {spelling}"),
-                "/ListCredentialProviders",
-                json!({"credentialProviderPoolIdentifier": identifier}),
-            ));
-            rows.push((
-                format!("CreateCredentialProvider for {why} by {spelling}"),
-                "/CreateCredentialProvider",
-                json!({
-                    "credentialProviderPoolIdentifier": identifier,
-                    "name": "orphan-descriptor",
-                    "providerConfigurationInput": api_key_configuration("sk-live-4"),
-                }),
-            ));
+            // Every operation that addresses a pool by its identifier, from the one
+            // table the wording rule above drives too.
+            for (route, body) in pool_identifier_routes() {
+                rows.push((
+                    format!("{route} for {why} by {spelling}"),
+                    route,
+                    body(&identifier),
+                ));
+            }
         }
     }
     for (why, provider_id) in [
@@ -1666,36 +1658,29 @@ async fn a_not_found_refusal_attributes_the_failure_to_no_resource_descriptor() 
             ("its id", provider_id.clone()),
             ("its ARN", provider_arn(&live_pool, &provider_id)),
         ] {
-            rows.push((
-                format!("GetCredentialProvider for {why} by {spelling}"),
-                "/GetCredentialProvider",
-                json!({
+            // Every operation that addresses a provider by its identifier, from that
+            // same shared table.
+            for route in PROVIDER_IDENTIFIER_ROUTES {
+                let mut body = json!({
                     "credentialProviderPoolIdentifier": live_pool,
                     "credentialProviderIdentifier": identifier,
-                }),
-            ));
-            rows.push((
-                format!("UpdateCredentialProvider for {why} by {spelling}"),
-                "/UpdateCredentialProvider",
-                json!({
-                    "credentialProviderPoolIdentifier": live_pool,
-                    "credentialProviderIdentifier": identifier,
-                    "name": "renamed-descriptor",
-                }),
-            ));
-            rows.push((
-                format!("DeleteCredentialProvider for {why} by {spelling}"),
-                "/DeleteCredentialProvider",
-                json!({
-                    "credentialProviderPoolIdentifier": live_pool,
-                    "credentialProviderIdentifier": identifier,
-                }),
-            ));
+                });
+                if route == "/UpdateCredentialProvider" {
+                    body["name"] = json!("renamed-descriptor");
+                }
+                rows.push((format!("{route} for {why} by {spelling}"), route, body));
+            }
         }
     }
+    // The tagging operations address their resource by ARN alone, which is the third
+    // way into this refusal.
     for (why, resource_arn) in [
         ("a pool nothing minted", pool_arn(&unminted_pool)),
         ("a pool whose delete finished", pool_arn(&gone_pool)),
+        (
+            "a provider nothing minted",
+            provider_arn(&live_pool, &unminted_provider),
+        ),
         (
             "a provider whose delete finished",
             provider_arn(&live_pool, &gone_provider),
@@ -1710,6 +1695,11 @@ async fn a_not_found_refusal_attributes_the_failure_to_no_resource_descriptor() 
             format!("TagResource for {why}"),
             "/TagResource",
             json!({"resourceArn": resource_arn, "tags": {"owner": "descriptor"}}),
+        ));
+        rows.push((
+            format!("UntagResource for {why}"),
+            "/UntagResource",
+            json!({"resourceArn": resource_arn, "tagKeys": ["owner"]}),
         ));
     }
 

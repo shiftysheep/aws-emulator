@@ -24,14 +24,18 @@
 //! (`crate::state::stored_managed_scaling`), so a create, an update and a read cannot report
 //! different settings for one provider.
 //!
-//! `skip_validation = ["targetCapacity"]`: the bound on that member (`@range` 1..100 on
-//! `ManagedScalingTargetCapacity`) is judged by the OPERATIONS that take a managed-scaling
-//! block (`crate::state::managed_scaling_target_capacity_violation`), because Amazon ECS
-//! answers a utilization outside it in the class it answers a request whose VALUES it will
-//! not take — `ClientException`, with one fixed sentence of its own — rather than in the
-//! class the framework's boundary walk answers for a modelled bound. The bound is still
-//! enforced, there; the two step sizes' own ranges stay with the walk, which is the class
-//! they are refused in.
+//! `skip_validation = ["targetCapacity", "instanceWarmupPeriod"]`: the bounds on those two
+//! members (`@range` 1..100 on `ManagedScalingTargetCapacity`, 0..10000 on
+//! `ManagedScalingInstanceWarmupPeriod`) are judged by the OPERATIONS that take a
+//! managed-scaling block (`crate::state::managed_scaling_target_capacity_violation`,
+//! `crate::state::managed_scaling_instance_warmup_period_violation`), because Amazon ECS
+//! answers a utilization or a warm-up outside its bounds in the class it answers a request
+//! whose VALUES it will not take — `ClientException`, with one fixed sentence of its own —
+//! rather than in the class the framework's boundary walk answers for a modelled bound. The
+//! warm-up is also the member whose accepted maximum is one BELOW the snapshot's `@range`
+//! (the sentence Amazon ECS refuses it with publishes 9999), so the walk could not state it
+//! at all. Both bounds are still enforced, there; the two step sizes' own ranges stay with
+//! the walk, which is the class they are refused in.
 #![allow(unused_imports)]
 
 use super::*;
@@ -40,7 +44,7 @@ smithy_macros::smithy_model!("smithy-model/local-additions.json");
 
 #[smithy_macros::smithy(
     shape = "com.amazonaws.ecs#ManagedScaling",
-    skip_validation = ["targetCapacity"]
+    skip_validation = ["targetCapacity", "instanceWarmupPeriod"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ManagedScaling {

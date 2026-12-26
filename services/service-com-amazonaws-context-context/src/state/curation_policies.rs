@@ -30,6 +30,25 @@ pub const CURATION_POLICY_ID_PREFIX: &str = "pol-";
 /// enforces it."
 pub const CURATION_POLICY_STATUS_DRAFT: &str = "DRAFT";
 
+/// `CurationPolicyStatus`: "The policy has a published version, which the agent
+/// contexts associated with it enforce."
+pub const CURATION_POLICY_STATUS_ACTIVE: &str = "ACTIVE";
+
+/// `CurationPolicyStatus`: "The policy is deleted. Nothing enforces it, and only
+/// GetCurationPolicy still returns it."
+pub const CURATION_POLICY_STATUS_DELETED: &str = "DELETED";
+
+/// The highest version number a published version can be reported under.
+///
+/// `CurationPolicyVersionString` is "A published version number, as a decimal string"
+/// of 1 to 6 characters matching `^[1-9][0-9]{0,5}$`, so 999999 is the last version a
+/// policy can report `lastPublishedVersion` for and the last one a read can name.
+pub const MAX_CURATION_POLICY_VERSION: u32 = 999_999;
+
+/// The quota a publication past [`MAX_CURATION_POLICY_VERSION`] would exceed, for the
+/// `quotaCode` its refusal carries.
+pub const VERSIONS_PER_CURATION_POLICY_QUOTA_CODE: &str = "versions-per-curation-policy";
+
 /// The `version` value that names the WORKING COPY rather than a published version:
 /// `CurationPolicyVersion`'s pattern is `^(DRAFT|[1-9][0-9]{0,5})$`, and its doc is
 /// "`DRAFT` for the working copy, or a published version number."
@@ -59,7 +78,8 @@ pub struct PublishedCurationPolicy {
     pub description: Option<String>,
     pub policy_document: String,
     pub auto_reject_after_seconds: Option<i64>,
-    /// The working copy's `revisionId` at the instant this version was published.
+    /// The working copy's `revisionId` from the instant this version was published,
+    /// which is the token the publication established on the working copy too.
     pub revision_id: String,
     /// When the version was published, which is the last instant this snapshot
     /// changed.
@@ -94,6 +114,49 @@ impl StoredCurationPolicy {
     /// version)."
     pub fn last_published_version(&self) -> Option<String> {
         self.versions.keys().next_back().map(u32::to_string)
+    }
+
+    /// The number the next publication would freeze this working copy under.
+    ///
+    /// `CurationPolicyVersionString` is "A published version number, as a decimal
+    /// string ("1", "2", and so on). Each CreateCurationPolicyVersion call creates the
+    /// next version", so a policy that has published none would publish version 1 and
+    /// every later publication continues from the newest.
+    pub fn next_version(&self) -> u32 {
+        self.versions
+            .keys()
+            .next_back()
+            .map_or(1, |newest| newest.saturating_add(1))
+    }
+
+    /// Freeze the working copy as the next published version, and answer the number it
+    /// was published under.
+    ///
+    /// "Publishes a curation policy's working copy as a new, immutable version", so the
+    /// snapshot holds the working copy's members exactly as they stand. The resource
+    /// itself changes with it: its status becomes ACTIVE ("The policy has a published
+    /// version, which the agent contexts associated with it enforce"), `updatedAt` is
+    /// "when the resource last changed", and the working copy takes a fresh
+    /// `revisionId` — the opaque token the NEXT write of the working copy has to
+    /// present, which this change advances as every change to the resource does.
+    pub fn publish(&mut self, now: SystemTime) -> u32 {
+        let version = self.next_version();
+        let revision_id = mint_revision_id();
+        self.versions.insert(
+            version,
+            PublishedCurationPolicy {
+                name: self.name.clone(),
+                description: self.description.clone(),
+                policy_document: self.policy_document.clone(),
+                auto_reject_after_seconds: self.auto_reject_after_seconds,
+                revision_id: revision_id.clone(),
+                published_at: now,
+            },
+        );
+        self.revision_id = revision_id;
+        self.status = CURATION_POLICY_STATUS_ACTIVE.to_string();
+        self.updated_at = now;
+        version
     }
 
     /// The WORKING COPY as a read reports it.
@@ -246,6 +309,60 @@ pub fn curation_policy_version_not_found(
             "{} {curation_policy_id} has no version {version}.",
             resource_noun(RESOURCE_TYPE_CURATION_POLICY)
         ),
+        resource_id: Some(curation_policy_id.to_string()),
+        resource_type: Some(RESOURCE_TYPE_CURATION_POLICY.to_string()),
+    }
+}
+
+/// The modelled 409 for a write that presents a `revisionId` which is not the one the
+/// working copy currently carries.
+///
+/// `revisionId` is "The revisionId of the working copy …, as last read. A working copy
+/// whose revision has since advanced is a ConflictException", so the sentence states
+/// the token the request presented, the policy it addressed, and the read that recovers
+/// the current token — which is what the caller has to do before retrying.
+pub fn curation_policy_revision_conflict(
+    curation_policy_id: &str,
+    revision_id: &str,
+) -> ConflictException {
+    conflict(
+        RESOURCE_TYPE_CURATION_POLICY,
+        curation_policy_id,
+        format!(
+            "The revisionId {revision_id} doesn't match the current revision of curation \
+             policy {curation_policy_id}. Read the curation policy to get its current \
+             revisionId, and then retry the request."
+        ),
+    )
+}
+
+/// The modelled 409 for a write addressed to a policy that is DELETED, which
+/// `CurationPolicyStatus` describes as "The policy is deleted. Nothing enforces it, and
+/// only GetCurationPolicy still returns it" — so a read still answers for it and
+/// nothing else does.
+pub fn curation_policy_deleted_conflict(curation_policy_id: &str) -> ConflictException {
+    conflict(
+        RESOURCE_TYPE_CURATION_POLICY,
+        curation_policy_id,
+        format!(
+            "Curation policy {curation_policy_id} is {CURATION_POLICY_STATUS_DELETED} and \
+             can't be changed."
+        ),
+    )
+}
+
+/// The modelled 402 for a publication that would mint a version number past
+/// [`MAX_CURATION_POLICY_VERSION`], which the resource could no longer report.
+pub fn curation_policy_version_quota_exceeded(
+    curation_policy_id: &str,
+) -> ServiceQuotaExceededException {
+    ServiceQuotaExceededException {
+        message: format!(
+            "Curation policy {curation_policy_id} already holds the maximum of \
+             {MAX_CURATION_POLICY_VERSION} published versions."
+        ),
+        quota_code: Some(VERSIONS_PER_CURATION_POLICY_QUOTA_CODE.to_string()),
+        service_code: Some(SERVICE_CODE.to_string()),
         resource_id: Some(curation_policy_id.to_string()),
         resource_type: Some(RESOURCE_TYPE_CURATION_POLICY.to_string()),
     }

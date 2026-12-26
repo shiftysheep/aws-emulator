@@ -1285,11 +1285,11 @@ macro_rules! wrap_operations_printing_submitted_values {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             with_submitted_values: Self::quoting_submitted_values(&engine),
             entry: crate::ServiceDefinition::new(engine),
@@ -1301,7 +1301,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// the operations a recording happened to cover. The inline test
     /// `every_modelled_operation_quotes_the_submitted_value` holds this list to the
     /// model's own surface.
-    fn quoting_submitted_values(engine: &Arc<Eng>) -> OperationRoutingTable {
+    fn quoting_submitted_values(engine: &Arc<::engine::InMemoryEngine>) -> OperationRoutingTable {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this impl block was generic.
+        type Eng = ::engine::InMemoryEngine;
         let mut table = OperationRoutingTable::new();
         // IAM's decision, as ONE closure over the shared engine for the whole service
         // rather than one per operation: it is handed the operation's own name and input

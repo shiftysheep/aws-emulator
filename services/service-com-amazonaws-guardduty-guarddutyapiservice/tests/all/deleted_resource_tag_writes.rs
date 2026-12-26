@@ -34,7 +34,7 @@ use crate::resource_tag_addition::tag_in;
 use crate::resource_tag_removal::{tag_map, tagged_resources, tags_of, untag_in, uri_label, Tagged};
 use service_com_amazonaws_guardduty_guarddutyapiservice::service::refusals::INVALID_RESOURCE_ARN_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
+    IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
     THREAT_INTEL_SET_DELETED,
 };
 
@@ -76,7 +76,8 @@ enum OwnRead {
     },
     /// The record is no longer one the detector holds, so its own read refuses with
     /// this HTTP status: the 400 of this service's classified rejection for the
-    /// detector, a filter and a publishing destination.
+    /// detector, a filter and a publishing destination, and the 404 the entity sets
+    /// answer an identifier that resolves to no resource with.
     Refused(u16),
 }
 
@@ -97,10 +98,10 @@ struct Class {
     tags_still_reported: bool,
 }
 
-/// Every class a tagging ARN names. A filter, a publishing destination and the
-/// detector itself leave nothing behind: their delete takes the record with it.
-/// The uploaded lists and the entity sets retain a readable one, reporting the status
-/// their removal is in.
+/// Every class a tagging ARN names. A filter, a publishing destination, the detector
+/// itself and the two ENTITY SETS leave nothing readable behind: their delete takes the
+/// resource off the read surface. The uploaded lists retain a readable record, reporting
+/// the status their removal settled on.
 const CLASSES: [Class; 7] = [
     Class {
         case: "the detector itself",
@@ -135,23 +136,17 @@ const CLASSES: [Class; 7] = [
     Class {
         case: "a trusted entity set",
         segment: "trustedentityset",
-        // Deleting an entity set is ASYNCHRONOUS: the record is retained and reported
-        // under the deletion's own status, which the clock settles on the terminal
-        // one, so its read answers while every write against it is refused.
-        own_read: OwnRead::Reported {
-            accepted: ENTITY_SET_DELETE_PENDING,
-            terminal: ENTITY_SET_DELETED,
-        },
-        tags_still_reported: true,
+        // Deleting an entity set takes it off the READ surface at once, so its own read
+        // is the service's 404 absence from that instant, and its tags are reported no
+        // more either.
+        own_read: OwnRead::Refused(404),
+        tags_still_reported: false,
     },
     Class {
         case: "a threat entity set",
         segment: "threatentityset",
-        own_read: OwnRead::Reported {
-            accepted: ENTITY_SET_DELETE_PENDING,
-            terminal: ENTITY_SET_DELETED,
-        },
-        tags_still_reported: true,
+        own_read: OwnRead::Refused(404),
+        tags_still_reported: false,
     },
     Class {
         case: "a publishing destination",

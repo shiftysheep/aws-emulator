@@ -116,6 +116,11 @@ pub use python_program::*;
 /// The ENGINE such a program runs on, and the bounds one run of it is held to.
 mod node_runtime;
 
+/// The files a BASE OPERATING-SYSTEM image ships: the release metadata its own distribution
+/// publishes, which a container of such an image reads out of its root filesystem.
+mod base_image_files;
+pub use base_image_files::*;
+
 /// How many files of the container's filesystem ONE server reads. THIS NUMBER IS THE
 /// EMULATOR'S: the tree is this process's memory, and the container's own layer holds no more
 /// than this anyway ([`super::container_filesystem::CONTAINER_LAYER_LIMITS`]), so a server

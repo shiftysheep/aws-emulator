@@ -40,6 +40,8 @@ use super::{
     LoadBalancerRecord, LOAD_BALANCER_QUOTA, SERVICE_NAMESPACE,
 };
 
+use super::service_managed_listener_rules::forward_action;
+
 /// The `LoadBalancerState$Code` a load balancer that has just been created is in, before the
 /// clock owes it `active` ([`load_balancer_active_at`]).
 const PROVISIONING_STATE: &str = "provisioning";
@@ -85,6 +87,32 @@ pub struct ServiceManagedLoadBalancerSpec {
     pub listener_port: i32,
     /// The protocol that listener speaks.
     pub listener_protocol: String,
+    /// The `Type` of load balancer to create, from the modelled `LoadBalancerTypeEnum`:
+    /// [`SERVICE_MANAGED_LOAD_BALANCER_TYPE`] for a service that routes by host, and the
+    /// family the managed resource's own configuration names where it names one.
+    pub lb_type: String,
+    /// The target group the one listener forwards to BY DEFAULT, as this seam minted its
+    /// ARN ([`provision_service_managed_target_group`]).
+    ///
+    /// `None` for a managing service that routes every request by RULE: the listener then
+    /// answers a request matching none of its rules itself ([`unmatched_host_action`])
+    /// rather than forwarding it anywhere.
+    pub default_target_group_arn: Option<String>,
+}
+
+/// What a managing service asks for when it puts a FURTHER listener on a load balancer this
+/// seam already created for it — the load balancer's own first listener coming with it.
+#[derive(Debug, Clone)]
+pub struct ServiceManagedListenerSpec {
+    /// The load balancer the listener goes on, as this service minted its ARN.
+    pub load_balancer_arn: String,
+    /// The port it accepts connections on.
+    pub port: i32,
+    /// The protocol it speaks.
+    pub protocol: String,
+    /// The target group it forwards to by default, exactly as
+    /// [`ServiceManagedLoadBalancerSpec::default_target_group_arn`].
+    pub default_target_group_arn: Option<String>,
 }
 
 /// What the account now holds for such a request: the two ARNs the managing service reports,
@@ -114,7 +142,7 @@ pub async fn provision_service_managed_load_balancer<Eng: ::std::marker::Send + 
     now: SystemTime,
 ) -> Option<ServiceManagedLoadBalancer> {
     let state = super::service_state(engine)?;
-    let family = load_balancer_family(SERVICE_MANAGED_LOAD_BALANCER_TYPE);
+    let family = load_balancer_family(&spec.lb_type);
     // The ADDRESS this load balancer answers on, opened BEFORE the store is locked because
     // opening a socket is asynchronous — the same order `CreateLoadBalancer` opens one in, and
     // for the same reason: every load balancer of this emulator is reached at a socket of the
@@ -180,7 +208,7 @@ pub async fn provision_service_managed_load_balancer<Eng: ::std::marker::Send + 
         vpc_id: vpc_of_subnets(engine, &spec.subnets),
         state_code: PROVISIONING_STATE.to_string(),
         active_at: load_balancer_active_at(now),
-        lb_type: SERVICE_MANAGED_LOAD_BALANCER_TYPE.to_string(),
+        lb_type: spec.lb_type.clone(),
         security_groups: spec.security_groups.clone(),
         ip_address_type: spec.ip_address_type.clone(),
         customer_owned_ipv4_pool: None,
@@ -201,43 +229,127 @@ pub async fn provision_service_managed_load_balancer<Eng: ::std::marker::Send + 
     // managing service's listener presents is one that service holds in AWS Certificate Manager,
     // and a certificate is issued there only against published proof of domain control — so no
     // managing service can hand this seam one, and the spec carries no member for it.
-    let load_balancer_id = guard
+    let listener_arn = insert_managed_listener(
+        &mut guard,
+        &arn,
+        spec.listener_port,
+        &spec.listener_protocol,
+        spec.default_target_group_arn.as_deref(),
+        now,
+    );
+
+    let held = guard.load_balancers.get(&arn)?;
+    Some(ServiceManagedLoadBalancer {
+        load_balancer_arn: arn.clone(),
+        listener_arn,
+        security_groups: held.security_groups.clone(),
+    })
+}
+
+/// Put a FURTHER listener on the load balancer `spec` names, and answer its ARN — or `None`
+/// when this store could not take it (no Elastic Load Balancing is mounted, it holds no such
+/// load balancer, or that load balancer already holds its quota of listeners), in which case
+/// the managing service reports no listener rather than an ARN nothing resolves.
+///
+/// IDEMPOTENT over the PORT: a spec naming a port the load balancer already answers on
+/// answers with the listener already on it, so a managing service that reconciles its
+/// listeners on every pass does not end up with two on one port.
+pub fn provision_service_managed_listener<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    spec: &ServiceManagedListenerSpec,
+    now: SystemTime,
+) -> Option<String> {
+    let state = super::service_state(engine)?;
+    let mut guard = state.lock();
+    let listener_arns = guard
         .load_balancers
-        .get(&arn)
-        .map(|held| held.id.clone())
-        .unwrap_or_default();
+        .get(&spec.load_balancer_arn)
+        .map(|held| held.listener_arns.clone())?;
+    if let Some(held) = listener_arns.iter().find(|listener_arn| {
+        guard
+            .listeners
+            .get(*listener_arn)
+            .is_some_and(|listener| listener.port == Some(spec.port))
+    }) {
+        return Some(held.clone());
+    }
+    // The load balancer's own bound on listeners, enforced before the insert exactly as
+    // `CreateListener` enforces it: past it this load balancer answers on no further port,
+    // whoever asked for one.
+    if listener_arns.len() >= super::LISTENERS_PER_LOAD_BALANCER {
+        return None;
+    }
+    insert_managed_listener(
+        &mut guard,
+        &spec.load_balancer_arn,
+        spec.port,
+        &spec.protocol,
+        spec.default_target_group_arn.as_deref(),
+        now,
+    )
+}
+
+/// Insert one listener on the load balancer `load_balancer_arn`, under the ARN this service
+/// names a listener of that load balancer by, and answer that ARN.
+///
+/// The one place a managed listener is minted, so the load balancer's own first listener and
+/// every further one a managing service adds carry the same identity, the same default
+/// security policy and the same default action.
+fn insert_managed_listener(
+    guard: &mut super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State,
+    load_balancer_arn: &str,
+    port: i32,
+    protocol: &str,
+    default_target_group_arn: Option<&str>,
+    now: SystemTime,
+) -> Option<String> {
+    let (load_balancer_id, load_balancer_name, lb_type, region) = guard
+        .load_balancers
+        .get(load_balancer_arn)
+        .map(|held| {
+            (
+                held.id.clone(),
+                held.name.clone(),
+                held.lb_type.clone(),
+                held.region.clone(),
+            )
+        })?;
     let listener_id = guard.mint_id();
     let default_rule_id = guard.mint_id();
     let listener_arn = ::emulator_server::emulator_arn(
         SERVICE_NAMESPACE,
-        &spec.region,
+        &region,
         &format!(
-            "listener/{}/{}/{load_balancer_id}/{listener_id}",
-            load_balancer_type_code(SERVICE_MANAGED_LOAD_BALANCER_TYPE),
-            spec.name,
+            "listener/{}/{load_balancer_name}/{load_balancer_id}/{listener_id}",
+            load_balancer_type_code(&lb_type),
         ),
     );
     let mut listener = ListenerRecord {
         arn: listener_arn.clone(),
-        load_balancer_arn: arn.clone(),
-        port: Some(spec.listener_port),
-        protocol: Some(spec.listener_protocol.clone()),
-        default_actions: vec![unmatched_host_action()],
+        load_balancer_arn: load_balancer_arn.to_string(),
+        port: Some(port),
+        protocol: Some(protocol.to_string()),
+        default_actions: vec![match default_target_group_arn {
+            Some(target_group_arn) => forward_action(target_group_arn),
+            None => unmatched_host_action(),
+        }],
         default_rule_id,
         ..ListenerRecord::default()
     };
     listener.settle_security_policy();
     guard.listeners.insert(listener_arn.clone(), listener);
-    if let Some(held) = guard.load_balancers.get_mut(&arn) {
+    if let Some(held) = guard.load_balancers.get_mut(load_balancer_arn) {
         held.listener_arns.push(listener_arn.clone());
     }
-
-    let held = guard.load_balancers.get(&arn)?;
-    Some(ServiceManagedLoadBalancer {
-        load_balancer_arn: arn.clone(),
-        listener_arn: Some(listener_arn),
-        security_groups: held.security_groups.clone(),
-    })
+    // A load balancer routes to every target group an action of its listeners forwards to, so
+    // the association that target group reports follows this listener — and with it the start
+    // of its health checks, exactly as `CreateListener` records it.
+    if let Some(target_group_arn) = default_target_group_arn {
+        guard.associate_target_group(target_group_arn, load_balancer_arn, now);
+    }
+    Some(listener_arn)
 }
 
 /// Write `attributes` onto the load balancer `load_balancer_arn` names, as the managing

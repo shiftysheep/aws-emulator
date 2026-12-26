@@ -10,14 +10,16 @@ use super::*;
 
 /// One configuration change scheduled on a domain, as this emulator persists it.
 ///
-/// A scheduled action is a record with an identity of its own — an action id, a type,
-/// a severity and the instant it is to happen — rather than a projection of some
-/// other record: `ListScheduledActions` reports it, `DescribeDomainAutoTunes` reports
-/// the Auto-Tune ones among them and `UpdateScheduledAction` reschedules it, so this
-/// is the ONE copy all of them reach. The operations that SCHEDULE
-/// one (`StartServiceSoftwareUpdate` for a service software update, and the Auto-Tune
-/// side of `UpdateDomainConfig` for a blue/green enhancement) are still scaffold
-/// stubs, so today the only writer is whatever puts a record here directly.
+/// A scheduled action has an identity of its own — an action id, a type, a severity and
+/// the instant it is to happen: `ListScheduledActions` reports it,
+/// `DescribeDomainAutoTunes` reports the Auto-Tune ones among them and
+/// `UpdateScheduledAction` reschedules it, so this is the ONE shape all of them reach.
+/// A blue/green Auto-Tune enhancement is held as a record of its own on the domain,
+/// while the domain's service software update is this shape read off the one
+/// [`ServiceSoftware`] record the service-software operations move
+/// ([`Domain::service_software_action`]) — so the listing and the
+/// `ServiceSoftwareOptions` every descriptor reports cannot disagree about the update a
+/// domain has.
 ///
 /// Its members are kept as the values the model's own enums admit (`ActionType`,
 /// `ActionSeverity`, `ScheduledBy`, `ActionStatus`) so the report is the stored
@@ -128,6 +130,111 @@ impl ScheduledChange {
 /// `ActionStatus`'s `PENDING_UPDATE`: the change has an instant to happen at and is
 /// waiting for it.
 pub const ACTION_STATUS_PENDING_UPDATE: &str = "PENDING_UPDATE";
+
+/// `ActionType`'s `SERVICE_SOFTWARE_UPDATE`: the scheduled change is a service software
+/// update — the one `ActionType` value outside the Auto-Tune subset
+/// ([`SCHEDULED_AUTO_TUNE_ACTION_TYPE_VALUES`]).
+pub const ACTION_TYPE_SERVICE_SOFTWARE_UPDATE: &str = "SERVICE_SOFTWARE_UPDATE";
+
+/// `ActionSeverity`'s `HIGH`: the most pressing grade a scheduled change carries.
+pub const ACTION_SEVERITY_HIGH: &str = "HIGH";
+
+/// `ActionSeverity`'s `MEDIUM`: the middle grade of the three the model admits.
+pub const ACTION_SEVERITY_MEDIUM: &str = "MEDIUM";
+
+/// `ScheduledBy`'s `SYSTEM`: the service, rather than a caller, chose when this change
+/// happens.
+pub const SCHEDULED_BY_SYSTEM: &str = "SYSTEM";
+
+impl Domain {
+    /// This domain's service software update as the `SERVICE_SOFTWARE_UPDATE` scheduled
+    /// change, or `None` when its service software record has no update to apply.
+    ///
+    /// `ListScheduledActions` reports "configuration changes that are scheduled for a
+    /// domain[; t]hese changes can be service software updates or blue/green Auto-Tune
+    /// enhancements", and a service software update is not a record of its own: it is
+    /// the domain's ONE [`ServiceSoftware`] record — the record every descriptor reports
+    /// as `ServiceSoftwareOptions` — read as a scheduled change. Deriving it HERE is
+    /// what makes the two reads of one domain a single answer: the action is listed
+    /// exactly while that record has a release to move the domain onto
+    /// ([`ServiceSoftware::new_version`]), carries the record's own
+    /// [`ServiceSoftware::update_status`] as its `Status` and the record's own
+    /// cancellability, and is addressed by the release it deploys — which is why the
+    /// service states a reschedule of an id it cannot place in terms of a release
+    /// ([`SCHEDULED_ACTION_NOT_FOUND`]).
+    pub fn service_software_action(&self, now: SystemTime) -> Option<ScheduledChange> {
+        let software = &self.service_software;
+        let release = software.new_version()?;
+        Some(ScheduledChange {
+            id: release,
+            action_type: ACTION_TYPE_SERVICE_SOFTWARE_UPDATE.to_string(),
+            // `ScheduledAction$Severity` grades how pressing the change is, and
+            // `ServiceSoftwareOptions$OptionalDeployment` ("true if a service software
+            // is never automatically updated") is what the record says about that: an
+            // update the service never applies by itself is one a caller takes at its
+            // own pace, the middle of the modelled scale, while one it does apply is at
+            // the pressing end of it. The model publishes no mapping between the two
+            // members, so the grading is the emulator's own statement, like the dates in
+            // [`SERVICE_SOFTWARE_RELEASES`].
+            severity: if software.optional_deployment {
+                ACTION_SEVERITY_MEDIUM
+            } else {
+                ACTION_SEVERITY_HIGH
+            }
+            .to_string(),
+            // "The time when the change is scheduled to happen": the instant an accepted
+            // update waits for, or the one the deployment in flight began at. A release
+            // nobody has asked for yet is one the service would pick up "during an
+            // upcoming off-peak window" (`ScheduleAt`'s `OFF_PEAK_WINDOW`), which is the
+            // next opening of this domain's own window.
+            scheduled_at: software
+                .scheduled_at()
+                .unwrap_or_else(|| self.next_off_peak_window_start(now)),
+            // "A description of the action to be taken": the record's own sentence for
+            // where the update has got to, so the listing and
+            // `ServiceSoftwareOptions$Description` state it once.
+            description: Some(software.description()),
+            // Who gave the update the instant it happens at: a caller that scheduled it
+            // (`StartServiceSoftwareUpdate` or a reschedule), and the service for a
+            // release it is offering of its own accord.
+            scheduled_by: if software.cancellable() {
+                SCHEDULED_BY_CUSTOMER
+            } else {
+                SCHEDULED_BY_SYSTEM
+            }
+            .to_string(),
+            status: software.update_status().to_string(),
+            // "Whether the action is required or optional": the record's
+            // `OptionalDeployment` is the same statement from the other side — an update
+            // that is never applied automatically is not required.
+            mandatory: !software.optional_deployment,
+            cancellable: software.cancellable(),
+        })
+    }
+
+    /// Every configuration change scheduled on this domain, in the order
+    /// `ListScheduledActions` reports them: the instant each is scheduled to happen,
+    /// earliest first, with the action id breaking a tie, so two reads of the same
+    /// records report the same order and a pagination token names a place in the set.
+    ///
+    /// The domain's stored Auto-Tune changes and the service software update derived
+    /// from its own record ([`Self::service_software_action`]) in ONE set, because they
+    /// are one listing.
+    pub fn scheduled_changes(&self, now: SystemTime) -> Vec<ScheduledChange> {
+        let mut changes: Vec<ScheduledChange> = self
+            .scheduled_actions
+            .values()
+            .cloned()
+            .chain(self.service_software_action(now))
+            .collect();
+        changes.sort_by(|left, right| {
+            left.scheduled_at
+                .cmp(&right.scheduled_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        changes
+    }
+}
 
 /// `ActionStatus`'s `IN_PROGRESS`: the change is being applied to the domain.
 pub const ACTION_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";

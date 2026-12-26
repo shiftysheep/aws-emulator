@@ -75,12 +75,13 @@ const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 
-/// What this emulator answers a request it SERVES for an environment that runs no
-/// application: the status a proxy answers for a request it has no upstream for
-/// (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`) — an answer FOR
-/// that environment, as opposed to the 404 a host no environment of this store
-/// answers at is given.
-const NO_APPLICATION_STATUS: u16 = 502;
+/// What this emulator answers a request it SERVES for an environment whose launch
+/// named no application version: such an environment runs the SAMPLE APPLICATION
+/// (`CreateEnvironmentMessage$VersionLabel`: "Default: If not specified, Elastic
+/// Beanstalk attempts to deploy the sample application"), so that application
+/// answers — an answer FOR that environment, as opposed to the 404 a host no
+/// environment of this store answers at is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// One launch, and what the values it publishes must then be.
 struct Row {
@@ -245,13 +246,13 @@ async fn every_published_value_names_a_host_this_emulator_answers_on() {
         for (member, value) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
             assert_names_an_own_host(case, member, value);
             // And this emulator really answers there, for the environment that
-            // published it: the environment runs no application here, so what the
-            // plane renders for an address with nothing behind it is the answer —
+            // published it: the environment runs the sample application here, so
+            // that application's own answer is what arrives —
             // an answer FOR this environment rather than the one a host no
             // environment of this store answers at is given.
             let (status, body) = emulator.dialled_published(case, member, value, "/").await;
             assert_eq!(
-                status, NO_APPLICATION_STATUS,
+                status, SAMPLE_APPLICATION_STATUS,
                 "case {case:?}: dialling the published {member} {value:?} must be \
                  answered for the environment that published it, got {status} and body {body:?}"
             );
@@ -413,7 +414,7 @@ async fn a_swap_moves_the_published_name_address_and_leaves_the_own_address() {
     ] {
         let (status, body) = emulator.dialled_published(case, member, value, "/").await;
         assert_eq!(
-            status, NO_APPLICATION_STATUS,
+            status, SAMPLE_APPLICATION_STATUS,
             "case {case:?}: dialling the {member} {value:?} must still be answered for \
              the environment it belongs to, got {status} and body {body:?}"
         );

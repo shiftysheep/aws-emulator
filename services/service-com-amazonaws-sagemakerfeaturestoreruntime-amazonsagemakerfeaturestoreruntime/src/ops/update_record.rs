@@ -410,17 +410,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .transpose()
             .map_err(validation)?;
 
-        // An event time the request carries must be a timestamp: the update is ordered
-        // against the stored record's, so a value in neither accepted format orders
-        // against nothing.
+        // An event time the request carries must be a timestamp, in the spelling the group
+        // declared its event-time feature's `FeatureType` with
+        // ([`crate::state::EventTimeSpelling`]): the update is ordered against the stored
+        // record's, so a value in a spelling that feature does not hold orders against
+        // nothing — and is held against the declared type exactly as the value of every
+        // other feature of the group is.
+        let spelling = crate::state::EventTimeSpelling::of(&definition);
         let posted_secs = match posted_event_time.as_deref() {
             None => None,
-            Some(at) => match crate::state::parse_event_time_secs(at) {
+            Some(at) => match crate::state::parse_event_time_secs_as(spelling, at) {
                 Some(secs) => Some(secs),
                 None => {
                     return Err(validation(crate::state::event_time_not_timestamp(
                         &event_time_feature_name,
                         at,
+                        spelling,
                     )))
                 }
             },

@@ -422,6 +422,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // publishes ("MessageDeduplicationId can contain alphanumeric characters ... and
         // punctuation", at most 128 of them), so it is refused for its form before the
         // content-based-deduplication fallback decides anything.
+        //
+        // A token this queue DERIVED is not a value any producer provided, and the
+        // `MessageDeduplicationId` a receive reports "[r]eturns the value provided by the
+        // producer that calls the SendMessage action"
+        // (`ReceiveMessageRequest$MessageSystemAttributeNames`): the derived token
+        // deduplicates the send and is reported to nobody, so the message records only what
+        // the producer gave it.
+        let provided_deduplication_id = input.message_deduplication_id.clone();
         let deduplication_id = match input.message_deduplication_id.clone() {
             Some(given) => {
                 if !fifo {
@@ -605,7 +613,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             message_attributes,
             message_system_attributes,
             message_group_id: group_id,
-            message_deduplication_id: deduplication_id,
+            message_deduplication_id: provided_deduplication_id,
             sequence_number: sequence_number.clone(),
             sent_at: now,
             // The queue this send enqueues the message in is the one it was sent to, so

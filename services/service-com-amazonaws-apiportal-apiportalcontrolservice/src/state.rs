@@ -12,16 +12,21 @@
 //! [`sharing_policy`]. [`tagging`] owns the rule the ARN-addressed tagging operations
 //! share: which resource an ARN names, and how a tag set is reported. The account's
 //! discovery configuration — the singleton the discovery operations read and write —
-//! lives in [`discovery`].
+//! lives in [`discovery`]. The portal — the resource that publishes the documentation of
+//! the products it includes — lives in [`portals`], which also owns the forms of its
+//! identifiers, the domains the service assigns it and the resolution an included-product
+//! reference goes through.
 
 mod discovery;
 mod pages;
+mod portals;
 mod products;
 mod sharing_policy;
 mod tagging;
 
 pub use discovery::*;
 pub use pages::*;
+pub use portals::*;
 pub use products::*;
 pub use sharing_policy::*;
 pub use tagging::*;
@@ -102,6 +107,9 @@ pub fn merge_tags(
 /// A tagging request names its resource by ARN rather than by id, so the refusal names
 /// the resource the ARN designates; every one of those sentences is fixed text.
 pub fn resource_not_found_message(arn: &str) -> String {
+    if parse_portal_arn(arn).is_some() {
+        return PORTAL_NOT_FOUND_MESSAGE.to_string();
+    }
     if parse_product_page_arn(arn).is_some() {
         return PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string();
     }
@@ -161,6 +169,15 @@ pub struct ComAmazonawsApiportalApiportalcontrolserviceState {
     /// every caller, so `ListProducts` pages reproducibly and a `nextToken` naming the
     /// product a page stopped on resumes at exactly the next one.
     pub products: BTreeMap<String, Product>,
+    /// Portals, keyed by `portalId`, for the same reason a `BTreeMap` holds the products:
+    /// the ids this service mints are drawn from a monotonic counter and written at a
+    /// fixed width ([`portal_id`]), so one deterministic key order IS the account's
+    /// creation order, and a `nextToken` naming the portal a page stopped on resumes at
+    /// exactly the next one.
+    pub portals: BTreeMap<String, Portal>,
+    /// Monotonic counter behind every `portalId` this service mints, so an id is unique
+    /// for the life of the store and is never reused by a later create.
+    pub next_portal_seq: u64,
     /// Monotonic counter behind every `productId` this service mints, so an id is
     /// unique for the life of the store and is never reused by a later create.
     pub next_product_seq: u64,
@@ -188,6 +205,22 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     pub fn next_product_page_sequence(&mut self) -> u64 {
         self.next_product_page_seq += 1;
         self.next_product_page_seq
+    }
+
+    /// The next value of the portal id counter. Unique for the life of the store.
+    pub fn next_portal_sequence(&mut self) -> u64 {
+        self.next_portal_seq += 1;
+        self.next_portal_seq
+    }
+
+    /// Persist a newly minted portal.
+    pub fn insert_portal(&mut self, portal: Portal) {
+        self.portals.insert(portal.portal_id.clone(), portal);
+    }
+
+    /// Remove a portal. Answers whether it was there to remove.
+    pub fn remove_portal(&mut self, portal_id: &str) -> bool {
+        self.portals.remove(portal_id).is_some()
     }
 
     /// Whether `arn` names a product API page this store holds.

@@ -1861,7 +1861,7 @@ async fn read_input_file(
     // The ONE Amazon S3 client this service reads an object through
     // (`crate::state::s3_client`): the in-process callback into this same emulator, so
     // the object read here is the one a caller's own `s3:PutObject` stored.
-    let object = match crate::state::s3_client(ctx, region)
+    let object = match crate::state::s3_client(ctx.callback(), region)
         .get_object()
         .bucket(bucket)
         .key(key)

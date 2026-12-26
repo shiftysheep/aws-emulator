@@ -132,6 +132,9 @@ pub(super) fn interpret(
     // concurrent state: the frames are the states around it, and this is where the unit
     // they enclose carries on from ([`Interpreter::resume_entry`]).
     let mut resumed_step: Option<(String, Value)> = None;
+    // And the state whose own RETRY INTERVAL the clock has carried on, with the retrier
+    // budget that suspension carried ([`Entry::AfterRetry`]).
+    let mut resumed_retries: Option<(String, Vec<u64>)> = None;
     let (reply, job_reply, callback_reply, resume_frames, start_at, first_input, continued_entry) =
         match entry {
             // A task of a `Parallel` BRANCH is answered one level in, exactly as a job
@@ -229,6 +232,40 @@ pub(super) fn interpret(
                 // such a walk is an attempt of its own.
                 match states.contains_key(&begins_at) {
                     true => {
+                        resumed_step = Some((state_name, state_input));
+                        (
+                            None,
+                            None,
+                            None,
+                            frames,
+                            begins_at,
+                            first,
+                            entered.map(ContinuedEntry::rerun),
+                        )
+                    }
+                    false => (
+                        None,
+                        None,
+                        None,
+                        Vec::new(),
+                        start_at.to_string(),
+                        input_value.clone(),
+                        None,
+                    ),
+                }
+            }
+            // The state whose RETRY INTERVAL has run out is entered again the same way,
+            // with the one difference that what the entry carries is its retrier budget
+            // rather than a spent wait: this entry is that state's next ATTEMPT, so its
+            // work is done again here ([`Entry::AfterRetry`]).
+            Entry::AfterRetry(frames, state_name, state_input, entered, taken) => {
+                let (begins_at, first) = match frames.first() {
+                    Some(frame) => (frame.state_name.clone(), frame.state_input.clone()),
+                    None => (state_name.clone(), state_input.clone()),
+                };
+                match states.contains_key(&begins_at) {
+                    true => {
+                        resumed_retries = Some((state_name.clone(), taken));
                         resumed_step = Some((state_name, state_input));
                         (
                             None,
@@ -372,6 +409,7 @@ pub(super) fn interpret(
         job_reply,
         callback_reply,
         resumed_attempts: None,
+        resumed_retries,
         attempts_spent: Vec::new(),
         resumed: None,
         // A child execution's ARN is minted in the state machine's OWN region, from

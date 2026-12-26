@@ -290,6 +290,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The read a client waits a snapshot out on: the one this request NAMES,
+        // if it is still being taken, is reported from the state it comes up in
+        // (see [`st::await_provisioned`]).
+        st::await_provisioned(
+            &*self.engine,
+            &state,
+            st::Provisioning::Snapshot,
+            input.snapshot_identifier.as_deref(),
+        )
+        .await;
+
         let mut store = state.lock();
         store.settle(::service_common::clock::now(&*self.engine));
 

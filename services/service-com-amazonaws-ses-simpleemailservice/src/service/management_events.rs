@@ -187,6 +187,26 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one operation of this service audited, exactly as `audited!` does, with the audited
+/// call itself served behind the layer that admits the role a receipt rule's `ConnectAction`
+/// names ([`super::connect_action_role_arn`]).
+macro_rules! serving_the_connect_role_it_reads {
+    (
+        $table:expr, $engine:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                $kind(),
+                |audited, _envelope| {
+                    super::connect_action_role_arn::ServedPastTheWalk::new(audited)
+                },
+            );
+        )*
+    }};
+}
+
 /// Every modelled operation of this service, each constructed from the shared engine and
 /// served behind the audit recorder.
 ///
@@ -210,7 +230,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         create_configuration_set_tracking_options::CreateConfigurationSetTrackingOptions => mutates,
         create_custom_verification_email_template::CreateCustomVerificationEmailTemplate => mutates,
         create_receipt_filter::CreateReceiptFilter => mutates,
-        create_receipt_rule::CreateReceiptRule => mutates,
         create_receipt_rule_set::CreateReceiptRuleSet => mutates,
         create_template::CreateTemplate => mutates,
         delete_configuration_set::DeleteConfigurationSet => mutates,
@@ -269,12 +288,21 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_configuration_set_sending_enabled::UpdateConfigurationSetSendingEnabled => mutates,
         update_configuration_set_tracking_options::UpdateConfigurationSetTrackingOptions => mutates,
         update_custom_verification_email_template::UpdateCustomVerificationEmailTemplate => mutates,
-        update_receipt_rule::UpdateReceiptRule => mutates,
         update_template::UpdateTemplate => mutates,
         verify_domain_dkim::VerifyDomainDkim => mutates,
         verify_domain_identity::VerifyDomainIdentity => mutates,
         verify_email_address::VerifyEmailAddress => mutates,
         verify_email_identity::VerifyEmailIdentity => mutates,
+    );
+    // The two operations that STORE a receipt rule, each served in front of the framework's
+    // constraint walk: the role a rule's `ConnectAction` is carried out under is read by this
+    // service rather than held to the bounds its model declares
+    // ([`super::connect_action_role_arn`]). The audited call stays INSIDE the wrapper, so such
+    // a call is recorded exactly as every other call of this service is.
+    serving_the_connect_role_it_reads!(
+        table, engine,
+        create_receipt_rule::CreateReceiptRule => mutates,
+        update_receipt_rule::UpdateReceiptRule => mutates,
     );
     table.finish()
 }

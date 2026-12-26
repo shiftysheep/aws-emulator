@@ -25,13 +25,13 @@
 //! no member to be a document of; and a kind whose invocation hands the payload over as text
 //! or bytes is not held to a rule about a document.
 //!
-//! A UNIVERSAL target is INSIDE the rule: its `Input` IS the request of the operation its ARN
-//! names, and a request is a JSON document whichever service and operation that is — "the
-//! input must be a well-formed JSON" (`Target$Input`) — so text that is no document could not
-//! be handed over as that request at all, and it earns this same sentence. WHICH members that
-//! request has to carry, and whether the operation is one a schedule invokes, is the
-//! resolution beside this one ([`super::universal_target`]), which both writing operations
-//! apply first.
+//! A UNIVERSAL target is OUTSIDE this rule, though its `Input` has to be a document too: its
+//! payload IS the request of the operation its ARN names — "the input must be a well-formed
+//! JSON" (`Target$Input`) — so what text that is no document earns there is the sentence that
+//! family of refusals is worded in, about the REQUEST DOCUMENT the target carries rather than
+//! about the payload a target's API is handed, and it is stated where every other requirement
+//! on that request is ([`super::universal_target`]), which both writing operations apply
+//! first.
 //!
 //! One concern, shared by the two operations that WRITE a schedule (`CreateSchedule` and
 //! `UpdateSchedule`): both carry the member, so an update cannot move a stored schedule onto a
@@ -120,10 +120,11 @@ fn fault_position(input: &str, error: &::serde_json::Error) -> (usize, usize) {
 /// resource, and the vendor together with the resource type where it invokes several — so a
 /// target this emulator hands no payload to is not held to a rule about one.
 fn handed_over_as_a_json_document(parsed: &::service_common::arn::Arn<'_>) -> bool {
-    // A universal target's `Input` is the named operation's own request, which is a JSON
-    // document whichever operation that is.
+    // A universal target's `Input` is the named operation's own REQUEST rather than the
+    // payload one API is handed, and what a request document that is no document earns is
+    // that family's own sentence ([`super::universal_target`]), so one is not judged here.
     if super::universal_target::names_universal_target(parsed) {
-        return true;
+        return false;
     }
     match parsed.vendor {
         super::invocation::LAMBDA_ARN_NAMESPACE | super::invocation::STATES_ARN_NAMESPACE => true,
@@ -191,10 +192,12 @@ mod tests {
                 false,
             ),
             (
-                // Its own request, which is a JSON document whichever operation it is of.
+                // Its `Input` is the named operation's own REQUEST, whose form is stated
+                // with every other requirement on that request
+                // ([`super::universal_target`]) rather than here.
                 "a universal target, whose Input is the named operation's request",
                 "arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
-                true,
+                false,
             ),
         ];
         // One payload: the case, the text, and the position the reading of it stops at —

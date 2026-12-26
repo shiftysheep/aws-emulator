@@ -46,9 +46,11 @@
 //!   [`super::spark_job_run::WORKLOAD_RUN_CEILING`] bounds and the host time
 //!   [`super::spark_job_run::WORKLOAD_HOST_CEILING`] bounds, and a run stopped at any of
 //!   them reports the modelled failure state saying which. Beside that, a program here whose
-//!   WORK is sized by an argument holds that size to what this image's own worker runs
-//!   ([`MAX_EXAMPLE_PARTITIONS`]), so one submit cannot ask this process for unbounded work
-//!   in the first place.
+//!   WORK is sized by an argument or by a cluster's own scale holds that size to what this
+//!   image's own worker runs ([`MAX_EXAMPLE_PARTITIONS`],
+//!   [`MAX_EXAMPLE_SAMPLES_PER_PARTITION`]), so one submit cannot ask this process for
+//!   unbounded work in the first place, and a run of an example comes to rest inside the span
+//!   a job run is given.
 
 /// The URI scheme `spark-submit` names a file already on the image with.
 pub const IMAGE_URI_SCHEME: &str = "local://";
@@ -83,12 +85,17 @@ impl ImageProgram {
         self.main_classes.contains(&main_class)
     }
 
-    /// The program as this image RUNS it: its own source, with the bound this image holds
-    /// the work of an example to rendered in ([`MAX_EXAMPLE_PARTITIONS`]).
+    /// The program as this image RUNS it: its own source, with the bounds this image holds
+    /// the work of an example to rendered in ([`MAX_EXAMPLE_PARTITIONS`],
+    /// [`MAX_EXAMPLE_SAMPLES_PER_PARTITION`]).
     #[must_use]
     pub fn source(&self) -> String {
         self.template
             .replace("@@MAX_PARTITIONS@@", &MAX_EXAMPLE_PARTITIONS.to_string())
+            .replace(
+                "@@MAX_SAMPLES_PER_PARTITION@@",
+                &MAX_EXAMPLE_SAMPLES_PER_PARTITION.to_string(),
+            )
     }
 }
 
@@ -122,6 +129,20 @@ pub const IMAGE_PROGRAMS: &[ImageProgram] = &[
 /// asking for more partitions gets this many, and the estimate the program prints is the
 /// estimate over the points it really drew.
 pub const MAX_EXAMPLE_PARTITIONS: i64 = 2;
+
+/// How many points of its sample space one partition of an example draws at most, whatever
+/// the example's own count is.
+///
+/// CHOSEN, and this image's own, for the same reason as the partition count above and
+/// bounding the other factor of the same product: the worker these examples run on is THIS
+/// process, whose interpreter reads every step of the sampling loop, so a sample count a real
+/// cluster draws in milliseconds is a count this worker would spend far more than the span a
+/// job run is admitted in on ([`super::JOB_RUN_SETTLING_SPAN`]) — and a run that has to
+/// outlast its own sampling comes to rest long after the client that submitted it has stopped
+/// waiting for a terminal state. What the run reports stays what the example computed: it
+/// samples, it reduces, and it prints the estimate over the points it really drew — over this
+/// many of them per partition rather than over a cluster's worth.
+pub const MAX_EXAMPLE_SAMPLES_PER_PARTITION: i64 = 2_000;
 
 /// `JobRun$stateDetails` of a run whose entry point names a file ON THE IMAGE that this
 /// image holds no program at.
@@ -232,12 +253,15 @@ from pyspark.sql import SparkSession
 
 # The partitions this image's worker runs an example over, at most.
 MAX_PARTITIONS = @@MAX_PARTITIONS@@
+# ... and the points one of them draws, at most.
+MAX_SAMPLES_PER_PARTITION = @@MAX_SAMPLES_PER_PARTITION@@
 
 spark = SparkSession.builder.appName("Spark Pi").getOrCreate()
 asked = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 slices = max(min(asked, MAX_PARTITIONS), 1)
-# The example's own sample count: 100 000 points per partition.
-n = 100000 * slices
+# The points the sampling draws: the example's own count per partition, held to what this
+# image's worker draws.
+n = min(100000, MAX_SAMPLES_PER_PARTITION) * slices
 
 
 def inside_the_circle(_):
@@ -393,7 +417,9 @@ mod tests {
 
     /// RULE: the work an example of this image does is bounded by the IMAGE and not by the
     /// argument a submit carried — a partition count past the bound is held to it, one
-    /// below it is the caller's own, and one that names no partitions at all still runs.
+    /// below it is the caller's own, one that names no partitions at all still runs, and the
+    /// points one partition draws are held to what this image's worker draws whatever the
+    /// example's own count is.
     #[test]
     fn an_example_runs_over_at_most_the_partitions_this_image_holds_it_to() {
         let source = IMAGE_PROGRAMS
@@ -403,7 +429,9 @@ mod tests {
             .expect("the image ships the pi example");
         for held in [
             format!("MAX_PARTITIONS = {MAX_EXAMPLE_PARTITIONS}"),
+            format!("MAX_SAMPLES_PER_PARTITION = {MAX_EXAMPLE_SAMPLES_PER_PARTITION}"),
             "slices = max(min(asked, MAX_PARTITIONS), 1)".to_string(),
+            "n = min(100000, MAX_SAMPLES_PER_PARTITION) * slices".to_string(),
         ] {
             assert!(
                 source.contains(&held),
@@ -414,6 +442,12 @@ mod tests {
             (1..=4).contains(&MAX_EXAMPLE_PARTITIONS),
             "the bound must keep one run's work inside the budget a submitted program is \
              given, got {MAX_EXAMPLE_PARTITIONS}"
+        );
+        assert!(
+            (1_000..=10_000).contains(&MAX_EXAMPLE_SAMPLES_PER_PARTITION),
+            "the points one partition draws must keep a run's sampling inside the span a job \
+             run is admitted in while still estimating over a sample, got \
+             {MAX_EXAMPLE_SAMPLES_PER_PARTITION}"
         );
     }
 }

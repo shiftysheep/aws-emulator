@@ -524,8 +524,9 @@ impl ClusterRecord {
                 // address is frozen onto the record.
                 server_url: None,
                 // Reported only when the session actually carries tags, the way a studio's
-                // are ([`TagSetMut::Optional`]).
-                tags: input.tags.filter(|tags| !tags.is_empty()),
+                // are ([`TagSetMut::Optional`]), each as the session HOLDS it
+                // ([`held_optional_tags`]).
+                tags: held_optional_tags(input.tags),
             },
             pending_state: next_session_state(session_state::SUBMITTED).map(|next| {
                 PendingSessionState {

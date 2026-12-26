@@ -123,11 +123,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     data_plane: data_plane::DataPlane<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The name every load balancer of this service publishes as its `DNSName` is answered
         // by the resolvers of this emulator out of THIS service's own store and the account's
         // EC2 inventory, so the reading is recorded on the shared engine as the service is
@@ -155,7 +155,7 @@ pub fn emulated_service(
     EmulatedService::new(engine)
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

@@ -204,8 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        // Absent `MaxResults` pages at the largest size the model allows, and no
-        // request may ask for a longer page than that range permits.
+        // Absent `MaxResults` pages at the largest size the model allows. A page size
+        // this service does not BOUND this listing by is bounded into that interval
+        // ahead of this handler ([`crate::service::page_size_order`]), so what arrives
+        // here is a page size the listing pages by.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_RESULTS_LIMIT))
             .unwrap_or(MAX_RESULTS_LIMIT as usize)
             .clamp(1, MAX_RESULTS_LIMIT as usize);

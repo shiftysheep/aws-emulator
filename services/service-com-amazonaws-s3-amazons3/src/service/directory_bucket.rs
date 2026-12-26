@@ -258,14 +258,19 @@ pub const CREATE_BUCKET_CONFIGURATION_ELEMENT: &str = "CreateBucketConfiguration
 /// `PutBucketAcl` is deliberately NOT here even though it is catalogued: its
 /// `AccessControlPolicy` payload is optional, so a canned-ACL request submits no document for
 /// such a refusal to name.
-pub const CONFIGURATION_DOCUMENT_PUTS: [(&str, &str); 14] = [
+///
+/// Membership is the SUBRESOURCE the Zonal endpoint does not route, which is what the document
+/// refusal is evidence of: a PUT at an address that endpoint carries no route for falls through
+/// to the bucket-level PUT, which is the create, and is answered by that call's own document
+/// validation. A write at a subresource the endpoint DOES route reaches the feature instead and
+/// is answered 501 for it, whichever document it carried — `PutBucketDefaultStorageClass` is
+/// such a write (recorded behaviour: setting a directory bucket's default storage class is
+/// refused [`crate::state::NOT_IMPLEMENTED_CODE`], not for the document it submitted), which is
+/// why it is not here even though the model binds it a required one.
+pub const CONFIGURATION_DOCUMENT_PUTS: [(&str, &str); 13] = [
     ("PutBucketAccelerateConfiguration", "AccelerateConfiguration"),
     ("PutBucketAnalyticsConfiguration", "AnalyticsConfiguration"),
     ("PutBucketCors", "CORSConfiguration"),
-    (
-        "PutBucketDefaultStorageClass",
-        "DefaultStorageClassConfiguration",
-    ),
     (
         "PutBucketIntelligentTieringConfiguration",
         "IntelligentTieringConfiguration",
@@ -283,6 +288,23 @@ pub const CONFIGURATION_DOCUMENT_PUTS: [(&str, &str); 14] = [
     ("PutBucketWebsite", "WebsiteConfiguration"),
     ("PutPublicAccessBlock", "PublicAccessBlockConfiguration"),
 ];
+
+/// The catalogued bucket-configuration WRITES whose subresource the Zonal endpoint ROUTES: the
+/// call reaches the FEATURE the bucket's kind does not have, so it is answered 501 for that
+/// feature whatever document it submitted, and it is therefore not in
+/// [`CONFIGURATION_DOCUMENT_PUTS`] though the model binds it a required one.
+///
+/// Recorded behaviour, one entry per call recorded: setting a directory bucket's default storage
+/// class is refused [`crate::state::NOT_IMPLEMENTED_CODE`]. Every other catalogued write the
+/// model binds a required bucket-configuration document for is recorded answering for that
+/// DOCUMENT, which only the bucket-level PUT — the create — can answer, so the endpoint carries
+/// no route for those subresources at all.
+///
+/// The CODE and the status such a write earns are the recorded ones; the sentence AWS words it
+/// with is not recovered (the recorded unit compares the message and withholds what it expects),
+/// so it carries the FEATURE sentence every other call of this catalog carries
+/// ([`unsupported_message`]).
+pub const ROUTED_SUBRESOURCE_WRITES: [&str; 1] = ["PutBucketDefaultStorageClass"];
 
 /// The root element the model binds for `operation`'s configuration document, or `None` for an
 /// operation that submits none ([`CONFIGURATION_DOCUMENT_PUTS`]).
@@ -676,6 +698,32 @@ mod tests {
         );
     }
 
+    /// RULE: the class a catalogued write is refused in follows the ROUTE, not the payload — a
+    /// write at a subresource the Zonal endpoint carries a route for reaches the feature the
+    /// bucket's kind does not have and is answered for it, whatever document the model binds it.
+    #[test]
+    fn a_routed_subresource_write_keeps_the_feature_sentence() {
+        for routed in ROUTED_SUBRESOURCE_WRITES {
+            assert_eq!(
+                configuration_document(routed),
+                None,
+                "case {routed:?}: a routed write is answered for the feature, so it resolves to \
+                 no document refusal, got {:?}",
+                configuration_document(routed)
+            );
+            assert!(
+                required_document_payload_in_the_model(routed).is_some(),
+                "case {routed:?}: the model does bind it a required document payload, which is \
+                 what makes the route and not the payload the thing that decides the class"
+            );
+            assert!(
+                refusal_key(routed).is_some(),
+                "case {routed:?}: the model marks it unsupported for a directory bucket, so it \
+                 is catalogued and refused"
+            );
+        }
+    }
+
     /// RULE: the copy of a tagged SOURCE into a directory bucket names its own restriction,
     /// distinct from the object tag-set plane's sentence, so the two are told apart by the only
     /// thing that differs between them.
@@ -806,16 +854,20 @@ mod tests {
             };
             // An OBJECT's subresource is not a bucket configuration: the uri carries the key
             // label, and such a call is refused for the PLANE it asks for — recorded verbatim
-            // for the object tag set.
+            // for the object tag set. A write at a subresource the Zonal endpoint ROUTES
+            // ([`ROUTED_SUBRESOURCE_WRITES`]) keeps that refusal too: it reaches the feature,
+            // so the document it carried is not what answers.
             let addresses_an_object = http_uri_in_the_model(operation)
                 .unwrap_or_default()
                 .contains("{Key+}");
-            match addresses_an_object {
+            let answered_for_the_feature =
+                addresses_an_object || ROUTED_SUBRESOURCE_WRITES.contains(&operation);
+            match answered_for_the_feature {
                 true => assert_eq!(
                     configuration_document(operation),
                     None,
-                    "case {operation:?}: this call submits an OBJECT's document, so it keeps the \
-                     feature refusal, got {:?}",
+                    "case {operation:?}: this call is answered for the feature, so it submits no \
+                     document for a refusal to name, got {:?}",
                     configuration_document(operation)
                 ),
                 false => assert_eq!(

@@ -9,11 +9,11 @@
 //! minimum, a string shorter and longer than a `length` bound, an absent
 //! required scalar and an absent required structure, and two constraint
 //! violations in one request) ACROSS operations (`ListConfigurations`,
-//! `ListClusters`, `CreateConfiguration`, `CreateCluster`) — each answered with
-//! the sentence for the place the request carried the refused value, which is
-//! what makes the two the service's own sentences rather than a report of the
-//! request. Every bound and member path is taken from the model, cited on the
-//! constant that states it.
+//! `ListVpcConnections`, `ListReplicators`, `CreateConfiguration`, `CreateCluster`) —
+//! each answered with the sentence for the place the request carried the refused
+//! value, which is what makes the two the service's own sentences rather than a
+//! report of the request. Every bound and member path is taken from the model, cited
+//! on the constant that states it.
 
 use serde_json::{json, Value};
 
@@ -23,7 +23,8 @@ use super::kafka_harness::{ClusterRequest, Emulator};
 /// `smithy_query(query="operation",operation="<op>")` on this crate's
 /// `smithy-model/com-amazonaws-kafka-kafka.json`:
 ///
-/// * `MaxResults` (`ListConfigurations`, `ListClusters`) — `range` 1..100.
+/// * `MaxResults` (`ListConfigurations`, `ListVpcConnections`, `ListReplicators`) —
+///   `range` 1..100.
 /// * `ClusterName` (`CreateCluster`) — `length` 1..64.
 /// * `NumberOfBrokerNodes` (`CreateCluster`) — `range` 1..15.
 const MAX_RESULTS_MIN: i64 = 1;
@@ -130,9 +131,9 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
         Row {
             // The same bound on another operation: the rule is the service's,
             // not one list's.
-            case: "ListClusters maxResults above the modelled maximum",
+            case: "ListVpcConnections maxResults above the modelled maximum",
             method: "GET",
-            uri: format!("/v1/clusters?maxResults={}", MAX_RESULTS_MAX + 1),
+            uri: format!("/v1/vpc-connections?maxResults={}", MAX_RESULTS_MAX + 1),
             body: None,
             expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
@@ -141,9 +142,9 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             },
         },
         Row {
-            case: "ListClusters maxResults far below the modelled minimum",
+            case: "ListReplicators maxResults far below the modelled minimum",
             method: "GET",
-            uri: "/v1/clusters?maxResults=-7".to_string(),
+            uri: "/replication/v1/replicators?maxResults=-7".to_string(),
             body: None,
             expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
@@ -326,9 +327,9 @@ async fn a_refused_request_persists_nothing() {
             Some(json!({ "name": "refused-configuration" })),
         ),
         (
-            "ListClusters with an illegal page size",
+            "ListVpcConnections with an illegal page size",
             "GET",
-            format!("/v1/clusters?maxResults={}", MAX_RESULTS_MAX + 1),
+            format!("/v1/vpc-connections?maxResults={}", MAX_RESULTS_MAX + 1),
             None,
         ),
         (

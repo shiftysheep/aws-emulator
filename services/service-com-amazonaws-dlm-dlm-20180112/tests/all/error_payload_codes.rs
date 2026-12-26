@@ -86,7 +86,7 @@ fn emulator_without_a_store() -> MultiServiceRouter {
     let engine: Arc<EngineWithoutAStore> = Arc::new(EngineWithoutAStore);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
+    router.register_service(EmulatedService::with_engine(engine));
     router
 }
 

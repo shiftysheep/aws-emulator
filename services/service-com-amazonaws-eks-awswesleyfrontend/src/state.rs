@@ -690,9 +690,10 @@ pub fn tag_ceiling_message(limit: usize) -> String {
     format!("The resultant tag set must not have more than {limit} user tags.")
 }
 
-/// The sentence a tag request earns when the map of tags it would add carries no
-/// entry at all — see [`tag_request_shape`].
-pub use tag_request_shape::EMPTY_TAG_MAP_MESSAGE;
+/// The faults in a tag request's own SHAPE and the sentences the tagging front end
+/// states them in — the empty map, and the reserved `aws:` key namespace (see
+/// [`tag_request_shape`]).
+pub use tag_request_shape::*;
 
 /// How much of a caller-supplied value a refusal this service words may echo.
 ///

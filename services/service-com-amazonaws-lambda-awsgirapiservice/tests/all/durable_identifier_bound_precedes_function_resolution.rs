@@ -16,13 +16,14 @@
 //! maximum is the framework's constraint refusal (`400 ValidationException`) naming that
 //! bound.** The widths come from the model: the member itself is `@length(min: 1, max: 1024)`
 //! (`smithy_query(query="shape",shape="DurableExecutionArn")`), the execution id inside it is
-//! the id its own operation is identified by (`Operation$Id`, 1..64) and the function part
+//! the id its own operation is identified by (`Operation$Id`, 1..64), the execution name is the
+//! name it was started under (`DurableExecutionName`, 1..64) and the function part
 //! carries the bare name AWS documents a 64-character limit on, while the version it is
-//! qualified by names one this endpoint could have minted. The execution's NAME is read on no
-//! width at all: a name no execution was started under names the execution that is MISSING.
+//! qualified by names one this endpoint could have minted.
 //!
 //! The rows differ along what the rule generalises over: WHICH part is over-wide (the
-//! execution's id, the function's name, the version digits), how far past its bound the part
+//! execution's id, the execution's name, the function's name, the version digits), how far past
+//! its bound the part
 //! reaches (one character, and padded out until the whole identifier sits at and just below the
 //! member's own maximum), which part the padding goes into (the version digits and the id),
 //! whether the function the identifier names is one this account holds, and the operation
@@ -80,7 +81,8 @@ const DURABLE_EXECUTION_ARN_MAX: usize = 1_024;
 
 /// The `@length` maximum the model gives the execution's ID
 /// (`smithy_query(query="shape",shape="Operation")`, `Operation$Id` — 1..64), which is also the
-/// documented limit on a function name given without an ARN.
+/// maximum its own NAME shape declares (`DurableExecutionName` — 1..64) and the documented
+/// limit on a function name given without an ARN.
 const PART_MAX: usize = 64;
 
 /// The unpublished version's own label, the qualifier a started execution runs under.
@@ -291,17 +293,20 @@ fn rows(base: &Handle) -> Vec<Row> {
             handle: base.with_id("x".repeat(PART_MAX)),
             unresolvable: Unresolvable::Execution,
         },
-        // The execution's NAME is not read on any width: a name no execution was started
-        // under names the execution that is MISSING, whatever its width (recorded: corpus
-        // `simparity-behavioral-aws-v1`, trace
-        // `lambda.stop-durable-execution-name-past-64-chars-rejected`).
+        // The execution's NAME is read on the width its own name shape declares
+        // (`DurableExecutionName`, 1..64), exactly as the id beside it is: a name one character
+        // past that bound is a name no execution could have been started under, so the handle
+        // carrying it is no identifier, while a name AT the bound is well formed and names the
+        // execution that is MISSING (recorded: corpus `simparity-behavioral-aws-v1`, traces
+        // `lambda.stop-durable-execution-name-past-64-chars-rejected` and
+        // `lambda.resume-durable-execution-name-past-64-chars-rejected`).
         Row {
             case: "an execution name one character past the name's own maximum",
             handle: Handle {
                 name: "e".repeat(PART_MAX + 1),
                 ..base.clone()
             },
-            unresolvable: Unresolvable::Execution,
+            unresolvable: Unresolvable::Identifier,
         },
         Row {
             case: "an execution name at the name's own maximum",

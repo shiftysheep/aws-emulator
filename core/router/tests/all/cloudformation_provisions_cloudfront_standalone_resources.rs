@@ -42,10 +42,34 @@ use super::query_wire::{
 /// How long a stack operation is given to reach its terminal status. GENEROUS: what is waited
 /// for is the CONDITION (the status the stack reports), polled until it holds, so the only
 /// thing this bound decides is when a stack that never settles is reported as a failure.
-const SETTLES_WITHIN: Duration = Duration::from_secs(60);
+///
+/// It is therefore sized ABOVE the ceiling the emulator's own CloudFormation holds one stack
+/// operation open at: 90 s while the service owning a resource has not reported it ready or
+/// gone (`MAX_HELD_WAIT`), and one such window per LEVEL of the dependency graph a template
+/// declares — two for the rows below that declare a resource reading one the same stack
+/// creates. A budget under that ceiling ends the wait before the deployment's own verdict is
+/// due, so a host too busy to be polled for a minute is reported here as a stack that never
+/// settled: the suite then passes or fails by how fast the host runs rather than by what the
+/// deployment did, which is exactly what it must not do. Nothing waits for this span: every
+/// wait below returns as soon as the status it polls for is terminal, so a generous bound
+/// costs an idle host nothing.
+const SETTLES_WITHIN: Duration = Duration::from_secs(300);
 
 /// How often the stack's status is read while waiting for it to settle.
 const POLL_EVERY: Duration = Duration::from_millis(50);
+
+/// The `StackStatus` values the waits below are stated in: the one a finished deletion reports
+/// and the one a deletion that could not be carried out reports.
+const DELETE_COMPLETE: &str = "DELETE_COMPLETE";
+const DELETE_FAILED: &str = "DELETE_FAILED";
+
+/// What CloudFormation answers a read of a stack it no longer RESOLVES, which is the other
+/// answer that says a deletion is through: the status of its own refusal and the fixed text of
+/// the sentence it refuses with ("Stack with id `<name>` does not exist"), a deleted stack not
+/// being addressable by name any more. A reading that is neither of the deletion's two answers
+/// says nothing about the deletion, so it never ends the wait.
+const NOT_RESOLVED: u16 = 400;
+const DOES_NOT_EXIST: &str = "does not exist";
 
 /// The Region every row deploys in. CloudFront is a global service, and the Region is what the
 /// credential scope of each call names.
@@ -144,32 +168,57 @@ async fn settled_stack(router: &MultiServiceRouter, stack_name: &str, case: &str
         if !reported.ends_with("_IN_PROGRESS") {
             return described;
         }
+        // The reasons the stack's own events carry, so a deployment that really is stuck is
+        // reported as what it was waiting for rather than as a span that ran out.
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: the stack was still {reported:?} when the wait ran out"
+            "case {case:?}: the stack was still {reported:?} when the wait ran out, with the \
+             reasons {:?}",
+            event_reasons(router, stack_name).await
         );
         tokio::time::sleep(POLL_EVERY).await;
     }
 }
 
-/// Read the stack until `DescribeStacks` no longer reports it at all, or until
+/// Read the stack until `DescribeStacks` reports the deletion through, or until
 /// [`SETTLES_WITHIN`] has passed — which is how a client watches a deletion through.
+///
+/// The wait ends on one of the two answers that ARE the deletion: the terminal status a
+/// finished deletion reports, and the refusal of a name CloudFormation no longer resolves
+/// ([`NOT_RESOLVED`]). Any other reading says nothing about the deletion — an answer this suite
+/// cannot tell from an error would otherwise end the wait on a stack whose resources are still
+/// there, and the assertions that follow would read whatever the host happened to serve.
 async fn deleted_stack(router: &MultiServiceRouter, stack_name: &str, case: &str) {
     let deadline = Instant::now() + SETTLES_WITHIN;
     loop {
-        let (_, described) =
+        let (status, described) =
             cloudformation(router, "DescribeStacks", &[("StackName", stack_name)]).await;
+        if status == NOT_RESOLVED && described.contains(DOES_NOT_EXIST) {
+            return;
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeStacks to report the deletion or to refuse the \
+             name it no longer resolves, got {status} with body {described}"
+        );
         let reported = opt_element(&described, "StackStatus").unwrap_or_default();
-        if reported == "DELETE_COMPLETE" || reported.is_empty() {
+        assert!(
+            !reported.is_empty(),
+            "case {case:?}: expected DescribeStacks to report a StackStatus for a stack it \
+             resolves, got {described}"
+        );
+        if reported == DELETE_COMPLETE {
             return;
         }
         assert_ne!(
-            reported, "DELETE_FAILED",
+            reported, DELETE_FAILED,
             "case {case:?}: expected the stack's resources to be deleted, got {described}"
         );
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: the stack was still {reported:?} when the wait ran out"
+            "case {case:?}: the stack was still {reported:?} when the wait ran out, with the \
+             reasons {:?}",
+            event_reasons(router, stack_name).await
         );
         tokio::time::sleep(POLL_EVERY).await;
     }

@@ -40,7 +40,7 @@ use crate::image_version_deletion::image_with_versions;
 use crate::microvm_image_and_instance_paths::{delete_image, get_image};
 use crate::microvm_lifecycle::{
     as_uri_value, call_for_error_type, emulator, expected_image_arn, poll_until, run_microvm,
-    ACCOUNT, REGION,
+    ACCOUNT, ERROR_TYPE_LOCATOR, REGION,
 };
 
 /// A build role ARN: `RoleArn`, pattern
@@ -56,11 +56,6 @@ const MAX_IDENTIFIER_LENGTH: usize = 256;
 /// `^[^\s]+$` (`smithy_query(query="operation",operation="GetMicrovmImageBuild")`), so a
 /// refusal has to carry a label of up to that many characters back verbatim.
 const MAX_LABEL_LENGTH: usize = 2048;
-
-/// The locator this service's wire qualifies every error shape with (`error_type_locator_form`
-/// owns that rule). Written out here so the expectation is the recorded wire value rather
-/// than whatever the crate computes.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
 
 /// The sentence a call that WRITES a MicroVM image answers for an `imageIdentifier` naming
 /// no image this account holds: the fixed text `MicroVM image not found: ` and the
@@ -134,7 +129,7 @@ fn assert_refusal(
         Some(expected_shape),
         "case {case}: expected {expected_shape}, got {body}"
     );
-    let qualified = format!("{expected_shape}{LOCATOR}");
+    let qualified = format!("{expected_shape}{ERROR_TYPE_LOCATOR}");
     assert_eq!(
         error_type, qualified,
         "case {case}: expected x-amzn-errortype {qualified:?}, got {error_type:?}"

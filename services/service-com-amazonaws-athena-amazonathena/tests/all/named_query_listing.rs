@@ -162,9 +162,9 @@ async fn the_listing_reports_the_saved_queries_of_one_work_group() {
     }
 
     // `(the case, the workgroup the request names, the page size it asks for, the ids the walk
-    // must report)`. The page size rows cover a request naming none, the modelled minimum, one,
-    // several, and the modelled maximum; the workgroup rows cover one a create registered and
-    // the default workgroup a request naming none addresses.
+    // must report)`. The page size rows cover a request naming none, the smallest page the
+    // listing returns, several, and the modelled maximum; the workgroup rows cover one a create
+    // registered and the default workgroup a request naming none addresses.
     let rows: &[ListingRow<'_>] = &[
         (
             "no page size, the default workgroup",
@@ -220,18 +220,20 @@ async fn the_listing_reports_the_saved_queries_of_one_work_group() {
         );
     }
 
-    // The modelled MINIMUM page is a page of no ids, and it hands back no token: a caller that
-    // asked for none gets none rather than a page it did not ask for.
+    // The smallest page this listing returns is a page of ONE id: a request asking for none is
+    // refused with this service's own page-size sentence rather than answered with an empty
+    // page (`tests/all/unmeasured_input_requirements.rs`), so the smallest page asserted here
+    // is one id.
     let (ids, token) = page(
         &router,
-        &json!({ "WorkGroup": DEFAULT_WORK_GROUP, "MaxResults": 0 }),
-        "the modelled minimum page",
+        &json!({ "WorkGroup": DEFAULT_WORK_GROUP, "MaxResults": 1 }),
+        "the smallest page the listing returns",
     )
     .await;
     assert!(
-        ids.is_empty() && token.is_none(),
-        "case \"the modelled minimum page\": expected no ids and no token, got {ids:?} and \
-         {token:?}"
+        ids.len() == 1 && token.is_some(),
+        "case \"the smallest page the listing returns\": expected one id and a token, got \
+         {ids:?} and {token:?}"
     );
 }
 

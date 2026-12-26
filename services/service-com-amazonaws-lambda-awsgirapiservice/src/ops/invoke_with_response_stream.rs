@@ -1071,12 +1071,11 @@ fn refused_request(refusal: RequestRefusal) -> InvokeWithResponseStreamError {
 ///
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
 /// `lambda.durable-function-response-stream-invoke-rejected`, where a response-streaming
-/// invocation of a durable function is refused rather than run. The recording discloses that
-/// the call is REFUSED and not the sentence it is refused with, so the wording here is this
-/// service's own for that refusal.
+/// invocation of a durable function is answered `400 InvalidParameterValueException` with
+/// `message` exactly this sentence — the whole of it fixed text, carrying nothing of the
+/// request: neither the function it named nor the qualifier it addressed.
 const DURABLE_RESPONSE_STREAMING_MESSAGE: &str =
-    "The function is configured for durable execution, which does not support response \
-     streaming invocations";
+    "You cannot invoke a durable function using response streaming.";
 
 /// The modelled 400 for a `FunctionName`/`Qualifier` pair that names no single resource.
 fn invalid_parameter(message: String) -> InvokeWithResponseStreamError {

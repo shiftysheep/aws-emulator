@@ -222,6 +222,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "Only log groups in the Standard log class support field index policies": the feature
+        // is unavailable on a group of any other class as a whole, so the read of such a group's
+        // index policies is refused exactly as the put of one is
+        // ([`crate::ops::put_index_policy`]) — through this service's validation channel
+        // ([`crate::scaffolded::Scaffolded::validation`]), with the one sentence it states for a
+        // feature only the Standard class supports
+        // ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]).
+        if group.log_group_class != crate::state::INDEX_POLICY_LOG_GROUP_CLASS {
+            return Err(DescribeIndexPoliciesError::validation(
+                crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
+            ));
+        }
+
         // "If a specified log group has a log-group level index policy, that policy is
         // returned by this operation. If a specified log group doesn't have a log-group
         // level index policy, but an account-wide index policy applies to it, that

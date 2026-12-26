@@ -158,6 +158,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let submitted = input.steps.len();
 
+        // This operation models no client error, so a request it must refuse is answered
+        // with the 400 `ValidationException` channel rather than a 501 or an empty 200.
+        //
+        // The SHAPE of the job flow id is settled BEFORE any cluster is resolved: a value
+        // carrying characters no cluster id is drawn from names no cluster the service could
+        // hold, so it is refused as a bad REQUEST — naming the member the caller has to fix,
+        // and quoting the value as Amazon EMR reports an id of that class — rather than
+        // looked up and answered for as a job flow this account does not carry.
+        if !crate::state::is_cluster_id_shaped(&input.job_flow_id) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::malformed_job_flow_id_message(&input.job_flow_id),
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 AddJobFlowStepsErrorModeled::InternalServerError(InternalServerError {}).into(),

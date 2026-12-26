@@ -8,10 +8,13 @@
 //! carries, the job ARN or the minted job id alone: the stored job moves to `Stopping` and
 //! the clock owes it its move to the terminal `Stopped`
 //! ([`crate::state::MODEL_INVOCATION_JOB_STOPPED_AFTER`]), so it is owed neither its start
-//! nor its completion any more. A job that has already left the statuses a stop can affect
-//! — one that reached a terminal status, or one a stop has already taken over — has nothing
-//! left to wind down, so the stop changes nothing and is answered exactly as the first one
-//! was. An identifier no stored job answers to is refused ([`unknown_job`]).
+//! nor its completion any more. A job that has already FINISHED
+//! ([`crate::state::MODEL_INVOCATION_JOB_TERMINAL_STATUSES`]) has no inference left to wind
+//! down and is never moved again, so the stop is refused as the precondition failure it is
+//! (400 `ValidationException`, [`crate::state::model_invocation_job_not_stoppable`]) and the
+//! job stays exactly as it was; a job a stop has already taken over is on its way to where
+//! this call would put it, so a further stop is answered as the first one was. An identifier
+//! no stored job answers to is refused ([`unknown_job`]).
 //! `GetModelInvocationJob` and `ListModelInvocationJobs` read the status back.
 //!
 //! The two spellings are not refused alike when neither names a stored job: the ARN names a
@@ -178,12 +181,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unknown_job(&input.job_identifier));
         };
 
-        // A job that is no longer in one of the statuses a stop can affect has no queued or
-        // running inference left to wind down: it either reached a terminal status of its
-        // own or a stop has already taken it over, and in both cases it is already where
-        // this call would put it. The operation carries no output members, so one stop and
-        // two are indistinguishable on the wire, and the job keeps the status and the
-        // instants it already had rather than being moved a second time.
+        // A job that has FINISHED has nothing a stop could wind down and will never be moved
+        // again, so asking for one is a precondition failure rather than a no-op: the
+        // operation refuses it and reports the state the refusal was decided on
+        // ([`crate::state::model_invocation_job_not_stoppable`]). The job keeps its status,
+        // its instants, its counts and whatever its run wrote under the output prefix.
+        if job.is_terminal() {
+            let message = crate::state::model_invocation_job_not_stoppable(&job.arn, job.status);
+            return Err(
+                StopModelInvocationJobErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // A job a stop has already taken over is not finished but is already on its way to
+        // where this call would put it: the stop it is carrying out is the one being asked
+        // for again, so it is not moved a second time. The operation carries no output
+        // members, so one stop and two are indistinguishable on the wire.
         if job.is_stoppable() {
             // Stopping is asynchronous, so the job is reported as being stopped from here
             // onwards and the clock owes it the terminal status.

@@ -32,6 +32,14 @@
 //! they are the one caller gate this service takes every such decision through
 //! ([`super::caller_authorization`]), which this module only hands the action and the
 //! resource.
+//!
+//! WHOSE refusal it is, though, is this module's: the change is made by CALLING the owning
+//! service, so a refusal for want of that service's permission is that service's own, and
+//! the caller is answered it as WAF received it — WAF's permissions sentence, that sentence,
+//! and the clause naming the service, status, code and request id of the relayed call
+//! ([`crate::state::RelayedRefusal`], carried per catalogued kind like the action itself).
+//! A kind whose owner's answer the catalogue does not carry is answered the refusal as it
+//! was worded.
 
 use crate::state::AssociationChange;
 
@@ -54,8 +62,16 @@ pub fn denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     resource_arn: &str,
     change: AssociationChange,
 ) -> Option<String> {
-    let action = crate::state::protected_resource_form(resource_arn)?.association_action(change)?;
-    super::caller_authorization::denial(engine, ctx, action, resource_arn)
+    let form = crate::state::protected_resource_form(resource_arn)?;
+    let action = form.association_action(change)?;
+    let refusal = super::caller_authorization::denial(engine, ctx, action, resource_arn)?;
+    // The decision was taken on the OWNING service's action, so the refusal is that
+    // service's: it reaches the caller as WAF received it, where the catalogue carries what
+    // that service answered.
+    Some(match form.relayed_refusal {
+        Some(relay) => relay.relaying(&refusal),
+        None => refusal,
+    })
 }
 
 #[cfg(test)]

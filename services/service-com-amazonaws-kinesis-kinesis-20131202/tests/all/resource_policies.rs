@@ -43,7 +43,8 @@ use crate::channel_lifecycle::{
     stream_configuration,
 };
 use crate::stream_tags::{
-    error_code, error_message, held_channel_arn, past_activation, stream_arn, Emulator, REGION,
+    error_code, error_message, held_channel_arn, poll_until_active, poll_until_active_in,
+    stream_arn, Emulator, REGION,
 };
 
 /// The account every resource of this emulator belongs to, which the refusals name.
@@ -78,9 +79,11 @@ pub(crate) fn policy_for(arn: &str, sid: &str, action: &str) -> String {
 
 /// A policy document whose serialized length is EXACTLY `total` bytes, padded out inside its
 /// `Sid` — what the size ceiling is exercised at its bound and one byte past it with.
-fn policy_of_bytes(total: usize) -> String {
+fn policy_of_bytes(arn: &str, total: usize) -> String {
     let head = r#"{"Version":"2012-10-17","Statement":[{"Sid":""#;
-    let tail = r#"","Effect":"Allow","Principal":{"AWS":"*"},"Action":"kinesis:GetRecords"}]}"#;
+    let tail = format!(
+        r#"","Effect":"Allow","Principal":{{"AWS":"*"}},"Action":"kinesis:GetRecords","Resource":"{arn}"}}]}}"#
+    );
     let fixed = head.len() + tail.len();
     assert!(
         total >= fixed,
@@ -163,7 +166,7 @@ pub(crate) async fn active_stream(emulator: &Emulator, name: &str) -> String {
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(emulator, name, name).await;
     stream_arn(REGION, name)
 }
 
@@ -246,21 +249,7 @@ fn documents(arn: &str) -> Vec<Document> {
         // The whole ceiling this emulator retains, exactly at its bound.
         Document {
             label: "the-whole-size-ceiling",
-            policy: policy_of_bytes(MAX_RESOURCE_POLICY_BYTES),
-        },
-        // A document declaring NO version: the policy language lets a document omit
-        // `Version`, so this is a policy and is stored as one.
-        Document {
-            label: "no-version-at-all",
-            policy: json!({
-                "Statement": [{
-                    "Effect": "Allow",
-                    "Principal": { "AWS": format!("arn:aws:iam::{}:root", account()) },
-                    "Action": "kinesis:GetRecords",
-                    "Resource": arn,
-                }],
-            })
-            .to_string(),
+            policy: policy_of_bytes(arn, MAX_RESOURCE_POLICY_BYTES),
         },
         // The LEGACY policy version, the other value the language defines for that element
         // (`service_common::iam_policy`'s `POLICY_VERSIONS`).
@@ -291,37 +280,20 @@ fn documents(arn: &str) -> Vec<Document> {
             })
             .to_string(),
         },
-        // The COMPLEMENT elements, which name an action and a principal exactly as their
-        // plain forms do.
+        // The COMPLEMENT of the principal, which names a principal exactly as the plain form
+        // does. (The complement of the ACTION is the one element a resource policy of this
+        // service may not carry at all, which [`crate::resource_policy_statement_validation`]
+        // walks.)
         Document {
-            label: "complement-action-and-principal",
+            label: "complement-principal",
             policy: json!({
                 "Version": "2012-10-17",
                 "Statement": [{
                     "Effect": "Deny",
-                    "NotPrincipal": { "AWS": format!("arn:aws:iam::{}:root", account()) },
-                    "NotAction": ["kinesis:DescribeStream", "kinesis:ListShards"],
+                    "Principal": { "AWS": format!("arn:aws:iam::{}:root", account()) },
+                    "NotPrincipal": { "AWS": "arn:aws:iam::111122223333:root" },
+                    "Action": ["kinesis:DescribeStream", "kinesis:ListShards"],
                     "Resource": arn,
-                }],
-            })
-            .to_string(),
-        },
-        // No `Resource` element at all: in a resource-based policy the resource the document
-        // is attached to is the implicit one, which is why IAM's own resource-policy examples
-        // omit it.
-        Document {
-            label: "no-resource-element",
-            policy: json!({
-                "Version": "2012-10-17",
-                "Statement": [{
-                    "Effect": "Allow",
-                    "Principal": {
-                        "AWS": [
-                            format!("arn:aws:iam::{}:root", account()),
-                            "arn:aws:iam::111122223333:root",
-                        ],
-                    },
-                    "Action": "kinesis:GetRecords",
                 }],
             })
             .to_string(),
@@ -329,13 +301,14 @@ fn documents(arn: &str) -> Vec<Document> {
     ]
 }
 
-/// The documents a JSON OBJECT can be while being no policy, one per clause of the policy
-/// language a resource-based document has to satisfy: a row breaks exactly one clause and is
-/// otherwise the document [`policy_for`] builds, paired with what the refusal must say — the
-/// one fixed sentence, except for the statement's EFFECT, whose refusal names the value the
-/// document declared.
+/// The documents a JSON OBJECT can be while being no document this service attaches, one per
+/// clause its policy-document validation applies: a row breaks exactly one clause and is
+/// otherwise the document [`policy_for`] builds, paired with what the refusal must say — the one
+/// fixed sentence for a text its policy reading cannot read at all, the element's own name for an
+/// element this API requires, and the value the document declared for the statement's EFFECT.
 fn broken_documents(arn: &str) -> Vec<(&'static str, String, String)> {
     let invalid_json = "Policy validation error: This policy contains invalid Json".to_string();
+    let missing = |element: &str| format!("Policy validation error: Missing required field {element}");
     let principal = json!({ "AWS": format!("arn:aws:iam::{}:root", account()) });
     // One well-formed statement, which each row then takes a clause out of.
     let statement = json!({
@@ -384,7 +357,7 @@ fn broken_documents(arn: &str) -> Vec<(&'static str, String, String)> {
         (
             "an empty statement list",
             json!({ "Version": "2012-10-17", "Statement": [] }).to_string(),
-            invalid_json.clone(),
+            "Policy validation error: Could not parse the policy: Statement is empty!".to_string(),
         ),
         (
             "a statement that is not an object",
@@ -394,14 +367,19 @@ fn broken_documents(arn: &str) -> Vec<(&'static str, String, String)> {
         (
             "a version the language does not define",
             json!({ "Version": "2020-01-01", "Statement": [statement.clone()] }).to_string(),
-            invalid_json.clone(),
+            "Policy validation error: The policy must contain a valid version string".to_string(),
+        ),
+        (
+            "no version element at all",
+            json!({ "Statement": [statement.clone()] }).to_string(),
+            missing("Version"),
         ),
         (
             "a statement declaring no effect",
             with(|statement| {
                 statement.as_object_mut().expect("the statement").remove("Effect");
             }),
-            invalid_json.clone(),
+            missing("Effect"),
         ),
         (
             "a statement whose effect is not a string",
@@ -413,14 +391,26 @@ fn broken_documents(arn: &str) -> Vec<(&'static str, String, String)> {
             with(|statement| {
                 statement.as_object_mut().expect("the statement").remove("Action");
             }),
-            invalid_json.clone(),
+            missing("Action"),
+        ),
+        (
+            "a statement whose action list is empty",
+            with(|statement| statement["Action"] = json!([])),
+            "Policy validation error: Missing required field Action cannot be empty!".to_string(),
         ),
         (
             "a statement naming no principal",
             with(|statement| {
                 statement.as_object_mut().expect("the statement").remove("Principal");
             }),
-            invalid_json.clone(),
+            missing("Principal"),
+        ),
+        (
+            "a statement naming no resource",
+            with(|statement| {
+                statement.as_object_mut().expect("the statement").remove("Resource");
+            }),
+            missing("Resource"),
         ),
         (
             "a statement whose principal names nothing",
@@ -449,7 +439,7 @@ fn broken_documents(arn: &str) -> Vec<(&'static str, String, String)> {
                 ],
             })
             .to_string(),
-            invalid_json.clone(),
+            missing("Effect"),
         ),
         (
             "an undefined effect in the second statement, the first one well formed",
@@ -686,11 +676,6 @@ async fn an_absent_policy_is_refused_by_the_delete() {
             format!("Stream never-created under account {} not found.", account()),
         ),
         (
-            "a stream of another region",
-            stream_arn(elsewhere, "policy-absence"),
-            format!("Stream policy-absence under account {} not found.", account()),
-        ),
-        (
             "a channel nothing created",
             channel_arn(REGION, "never-created"),
             format!("Channel never-created under account {} not found.", account()),
@@ -731,6 +716,42 @@ async fn an_absent_policy_is_refused_by_the_delete() {
             says,
         );
     }
+
+    // An ARN of ANOTHER Region is no lookup miss: the endpoint serves one Region, so all three
+    // operations refuse the identifier itself ([`crate::resource_policy_region_targeting`]).
+    let foreign = stream_arn(elsewhere, "policy-absence");
+    let says =
+        format!("The region specified in the ARN '{foreign}' does not match the endpoint region");
+    let (status, read) = get(&emulator, REGION, &foreign).await;
+    assert_refused(
+        "a stream of another region",
+        status,
+        &read,
+        "InvalidArgumentException",
+        &says,
+    );
+    let (status, removed) = delete(&emulator, REGION, &foreign).await;
+    assert_refused(
+        "a stream of another region: the delete",
+        status,
+        &removed,
+        "InvalidArgumentException",
+        &says,
+    );
+    let (status, attached) = put(
+        &emulator,
+        REGION,
+        &foreign,
+        &policy_for(&foreign, "Readers", "kinesis:GetRecords"),
+    )
+    .await;
+    assert_refused(
+        "a stream of another region: the attach",
+        status,
+        &attached,
+        "InvalidArgumentException",
+        &says,
+    );
 }
 
 /// A `Policy` that is no policy document is refused with the modelled
@@ -751,7 +772,7 @@ async fn a_policy_that_is_no_policy_document_is_refused() {
     let (status, _) = put(&emulator, REGION, &arn, &kept).await;
     assert_eq!(status, 200, "the attach of the kept document must be served");
 
-    let oversized = policy_of_bytes(MAX_RESOURCE_POLICY_BYTES + 1);
+    let oversized = policy_of_bytes(&arn, MAX_RESOURCE_POLICY_BYTES + 1);
     // The sentence the service states for a document that is no policy document, written out
     // here rather than borrowed from the crate so the wording itself is what the cases pin.
     let invalid_json = "Policy validation error: This policy contains invalid Json".to_string();
@@ -828,8 +849,8 @@ async fn a_policy_belongs_to_the_region_its_resource_lives_in() {
                 &json!({ "StreamName": name, "ShardCount": 1 }),
             )
             .await;
+        poll_until_active_in(&emulator, name, region, name).await;
     }
-    tokio::time::sleep(past_activation()).await;
 
     let here = stream_arn(REGION, name);
     let there = stream_arn(elsewhere, name);
@@ -854,13 +875,15 @@ async fn a_policy_belongs_to_the_region_its_resource_lives_in() {
         "case {elsewhere}: expected the document of the stream that region holds, got {read}"
     );
 
-    // One region's endpoint holds no resource under the other region's ARN at all.
+    // One region's endpoint cannot address the other region's resource at all: the ARN names a
+    // Region the endpoint does not serve, which is the invalid-argument answer rather than a
+    // lookup miss ([`crate::resource_policy_region_targeting`] walks that rule).
     let (status, response) = get(&emulator, REGION, &there).await;
     assert_refused(
         "another region's ARN",
         status,
         &response,
-        "ResourceNotFoundException",
-        &format!("Stream {name} under account {} not found.", account()),
+        "InvalidArgumentException",
+        &format!("The region specified in the ARN '{there}' does not match the endpoint region"),
     );
 }

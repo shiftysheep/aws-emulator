@@ -69,6 +69,18 @@
 //! routinely written with them for exactly that reason, so declining such a line would decline
 //! the command a script really runs.
 //!
+//! The same holds of the two options that bound how long the CLI's own CLIENT waits — "`--cli-
+//! connect-timeout` (int) The maximum socket connect time in seconds" and "`--cli-read-timeout`
+//! (int) The maximum socket read time in seconds" (the same reference). They bound the SOCKET a
+//! call would travel over, not which call is made or what is printed for it, and the calls these
+//! groups make are in-process hops with no socket under them that answer inside this process — so
+//! a line carrying either is the invocation it writes, performed against that same answer
+//! ([`CLI_CONNECT_TIMEOUT_PARAMETER`], [`CLI_READ_TIMEOUT_PARAMETER`]). A program written to
+//! bound a call it makes unattended carries them for exactly that reason, which is why declining
+//! such a line would decline the command a script really runs. Each takes a whole number of
+//! seconds, so a value that spells none is a line the CLI refuses before it makes any call
+//! ([`global_value_accepted`]), exactly as a colour it does not take is.
+//!
 //! What stays outside that set is every option that decides something about the call itself —
 //! WHERE it goes (`--endpoint-url`), WHO makes it (`--profile`, `--no-sign-request`), HOW a value
 //! is read (`--cli-binary-format`), or what is written INSTEAD of making it (`--version`) — and a
@@ -122,6 +134,24 @@ pub const COLOR_PARAMETER: &str = "color";
 /// refuses.
 const COLOR_VALUES: [&str; 3] = ["on", "off", "auto"];
 
+/// `--cli-connect-timeout`, how long the CLI's own client waits to reach the service: "the maximum
+/// socket connect time in seconds. If the value is set to 0, the socket connect will be blocking
+/// and not timeout" (the AWS CLI's reference of the options every command takes). It bounds the
+/// SOCKET of a call rather than the call, and these groups' calls are in-process hops with no
+/// socket under them ([the module docs](self)), so it decides nothing here.
+pub const CLI_CONNECT_TIMEOUT_PARAMETER: &str = "cli-connect-timeout";
+
+/// `--cli-read-timeout`, the same for the service's ANSWER: "the maximum socket read time in
+/// seconds. If the value is set to 0, the socket read will be blocking and not timeout" (the same
+/// reference).
+pub const CLI_READ_TIMEOUT_PARAMETER: &str = "cli-read-timeout";
+
+/// The options every command takes whose value is a whole number of SECONDS: the two socket
+/// timeouts of the CLI's own client. A value that spells no such number is a line the CLI refuses
+/// before it makes any call ([`global_value_accepted`]).
+pub const GLOBAL_SECONDS_PARAMETERS: [&str; 2] =
+    [CLI_CONNECT_TIMEOUT_PARAMETER, CLI_READ_TIMEOUT_PARAMETER];
+
 /// The options every command takes that TAKE NO VALUE and decide nothing about the call this
 /// session makes ([the module docs](self)): the pager, the automatic pagination and the auto
 /// prompt the CLI would apply for a person at a terminal.
@@ -133,16 +163,61 @@ pub const GLOBAL_SWITCHES: [&str; 3] = [
 
 /// Every option above: the ones every command of every group takes here, which a group adds to the
 /// parameters of its own command. The three that take no value are [`GLOBAL_SWITCHES`], which a
-/// group passes to [`CommandLine::read`] as switches.
-pub const GLOBAL_PARAMETERS: [&str; 7] = [
+/// group passes to [`CommandLine::read`] as switches; the two socket timeouts take a whole number
+/// of seconds ([`GLOBAL_SECONDS_PARAMETERS`]) and the rest take one value each.
+pub const GLOBAL_PARAMETERS: [&str; 9] = [
     REGION_PARAMETER,
     OUTPUT_PARAMETER,
     QUERY_PARAMETER,
     COLOR_PARAMETER,
+    CLI_CONNECT_TIMEOUT_PARAMETER,
+    CLI_READ_TIMEOUT_PARAMETER,
     GLOBAL_SWITCHES[0],
     GLOBAL_SWITCHES[1],
     GLOBAL_SWITCHES[2],
 ];
+
+/// Whether `written` is a value the option `parameter` of [`GLOBAL_PARAMETERS`] takes — the one
+/// reading of those values in this workspace, so a group that reads a line word by word
+/// ([`crate::aws_s3_cli::requested_api`]) and one that reads it as named parameters
+/// ([`global_options_accepted`]) cannot take a different line.
+///
+/// What each of them decides here is nothing ([the module docs](self)), but a value the option does
+/// not take is still a line the CLI refuses before it makes any call: the colouring takes its three
+/// published values, and each socket timeout takes a whole number of seconds — "0" among them,
+/// which is the value that asks for no timeout at all. Every other option of that set is answered
+/// `true` here and read where its own meaning is ([`requested_printing`] for the format and the
+/// selection, the group itself for the Region).
+#[must_use]
+pub fn global_value_accepted(parameter: &str, written: &str) -> bool {
+    if parameter == COLOR_PARAMETER {
+        return COLOR_VALUES.contains(&written);
+    }
+    if GLOBAL_SECONDS_PARAMETERS.contains(&parameter) {
+        return written.parse::<u32>().is_ok();
+    }
+    true
+}
+
+/// Whether every option of [`GLOBAL_PARAMETERS`] the line `line` carries a VALUE for is written
+/// with a value that option takes ([`global_value_accepted`]) — read for every group through
+/// [`requested_printing`], so none of them has to state these options' values itself.
+#[must_use]
+pub fn global_options_accepted(line: &CommandLine) -> bool {
+    let valued = [
+        COLOR_PARAMETER,
+        CLI_CONNECT_TIMEOUT_PARAMETER,
+        CLI_READ_TIMEOUT_PARAMETER,
+    ];
+    valued.iter().all(|parameter| match line.many(parameter) {
+        // The option was not written at all, which is every line that names none of them.
+        None => true,
+        Some([written]) => global_value_accepted(parameter, written),
+        // An option that takes one value, written with none or with several, is not an invocation
+        // these commands perform either.
+        Some(_) => false,
+    })
+}
 
 /// The switches `switches` plus the ones every command takes ([`GLOBAL_SWITCHES`]), which is what
 /// a group hands [`CommandLine::read`]: a line that turns the pager, the pagination or the prompt
@@ -328,12 +403,11 @@ pub fn requested_printing(line: &CommandLine) -> Option<Printing> {
         Some(written) => Some(ResponseQuery::read(written)?),
         None => None,
     };
-    // The colouring decides nothing about the call or what is written for it, but a value the
-    // option does not take is still a line the CLI refuses.
-    if let Some(written) = line.one(COLOR_PARAMETER) {
-        if !COLOR_VALUES.contains(&written) {
-            return None;
-        }
+    // The colouring and the two socket timeouts decide nothing about the call or about what is
+    // written for it, but a value one of them does not take is still a line the CLI refuses
+    // ([`global_options_accepted`]).
+    if !global_options_accepted(line) {
+        return None;
     }
     Some((output, query))
 }
@@ -574,6 +648,23 @@ pub use crate::aws_s3_cli::API_COMMAND_ERROR as COMMAND_ERROR;
 /// carries this in front of it — which is what tells such a script that the line came from the
 /// program it ran rather than from whatever that program printed.
 pub const DIAGNOSTIC_PREFIX: &str = "aws: [ERROR]: ";
+
+/// What the CLI reports for an endpoint the caller's network carries nothing to: "Connect timeout
+/// on endpoint URL: "<url>"" (the AWS CLI's own account of a connection that was never made),
+/// around the endpoint `url` the command addressed.
+///
+/// A network that carries no route to the service carries the connection's packets NOWHERE, so
+/// nothing comes back and the attempt ends at its own deadline — which is what the client reports,
+/// and what tells such a network from one that carried the packets to something that refused them.
+/// No request is signed, nothing of the service decides it, and the command reports what it could
+/// not reach. It is the CLI's own failure, so it is reported behind the CLI's prefix
+/// ([`diagnosed`]) with the status the CLI gives a command it could not carry out
+/// ([`COMMAND_ERROR`]) — and the transfer commands report it inside their own sentence, as they
+/// report every failure of a transfer they did not make.
+#[must_use]
+pub fn connect_timeout(url: &str) -> String {
+    format!("Connect timeout on endpoint URL: \"{url}\"")
+}
 
 /// `detail` as the CLI writes it on standard error: the sentence behind the CLI's own prefix
 /// ([`DIAGNOSTIC_PREFIX`]).
@@ -1108,6 +1199,88 @@ mod tests {
         assert!(
             asked.is_none(),
             "case \"a switch given a value\": expected no invocation, got {asked:?}"
+        );
+    }
+
+    /// RULE: the SOCKET TIMEOUTS every command takes — how long the CLI's own client waits to reach
+    /// the service and to be answered — decide nothing about which call is made, so a line carrying
+    /// either is the invocation it writes; and a value that spells no whole number of seconds is
+    /// still a line the CLI refuses.
+    ///
+    /// The rows span what the rule generalises over: WHICH of the two options the line carries, the
+    /// two spellings a value is written in, the published form of the value (a number of seconds,
+    /// and the `0` that asks for no timeout at all) and a value the option does not take.
+    #[test]
+    fn the_socket_timeouts_leave_the_invocation_as_written() {
+        let read = |line: &str| {
+            let held: Vec<String> = line.split_whitespace().map(ToString::to_string).collect();
+            let line = CommandLine::read(
+                held.iter().map(String::as_str),
+                &super::switches_of(&[]),
+                &[],
+            )?;
+            if !line.names_only(&super::GLOBAL_PARAMETERS) {
+                return None;
+            }
+            super::requested_printing(&line)
+        };
+        // (case, the words, whether the line is still the invocation it writes)
+        let rows: [(&str, &str, bool); 8] = [
+            (
+                "the time the client waits to reach the service",
+                "--cli-connect-timeout 10",
+                true,
+            ),
+            (
+                "the time it waits for the answer, in the other spelling",
+                "--cli-read-timeout=70",
+                true,
+            ),
+            (
+                "both of them, as a program bounding an unattended call writes them",
+                "--cli-connect-timeout 5 --cli-read-timeout 20",
+                true,
+            ),
+            (
+                // "If the value is set to 0, the socket connect will be blocking and not
+                // timeout" (the AWS CLI's own list of the options every command takes).
+                "the value that asks for no timeout at all",
+                "--cli-connect-timeout 0",
+                true,
+            ),
+            (
+                "the timeouts beside the options that decide something",
+                "--cli-read-timeout 30 --output text --query Parameter.Value --no-cli-pager",
+                true,
+            ),
+            (
+                "a wait that spells no whole number of seconds",
+                "--cli-read-timeout fast",
+                false,
+            ),
+            (
+                "a wait written as a fraction, which the option does not take",
+                "--cli-connect-timeout 1.5",
+                false,
+            ),
+            ("a wait with no value after it", "--cli-read-timeout", false),
+        ];
+        for (case, line, performed) in rows {
+            let asked = read(line);
+            assert_eq!(
+                asked.is_some(),
+                performed,
+                "case {case:?}: expected the line to be performed={performed}, got {asked:?}"
+            );
+        }
+        // ... and what each of them decides about the ANSWER is nothing: the format and the
+        // selection a line asks for are what they were without it.
+        let plain = read("--output text --query Parameter.Value");
+        let timed = read("--output text --query Parameter.Value --cli-read-timeout 3");
+        assert_eq!(
+            timed, plain,
+            "case \"a line carrying a timeout\": expected the same printing as without it, got \
+             {timed:?} beside {plain:?}"
         );
     }
 }

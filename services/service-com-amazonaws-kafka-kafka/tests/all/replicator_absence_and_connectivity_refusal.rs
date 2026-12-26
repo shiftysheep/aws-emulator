@@ -12,19 +12,18 @@
 //! attribution, and nothing of the request's own value in the text — the replicator
 //! surface included, which names its member there and not in the sentence either.
 //!
-//! RULE 2 — which refusal an absent cluster draws follows WHAT could grant the call. The
-//! surface clients CONNECT TO a cluster over is the one a cluster's own resource-based
-//! policy is attached for, so the calls over it — the configuration of that surface
-//! (`UpdateConnectivity`) and the management of a connection made over its multi-VPC half
-//! (`RejectClientVpcConnection`) — can be granted by a document attached to the TARGET
-//! cluster, which a cluster this endpoint holds no record of carries none of: such a call
-//! reaches no grant and is refused as unauthorized (HTTP 403 `AccessDeniedException`, the
-//! IAM sentence naming the calling principal, the action and the ARN as submitted, closing
-//! on the clause for a decision no resource-based policy allowed), as is any call over an
-//! ARN of ANOTHER account. A mutation of the cluster's BROKERS rests on the caller's own
+//! RULE 2 — which refusal an absent cluster draws follows WHOSE document could grant the
+//! call. A call on a cluster of the caller's OWN account rests on that caller's own
 //! identity-based documents, which hold whether or not the cluster exists, so it reports
-//! the absence by rule 1's answer — the contrast that makes rule 2 about WHAT could grant
-//! the call.
+//! the absence by rule 1's answer — the configuration of the surface clients CONNECT TO
+//! that cluster over (`UpdateConnectivity`) and a mutation of its BROKERS alike. Two
+//! calls are refused as unauthorized instead (HTTP 403 `AccessDeniedException`, the
+//! IAM sentence naming the calling principal, the action and the ARN as submitted, closing
+//! on the clause for a decision no resource-based policy allowed): one over an ARN of
+//! ANOTHER account, which nothing this endpoint holds can carry a policy over, and the
+//! management of a connection made over that surface's multi-VPC half
+//! (`RejectClientVpcConnection`), which only a document attached to the target cluster
+//! could grant and whose own modelled error set declares no not-found refusal.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the replicator
 //! operation that resolves the ARN (its reader's own route and its delete), the HTTP method
@@ -240,14 +239,14 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
     );
 }
 
-/// RULE 2: a cluster ARN this endpoint holds no cluster for reaches no grant on the calls
-/// over the surface CLIENTS CONNECT TO that cluster over — its configuration whatever the
-/// body carries, and the management of a connection made over its multi-VPC half — the
-/// only document that could grant one of those living ON the cluster; a mutation of the
-/// cluster's BROKERS rests on the caller's own documents and reports the same ARN as the
-/// absence it is, and an ARN of ANOTHER account reaches no grant either.
+/// RULE 2: a cluster ARN of the caller's own account that this endpoint holds no cluster
+/// for is reported as the absence it is by the configuration of the surface CLIENTS
+/// CONNECT TO that cluster over — whatever the body carries — exactly as by a mutation of
+/// the cluster's BROKERS; an ARN of ANOTHER account reaches no grant, and so does the
+/// management of a connection made over that surface's multi-VPC half, whose model
+/// declares no not-found refusal to report an absence with.
 #[tokio::test]
-async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
+async fn an_absent_clusters_refusal_follows_whose_document_could_grant_the_call() {
     let emulator = Emulator::new();
     let version = "K3AEGXETSR30VB";
 
@@ -308,11 +307,12 @@ async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
                     Some(body.clone()),
                 )
                 .await;
-            assert_reaches_no_grant(
+            assert_reported_absent(
                 &reply,
                 &format!("{target_case}/{body_case}"),
-                "kafka:UpdateConnectivity",
+                CLUSTER_ARN_MEMBER,
                 target,
+                NOT_FOUND_SENTENCE,
             );
         }
 
@@ -331,9 +331,9 @@ async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
         assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", &foreign);
 
         // The other contrast: the MANAGEMENT of a client connection made over the
-        // multi-VPC half of that same surface is granted by a document attached to the
-        // cluster too, which an absent target carries none of, so that call reaches no
-        // grant as well.
+        // multi-VPC half of that same surface is granted only by a document attached to
+        // the cluster, which an absent target carries none of, and its own modelled error
+        // set declares no not-found refusal, so that call reaches no grant.
         for (body_case, body) in &connections {
             let reply = emulator
                 .call(
@@ -347,7 +347,7 @@ async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
         }
 
         // The other end of the generalisation: a mutation of the cluster's BROKERS rests on
-        // the caller's own documents, so the same absent target is reported absent there.
+        // the same documents, so the same absent target is reported absent there too.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",

@@ -4,7 +4,9 @@
 //!
 //! Removes a stored event integration. The record is gone afterwards, so
 //! `GetEventIntegration` answers `ResourceNotFoundException` and a second delete does
-//! too — the resource must exist for the call to succeed.
+//! too — the resource must exist for the call to succeed. An integration a client is
+//! still associated with is refused instead, with the modeled
+//! `InvalidRequestException`, and stays in the store.
 //!
 //! ## Shape of an operation
 //!
@@ -145,19 +147,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        let removed = state.event_integrations.remove(&input.name).ok_or_else(|| {
-            DeleteEventIntegrationErrorModeled::ResourceNotFoundException(
+        if !state.event_integrations.contains_key(&input.name) {
+            return Err(DeleteEventIntegrationErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::event_integration_not_found(&input.name)),
                 },
             )
-        })?;
+            .into());
+        }
 
+        // "If the event integration is associated with clients, the request is rejected"
+        // (this operation's own documentation). The association store is read here, so
+        // this operation and `ListEventIntegrationAssociations` share one notion of
+        // "is associated", and the resource is left in place: the refusal is what keeps
+        // an association from ever pointing at an integration no read resolves. The
+        // refusal is the `InvalidRequestException` this operation models, which is also
+        // what `DeleteDataIntegration` and `DeleteApplication` answer for the same
+        // "delete only what nothing depends on" rule.
+        if state.has_event_integration_associations(&input.name) {
+            return Err(DeleteEventIntegrationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(format!(
+                        "The event integration {} still has associations and cannot be deleted.",
+                        input.name
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The guard above already resolved the name, so the removal takes the record out.
         // The idempotency record of the create that minted it goes with it, so a retry of
         // that create after the delete creates the resource again rather than reporting
         // the ARN of one that no longer exists.
-        if let Some(token) = removed.client_token {
-            state.idempotency.remove(&token);
+        if let Some(record) = state.event_integrations.remove(&input.name) {
+            if let Some(token) = record.client_token {
+                state.idempotency.remove(&token);
+            }
         }
 
         Ok(DeleteEventIntegrationOutput {})

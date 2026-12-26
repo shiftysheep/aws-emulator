@@ -21,6 +21,12 @@
 //! candidate against an analysed workload applies the parameters in force rather than a
 //! headroom of its own: the reader of a recommendation, its export and the projection of its
 //! options' metrics cannot disagree about which candidates the workload fits on.
+//!
+//! A stored RECORD is bounded by this service rather than by a request: an entry customizes ONE
+//! metric, so one metric holds one set of parameters and `PutRecommendationPreferences` refuses
+//! a request naming the same metric twice or carrying more entries than there are metrics to
+//! customize ([`MAX_UTILIZATION_PREFERENCES`]). A record therefore holds at most that many
+//! entries, and the resolution below reads at most that many per setting.
 
 use super::*;
 
@@ -75,6 +81,17 @@ pub fn threshold_percentile(value: &str) -> Option<f64> {
 pub const METRIC_PARAMETER_THRESHOLD: &str = "threshold";
 /// See [`METRIC_PARAMETER_THRESHOLD`].
 pub const METRIC_PARAMETER_HEADROOM: &str = "headroom";
+
+/// How many entries one `utilizationPreferences` list may hold: one entry customizes ONE
+/// metric ("The name of the resource utilization metric name to customize",
+/// `UtilizationPreference$metricName`), so a list that states every metric's parameters once
+/// holds exactly as many entries as the model declares `CustomizableMetricName` values
+/// (`crate::ops::types::CUSTOMIZABLE_METRIC_NAME_VALUES`, the enum this count is read from so a
+/// metric the model adds raises the bound with it). The cap a write is admitted against, so
+/// what a stored record holds — and so what every read of it copies — is a number this service
+/// states rather than one a request sends.
+pub const MAX_UTILIZATION_PREFERENCES: usize =
+    crate::ops::types::CUSTOMIZABLE_METRIC_NAME_VALUES.len();
 
 /// The `CustomizableMetricHeadroom` values the model lists for CPU utilization: "the
 /// following lists the valid values for CPU and memory utilization … CPU utilization:
@@ -267,6 +284,39 @@ mod tests {
                 headroom: headroom.map(str::to_string),
             }),
         }
+    }
+
+    /// The bound a write is admitted against is the number of metrics there are to customize,
+    /// and the service's OWN default list obeys it: every entry names a `CustomizableMetricName`
+    /// the model declares, no metric is named twice, and the list is no longer than the bound —
+    /// so what a read reports when nothing is stored is a list a caller could have written.
+    #[test]
+    fn the_default_list_obeys_the_bound_a_write_is_admitted_against() {
+        let defaults = default_utilization_preferences();
+        assert!(
+            defaults.len() <= MAX_UTILIZATION_PREFERENCES,
+            "expected at most {MAX_UTILIZATION_PREFERENCES} default entries, got {defaults:?}"
+        );
+        let mut named: Vec<&str> = Vec::new();
+        for preference in &defaults {
+            let metric_name = preference.metric_name.as_deref().unwrap_or_default();
+            assert!(
+                crate::ops::types::CUSTOMIZABLE_METRIC_NAME_VALUES.contains(&metric_name),
+                "case {metric_name:?}: the model declares no such CustomizableMetricName, got \
+                 {defaults:?}"
+            );
+            assert!(
+                !named.contains(&metric_name),
+                "case {metric_name:?}: expected one default entry per metric, got {defaults:?}"
+            );
+            named.push(metric_name);
+        }
+        assert_eq!(
+            MAX_UTILIZATION_PREFERENCES,
+            crate::ops::types::CUSTOMIZABLE_METRIC_NAME_VALUES.len(),
+            "expected the bound to be the number of metrics the model declares, got \
+             {MAX_UTILIZATION_PREFERENCES}"
+        );
     }
 
     /// A metric's own value list for a parameter is drawn from the modelled enum's values and

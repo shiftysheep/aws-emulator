@@ -63,23 +63,24 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
     .await
 }
 
-/// The capability member a READ of one connection type publishes for a connector a REST
-/// configuration drives, and no brief publishes for any type.
+/// The capability member stating whether the connector retrieves the resources of its source,
+/// which a LISTING's brief publishes for every type it lists and a READ of one type publishes
+/// only where a REST configuration drives the connector.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// The capabilities a BRIEF of `read`'s type must report: the document a read of it reports,
-/// less the one flag a brief never carries — the catalog publishes one capability document per
-/// type, so a brief and a read of the same type cannot disagree about any member either of them
-/// carries.
+/// with the resource-retrieval capability the listing publishes for every type it lists — the
+/// catalog publishes one capability document per type, so the two surfaces cannot disagree about
+/// any member both of them carry.
 fn brief_capabilities(read: &Value) -> Value {
     let mut capabilities = read
         .get("Capabilities")
         .cloned()
         .unwrap_or_else(|| panic!("a read must report capabilities, got {read}"));
-    // Published for a connector a REST configuration drives and for no catalogued connector of
-    // the service's own, so the read it is dropped from may carry it or not.
     if let Some(members) = capabilities.as_object_mut() {
-        members.remove(READ_ONLY_CAPABILITY);
+        members
+            .entry(READ_ONLY_CAPABILITY)
+            .or_insert_with(|| json!(false));
     }
     capabilities
 }
@@ -202,7 +203,6 @@ async fn register(
             "ValidationEndpointConfiguration": {
                 "RequestMethod": "GET",
                 "RequestPath": "/v1/ping",
-                "ResponseConfiguration": { "ResultPath": "$.status" },
             },
         },
     });

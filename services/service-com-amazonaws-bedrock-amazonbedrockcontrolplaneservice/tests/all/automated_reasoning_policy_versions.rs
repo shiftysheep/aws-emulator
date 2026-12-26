@@ -301,8 +301,9 @@ async fn a_cut_version_snapshots_the_draft_and_round_trips_through_get() {
             read.body
         );
 
-        // Cutting a version is not a write to the draft: the unversioned ARN reports
-        // exactly what it reported before.
+        // Cutting a version is not a write to the draft: the unversioned ARN reports exactly
+        // what it reported before. What a cut DOES move is the date the UNFILTERED listing
+        // carries for that draft (`automated_reasoning_policy_version_dates_the_draft.rs`).
         let after = get_policy(&emu, &policy_arn).await;
         assert_eq!(
             after.text("version"),

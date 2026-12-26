@@ -9,12 +9,13 @@
 //!
 //! The rules these cases pin:
 //!
-//! * A set's delivery configuration is reported for every existing set — a set no create and
-//!   no `PutConfigurationSetDeliveryOptions` gave one reads back WITH the `DeliveryOptions`
-//!   structure (recorded response) — carrying the members a write configured and, always, the
-//!   mode the set is delivered under: the `SharedPoolDeliveryMode` a write stated, or the
-//!   `ACCOUNT` value the member documents for a set that states none. A write that states no
-//!   member leaves the set following the account's mode again.
+//! * A set's delivery configuration is reported only for a set that carries one of its own —
+//!   a set no create and no `PutConfigurationSetDeliveryOptions` gave one overrides no delivery
+//!   behaviour and reads back with NO `DeliveryOptions` member — and the structure a configured
+//!   set reports carries the members that write configured and, always, the mode the set is
+//!   delivered under: the `SharedPoolDeliveryMode` a write stated, or the `ACCOUNT` value the
+//!   member documents for a configuration that states none. A write that states no member
+//!   leaves the set following the account's delivery behaviour again.
 //! * `ReputationOptions$LastFreshStart` states WHEN the set's reputation metrics were last
 //!   given a fresh start, which disabling sending for the set and later re-enabling it is
 //!   what does, so a set that has had none reports none and the member appears on the
@@ -120,7 +121,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             reported: reported_delivery_options(json!({"MaxDeliverySeconds": 300})),
         },
         DeliveryCase {
-            case: "a later write that states no member resets the set to the account's mode"
+            case: "a later write that states no member resets the set to following the account"
                 .to_string(),
             set: "delivery-reset".to_string(),
             created_with: json!({

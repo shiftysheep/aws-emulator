@@ -26,7 +26,9 @@
 
 use serde_json::{json, Value};
 
-use crate::support::{array, call, documents_with_locations, member, ok};
+use crate::support::{
+    array, call, documents_with_locations, member, ok, scope_documents_as_reported,
+};
 
 /// The IAM role the agent spaces of this suite associate with themselves
 /// (`AWSResources$iamRoles`), and so the role a threat model created in one may run as.
@@ -215,10 +217,12 @@ async fn a_job_record_reports_every_member_of_the_stored_job() {
             array(&job, name, case);
         }
         // The scoped documents come back under the descriptor they were supplied as, each
-        // resolved to where it lives: the purpose the request carried and the bucket and key
-        // of the S3 object its location names, entry for entry.
-        let supplied =
-            documents_with_locations(&request.get("scopeDocs").cloned().unwrap_or(json!([])));
+        // resolved to where it lives and carrying what it is there for: the purpose the
+        // request carried — or the service's own default where it carried none — and the
+        // bucket and key of the S3 object its location names, entry for entry.
+        let supplied = scope_documents_as_reported(
+            &request.get("scopeDocs").cloned().unwrap_or(json!([])),
+        );
         assert_eq!(
             job.get("scopeDocs"),
             Some(&supplied),

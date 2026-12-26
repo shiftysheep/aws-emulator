@@ -198,18 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialise_due_transitions();
 
-        // This operation models no `ResourceNotFoundException`, so an ARN that names no
-        // publisher of this account is refused as what it is: a field whose value resolves
-        // to nothing, stated at the member that carried it.
+        // This operation models no not-found error at all — `ConflictException` and the
+        // service-common errors are the whole set
+        // (`smithy_query(query="operation", operation="ValidatePublisher")`) — so an ARN that
+        // names no publisher of this account is DENIED, opaquely: an answer that told a caller
+        // the publisher is not there would disclose exactly what an entitled caller's answer
+        // discloses, which is what the fixed denial ([`crate::state::ACCESS_DENIED`]) prevents.
+        // It is the same answer the association listing gives for a publisher this account
+        // does not hold.
         let Some(key) = state.publisher_key_of_arn(&input.publisher_arn) else {
-            return Err(ValidatePublisherErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::PUBLISHER_NOT_FOUND.to_string(),
-                    reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "publisherArn".to_string(),
-                        message: "names no publisher of this account".to_string(),
-                    }]),
+            return Err(ValidatePublisherErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::ACCESS_DENIED.to_string()),
                 },
             )
             .into());

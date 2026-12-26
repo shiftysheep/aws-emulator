@@ -186,12 +186,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at this instant whether or not anybody called.
         store.expire_deleted_datasets(now);
 
+        // The resource the PATH addresses is resolved before this operation judges
+        // any other value the request carries: an example is addressed only THROUGH
+        // the dataset that holds it, so an id naming no stored dataset is the
+        // modelled 404 rather than an empty page or a refusal about some other part
+        // of the request.
+        let record = store.datasets.get(&input.dataset_id).ok_or_else(|| {
+            ListDatasetExamplesErrorModeled::ResourceNotFoundException(
+                crate::state::dataset_not_found(),
+            )
+        })?;
+
         // The token is opaque on the wire: it carries the version the pagination
         // resolved to and the example the previous page ended on, and the next
-        // page starts strictly after that example. It is read BEFORE the dataset
-        // the page is OF is resolved: a continuation token this service never
-        // issued is a fault of the REQUEST, which this control plane reports
-        // whether or not the resource the page would be of exists.
+        // page starts strictly after that example. A continuation token this
+        // service never issued is a fault of the REQUEST, judged once the dataset
+        // the page is OF has been resolved: a cursor only means anything inside a
+        // listing that exists.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -200,15 +211,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?),
         };
-
-        // An example is addressed only THROUGH the dataset that holds it, so an
-        // id naming no stored dataset is the modelled 404 rather than an empty
-        // page.
-        let record = store.datasets.get(&input.dataset_id).ok_or_else(|| {
-            ListDatasetExamplesErrorModeled::ResourceNotFoundException(
-                crate::state::dataset_not_found(),
-            )
-        })?;
 
         // "Version to paginate: DRAFT or a version number. Defaults to DRAFT if
         // absent. Only used on the first request; for subsequent pages, the
@@ -256,19 +258,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // back pins the next one to that version.
         // "Returns only examples that meet at least one of these conditions", read
         // against the example's own content, and — for `generationIds` — against the
-        // generation that wrote it: this control plane records no dataset generation
-        // for an example, so an example written here belongs to no generation and a
-        // filter naming one matches nothing ("examples last written before example
-        // field filtering was available never match").
+        // generation that WROTE it: "returns only examples created by this dataset
+        // generation", so an example a generation added is reported for that
+        // generation's id and an example a client submitted for none.
         let filter = input.filter.as_ref();
-        let generation_named = filter
-            .and_then(|filter| filter.generation_ids.as_ref())
-            .is_some_and(|named| !named.is_empty());
+        let named_generations = filter
+            .and_then(|filter| filter.generation_ids.clone())
+            .unwrap_or_default();
         let field_conditions = filter.and_then(|filter| filter.example_fields.as_ref());
         let page: ::std::collections::BTreeMap<String, ::aws_smithy_types::Document> = examples
             .iter()
             .filter(|example| {
-                !generation_named
+                written_by_one_of(example, &named_generations)
                     && crate::state::example_satisfies_field_conditions(example, field_conditions)
             })
             .map(|example| {
@@ -297,6 +298,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The modeled upper bound of `maxResults` (range 1..1000), used as the page size
 /// when the caller names none.
 const MAX_PAGE_SIZE: i32 = 1000;
+
+/// Whether `example` is one of the generations `named` wrote, with a filter naming none
+/// matching every example: "specify one ID" narrows the listing to the examples that
+/// generation created, and an example a client submitted was created by no generation.
+fn written_by_one_of(
+    example: &crate::state::DatasetExampleRecord,
+    named: &[String],
+) -> bool {
+    if named.is_empty() {
+        return true;
+    }
+    example
+        .generation_id
+        .as_deref()
+        .is_some_and(|wrote_it| named.iter().any(|wanted| wanted == wrote_it))
+}
 
 /// What separates the resolved version from the example's own key inside the
 /// opaque `nextToken`. Not a character `DatasetVersion` (`^(DRAFT|[0-9]+)$`) can

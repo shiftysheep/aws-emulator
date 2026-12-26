@@ -123,6 +123,10 @@ struct Mounts {
     /// Amazon EC2 and Amazon EC2 Auto Scaling, the two services an environment's
     /// own capacity is created in.
     compute: bool,
+    /// Elastic Load Balancing v2, the service that holds the load balancer, the
+    /// listeners, the rules and the target groups an environment configured with
+    /// one of its families is served by.
+    load_balancing: bool,
 }
 
 impl Mounts {
@@ -133,6 +137,7 @@ impl Mounts {
         identity: false,
         log_service: false,
         compute: false,
+        load_balancing: false,
     };
 }
 
@@ -218,6 +223,7 @@ impl Emulator {
             identity: true,
             log_service: true,
             compute: true,
+            load_balancing: true,
         })
     }
 
@@ -249,6 +255,23 @@ impl Emulator {
     pub(crate) fn with_compute_services() -> Self {
         Self::mounting(Mounts {
             compute: true,
+            ..Mounts::NONE
+        })
+    }
+
+    /// A fresh emulator with Elastic Load Balancing v2 mounted beside Elastic
+    /// Beanstalk, and Amazon EC2 beside it — which is what the assembled emulator
+    /// does.
+    ///
+    /// An environment whose `LoadBalancerType` names one of that service's
+    /// families is served by a load balancer THAT service holds, created by
+    /// calling it in process, so a suite that asserts the balancer, its listeners,
+    /// its rules or its target groups needs it answering — and Amazon EC2 beside
+    /// it, because a balancer is placed in that service's subnets.
+    pub(crate) fn with_load_balancing_services() -> Self {
+        Self::mounting(Mounts {
+            compute: true,
+            load_balancing: true,
             ..Mounts::NONE
         })
     }
@@ -310,6 +333,13 @@ impl Emulator {
             );
             router.register_service(
                 service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+        }
+        if mounts.load_balancing {
+            router.register_service(
+                service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
                     Arc::clone(&engine),
                 ),
             );
@@ -801,7 +831,7 @@ pub(crate) fn assert_published_cname(case: &str, cname: &str) {
 /// Hold the published `member` of an environment to the form THAT member takes,
 /// which is not one form for both: the `CNAME` is the `host:port` of a socket this
 /// emulator answers that name on ([`assert_published_authority`]), and the
-/// `EndpointURL` the bare HOST of what answers the environment's own traffic
+/// `EndpointURL` the address it answers the environment's own traffic at
 /// ([`assert_published_endpoint`]).
 ///
 /// The `member` a suite names is what picks the form, so every suite of this
@@ -819,47 +849,60 @@ pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
 /// [`assert_published_address`] reads a suite's `member` for.
 pub(crate) const ENDPOINT_MEMBER: &str = "EndpointURL";
 
-/// Hold the published `member` to what `EnvironmentDescription$EndpointURL` is: a
-/// bare HOST of what answers the environment's own traffic, carrying no scheme, no
-/// PORT and no path.
+/// Hold the published `member` to what `EnvironmentDescription$EndpointURL` is: the
+/// ADDRESS this emulator answers the environment's own traffic at, carrying no
+/// scheme and no path.
 ///
 /// "For load-balanced, autoscaling environments, the URL to the LoadBalancer. For
 /// single-instance environments, the IP address of the instance" — so the value is
-/// the host of the load balancer in front of the environment, or the address of
-/// the instance running its application, and a client concatenates a scheme and
-/// that host into a request URL, resolves it, writes it into a `Host` header or
-/// points a health check at it. An authority with a port of its own is none of
-/// those: the port such a client appends or assumes is the protocol's.
+/// about the load balancer in front of the environment or the instance running its
+/// application, and a client concatenates a scheme and it into a request URL, opens
+/// a connection and asks the application for a path under it, or points a health
+/// check at it. So it has to name a socket this emulator really answers on: the
+/// `host:port` of the socket opened for that environment, whose port alone says
+/// which environment a request is for, and the bare host of the load balancer or the
+/// instance where this engine vended no listener to open one on.
 ///
 /// The form is spelled out here rather than read off the crate, so every suite
-/// holds the service to the same one; that a request stating the host is SERVED
+/// holds the service to the same one; that a request stating the value is SERVED
 /// the environment is asserted where it is observable (`published_address_hosts.rs`,
 /// `published_endpoint_is_dialable.rs`, `dialled_published_address.rs`).
 pub(crate) fn assert_published_endpoint(case: &str, member: &str, value: &str) {
     assert!(
         !value.contains("://") && !value.contains(' ') && !value.contains('/'),
-        "case {case:?}: the published {member} is a host a client appends nothing to, so it \
+        "case {case:?}: the published {member} is an address a client appends nothing to, so it \
          carries no scheme and no path, got {value:?}"
-    );
-    assert!(
-        !value.contains(':'),
-        "case {case:?}: the published {member} is the host of what answers the environment's \
-         traffic, which carries no port, got {value:?}"
     );
     match eb::state::published_host(value) {
         // "The URL to the LoadBalancer": the host Elastic Load Balancing publishes
-        // the load balancer in front of the environment under.
+        // the load balancer in front of the environment under, published where no
+        // socket of this environment's own was opened.
         Some(eb::state::PublishedHost::LoadBalancer { .. }) => {}
-        // "The IP address of the instance": an address of the machine this
-        // emulator runs that instance on.
-        Some(eb::state::PublishedHost::Address { address }) => assert!(
-            names_this_machine(address),
-            "case {case:?}: the published {member} names the address this emulator runs the \
-             environment's instance on, got {value:?}"
-        ),
+        // The address this emulator answers that environment at: the `host:port` of
+        // the socket opened for it, else "the IP address of the instance" — an
+        // address of the machine this emulator runs that instance on.
+        Some(eb::state::PublishedHost::Address { address }) => match address.rsplit_once(':') {
+            Some((host, port)) => {
+                assert!(
+                    names_this_machine(host),
+                    "case {case:?}: the published {member} names an address of the machine this \
+                     emulator runs on, got {value:?}"
+                );
+                assert!(
+                    port.parse::<u16>().is_ok_and(|port| port != 0),
+                    "case {case:?}: the published {member} carries the port the address is \
+                     answered on, got {value:?}"
+                );
+            }
+            None => assert!(
+                names_this_machine(address),
+                "case {case:?}: the published {member} names the address this emulator runs the \
+                 environment's instance on, got {value:?}"
+            ),
+        },
         other => panic!(
-            "case {case:?}: the published {member} is the host of this environment's load \
-             balancer or the address of its instance, got {value:?} reading as {other:?}"
+            "case {case:?}: the published {member} is the address this emulator answers this \
+             environment's traffic at, got {value:?} reading as {other:?}"
         ),
     }
 }

@@ -284,21 +284,24 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
 /// neither the attribute nor the schema.
 ///
-/// A token that is NO KEY of the schema being paged AT ALL earns this sentence ALONE, with
-/// nothing appended: a map carrying an attribute the schema declares no key for, one carrying
-/// a spare attribute beside the key, one that LEAVES OUT a key attribute the schema declares,
-/// and one carrying no attribute at all are none of them that key to begin with, so each earns
-/// the same whole message — which reports neither which
-/// element it was, nor what the schema declares for it, nor that the schema is what turned the
-/// token down.
+/// A token that states NO key element at all earns this sentence ALONE, with nothing appended:
+/// a map carrying no attribute is not that key to begin with and has nothing for the schema to
+/// match, so it earns the same whole message — which reports neither which
+/// element it was, nor what the schema declares
+/// for it, nor that the schema is what turned the token down. So does a token that IS that key
+/// and falls outside the range the read walks, and an INDEX cursor SHORT of an element either
+/// schema declares, that cursor being a key of both schemas at once.
 ///
-/// Three defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
+/// Four defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
 /// ([`start_key_invalid_message`] joins the two halves): a token whose value the request's
 /// reader cannot read AT ALL carries no datatype rather than no key, and states that fact
 /// (from `crate::service::attribute_value_members`); a parallel scan resuming ANOTHER
-/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that carries
-/// EVERY key attribute of the TABLE while stating one of them in another TYPE than the
-/// `AttributeDefinitions` declare is a MISMATCH
+/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that states a KEY
+/// ELEMENT the schema being paged does not match — one NAMING an attribute that schema declares
+/// no key for, a spare attribute beside the key included, one SHORT of an element that schema
+/// declares, and one carrying EVERY key attribute
+/// of the TABLE while stating one of them in another TYPE than the
+/// `AttributeDefinitions` declare — is a MISMATCH
 /// against that key schema, which the read that details one states as
 /// [`KEY_SCHEMA_MISMATCH_MESSAGE`] behind the lead-in and the read that states the token
 /// invalid for every token it cannot place states not at all
@@ -339,8 +342,10 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 /// write's is, which is the mismatch its cancellation reason states.
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
-/// paged either, so it earns that same invalid-token refusal
-/// ([`START_KEY_INVALID_MESSAGE`]).
+/// paged either, so this walk's own wording for it is that same invalid-token refusal
+/// ([`START_KEY_INVALID_MESSAGE`]) — the read that DETAILS a mismatch against the key schema
+/// answers such a token before the walk is reached at all
+/// ([`Table::start_key_mismatches_the_schema`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -369,9 +374,11 @@ impl KeySource {
                 RequestError::Validation(missing_statement_item_key_message(attribute))
             }
             // A resume token that leaves out a key attribute the schema declares carries
-            // no key of that schema, so it is the invalid TOKEN and nothing more — the same
-            // refusal every other map that is not this schema's key earns, which is why it
-            // shares the arm below.
+            // no key of that schema, so this walk words it as the invalid TOKEN and nothing
+            // more — the same refusal every other map that is not this schema's key earns,
+            // which is why it shares the arm below. The read that DETAILS a mismatch against
+            // that schema answers such a token before this walk is reached
+            // (`Table::start_key_mismatches_the_schema`).
             Self::StartKey | Self::BatchItem | Self::Key => self.mismatch(),
         }
     }
@@ -719,10 +726,9 @@ pub const DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS: i64 = 40_000;
 /// How much unused capacity a provisioned table keeps for a burst: "DynamoDB currently
 /// retains up to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB
 /// Developer Guide, "Using burst capacity effectively"). It is the CEILING on what the
-/// budget in [`CapacityBudget`] can hold, so a table accumulates credit for the capacity
-/// it has left unused since it came into being and holds at most this many seconds' worth
-/// of it ([`CapacityBudget::accrued_since`]), while one that has spent part of its credit
-/// admits what has refilled since.
+/// budget in [`CapacityBudget`] can hold, so a table that has consumed nothing holds this
+/// many seconds' worth of its rate ([`CapacityBudget::new`]), while one that has spent
+/// part of its credit admits that remainder plus what has refilled since.
 pub const BURST_CAPACITY_WINDOW: Duration = Duration::from_secs(300);
 
 /// The write capacity ONE partition key value can consume per second: "a single
@@ -1154,6 +1160,22 @@ fn empty_key_attribute(attribute: &str, kind: &str) -> RequestError {
         "One or more parameter values are not valid. The AttributeValue for a key attribute \
          cannot contain an empty {kind} value. Key: {attribute}"
     ))
+}
+
+/// The refusal for a key attribute whose value carries another type than the table's
+/// `AttributeDefinitions` declare for it: the parameter-value clause over AWS's fixed
+/// sentence for that defect, naming the key attribute, the type the schema declares and the
+/// type the request supplied.
+///
+/// Stated once because two readings of one item raise it: the value read for a key element
+/// the item names ([`Table::key_value`]), and the value read for an element whose own
+/// attribute the item does not carry, which the element it was paired with reports
+/// ([`Table::check_carried_key_types`]).
+fn key_type_mismatch(attribute: &str, declared: &str, actual: &str) -> String {
+    format!(
+        "{INVALID_PARAMETER_CLAUSE}: Type mismatch for key {attribute} expected: {declared} \
+         actual: {actual}"
+    )
 }
 
 /// The refusal a PartiQL STATEMENT earns for a key attribute value that is empty.
@@ -2283,9 +2305,10 @@ pub enum Borrowing {
 ///   once that credit is spent. It is charged in full and what it costs the writes after it is
 ///   the credit it spent ([`CapacityBudget::spend`]), which bottoms out at nothing rather than
 ///   carrying a debt forward — unless its own draw is larger than one second of the rate
-///   ([`draw_past_the_rate`]), which no credit a freshly created table has accrued was going to
-///   cover: such a write is served against the lending the table may take ahead of its own
-///   refill ([`table_lending_allowance`]) and charged into the deficit the rate repays;
+///   ([`draw_past_the_rate`]), which the credit of a table provisioned for a few units a second
+///   was never going to cover: such a write is served against the lending the table may take
+///   ahead of its own refill ([`table_lending_allowance`]) and charged into the deficit the
+///   rate repays;
 /// * a BATCHED write hands back what it did not do, "which you can provide directly to a
 ///   subsequent BatchWriteItem operation", so there is always another attempt: a draw past
 ///   what the ceilings can ever hold is turned down rather than served ahead of the

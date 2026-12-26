@@ -628,14 +628,15 @@ pub const CONFORMANCE_PACKS_QUOTA: usize = 50;
 /// (`smithy_query(query="doc", shape="ConformancePackStatusDetail",
 /// member="ConformancePackState")`).
 ///
-/// The state a pack reports says BOTH which deployment of it is being reported — the one
-/// that created it, or a later one that updated it
-/// ([`CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS`]) — and how far that deployment has got:
-/// it runs for the span the clock owes it and then settles at what it could do, complete
-/// or failed where it could not create what the template declares
-/// ([`ConformancePackEntry::state_at`]). Nothing holds a DELETION in progress here, a
-/// delete that is accepted removing the pack, so the deletion states are the ones a pack
-/// of this store does not reach.
+/// The state a pack reports says how far the deployment it last had requested has got: it
+/// runs for the span the clock owes it and then settles at what it could do, complete or
+/// failed where it could not create what the template declares
+/// ([`ConformancePackEntry::state_at`]). These three are the states a pack of this store
+/// reports, a REDEPLOY of a pack this account already holds keeping them and reporting
+/// that it ran by advancing `LastUpdateCompletedTime`; the other values the member may
+/// carry — the update states, and the deletion states, nothing holding a deletion in
+/// progress here because a delete that is accepted removes the pack — are ones a pack of
+/// this store does not reach.
 pub const CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 /// See [`CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS`].
 pub const CONFORMANCE_PACK_STATE_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
@@ -643,26 +644,6 @@ pub const CONFORMANCE_PACK_STATE_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// deployment could not create the resources its template declares, which is reported
 /// with the `ConformancePackStatusReason` that says why.
 pub const CONFORMANCE_PACK_STATE_CREATE_FAILED: &str = "CREATE_FAILED";
-
-/// The `ConformancePackState` values of an UPDATE of a pack that already exists:
-/// "UPDATE_IN_PROGRESS when a conformance pack update is in progress for an account",
-/// "UPDATE_COMPLETE when a conformance pack has been successfully updated in your
-/// account", "UPDATE_FAILED when a conformance pack update failed in your account" (the
-/// same model doc as [`CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS`]).
-///
-/// "PutConformancePack is an idempotent API. Subsequent requests won't create a duplicate
-/// resource if one was already created": a deployment requested for a pack this account
-/// ALREADY holds updates that pack rather than creating one, so it is that deployment's
-/// outcome the status reports — which is what lets a client tell the deployment it just
-/// requested from the one that created the pack.
-pub const CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
-/// See [`CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS`].
-pub const CONFORMANCE_PACK_STATE_UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
-/// See [`CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS`]: the state of an update that could
-/// not create the resources the new template declares, reported with the
-/// `ConformancePackStatusReason` that says why — and which leaves the resources the pack's
-/// previous deployment created standing.
-pub const CONFORMANCE_PACK_STATE_UPDATE_FAILED: &str = "UPDATE_FAILED";
 
 /// The service principal of the Config service that deploys a conformance pack's
 /// resources — the service the pack's service-linked role

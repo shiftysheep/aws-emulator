@@ -858,11 +858,13 @@ async fn a_delete_takes_the_tables_partition_indexes_with_it() {
 // The continuation token
 // ---------------------------------------------------------------------------
 
-/// A continuation token names the `IndexName` a page ended at, so the answer resumes at the
-/// first index strictly after it in the order the listing reports.
+/// This listing issues NO continuation token — a table's whole index list fits one page — so a
+/// value a caller brings as one names no position of its enumeration and skips nothing: every
+/// index of the table is listed once, whatever the value is.
 ///
-/// The rows differ along where the token sits in that order: before every name, at each name
-/// in turn, and at the last of them.
+/// The rows differ along the shape of the value brought as a token: none at all, an index name
+/// the listing reports (the cursor a name-shaped token would have been), a value shaped like a
+/// handle this store issues, and a value that is no handle at all.
 #[tokio::test]
 async fn a_continuation_token_resumes_after_the_index_it_names() {
     let router = emulator();
@@ -883,26 +885,26 @@ async fn a_continuation_token_resumes_after_the_index_it_names() {
     )
     .await;
 
-    // (case, the token, the names the answer must carry)
-    let cases: [(&str, Option<&str>, Vec<&str>); 5] = [
-        ("no token", None, vec!["a_idx", "b_idx", "c_idx"]),
-        (
-            "a token sorting before every index",
-            Some("0"),
-            vec!["a_idx", "b_idx", "c_idx"],
-        ),
-        ("the first index", Some("a_idx"), vec!["b_idx", "c_idx"]),
-        ("the second index", Some("b_idx"), vec!["c_idx"]),
-        ("the last index", Some("c_idx"), vec![]),
+    // (case, the value brought as a token)
+    let handle = "0".repeat(32);
+    let cases: [(&str, Option<&str>); 5] = [
+        ("no token", None),
+        ("a value sorting before every index", Some("0")),
+        ("the first index's own name", Some("a_idx")),
+        ("the last index's own name", Some("c_idx")),
+        ("a handle-shaped value", Some(handle.as_str())),
     ];
 
-    for (case, token, names) in &cases {
+    for (case, token) in &cases {
         let (status, read) = get_indexes(&router, "paged_db", "events", *token).await;
         assert_eq!(
             status, 200,
             "case {case}: the read must be served, got {status} with {read}"
         );
-        let expected: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+        let expected: Vec<String> = ["a_idx", "b_idx", "c_idx"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
         assert_eq!(
             reported_names(&read),
             expected,

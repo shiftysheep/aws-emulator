@@ -51,9 +51,13 @@
 //! 8. **`StopModelInvocationJob` winds a job down that has not finished**: whichever
 //!    unfinished status the job holds when the stop arrives, it moves to `Stopping`, the
 //!    clock owes it the terminal `Stopped`, and it is owed neither its start nor its
-//!    completion any more — while a stop of a job that has already left those statuses
+//!    completion any more — while a further stop of a job a stop has already taken over
 //!    changes nothing and is answered the same way, and an identifier no stored job answers
 //!    to is refused.
+//! 9. **A stop of a job that has FINISHED is refused**: over every terminal
+//!    `ModelInvocationJobStatus` and both identifier spellings, the stop answers 400
+//!    `ValidationException` reporting the job's ARN and the state it was read in, and the
+//!    job is left exactly as it was.
 //!
 //! Every expectation is derived from the model, cited per row
 //! (`smithy_query(query="operation",operation="CreateModelInvocationJob,GetModelInvocationJob,ListModelInvocationJobs")`
@@ -132,8 +136,17 @@ const VALIDATING: &str = "Validating";
 const SCHEDULED: &str = "Scheduled";
 const IN_PROGRESS: &str = "InProgress";
 const COMPLETED: &str = "Completed";
+const PARTIALLY_COMPLETED: &str = "PartiallyCompleted";
+const FAILED: &str = "Failed";
+const EXPIRED: &str = "Expired";
 const STOPPING: &str = "Stopping";
 const STOPPED: &str = "Stopped";
+
+/// The `ModelInvocationJobStatus` values a batch inference job is FINISHED in, read off the
+/// crate so the stop table below is checked against the WHOLE set rather than only the two
+/// this emulator's own lifecycle mints.
+const TERMINAL: &[&str] =
+    service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::MODEL_INVOCATION_JOB_TERMINAL_STATUSES;
 
 /// The statuses a job holds before it has begun: the set a client polls THROUGH while it
 /// waits for a job to start.
@@ -247,6 +260,38 @@ fn age_job_to_remaining(emu: &Emulator, arn: &str, remaining: Duration) {
         .duration_since(SystemTime::now())
         .unwrap_or(Duration::ZERO);
     age_job(emu, arn, ahead.saturating_sub(remaining));
+}
+
+/// Leave the stored job `arn` names FINISHED in `status`: every transition its submission
+/// armed is spent, its run is not owed, and it carries the end instant a finished job
+/// reports.
+///
+/// This emulator's own lifecycle mints two of the five terminal statuses
+/// (`state::MODEL_INVOCATION_JOB_TERMINAL_STATUSES`) — the completion a job's run reaches
+/// and the end a stop is carried to — so a case reaches the other three by writing the
+/// record the handlers read, which is the state a stop of such a job is decided on.
+fn finish_job(emu: &Emulator, arn: &str, status: &'static str) {
+    let state =
+        service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::service_state(
+            &*emu.engine,
+        )
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let job = store
+        .model_invocation_jobs
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("the store must hold the submitted job {arn}"));
+    let ended = SystemTime::now();
+    job.status = status;
+    job.terminal_status = status;
+    job.validating_due_at = None;
+    job.scheduled_due_at = None;
+    job.in_progress_due_at = None;
+    job.completed_due_at = None;
+    job.stopped_due_at = None;
+    job.run_owed = false;
+    job.ended_at = Some(ended);
+    job.last_modified_at = ended;
 }
 
 /// The `modelId` of the `index`-th model the published catalog carries.
@@ -2009,79 +2054,55 @@ async fn a_stop_winds_down_a_job_that_has_not_finished() {
     }
 }
 
-/// How a row of the table below drives its job to a status a stop can no longer affect.
-enum Reach {
-    /// Ask for a stop, so the job is winding down.
-    Stopping,
-    /// Ask for a stop and let the clock carry it to its end.
-    Stopped,
-    /// Let the clock carry the job to the end of its own run.
-    Completed,
-}
-
 #[tokio::test]
-async fn a_stop_of_a_job_that_cannot_be_stopped_changes_nothing() {
+async fn a_further_stop_of_a_job_a_stop_has_taken_over_changes_nothing() {
     let emu = emulator();
 
-    // The rows span the statuses a stop can no longer affect: the two a stop itself
-    // produces, and the terminal status a job reaches on its own.
-    let rows = [
-        (
-            "a job a stop has already taken over",
-            Reach::Stopping,
-            STOPPING,
-        ),
-        (
-            "a job a stop has already carried to its end",
-            Reach::Stopped,
-            STOPPED,
-        ),
-        (
-            "a job that ran to the end of its own input",
-            Reach::Completed,
-            COMPLETED,
-        ),
-    ];
-
-    for (index, (case, reach, expected)) in rows.into_iter().enumerate() {
+    // A job a stop has already taken over has not finished — it is on its way to the very
+    // status this call would put it in — so the further stop is the one already being carried
+    // out rather than a stop of something that is over, over both identifier spellings.
+    for (index, (case, by_arn)) in [
+        ("a job winding down, stopped again by its ARN", true),
+        ("a job winding down, stopped again by its minted id", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let body = create_body(
             &format!("batch-no-op-{index}"),
             catalog_model(index % CATALOG.len()),
         );
         let arn = submit(&emu, case, body).await;
-        match reach {
-            Reach::Stopping => {
-                stop(&emu, &arn).await;
-            }
-            Reach::Stopped => {
-                stop(&emu, &arn).await;
-                tokio::time::sleep(STOPPED_AFTER + MARGIN).await;
-            }
-            Reach::Completed => {
-                // A client reaches the terminal status by polling the job until the elapsed
-                // time since its submission has carried it there.
-                poll_until(&emu, case, &arn, COMPLETED).await;
-            }
-        }
+        let accepted = stop(&emu, &arn).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case}: the stop of an unfinished job must be accepted, got {} {:?}",
+            accepted.status, accepted.body
+        );
 
         let before = get(&emu, &arn).await;
         assert_eq!(
             text(case, &before.body, "status"),
-            expected,
-            "case {case}: the job must hold the status this row asks a further stop of, got {:?}",
+            STOPPING,
+            "case {case}: the job must be winding down when the further stop arrives, got {:?}",
             before.body.get("status")
         );
 
-        let further = stop(&emu, &arn).await;
+        let identifier = if by_arn {
+            arn.clone()
+        } else {
+            job_id_of(&arn).to_string()
+        };
+        let further = stop(&emu, &identifier).await;
         assert_eq!(
             further.status, 200,
-            "case {case}: a stop of a job with nothing left to wind down is answered as the \
-             first stop was, got {} {:?}",
+            "case {case}: a stop of a job already winding down is answered as the first stop \
+             was, got {} {:?}",
             further.status, further.body
         );
         assert_eq!(
             further.error, None,
-            "case {case}: a further stop is not a failure, got {:?} {:?}",
+            "case {case}: a further stop of a job winding down is not a failure, got {:?} {:?}",
             further.error, further.body
         );
         assert!(
@@ -2093,7 +2114,142 @@ async fn a_stop_of_a_job_that_cannot_be_stopped_changes_nothing() {
         let after = get(&emu, &arn).await;
         assert_eq!(
             after.body, before.body,
-            "case {case}: a stop with nothing left to wind down must change nothing"
+            "case {case}: a stop of a job already winding down must change nothing"
+        );
+    }
+}
+
+/// How a row of the refusal table below leaves its job in the terminal status it names.
+enum Finish {
+    /// Let the elapsed time since the submission carry the job to the end of its own run.
+    Ran,
+    /// Ask for a stop and let the clock carry that stop to its end.
+    WasStopped,
+    /// A terminal status this emulator's lifecycle does not mint, written onto the record.
+    Written,
+}
+
+#[tokio::test]
+async fn a_stop_of_a_job_that_has_finished_is_refused() {
+    let emu = emulator();
+
+    // The rows span EVERY terminal `ModelInvocationJobStatus` (`TERMINAL`, checked below) —
+    // whether the job got there by running to the end of its input, by a stop of its own or
+    // by the ways this emulator's lifecycle does not mint — and both spellings
+    // `ModelInvocationJobIdentifier` admits, because the state the refusal reports is read
+    // off the stored job rather than off what the request spelled.
+    // (case, the terminal status, how the job reached it, whether the stop addresses it by ARN)
+    let rows = [
+        (
+            "a job that ran to the end of its own input, by its ARN",
+            COMPLETED,
+            Finish::Ran,
+            true,
+        ),
+        (
+            "a job that ran to the end of its own input, by its minted id",
+            COMPLETED,
+            Finish::Ran,
+            false,
+        ),
+        (
+            "a job a stop has already carried to its end",
+            STOPPED,
+            Finish::WasStopped,
+            true,
+        ),
+        (
+            "a job not all of whose records could be processed",
+            PARTIALLY_COMPLETED,
+            Finish::Written,
+            false,
+        ),
+        (
+            "a job that could not be run at all",
+            FAILED,
+            Finish::Written,
+            true,
+        ),
+        (
+            "a job that timed out before it began",
+            EXPIRED,
+            Finish::Written,
+            false,
+        ),
+    ];
+
+    let mut covered: Vec<&str> = Vec::new();
+    for (index, (case, status, finish, by_arn)) in rows.into_iter().enumerate() {
+        covered.push(status);
+        let body = create_body(
+            &format!("batch-finished-{index}"),
+            catalog_model(index % CATALOG.len()),
+        );
+        let arn = submit(&emu, case, body).await;
+        match finish {
+            // Ageing the stored record brings the elapsed time a client would have waited
+            // through, so the job is read in the status that time owes it without sleeping.
+            Finish::Ran => age_job(&emu, &arn, lifespan() + MARGIN),
+            Finish::WasStopped => {
+                let accepted = stop(&emu, &arn).await;
+                assert_eq!(
+                    accepted.status, 200,
+                    "case {case}: the stop of an unfinished job must be accepted, got {} {:?}",
+                    accepted.status, accepted.body
+                );
+                age_job(&emu, &arn, STOPPED_AFTER + MARGIN);
+            }
+            Finish::Written => finish_job(&emu, &arn, status),
+        }
+
+        let before = get(&emu, &arn).await;
+        assert_eq!(
+            text(case, &before.body, "status"),
+            status,
+            "case {case}: the job must hold the terminal status this row stops it in, got {:?}",
+            before.body.get("status")
+        );
+
+        let identifier = if by_arn {
+            arn.clone()
+        } else {
+            job_id_of(&arn).to_string()
+        };
+        let refused = stop(&emu, &identifier).await;
+        assert_eq!(
+            (refused.status, refused.error.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case}: a stop of a job in {status} is a precondition failure, so it must \
+             answer 400 ValidationException, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        // The ARN the message reports is the JOB's, whichever spelling the request carried,
+        // and the state is the one the store held the job in.
+        let expected = format!("Job with ARN {arn} is not in a stoppable state. State was: {status}");
+        assert_eq!(
+            refused
+                .body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            expected,
+            "case {case}: expected the sentence {expected:?}, got {:?}",
+            refused.body
+        );
+
+        let after = get(&emu, &arn).await;
+        assert_eq!(
+            after.body, before.body,
+            "case {case}: a refused stop must leave the finished job exactly as it was"
+        );
+    }
+
+    for status in TERMINAL {
+        assert!(
+            covered.contains(status),
+            "the table must stop a job in every terminal status, {status} is missing from \
+             {covered:?}"
         );
     }
 }

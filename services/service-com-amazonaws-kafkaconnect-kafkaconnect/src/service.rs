@@ -77,11 +77,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     untag_resource: crate::ops::untag_resource::UntagResource<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             update_connector: crate::ops::update_connector::UpdateConnector::new(Arc::clone(
@@ -131,11 +131,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     ) -> Option<&dyn ErasedOperation> {
         let held: [(&'static Schema, &dyn ErasedOperation); 2] = [
             (
-                <crate::ops::update_connector::UpdateConnector<Eng> as Operation>::INPUT_SCHEMA,
+                <crate::ops::update_connector::UpdateConnector<::engine::InMemoryEngine> as Operation>::INPUT_SCHEMA,
                 &self.update_connector,
             ),
             (
-                <crate::ops::untag_resource::UntagResource<Eng> as Operation>::INPUT_SCHEMA,
+                <crate::ops::untag_resource::UntagResource<::engine::InMemoryEngine> as Operation>::INPUT_SCHEMA,
                 &self.untag_resource,
             ),
         ];
@@ -145,7 +145,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

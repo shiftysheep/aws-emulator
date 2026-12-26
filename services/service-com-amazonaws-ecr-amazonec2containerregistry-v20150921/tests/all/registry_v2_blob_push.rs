@@ -285,11 +285,20 @@ async fn a_registry_blob_upload_session_lands_the_blob_it_assembled() {
         let location = opened.header("location").to_string();
         assert_eq!(
             location,
-            format!("/v2/{repository}/blobs/uploads/{session}"),
-            "case {case:?}: the opened session must be addressed under the repository it was \
-             opened against, got {location:?}"
+            format!(
+                "https://{}/v2/{repository}/blobs/uploads/{session}",
+                registry_host_in(REGION)
+            ),
+            "case {case:?}: the opened session must be published as an absolute address under \
+             the repository it was opened against, got {location:?}"
         );
         let published_part_size = reported_part_size(&router, case, repository).await;
+        assert_eq!(
+            opened.header("range"),
+            format!("bytes=0-{published_part_size}"),
+            "case {case:?}: an opened session must state the byte range it will take, got {:?}",
+            opened.header("range")
+        );
         assert_eq!(
             opened.header(CHUNK_MIN_LENGTH_HEADER),
             published_part_size.to_string(),
@@ -367,7 +376,10 @@ async fn a_registry_blob_upload_session_lands_the_blob_it_assembled() {
         );
         assert_eq!(
             closed.header("location"),
-            format!("/v2/{repository}/blobs/{digest}"),
+            format!(
+                "https://{}/v2/{repository}/blobs/{digest}",
+                registry_host_in(REGION)
+            ),
             "case {case:?}: the close must name the blob's own address, got {:?}",
             closed.header("location")
         );
@@ -405,18 +417,27 @@ async fn a_registry_blob_upload_session_lands_the_blob_it_assembled() {
             &[],
         )
         .await;
+        // ECR answers a blob `GET` with the address the bytes are fetched FROM, so what the
+        // push landed is read by following it.
         assert_eq!(
-            (fetched.status, fetched.bytes.len()),
-            (200, length),
-            "case {case:?}: a GET of the pushed blob must serve its bytes, got {} of {} bytes",
+            fetched.status, 307,
+            "case {case:?}: a GET of the pushed blob must redirect to its download address, \
+             got {} with {:?}",
             fetched.status,
-            fetched.bytes.len()
+            fetched.body()
+        );
+        let (status, served) = fetch_url(&router, case, fetched.header("location")).await;
+        assert_eq!(
+            (status, served.len()),
+            (200, length),
+            "case {case:?}: following the redirect must serve the blob's bytes, got {status} \
+             of {} bytes",
+            served.len()
         );
         assert!(
-            fetched.bytes == content,
+            served == content,
             "case {case:?}: the blob served must be the bytes pushed, got {} bytes differing",
-            fetched
-                .bytes
+            served
                 .iter()
                 .zip(&content)
                 .filter(|(served, pushed)| served != pushed)
@@ -605,7 +626,7 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
             range: None,
             authorized: true,
             status: 400,
-            code: "DIGEST_INVALID",
+            code: "BLOB_UPLOAD_INVALID",
         },
         RefusedLeg {
             case: "a close naming no digest at all",
@@ -635,7 +656,9 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
             range: None,
             authorized: false,
             status: 401,
-            code: "UNAUTHORIZED",
+            // ECR refuses a credential in its own plain sentence rather than in the
+            // registry API's error document, so no code is stated.
+            code: "",
         },
     ];
 
@@ -664,12 +687,16 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
             row.code,
             refused.body()
         );
-        assert_eq!(
-            refused.header("content-type"),
-            REGISTRY_JSON,
-            "case {case:?}: expected the registry's own error document, got {:?}",
-            refused.header("content-type")
-        );
+        // Every refusal of a REQUEST is the registry API's own error document; a refusal of
+        // the CREDENTIAL is ECR's own sentence, which states no code at all.
+        if !row.code.is_empty() {
+            assert_eq!(
+                refused.header("content-type"),
+                REGISTRY_JSON,
+                "case {case:?}: expected the registry's own error document, got {:?}",
+                refused.header("content-type")
+            );
+        }
     }
 
     // Nothing above moved the session on: it still holds its first chunk, takes the rest and

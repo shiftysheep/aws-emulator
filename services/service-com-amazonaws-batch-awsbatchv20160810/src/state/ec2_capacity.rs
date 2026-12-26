@@ -353,10 +353,16 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     }
 }
 
-/// The vCPUs `job`'s container RESERVES, in thousandths of a vCPU
-/// ([`MILLIVCPUS_PER_VCPU`]): the `VCPU` entries of its `resourceRequirements` ("the number of
-/// vCPUs reserved for the container") as they are written, else the `vcpus` member its
-/// container carries, and [`MIN_JOB_MILLIVCPUS`] for a container that states neither.
+/// The vCPUs `job` RESERVES, in thousandths of a vCPU
+/// ([`MILLIVCPUS_PER_VCPU`]): the `VCPU` entries of the `resourceRequirements` its containers
+/// declare ("the number of vCPUs reserved for the container") as they are written, else the
+/// `vcpus` member its container carries, and [`MIN_JOB_MILLIVCPUS`] for a job that states
+/// neither.
+///
+/// Read off WHICHEVER body the definition behind the job carries: the one container of a
+/// `containerProperties` job, and every container of every task of an `ecsProperties` one.
+/// One job runs the whole body, so what it reserves is what all of its containers ask for
+/// together.
 ///
 /// Read EXACTLY as written, fraction and all, because `ResourceRequirement$value` for `VCPU`
 /// admits a fraction of a vCPU on Fargate ("the supported values are 0.25, 0.5, 1, 2, 4, 8, 16,
@@ -366,28 +372,44 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
 /// ([`super::compute_capacity`]), and [`job_vcpus`] — the whole vCPUs of instance capacity the
 /// same reservation occupies — answers a different question.
 pub(super) fn job_reserved_millivcpus(job: &Job) -> i64 {
-    let Some(container) = job.container.as_ref() else {
-        return MIN_JOB_MILLIVCPUS;
+    let stated = match job.container.as_ref() {
+        Some(container) => {
+            let requested = millivcpus_requested(container.resource_requirements.iter().flatten());
+            if requested > 0 {
+                requested
+            } else {
+                i64::from(container.vcpus.unwrap_or_default()).saturating_mul(MILLIVCPUS_PER_VCPU)
+            }
+        }
+        // A job whose definition describes its work as an Amazon ECS TASK reserves what the
+        // containers of that task declare — the same member, read off the body the definition
+        // actually carries ([`super::ecs_task_resource_requirements`]) — so such a job occupies
+        // the capacity it asked for rather than the floor below.
+        None => job.ecs_properties.as_ref().map_or(0, |properties| {
+            millivcpus_requested(ecs_task_resource_requirements(properties).into_iter())
+        }),
     };
-    let requested: f64 = container
-        .resource_requirements
-        .iter()
-        .flatten()
+    if stated > 0 {
+        stated
+    } else {
+        MIN_JOB_MILLIVCPUS
+    }
+}
+
+/// The `VCPU` entries of `requirements` added up, in thousandths of a vCPU, and `0` where they
+/// state none.
+fn millivcpus_requested<'a>(requirements: impl Iterator<Item = &'a ResourceRequirement>) -> i64 {
+    let requested: f64 = requirements
         .filter(|requirement| requirement.r#type == RESOURCE_TYPE_VCPU)
         .filter_map(|requirement| requirement.value.parse::<f64>().ok())
         .sum();
     let scaled = (requested * MILLIVCPUS_PER_VCPU as f64)
         .round()
         .clamp(0.0, i64::MAX as f64);
-    let stated = if scaled > 0.0 {
+    if scaled > 0.0 {
         scaled as i64
     } else {
-        i64::from(container.vcpus.unwrap_or_default()).saturating_mul(MILLIVCPUS_PER_VCPU)
-    };
-    if stated > 0 {
-        stated
-    } else {
-        MIN_JOB_MILLIVCPUS
+        0
     }
 }
 

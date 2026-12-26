@@ -64,6 +64,62 @@ pub const ANNOTATION_ROLE_REQUIRED_MESSAGE: &str =
     "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify a \
      valid Role ARN, and then try again.";
 
+/// The `<Message>` S3 refuses a call naming a `Role` that is not written as the ARN of an IAM
+/// role with, at [`super::INVALID_REQUEST_CODE`] (HTTP 400) ([`role_form_refusal`] decides it).
+///
+/// Recorded behaviour: the whole string is this refusal's FIXED text. The angle-bracket tokens
+/// are S3's own wording of the form such an ARN is written in rather than placeholders anything
+/// fills, so nothing of the request is interpolated into it and the value the caller sent is not
+/// echoed back.
+pub const INVALID_ROLE_ARN_MESSAGE: &str =
+    "The specified Role ARN isn't valid. Role ARNs must be in this format: \
+     \"arn:<partition>:iam::<account-id>:role/<role-name>\".";
+
+/// Why the role `role` a call names can manage no annotation table, or `None` when it is
+/// written as the ARN of an IAM role.
+///
+/// "The ARN of the IAM role used to manage the annotation table"
+/// (`AnnotationTableConfiguration$Role`, and `AnnotationTableConfigurationUpdates$Role` is "the
+/// new IAM role ARN to apply"): the member carries the ARN OF A ROLE, and the model bounds it
+/// with no pattern at all (`smithy_query(query="shape",shape="AnnotationTableConfiguration")`),
+/// so a value outside that form reaches a handler and names no role S3 could manage the table
+/// through — read through the crate's one reading of that form
+/// ([`super::is_iam_role_arn`]), so a bare role name, an ARN of another service and an ARN of
+/// another kind of IAM resource are each outside it.
+///
+/// This is wrong with the VALUE rather than with the state the call asks for, so it is answered
+/// ahead of the configuration the call addresses. A member the request does not state at all
+/// names no role to judge, and whether a state that asks for the table may leave it without one
+/// is the other rule here ([`missing_role_refusal`]), about the state rather than the value.
+/// ONE rule for every call naming such a role — the create that first records one and the update
+/// that re-points it — so the two cannot drift apart on it.
+#[must_use]
+pub fn role_form_refusal(role: Option<&str>) -> Option<&'static str> {
+    let role = role?;
+    (!super::is_iam_role_arn(role)).then_some(INVALID_ROLE_ARN_MESSAGE)
+}
+
+/// Whether the role `role` a call names is one its caller may not hand to S3 Metadata: a role
+/// of ANOTHER account.
+///
+/// "If you are specifying or changing the IAM role, you must also have iam:PassRole permission
+/// for the role" (each of these operations' own documentation): passing a role is a permission
+/// ON THAT ROLE, which only the account that owns the role can grant, so a call naming a role of
+/// another account is one its caller is not permitted to make — an AUTHORIZATION failure
+/// ([`super::ACCESS_DENIED_CODE`], HTTP 403), answered before the configuration the call would
+/// act on is resolved, because who may make a call is settled before what the call acts on.
+///
+/// This emulator serves ONE account ([`::engine::emulator_account_id`]), so a role ARN whose
+/// account field names any other names a role no caller here holds. A value that is not written
+/// as a role ARN at all names no role to pass and is answered about its FORM
+/// ([`role_form_refusal`], which runs first).
+#[must_use]
+pub fn names_another_accounts_role(role: Option<&str>) -> bool {
+    role.filter(|role| super::is_iam_role_arn(role))
+        .and_then(::service_common::arn::parse)
+        .is_some_and(|arn| arn.account != ::engine::emulator_account_id())
+}
+
 /// Why a call that leaves the annotation table in `configuration_state` with `role_in_effect`
 /// as the role behind it cannot be carried out, or `None` when it can.
 ///

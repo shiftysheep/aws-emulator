@@ -8,14 +8,14 @@
 //!
 //! The rule under test: an id that addresses one of this service's data quality runs carries
 //! the spelling every run id it MINTS carries (`dqrun-`), so a `RunId` without that prefix names
-//! no run that could ever exist and the single-run operations refuse it as a malformed request —
-//! their modelled `InvalidInputException`, stating the grammar and echoing nothing of the
-//! request — before anything is read. An id that DOES carry it is an ADDRESS: resolved against
-//! the store, with the absence reported where it is found, as `EntityNotFoundException` naming
-//! the account and the requested id. The BATCH read resolves every id it is handed as an
-//! address and reports the ones it holds nothing for in `RunsNotFound`, which is the member the
-//! model gives it for exactly that. A value the member's `@pattern` does NOT admit is no value
-//! at all and is refused before either question is asked, by the request-validation layer for a
+//! no run that could ever exist and EVERY read that takes one refuses it as a malformed request
+//! — the operation's own modelled `InvalidInputException`, before anything is read. An id that
+//! DOES carry it is an ADDRESS: resolved against the store, with the absence reported where it
+//! is found, as `EntityNotFoundException` naming the account and the requested id for a read of
+//! ONE run, and in the batch read's `RunsNotFound` member for one of a list. How the refusal is
+//! WORDED belongs to the operation: a read that addresses one run states the grammar, where the
+//! BATCH states the class alone. A value the member's `@pattern` does NOT admit is no value at
+//! all and is refused before either question is asked, by the request-validation layer for a
 //! single read and in the batch's own modelled input error, each stating the clause that fired.
 //! The id a start mints carries the spelling, so a run this service created is served by the
 //! same reads.
@@ -280,31 +280,72 @@ async fn an_unminted_id_of_the_minted_spelling_is_the_entity_miss_for_every_sing
     }
 }
 
-/// The BATCH read resolves every id it is handed as an ADDRESS — the model gives it a
-/// `RunsNotFound` member for exactly that — so an id of any spelling the member admits is
-/// reported there rather than refusing the request.
+/// The BATCH read holds every element of `RunIds` to the SAME grammar the single-run reads hold
+/// a `RunId` to: an id without the spelling every minted id carries addresses no run that could
+/// ever exist, so it is the operation's modelled `InvalidInputException` and NOT an absence
+/// reported in `RunsNotFound` — a caller validating user-supplied ids has to be able to tell
+/// "this can never be a run id" from "that run is not in this account". What the batch SAYS is
+/// its own: the class alone, where a single-run read states the grammar.
+///
+/// The rows are each way a value departs from the minted spelling, and where the offending id
+/// sits in the list.
 #[tokio::test]
-async fn an_unminted_id_is_reported_as_an_absence_by_the_batch_read() {
+async fn an_id_outside_the_grammar_is_a_malformed_request_for_the_batch_read() {
     let router = emulator_with_s3();
+    let admitted = well_formed_id(MINTED_TOKEN_WIDTH);
 
     for (case, run_id) in ids_outside_the_grammar() {
-        let body = ok(
-            &router,
-            "BatchGetDataQualityRulesetEvaluationRun",
-            &json!({ "RunIds": [&run_id] }),
-        )
-        .await;
-        assert_eq!(
-            string_list(&body, "RunsNotFound"),
-            vec![run_id.clone()],
-            "case {case}: the batch reports the absence of {run_id:?}, got {body}"
-        );
-        assert_eq!(
-            body["Runs"].as_array().map(Vec::len),
-            Some(0),
-            "case {case}: no run is stored under {run_id:?}, got {body}"
-        );
+        let lists: Vec<(&str, Vec<String>)> = vec![
+            ("alone", vec![run_id.clone()]),
+            ("first", vec![run_id.clone(), admitted.clone()]),
+            ("last", vec![admitted.clone(), run_id.clone()]),
+            (
+                "between two admitted ids",
+                vec![admitted.clone(), run_id.clone(), admitted.clone()],
+            ),
+        ];
+        for (position, requested) in lists {
+            let (status, body) = call(
+                &router,
+                "BatchGetDataQualityRulesetEvaluationRun",
+                &json!({ "RunIds": &requested }),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case}/{position}: expected 400 for {requested:?}, got {status} with {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("InvalidInputException"),
+                "case {case}/{position}: expected InvalidInputException, got {} in {body}",
+                error_code(&body)
+            );
+            assert!(
+                body.get("Message").is_none() && body.get("message").is_none(),
+                "case {case}/{position}: the batch states the class alone, got {body}"
+            );
+        }
     }
+
+    // The contrast the rule rests on: an id CARRYING the minted spelling that nothing was
+    // minted under is the absence the batch reports, in the member the model gives it for
+    // exactly that.
+    let served = ok(
+        &router,
+        "BatchGetDataQualityRulesetEvaluationRun",
+        &json!({ "RunIds": [&admitted] }),
+    )
+    .await;
+    assert_eq!(
+        string_list(&served, "RunsNotFound"),
+        vec![admitted.clone()],
+        "case an admitted id nothing minted: the batch reports the absence, got {served}"
+    );
+    assert_eq!(
+        served["Runs"].as_array().map(Vec::len),
+        Some(0),
+        "case an admitted id nothing minted: no run is stored under it, got {served}"
+    );
 }
 
 /// A value outside the `@pattern` its own member declares is no address at all, so it is

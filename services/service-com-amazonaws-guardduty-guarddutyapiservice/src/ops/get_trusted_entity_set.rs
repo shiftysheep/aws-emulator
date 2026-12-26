@@ -10,10 +10,10 @@
 //! detector — is refused with the family's own
 //! absence wording under the not-found class
 //! ([`crate::state::entity_set_not_found`]), never a hollow 200. A set whose
-//! `DeleteTrustedEntitySet` has been accepted is still REPORTED, carrying the
-//! deletion's own status (`DELETE_PENDING`, then the terminal `DELETED` the clock
-//! owes it), because deleting an entity set is asynchronous and this read is how a
-//! caller follows it.
+//! `DeleteTrustedEntitySet` has been ACCEPTED is that same absence: the delete takes
+//! the set out of the detector's holdings, so this read reports it missing exactly as
+//! the update and a second delete do, and no operation addressing that id answers for
+//! it again.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -204,15 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // due at its own instant whether or not anybody called, so this shows no
         // caller a store a later reader would not have seen.
         detector.settle_trusted_entity_sets(now);
-        // An id the detector holds no record for is one absence however it came to
-        // name no set: a value no create minted and one minted under another
-        // detector. A set whose delete has been ACCEPTED is not that absence — its
-        // record is retained to be reported, and reporting the deletion's own status
-        // is what lets a caller follow an asynchronous delete through to its terminal
-        // one.
+        // An id the detector holds no LIVE record for is one absence however it came
+        // to name no set: a value no create minted, one minted under another detector,
+        // and one whose delete has been ACCEPTED — that delete took the set out of the
+        // detector's holdings, so this read answers for it exactly as the update and a
+        // second delete do ([`crate::state::EntitySetRecord::is_deleting`]).
         let Some(set) = detector
             .trusted_entity_sets
             .get(&input.trusted_entity_set_id)
+            .filter(|set| !set.is_deleting())
         else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names

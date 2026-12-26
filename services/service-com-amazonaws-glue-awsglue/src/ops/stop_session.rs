@@ -194,65 +194,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the id together are the whole address this stop resolves.
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        let Some(entry) = store.session_mut(&region, &input.id) else {
-            // NOTHING HELD UNDER THE ID: there is no runtime to take down, and the operation
-            // models no entity-miss failure to report one with, so the stop is served and
-            // writes nothing — the id names no session, which is the state a stop asks for.
-            ::tracing::debug!(
-                operation = "StopSession",
-                region = %region,
-                session = %input.id,
-                "a Glue interactive session id this endpoint holds nothing under needs no stop"
-            );
-            return Ok(StopSessionOutput { id: Some(input.id) });
-        };
-        // The only write made before the stop is judged is the one the clock had already
-        // made due: a session whose provisioning was due to finish has finished it whether
-        // or not anybody called, and that is the status this stop is allowed or refused on.
-        entry.settle_if_due(now);
+        let stopped = {
+            let mut store = state.lock();
+            let Some(entry) = store.session_mut(&region, &input.id) else {
+                // NOTHING HELD UNDER THE ID: there is no runtime to take down, and the operation
+                // models no entity-miss failure to report one with, so the stop is served and
+                // writes nothing — the id names no session, which is the state a stop asks for.
+                ::tracing::debug!(
+                    operation = "StopSession",
+                    region = %region,
+                    session = %input.id,
+                    "a Glue interactive session id this endpoint holds nothing under needs no stop"
+                );
+                return Ok(StopSessionOutput { id: Some(input.id) });
+            };
+            // The only write made before the stop is judged is the one the clock had already
+            // made due: a session whose provisioning was due to finish has finished it whether
+            // or not anybody called, and that is the status this stop is allowed or refused on.
+            entry.settle_if_due(now);
 
-        // Three cases, each decided by what the session's status says about its environment.
-        let status = entry.status.clone();
-        if status == crate::state::SESSION_STATUS_READY {
-            // UP: "the period in which a remote Spark runtime environment is running". The
-            // environment starts coming down, so the session reports it being taken down
-            // until the instant the clock owes it the status it comes to rest in, and the
-            // statements it was still running are cancelled with it.
-            entry.stop(now);
-            ::tracing::info!(
-                operation = "StopSession",
-                region = %region,
-                session = %input.id,
-                "began stopping a Glue interactive session"
+            // Three cases, each decided by what the session's status says about its environment.
+            let status = entry.status.clone();
+            if status == crate::state::SESSION_STATUS_READY {
+                // UP: "the period in which a remote Spark runtime environment is running". The
+                // environment starts coming down, so the session reports it being taken down
+                // until the instant the clock owes it the status it comes to rest in, and the
+                // statements it was still running are cancelled with it.
+                entry.stop(now);
+                ::tracing::info!(
+                    operation = "StopSession",
+                    region = %region,
+                    session = %input.id,
+                    "began stopping a Glue interactive session"
+                );
+                true
+            } else if status == crate::state::SESSION_STATUS_STOPPING
+                || crate::state::session_has_ended(&status)
+            {
+                // ALREADY COMING DOWN, OR ALREADY DOWN: nothing further for a stop to begin, so
+                // the call is served and changes nothing — stopping one session twice is a no-op
+                // rather than a refusal or a second tear-down. `DeleteSession` refuses a session
+                // being taken down because it would remove a record the service is still moving;
+                // a stop of one asks for exactly what is already under way.
+                ::tracing::debug!(
+                    operation = "StopSession",
+                    region = %region,
+                    session = %input.id,
+                    status = %status,
+                    "a Glue interactive session that is already coming down needs no further stop"
+                );
+                false
+            } else {
+                // STILL BEING BROUGHT UP: every remaining status is one the service is itself
+                // still provisioning the environment in, which leaves nothing settled for a stop
+                // to take down, so it is refused in the state it is in and the record is left as
+                // it is — the same reading `DeleteSession` takes of a session that has not
+                // settled.
+                return Err(StopSessionErrorModeled::IllegalSessionStateException(
+                    IllegalSessionStateException {
+                        message: Some(crate::state::messages::session_in_illegal_state(&status)),
+                    },
+                )
+                .into());
+            }
+        };
+
+        // The status the tear-down is owed is the clock's, and the network interfaces this
+        // session holds in its connections' subnets are released once it has reached it
+        // ([`crate::state::vpc_interfaces`]) — so the pump that materialises both is started
+        // here rather than waiting for the next reader.
+        if stopped {
+            crate::state::drive_clock(
+                ctx.callback(),
+                &state,
+                crate::state::ec2_inventory(&*self.engine).as_ref(),
             );
-        } else if status == crate::state::SESSION_STATUS_STOPPING
-            || crate::state::session_has_ended(&status)
-        {
-            // ALREADY COMING DOWN, OR ALREADY DOWN: nothing further for a stop to begin, so
-            // the call is served and changes nothing — stopping one session twice is a no-op
-            // rather than a refusal or a second tear-down. `DeleteSession` refuses a session
-            // being taken down because it would remove a record the service is still moving;
-            // a stop of one asks for exactly what is already under way.
-            ::tracing::debug!(
-                operation = "StopSession",
-                region = %region,
-                session = %input.id,
-                status = %status,
-                "a Glue interactive session that is already coming down needs no further stop"
-            );
-        } else {
-            // STILL BEING BROUGHT UP: every remaining status is one the service is itself
-            // still provisioning the environment in, which leaves nothing settled for a stop
-            // to take down, so it is refused in the state it is in and the record is left as
-            // it is — the same reading `DeleteSession` takes of a session that has not
-            // settled.
-            return Err(StopSessionErrorModeled::IllegalSessionStateException(
-                IllegalSessionStateException {
-                    message: Some(crate::state::messages::session_in_illegal_state(&status)),
-                },
-            )
-            .into());
         }
 
         // "Returns the Id of the stopped session": the id the stop was addressed by, which

@@ -8,7 +8,10 @@
 //! hosted zone holding a `CNAME` whose canonical name it does not hold answers the alias alone,
 //! and the resolver "returns the CNAME and then resolves the name it points at" — and a canonical
 //! name that is an ENDPOINT this emulator published for a resource's data plane resolves to the
-//! addresses that endpoint is reached at. Inside a VPC holding an AVAILABLE interface VPC endpoint
+//! addresses that endpoint is reached at FROM INSIDE THAT VPC — a globally routable address for an
+//! endpoint this emulator serves on the loopback interface the core binds its listeners on, never a
+//! loopback address, which in any VPC is the querying client's own machine. Inside a VPC holding an
+//! AVAILABLE interface VPC endpoint
 //! created with private DNS to the service answering at that endpoint, those addresses are the
 //! endpoint network interfaces' own: "the private hosted zone contains a record set for the
 //! default public DNS name for the service for the Region"
@@ -470,10 +473,13 @@ async fn a_record_pointed_at_a_published_endpoint_resolves_inside_the_vpc() {
     private_zone(&emulator, &network, &published, &announced).await;
     create_probe_function(&emulator, "published-endpoint-probe", &network).await;
 
-    // The loopback interface is where the core binds every listener it opens, so that is the
-    // address a published endpoint of this emulator is served at — and it lies OUTSIDE the VPC's
-    // own range, which is what makes the privatised answer below a different answer.
-    let served = vec!["127.0.0.1".to_string()];
+    // The loopback interface is where the core binds every listener it opens, and from inside a
+    // VPC that interface is reached at the globally routable address this emulator's own
+    // endpoints stand at there — never at a loopback address, which in any VPC is the querying
+    // client's own machine. It lies OUTSIDE the VPC's own range, which is what makes the
+    // privatised answer below a different answer.
+    let served =
+        vec![::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string()];
     let rows: &[Row] = &[
         Row {
             case: "the caller's record pointed at the published regional endpoint",

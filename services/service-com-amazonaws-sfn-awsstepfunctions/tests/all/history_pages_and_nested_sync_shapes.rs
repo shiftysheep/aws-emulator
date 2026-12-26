@@ -23,9 +23,9 @@
 //! 3. a run-a-job task whose STARTING call the invoked service refused records the
 //!    task's own failure, because nothing was submitted and the refusal is what the
 //!    task ended as;
-//! 4. the cause a failed job's task reports is the invoked service's report of the job
-//!    with the job's own INPUT redacted, while every member that says what the job
-//!    ended as is kept.
+//! 4. the cause a failed job's task reports is the invoked service's report of the job,
+//!    carrying the document the job was handed beside every member that says what the
+//!    job ended as.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`) is the one
 //! `state_machine_lifecycle` builds; `tests/all/main.rs` picks this file up, so each is
@@ -376,13 +376,13 @@ async fn a_nested_execution_task_reports_the_child_in_the_integrations_conventio
 }
 
 /// A nested-execution task whose child FAILED fails with the child's own report as its
-/// cause, with the child's input redacted from it and every member that says what the
-/// child ended as kept.
+/// cause: the report carries the document the child was handed beside the detail that says
+/// it was included, and every member that says what the child ended as.
 ///
-/// The rows are the two revisions of the pattern again: the redaction is the pattern's,
-/// not the revision's.
+/// The rows are the two revisions of the pattern again: the report is the pattern's, not
+/// the revision's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_childs_cause_redacts_its_input_and_keeps_what_it_ended_as() {
+async fn a_failed_childs_cause_carries_its_input_and_what_it_ended_as() {
     let rows: [(&str, &str); 2] = [
         (
             "the first revision of the pattern",
@@ -397,11 +397,11 @@ async fn a_failed_childs_cause_redacts_its_input_and_keeps_what_it_ended_as() {
     let emulator = Emulator::new();
     let child = create_machine(&emulator, "sync-failure-child", CHILD_FAILS).await;
     for (index, (case, resource)) in rows.into_iter().enumerate() {
-        // The child's input carries a marker: it must not travel into the parent's
-        // history through the cause.
-        let marker = format!("marker-{index}-not-for-the-cause");
-        let definition =
-            parent_definition(resource, &child, json!({ "secret": marker.clone() }));
+        // The child's input carries a marker, so what the cause reports as the child's
+        // Input is the document that child was really handed.
+        let marker = format!("marker-{index}-handed-to-the-child");
+        let handed = json!({ "secret": marker.clone() });
+        let definition = parent_definition(resource, &child, handed.clone());
         let parent = create_machine(&emulator, &format!("sync-failed-{index}"), &definition).await;
         let started = emulator
             .ok(
@@ -429,16 +429,22 @@ async fn a_failed_childs_cause_redacts_its_input_and_keeps_what_it_ended_as() {
                 .and_then(Value::as_str)
                 .unwrap_or_else(|| panic!("case {case:?}: expected the failure's cause")),
         );
-        for redacted in ["Input", "InputDetails"] {
-            assert_eq!(
-                cause.get(redacted),
-                None,
-                "case {case:?}: the cause must not carry {redacted:?}, got {cause}"
-            );
-        }
-        assert!(
-            !cause.to_string().contains(&marker),
-            "case {case:?}: the child's input must not travel into the cause, got {cause}"
+        // The child's own input, as the JSON text the report answered it with — a cause is
+        // itself a string, so the documents inside it stay text whichever revision the
+        // `Resource` asked for — beside the detail that says the data was included.
+        let reported = cause
+            .get("Input")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the child's Input, got {cause}"));
+        let parsed = document(reported);
+        assert_eq!(
+            parsed, handed,
+            "case {case:?}: expected the document the child was handed, got {parsed}"
+        );
+        assert_eq!(
+            cause.get("InputDetails"),
+            Some(&json!({ "Included": true })),
+            "case {case:?}: expected InputDetails to report the data as included, got {cause}"
         );
         for kept in [
             "ExecutionArn",

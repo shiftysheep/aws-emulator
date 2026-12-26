@@ -53,6 +53,49 @@ const MANAGED_TARGET_GROUP_PROTOCOL_VERSION: &str = "HTTP1";
 /// address", which is how a workload on an address of its own network is registered.
 const MANAGED_TARGET_TYPE: &str = "ip";
 
+/// What a managing service asks this seam for: the TARGET GROUP one workload's traffic is
+/// forwarded to.
+#[derive(Debug, Clone)]
+pub struct ServiceManagedTargetGroupSpec {
+    /// The `Name` the group is held under. The managing service derives it from the resource
+    /// it manages the routing FOR, so two of them never collide.
+    pub name: String,
+    /// The Region the group is created in.
+    pub region: String,
+    /// The port the workload receives traffic on, which is the group's own port.
+    pub port: i32,
+    /// The `Protocol` the group speaks, from the modelled `ProtocolEnum`, and `None` to
+    /// leave it at [`MANAGED_TARGET_GROUP_PROTOCOL`].
+    pub protocol: Option<String>,
+    /// Its `TargetType`, from the modelled `TargetTypeEnum`, and `None` to leave it at
+    /// [`MANAGED_TARGET_TYPE`].
+    pub target_type: Option<String>,
+    /// The VPC the workload runs in, and `None` where the managing service could not resolve
+    /// one — the target group then reports no `VpcId`, exactly as one created for a workload
+    /// in no resolvable network does.
+    pub vpc_id: Option<String>,
+    /// The path the group's health check asks for, and `None` to leave it at the default
+    /// every member of a managed group's health check carries
+    /// ([`TargetGroupRecord::settle_health_check_http_members`]).
+    pub health_check_path: Option<String>,
+}
+
+/// What a managing service asks this seam for: ONE host-based rule on a listener of a load
+/// balancer it routes a workload over.
+#[derive(Debug, Clone)]
+pub struct ServiceManagedHostRuleSpec {
+    /// The listener the rule is added to, as this service minted its ARN.
+    pub listener_arn: String,
+    /// The host a request for this workload carries, which is what the rule matches on.
+    pub host: String,
+    /// The target group the rule hands every request it matches to, as this seam minted its
+    /// ARN ([`provision_service_managed_target_group`]).
+    pub target_group_arn: String,
+    /// The certificate the listener is to present for that host, as AWS Certificate Manager
+    /// minted its ARN, and `None` for a managing service that holds none.
+    pub certificate_arn: Option<String>,
+}
+
 /// What a managing service asks this seam for: the routing of ONE workload on a load balancer
 /// it manages.
 #[derive(Debug, Clone)]
@@ -101,52 +144,108 @@ pub fn provision_service_managed_listener_rule<
     now: SystemTime,
 ) -> Option<ServiceManagedListenerRule> {
     let state = super::service_state(engine)?;
-    let mut guard = state.lock();
-    let load_balancer_arn = guard
-        .listeners
-        .get(&spec.listener_arn)
-        .map(|listener| listener.load_balancer_arn.clone())?;
-
-    // The target group this name already stands for, if any: the managing service asked for
-    // routing it has already been given.
-    if let Some(arn) = guard.name_to_tg_arn.get(&spec.target_group_name).cloned() {
-        let rule_arn = guard.listeners.get(&spec.listener_arn).and_then(|listener| {
-            listener
-                .rules
-                .iter()
-                .find(|rule| forwards_to(rule, &arn))
-                .map(|rule| rule.arn.clone())
-        })?;
-        return Some(ServiceManagedListenerRule {
-            rule_arn,
-            target_group_arn: arn,
-        });
-    }
-    // The store's own bounds, enforced before anything is stored, exactly as the create and
-    // `CreateRule` enforce them: past either, this account holds no further resource of that
-    // kind, whoever asked for one.
-    if guard.target_groups.len() >= TARGET_GROUP_QUOTA
-        || guard.rule_count_of_load_balancer(&load_balancer_arn) >= RULES_PER_LOAD_BALANCER
     {
+        let guard = state.lock();
+        // The target group this name already stands for, if any: the managing service asked
+        // for routing it has already been given.
+        if let Some(arn) = guard.name_to_tg_arn.get(&spec.target_group_name).cloned() {
+            let rule_arn = guard.listeners.get(&spec.listener_arn).and_then(|listener| {
+                listener
+                    .rules
+                    .iter()
+                    .find(|rule| forwards_to(rule, &arn))
+                    .map(|rule| rule.arn.clone())
+            })?;
+            return Some(ServiceManagedListenerRule {
+                rule_arn,
+                target_group_arn: arn,
+            });
+        }
+    }
+    let target_group_arn = provision_service_managed_target_group(
+        engine,
+        &ServiceManagedTargetGroupSpec {
+            name: spec.target_group_name.clone(),
+            region: spec.region.clone(),
+            port: spec.target_port,
+            protocol: None,
+            target_type: None,
+            vpc_id: spec.vpc_id.clone(),
+            health_check_path: None,
+        },
+    )?;
+    let rule_arn = provision_service_managed_host_rule(
+        engine,
+        &ServiceManagedHostRuleSpec {
+            listener_arn: spec.listener_arn.clone(),
+            host: spec.host.clone(),
+            target_group_arn: target_group_arn.clone(),
+            certificate_arn: spec.certificate_arn.clone(),
+        },
+        now,
+    );
+    let Some(rule_arn) = rule_arn else {
+        // The rule the target group was created FOR could not be held, so the group routes
+        // nothing: it goes back rather than being left in the account with no rule naming it.
+        release_service_managed_target_group(engine, &target_group_arn);
+        return None;
+    };
+    Some(ServiceManagedListenerRule {
+        rule_arn,
+        target_group_arn,
+    })
+}
+
+/// Create the target group `spec` asks for and answer its ARN — or `None` when this store
+/// could not take it (no Elastic Load Balancing is mounted, or it already holds its quota of
+/// target groups), in which case the managing service reports no target group rather than an
+/// ARN nothing resolves.
+///
+/// IDEMPOTENT over the name: a spec naming a group this store already holds answers with that
+/// group, exactly as `CreateTargetGroup` answers a repeat of itself.
+pub fn provision_service_managed_target_group<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    spec: &ServiceManagedTargetGroupSpec,
+) -> Option<String> {
+    let state = super::service_state(engine)?;
+    let mut guard = state.lock();
+    if let Some(arn) = guard.name_to_tg_arn.get(&spec.name) {
+        return Some(arn.clone());
+    }
+    // The store's own bound, enforced before anything is stored, exactly as the create
+    // enforces it: past it this account holds no further target group, whoever asked for one.
+    if guard.target_groups.len() >= TARGET_GROUP_QUOTA {
         return None;
     }
-
+    let protocol = spec
+        .protocol
+        .clone()
+        .unwrap_or_else(|| MANAGED_TARGET_GROUP_PROTOCOL.to_string());
     let target_group_id = guard.mint_id();
     let target_group_arn = ::emulator_server::emulator_arn(
         super::SERVICE_NAMESPACE,
         &spec.region,
-        &format!("targetgroup/{}/{target_group_id}", spec.target_group_name),
+        &format!("targetgroup/{}/{target_group_id}", spec.name),
     );
     let mut group = TargetGroupRecord {
         arn: target_group_arn.clone(),
-        name: spec.target_group_name.clone(),
-        protocol: Some(MANAGED_TARGET_GROUP_PROTOCOL.to_string()),
+        name: spec.name.clone(),
+        protocol: Some(protocol.clone()),
         protocol_version: Some(MANAGED_TARGET_GROUP_PROTOCOL_VERSION.to_string()),
-        port: Some(spec.target_port),
+        port: Some(spec.port),
         vpc_id: spec.vpc_id.clone(),
-        target_type: MANAGED_TARGET_TYPE.to_string(),
+        target_type: spec
+            .target_type
+            .clone()
+            .unwrap_or_else(|| MANAGED_TARGET_TYPE.to_string()),
         ip_address_type: Some(IPV4_ADDRESS_TYPE.to_string()),
-        health_check: managed_health_check(),
+        health_check: HealthCheckConfig {
+            protocol: Some(protocol),
+            path: spec.health_check_path.clone(),
+            ..managed_health_check()
+        },
         ..TargetGroupRecord::default()
     };
     // Every member a create fills in for a request that named none is filled in here too, so a
@@ -154,11 +253,46 @@ pub fn provision_service_managed_listener_rule<
     group.settle_health_check_http_members();
     guard
         .name_to_tg_arn
-        .insert(spec.target_group_name.clone(), target_group_arn.clone());
+        .insert(spec.name.clone(), target_group_arn.clone());
     guard
         .target_groups
         .insert(target_group_arn.clone(), group);
+    Some(target_group_arn)
+}
 
+/// Add the host-based rule `spec` asks for to its listener, present `spec`'s certificate on
+/// that listener, and answer the rule's ARN — or `None` when this store could not take it (no
+/// Elastic Load Balancing is mounted, the listener is gone, or its load balancer already holds
+/// its quota of rules).
+pub fn provision_service_managed_host_rule<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    spec: &ServiceManagedHostRuleSpec,
+    now: SystemTime,
+) -> Option<String> {
+    let state = super::service_state(engine)?;
+    let mut guard = state.lock();
+    let load_balancer_arn = guard
+        .listeners
+        .get(&spec.listener_arn)
+        .map(|listener| listener.load_balancer_arn.clone())?;
+    // The rule this host and this target group already stand for, if any: the managing service
+    // asked for routing it has already been given.
+    if let Some(held) = guard.listeners.get(&spec.listener_arn).and_then(|listener| {
+        listener
+            .rules
+            .iter()
+            .find(|rule| forwards_to(rule, &spec.target_group_arn) && matches_host(rule, &spec.host))
+            .map(|rule| rule.arn.clone())
+    }) {
+        return Some(held);
+    }
+    // The store's own bound, enforced before anything is stored, exactly as `CreateRule`
+    // enforces it: past it this load balancer holds no further rule, whoever asked for one.
+    if guard.rule_count_of_load_balancer(&load_balancer_arn) >= RULES_PER_LOAD_BALANCER {
+        return None;
+    }
     let rule_id = guard.mint_id();
     let listener = guard.listeners.get_mut(&spec.listener_arn)?;
     // "Rules are evaluated in priority order, from the lowest value to the highest value": each
@@ -170,11 +304,7 @@ pub fn provision_service_managed_listener_rule<
         arn: rule_arn.clone(),
         priority,
         conditions: vec![host_header_condition(&spec.host)],
-        actions: vec![Action {
-            r#type: FORWARD_ACTION.to_string(),
-            target_group_arn: Some(target_group_arn.clone()),
-            ..Action::default()
-        }],
+        actions: vec![forward_action(&spec.target_group_arn)],
         ..RuleRecord::default()
     });
     // The certificate the listener presents for that host sits in its certificate LIST, which
@@ -189,11 +319,8 @@ pub fn provision_service_managed_listener_rule<
     // A load balancer routes to every target group one of its rules forwards to, so the
     // association that target group reports follows this rule — and with it the start of its
     // health checks, exactly as `CreateRule` records it.
-    guard.associate_target_group(&target_group_arn, &load_balancer_arn, now);
-    Some(ServiceManagedListenerRule {
-        rule_arn,
-        target_group_arn,
-    })
+    guard.associate_target_group(&spec.target_group_arn, &load_balancer_arn, now);
+    Some(rule_arn)
 }
 
 /// Release the routing `rule_arn` and `target_group_arn` name, and take `certificate_arn` off
@@ -207,6 +334,20 @@ pub fn release_service_managed_listener_rule<
     engine: &Eng,
     rule_arn: &str,
     target_group_arn: &str,
+    certificate_arn: Option<&str>,
+) -> bool {
+    let released = release_service_managed_host_rule(engine, rule_arn, certificate_arn);
+    release_service_managed_target_group(engine, target_group_arn);
+    released
+}
+
+/// Take the rule `rule_arn` names off the listener holding it, with `certificate_arn` off that
+/// listener's certificate list, and answer whether this store held the rule.
+pub fn release_service_managed_host_rule<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    rule_arn: &str,
     certificate_arn: Option<&str>,
 ) -> bool {
     let Some(state) = super::service_state(engine) else {
@@ -229,10 +370,30 @@ pub fn release_service_managed_listener_rule<
         // something this release already performed ([`super::cascaded_releases`]).
         guard.cascaded_releases.record(rule_arn);
     }
-    if let Some(group) = guard.target_groups.remove(target_group_arn) {
-        guard.name_to_tg_arn.remove(&group.name);
-    }
     released
+}
+
+/// Release the target group `target_group_arn` names, and answer whether this store held it.
+///
+/// Called once nothing forwards to it any more — the rule or the listener naming it having
+/// been released first — so no reader is left with an action naming a group that is gone.
+pub fn release_service_managed_target_group<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    target_group_arn: &str,
+) -> bool {
+    let Some(state) = super::service_state(engine) else {
+        return false;
+    };
+    let mut guard = state.lock();
+    match guard.target_groups.remove(target_group_arn) {
+        Some(group) => {
+            guard.name_to_tg_arn.remove(&group.name);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Whether `rule` hands the requests it matches to the target group `target_group_arn`.
@@ -240,6 +401,26 @@ fn forwards_to(rule: &RuleRecord, target_group_arn: &str) -> bool {
     rule.actions
         .iter()
         .any(|action| action.target_group_arn.as_deref() == Some(target_group_arn))
+}
+
+/// Whether `rule` matches on the host `host`.
+fn matches_host(rule: &RuleRecord, host: &str) -> bool {
+    rule.conditions.iter().any(|condition| {
+        condition
+            .values
+            .as_ref()
+            .is_some_and(|values| values.iter().any(|value| value == host))
+    })
+}
+
+/// The action a managed rule or a managed listener's default hands every request it matches
+/// to: the workload's own target group.
+pub(super) fn forward_action(target_group_arn: &str) -> Action {
+    Action {
+        r#type: FORWARD_ACTION.to_string(),
+        target_group_arn: Some(target_group_arn.to_string()),
+        ..Action::default()
+    }
 }
 
 /// The one condition such a rule matches on: the host the workload is reached at, under both

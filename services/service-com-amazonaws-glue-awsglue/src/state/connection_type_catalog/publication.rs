@@ -93,16 +93,12 @@ pub fn catalog_entry_description(display_name: &str) -> String {
 /// service maintains and therefore documents — which is what `self_published` says, read off
 /// the vendor id of that type's own catalog row — and publishes none for a connector the
 /// source's own vendor publishes and documents. It is fixed per type with no request- or
-/// state-derived part, so it is composed from the recorded page and anchor and not from the
-/// address this emulator is served on: the PAGE a type's documentation lives on where the
-/// catalog records one of its own for it ([`CONNECTION_TYPE_DOCUMENTATION_PAGES`]), and
-/// otherwise the section of the connection-properties page named for the type, which is the
-/// type's own name in lower case.
+/// state-derived part, so it is composed from the recorded page and anchor: the section of the
+/// connection-properties page named for the type, which is the type's own name in lower case.
 ///
-/// It is published as an ABSOLUTE address ([`DOCUMENTATION_ORIGIN`]), as every URL member of a
-/// read is: `ConnectionTypeBrief$DocumentationUrl` is a `UrlString` a client dereferences, and
-/// a path alone resolves against whatever origin the client happens to hold, which is not where
-/// the documentation is published.
+/// It is published as the PATH of that page and carries no host, as the recorded listing
+/// publishes it: a client resolves it against the origin it was served from rather than against
+/// a host this service does not answer on.
 #[must_use]
 pub fn connection_type_documentation_url(
     connection_type: &str,
@@ -111,55 +107,45 @@ pub fn connection_type_documentation_url(
     if !self_published {
         return None;
     }
-    if let Some(page) = CONNECTION_TYPE_DOCUMENTATION_PAGES
-        .iter()
-        .find_map(|(declared, page)| (*declared == connection_type).then_some(*page))
-    {
-        return Some(format!("{DOCUMENTATION_ORIGIN}{page}"));
-    }
-    Some(connection_properties_section_url(connection_type))
+    Some(connection_properties_section_path(connection_type))
 }
 
 /// The section of the service's own connection-properties documentation that describes what a
-/// connection of `connection_type` is configured with: the page the catalog documents the
-/// configuration of every type on, and the section of it named for the type, which is the
-/// type's own name in lower case.
+/// connection of `connection_type` is configured with, as the PATH of that page: the page the
+/// catalog documents the configuration of every type on, and the section of it named for the
+/// type, which is the type's own name in lower case.
 ///
 /// The one place that composition lives, so the address a LISTING publishes for the type
 /// ([`connection_type_documentation_url`]) and the address a PROPERTY of that type is
-/// documented at (`crate::state::PropertySpec::documented`) cannot name different pages.
+/// documented at ([`connection_properties_section_url`]) cannot name different pages.
 #[must_use]
-pub fn connection_properties_section_url(connection_type: &str) -> String {
+pub fn connection_properties_section_path(connection_type: &str) -> String {
     format!(
-        "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+        "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
         connection_type.to_ascii_lowercase()
     )
 }
 
-/// The origin this service's own documentation is published on, which every published
-/// documentation address is absolute against ([`connection_type_documentation_url`]). The pages
-/// recorded beside it are the paths ON this origin, so one row states the page and this states
+/// That same section as an ABSOLUTE address on the origin the documentation is served from,
+/// which is the form a PROPERTY descriptor of the connection-type document publishes its page
+/// in (`crate::state::PropertySpec::documented`).
+#[must_use]
+pub fn connection_properties_section_url(connection_type: &str) -> String {
+    format!(
+        "{DOCUMENTATION_ORIGIN}{}",
+        connection_properties_section_path(connection_type)
+    )
+}
+
+/// The origin this service's own documentation is published on, which the address a property
+/// descriptor names its page by is absolute against ([`connection_properties_section_url`]). The
+/// page recorded beside it is the path ON this origin, so one states the page and this states
 /// where the pages are served from.
 pub const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
 
 /// The page [`connection_type_documentation_url`] names a section of, as a path on
 /// [`DOCUMENTATION_ORIGIN`].
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
-
-/// The connection types whose documentation the catalog publishes a PAGE of its own for,
-/// rather than a section of the connection-properties page.
-///
-/// RECORDED catalog data, keyed by the type: a type's documentation address is published per
-/// type, so a type the catalog documents on a page of its own carries that page here. Source:
-/// the recorded `ListConnectionTypes` page, whose brief for `BIGQUERY` names the page that
-/// describes connecting to that source.
-///
-/// INCOMPLETE for the same reason [`CONNECTION_TYPE_DESCRIPTIONS`] is: a type the corpus does
-/// not disclose a page for is published under the section of the connection-properties page
-/// named for it, and a row belongs here once a listing shows that type published under a page
-/// of its own.
-pub const CONNECTION_TYPE_DOCUMENTATION_PAGES: &[(&str, &str)] =
-    &[("BIGQUERY", "/glue/latest/dg/connecting-to-data-bigquery.html")];
 
 /// The published description of each connection type the catalog holds one for: the type,
 /// then the vendor's own account of the product, as the service publishes it.
@@ -183,6 +169,12 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
         "ADOBEANALYTICS",
         "Adobe Analytics is a business intelligence solution for combining and analyzing data \
          from any digital point in the customer journey.",
+    ),
+    ("ADYEN", "Connects to the Adyen payment platform."),
+    (
+        "AIRSHIP",
+        "Airship REST API (v3) connector for audience and messaging configuration objects: \
+         lists, segments, named users, schedules, and channels.",
     ),
     (
         "ASANA",
@@ -245,15 +237,37 @@ pub fn publishes_own_listing_entry(connection_type: &str) -> bool {
 pub const CONNECTION_TYPES_PUBLISHED_UNDER_ANOTHER_TYPE: &[(&str, &str)] =
     &[("BLACKBAUDRAISEREDGENXT", "BLACKBAUD")];
 
+/// Whether the catalog publishes `connection_type` by the PROTOCOL its connector speaks —
+/// filed under the protocol's own category token ([`CATEGORY_REST`](super::CATEGORY_REST)) —
+/// rather than under a vendor id of its own.
+///
+/// It is read off the type's own catalog row, because the categories a type is filed under are
+/// what the catalog publishes about it ([`ConnectionTypeEntry`](super::ConnectionTypeEntry)).
+/// Such a type publishes no vendor id and no page of this service's own documentation, and the
+/// catalog publishes a logo asset of its own for it ([`has_own_logo_asset`]).
+#[must_use]
+pub fn is_published_by_protocol(connection_type: &str) -> bool {
+    super::connection_type_entry(connection_type)
+        .is_some_and(|entry| entry.categories.contains(&super::CATEGORY_REST))
+}
+
 /// Whether the catalog publishes a logo asset OF ITS OWN for `connection_type`, as against
 /// the shared default one every other type resolves to
 /// ([`connection_type_logo_asset`](super::connection_type_logo_asset)).
+///
+/// A connector the catalog publishes by the protocol its connector speaks
+/// ([`is_published_by_protocol`]) carries an asset of its own: those connectors are published
+/// one per provider, each with the asset named for the type it belongs to. Every other type
+/// carries one only where the catalog is recorded as publishing it
+/// ([`CONNECTION_TYPES_WITH_THEIR_OWN_LOGO`]).
 #[must_use]
 pub fn has_own_logo_asset(connection_type: &str) -> bool {
     CONNECTION_TYPES_WITH_THEIR_OWN_LOGO.contains(&connection_type)
+        || is_published_by_protocol(connection_type)
 }
 
-/// The connection types the catalog publishes a logo asset of their own for.
+/// The connection types the catalog publishes a logo asset of their own for, BEYOND the
+/// connectors it files under the protocol token ([`has_own_logo_asset`]).
 ///
 /// RECORDED catalog data: which types have a logo of their own and which share the default
 /// one is published per type, so it is recorded here rather than assumed of every type.
@@ -266,6 +280,13 @@ pub fn has_own_logo_asset(connection_type: &str) -> bool {
 /// not cover is published under the shared default asset, which is the answer for a type that
 /// has no logo of its own; a row belongs here once a listing shows that type resolving to an
 /// asset of its own.
+///
+/// Which listing: the `glue-catalog-list-connection-types` one, the newer of the two recorded
+/// pages, is what the publication of a connector filed under the protocol token follows — it
+/// resolves such a connector to the asset named for the type, where the older
+/// `glue-connection-type-catalog` page resolves the same connectors to the shared default asset.
+/// The two pages disagree about this class of connector, so a reading of the older one alone is
+/// not a reason to publish one shared asset for all of them again.
 pub const CONNECTION_TYPES_WITH_THEIR_OWN_LOGO: &[&str] = &["AZURECOSMOS", "AZURESQL", "BIGQUERY"];
 
 /// One row per connection type the service serves, in the order the catalog declares them

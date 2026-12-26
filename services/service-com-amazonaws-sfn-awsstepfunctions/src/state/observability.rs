@@ -1323,7 +1323,9 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             let events = delivered_messages(
                 execution,
                 level,
-                configuration.include_execution_data,
+                super::logged_execution_data::logged_execution_data(
+                    machine.logging_configuration.as_ref(),
+                ),
                 execution.delivered_events,
             );
             (!events.is_empty()).then(|| Delivery {

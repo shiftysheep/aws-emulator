@@ -123,10 +123,23 @@ pub fn lambda_target_id_shape_message(target_id: &str) -> String {
 /// that environment. The ONE gate both listers go through, so they cannot word
 /// one request two ways.
 pub fn instance_type_filter_refusal(deployment: &Deployment) -> Option<String> {
-    if !deployment_targets_are_hosts(&deployment.compute_platform) {
-        return Some(instance_type_filter_unsupported(&deployment.compute_platform));
+    instance_type_filter_refusal_for(&deployment.compute_platform, deployment.is_blue_green())
+}
+
+/// [`instance_type_filter_refusal`] over the two properties of the deployment it
+/// reads — the compute platform its targets run on and whether it deploys by the
+/// blue/green style — so the rule can be asked of a platform and a style
+/// directly, over the model's whole `ComputePlatform` catalogue, without a
+/// deployment record to carry them.
+#[must_use]
+pub fn instance_type_filter_refusal_for(
+    compute_platform: &str,
+    is_blue_green: bool,
+) -> Option<String> {
+    if !deployment_targets_are_hosts(compute_platform) {
+        return Some(instance_type_filter_unsupported(compute_platform));
     }
-    (!deployment.is_blue_green()).then(|| INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT.to_string())
+    (!is_blue_green).then(|| INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT.to_string())
 }
 
 /// `InvalidDeploymentInstanceTypeException` (HTTP 400): the sentence a filter on
@@ -594,6 +607,82 @@ pub fn deployment_target_arn(
                 ));
             }
             on_premises_instance_arn(state, target_id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Which sentence a request that selects a deployment's targets by the
+    //! ENVIRONMENT they belong to is refused with, over the model's whole
+    //! `ComputePlatform` catalogue and both deployment styles — the gate both
+    //! listers go through. The same rule is asserted end to end, through the
+    //! operations a client calls, in `tests/all/list_deployment_targets.rs` and
+    //! `tests/all/list_deployment_instances.rs`; here it is asked of every
+    //! platform the model carries, at the cost of no deployment at all.
+
+    use super::*;
+
+    /// RULE: selecting a deployment's targets by the environment they belong to
+    /// is refused for the one property the deployment LACKS — its COMPUTE
+    /// PLATFORM where its targets are not hosts, its STYLE where it is an
+    /// in-place deployment of hosts — so the two conditions
+    /// `InvalidDeploymentInstanceTypeException` covers are worded apart.
+    #[test]
+    fn an_environment_filter_is_refused_for_the_property_the_deployment_lacks() {
+        // The platform sentence names the deployment's compute platform in upper
+        // case; the style sentence is the one the model's own error
+        // documentation states for an in-place deployment.
+        const ECS: &str = "Instance type filter is not supported for ECS deployment.";
+        const LAMBDA: &str = "Instance type filter is not supported for LAMBDA deployment.";
+        const IN_PLACE: &str = "An instance type was specified for an in-place deployment. \
+                                Instance types are supported for blue/green deployments only";
+
+        // (case, the compute platform, whether the deployment is blue/green, the
+        // sentence it is refused with — `None` where the filter is served).
+        // Rows differ along the compute platform, which is the model's own
+        // catalogue (`crate::ops::types::COMPUTE_PLATFORM_VALUES`, rendered from
+        // `ComputePlatform`: ECS | Lambda | Server), and along the style, so the
+        // refusal of a platform whose targets are not hosts is one no style
+        // explains and the refusal of an in-place deployment one no platform
+        // does. A platform outside the catalogue is covered too: its targets are
+        // hosts no more than the other two platforms' are.
+        let cases: &[(&str, &str, bool, Option<&str>)] = &[
+            ("a blue/green Amazon ECS deployment", "ECS", true, Some(ECS)),
+            ("an in-place Amazon ECS deployment", "ECS", false, Some(ECS)),
+            ("a blue/green Lambda deployment", "Lambda", true, Some(LAMBDA)),
+            ("an in-place Lambda deployment", "Lambda", false, Some(LAMBDA)),
+            ("a blue/green deployment of hosts", "Server", true, None),
+            (
+                "an in-place deployment of hosts",
+                "Server",
+                false,
+                Some(IN_PLACE),
+            ),
+            (
+                "a platform outside the catalogue",
+                "Nonesuch",
+                true,
+                Some("Instance type filter is not supported for NONESUCH deployment."),
+            ),
+        ];
+
+        for (case, platform, is_blue_green, expected) in cases {
+            let got = instance_type_filter_refusal_for(platform, *is_blue_green);
+            assert_eq!(
+                got.as_deref(),
+                *expected,
+                "case {case:?}: expected the filter to be refused with {expected:?}, got {got:?}"
+            );
+        }
+
+        // Every platform the model carries is one of the rows above, so a member
+        // added to `ComputePlatform` cannot inherit a sentence by default.
+        for platform in crate::ops::types::COMPUTE_PLATFORM_VALUES {
+            assert!(
+                cases.iter().any(|(_, covered, _, _)| covered == platform),
+                "case {platform:?}: expected the modelled compute platform to be covered by a row"
+            );
         }
     }
 }

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetPaymentInstrument
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetPaymentInstrument`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetPaymentInstrument::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Report one payment instrument of a payment manager, as of now: the record
+//! `CreatePaymentInstrument` persisted, with the status the clock implies for it. A
+//! REPORTING call — it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -128,6 +122,15 @@ impl From<GetPaymentInstrumentErrorModeled> for GetPaymentInstrumentError {
     }
 }
 
+/// The modelled server error for an engine that does not carry this service's state, which
+/// is the only way the store can be out of reach.
+fn missing_state() -> GetPaymentInstrumentError {
+    GetPaymentInstrumentErrorModeled::InternalServerException(InternalServerException {
+        message: Some("the shared engine does not carry this service's state".to_string()),
+    })
+    .into()
+}
+
 /// The `GetPaymentInstrument` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -164,18 +167,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetPaymentInstrument` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetPaymentInstrumentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetPaymentInstrument"))
+        // Every member this operation needs is bound into `input` by the centralized request
+        // walk, the two `@httpHeader` members included.
+        let _ = ctx;
+        // The payment manager is resolved against the plane that OWNS it before the
+        // instrument is looked up, so a request naming a manager the account does not hold is
+        // denied rather than told the instrument is missing.
+        crate::state::payment_manager_resolved(&*self.engine, &input.payment_manager_arn).map_err(
+            |denial| match denial {
+                Some(message) => GetPaymentInstrumentErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+                None => missing_state(),
+            },
+        )?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+        // The instrument is addressed within the manager that owns it, the connector it draws
+        // on when the request names one ("the payment connector ID to filter by") and the user
+        // it belongs to: an id read outside that scope addresses no instrument of this
+        // request. A soft-deleted instrument is still reported — the delete "preserves the
+        // record for audit and compliance purposes" — with the `DELETED` status it carries.
+        let record = store
+            .payment_instrument(
+                &input.payment_manager_arn,
+                &input.payment_instrument_id,
+                input.payment_connector_id.as_deref(),
+            )
+            .filter(|held| held.acts_for(input.user_id.as_deref()))
+            .ok_or_else(|| {
+                GetPaymentInstrumentErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::payment_instrument_not_found(
+                            &input.payment_instrument_id,
+                        )),
+                    },
+                )
+            })?;
+
+        Ok(GetPaymentInstrumentOutput {
+            payment_instrument: record.instrument(now),
+        })
     }
 }

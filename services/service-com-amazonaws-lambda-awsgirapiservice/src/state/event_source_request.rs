@@ -283,11 +283,25 @@ pub fn arn_parameter_length_refusal(value: &str) -> Option<String> {
     })
 }
 
+/// The sentence every refusal of an event source Lambda does not RECOGNIZE opens with:
+/// entirely fixed text, carrying nothing of the request.
+///
+/// It is the whole sentence on its own for a request that names no event source AT ALL —
+/// neither `EventSourceArn` nor `SelfManagedEventSource`, so there is no value to say
+/// anything further about — and the opening of the two refusals that DO have something to add
+/// about the value the request carried ([`unrecognized_event_source`]). Recorded behaviour:
+/// corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-esm-unrecognized-source-and-missing-start-timestamp-refused`, steps `task#7` and
+/// `task#8`, where a create naming neither member is answered `400
+/// InvalidParameterValueException` with `message` exactly this.
+pub const UNRECOGNIZED_EVENT_SOURCE_MESSAGE: &str = "Unrecognized event source.";
+
 /// How a request whose `EventSourceArn` names nothing an event source mapping can poll is
 /// refused.
 ///
-/// Both refusals open with the same sentence — the source was not recognized — and then
-/// state the ONE thing that distinguishes the two cases, which is what tooling matches on.
+/// Both refusals open with the same sentence — the source was not recognized
+/// ([`UNRECOGNIZED_EVENT_SOURCE_MESSAGE`]) — and then state the ONE thing that distinguishes
+/// the two cases, which is what tooling matches on.
 ///
 /// An ARN whose VENDOR is one of the source services that member enumerates DOES name a
 /// service a mapping polls, so what the value got wrong is the SHAPE of the resource: the
@@ -308,10 +322,12 @@ pub fn arn_parameter_length_refusal(value: &str) -> Option<String> {
 pub fn unrecognized_event_source(vendor: &str, event_source: &str, region: &str) -> String {
     match expected_event_source_resource(vendor) {
         Some(resource) => format!(
-            "Unrecognized event source. Expected arn of format \
+            "{UNRECOGNIZED_EVENT_SOURCE_MESSAGE} Expected arn of format \
              arn:aws:{vendor}:{region}:{EXAMPLE_ACCOUNT_ID}:{resource}"
         ),
-        None => format!("Unrecognized event source. Unsupported source arn : {event_source}"),
+        None => format!(
+            "{UNRECOGNIZED_EVENT_SOURCE_MESSAGE} Unsupported source arn : {event_source}"
+        ),
     }
 }
 

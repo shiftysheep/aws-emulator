@@ -154,6 +154,15 @@ pub struct WebsiteRedirect {
     pub replace_key_with: Option<String>,
 }
 
+/// The header the website redirect location travels in — `WebsiteRedirectLocation`'s own
+/// binding (`smithy_query(query="operation",operation="PutObject")`), and the name the value is
+/// held under in the object's metadata: "Amazon S3 stores the value of this header in the object
+/// metadata" (`PutObjectRequest$WebsiteRedirectLocation`).
+///
+/// Which is why it is read beside the `x-amz-meta-` pairs where the metadata a write carries is
+/// measured against its published ceiling ([`super::submitted_metadata_bytes`]).
+pub const WEBSITE_REDIRECT_LOCATION_HEADER: &str = "x-amz-website-redirect-location";
+
 /// The prefixes a value of the object member `WebsiteRedirectLocation` has to begin with.
 ///
 /// "If the bucket is configured as a website, redirects requests for this object to another

@@ -98,7 +98,7 @@ const ROWS: [Row; 23] = [
         instance_type: "c8a.medium",
         memory_mib: 2 * 1024,
         vcpus: (1, 1, 1),
-        ebs: Some((315, 2_500, 10_000, 40_000)),
+        ebs: Some((325, 2_500, 10_000, 40_000)),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
         processor: ("AMD", 4.5),
@@ -158,11 +158,9 @@ const ROWS: [Row; 23] = [
         instance_type: "c8a.48xlarge",
         memory_mib: 384 * 1024,
         vcpus: (192, 192, 1),
-        // The size that holds the whole host is the one row of this ladder whose two bandwidth
-        // columns name different figures: its sustained column names 60,000 Mbps and its maximum
-        // column the 40,000 Mbps its EBS card reaches. The bare metal size of the same width
-        // names 40,000 in both.
-        ebs: Some((60_000, 240_000, 40_000, 240_000)),
+        // The size that holds the whole host carries that host's own figure in BOTH bandwidth
+        // columns, as the bare metal size of the same width does: the two are one hardware.
+        ebs: Some((60_000, 240_000, 60_000, 240_000)),
         ebs_attachments: (128, "dedicated"),
         instance_store: None,
         processor: ("AMD", 4.5),
@@ -222,7 +220,7 @@ const ROWS: [Row; 23] = [
         instance_type: "t3a.nano",
         memory_mib: 512,
         vcpus: (2, 1, 2),
-        ebs: Some((43, 250, 2_085, 11_800)),
+        ebs: Some((45, 250, 2_085, 11_800)),
         ebs_attachments: (27, "shared"),
         instance_store: None,
         processor: ("AMD", 2.2),
@@ -322,7 +320,7 @@ const ROWS: [Row; 23] = [
         instance_type: "c8a.metal-48xl",
         memory_mib: 384 * 1024,
         vcpus: (192, 192, 1),
-        ebs: Some((40_000, 240_000, 40_000, 240_000)),
+        ebs: Some((60_000, 240_000, 60_000, 240_000)),
         ebs_attachments: (79, "shared"),
         instance_store: None,
         processor: ("AMD", 4.5),
@@ -523,11 +521,11 @@ async fn the_published_figures_are_bounded_and_do_not_follow_the_size_multiplier
              {sustained}/{reached}"
         );
         // The sustained and the maximum column of a published row are two figures, not one
-        // derived from the other: nearly every row sustains no more than it reaches, and the
-        // whole-host size of the newest AMD ladder publishes a sustained figure above the
-        // maximum its EBS card reaches. So what a type reports must stand in the relation its
-        // OWN row publishes — a handler that clamped either column to the other, or that read
-        // one of them off the size, would report the other relation.
+        // derived from the other: a row below its family's dedicated share names a maximum well
+        // above what it sustains, while a size that holds a whole host names one figure in both
+        // columns. So what a type reports must stand in the relation its
+        // OWN row publishes — a handler that read either column off the size would report
+        // another one.
         assert_eq!(
             sustained <= reached,
             published_sustained <= published_maximum,

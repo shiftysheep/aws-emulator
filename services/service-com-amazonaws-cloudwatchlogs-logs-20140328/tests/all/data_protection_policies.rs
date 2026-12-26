@@ -651,8 +651,9 @@ async fn a_malformed_document_is_refused() {
 
 /// RULE: masking and auditing the sensitive data of ingested events is outside the subset of
 /// features the classes other than Standard support, so a policy put on a log group of any
-/// other class is refused with the service's sentence for that and the group holds no policy —
-/// while the same put on a Standard class group is served.
+/// other class is refused with the service's sentence for that, the READ of that group's policy
+/// carries the same refusal, and the group holds no policy — while the same put on a Standard
+/// class group is served.
 #[tokio::test]
 async fn a_policy_is_put_only_on_a_class_that_supports_it() {
     use crate::log_group_class_features::{
@@ -697,7 +698,24 @@ async fn a_policy_is_put_only_on_a_class_that_supports_it() {
             message, CLASS_REFUSAL_MESSAGE,
             "case {case:?}: expected {CLASS_REFUSAL_MESSAGE:?}, got {message:?}"
         );
-        assert_reports_no_policy(&logs, &case, &group).await;
+        // Data protection is unavailable on such a group as a whole, so the READ of its policy
+        // carries the same refusal: a caller probing the group is told the class supports no
+        // policy rather than that this group happens to hold none.
+        let (code, message) = logs
+            .refusal(
+                "GetDataProtectionPolicy",
+                &json!({"logGroupIdentifier": &group}),
+            )
+            .await;
+        assert_eq!(
+            code, CLASS_REFUSAL_CODE,
+            "case {case:?}: expected the read to be refused {CLASS_REFUSAL_CODE}, got {code} \
+             ({message})"
+        );
+        assert_eq!(
+            message, CLASS_REFUSAL_MESSAGE,
+            "case {case:?}: expected the read to carry {CLASS_REFUSAL_MESSAGE:?}, got {message:?}"
+        );
         assert_eq!(
             data_protection_status(&logs, &group).await,
             None,

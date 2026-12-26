@@ -178,11 +178,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request names BEFORE anything is read, downloaded or written, so a
         // caller its policies do not permit is refused and the call leaves
         // nothing behind — no platform version, and no archive fetched for one.
-        if let Some(message) = crate::service::authorization::refusal(
+        // The decision carries the condition keys the request answers for: the
+        // tags the create passes, so a grant scoped by `aws:RequestTag/<key>` —
+        // tag-on-create governance — admits the tagged request and refuses the
+        // untagged one, and the authorized call then goes on to resolve the
+        // bundle below rather than being refused again.
+        if let Some(message) = crate::service::authorization::refusal_in_context(
             &*self.engine,
             ctx,
             <Self as smithy_server_runtime::Operation>::NAME,
             &arn,
+            &crate::service::authorization::RequestConditions::new()
+                .with_tags(input.tags.as_deref().unwrap_or_default()),
         ) {
             return Err(CreatePlatformVersionError::access_denied(message));
         }

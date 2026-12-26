@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteControl
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteControl`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteControl::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the LEAF control the request names from the framework version that
+//! holds it, in the store in [`crate::state`], so a later `GetControl` of it reports the
+//! modelled `ResourceNotFoundException` and the control group it was created inside is empty
+//! again. A control the framework version no longer holds is this operation's empty success,
+//! and an environment or a framework version the store does not hold is the modelled
+//! not-found. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -151,20 +148,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteControl` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteControlErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteControlErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // A leaf control exists only within a framework version of an environment, so both
+        // owners are resolved before the control is: neither a missing environment nor a
+        // missing framework version holds a control this call could remove.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                DeleteControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+        let framework = environment
+            .framework_mut(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                DeleteControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
+                })
+            })?;
+
+        // The control is REMOVED, and the control group it was created inside is left where it
+        // is: a group outlives the controls put into it, which is what makes the group's own
+        // delete possible once the last of them is gone.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteControl"))
+        // A control this framework version no longer holds is answered the same way rather than
+        // as a not-found: this operation is `@idempotent` and its output reports nothing about
+        // what it removed, so the state a repeat leaves behind — no control under that
+        // identifier — is exactly the state the delete that removed it left. The OWNERS the
+        // request names are a different question, answered above.
+        framework.remove_control(&input.control_id);
+
+        Ok(DeleteControlOutput {})
     }
 }

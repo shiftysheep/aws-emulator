@@ -906,7 +906,6 @@ mod tests {
             client_token: None,
             created_at: start(),
             updated_at: start(),
-            active_at: start(),
         });
         app
     }

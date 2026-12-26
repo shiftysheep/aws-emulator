@@ -11,11 +11,11 @@
 //! outside that codec resumes nothing and is refused with the modelled
 //! `ValidationException` (HTTP 400) carrying the plane's ONE fixed sentence — the same
 //! sentence whichever collection was listed, carrying nothing of the request and nothing
-//! of the state. A cursor this service never issued is a fault of the REQUEST, so it is
-//! judged BEFORE the listing resolves the parent resource a nested page would be of: a
-//! listing for a parent this account does not hold is still that refusal when it carries a
-//! foreign cursor, and reports the absent parent (HTTP 404) only when the cursor it carried
-//! is one this service could have issued (or none at all).
+//! of the state. A cursor only means anything inside a listing that exists, so a listing
+//! NESTED under a parent resolves the resource its path names first: a page asked of a
+//! parent this account does not hold is that parent's modelled
+//! `ResourceNotFoundException` (HTTP 404) whatever cursor the request carried, and the
+//! cursor refusal is what the same listing of a parent this account DOES hold answers.
 //!
 //! The recorded wordings differ by plane: the listings whose cursor the model gives its
 //! own gateway token shapes (`GatewayNextToken`, `TargetNextToken`,
@@ -52,6 +52,11 @@ const GATEWAY_SENTENCE: &str = "The nextToken value that you provided is invalid
 /// pattern `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`
 /// (`smithy_query(query="operation", operation="ListGatewayTargets")`).
 const ABSENT_GATEWAY: &str = "absentgateway-0123456789";
+
+/// The sentence this service answers for a gateway it does not hold.
+const ABSENT_GATEWAY_SENTENCE: &str = "Failed to retrieve gateway because it doesn't exist. \
+                                       Retry the request with a different resource \
+                                       identifier.";
 
 /// An `agentRuntimeId` no create of this account minted, inside the member's modelled
 /// pattern `^[a-zA-Z][a-zA-Z0-9_]{0,99}-[a-zA-Z0-9]{10}$`
@@ -201,7 +206,7 @@ fn foreign_tokens() -> Vec<(String, String)> {
 /// The listings under test: every listing whose parent (where it has one) this account
 /// holds, so what each row shows is the WORDING its plane answers a foreign cursor with.
 /// The listings nested under a parent this account does NOT hold are the sibling test's,
-/// which pins the cursor check against the order of the parent lookup.
+/// which pins the parent lookup against the order of the cursor check.
 fn listings(gateway: &str) -> Vec<Listing> {
     let mut rows = vec![
         Listing {
@@ -305,13 +310,14 @@ async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence(
     }
 }
 
-/// RULE: a listing NESTED under a parent judges the cursor it was handed BEFORE it resolves
-/// that parent, so a request carrying a cursor this service never issued is the modelled 400
-/// `ValidationException` whether or not the parent exists — while a listing of an absent parent
-/// that carries no cursor at all is the modelled 404 `ResourceNotFoundException`, and the same
-/// listing of a parent it holds answers the modelled success.
+/// RULE: a listing NESTED under a parent resolves the resource its path names BEFORE it
+/// judges the cursor it was handed, so a page asked of a parent this account does not hold is
+/// the modelled 404 `ResourceNotFoundException` whatever cursor the request carried — while
+/// the same cursor on a parent this account DOES hold is the modelled 400
+/// `ValidationException`, and the same listing of that parent with no cursor at all answers
+/// the modelled success.
 #[tokio::test]
-async fn a_nested_listing_judges_the_cursor_before_it_resolves_its_parent() {
+async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
     let router = router();
     let gateway = create_gateway(&router, "presentgateway").await;
 
@@ -350,20 +356,19 @@ async fn a_nested_listing_judges_the_cursor_before_it_resolves_its_parent() {
             )
             .await;
             assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400 — a cursor this service never issued names a \
-                 place in no listing of it, so it is judged before the parent is resolved — got \
-                 {status} ({answered})"
+                status, 404,
+                "case {case:?}: expected HTTP 404 — the resource the path names is resolved \
+                 before any cursor the request carries is judged — got {status} ({answered})"
             );
             assert_eq!(
                 error_code(&answered),
-                "ValidationException",
-                "case {case:?}: expected the modelled ValidationException, got {answered}"
+                "ResourceNotFoundException",
+                "case {case:?}: expected the modelled ResourceNotFoundException, got {answered}"
             );
             assert_eq!(
                 text(&answered, "message"),
-                GATEWAY_SENTENCE,
-                "case {case:?}: expected the plane's fixed sentence, got {}",
+                ABSENT_GATEWAY_SENTENCE,
+                "case {case:?}: expected the missing gateway's fixed sentence, got {}",
                 text(&answered, "message")
             );
         }

@@ -413,6 +413,10 @@ async fn a_malformed_version_id_is_refused_ahead_of_the_requests_document() {
     }
 }
 
+/// RULE: a re-encryption of an address the bucket holds no object for names that address in the
+/// `<Key>` its `NoSuchKey` document carries — the BUCKET-QUALIFIED path on this operation
+/// (recorded behaviour, pinned over a table of key forms by
+/// [`super::contextual_refusal_members`]).
 #[tokio::test]
 async fn a_re_encryption_of_a_key_the_bucket_does_not_hold_names_that_key() {
     let router = router();
@@ -432,7 +436,7 @@ async fn a_re_encryption_of_a_key_the_bucket_does_not_hold_names_that_key() {
         (
             404,
             "NoSuchKey".to_string(),
-            Some("absent/subject.bin".to_string())
+            Some(format!("{BUCKET}/absent/subject.bin"))
         ),
         "a re-encryption of an absent key is refused naming the key, got {} with body {:?}",
         answer.status,

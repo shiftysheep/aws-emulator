@@ -76,6 +76,16 @@ pub mod just_in_time_node_access;
 #[cfg(test)]
 mod pattern_refusal_wording;
 
+/// This crate's own test of the value a [`preference_violations`] record carries, and of
+/// the refusal the Update answers with while carrying it. See that module's docs.
+#[cfg(test)]
+mod violation_value_elision;
+
+/// This crate's own test that every gate of ONE request answers for ONE Region — the one
+/// [`request_region`] reads from its credential scope. See that module's docs.
+#[cfg(test)]
+mod one_region_per_request;
+
 /// The Region a request addresses this service's resources in: the one its SigV4
 /// credential scope names when that text could be the name of a Region, and
 /// [`authorization::DEFAULT_REGION`] for a request that carries no scope or one whose
@@ -702,29 +712,12 @@ fn bucket_name_labels_are_well_formed(name: &str) -> bool {
 /// Longest value a refusal's own `Violation` record carries, the same bound the
 /// framework's constraint walk applies to one it builds: the value is caller-controlled,
 /// so an unbounded one would let a request grow what the refusal path holds.
+///
+/// The ceiling is this service's; the RENDERING of a value past it is the tree's one
+/// character-boundary-safe elision,
+/// [`::service_common::validation::quoted_echo_up_to`], which
+/// [`preference_violations`] asks for it.
 const MAX_ECHOED_VALUE: usize = 256;
-
-/// The refused value as the `Violation` record carries it: itself when short, otherwise a
-/// character-boundary-safe prefix plus the elision the framework's own renderer appends,
-/// so a value this service records reads the same as one the boundary walk recorded.
-///
-/// This service's own wording WITHHOLDS the value ([`constraint_message`]); the record
-/// still carries it bounded, because that is what a `Violation` is and what the framework
-/// would have put in it.
-///
-/// Rendering only — the ORIGINAL value is what the check above runs on. Eliding before
-/// the check would compare text the caller never sent.
-fn echoed(value: &str) -> String {
-    if value.len() <= MAX_ECHOED_VALUE {
-        return value.to_string();
-    }
-    let mut end = MAX_ECHOED_VALUE;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}... [{} bytes]", &value[..end], value.len())
-}
-
 /// True when `name` satisfies the modeled `S3Bucket$BucketName` pattern.
 ///
 /// [`BUCKET_NAME_PATTERN`] uses look-around, which the `regex` crate behind the
@@ -761,7 +754,26 @@ pub fn bucket_name_matches_model_pattern(name: &str) -> bool {
 /// words a boundary refusal with — so a refusal from here and a refusal from the
 /// boundary are one sentence and cannot drift apart.
 pub fn refuse_preferences(prefs: &ConnectionRecordingPreferences) -> Option<String> {
-    let violations: Vec<Violation> = prefs
+    constraint_message(&preference_violations(prefs))
+}
+
+/// The `Violation` records a `ConnectionRecordingPreferences` raises — one per submitted
+/// bucket whose name is outside the modeled `@pattern`, in the order the buckets were
+/// submitted — which [`refuse_preferences`] words through [`constraint_message`].
+///
+/// Each record carries the caller's value bounded by [`MAX_ECHOED_VALUE`] and elided
+/// through the shared [`::service_common::validation::quoted_echo_up_to`], so a value
+/// this service records reads the same as one the framework's own constraint walk
+/// recorded and the two cannot drift apart. This service's wording WITHHOLDS the value
+/// ([`constraint_message`]); the record still carries it, because that is what a
+/// `Violation` is.
+///
+/// The elision is RENDERING only: [`bucket_name_matches_model_pattern`] above runs on
+/// the value the caller sent, since eliding before the check would compare text nobody
+/// submitted.
+#[must_use]
+pub fn preference_violations(prefs: &ConnectionRecordingPreferences) -> Vec<Violation> {
+    prefs
         .recording_destinations
         .s3_buckets
         .iter()
@@ -779,11 +791,16 @@ pub fn refuse_preferences(prefs: &ConnectionRecordingPreferences) -> Option<Stri
                 path::member("BucketName"),
             ]),
             kind: ViolationKind::Pattern(BUCKET_NAME_PATTERN.to_string()),
-            value: Some(echoed(&bucket.bucket_name)),
+            value: Some(
+                ::service_common::validation::quoted_echo_up_to(
+                    &bucket.bucket_name,
+                    MAX_ECHOED_VALUE,
+                )
+                .into_owned(),
+            ),
             sensitive: false,
         })
-        .collect();
-    constraint_message(&violations)
+        .collect()
 }
 
 /// The service-provided value for an `@idempotencyToken` member the caller left

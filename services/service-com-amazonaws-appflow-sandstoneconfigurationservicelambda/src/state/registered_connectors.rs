@@ -119,24 +119,6 @@ pub fn connector_label_already_exists(connector_label: &str) -> String {
     ))
 }
 
-/// The message of the `ConflictException` a `RegisterConnector` whose `@idempotencyToken`
-/// names an idempotency record this request's own body does not match is refused with — "if
-/// you specify input parameters that differ from your first request, an error occurs".
-///
-/// AppFlow decides a retry by the idempotency RECORD it kept for the token, so the sentence
-/// is about that record rather than about the connector either request named: it has no
-/// variable part at all, and it states both ways the record can fail to vouch for a request —
-/// a body that hashes differently, and a record whose eight hours (`smithy_query(query="doc",
-/// shape="RegisterConnectorRequest", member="clientToken")`: "the token is active for 8
-/// hours") have run out. It opens like every other conflict this service states
-/// ([`super::conflict`]).
-pub fn idempotency_record_does_not_match_request() -> String {
-    super::conflict(
-        "The request body hash values of the idempotency record and the request do not match \
-         or the idempotency record has expired.",
-    )
-}
-
 /// The message of the `ResourceNotFoundException` a `DescribeConnector` naming a
 /// `connectorLabel` this account holds no registration under is refused with.
 ///

@@ -365,6 +365,10 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # `awslogs` log driver delivers a container's output to that service, and the suite reads it
 # back with that service's own `GetLogEvents`. The crate itself is a dependency above, for
 # the stream-creation gate a launch's logger is decided by.
+# Amazon S3 is MOUNTED beside it too: a container definition's `environmentFiles` entries are
+# objects of that service, so the suite that drives them puts each object through S3's own front
+# door and the launch reads it back through that service's own `GetObject`.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # `percent-encoding`: RFC 3986 percent-encoding for the `application/x-www-form-urlencoded`
 # body the test harness posts to Amazon EC2 Auto Scaling's awsQuery endpoint, so the group a
 # capacity provider binds onto is created through that service's own API — and to IAM's, so a

@@ -216,7 +216,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "CreateAgentContext";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_AGENT_CONTEXT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_AGENT_CONTEXT_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 201u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,
@@ -383,6 +385,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // account is trusted."
             trusted_identity_sources: input.trusted_identity_sources.unwrap_or_default(),
             curation_policy_ids,
+            // A created agent context carries no resource-based policy until
+            // `PutResourcePolicy` attaches one.
+            resource_policy: None,
             tags,
             created_at: now,
             // `updatedAt`'s doc: "Equal to createdAt until the first update."

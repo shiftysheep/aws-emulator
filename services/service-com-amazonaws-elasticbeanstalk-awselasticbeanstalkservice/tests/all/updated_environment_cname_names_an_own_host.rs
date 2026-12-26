@@ -47,13 +47,14 @@ const NAMESPACE_APPLICATION: &str = "aws:elasticbeanstalk:application";
 /// See [`NAMESPACE_APPLICATION`].
 const OPTION_HEALTHCHECK_URL: &str = "Application Healthcheck URL";
 
-/// What this emulator answers a request it serves for an environment running no
-/// application: the status a proxy answers for a request it has no upstream for
-/// (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`) — an answer FOR
-/// that environment, as against the 404 a host no environment of this store
-/// answers at is given.
-const NO_APPLICATION_STATUS: u16 = 502;
-/// See [`NO_APPLICATION_STATUS`]: what a host this emulator answers for NO
+/// What this emulator answers a request it serves for an environment whose launch
+/// named no application version: such an environment runs the SAMPLE APPLICATION
+/// (`CreateEnvironmentMessage$VersionLabel`: "Default: If not specified, Elastic
+/// Beanstalk attempts to deploy the sample application"), so that application
+/// answers — an answer FOR that environment, as against the 404 a host no
+/// environment of this store answers at is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
+/// See [`SAMPLE_APPLICATION_STATUS`]: what a host this emulator answers for NO
 /// environment is given, which is the answer this rule is about not getting.
 const NOT_SERVED_STATUS: u16 = 404;
 
@@ -311,9 +312,9 @@ async fn an_update_announces_a_host_this_emulator_answers_for() {
              environment, got {status} and body {body:?}"
         );
         assert_eq!(
-            status, NO_APPLICATION_STATUS,
+            status, SAMPLE_APPLICATION_STATUS,
             "case {case:?}: dialling the announced {cname:?} is answered for the environment that \
-             announced it, which runs no application, got {status} and body {body:?}"
+             announced it, which runs the sample application, got {status} and body {body:?}"
         );
 
         // The owning read agrees: the update reports what every later read of the

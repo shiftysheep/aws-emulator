@@ -17,10 +17,16 @@
 //! admit still travels end to end. The error identity is the served operation's own: Amazon
 //! EMR's modelled client-input error where that operation declares one, the generic
 //! validator's where it declares none.
+//!
+//! One class of member is outside these tables: a member that names a resource by an id
+//! whose whole SHAPE the surface resolving it reads itself — the cluster id and the job flow
+//! id — is refused by that reading rather than by the expression its target declares, so the
+//! sentence is Amazon EMR's own member-named one. `tests/all/identifier_class_characters.rs`
+//! owns those rows.
 
 use serde_json::{json, Value};
 
-use crate::job_flow_lifecycle::{assert_refused, at, Emr};
+use crate::job_flow_lifecycle::{assert_refused, at, kept_alive_request, Emr};
 use crate::refusal_messages::message;
 
 /// The expression every `XmlString`-family shape of this model declares, as the MODEL
@@ -32,7 +38,7 @@ use crate::refusal_messages::message;
 ///
 /// Spelled out here rather than read from the service, so a drift in what the service
 /// enforces or quotes fails these cases.
-const XML_STRING_PATTERN: &str =
+pub(crate) const XML_STRING_PATTERN: &str =
     r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\r\n\t]*$";
 
 /// Amazon EMR's own modelled client-input error, which every operation whose model declares
@@ -65,7 +71,10 @@ fn printed(expression: &str) -> String {
 /// The whole message a refusal of ONE value outside its member's expression states: the
 /// framework's counted envelope, the submitted value, the member path the validating walk
 /// names it by, and the `@pattern` requirement over the printed expression.
-fn one_pattern_error(submitted: &str, member_path: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that asserts this envelope is NOT the one a member of
+/// another class gets states it through the same one rendering.
+pub(crate) fn one_pattern_error(submitted: &str, member_path: &str) -> String {
     format!(
         "1 validation error detected: Value '{submitted}' at '{member_path}' failed to \
          satisfy constraint: Member must satisfy regular expression pattern: {}",
@@ -252,6 +261,9 @@ async fn every_character_the_declared_range_admits_is_stored_and_reads_back() {
 #[tokio::test]
 async fn the_refusal_identity_and_the_member_path_follow_the_served_operation() {
     let emr = Emr::new();
+    // A cluster the account holds, so the cancellation row below is answered for the step
+    // id it names rather than for a cluster the service resolves none of.
+    let cluster_id = emr.run_job_flow(kept_alive_request("declared-range")).await;
     let offender = '\u{1F}';
     let bad = format!("no{offender}go");
     // (case, operation, request, the member path the clause names, the error identity)
@@ -271,10 +283,10 @@ async fn the_refusal_identity_and_the_member_path_follow_the_served_operation() 
             INVALID_REQUEST_EXCEPTION,
         ),
         (
-            "a cluster id, on an operation that resolves one",
+            "a step id a cancellation names, on an operation that declares a client error",
             "CancelSteps",
-            json!({ "ClusterId": &bad, "StepIds": ["s-2AKJHE8T6QQQQ"] }),
-            "clusterId".to_string(),
+            json!({ "ClusterId": &cluster_id, "StepIds": [&bad] }),
+            "stepIds.1.member".to_string(),
             INVALID_REQUEST_EXCEPTION,
         ),
         (

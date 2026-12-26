@@ -342,26 +342,26 @@ fn close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() < 1e-6
 }
 
-/// The series reported over `[start, end)` at a `period`-second granularity carries one data
-/// point per period that BEGINS inside the window, the first at `startTime`, and one value
-/// per timestamp. Each row differs along the granularity, the window length, and whether the
-/// window divides into whole periods.
+/// The series reported over `[start, end]` at a `period`-second granularity carries one data
+/// point per period from `startTime` up to and INCLUDING `endTime` — "the timestamp of the last
+/// projected metrics data point to return" — and one value per timestamp. Each row differs along
+/// the granularity, the window length, and whether the window divides into whole periods.
 #[tokio::test]
 async fn the_series_spans_the_requested_window_at_the_requested_granularity() {
     let (router, _engine) = emulator_with_corpus().await;
 
     // (case, period in seconds, window length in seconds, the data points expected)
     let rows: Vec<(&str, i64, i64, usize)> = vec![
-        ("one hour at an hourly granularity", 3_600, 3_600, 1),
-        ("four hours of hourly points", 3_600, 4 * 3_600, 4),
-        ("an hour of five-minute points", 300, 3_600, 12),
+        ("one hour at an hourly granularity", 3_600, 3_600, 2),
+        ("four hours of hourly points", 3_600, 4 * 3_600, 5),
+        ("an hour of five-minute points", 300, 3_600, 13),
         ("a window shorter than one period", 600, 599, 1),
         ("a window that is not whole periods", 60, 90, 2),
-        ("a fortnight of daily points", 86_400, 14 * 86_400, 14),
+        ("a fortnight of daily points", 86_400, 14 * 86_400, 15),
         (
             "the most data points one response carries",
             60,
-            60 * MAX_PROJECTED_METRIC_DATA_POINTS as i64,
+            60 * (MAX_PROJECTED_METRIC_DATA_POINTS as i64 - 1),
             MAX_PROJECTED_METRIC_DATA_POINTS,
         ),
     ];
@@ -407,8 +407,8 @@ async fn the_series_spans_the_requested_window_at_the_requested_granularity() {
              got {reported:?}"
         );
         assert!(
-            reported.last() < Some(&((WINDOW_START + length) as f64)),
-            "case {case:?}: every data point begins inside the window, got {reported:?}"
+            reported.last() <= Some(&((WINDOW_START + length) as f64)),
+            "case {case:?}: no data point falls past endTime, got {reported:?}"
         );
         let values = cpu["values"]
             .as_array()
@@ -548,8 +548,9 @@ async fn each_metric_is_projected_onto_the_recommended_class() {
                 .collect();
             assert_eq!(
                 values.len(),
-                2,
-                "case {case:?}: two hourly data points were asked for, got {reported}"
+                3,
+                "case {case:?}: a two-hour window of hourly points, both ends included, was \
+                 asked for, got {reported}"
             );
             assert!(
                 values.iter().all(|value| close(*value, wanted)),
@@ -724,7 +725,7 @@ async fn a_request_that_is_not_a_series_is_refused() {
                 "Maximum",
                 60,
                 WINDOW_START,
-                WINDOW_START + 60 * (MAX_PROJECTED_METRIC_DATA_POINTS as i64 + 1),
+                WINDOW_START + 60 * MAX_PROJECTED_METRIC_DATA_POINTS as i64,
             ),
             400,
             "InvalidParameterValueException",
@@ -790,6 +791,8 @@ async fn a_request_that_is_not_a_series_is_refused() {
     }
 
     // The ceiling itself is served: the bound is on the response, not on the request's shape.
+    // The window is closed at both ends, so the widest window served is one period SHORT of the
+    // ceiling's worth of periods.
     let case = "the ceiling itself";
     let response = projected(
         &router,
@@ -799,7 +802,7 @@ async fn a_request_that_is_not_a_series_is_refused() {
             "Maximum",
             60,
             WINDOW_START,
-            WINDOW_START + 60 * MAX_PROJECTED_METRIC_DATA_POINTS as i64,
+            WINDOW_START + 60 * (MAX_PROJECTED_METRIC_DATA_POINTS as i64 - 1),
         ),
     )
     .await;
@@ -980,7 +983,11 @@ async fn the_projected_option_is_the_recommended_option() {
             .iter()
             .map(|value| value.as_f64().unwrap_or(f64::NAN))
             .collect();
-        assert_eq!(values.len(), 3, "three hourly data points, got {reported}");
+        assert_eq!(
+            values.len(),
+            4,
+            "a three-hour window of hourly points, both ends included, got {reported}"
+        );
         assert!(
             values.iter().all(|value| close(*value, wanted)),
             "metric {name:?}: expected {wanted} at every data point, got {values:?}"

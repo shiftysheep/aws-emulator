@@ -34,9 +34,9 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     cluster_group_automated_backup_active_message, db_cluster_group_already_deleting_message,
-    db_cluster_group_not_found_message, deletion_protection_refusal_message,
     unrecognized_filter_name_message, CLUSTER_GROUP_AUTOMATED_BACKUP_RESOURCE,
-    DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE, DELETION_PROTECTED_CLUSTER_GROUP,
+    DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE, DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE,
+    DELETION_PROTECTED_CLUSTER_GROUP_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -459,7 +459,7 @@ async fn a_group_delete_keeps_its_automated_backups_only_when_the_request_asks()
                 );
 
                 // ... and the reclamation path removes them, answering them as it leaves them:
-                // on their way out, with no window left for a restore to target.
+                // on their way out, still covering the window they were retained with.
                 let reclaimed = expect_ok(
                     row.case,
                     call(
@@ -477,12 +477,17 @@ async fn a_group_delete_keeps_its_automated_backups_only_when_the_request_asks()
                     row.case
                 );
                 assert_backup_tags(row.case, &reclaimed, row.backup_tags);
-                assert!(
-                    optional_text(&reclaimed, "EarliestTime").is_none()
-                        && optional_text(&reclaimed, "LatestTime").is_none(),
-                    "case {:?}: backups being deleted hold no restore window, got {reclaimed}",
-                    row.case
-                );
+                for member in ["EarliestTime", "LatestTime"] {
+                    let reported = optional_text(&reclaimed, member);
+                    assert!(
+                        reported
+                            .as_deref()
+                            .is_some_and(|value| value.starts_with("20") && value.ends_with('Z')),
+                        "case {:?}: expected the delete envelope to carry the restore window's \
+                         {member}, got {reported:?} in {reclaimed}",
+                        row.case
+                    );
+                }
                 // A second reclamation of the same backups names backups nothing holds.
                 expect_error(
                     row.case,
@@ -608,7 +613,7 @@ async fn a_group_delete_is_refused_where_the_group_or_the_region_says_so() {
         404,
         GROUP_NOT_FOUND,
     );
-    let expected = db_cluster_group_not_found_message(unknown);
+    let expected = DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE;
     let message = text(&missing, "Message");
     assert_eq!(
         message, expected,
@@ -639,9 +644,9 @@ async fn a_group_delete_is_refused_where_the_group_or_the_region_says_so() {
         )
         .await,
         400,
-        INVALID_PARAMETER_COMBINATION,
+        INVALID_GROUP_STATE,
     );
-    let expected = deletion_protection_refusal_message(DELETION_PROTECTED_CLUSTER_GROUP);
+    let expected = DELETION_PROTECTED_CLUSTER_GROUP_MESSAGE;
     let message = text(&refused, "Message");
     assert_eq!(
         message, expected,

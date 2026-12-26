@@ -241,11 +241,11 @@ macro_rules! wrap_operations {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut stated = OperationRoutingTable::new();
         // EVERY modelled operation (171 of them, one per file in `src/ops/`), because the
         // wording rule is the SERVICE's and not one operation's: which family an operation

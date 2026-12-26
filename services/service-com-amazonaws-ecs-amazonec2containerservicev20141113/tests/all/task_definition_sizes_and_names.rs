@@ -50,10 +50,6 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// The Amazon ECS container-agent capability names this suite asserts on, as the agent
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
-/// The version the container-create call Amazon ECS makes for a task's containers is served at,
-/// which a revision requires where it declares a feature that call carries or runs on the EC2
-/// network stack.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
@@ -232,14 +228,14 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
     // list member, a `linuxParameters` that declares neither, and the other features of the
     // same revision that contribute a version of their own — including the network stack its
     // containers are created on, which every row but the last reaches through the
-    // virtualized stack — so the ORDER the list is reported in is read too. Every row carries
-    // the container-create version every revision requires beside them.
+    // virtualized stack — so the ORDER the list is reported in is read too. A row whose
+    // containers declare no such member requires no version at all.
     let rows: Vec<Row> = vec![
         Row {
             case: "a container that declares no linuxParameters at all",
             network_mode: "bridge",
             containers: vec![container("app", json!({}))],
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         Row {
             case: "a tmpfs mount",
@@ -252,7 +248,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_21],
+            expected: vec![DOCKER_1_22],
         },
         Row {
             case: "a sized /dev/shm",
@@ -261,7 +257,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                 "app",
                 json!({ "linuxParameters": { "sharedMemorySize": 64 } }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_21],
+            expected: vec![DOCKER_1_22],
         },
         Row {
             case: "both mount members ask for one version",
@@ -275,13 +271,13 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_21],
+            expected: vec![DOCKER_1_22],
         },
         Row {
             case: "an EMPTY tmpfs list mounts nothing",
             network_mode: "bridge",
             containers: vec![container("app", json!({ "linuxParameters": { "tmpfs": [] } }))],
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         Row {
             case: "a linuxParameters that declares neither member",
@@ -290,7 +286,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                 "app",
                 json!({ "linuxParameters": { "initProcessEnabled": true } }),
             )],
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         Row {
             case: "two containers mounting one each report the version once",
@@ -309,7 +305,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     }),
                 ),
             ],
-            expected: vec![DOCKER_1_22, DOCKER_1_21],
+            expected: vec![DOCKER_1_22],
         },
         Row {
             case: "a mount beside a log configuration, each at its own version",
@@ -321,7 +317,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     "logConfiguration": { "logDriver": "splunk" },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DRIVER_SPLUNK, DOCKER_1_18, DOCKER_1_21],
+            expected: vec![DOCKER_1_22, DRIVER_SPLUNK, DOCKER_1_18],
         },
         Row {
             case: "a mount on a revision whose task has its own network interface",
@@ -334,7 +330,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+            expected: vec![DOCKER_1_22, DOCKER_1_18, TASK_ENI],
         },
     ];
 

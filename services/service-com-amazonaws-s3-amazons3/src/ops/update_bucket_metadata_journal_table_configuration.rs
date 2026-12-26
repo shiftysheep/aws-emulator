@@ -228,19 +228,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // The RESOURCE this update addresses is resolved FIRST — the bucket, and then the
+        // The DOCUMENT this update carries, judged as a whole before anything in it is acted on:
+        // the codec reads an element it does not know by IGNORING it, so a document that
+        // misspells, misnests or invents one — a member of another document of this family, or
+        // one of this document's own nested where the schema does not declare it — parses to
+        // updates MISSING what that element was meant to carry, and a caller would be answered
+        // about a rule the REMAINDER breaks instead of about the document it sent. Judged from the
+        // bytes the request carried, which is the only place such an element still exists, by the
+        // one reading of that question this service has
+        // ([`crate::state::metadata_configuration_document_is_malformed`], over this document's
+        // own published schema), and answered as the request this family cannot carry out as
+        // given.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(|document| {
+                crate::state::metadata_configuration_document_is_malformed(
+                    JOURNAL_TABLE_DOCUMENT,
+                    document,
+                )
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE,
+            ));
+        }
+
+        // What the DOCUMENT itself asks for, judged before the resource it would be applied to:
+        // a retention period S3 can carry out on no configuration at all is refused as the
+        // request it is, rather than reported as whatever the addressed bucket does or does not
+        // carry — recorded behaviour, and the ordering every rule of this family that needs
+        // nothing but the request keeps.
+        //
+        // "Journal table records must be retained for a minimum of 7 days. To set this value,
+        // specify any whole number from 7 to 2147483647" (`RecordExpiration$Days`), judged by
+        // the one place that rule lives
+        // ([`crate::state::metadata_record_expiration_refusal`]), which states the published
+        // rule as this operation does.
+        //
+        // `ContentMD5` is NOT verified, and `ChecksumAlgorithm` not acted on: by the time
+        // this handler runs the payload is the deserialized container rather than the bytes a
+        // digest was computed over, so nothing this handler holds can confirm or deny either.
+        // That is where every other bucket-subresource write in this crate leaves them.
+        if let Some(message) = crate::state::metadata_record_expiration_refusal(
+            &input.journal_table_configuration.record_expiration,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
+        // The RESOURCE this update addresses is resolved next — the bucket, and then the
         // metadata configuration that bucket carries ("to use this operation, the bucket must
         // have an existing Amazon S3 Metadata configuration", this operation's own
-        // documentation) — so a request about a configuration that is not there is answered
-        // about THAT rather than about the settings its document asks for a configuration
-        // there is none of to be put in. Judged through the one reader the three table updates
+        // documentation) — so a request whose document breaks no rule of its own, about a
+        // configuration that is not there, is answered about THAT rather than about a journal
+        // table no configuration holds. Judged through the one reader the three table updates
         // share ([`crate::service::metadata_tables::addressed_configuration`]), and ahead of
-        // every rule below, which is what each of those rules is about: the payload of a call
-        // on a configuration that exists.
+        // every rule below, which is what each of those rules is about: the STATE of a
+        // configuration that exists.
         //
         // A value outside a set the PUBLISHED SCHEMA confines it to is refused before this
-        // handler runs at all (the request boundary words it), which is the one refusal of
-        // such a request that this ordering leaves ahead of the configuration.
+        // handler runs at all (the request boundary words it), which is ahead of the document
+        // rule above and so of the configuration too.
         match crate::service::metadata_tables::addressed_configuration(
             &*self.engine,
             &input.bucket,
@@ -267,25 +320,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.bucket,
                 ));
             }
-        }
-
-        // Refused BEFORE anything is written, so a refused update leaves the configuration
-        // expiring its journal records exactly as it did: the one rule every request carrying
-        // a `RecordExpiration` is judged by, shared with the create that settles the journal
-        // table in the first place.
-        //
-        // `ContentMD5` is NOT verified, and `ChecksumAlgorithm` not acted on: by the time
-        // this handler runs the payload is the deserialized container rather than the bytes a
-        // digest was computed over, so nothing this handler holds can confirm or deny either.
-        // That is where every other bucket-subresource write in this crate leaves them.
-        if let Some(message) = crate::state::metadata_record_expiration_refusal(
-            &input.journal_table_configuration.record_expiration,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                message,
-            ));
         }
 
         // The bucket and its configuration, re-read under the guard this write is made under:
@@ -357,3 +391,8 @@ const ACCESS_DENIED_CODE: &str = "AccessDenied";
 const ACCESS_DENIED_STATUS: u16 = 403;
 /// See [`ACCESS_DENIED_CODE`] — the text Amazon S3 "Error responses" publishes for it.
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
+
+/// The input member this operation carries its document on, which is what names the published
+/// schema that document is judged against
+/// ([`crate::state::metadata_configuration_document`] is keyed by it).
+const JOURNAL_TABLE_DOCUMENT: &str = "JournalTableConfiguration";

@@ -13,9 +13,9 @@
 //! created: a reference that resolves to nothing leaves no resource to report an outcome
 //! about. A CA that service HOLDS but reports in a status other than `ACTIVE` is a
 //! PRECONDITION of the call rather than an outcome of provisioning: the call is refused with
-//! this operation's modelled 400 `ValidationException`, worded the way this service words a
-//! resource that is not in the state that lets it be used
-//! ([`crate::state::resources_not_active_message`]), and again no record is created. A CA the
+//! this operation's modelled 400 `ValidationException`, answered the way this service answers
+//! a resource that is not in the state that lets it be used
+//! ([`crate::state::resources_not_active`]), and again no record is created. A CA the
 //! ARN places outside this endpoint's and principal's reach is one no read of this endpoint
 //! resolves at all, so what that CA's owner would report about it is never asked: that is
 //! reported ON the connector, below.
@@ -544,18 +544,20 @@ fn certificate_authority_not_found(certificate_authority_arn: &str) -> CreateCon
 
 /// Amazon Web Services Private CA holds the certificate authority the request named and
 /// reports it in a status other than `ACTIVE` — HTTP 400 `ValidationException`, which this
-/// operation models, carrying the sentence this service words a resource that is not in the
-/// state that lets it be used with ([`crate::state::resources_not_active_message`]) over the
-/// ARN the request supplied, so the one variable part of the refusal is the caller's own
-/// parameter.
+/// operation models, answered the way this service answers a resource that is not in the
+/// state that lets it be used ([`crate::state::resources_not_active`]): that refusal's
+/// sentence over the ARN the request supplied, so the one variable part of the wording is the
+/// caller's own parameter, and the `ValidationExceptionReason` the model carries for a call a
+/// resource's status does not allow.
+///
+/// The whole payload comes from that one builder, so this precondition answers the same
+/// `Message` and the same `Reason` whichever operation applies it and whichever of the
+/// request's resources is the one out of state — the member says why the call was refused,
+/// not whose state was read.
 fn certificate_authority_not_active(certificate_authority_arn: &str) -> CreateConnectorError {
-    CreateConnectorErrorModeled::ValidationException(ValidationException {
-        message: crate::state::resources_not_active_message(certificate_authority_arn),
-        // "The service doesn't return a reason for every validation exception" (`Reason`'s
-        // own doc), and this refusal is one it returns none for: the recorded answer to a
-        // create naming a CA that is not in service carries the sentence and no reason.
-        reason: None,
-    })
+    CreateConnectorErrorModeled::ValidationException(crate::state::resources_not_active(
+        certificate_authority_arn,
+    ))
     .into()
 }
 

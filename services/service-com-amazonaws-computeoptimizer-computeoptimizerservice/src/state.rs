@@ -96,6 +96,10 @@ mod rds_inventory;
 // The Amazon EBS volumes the account OWNS, analysed from the Amazon EC2 inventory that holds
 // them and the utilization published for them.
 mod ebs_inventory;
+// The lock discipline every sweep above follows where it spans two other services' stores: one
+// store's lock at a time, never both at once.
+#[cfg(test)]
+mod inventory_lock_order;
 // The Amazon EC2 instances the account RUNS, analysed from the Amazon EC2 inventory that holds
 // them and the utilization published for them.
 mod ec2_inventory;
@@ -123,6 +127,11 @@ pub use utilization_preferences::*;
 // asks of its request.
 mod projected_metrics;
 pub use projected_metrics::*;
+// How the ARN list a reader's request carries resolves into the selection its walk is taken
+// over — the one question every reader that selects by the identifiers its ARNs resolve to
+// asks of its list.
+mod requested_identifiers;
+pub use requested_identifiers::*;
 pub use auto_scaling_groups::*;
 pub use auto_scaling_inventory::*;
 pub use rds_inventory::*;
@@ -332,15 +341,25 @@ pub struct Enrollment {
     /// flight, as the status above is.
     pub status_reason: Option<String>,
     /// "The Unix epoch timestamp, in seconds, of when the account enrollment status was last
-    /// updated" (`GetEnrollmentStatusResponse$lastUpdatedTimestamp`): the instant the status
-    /// above last CHANGED, and `None` for an account whose status has never changed from the
-    /// one it starts at.
+    /// updated" (`GetEnrollmentStatusResponse$lastUpdatedTimestamp`): the instant of the last
+    /// accepted enrollment WRITE, and `None` for an account nothing has been written for.
     ///
-    /// Written only by [`Self::record_status`], so a call that re-states the status the record
-    /// already holds leaves it — and the analysis clock derived from it
-    /// ([`Self::analysis_due`], [`Self::last_analysis_refresh`]) — exactly where the status
-    /// change that set it left them.
+    /// Written by [`Self::record_status`] on every accepted write, including one that asks for
+    /// the status the record already holds — which the model admits, and which is how a client
+    /// makes an opt-in idempotent: such a call has still written this record, so it is still
+    /// when the enrollment was last updated.
     pub last_updated_timestamp: Option<DateTime>,
+    /// The instant the status this record HOLDS last changed, and `None` while it has never
+    /// changed from the one it starts at.
+    ///
+    /// Not reported anywhere: this is what the analysis an enrollment STARTS is clocked from
+    /// ([`Self::analysis_due`], [`Self::last_analysis_refresh`]), because Compute Optimizer
+    /// "begins analyzing the configuration and utilization metrics of your Amazon Web Services
+    /// resources after you opt in" (`UpdateEnrollmentStatusRequest$status`) — it is the opt-in
+    /// that starts an analysis, so a later call re-stating the enrollment already held neither
+    /// hides an analysis a client could already read nor moves the instant it was generated at,
+    /// while still being an update of the record ([`Self::last_updated_timestamp`]).
+    pub status_changed_timestamp: Option<DateTime>,
 }
 
 // Whether the organization's MEMBER accounts are enrolled is NOT held here: it is a
@@ -353,6 +372,7 @@ impl Default for Enrollment {
             status: STATUS_INACTIVE.to_string(),
             status_reason: None,
             last_updated_timestamp: None,
+            status_changed_timestamp: None,
         }
     }
 }
@@ -368,23 +388,27 @@ pub fn now_secs() -> f64 {
 }
 
 impl Enrollment {
-    /// Record the `Status` a client's `UpdateEnrollmentStatus` call asked for, as of `now`,
-    /// and report whether that call CHANGED the status this record holds
+    /// Record the `Status` a client's `UpdateEnrollmentStatus` call asked for, as of `now`
     /// ([`record_status_into`], the crate's one rule for recording a status).
     ///
-    /// Only a status CHANGE moves `lastUpdatedTimestamp`, so only a change restarts the
-    /// analysis this enrollment starts ([`Self::analysis_due`]) and moves the instant that
-    /// analysis is reported as refreshed at ([`Self::last_analysis_refresh`]): a call that
-    /// re-states the status already held can neither hide an analysis a client could already
-    /// read nor move its refresh instant without a re-analysis.
+    /// Every accepted write records `lastUpdatedTimestamp`, while only a status CHANGE restarts
+    /// the analysis this enrollment starts ([`Self::analysis_due`]) and moves the instant that
+    /// analysis is reported as refreshed at ([`Self::last_analysis_refresh`]) — the two instants
+    /// the record keeps ([`Self::status_changed_timestamp`]): a call that re-states the status
+    /// already held has updated the record, but it can neither hide an analysis a client could
+    /// already read nor move its refresh instant without a re-analysis.
     pub fn record_status(&mut self, status: &str, now: f64) -> bool {
-        record_status_into(
+        let changed = record_status_into(
             &mut self.status,
             &mut self.status_reason,
             &mut self.last_updated_timestamp,
             status,
             now,
-        )
+        );
+        if changed {
+            self.status_changed_timestamp = Some(DateTime::from_secs_f64(now));
+        }
+        changed
     }
 
     /// Whether the account is opted in. The operations that model
@@ -396,14 +420,14 @@ impl Enrollment {
 
     /// Whether the analysis this enrollment started is due, i.e. whether
     /// [`ANALYSIS_DELAY`] has elapsed since the account's enrollment status last CHANGED
-    /// ([`Self::last_updated_timestamp`]). An account that never enrolled has no analysis owed
+    /// ([`Self::status_changed_timestamp`]). An account that never enrolled has no analysis owed
     /// at all.
     ///
-    /// The due instant is DERIVED from the stored `lastUpdatedTimestamp` and compared
+    /// The due instant is DERIVED from the stored instant of that change and compared
     /// against the clock; nothing waits for it and no reader writes it.
     pub fn analysis_due(&self) -> bool {
         let now = now_secs();
-        self.last_updated_timestamp
+        self.status_changed_timestamp
             .as_ref()
             .is_some_and(|written| now - written.as_secs_f64() >= ANALYSIS_DELAY.as_secs_f64())
     }
@@ -422,8 +446,9 @@ impl Enrollment {
     }
 
     /// When the analysis this enrollment started was generated: one analysis span
-    /// ([`ANALYSIS_DELAY`]) after the account's enrollment status last CHANGED, and `None` for
-    /// an account that never enrolled, which has no analysis to report a refresh for.
+    /// ([`ANALYSIS_DELAY`]) after the account's enrollment status last CHANGED
+    /// ([`Self::status_changed_timestamp`]), and `None` for an account that never enrolled,
+    /// which has no analysis to report a refresh for.
     ///
     /// This is the instant every recommendation reader of this service reports as its
     /// `lastRefreshTimestamp` and every export file states in its `LastRefreshTimestamp`
@@ -431,22 +456,21 @@ impl Enrollment {
     /// analysis reports the same instant, and stated ONCE here so a reader and an export of
     /// the same analysis cannot disagree about it.
     pub fn last_analysis_refresh(&self) -> Option<DateTime> {
-        let written = self.last_updated_timestamp.as_ref()?.as_secs_f64();
+        let written = self.status_changed_timestamp.as_ref()?.as_secs_f64();
         Some(DateTime::from_secs_f64(
             written + ANALYSIS_DELAY.as_secs_f64(),
         ))
     }
 }
 
-/// Record `status` as the status an enrollment record holds at `now`, reporting whether that
-/// CHANGED the status it held.
+/// Record `status` as the status an enrollment record holds at `now`.
 ///
 /// `lastUpdatedTimestamp` is "of when the account enrollment status was last updated"
 /// (`GetEnrollmentStatusResponse$lastUpdatedTimestamp`, `AccountEnrollmentStatus$lastUpdatedTimestamp`
-/// word it identically), so it moves only when the status this record holds actually changes: a
-/// call that writes the status already held — which the model admits, and which is how a client
-/// makes an opt-in idempotent — has updated no status, and therefore leaves that instant, and
-/// everything the crate derives from it, exactly as the last status CHANGE left them.
+/// word it identically), with nothing qualifying it by the status VALUE having changed, so every
+/// accepted write of an enrollment record records it: a call that writes the status already held
+/// — which the model admits, and which is how a client makes an opt-in idempotent — has written
+/// that record, so the instant it records is the instant of that write.
 ///
 /// The reason is derived from the status ([`enrollment_status_reason`]) and so is restated
 /// whatever the record held: it states WHY the record is in the status it is in, not when it
@@ -466,9 +490,7 @@ fn record_status_into(
     let changed = held.as_str() != status;
     status.clone_into(held);
     *reason = Some(enrollment_status_reason(status));
-    if changed {
-        *last_updated = Some(DateTime::from_secs_f64(now));
-    }
+    *last_updated = Some(DateTime::from_secs_f64(now));
     changed
 }
 
@@ -549,9 +571,8 @@ pub struct MemberAccountEnrollment {
     pub status_reason: Option<String>,
     /// "The Unix epoch timestamp, in seconds, of when the account enrollment status was last
     /// updated" (`AccountEnrollmentStatus$lastUpdatedTimestamp`) — the same instant the
-    /// account's own record reports ([`Enrollment::last_updated_timestamp`]): when the status
-    /// above last CHANGED, and `None` while it has never changed from the one a member account
-    /// starts at.
+    /// account's own record reports ([`Enrollment::last_updated_timestamp`]): the instant of the
+    /// last accepted write of this row, and `None` while nothing has been written for it.
     pub last_updated_timestamp: Option<DateTime>,
     /// When the enrollment last written for it finishes reaching it, in seconds since the
     /// epoch ([`now_secs`]); `None` for a member account whose enrollment is settled.
@@ -576,11 +597,11 @@ impl MemberAccountEnrollment {
     /// for, reached once [`MEMBER_ENROLLMENT_DELAY`] has elapsed.
     ///
     /// The status is recorded by the crate's one rule for recording a status
-    /// ([`Enrollment::record_status`]), so this row's `lastUpdatedTimestamp` is the instant its
-    /// status last CHANGED, exactly as the account's own record reports it: a call that writes
-    /// the status this row already holds has updated no status. The span over which the
-    /// enrollment is still reaching the account is opened either way — it is what THIS call
-    /// does, whatever the row already held.
+    /// ([`record_status_into`]), so this row's `lastUpdatedTimestamp` is the instant of this
+    /// write, exactly as the account's own record reports it, whether or not the status it asks
+    /// for is the one the row already holds. The span over which the enrollment is still
+    /// reaching the account is opened either way — it is what THIS call does, whatever the row
+    /// already held.
     pub fn enroll(&mut self, status: &str, now: f64) {
         record_status_into(
             &mut self.status,

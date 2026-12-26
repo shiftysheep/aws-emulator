@@ -54,7 +54,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -78,7 +78,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// A store that already holds a record of any kind is left exactly as it is, so
     /// mounting this service again on the same engine cannot write over what a request has
     /// written since the first mount.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         if let Some(state) = crate::state::service_state(&*engine) {
             let mut store = state.lock();
             if store.holds_no_records() {

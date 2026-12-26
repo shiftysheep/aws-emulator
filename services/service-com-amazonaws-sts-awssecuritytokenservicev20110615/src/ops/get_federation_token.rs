@@ -8,6 +8,13 @@
 //! `<account>:<Name>` and the federated-user ARN. The account is the calling
 //! identity's.
 //!
+//! The mint is AUTHORIZED first: "you must have permissions" to call it (this operation's
+//! documentation), so the identity-based documents in force on the calling IAM user have to
+//! allow `sts:GetFederationToken` on the federated user the request names
+//! (`arn:aws:sts::<account>:federated-user/<Name>`) — an identity nothing grants it to is
+//! refused, which is what tells this mint apart from `GetSessionToken`, whose own
+//! documentation requires no permission at all. See `crate::state::operation_authorization`.
+//!
 //! The record also carries what the credential may DO: the session policies this mint
 //! passed, and the IAM user whose long-term credentials made it — the identity whose own
 //! policies the session's permissions are the intersection with. A service that later
@@ -339,20 +346,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let access_key_id = ::service_common::request_access_key_id(ctx.parts());
         // The identity a long-term key speaks for comes from the IAM store, read before
         // the session lock is taken so the two are never held at once.
-        let long_term = {
-            let iam = crate::state::iam_state(&*self.engine);
-            match iam.as_ref() {
-                Some(iam) => long_term_identity(Some(&iam.lock()), &access_key_id),
-                None => long_term_identity(None, &access_key_id),
-            }
+        let iam = crate::state::iam_state(&*self.engine);
+        let long_term = match iam.as_ref() {
+            Some(iam) => long_term_identity(Some(&iam.lock()), &access_key_id),
+            None => long_term_identity(None, &access_key_id),
         };
-        let mut registry = state.lock();
-        let caller = resolve_request_caller(&mut registry, &access_key_id, now, store, long_term)
-            .map_err(|expired| {
-                GetFederationTokenErrorModeled::ExpiredTokenException(ExpiredTokenException {
-                    message: Some(expired.message()),
-                })
-            })?;
+        // The session registry is taken for the RESOLUTION alone and given up again, so the
+        // caller's own identity-based documents can be read from the IAM store below without
+        // this handler ever holding the two locks at once; it is taken again for the mint.
+        let resolved = {
+            let mut registry = state.lock();
+            resolve_request_caller(&mut registry, &access_key_id, now, store, long_term)
+        };
+        let caller = resolved.map_err(|expired| {
+            GetFederationTokenErrorModeled::ExpiredTokenException(ExpiredTokenException {
+                message: Some(expired.message()),
+            })
+        })?;
 
         // This operation must be called "using the long-term security credentials of an
         // IAM user" (this operation's documentation), so a temporary credential of any
@@ -362,7 +372,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::session_credentials_message(Self::NAME),
             ));
         }
-        let caller = caller.identity;
 
         // The caller is allowed to make this call, so its OWN session policy is read now: a
         // session policy must be a JSON policy document, and the refusal describes the
@@ -385,23 +394,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policies and the session policies that you pass" — so the credential records which
         // identity's policies it is judged on, for the service that later accepts it to read
         // (see `crate::state::Caller::identity_policies_arn`).
-        let federating_user_arn = caller.arn.clone();
+        let federating_user_arn = caller.identity.arn.clone();
         // The federated user lives in the calling identity's account, and is named by
         // the request: `<account>:<Name>` and `arn:aws:sts::<account>:federated-user/<Name>`.
-        let federated_user_id = format!("{}:{}", caller.account, input.name);
+        let federated_user_id = format!("{}:{}", caller.identity.account, input.name);
         let federated_user_arn = sts_arn(
-            &caller.account,
+            &caller.identity.account,
             &format!("federated-user/{}", input.name),
         );
+
+        // "You must have permissions" to call this operation (this operation's own
+        // documentation): minting a federated user is an action an identity-based policy
+        // decides, named on the federated user the request asks for — so an identity nothing
+        // grants it to is refused rather than served, exactly as one a statement denies it to
+        // (`crate::state::unauthorized_call_message`). Every value the decision is made
+        // against is the caller's own; nothing of the request's policy or tags is read into
+        // it.
+        let principal_tags = crate::state::caller_principal_tags(iam.as_ref(), &caller);
+        let condition_context =
+            crate::state::caller_condition_context(&caller, &principal_tags.pairs, now);
+        let published =
+            crate::state::published_caller_condition_keys(&caller, principal_tags.known);
+        if let Some(refused) = crate::state::unauthorized_call_message(
+            iam.as_ref(),
+            &caller,
+            &crate::state::sts_action(Self::NAME),
+            Some(&federated_user_arn),
+            crate::state::RequiredStanding::Granted,
+            &condition_context,
+            &published,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refused));
+        }
+
         let identity = Identity {
             user_id: federated_user_id.clone(),
-            account: caller.account,
+            account: caller.identity.account.clone(),
             arn: federated_user_arn.clone(),
         };
 
         let duration_seconds = input
             .duration_seconds
             .unwrap_or(VENDED_SESSION_DEFAULT_DURATION_SECONDS);
+        let mut registry = state.lock();
         let minted = crate::state::mint_session(
             &*self.engine,
             store,
@@ -445,11 +480,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::publish_minted_credential`). The session lock is given up first,
         // so this handler never holds the IAM lock and the session lock at once.
         drop(registry);
-        crate::state::publish_minted_credential(
-            crate::state::iam_state(&*self.engine).as_ref(),
-            &minted,
-            now,
-        );
+        crate::state::publish_minted_credential(iam.as_ref(), &minted, now);
         Ok(GetFederationTokenOutput {
             credentials: Some(minted.credentials),
             federated_user: Some(FederatedUser {

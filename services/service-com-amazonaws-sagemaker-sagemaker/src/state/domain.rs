@@ -164,7 +164,7 @@ pub fn studio_domain_path(domain_id: &str) -> String {
     )
 }
 
-/// Where the Studio domain `domain_id` is served: the endpoint the request arrived on
+/// Where the Studio domain `domain_id` is served: the endpoint THIS request arrived on
 /// (`::service_common::data_plane_addressing`'s one reading of the address this emulator
 /// announces for a plane served at its front door) plus that domain's landing path, which
 /// `CreateDomain`, `DescribeDomain` and `ListDomains` all report as the domain's `Url`.
@@ -174,26 +174,44 @@ pub fn studio_domain_path(domain_id: &str) -> String {
 /// nothing a client of the emulator can reach, so the Studio flow the member exists for could
 /// never be driven here. The DOMAIN's own half of the address is therefore its PATH, which is
 /// what the one endpoint this emulator serves can carry — derived from the domain's own id, so
-/// it is stable across reads and distinct per domain, and minted ONCE by the create so every
-/// later reader replays the same address.
+/// it is stable across reads and distinct per domain.
+///
+/// The AUTHORITY half is resolved on EVERY call that publishes the address, never stored: the
+/// address a caller is handed has to name where THAT caller reaches this emulator, and the
+/// request that minted the resource is not the request being answered — a later reader can
+/// arrive on another of this process's front doors (another port, a forwarding front end, a
+/// restarted listener), and an authority frozen at create time would send it to an address
+/// nothing answers on. The path is the resource's and is replayed; the authority is the
+/// request's and is re-read.
 ///
 /// Which address of this emulator's the URL names is the shared reading's to answer, not this
 /// service's: the endpoint the request REACHED this process at leads
-/// (`announced_bound_emulator_authority`, the reading for an address that is stored and handed
-/// to later callers, which takes a stated host only where this process answers on it), and the
-/// base this process reports for itself stands behind it. An address published on the bind
-/// address while the caller dialled another name this process answers on is one that caller
-/// cannot follow back, which is the whole point of publishing it.
+/// (`announced_bound_emulator_authority`, the reading for an address that is handed to a
+/// caller to follow later, which takes a stated host only where this process answers on it),
+/// and the base this process reports for itself stands behind it. An address published on the
+/// bind address while the caller dialled another name this process answers on is one that
+/// caller cannot follow back, which is the whole point of publishing it.
+///
+/// That authority is then spelled the way the client that FOLLOWS it can use it
+/// (`announced_dialable_authority`): what opens a Studio address is a browser, which resolves
+/// the host and presents it in the TLS `server_name` extension, so an address literal of the
+/// loopback interface is published under the name RFC 6761 reserves for that interface —
+/// the same socket, by the spelling every resolver answers and this process's certificate
+/// names — and the port it was reached at travels with it. Every other authority is published
+/// as reached.
 pub fn studio_domain_url(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     domain_id: &str,
 ) -> String {
+    let reached = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    );
     format!(
         "{scheme}://{authority}{path}",
         scheme = ::service_common::data_plane_addressing::ANNOUNCED_SCHEME,
-        authority = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
-            ctx.parts(),
-            ctx.endpoint().as_str(),
+        authority = ::service_common::data_plane_addressing::announced_dialable_authority(
+            &reached
         ),
         path = studio_domain_path(domain_id),
     )
@@ -505,7 +523,6 @@ pub struct Domain {
     pub id: String,
     pub arn: String,
     pub name: String,
-    pub url: String,
     pub auth_mode: String,
     pub default_user_settings: UserSettings,
     pub domain_settings: Option<DomainSettings>,

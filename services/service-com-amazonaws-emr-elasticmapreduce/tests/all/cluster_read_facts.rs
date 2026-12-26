@@ -8,8 +8,9 @@
 //! * `NormalizedInstanceHours` is "an approximation of the cost of the cluster, represented
 //!   in m1.small/hours. This value is incremented one time for every hour an m1.small
 //!   instance runs. Larger instances are weighted more", so it is the weight of the
-//!   instances the cluster was created with, times the hours it has been up — a cluster that
-//!   has run accrues it, and a read never changes it;
+//!   instances the cluster was created with, times the hours they have RUN — nothing inside
+//!   the first hour, the part-hour they stopped in counted once the cluster has ended, and a
+//!   read never changes it;
 //! * `OSReleaseLabel` is "the Amazon Linux release specified in a cluster launch RunJobFlow
 //!   request. If no Amazon Linux release was specified, the default Amazon Linux release is
 //!   shown in the response", so a described cluster always states the Amazon Linux release
@@ -17,9 +18,11 @@
 //! * `Ec2InstanceAttributes.Ec2AvailabilityZone` is "the Availability Zone in which the
 //!   cluster will run", and a launch that placed the cluster in a SUBNET named that zone
 //!   through the subnet — which Amazon EC2 owns, so the zone is the one EC2 reports for it;
-//! * `MasterPublicDnsName` is "the DNS name of the master node", an address a client
-//!   CONNECTS to, so a cluster of an emulator that answers on a host of its own is named by
-//!   that host rather than by one nothing resolves;
+//! * `MasterPublicDnsName` is "the DNS name of the master node" — the private DNS name for a
+//!   node on a private subnet, the public one for a node on a public subnet — so the node is
+//!   named by its own Amazon-provided private hostname where it holds a private address alone,
+//!   and by the host this emulator answers on where Amazon EC2 gave it a public address, since
+//!   no public address of this process is reachable. Never an address literal;
 //! * `UnhealthyNodeReplacement` "indicates whether Amazon EMR should gracefully replace
 //!   Amazon EC2 core instances that have degraded within the cluster", which a cluster with
 //!   more than one primary node is not offered at all and every other cluster runs with the
@@ -31,10 +34,9 @@
 //! MINTED by EC2 itself, so the zone a cluster reports is the zone the owning service holds.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_emr_elasticmapreduce::state::CLUSTER_PHASE_SPAN;
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 /// The Region every request below is signed for.
@@ -44,11 +46,17 @@ const REGION: &str = "us-west-2";
 const INSTANCE_PROFILE: &str = "EMR_EC2_DefaultRole";
 const SERVICE_ROLE: &str = "EMR_DefaultRole";
 
-/// How long a read waits for a launched cluster to have become ready: both provisioning
-/// phases and a margin for the harness itself.
-const PAST_CLUSTER_READY: Duration = Duration::from_millis(
-    (CLUSTER_PHASE_SPAN.as_millis() as u64) * 2 + 500,
-);
+/// How long a wait keeps LOOKING AGAIN before it gives up, and how often it looks: generous
+/// room above every span this service owes a cluster, so a slow or loaded host delays a wait
+/// rather than failing it. Nothing here waits a fixed time for a phase — every phase is a
+/// stored due instant, so each wait is for the CONDITION it is about.
+const DEADLINE: Duration = Duration::from_secs(120);
+const POLL: Duration = Duration::from_millis(50);
+
+/// How long a read waits for a cluster a caller shut down to have ENDED: generous room above
+/// every span this service owes such a cluster, so a slow or loaded host delays the wait
+/// rather than failing it.
+const PAST_CLUSTER_GONE: Duration = Duration::from_secs(60);
 
 /// Amazon EMR and Amazon EC2 on one engine, plus an EC2 client over the router's own
 /// in-process callback — the seam this service resolves a subnet through.
@@ -150,14 +158,34 @@ async fn described(router: &MultiServiceRouter, cluster_id: &str) -> Value {
     emr(router, "DescribeCluster", json!({ "ClusterId": cluster_id })).await["Cluster"].clone()
 }
 
-/// THE RULE for the accrual: the hours a cluster has been up, times the weight of the
-/// instances it was created with.
+/// The cluster once the clock has brought it UP, which is what the master-node rules below are
+/// about: this LOOKS AGAIN until the cluster reports the instant it became ready — the
+/// condition, not a span — or the generous [`DEADLINE`] passes.
+async fn awaited_ready(router: &MultiServiceRouter, case: &str, cluster_id: &str) -> Value {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let cluster = described(router, cluster_id).await;
+        if !cluster["Status"]["Timeline"]["ReadyDateTime"].is_null() {
+            return cluster;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the cluster to become ready, got {cluster}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// THE RULE for the accrual: the hours the cluster's instances have RUN, times the weight of
+/// the instances it was created with. An hour counts once it has been run, so a cluster still
+/// inside its first hour has accrued nothing; the part-hour its instances were running for
+/// when they STOPPED is the instance-hour they ran in, so a cluster that has ended counts it.
 ///
 /// The rows span what the rule generalises over: the uniform launch form and the instance
 /// group and instance fleet forms, one instance and several, and four instance SIZES — so
 /// the weights are read off the catalog rather than off one row. Every cluster here is
-/// seconds old, which is part of the first instance hour, so the expected value is the
-/// weight of its instances.
+/// seconds old, so it accrues nothing while it is up and one hour of its instances' weight
+/// once it has been shut down.
 #[tokio::test]
 async fn a_cluster_accrues_the_normalized_hours_its_instances_weigh() {
     // CATALOG DATA: the normalization factor of each size, from the Amazon EMR Management
@@ -207,7 +235,8 @@ async fn a_cluster_accrues_the_normalized_hours_its_instances_weigh() {
     ];
 
     let emulator = emulator();
-    for (label, instances, expected) in &cases {
+    let mut launched: Vec<(&str, i64, String)> = Vec::new();
+    for (label, instances, weight) in &cases {
         let mut members = json!({ "ReleaseLabel": "emr-7.9.0" });
         let mut request = instances.clone();
         request["KeepJobFlowAliveWhenNoSteps"] = json!(true);
@@ -217,8 +246,8 @@ async fn a_cluster_accrues_the_normalized_hours_its_instances_weigh() {
         let accrued = cluster["NormalizedInstanceHours"].as_i64();
         assert_eq!(
             accrued,
-            Some(*expected),
-            "case {label:?}: expected {expected} normalized instance hours, got {cluster}"
+            Some(0),
+            "case {label:?}: a cluster inside its first hour has run none of one, got {cluster}"
         );
 
         // A read changes nothing: the same cluster accrues the same hours again, and the
@@ -243,6 +272,52 @@ async fn a_cluster_accrues_the_normalized_hours_its_instances_weigh() {
             summary["NormalizedInstanceHours"].as_i64(),
             accrued,
             "case {label:?}: the listing reports the same accrual, got {summary}"
+        );
+        launched.push((label, *weight, cluster_id));
+    }
+
+    // Shutting each cluster down ends the part-hour its instances were running: that hour is
+    // the instance-hour they ran in, so the accrual is one hour of their weight. A highly
+    // available cluster among the rows is locked against a shutdown it did not ask for, so
+    // the lock is cleared first.
+    for (_, _, cluster_id) in &launched {
+        emr(
+            &emulator.router,
+            "SetTerminationProtection",
+            json!({ "JobFlowIds": [cluster_id], "TerminationProtected": false }),
+        )
+        .await;
+        emr(
+            &emulator.router,
+            "TerminateJobFlows",
+            json!({ "JobFlowIds": [cluster_id] }),
+        )
+        .await;
+    }
+    for (label, weight, cluster_id) in &launched {
+        // Waits for the CONDITION the shutdown is owed — the cluster having ended — rather
+        // than for a span.
+        let mut ended = described(&emulator.router, cluster_id).await;
+        let deadline = std::time::Instant::now() + PAST_CLUSTER_GONE;
+        while ended["Status"]["Timeline"]["EndDateTime"].is_null() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "case {label:?}: the cluster must have ended, got {ended}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ended = described(&emulator.router, cluster_id).await;
+        }
+        let accrued = ended["NormalizedInstanceHours"].as_i64();
+        assert_eq!(
+            accrued,
+            Some(*weight),
+            "case {label:?}: expected {weight} normalized instance hours, got {ended}"
+        );
+        let again = described(&emulator.router, cluster_id).await;
+        assert_eq!(
+            again["NormalizedInstanceHours"].as_i64(),
+            accrued,
+            "case {label:?}: the accrual of a cluster that has stopped is settled, got {again}"
         );
     }
 }
@@ -477,35 +552,72 @@ async fn a_cluster_runs_in_the_zone_of_the_subnet_it_was_placed_in() {
     }
 }
 
-/// THE RULE for the master node's name: a cluster whose master node is up is named by the
-/// host this emulator answers on, where it answers on one.
+/// THE RULE for the master node's name on a PRIVATE subnet: the member carries "the DNS name
+/// of the master node" — "if the cluster is on a private subnet, this is the private DNS
+/// name" — so a cluster whose master node holds a private address alone is named by the
+/// Amazon-provided private hostname of it, never by an address literal, and that name is a
+/// fact of the NODE: every caller is answered the same one, and it is the same name
+/// `ListInstances` reports for that node. The public-subnet branch is the sibling case below.
 ///
-/// The rows span what the rule generalises over: a client that reached the emulator's own
-/// endpoint (with a port and without, by address and by name) — each of which is told that
-/// host — and a client that resolves AWS's own hostnames, which is told the Amazon-provided
-/// private hostname of the node's address.
+/// The rows span what the rule generalises over: the host a client reached this emulator at —
+/// a loopback address (with a port and without, in both address families), a loopback name,
+/// and one of AWS's own hostnames — none of which may change the name the node carries.
 #[tokio::test]
-async fn a_cluster_names_its_master_node_by_the_host_this_emulator_answers_on() {
+async fn a_cluster_names_its_master_node_by_its_private_dns_name() {
     let emulator = emulator();
+    // A subnet that maps no public address on launch, which is what makes its nodes private:
+    // Amazon EC2 owns the attribute, and `CreateSubnet` leaves it off.
+    let vpc = emulator
+        .ec2
+        .create_vpc()
+        .cidr_block("10.0.0.0/16")
+        .send()
+        .await
+        .expect("EC2 must create the VPC");
+    let vpc_id = vpc
+        .vpc()
+        .and_then(::aws_sdk_ec2::types::Vpc::vpc_id)
+        .expect("CreateVpc reports the VPC it minted")
+        .to_string();
+    let created = emulator
+        .ec2
+        .create_subnet()
+        .vpc_id(&vpc_id)
+        .cidr_block("10.0.4.0/24")
+        .availability_zone("us-west-2a")
+        .send()
+        .await
+        .expect("EC2 must create the subnet");
+    let subnet_id = created
+        .subnet()
+        .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
+        .expect("CreateSubnet reports the subnet it minted")
+        .to_string();
     let cluster_id = launch(
         &emulator.router,
         "master node",
-        json!({ "ReleaseLabel": "emr-7.9.0" }),
+        json!({
+            "ReleaseLabel": "emr-7.9.0",
+            "Instances": {
+                "InstanceCount": 1,
+                "MasterInstanceType": "m5.xlarge",
+                "KeepJobFlowAliveWhenNoSteps": true,
+                "Ec2SubnetId": subnet_id,
+            },
+        }),
     )
     .await;
-    tokio::time::sleep(PAST_CLUSTER_READY).await;
+    awaited_ready(&emulator.router, "master node", &cluster_id).await;
 
-    let cases: Vec<(&str, &str, Option<&str>)> = vec![
-        ("an address and a port", "127.0.0.1:9297", Some("127.0.0.1")),
-        ("an address alone", "127.0.0.1", Some("127.0.0.1")),
-        ("a loopback name", "localhost:9297", Some("localhost")),
-        (
-            "a client that resolves AWS's own hosts",
-            "elasticmapreduce.us-west-2.amazonaws.com",
-            None,
-        ),
+    let hosts: [&str; 5] = [
+        "127.0.0.1:9297",
+        "127.0.0.1",
+        "[::1]:9297",
+        "localhost:9297",
+        "elasticmapreduce.us-west-2.amazonaws.com",
     ];
-    for (label, host, expected) in &cases {
+    let mut answered: Vec<String> = Vec::new();
+    for host in &hosts {
         let cluster = emr_at(
             &emulator.router,
             host,
@@ -517,24 +629,182 @@ async fn a_cluster_names_its_master_node_by_the_host_this_emulator_answers_on() 
         assert_eq!(
             cluster["Status"]["State"].as_str(),
             Some("WAITING"),
-            "case {label:?}: the cluster must be up before its node is named, got {cluster}"
+            "case {host:?}: the cluster must be up before its node is named, got {cluster}"
         );
         let named = cluster["MasterPublicDnsName"]
             .as_str()
-            .unwrap_or_else(|| panic!("case {label:?}: a cluster that is up names its master node, got {cluster}"))
+            .unwrap_or_else(|| panic!("case {host:?}: a cluster that is up names its master node, got {cluster}"))
             .to_string();
-        match expected {
-            Some(own) => assert_eq!(
-                named, *own,
-                "case {label:?}: expected the host this emulator answers on, got {named:?}"
-            ),
-            // The Amazon-provided private hostname form: `ip-<address>` and the Region's
-            // private DNS domain.
-            None => assert!(
-                named.starts_with("ip-") && named.ends_with(".us-west-2.compute.internal"),
-                "case {label:?}: expected the Amazon-provided private hostname, got {named:?}"
-            ),
-        }
+        assert!(
+            named.parse::<std::net::IpAddr>().is_err(),
+            "case {host:?}: the member carries a DNS name, got the address literal {named:?}"
+        );
+        // The Amazon-provided private hostname form: `ip-` and the node's dotted-quad
+        // address with dashes for dots, then the Region's private DNS domain.
+        let label = named
+            .strip_suffix(".us-west-2.compute.internal")
+            .unwrap_or_else(|| {
+                panic!("case {host:?}: expected the Region's private DNS domain, got {named:?}")
+            });
+        let address = label
+            .strip_prefix("ip-")
+            .unwrap_or_else(|| panic!("case {host:?}: expected an ip- hostname, got {named:?}"));
+        let octets: Vec<&str> = address.split('-').collect();
+        assert_eq!(
+            octets.len(),
+            4,
+            "case {host:?}: the label names the node's dotted-quad address, got {named:?}"
+        );
+        assert!(
+            octets
+                .iter()
+                .all(|octet| octet.parse::<u32>().is_ok_and(|value| value < 256)),
+            "case {host:?}: the label names an IPv4 address, got {named:?}"
+        );
+        answered.push(named);
+    }
+    // One node, one name: the host the caller dialled decides nothing about it.
+    assert!(
+        answered.windows(2).all(|pair| pair[0] == pair[1]),
+        "every caller must be answered the same name, got {answered:?}"
+    );
+
+    // And it is the name the owning read reports for that very node.
+    let listed = emr(
+        &emulator.router,
+        "ListInstances",
+        json!({ "ClusterId": &cluster_id, "InstanceGroupTypes": ["MASTER"] }),
+    )
+    .await;
+    let private_names: Vec<&str> = listed["Instances"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListInstances must report the cluster's instances, got {listed}"))
+        .iter()
+        .filter_map(|instance| instance["PrivateDnsName"].as_str())
+        .collect();
+    assert!(
+        private_names.contains(&answered[0].as_str()),
+        "the master node's PrivateDnsName must be the name the cluster reports ({:?}), got \
+         {private_names:?}",
+        answered[0]
+    );
+}
+
+/// THE RULE's other branch: a master node on a PUBLIC subnet holds a public address, and "on a
+/// public subnet, this is the public DNS name" — an address a client DIALS. No public address
+/// of this process is reachable, so such a node is named by the host this emulator answers on,
+/// as a name a resolver answers rather than as an address literal.
+///
+/// The one subnet attribute that decides it is the subnet's own (`MapPublicIpOnLaunch`), set
+/// through Amazon EC2 — the service that owns it — so the rule is read off the node Amazon EC2
+/// really launched; the rows span the host a client reached this emulator at, since each of
+/// them names the one interface this process answers on.
+#[tokio::test]
+async fn a_master_node_on_a_public_subnet_is_named_by_the_host_this_emulator_answers_on() {
+    let emulator = emulator();
+    let vpc = emulator
+        .ec2
+        .create_vpc()
+        .cidr_block("10.0.0.0/16")
+        .send()
+        .await
+        .expect("EC2 must create the VPC");
+    let vpc_id = vpc
+        .vpc()
+        .and_then(::aws_sdk_ec2::types::Vpc::vpc_id)
+        .expect("CreateVpc reports the VPC it minted")
+        .to_string();
+    let created = emulator
+        .ec2
+        .create_subnet()
+        .vpc_id(&vpc_id)
+        .cidr_block("10.0.3.0/24")
+        .availability_zone("us-west-2a")
+        .send()
+        .await
+        .expect("EC2 must create the subnet");
+    let subnet_id = created
+        .subnet()
+        .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
+        .expect("CreateSubnet reports the subnet it minted")
+        .to_string();
+    // The subnet is what makes a node PUBLIC: Amazon EC2 gives an instance launched in it a
+    // public address.
+    emulator
+        .ec2
+        .modify_subnet_attribute()
+        .subnet_id(&subnet_id)
+        .map_public_ip_on_launch(
+            ::aws_sdk_ec2::types::AttributeBooleanValue::builder()
+                .value(true)
+                .build(),
+        )
+        .send()
+        .await
+        .expect("EC2 must set MapPublicIpOnLaunch");
+
+    let cluster_id = launch(
+        &emulator.router,
+        "a cluster on a public subnet",
+        json!({
+            "ReleaseLabel": "emr-7.9.0",
+            "Instances": {
+                "InstanceCount": 1,
+                "MasterInstanceType": "m5.xlarge",
+                "KeepJobFlowAliveWhenNoSteps": true,
+                "Ec2SubnetId": subnet_id,
+            },
+        }),
+    )
+    .await;
+    awaited_ready(
+        &emulator.router,
+        "a cluster on a public subnet",
+        &cluster_id,
+    )
+    .await;
+
+    // The node Amazon EC2 launched really holds a public address, so the branch under test is
+    // the one this cluster takes.
+    let listed = emr(
+        &emulator.router,
+        "ListInstances",
+        json!({ "ClusterId": &cluster_id }),
+    )
+    .await;
+    let public_addresses: Vec<&str> = listed["Instances"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListInstances must report the cluster's instances, got {listed}"))
+        .iter()
+        .filter_map(|instance| instance["PublicIpAddress"].as_str())
+        .collect();
+    assert!(
+        !public_addresses.is_empty(),
+        "a node on a public subnet holds a public address, got {listed}"
+    );
+
+    // `localhost` is the name RFC 6761 reserves for the loopback interface, which is the
+    // interface each of the dialled addresses below names.
+    for host in ["127.0.0.1:9297", "127.0.0.1", "[::1]:9297", "localhost:9297"] {
+        let cluster = emr_at(
+            &emulator.router,
+            host,
+            "DescribeCluster",
+            json!({ "ClusterId": &cluster_id }),
+        )
+        .await["Cluster"]
+            .clone();
+        assert_eq!(
+            cluster["Status"]["State"].as_str(),
+            Some("WAITING"),
+            "case {host:?}: the cluster must be up before its node is named, got {cluster}"
+        );
+        assert_eq!(
+            cluster["MasterPublicDnsName"].as_str(),
+            Some("localhost"),
+            "case {host:?}: a public node is named by the host this emulator answers on, got \
+             {cluster}"
+        );
     }
 }
 

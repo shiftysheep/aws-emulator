@@ -1437,3 +1437,191 @@ async fn an_imported_snapshot_records_its_source_and_is_held_to_the_name_rules()
         );
     }
 }
+
+/// A configuration change this service accepts for a RUNNING application restarts its job, and
+/// an application whose snapshots are enabled ENHANCED ones is restarted from a capture of the
+/// state it was running under: one snapshot of the account reported as the SERVICE's own, in
+/// the status a completed capture settles at, linked to the application operation that caused
+/// the restart.
+///
+/// The rows span the two things the rule turns on: the MODE the application's snapshots are
+/// taken under, and whether the change restarted anything at all.
+#[tokio::test]
+async fn a_change_that_restarts_a_running_application_captures_its_state() {
+    // (case, the snapshot mode the create selects, whether the application is started, how many
+    //  snapshots the service takes of its own accord)
+    let rows: [(&str, &str, bool, usize); 3] = [
+        (
+            "a running application taking enhanced snapshots",
+            "ENHANCED_SNAPSHOTS",
+            true,
+            1,
+        ),
+        (
+            "the same application before it is started",
+            "ENHANCED_SNAPSHOTS",
+            false,
+            0,
+        ),
+        (
+            "a running application taking legacy snapshots",
+            DEFAULT_SNAPSHOT_MODE,
+            true,
+            0,
+        ),
+    ];
+
+    let router = router();
+    for (index, (case, mode, started, expected)) in rows.into_iter().enumerate() {
+        let name = format!("restart-capture-{index}");
+        if started {
+            running_application_selecting(&router, case, &name, AT_THE_BOUND, Some(mode)).await;
+        } else {
+            let (status, created) = call(
+                &router,
+                "CreateApplication",
+                &create_selecting_mode(&name, AT_THE_BOUND, Some(mode), true),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateApplication got {status} {created}"
+            );
+        }
+
+        // The change: the application is moved onto a key of the caller's own, which a running
+        // job has to be restarted to run under.
+        let detail = describe(&router, &name).await;
+        let current = detail["ApplicationVersionId"].as_i64().unwrap_or_default();
+        let (status, updated) = call(
+            &router,
+            "UpdateApplication",
+            &json!({
+                "ApplicationName": name,
+                "CurrentApplicationVersionId": current,
+                "ApplicationConfigurationUpdate": {
+                    "ApplicationEncryptionConfigurationUpdate": {
+                        "KeyTypeUpdate": "CUSTOMER_MANAGED_KEY",
+                        "KeyIdUpdate": CUSTOMER_KEY,
+                    },
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UpdateApplication got {status} {updated}"
+        );
+        let operation_id = updated["OperationId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if started {
+            await_status(&router, case, &name, "RUNNING").await;
+        }
+
+        let (status, page) = call(
+            &router,
+            "ListSnapshots",
+            &json!({"SourceApplicationName": name}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListSnapshots got {status} {page}"
+        );
+        let captured: Vec<&Value> = page["SnapshotInfoList"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a SnapshotInfoList, got {page}"))
+            .iter()
+            .filter(|snapshot| snapshot["SnapshotInitiator"].as_str() == Some("SYSTEM"))
+            .collect();
+        assert_eq!(
+            captured.len(),
+            expected,
+            "case {case:?}: expected {expected} snapshot(s) taken by the service, got {page}"
+        );
+
+        let Some(snapshot) = captured.first() else {
+            continue;
+        };
+        assert_eq!(
+            (
+                snapshot["SnapshotInitiatorOperation"].as_str(),
+                snapshot["SnapshotStatus"].as_str(),
+            ),
+            (Some("SystemCreateSnapshot"), Some("READY")),
+            "case {case:?}: expected the capture to be reported as the service's own, got \
+             {snapshot}"
+        );
+        let snapshot_name = snapshot["SnapshotName"].as_str().unwrap_or_default();
+
+        // Its one operation names the application operation the capture was made for, which is
+        // what ties the snapshot to the change that caused it.
+        let (status, operations) = call(
+            &router,
+            "ListSnapshotOperations",
+            &json!({"SnapshotName": snapshot_name}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListSnapshotOperations got {status} {operations}"
+        );
+        let listed = operations["SnapshotOperationInfoList"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the operation list, got {operations}")
+            });
+        assert_eq!(
+            listed.len(),
+            1,
+            "case {case:?}: expected the capture's single operation, got {operations}"
+        );
+        let (status, described) = call(
+            &router,
+            "DescribeSnapshotOperation",
+            &json!({
+                "SnapshotName": snapshot_name,
+                "SnapshotOperationId": listed[0]["SnapshotOperationId"],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeSnapshotOperation got {status} {described}"
+        );
+        let operation = described["SnapshotOperationInfoDetails"].clone();
+        assert_eq!(
+            (
+                operation["SnapshotOperation"].as_str(),
+                operation["ApplicationOperationDescription"]["ApplicationOperationId"].as_str(),
+                operation["ApplicationOperationDescription"]["ApplicationName"].as_str(),
+            ),
+            (
+                Some("SystemCreateSnapshot"),
+                Some(operation_id.as_str()),
+                Some(name.as_str()),
+            ),
+            "case {case:?}: expected the capture's operation to name the change it was made \
+             for, got {operation}"
+        );
+
+        // The state captured is the one the job was running under: the key the application was
+        // encrypted at rest with BEFORE the change, which is the retired one afterwards.
+        let (status, details) = describe_snapshot(&router, snapshot_name).await;
+        let details = details["SnapshotInfoDetails"].clone();
+        assert_eq!(
+            (
+                status,
+                details["SnapshotEncryptionConfigurationDescription"]["KeyType"].as_str(),
+                details["SnapshotSourceDescription"]["SourceApplicationDescription"]
+                    ["ApplicationVersionId"]
+                    .as_i64(),
+            ),
+            (200, Some("AWS_OWNED_KEY"), Some(current)),
+            "case {case:?}: expected the capture to report the state in force before the \
+             change, got {details}"
+        );
+    }
+}

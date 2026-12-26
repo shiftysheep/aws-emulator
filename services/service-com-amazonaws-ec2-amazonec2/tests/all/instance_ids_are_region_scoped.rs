@@ -114,7 +114,7 @@ fn rows() -> Vec<Row> {
         // Creates that take the instance as their subject.
         row("CreateReplaceRootVolumeTask", MALFORMED, false),
         row("CreateInstanceExportTask", "InvalidParameter", false),
-        row("CreateMacSystemIntegrityProtectionModificationTask", MALFORMED, false),
+        row("CreateMacSystemIntegrityProtectionModificationTask", NOT_FOUND, false),
         row("CreateDelegateMacVolumeOwnershipTask", MALFORMED, false),
     ]
 }

@@ -70,7 +70,8 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 use crate::cidr_collection_blocks::{change, change_collection, create_collection, DELETE_IF_EXISTS, PUT};
 use crate::cidr_collections::create_collection as create_collection_under;
 use crate::hosted_zone_features_envelope::{
-    element_names, hosted_zone_blocks, FEATURES_MEMBERS, PUBLIC_DNS_FALLBACK_STATUS,
+    element_names, hosted_zone_blocks, CHANGE_GUARDRAIL_ELEMENTS, CHANGE_HISTORY_ELEMENTS,
+    FEATURES_MEMBERS, PUBLIC_DNS_FALLBACK_STATUS,
 };
 use crate::hosted_zone_records::{call, create_zone_body, create_zone_ok, router, Reply};
 use crate::resource_tags::element_text;
@@ -1295,19 +1296,33 @@ fn assert_listed_zone(case: &str, zone: &str) -> (String, String) {
     );
     for element in element_names(&features) {
         assert!(
-            FEATURES_MEMBERS.contains(&element),
+            FEATURES_MEMBERS.contains(&element)
+                || CHANGE_GUARDRAIL_ELEMENTS.contains(&element)
+                || CHANGE_HISTORY_ELEMENTS.contains(&element),
             "case {case:?}: {element:?} is not a HostedZoneFeatures member; container \
              {features:?}"
         );
     }
-    // Every listed zone has a public-DNS fallback posture, and nothing this API version
-    // models turns the feature on, so each row reports the off status.
-    let fallback = filled_member(case, &features, PUBLIC_DNS_FALLBACK_STATUS);
-    assert_eq!(
-        fallback, PUBLIC_DNS_FALLBACK_DISABLED,
-        "case {case:?}: expected the off posture in the Features container, got {fallback:?}; \
-         container {features:?}"
-    );
+    // Public DNS fallback is "supported only for private hosted zones", so the row of a
+    // private zone reports the posture it is in — the off status, nothing this API version
+    // models having turned the feature on — and the row of a public one reports none. The
+    // kind is read off the row's own `Config`.
+    let private = element_text(&config, "PrivateZone").as_deref() == Some("true");
+    if private {
+        let fallback = filled_member(case, &features, PUBLIC_DNS_FALLBACK_STATUS);
+        assert_eq!(
+            fallback, PUBLIC_DNS_FALLBACK_DISABLED,
+            "case {case:?}: expected the off posture in the Features container, got \
+             {fallback:?}; container {features:?}"
+        );
+    } else {
+        assert!(
+            element_text(&features, PUBLIC_DNS_FALLBACK_STATUS).is_none(),
+            "case {case:?}: a public zone has no public-DNS fallback status to report, got \
+             {:?}; container {features:?}",
+            element_text(&features, PUBLIC_DNS_FALLBACK_STATUS)
+        );
+    }
     // The other side of the same rule: a zone the client created itself was created by no
     // other service, so the container for that state is left OUT rather than reported empty.
     assert!(

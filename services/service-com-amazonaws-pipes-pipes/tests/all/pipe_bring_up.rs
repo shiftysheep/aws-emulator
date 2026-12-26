@@ -158,7 +158,9 @@ pub(crate) async fn create_pipe(
 /// naming the state it was still passing through when the budget ran out.
 ///
 /// `pub(crate)` because `tests/all/pipe_listing_state_reason.rs` waits for the pipes it lists
-/// to come to rest the same way, reading the crate's own list of transient states.
+/// to come to rest the same way, reading the crate's own list of transient states, and
+/// `tests/all/front_door_refusals.rs` waits for a pipe to come to rest before the lifecycle
+/// call its accepted-value rows make of it.
 pub(crate) async fn settled(router: &MultiServiceRouter, case: &str, name: &str) -> Reply {
     let deadline = Instant::now() + BUDGET;
     loop {

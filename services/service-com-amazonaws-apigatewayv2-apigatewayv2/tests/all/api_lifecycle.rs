@@ -59,8 +59,8 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
 }
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at: the socket the
-/// create opened for it, which is the address the name the record PUBLISHES
-/// (`DomainNameConfiguration$ApiGatewayDomainName`, [`names_an_endpoint_host`]) STANDS FOR.
+/// create opened for it, which is the address the record PUBLISHES
+/// (`DomainNameConfiguration$ApiGatewayDomainName`, [`publishes_an_endpoint_address`]).
 ///
 /// Read out of the SHARED ENGINE's own store, where the handle that keeps that socket open is
 /// held, so a suite can assert that the value the control plane published really is an address
@@ -78,15 +78,21 @@ pub(crate) fn served_domain_name_authority(
         .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
 }
 
-/// Whether `name` is the NAME API Gateway gives the endpoint that serves a custom domain name,
-/// which is what the record PUBLISHES as its `DomainNameConfiguration$ApiGatewayDomainName`:
+/// Whether `name` is the NAME API Gateway gives the endpoint that serves a custom domain name:
 /// a PORTLESS, multi-label DNS name whose first label is the endpoint's own minted id behind
 /// `d-`, whose second is the `execute-api` label and which carries at least a Region label and
-/// a zone behind them — the form a caller can point a `CNAME` or a Route 53 ALIAS at, or hand
-/// another service as an origin's host, none of which may carry a port or an address literal.
+/// a zone behind them.
 ///
 /// A host AWS publishes its OWN endpoints at is no value of it: a client handed one leaves the
 /// emulated environment carrying the credentials it holds.
+///
+/// This is NOT the value `DomainNameConfiguration$ApiGatewayDomainName` carries where this
+/// emulator opened a socket for the record — that member carries the ADDRESS the record is
+/// reached at ([`publishes_an_endpoint_address`]), because no resolver on this machine answers
+/// a name in AWS's zone or in a zone of this emulator's own. The name is composed and
+/// registered all the same, and is what the member falls back to for a record this emulator
+/// could open no socket at all for
+/// (`custom_domain_published_address_without_a_socket`).
 pub(crate) fn names_an_endpoint_host(name: &str) -> bool {
     let labels: Vec<&str> = name.split('.').collect();
     !name.contains(':')
@@ -98,18 +104,14 @@ pub(crate) fn names_an_endpoint_host(name: &str) -> bool {
         && !service_common::data_plane_addressing::addresses_an_aws_endpoint(name)
 }
 
-/// Whether `authority` is the ADDRESS the name a custom domain name publishes STANDS FOR: the
+/// Whether `published` is the ADDRESS a custom domain name publishes for its endpoint: the
 /// `host:port` of the socket the owning service opened for the record — a host this emulator is
-/// reached at and the port the core assigned that socket — which is what a client that resolved
-/// the published name through a resolver of this emulator dials.
+/// reached at and the port the core assigned that socket — which is what a client handed
+/// `DomainNameConfiguration$ApiGatewayDomainName` dials.
 ///
 /// Every record of these suites is created through a router reached IN PROCESS, so the socket
 /// lands on the loopback interface the core binds its listeners on, and the port is one the core
 /// assigned rather than a port a scheme implies.
-///
-/// It is NOT the value the member carries ([`names_an_endpoint_host`]): a DNS record's target and
-/// another service's origin host admit no port, so the published value is the endpoint's NAME and
-/// this address is what that name is announced as standing for.
 pub(crate) fn publishes_an_endpoint_address(published: &str) -> bool {
     published
         .parse::<std::net::SocketAddr>()
@@ -203,6 +205,41 @@ pub(crate) async fn rest_endpoint(
         status, 201,
         "case {name:?}: expected 201 from CreateDeployment, got {status} {deployment}"
     );
+    rest_api_id
+}
+
+/// Create one REST API of API Gateway's OTHER control plane, deployed to every stage of
+/// `stages`, and answer the `RestApiId` that plane minted — the kind of api a custom domain
+/// name's ROUTING RULES may invoke.
+///
+/// API Gateway routes a request a routing rule matched to a REST api alone
+/// (`state::ROUTING_RULE_TARGET_PROTOCOL`), so a suite that writes a rule seeds its target
+/// here rather than creating an api of this service's own protocols. The emulator the suite
+/// drives therefore has to hold BOTH control planes ([`emulator_with_rest_apis_and_engine`]).
+///
+/// `stages` may name several: a stage of that plane is released by a deployment of the api, so
+/// each further name is another deployment of the same api.
+pub(crate) async fn routing_rule_target_api(
+    emulator: &MultiServiceRouter,
+    name: &str,
+    stages: &[&str],
+) -> String {
+    let (first, rest) = stages.split_first().unwrap_or((&"live", &[]));
+    let rest_api_id = rest_endpoint(emulator, name, first).await;
+    for stage in rest {
+        let (status, deployment) = call(
+            emulator,
+            "POST",
+            &format!("/restapis/{rest_api_id}/deployments"),
+            Some(json!({ "stageName": stage })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "seeding stage {stage:?} of REST api {name:?}: expected 201 from CreateDeployment, \
+             got {status} {deployment}"
+        );
+    }
     rest_api_id
 }
 

@@ -187,7 +187,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "StartTask";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_TASK_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_TASK_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 202u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,
@@ -295,6 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: now,
             starts_at: Some(now + crate::state::STATUS_SETTLE_AFTER),
             finishes_at: None,
+            cancels_at: None,
             seq,
         };
         let reported = store.reported_task(&record);

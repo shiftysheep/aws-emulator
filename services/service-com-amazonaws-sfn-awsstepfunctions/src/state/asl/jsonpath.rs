@@ -48,7 +48,6 @@ pub(super) fn render_template(
                                 ),
                             )
                         })?;
-                        budget.charge_path()?;
                         let built = template_expression(key, text, input, context)?;
                         budget.spend(measure_payload(&built, UNNAMED_PRODUCER)?)?;
                         rendered.insert(stripped.to_string(), built);
@@ -260,6 +259,30 @@ fn conflicted_step(expression: &str, root: &Value) -> Option<String> {
 /// Object."
 pub(super) fn is_context_path(path: &str) -> bool {
     path.starts_with("$$")
+}
+
+/// Whether `text` is a path the Amazon States Language can READ — judged by the same
+/// reading an evaluation performs ([`select_optional`]), so text a field is written with
+/// is accepted here exactly when a run of that field would resolve it as a path.
+///
+/// A path's SYNTAX is a fact about the text alone: which document it is evaluated
+/// against and whether that document carries the place it names are not. So the three
+/// openings the language gives a path are resolved here and the rest of the text is split
+/// into the segments the service follows ([`path_segments`]): the context object (`$$`,
+/// whose first mark names that object), a variable (`$<name>`, whose first term names the
+/// variable and whose remainder selects inside its value, [`variable_reference`]), and the
+/// state's own data (`$`). Text that opens with the mark and carries something no segment
+/// can be read out of names no node of any document, whatever that document turns out to
+/// be, so a field written with it is a defect of the submitted definition rather than a
+/// failure to report once per execution.
+pub(super) fn parses_as_a_path(text: &str) -> bool {
+    if is_context_path(text) {
+        return path_segments(&text[1..]).is_ok();
+    }
+    if let Some((_, into)) = variable_reference(text) {
+        return path_segments(&format!("${into}")).is_ok();
+    }
+    path_segments(text).is_ok()
 }
 
 /// Evaluate `expression` against `root` as the Amazon States Language reads a PATH.
@@ -512,6 +535,13 @@ fn segments_of(path: &str, nesting: Nesting) -> Result<Vec<Segment>, String> {
             continue;
         }
         if let Some(tail) = rest.strip_prefix('.') {
+            // A `.` written BEFORE a subscript is a separator and names nothing of its
+            // own (`$.['a']`, `$.[0]`): what names the place is the subscript after it,
+            // read exactly as the same subscript written without the dot.
+            if tail.starts_with('[') {
+                rest = tail;
+                continue;
+            }
             let end = tail
                 .find(['.', '['])
                 .unwrap_or(tail.len());
@@ -530,6 +560,16 @@ fn segments_of(path: &str, nesting: Nesting) -> Result<Vec<Segment>, String> {
                 return Err(format!(
                     "'{path}' carries the member name '{name}', and a path names one member, or \
                      the wildcard, rather than a list of them"
+                ));
+            }
+            // The DOT form spells a member name as the identifier it is, and the BRACKET
+            // form is the one that reads a name the shorthand cannot spell: a name carrying
+            // WHITESPACE is such a name, so text writing one after the dot names no member
+            // of any document — it is the bracket form, written without its brackets.
+            if name.contains(char::is_whitespace) {
+                return Err(format!(
+                    "'{path}' carries the member name '{name}' after a '.', and the shorthand \
+                     spells a name without whitespace: a name carrying it is read in brackets"
                 ));
             }
             segments.push(Segment::Key(name.to_string()));
@@ -562,34 +602,31 @@ fn segments_of(path: &str, nesting: Nesting) -> Result<Vec<Segment>, String> {
                 segments.push(Segment::Filter(filter_of(path, inside)?));
                 continue;
             }
-            let quoted = inside
-                .strip_prefix('\'')
-                .and_then(|value| value.strip_suffix('\''))
-                .or_else(|| {
-                    inside
-                        .strip_prefix('"')
-                        .and_then(|value| value.strip_suffix('"'))
-                });
-            match quoted {
-                // A subscript still carrying a quote or a comma inside the quotes it
-                // was stripped of is a UNION of names, which selects as many nodes as
-                // it lists. It names neither one place nor the members of one value, so
-                // it is no segment of a path this service follows, whatever the two outer
-                // quotes suggest.
-                Some(name) if name.contains(SELECTOR_CHARS) => {
+            // A subscript opening with a quote names a MEMBER, and the name is the quoted
+            // string itself ([`quoted_member`]): the bracket form is how the language
+            // writes a name the dot shorthand cannot spell, so a `,`, a quote of the other
+            // kind or a `*` INSIDE the string is a character of that member's name. Text
+            // that is not ONE quoted string — a string nothing closes, or one followed by
+            // more text — is a UNION of names, which selects as many nodes as it lists: it
+            // names neither one place nor the members of one value, so it is no segment of
+            // a path this service follows, whatever the outer quotes suggest.
+            if inside.starts_with('\'') || inside.starts_with('"') {
+                let Some(name) = quoted_member(inside) else {
                     return Err(format!(
                         "'{path}' carries the subscript '{inside}', and a path names one member, \
                          or the wildcard, rather than a list of them"
                     ));
-                }
-                Some(name) => segments.push(Segment::Key(name.to_string())),
-                None => {
-                    let index = inside
-                        .parse::<usize>()
-                        .map_err(|_| format!("'{path}' carries the subscript '{inside}', which is neither a quoted member name, an array index, the wildcard nor a filter"))?;
-                    segments.push(Segment::Index(index));
-                }
+                };
+                segments.push(Segment::Key(name));
+                continue;
             }
+            let index = inside.parse::<usize>().map_err(|_| {
+                format!(
+                    "'{path}' carries the subscript '{inside}', which is neither a quoted member \
+                     name, an array index, the wildcard nor a filter"
+                )
+            })?;
+            segments.push(Segment::Index(index));
             continue;
         }
         return Err(format!(
@@ -668,6 +705,28 @@ pub(super) fn reference_path_opening(path: &str) -> Option<&'static str> {
 /// carried the path is what the diagnostic's own location names, and the submitted text
 /// is not quoted into it.
 const REFERENCE_PATH_OPENING: &str = "Initial '$' must be followed by '.' or '['";
+
+/// The member name the subscript `inside` names, read as the quoted string it opens with:
+/// the characters up to the matching quote, with a backslash escape standing for the
+/// character written after it — so a quote, a comma or a wildcard mark inside the string
+/// is a character of the name, which is what the bracket form is written for.
+///
+/// `None` when the text is not ONE quoted string: a string nothing closes, or one followed
+/// by further text, which is how a UNION of names is written (`['a','b']`) and which names
+/// a list of nodes rather than one member.
+fn quoted_member(inside: &str) -> Option<String> {
+    let mut characters = inside.chars();
+    let quote = characters.next()?;
+    let mut name = String::new();
+    loop {
+        match characters.next()? {
+            '\\' => name.push(characters.next()?),
+            character if character == quote => break,
+            character => name.push(character),
+        }
+    }
+    characters.next().is_none().then_some(name)
+}
 
 /// Where the subscript `tail` opened closes: the `]` that matches it — outside a quoted
 /// string, whose own escapes are read as the string carries them, and outside any

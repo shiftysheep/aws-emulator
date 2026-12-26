@@ -37,6 +37,14 @@ quick-xml = "0.41"
 # Determines the source language of the text when TranslateText is asked for
 # `auto` (src/ops/translate_text.rs, src/ops/translate_document.rs).
 whatlang = "0.18"
+# The Snowball stemmers a word of a text is matched to its lexicon entry by, one
+# per language this service holds a lexicon for, so an inflected word of running
+# prose reaches the entry of the word it is a form of
+# (src/state/bilingual.rs).
+rust-stemmers = "1.2"
+# The profanity analyser the `Profanity` translation setting masks the words of
+# the translation output it reads as profane with (src/state/translation.rs).
+rustrict = "0.7"
 # Reads and rewrites the Office Open XML package a Word document
 # TranslateDocument translates is (src/ops/translate_document.rs).
 zip = { version = "9", default-features = false, features = ["deflate"] }

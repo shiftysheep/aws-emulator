@@ -56,12 +56,14 @@
 //! scheduler admits jobs in ([`ComAmazonawsBatchAwsbatchv20160810State::capacity_admits`]),
 //! so what a client is shown at the front of a queue is what runs next.
 //!
-//! Admission is decided for each job against the jobs AHEAD of it: the candidates eligible at
-//! this instant are walked in order and each is given the capacity it reserves until what is
-//! left cannot hold the next one, so two jobs that each fit the free capacity alone are never
-//! both admitted when together they exceed it. The decision is a pure function of the stored
-//! records, so it does not depend on the order in which the clock happens to look at the jobs
-//! that came due.
+//! Admission is decided for each job against the jobs AHEAD of it: the candidates the scheduler
+//! is placing onto this environment are walked in order and each is given the capacity it
+//! reserves until what is left cannot hold the next one, so two jobs that each fit the free
+//! capacity alone are never both admitted when together they exceed it. Those candidates include
+//! the ones whose placement is still counting down ([`Self::dispatch_candidates`]), because the
+//! order between two queues is the queues' own `priority` and never which of two placements the
+//! clock happens to owe first. The decision is a pure function of the stored records, so it does
+//! not depend on the order in which the clock happens to look at the jobs that came due.
 
 use ::std::cmp::Ordering;
 
@@ -405,12 +407,24 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// at `now`, in the order it evaluates them.
     ///
     /// A candidate is a job waiting in `RUNNABLE` that this environment would take
-    /// ([`Self::placement_environment`]), that holds no capacity yet, whose own placement has
-    /// fallen due at `now` — a job still counting down to its placement, or resting because
-    /// its queue offers it nothing, is not competing for capacity yet — and whose consumable
-    /// resources have the quantity it claims ([`consumable_claims`]), because a job that
-    /// cannot be admitted for another reason must not hold capacity back from the jobs behind
-    /// it.
+    /// ([`Self::placement_environment`]), that holds no capacity yet, that the scheduler is
+    /// still PLACING — its placement is owed, whether it has fallen due at `now` or is still
+    /// counting down ([`ec2_capacity`]) — and whose consumable resources have the quantity it
+    /// claims ([`consumable_claims`]), because a job that cannot be admitted for another reason
+    /// must not hold capacity back from the jobs behind it.
+    ///
+    /// A placement still counting down COMPETES: `CreateJobQueue$priority` is what decides
+    /// between the queues of one environment, "determined in descending order", so which queue
+    /// a waiting job is on may not be settled by which of two placements the clock happens to
+    /// owe first — two jobs submitted a moment apart to queues of different priority are one
+    /// decision, and the higher-priority queue's job is the one the free capacity is offered to.
+    /// Nothing is reserved for ever: every such placement falls due at its own instant, where
+    /// the job is either admitted or passed over.
+    ///
+    /// A job RESTING in `RUNNABLE` — one the scheduler owes nothing, because it was already
+    /// passed over — is NOT a candidate: it is re-armed at the instant capacity is published
+    /// ([`Self::rearm_resting_jobs`]), so it competes then, and reserving capacity it has no
+    /// instant to take would hold back the jobs that do.
     ///
     /// Costs one walk of the jobs map ([`limits::MAX_JOBS`]), one usage reading per
     /// (queue, share) the candidates name, one key per candidate and one sort of those keys.
@@ -428,7 +442,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .jobs
             .values()
             .filter(|job| job.status == JOB_RUNNABLE && !job.holds_compute_capacity())
-            .filter(|job| job.next_phase_due_at.is_some_and(|due| due <= now))
+            .filter(|job| job.next_phase_due_at.is_some())
             .filter(|job| {
                 self.placement_environment(&job.job_id)
                     .is_some_and(|environment| environment.arn == environment_arn)

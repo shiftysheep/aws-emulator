@@ -17,9 +17,11 @@
 //! configuration, is refused with `BadRequestException`.
 //!
 //! Within such a group, each requested ARN is judged against the resource types that
-//! group's configuration admits ([`crate::state::supported_membership_arns`]): one it does
-//! not support, and does not hold as a member, drops nothing and is reported in `Failed`,
-//! while the rest of the request is still applied.
+//! group's configuration admits and against the resource the ARN itself names
+//! ([`crate::state::supported_membership_arns`]): an ARN the group neither supports nor
+//! holds as a member, and one that addresses a resource class but names no resource of
+//! it, drop nothing and are reported in `Failed`, while the rest of the request is still
+//! applied.
 //!
 //! ## Shape of an operation
 //!
@@ -200,6 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(message),
             })
         })?;
+        // Which of the requested ARNs name a Capacity Reservation the account HOLDS,
+        // read out of the service that OWNS reservations — a resource this service
+        // keeps no copy of. Read BEFORE this service's store is locked, so the two
+        // stores are never locked in two orders, and bounded by the request: it asks
+        // only about the ARNs the request carries.
+        let region = crate::state::request_region(ctx.parts());
+        let held_reservations = crate::state::reservations::held_among(
+            &*self.engine,
+            &region,
+            &input.resource_arns,
+        );
 
         let mut store = state.lock();
         let not_found = || {
@@ -213,7 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // either a bare group name or a group ARN; `lookup` resolves both, within
         // the region the request addressed, since a group of another region is
         // another region's resource.
-        let region = crate::state::request_region(ctx.parts());
         let key = store.lookup(&region, input.group.as_str()).ok_or_else(not_found)?;
         let group = store.groups.get_mut(&key).ok_or_else(not_found)?;
         // Documented: this operation "works only with static groups that you
@@ -246,8 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports no removal, and an ARN one request repeats is reported once, by
         // the single lookup that found it.
         let mut succeeded: Vec<String> = Vec::new();
-        let (supported, failed) =
-            crate::state::supported_membership_arns(group, &input.resource_arns);
+        let (supported, failed) = crate::state::supported_membership_arns(
+            group,
+            &input.resource_arns,
+            &held_reservations,
+        );
         for arn in &supported {
             if group.remove_member(arn) {
                 succeeded.push((*arn).to_string());

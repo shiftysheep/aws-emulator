@@ -407,10 +407,10 @@ impl Product {
         ::aws_smithy_types::DateTime::from_millis(self.updated_at_millis)
     }
 
-    /// `tags`, or `None` when the product carries none: `Tags` is
-    /// `@length(min: 1, max: 50)`, so an empty map is not a value the shape admits.
+    /// `tags` as a response reports them ([`super::reported_tags`]): the tag set this
+    /// product carries, the empty map included.
     pub fn tags(&self) -> Option<HashMap<String, String>> {
-        super::tags_or_none(&self.tags)
+        super::reported_tags(&self.tags)
     }
 
     /// `description` as a shape that requires it reports it: the empty string for a

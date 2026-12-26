@@ -13,9 +13,8 @@
 //! answer the values the create stored.**
 //!
 //! `TargetHealthStateEnum` is `initial|healthy|unhealthy|unhealthy.draining|unused|draining|
-//! unavailable` and `TargetHealth$Reason` gives a Network Load Balancer's wording of a check
-//! that did not succeed — "`Target.FailedHealthChecks` - The load balancer received an error
-//! while establishing a connection to the target or the target response was malformed" — while
+//! unavailable` and `TargetHealth$Reason` gives a check nothing answered its own wording —
+//! "`Target.Timeout` - The health check requests timed out" — while
 //! "if the target state is healthy, a reason code is not provided"
 //! (`smithy_query(query="shape",shape="TargetHealthStateEnum,TargetHealthReasonEnum")`,
 //! `smithy_query(query="doc",shape="TargetHealth",member="Reason")`).
@@ -78,9 +77,11 @@ const INITIAL: &str = "initial";
 const HEALTHY: &str = "healthy";
 const UNHEALTHY: &str = "unhealthy";
 
-/// The `TargetHealthReasonEnum` value a Network Load Balancer reports a check that did not
-/// succeed under.
-const FAILED_HEALTH_CHECKS: &str = "Target.FailedHealthChecks";
+/// The `TargetHealthReasonEnum` value a check NOTHING answered within its own timeout is
+/// reported under: "`Target.Timeout` - The health check requests timed out"
+/// (`TargetHealth$Reason`), which is the condition a check that never arrives reaches whatever
+/// family of load balancer performed it.
+const TIMED_OUT: &str = "Target.Timeout";
 
 /// The path the health check of an HTTP-checked row requests, and the document the guest of
 /// that row's instance holds for it.
@@ -534,9 +535,9 @@ async fn every_configured_schedule_reaches_the_verdict_its_own_checks_decide() {
         let verdict = verdict.expect("the verdict asserted by the wait");
         assert_eq!(
             (verdict.reason.as_deref(), verdict.state.as_str()),
-            (Some(FAILED_HEALTH_CHECKS), UNHEALTHY),
-            "case {:?}: a Network Load Balancer's check that nothing answered is reported \
-             {UNHEALTHY}/{FAILED_HEALTH_CHECKS}, got {verdict:?}",
+            (Some(TIMED_OUT), UNHEALTHY),
+            "case {:?}: a check that nothing answered is reported \
+             {UNHEALTHY}/{TIMED_OUT}, got {verdict:?}",
             row.case
         );
         assert!(

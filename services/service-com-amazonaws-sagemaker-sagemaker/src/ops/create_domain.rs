@@ -251,14 +251,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The id is the server's: `DomainId` is not an input member, it is what every
         // later call addresses this domain by, and it is derived from nothing in the
-        // request. The ARN and the Studio URL are minted from it once, here, so every
-        // reader replays the same three values.
+        // request. The ARN is minted from it once, here, so every reader replays it.
         let region = crate::state::request_region(ctx);
         let domain_id = crate::state::mint_domain_id();
         let arn = crate::state::resource_arn(&region, crate::state::DOMAIN_ARN_KIND, &domain_id);
-        // Addressed on the endpoint this request arrived on, which is where a caller that
+        // Addressed on the endpoint THIS request arrived on, which is where the caller that
         // follows the domain's `Url` reaches this emulator (see
         // `crate::state::studio_domain_url`, served by `crate::service::studio_landing`).
+        // Composed per call and never stored, so every later reader publishes the address ITS
+        // own caller reaches rather than the one this request happened to arrive on.
         let url = crate::state::studio_domain_url(ctx, &domain_id);
 
         // A domain's traffic goes through the VPC, the subnets and the security groups the
@@ -333,7 +334,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     id: domain_id.clone(),
                     arn: arn.clone(),
                     name: input.domain_name,
-                    url: url.clone(),
                     auth_mode: input.auth_mode,
                     // The settings the create carried, with every member the service resolves
                     // a value for filled in, so a reader reports the configuration the domain

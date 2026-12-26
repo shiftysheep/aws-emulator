@@ -161,11 +161,14 @@ macro_rules! ranged_body_front {
     }};
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: rest_json_error_body::DataZoneRestJson::new(),
@@ -243,7 +246,7 @@ pub(crate) async fn served_by_the_generated_walk<'r, O: smithy_server_runtime::O
     }
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
 
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing

@@ -1193,11 +1193,11 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
         self.publisher_of(&named.domain, &named.publisher_id)
     }
 
-    /// A publisher id no publisher of this account holds: 12 characters of `[0-9a-f]`,
+    /// A publisher id no publisher of this account holds: 16 characters of `[0-9a-f]`,
     /// re-minted on a collision so the store guarantees uniqueness.
     pub fn mint_publisher_id(&self) -> String {
         loop {
-            let candidate = mint_id();
+            let candidate = mint_publisher_identifier();
             let taken = self
                 .publishers
                 .values()
@@ -1390,6 +1390,18 @@ fn drawn_bits() -> u64 {
 /// stored id, so uniqueness is guaranteed by the store rather than by the draw.
 fn mint_id() -> String {
     format!("{:012x}", drawn_bits() & 0x0000_ffff_ffff_ffff)
+}
+
+/// A publisher's own minted id: 16 characters drawn from `[0-9a-f]`, which is the whole 64
+/// bits of [`drawn_bits`].
+///
+/// Recorded behaviour: the last segment of a `PublisherIdentifierArn` is 16 lowercase
+/// hexadecimal characters — a wider draw than the ids a registry and a record are minted with
+/// ([`mint_id`]), a publisher being a GLOBAL resource whose id is drawn from one space for the
+/// whole account. The caller re-mints on a collision with a stored id, so uniqueness is
+/// guaranteed by the store rather than by the draw.
+fn mint_publisher_identifier() -> String {
+    format!("{:016x}", drawn_bits())
 }
 
 /// The fixed prefix every DNS-01 challenge value this registry issues carries: the scheme

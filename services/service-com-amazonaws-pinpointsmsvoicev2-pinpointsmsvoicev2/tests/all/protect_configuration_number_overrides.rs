@@ -19,6 +19,10 @@
 //! * a replayed `ClientToken` has no second effect: it answers what the first request under
 //!   it answered and rewrites nothing, and the same token with a different request is
 //!   refused as a conflict;
+//! * a delete REMOVES the rule its number names from the configuration and answers the
+//!   record it removed, so a later list reports that number no more and a configuration left
+//!   holding none reports an empty list; a rule this account does not hold removes nothing
+//!   and is refused as not found;
 //! * a list reports the configuration's stored overrides, narrowed by each
 //!   `ProtectConfigurationRuleSetNumberOverrideFilterName` and paged over the stable
 //!   destination-number order.
@@ -150,8 +154,7 @@ fn instant(body: &serde_json::Value, name: &str) -> Option<i64> {
 }
 
 /// The `RuleSetNumberOverrides` a list answered, in the order it reported them; a body with
-/// no such member reported none, which is how this service reports an empty result set for a
-/// list the model declares `len 1..100`.
+/// no such member reported none.
 fn reported(body: &serde_json::Value) -> Vec<serde_json::Value> {
     body.get("RuleSetNumberOverrides")
         .map(|entries| {
@@ -871,8 +874,8 @@ async fn a_list_pages_over_the_stored_rules() {
         "a cursor this service did not issue must be refused, got {refused}"
     );
 
-    // A configuration that holds no rule reports none, rather than an empty list the
-    // modelled `len 1..100` forbids.
+    // A configuration that holds no rule reports an EMPTY list: the member is present and
+    // carries nothing.
     let empty = emulator.protect_configuration().await;
     let listed = emulator
         .ok(
@@ -880,8 +883,196 @@ async fn a_list_pages_over_the_stored_rules() {
             serde_json::json!({"ProtectConfigurationId": empty}),
         )
         .await;
-    assert!(
-        listed.get("RuleSetNumberOverrides").is_none(),
-        "a configuration holding no rule must report no RuleSetNumberOverrides member, got {listed}"
+    assert_eq!(
+        listed.get("RuleSetNumberOverrides"),
+        Some(&serde_json::json!([])),
+        "a configuration holding no rule must report an empty RuleSetNumberOverrides list, \
+         got {listed}"
+    );
+}
+
+/// One delete request: the protect configuration as `configuration` spells it and the
+/// destination number as `number` spells it.
+fn delete_request(configuration: &str, number: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ProtectConfigurationId": configuration,
+        "DestinationPhoneNumber": number,
+    })
+}
+
+/// The same destination number in the OTHER spelling the modelled `PhoneNumber`
+/// (`^\+?[1-9][0-9]{1,18}$`) admits: the optional leading `+` added where it is absent and
+/// dropped where it is present.
+fn other_spelling(number: &str) -> String {
+    match number.strip_prefix('+') {
+        Some(digits) => digits.to_string(),
+        None => format!("+{number}"),
+    }
+}
+
+#[tokio::test]
+async fn each_delete_removes_the_rule_its_number_carries_and_answers_it() {
+    let emulator = Emulator::new();
+    let configuration = emulator.protect_configuration().await;
+    let arn = protect_configuration_arn(&configuration);
+
+    // Every row is put first, so each delete below takes one rule out of a configuration
+    // that holds several and leaves the rest where they are.
+    let mut stored: Vec<serde_json::Value> = Vec::new();
+    for row in ROWS {
+        stored.push(
+            emulator
+                .put(put_request(
+                    &configuration,
+                    row.number,
+                    row.action,
+                    row.expiration,
+                    None,
+                ))
+                .await,
+        );
+    }
+    let mut remaining = numbers(&emulator.overrides(&configuration).await);
+
+    for (index, row) in ROWS.iter().enumerate() {
+        let case = row.case;
+        // The configuration is addressed by id and by ARN in turn
+        // (`ProtectConfigurationIdOrArn`), and the number in the other spelling than the put
+        // used: neither the form the configuration is named by nor the optional `+` is part
+        // of the record's identity.
+        let addressed = if index % 2 == 0 {
+            configuration.clone()
+        } else {
+            arn.clone()
+        };
+        let removed = emulator
+            .ok(
+                "DeleteProtectConfigurationRuleSetNumberOverride",
+                delete_request(&addressed, &other_spelling(row.number)),
+            )
+            .await;
+
+        assert_eq!(
+            (
+                member(&removed, "ProtectConfigurationId"),
+                member(&removed, "ProtectConfigurationArn"),
+                record(&removed),
+                instant(&removed, "CreatedTimestamp"),
+            ),
+            (
+                configuration.clone(),
+                arn.clone(),
+                (
+                    // The spelling that CREATED the rule is the one reported back, with the
+                    // rule, the country and the expiry the removed record carried.
+                    row.number.to_string(),
+                    row.action.to_string(),
+                    row.iso_country_code.map(str::to_string),
+                    row.expiration,
+                ),
+                instant(&stored[index], "CreatedTimestamp"),
+            ),
+            "case {case:?}: expected the delete to answer the record it removed, got {removed}"
+        );
+
+        // The removal OUTLIVES the call: the listing stops reporting that number and keeps
+        // every rule the configuration still holds.
+        remaining.retain(|held| held != row.number);
+        let listed = numbers(&emulator.overrides(&configuration).await);
+        assert_eq!(
+            listed, remaining,
+            "case {case:?}: expected the listing to report exactly the rules the \
+             configuration still holds"
+        );
+    }
+
+    // The lifecycle ends where it began: a configuration left holding no rule reports an
+    // EMPTY `RuleSetNumberOverrides` list — the member is present and carries nothing, which
+    // is how this service reports a result set with nothing in it.
+    let listed = emulator
+        .ok(
+            "ListProtectConfigurationRuleSetNumberOverrides",
+            serde_json::json!({"ProtectConfigurationId": configuration}),
+        )
+        .await;
+    assert_eq!(
+        listed.get("RuleSetNumberOverrides"),
+        Some(&serde_json::json!([])),
+        "after every rule was deleted the listing must carry an empty \
+         RuleSetNumberOverrides list, got {listed}"
+    );
+}
+
+#[tokio::test]
+async fn a_delete_of_a_rule_the_account_does_not_hold_is_refused_as_not_found() {
+    let emulator = Emulator::new();
+    let configuration = emulator.protect_configuration().await;
+    // Two rules the account DOES hold, so every refusal below is about the resource the
+    // request names and not about a configuration that holds nothing at all.
+    for (number, action) in [(BLOCKED_US, "BLOCK"), (ALLOWED_US, "ALLOW")] {
+        emulator
+            .put(put_request(&configuration, number, action, None, None))
+            .await;
+    }
+    // Removed once, so the delete of it below addresses a rule the configuration held and
+    // holds no longer.
+    emulator
+        .ok(
+            "DeleteProtectConfigurationRuleSetNumberOverride",
+            delete_request(&configuration, ALLOWED_US),
+        )
+        .await;
+    let unheld_configuration = format!("{configuration}-absent");
+
+    for (case, addressed, number, resource_type, resource_id) in [
+        (
+            "a configuration this account does not hold",
+            unheld_configuration.as_str(),
+            BLOCKED_US,
+            "protect-configuration",
+            unheld_configuration.as_str(),
+        ),
+        (
+            "a number the configuration has never overridden",
+            configuration.as_str(),
+            ALLOWED_DE,
+            "phone-number",
+            ALLOWED_DE,
+        ),
+        (
+            "a number whose rule was already removed",
+            configuration.as_str(),
+            ALLOWED_US,
+            "phone-number",
+            ALLOWED_US,
+        ),
+    ] {
+        let (status, refused) = emulator
+            .call(
+                "DeleteProtectConfigurationRuleSetNumberOverride",
+                delete_request(addressed, number),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&refused), error_message(&refused)),
+            (
+                400,
+                "ResourceNotFoundException".to_string(),
+                format!(
+                    "Resource Not Found - ResourceType=\"{resource_type}\" \
+                     ResourceId=\"{resource_id}\""
+                ),
+            ),
+            "case {case:?}: a rule this account does not hold must be refused as not found, \
+             got {refused}"
+        );
+    }
+
+    // Nothing the refusals addressed was removed: the one rule the configuration still holds
+    // is the one no delete above succeeded against.
+    assert_eq!(
+        numbers(&emulator.overrides(&configuration).await),
+        vec![BLOCKED_US.to_string()],
+        "a refused delete must remove nothing"
     );
 }

@@ -13,8 +13,12 @@
 //! > `rawPath` and `requestContext.http.path` are the path the API was GIVEN — the api mapping
 //! > key, of however many segments, STRIPPED, which is the path API Gateway resolves the route
 //! > against. What the base path decides is WHICH api and stage answer — the `ApiMappingKey` of
-//! > the mapping the path begins with, or the base path a routing rule matched — and the path
+//! > the mapping the path begins with — and the path
 //! > left under it is what the api matches a route key against.**
+//!
+//! An api of this service's own protocols is reached through a record's API MAPPINGS: its ROUTING
+//! RULES invoke a REST api alone (`routing_rule_target_protocol.rs`), so no event of such an api
+//! is ever reported through one.
 //!
 //! Why it matters: a function behind a custom domain name rebuilds absolute URLs out of that
 //! path (redirects, `Location`, links, pagination cursors), re-routes on it (every framework
@@ -24,9 +28,7 @@
 //!
 //! The payload documents are modelled nowhere in this service's model, so the member names and
 //! this reading are recorded behaviour; what IS modelled is the selection the base path drives
-//! (`ApiMapping$ApiMappingKey`, "the API mapping key", and
-//! `RoutingRuleActionInvokeApi$StripBasePath`, the setting that says whether the matched base
-//! path is removed from the path the api is given).
+//! (`ApiMapping$ApiMappingKey`, "the API mapping key").
 //!
 //! The rows differ along what the rule generalises over: the payload format version (both
 //! values `Integration$PayloadFormatVersion` admits for a Lambda proxy integration), the
@@ -36,8 +38,7 @@
 //! the THREE front doors one custom domain name is reached at — the address the record
 //! publishes, the name as the `Host` of a request made at this emulator's own endpoint, and the
 //! name carried in the reserved path namespace — because the address a request arrives at
-//! cannot change the path it reports. The second test spans the ROUTING RULE half of the same
-//! front door, with `stripBasePath` both off and on.
+//! cannot change the path it reports.
 //!
 //! Nothing asserted here is a value this emulator filled in: every row is answered by a
 //! FUNCTION that ran, which reports the event members it was handed.
@@ -46,7 +47,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::custom_domain_mapping_invoke::{
-    control, given_domain_name, given_domain_name_in_mode, given_mapping, request_as,
+    control, given_domain_name, given_mapping, request_as,
 };
 use crate::http_api_backend_dispatch::{
     emulator_with_lambda, given_api, given_function, lambda_integration,
@@ -61,10 +62,6 @@ const NAMESPACE: &str = "_aws";
 
 /// The status a request a statement of the record answers is served with: the function's own.
 const SERVED: u16 = 200;
-
-/// The `RoutingMode` the rule table's record is created in
-/// (`smithy_query(query="shape", shape="RoutingMode")`).
-const ROUTING_RULE_ONLY: &str = "ROUTING_RULE_ONLY";
 
 /// The handler every row is answered by: it reports the path members of the event it was handed
 /// in EITHER payload format — the `1.0` event states the path on itself and under
@@ -351,98 +348,6 @@ async fn a_custom_domain_names_api_mapping_key_reaches_each_payload_formats_path
     }
 }
 
-/// One row of the routing-rule table: the path the client asks for, the path the event must
-/// report, and the remainder the route captured — which is where `stripBasePath` is observable.
-struct RuleRow {
-    case: &'static str,
-    path: &'static str,
-    reported: &'static str,
-    proxy: &'static str,
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_routing_rules_matched_base_path_stays_in_the_path_the_event_reports() {
-    let case = "two routing rules on one custom domain name";
-    let (emulator, engine) = emulator_with_lambda();
-    let function = given_function(&emulator, &engine, case, "rule-event-path", REPORT_PATH).await;
-    let (api_id, _) = given_api(
-        &emulator,
-        case,
-        lambda_integration(&function, "1.0"),
-        PROXY_ROUTE,
-        json!({ "stageName": "prod", "autoDeploy": true }),
-    )
-    .await;
-
-    let domain = "rule-events.api.example.com";
-    given_domain_name_in_mode(&emulator, &engine, case, domain, Some(ROUTING_RULE_ONLY)).await;
-    // One rule that REMOVES the base path it matched from the path the api is given, and one
-    // that leaves it — "the strip base path setting"
-    // (`RoutingRuleActionInvokeApi$StripBasePath`).
-    for (base_path, strip) in [("alpha", true), ("beta", false)] {
-        let (status, created) = control(
-            &emulator,
-            "POST",
-            &format!("/v2/domainnames/{domain}/routingrules"),
-            Some(json!({
-                "priority": 100,
-                "conditions": [{ "matchBasePaths": { "anyOf": [base_path] } }],
-                "actions": [{
-                    "invokeApi": { "apiId": api_id, "stage": "prod", "stripBasePath": strip }
-                }]
-            })),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "case {case:?}: CreateRoutingRule answered {status} {created}"
-        );
-    }
-
-    let rows = [
-        RuleRow {
-            case: "a rule that strips the base path it matched",
-            path: "/alpha/orders/9",
-            reported: "/alpha/orders/9",
-            proxy: "orders/9",
-        },
-        RuleRow {
-            case: "a rule that leaves the base path it matched",
-            path: "/beta/orders/9",
-            reported: "/beta/orders/9",
-            proxy: "beta/orders/9",
-        },
-    ];
-
-    for row in rows {
-        let answer = send(&emulator, domain, "GET", row.path, &[("host", domain)]).await;
-        assert_eq!(
-            answer.status, SERVED,
-            "case {:?}: expected {SERVED} from the rule's stage, got {}",
-            row.case,
-            answer.summary()
-        );
-        for member in ["path", "contextPath"] {
-            assert_eq!(
-                reported(&answer.body, member),
-                row.reported,
-                "case {:?}: expected the event's {member} to be {:?}, got {}",
-                row.case,
-                row.reported,
-                answer.summary()
-            );
-        }
-        assert_eq!(
-            reported(&answer.body, "proxy"),
-            row.proxy,
-            "case {:?}: expected the route to capture {:?}, got {}",
-            row.case,
-            row.proxy,
-            answer.summary()
-        );
-    }
-}
-
 /// RULE: a host MORE THAN ONE record of the account stands for is served by the record NAMED
 /// it, not by a wildcard record that also covers it — at the address that record published as
 /// much as at this emulator's own endpoint, since the socket re-addresses the request under the
@@ -537,143 +442,4 @@ async fn a_host_two_records_stand_for_is_served_by_the_record_named_it() {
              else is named for, got {answered}"
         );
     }
-}
-
-/// RULE: which statement of the record answers a request cannot depend on the DOOR it arrived
-/// at — so a routing rule conditioned on the request's `Host`
-/// (`RoutingRuleCondition$MatchHeaders`, "matched if any of the header name and header value
-/// globs are matched") holds for a request to the name at every one of them, including the two
-/// where the name travels in the PATH because the client could not state it as the host.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_conditioned_on_the_host_holds_at_every_door_of_the_name() {
-    let case = "a host-conditioned rule beside a base-path one";
-    let (emulator, engine) = emulator_with_lambda();
-    let function = given_function(&emulator, &engine, case, "host-rule-path", REPORT_PATH).await;
-    // One api per rule, each on a stage of its own, so an answer says which rule served it.
-    let (hosted_api, _) = given_api(
-        &emulator,
-        case,
-        lambda_integration(&function, "1.0"),
-        PROXY_ROUTE,
-        json!({ "stageName": "hosted", "autoDeploy": true }),
-    )
-    .await;
-    let (plain_api, _) = given_api(
-        &emulator,
-        case,
-        lambda_integration(&function, "1.0"),
-        PROXY_ROUTE,
-        json!({ "stageName": "plain", "autoDeploy": true }),
-    )
-    .await;
-
-    let domain = "host-rules.api.example.com";
-    let authority = given_domain_name_in_mode(&emulator, &engine, case, domain, Some(ROUTING_RULE_ONLY))
-        .await;
-    // The host-conditioned rule carries the LOWER priority value, so it takes the request from
-    // the base-path rule beside it wherever its condition holds — and the request falls to that
-    // other rule wherever it does not, which is what tells the two apart.
-    for (conditions, api_id, stage, priority) in [
-        (
-            json!([{ "matchHeaders": { "anyOf": [{ "header": "host", "valueGlob": domain }] } }]),
-            &hosted_api,
-            "hosted",
-            50,
-        ),
-        (
-            json!([{ "matchBasePaths": { "anyOf": ["orders"] } }]),
-            &plain_api,
-            "plain",
-            100,
-        ),
-    ] {
-        let (status, created) = control(
-            &emulator,
-            "POST",
-            &format!("/v2/domainnames/{domain}/routingrules"),
-            Some(json!({
-                "priority": priority,
-                "conditions": conditions,
-                "actions": [{ "invokeApi": { "apiId": api_id, "stage": stage } }]
-            })),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "case {case:?}: CreateRoutingRule answered {status} {created}"
-        );
-    }
-
-    for (door, answered) in [
-        (
-            "the published address",
-            request_as(case, &authority, "/orders/9", domain).await.json(),
-        ),
-        (
-            "the name as the Host",
-            send(&emulator, domain, "GET", "/orders/9", &[("host", domain)])
-                .await
-                .body,
-        ),
-        (
-            "the name carried in the path",
-            send(
-                &emulator,
-                EMULATOR_ENDPOINT,
-                "GET",
-                &format!("/{NAMESPACE}/{domain}/orders/9"),
-                &[("host", EMULATOR_ENDPOINT)],
-            )
-            .await
-            .body,
-        ),
-    ] {
-        assert_eq!(
-            reported(&answered, "stage"),
-            "hosted",
-            "case {case:?} at {door}: expected the host-conditioned rule to serve it, got \
-             {answered}"
-        );
-        assert_eq!(
-            reported(&answered, "path"),
-            "/orders/9",
-            "case {case:?} at {door}: expected the client's own path, got {answered}"
-        );
-    }
-
-    // And the condition is a condition: a request to a name the glob does not match falls to the
-    // base-path rule instead, which is what says the field was read rather than assumed.
-    let wildcard = "*.other.example.com";
-    let other_authority = given_domain_name_in_mode(
-        &emulator,
-        &engine,
-        case,
-        wildcard,
-        Some(ROUTING_RULE_ONLY),
-    )
-    .await;
-    let (status, created) = control(
-        &emulator,
-        "POST",
-        &format!("/v2/domainnames/{wildcard}/routingrules"),
-        Some(json!({
-            "priority": 50,
-            "conditions": [
-                { "matchHeaders": { "anyOf": [{ "header": "host", "valueGlob": domain }] } }
-            ],
-            "actions": [{ "invokeApi": { "apiId": hosted_api, "stage": "hosted" } }]
-        })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: CreateRoutingRule answered {status} {created}"
-    );
-    let answered = request_as(case, &other_authority, "/orders/9", "eu.other.example.com").await;
-    assert_eq!(
-        answered.status,
-        403,
-        "case {case:?}: expected the gateway's refusal for a host the rule's glob does not \
-         match, got {answered:?}"
-    );
 }

@@ -253,7 +253,10 @@ async fn list_with_token(
 ) -> (u16, Value) {
     match &listing.body {
         None => {
-            let uri = format!("{}?nextToken={token}", listing.path);
+            // The path may already carry the listing's other query members, so the
+            // token joins whatever query string is there rather than starting one.
+            let separator = if listing.path.contains('?') { '&' } else { '?' };
+            let uri = format!("{}{separator}nextToken={token}", listing.path);
             call(router, listing.method, &uri, None).await
         }
         Some(base) => {
@@ -525,6 +528,208 @@ async fn a_token_issued_over_another_listing_is_refused_in_the_same_wording() {
                 continue;
             }
 
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {body}"
+            );
+            let expected = expected_refusal(listing.operation);
+            assert_eq!(
+                error_message(&body),
+                expected,
+                "case {case:?}: expected the refusal message {expected:?}, got {:?}",
+                error_message(&body)
+            );
+            assert!(
+                body.get("fieldList").is_none_or(Value::is_null),
+                "case {case:?}: a token that violates no modelled constraint reports no fieldList, got {body}"
+            );
+        }
+    }
+}
+
+/// Every non-asset listing, each crossed with the inputs it accepts BESIDE the token:
+/// the page size it asks for, the order it sorts in and the filters it narrows by —
+/// the members `smithy_query(query="operation", operation="ListAgentSpaces,\
+/// ListAssociations,ListTriggers,ListChats,ListGoals,ListBacklogTasks,\
+/// ListJournalRecords")` lists for each, with values taken from the enums that
+/// query names (`TaskSortOrder`, `TaskSortField`, `TaskStatus`, `GoalStatus`,
+/// `GoalType`, `OrderType`, `ChatArchiveStatus`, `IncludedData`).
+///
+/// Each row carries the case label naming those inputs.
+fn listings_with_other_inputs(space: &str) -> Vec<(&'static str, Listing)> {
+    let general = |operation, method, path, body| Listing {
+        operation,
+        method,
+        path,
+        body,
+        // This table is about the refusal's wording only, so no row resumes a walk.
+        cursor_kind: "",
+    };
+    vec![
+        (
+            "a page size and METADATA_ONLY",
+            general(
+                "ListAgentSpaces",
+                "POST",
+                "/v1/agentspaces/list?maxResults=1&includedData=METADATA_ONLY".to_string(),
+                None,
+            ),
+        ),
+        (
+            "a page size and a service-type filter",
+            general(
+                "ListAssociations",
+                "POST",
+                format!(
+                    "/v1/agentspaces/{space}/associations/list?maxResults=1\
+                     &filterServiceTypes=CLOUDWATCH"
+                ),
+                None,
+            ),
+        ),
+        (
+            "a page size",
+            general(
+                "ListTriggers",
+                "GET",
+                format!("/trigger/agent-space/{space}/triggers?maxResults=1"),
+                None,
+            ),
+        ),
+        (
+            "a status filter",
+            general(
+                "ListTriggers",
+                "GET",
+                format!("/trigger/agent-space/{space}/triggers?status=ENABLED"),
+                None,
+            ),
+        ),
+        (
+            "a page size and an archive-status filter",
+            general(
+                "ListChats",
+                "GET",
+                format!("/agents/agent-space/{space}/chat/list?maxResults=1&archiveStatus=ARCHIVED"),
+                None,
+            ),
+        ),
+        (
+            "order ASC",
+            general(
+                "ListBacklogTasks",
+                "POST",
+                format!("/backlog/agent-space/{space}/tasks/list"),
+                Some(json!({"limit": 1, "order": "ASC"})),
+            ),
+        ),
+        (
+            "order DESC",
+            general(
+                "ListBacklogTasks",
+                "POST",
+                format!("/backlog/agent-space/{space}/tasks/list"),
+                Some(json!({"limit": 1, "order": "DESC"})),
+            ),
+        ),
+        (
+            "sorted by PRIORITY",
+            general(
+                "ListBacklogTasks",
+                "POST",
+                format!("/backlog/agent-space/{space}/tasks/list"),
+                Some(json!({"sortField": "PRIORITY", "order": "ASC"})),
+            ),
+        ),
+        (
+            "a status filter",
+            general(
+                "ListBacklogTasks",
+                "POST",
+                format!("/backlog/agent-space/{space}/tasks/list"),
+                Some(json!({"filter": {"status": ["IN_PROGRESS"]}})),
+            ),
+        ),
+        (
+            "a status filter",
+            general(
+                "ListGoals",
+                "POST",
+                format!("/backlog/agent-space/{space}/goals/list"),
+                Some(json!({"limit": 1, "status": "ACTIVE"})),
+            ),
+        ),
+        (
+            "a goal-type filter",
+            general(
+                "ListGoals",
+                "POST",
+                format!("/backlog/agent-space/{space}/goals/list"),
+                Some(json!({"goalType": "CUSTOMER_DEFINED"})),
+            ),
+        ),
+        (
+            "both filters at once",
+            general(
+                "ListGoals",
+                "POST",
+                format!("/backlog/agent-space/{space}/goals/list"),
+                Some(json!({"limit": 1, "status": "COMPLETE", "goalType": "ONCALL_REPORT"})),
+            ),
+        ),
+        (
+            "order ASC and a page size",
+            general(
+                "ListJournalRecords",
+                "POST",
+                format!("/journal/agent-space/{space}/journalRecords"),
+                Some(json!({"executionId": "execution-not-recorded", "limit": 1, "order": "ASC"})),
+            ),
+        ),
+        (
+            "order DESC and a record-type filter",
+            general(
+                "ListJournalRecords",
+                "POST",
+                format!("/journal/agent-space/{space}/journalRecords"),
+                Some(json!({
+                    "executionId": "execution-not-recorded",
+                    "order": "DESC",
+                    "recordType": "TOOL_INVOCATION"
+                })),
+            ),
+        ),
+    ]
+}
+
+/// Which words a listing refuses an unissuable token in is a property of the LISTING
+/// alone: the page size the request asks for, the order it sorts in and the filters it
+/// narrows by change neither the status, the code, the wording nor the absence of a
+/// `fieldList` — the token is read before any of them is applied.
+#[tokio::test]
+async fn the_refusal_wording_does_not_depend_on_the_listings_other_inputs() {
+    let router = new_router();
+    let space = create_space(&router, "pagination-token-wording-other-inputs").await;
+
+    // One token of each class the refusal covers: text in no token form at all, and a
+    // plausible-looking one this service never handed out.
+    let tokens = [
+        ("opaque text", "not-a-token".to_string()),
+        (
+            "a plausible token nothing issued",
+            format!("v1:{}", hex::encode(b"forged-cursor-0001")),
+        ),
+    ];
+
+    for (inputs, listing) in listings_with_other_inputs(&space) {
+        for (form, token) in &tokens {
+            let case = format!("{} with {inputs} / {form}", listing.operation);
+            let (status, body) = list_with_token(&router, &listing, token).await;
             assert_eq!(
                 status, 400,
                 "case {case:?}: expected 400, got {status} with {body}"

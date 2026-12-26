@@ -241,11 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // No id rule is checked here: an id outside the published length is an id no put
-        // could have recorded, so the removal below reports it as the configuration that is
-        // not there — the same reading `GetBucketInventoryConfiguration` gives an id it was
-        // never asked to store.
-        //
+        // A value outside the rule every bucket configuration id shares
+        // ([`crate::state::configuration_id_fault`]) is not an id at all, so it addresses no
+        // configuration this bucket could ever have carried: refused against the id itself,
+        // ahead of the per-id removal below, by the one reading every delete of an id-addressed
+        // configuration shares ([`crate::service::configuration_id::removal_refusal`]).
+        if let Some(refusal) = crate::service::configuration_id::removal_refusal(&input.id) {
+            return Err(refusal);
+        }
+
         // A bucket carrying no configuration under that id has nothing to delete, which is
         // the `NoSuchConfiguration` the read side of this same configuration answers; a
         // delete that removed nothing must not report the modelled 204.

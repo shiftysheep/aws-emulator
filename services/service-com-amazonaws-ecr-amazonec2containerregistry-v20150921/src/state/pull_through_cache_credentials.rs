@@ -90,15 +90,15 @@ pub const ANONYMOUS_UPSTREAM_REGISTRIES: [&str; 3] = ["ecr-public", "k8s", "quay
 ///
 /// Every upstream registry ECR supports except those in
 /// [`ANONYMOUS_UPSTREAM_REGISTRIES`] — which serve anonymously — and those in
-/// [`SERVICE_LINKED_ROLE_UPSTREAM_REGISTRIES`] — which ECR reaches with an identity of its
-/// own when the rule carries none — requires credentials. A rule that names no upstream
-/// registry is judged by the registry its URL resolves to
+/// [`IDENTITY_AUTHENTICATED_UPSTREAM_REGISTRIES`] — which ECR authenticates to with an
+/// identity of its own when the rule carries none — requires credentials. A rule that names
+/// no upstream registry is judged by the registry its URL resolves to
 /// ([`upstream_registry_for_url`]), and a URL naming no supported registry at all is
 /// treated as one that authenticates: nothing says it serves anonymously.
 pub fn upstream_needs_credential(upstream_registry: Option<&str>, upstream_url: &str) -> bool {
     resolved_upstream_registry(upstream_registry, upstream_url).is_none_or(|registry| {
         !ANONYMOUS_UPSTREAM_REGISTRIES.contains(&registry)
-            && !SERVICE_LINKED_ROLE_UPSTREAM_REGISTRIES.contains(&registry)
+            && !IDENTITY_AUTHENTICATED_UPSTREAM_REGISTRIES.contains(&registry)
     })
 }
 
@@ -133,13 +133,27 @@ pub const AMAZON_ECR_UPSTREAM_REGISTRY: &str = "ecr";
 /// (`CreatePullThroughCacheRuleRequest$upstreamRoleArn`).
 pub const ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY: &str = "ecr-public-premium";
 
-/// The upstream registries ECR reaches with an identity OF ITS OWN when the rule carries
-/// none, so a rule naming one needs no credential stored on it even though the upstream does
-/// authenticate its callers: Amazon ECR Public Premium, where "if you omit both
-/// `customRoleArn` and `upstreamRoleArn`, Amazon ECR uses its service-linked role"
-/// (`UpdatePullThroughCacheRuleRequest$upstreamRoleArn`).
-pub const SERVICE_LINKED_ROLE_UPSTREAM_REGISTRIES: [&str; 1] =
-    [ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY];
+/// The upstream registries ECR authenticates to with an Amazon Web Services IDENTITY of its
+/// own rather than with a credential stored on the rule, so a rule naming one needs none even
+/// though the upstream does authenticate its callers:
+///
+/// * Amazon ECR, whose registries authenticate the identities of this partition — the role a
+///   rule may name is "the IAM role to be assumed by Amazon ECR to authenticate to the ECR
+///   upstream registry. This role must be in the same account as the registry that you are
+///   configuring" (`customRoleArn`), an OPTIONAL member, so a rule naming no role is reached
+///   with Amazon ECR's own identity;
+/// * Amazon ECR Public Premium, where "if you omit both `customRoleArn` and
+///   `upstreamRoleArn`, Amazon ECR uses its service-linked role"
+///   (`UpdatePullThroughCacheRuleRequest$upstreamRoleArn`).
+///
+/// What the other upstreams are reached with is a credential of THEIRS: `credentialArn` names
+/// the Secrets Manager secret holding "the credentials to authenticate to the upstream
+/// registry" — a user name and an access token issued by that registry — which no identity of
+/// this partition stands in for.
+pub const IDENTITY_AUTHENTICATED_UPSTREAM_REGISTRIES: [&str; 2] = [
+    AMAZON_ECR_UPSTREAM_REGISTRY,
+    ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY,
+];
 
 /// Why an `upstreamRoleArn` a request would store on a pull through cache rule cannot be
 /// stored on it, or `None` when it can.

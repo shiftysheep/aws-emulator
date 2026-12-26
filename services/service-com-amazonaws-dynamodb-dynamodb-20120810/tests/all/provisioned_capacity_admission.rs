@@ -33,13 +33,14 @@ const THROUGHPUT_EXCEEDED: &str = "The level of configured provisioned throughpu
                                    level with the UpdateTable API.";
 
 /// The payload bytes of the one large item every capacity row writes: a write costs one unit
-/// per 1 KB of the item, so an item of this size costs far more units than a table provisioned
-/// for one write unit has accrued — a draw larger than one second of the rate, which is served
-/// against the lending the table takes ahead of its own refill and charged the units it
-/// consumed, leaving the deficit the write after it meets
+/// per 1 KB of the item, so an item of this size costs more units than the whole burst window's
+/// worth of credit a table provisioned for one write unit holds ("DynamoDB currently retains up
+/// to 300 seconds (5 minutes) of unused read and write capacity") — a draw larger than one
+/// second of the rate, which is served against the lending the table takes ahead of its own
+/// refill and charged the units it consumed, leaving the deficit the write after it meets
 /// (`tests/all/spent_credit_is_not_a_debt.rs` and
 /// `tests/all/large_write_on_a_table_seconds_old.rs` hold the other sides of that rule).
-const LARGE_PAYLOAD_BYTES: usize = 100 * 1024;
+const LARGE_PAYLOAD_BYTES: usize = 350 * 1024;
 
 /// The payload bytes of the PROBE that follows it: a write of at most one second of the rate,
 /// which is the request the credit itself decides, so what turns it down is the deficit the

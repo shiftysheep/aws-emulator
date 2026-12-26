@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePaymentInstrument
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeletePaymentInstrument`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeletePaymentInstrument::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Takes one payment instrument of a payment manager OUT OF USE and reports the status it
+//! then carries. A SOFT delete: the record is kept "for audit and compliance purposes", so
+//! the instrument stays readable and reports `DELETED` from this call on.
 //!
 //! ## Shape of an operation
 //!
@@ -132,6 +126,15 @@ impl From<DeletePaymentInstrumentErrorModeled> for DeletePaymentInstrumentError 
     }
 }
 
+/// The modelled server error for an engine that does not carry this service's state, which
+/// is the only way the store can be out of reach: the handler deletes nothing in that case.
+fn missing_state() -> DeletePaymentInstrumentError {
+    DeletePaymentInstrumentErrorModeled::InternalServerException(InternalServerException {
+        message: Some("the shared engine does not carry this service's state".to_string()),
+    })
+    .into()
+}
+
 /// The `DeletePaymentInstrument` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -168,18 +171,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeletePaymentInstrument` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeletePaymentInstrumentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeletePaymentInstrument"))
+        // Every member this operation needs is bound into `input` by the centralized request
+        // walk, the `@httpHeader` member included.
+        let _ = ctx;
+        // The payment manager is resolved against the plane that OWNS it before anything is
+        // deleted, so a request naming a manager the account does not hold deletes nothing
+        // and is denied rather than told the instrument is missing. The resolution and the
+        // sentence both live in `crate::state`; this operation only says which of its own
+        // modelled errors carries each.
+        crate::state::payment_manager_resolved(&*self.engine, &input.payment_manager_arn).map_err(
+            |denial| match denial {
+                Some(message) => DeletePaymentInstrumentErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+                None => missing_state(),
+            },
+        )?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+
+        let mut store = state.lock();
+        // The instrument is addressed within the manager, the connector and the user the
+        // request names, each of which "must match the instrument's" own; an id addressing
+        // none of this manager's instruments is the modelled absent resource, worded by the
+        // store so the delete and the sibling instrument-level refusals cannot drift apart.
+        let status = store
+            .delete_payment_instrument(
+                &input.payment_manager_arn,
+                &input.payment_instrument_id,
+                &input.payment_connector_id,
+                input.user_id.as_deref(),
+                ::std::time::SystemTime::now(),
+            )
+            .map_err(|message| {
+                DeletePaymentInstrumentErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message),
+                    },
+                )
+            })?;
+
+        Ok(DeletePaymentInstrumentOutput {
+            // "The status of the instrument after deletion. Always DELETED for successful
+            // soft delete" — read off the record this call just wrote, so the answer and the
+            // store cannot disagree.
+            status: status.to_string(),
+        })
     }
 }

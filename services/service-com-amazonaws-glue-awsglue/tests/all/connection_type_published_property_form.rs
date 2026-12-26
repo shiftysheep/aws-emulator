@@ -235,6 +235,20 @@ async fn a_connectors_own_create_property_publishes_the_detail_its_catalog_recor
     }
 }
 
+/// What a connector's catalog publishes about one endpoint of its provider's authorization
+/// server, which is what decides who supplies the value.
+enum EndpointPublication {
+    /// No address at all: the endpoint is the tenant's own, so the create writes it and the
+    /// form its value takes is published instead.
+    Written,
+    /// ONE address, published under this label: the service supplies it, so it is the value the
+    /// property takes when a create states none and the one value it admits.
+    One(&'static str),
+    /// SEVERAL, under these labels: the create picks the environment of the product, or the
+    /// version of the provider's API, it is created against.
+    Several(&'static [&'static str]),
+}
+
 /// One row of the endpoint table: the connector, and what its catalog publishes about the
 /// addresses of its provider's authorization server.
 struct EndpointRow {
@@ -242,11 +256,10 @@ struct EndpointRow {
     case: &'static str,
     /// The type read.
     connection_type: &'static str,
-    /// The labels the catalog publishes the token endpoints under, in order, or the empty
-    /// list for a connector whose token endpoint only the caller knows.
-    token_url_labels: &'static [&'static str],
-    /// The labels of its authorization endpoints, under the same rule.
-    authorization_url_labels: &'static [&'static str],
+    /// What the catalog publishes about the token endpoint.
+    token_url: EndpointPublication,
+    /// What it publishes about the authorization endpoint, under the same rule.
+    authorization_url: EndpointPublication,
 }
 
 /// One row per shape of endpoint publication: a product that runs one authorization server
@@ -256,38 +269,38 @@ const ENDPOINT_ROWS: &[EndpointRow] = &[
     EndpointRow {
         case: "a product that runs one authorization server per environment",
         connection_type: "SALESFORCE",
-        token_url_labels: &["Production", "Sandbox"],
-        authorization_url_labels: &["Production", "Sandbox"],
+        token_url: EndpointPublication::Several(&["Production", "Sandbox"]),
+        authorization_url: EndpointPublication::Several(&["Production", "Sandbox"]),
     },
     EndpointRow {
         case: "a product reached through a single endpoint",
         connection_type: "HUBSPOT",
-        token_url_labels: &["https://api.hubapi.com/oauth/v1/token"],
-        authorization_url_labels: &["https://app.hubspot.com/oauth/authorize"],
+        token_url: EndpointPublication::One("https://api.hubapi.com/oauth/v1/token"),
+        authorization_url: EndpointPublication::One("https://app.hubspot.com/oauth/authorize"),
     },
     EndpointRow {
         case: "a product with one endpoint per version of its API",
         connection_type: "FACEBOOKADS",
-        token_url_labels: &[
+        token_url: EndpointPublication::Several(&[
             "https://graph.facebook.com/v17.0/oauth/access_token",
             "https://graph.facebook.com/v18.0/oauth/access_token",
             "https://graph.facebook.com/v19.0/oauth/access_token",
             "https://graph.facebook.com/v20.0/oauth/access_token",
             "https://graph.facebook.com/v21.0/oauth/access_token",
-        ],
-        authorization_url_labels: &[
+        ]),
+        authorization_url: EndpointPublication::Several(&[
             "https://www.facebook.com/v17.0/dialog/oauth",
             "https://www.facebook.com/v18.0/dialog/oauth",
             "https://www.facebook.com/v19.0/dialog/oauth",
             "https://www.facebook.com/v20.0/dialog/oauth",
             "https://www.facebook.com/v21.0/dialog/oauth",
-        ],
+        ]),
     },
     EndpointRow {
         case: "a product whose token endpoint belongs to the caller's own realm",
         connection_type: "SALESFORCECOMMERCECLOUD",
-        token_url_labels: &[],
-        authorization_url_labels: &["Production"],
+        token_url: EndpointPublication::Written,
+        authorization_url: EndpointPublication::One("Production"),
     },
 ];
 
@@ -305,11 +318,12 @@ fn value_labels(descriptor: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Each address of a provider's authorization server the connector publishes is answered
-/// under the label the catalog publishes it under — the environment it authorizes against
-/// where the product runs several, and the address itself where the catalog publishes no
-/// other name — and an address the catalog publishes none of is the one the caller states,
-/// required, with the form such an address takes.
+/// Each address of a provider's authorization server the connector publishes is answered the
+/// way the catalog publishes it: SEVERAL addresses are the values a create picks between, each
+/// under the label the catalog publishes it under — the environment it authorizes against, or
+/// the version of the API it is reached through — ONE address is the value the service supplies
+/// and the caller reads, and an address the catalog publishes none of is the one the caller
+/// states, required, with the form such an address takes.
 #[tokio::test]
 async fn a_published_provider_endpoint_names_what_it_addresses() {
     let router = emulator();
@@ -318,11 +332,16 @@ async fn a_published_provider_endpoint_names_what_it_addresses() {
         let case = row.case;
         let read = describe(&router, row.connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
-        for (key, labels) in [
-            ("TokenUrl", row.token_url_labels),
-            ("AuthorizationCodeUrl", row.authorization_url_labels),
+        for (key, publication) in [
+            ("TokenUrl", &row.token_url),
+            ("AuthorizationCodeUrl", &row.authorization_url),
         ] {
             let descriptor = &oauth2[key];
+            let labels: &[&str] = match publication {
+                EndpointPublication::Several(labels) => labels,
+                EndpointPublication::One(label) => std::slice::from_ref(label),
+                EndpointPublication::Written => &[],
+            };
             assert_eq!(
                 value_labels(descriptor),
                 labels
@@ -331,55 +350,86 @@ async fn a_published_provider_endpoint_names_what_it_addresses() {
                     .collect::<Vec<String>>(),
                 "case {case:?}: expected {key} to publish the labels {labels:?}, got {descriptor}"
             );
-            if labels.is_empty() {
-                // An address the catalog publishes none of is the caller's to state, so the
-                // read reports it as the caller's, with the form its value takes.
-                assert_eq!(
-                    string_list(descriptor, "PropertyTypes"),
-                    vec!["USER_INPUT".to_string()],
-                    "case {case:?}: an unpublished {key} is stated by the caller, got {descriptor}"
-                );
-                assert_eq!(
-                    descriptor["Phase"].as_str(),
-                    Some(CONNECTION_CREATION),
-                    "case {case:?}: an unpublished {key} is stated on the create, got {descriptor}"
-                );
-                assert_eq!(
-                    descriptor["Validations"][0]["ValidationType"].as_str(),
-                    Some(REGEX),
-                    "case {case:?}: an unpublished {key} publishes the form it takes, got \
-                     {descriptor}"
-                );
-                continue;
+            match publication {
+                EndpointPublication::Written => {
+                    // An address the catalog publishes none of is the caller's to state, so
+                    // the read reports it as the caller's, with the form its value takes.
+                    assert_eq!(
+                        string_list(descriptor, "PropertyTypes"),
+                        vec!["USER_INPUT".to_string()],
+                        "case {case:?}: an unpublished {key} is stated by the caller, got \
+                         {descriptor}"
+                    );
+                    assert_eq!(
+                        descriptor["Phase"].as_str(),
+                        Some(CONNECTION_CREATION),
+                        "case {case:?}: an unpublished {key} is stated on the create, got \
+                         {descriptor}"
+                    );
+                    assert_eq!(
+                        descriptor["Validations"][0]["ValidationType"].as_str(),
+                        Some(REGEX),
+                        "case {case:?}: an unpublished {key} publishes the form it takes, got \
+                         {descriptor}"
+                    );
+                }
+                EndpointPublication::One(_) => {
+                    // The one address the catalog publishes is the service's own to supply, so
+                    // it is the value the property takes when a create states none and the one
+                    // value it admits, and the caller has nothing to validate.
+                    assert_eq!(
+                        string_list(descriptor, "PropertyTypes"),
+                        vec!["READ_ONLY".to_string()],
+                        "case {case:?}: a published {key} is supplied by the service, got \
+                         {descriptor}"
+                    );
+                    assert!(
+                        descriptor["DefaultValue"]
+                            .as_str()
+                            .is_some_and(|address| address.starts_with("https://")),
+                        "case {case:?}: the published {key} is the value a create that states \
+                         none reaches, got {descriptor}"
+                    );
+                    assert_eq!(
+                        descriptor["Validations"].as_array().map(Vec::len),
+                        Some(0),
+                        "case {case:?}: an address the service supplies states no form for a \
+                         caller to match, got {descriptor}"
+                    );
+                }
+                EndpointPublication::Several(_) => {
+                    // Several addresses are a choice a create makes, so the value is the
+                    // caller's and the first published address is what a create that picks
+                    // none reaches.
+                    assert_eq!(
+                        string_list(descriptor, "PropertyTypes"),
+                        vec!["USER_INPUT".to_string()],
+                        "case {case:?}: a {key} published with several addresses is picked by \
+                         the create, got {descriptor}"
+                    );
+                    assert_eq!(
+                        descriptor["Phase"].as_str(),
+                        Some(CONNECTION_CREATION),
+                        "case {case:?}: a {key} the create picks is stated on the create, got \
+                         {descriptor}"
+                    );
+                    let published: Vec<String> = descriptor["AllowedValues"]
+                        .as_array()
+                        .map(|values| {
+                            values
+                                .iter()
+                                .filter_map(|value| value["Value"].as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    assert_eq!(
+                        descriptor["DefaultValue"].as_str().map(str::to_string),
+                        published.first().cloned(),
+                        "case {case:?}: the default {key} is the first address published, got \
+                         {descriptor}"
+                    );
+                }
             }
-            // An address the connector publishes is one the caller reads, in the exchange it
-            // is read in, and the first of them is what a create that picks none reaches.
-            assert_eq!(
-                string_list(descriptor, "PropertyTypes"),
-                vec!["READ_ONLY".to_string()],
-                "case {case:?}: a published {key} is supplied by the service, got {descriptor}"
-            );
-            assert_eq!(
-                descriptor["Phase"].as_str(),
-                Some(AUTHENTICATION),
-                "case {case:?}: a published {key} is read in the authorization exchange, got \
-                 {descriptor}"
-            );
-            let published: Vec<String> = descriptor["AllowedValues"]
-                .as_array()
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(|value| value["Value"].as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            assert_eq!(
-                descriptor["DefaultValue"].as_str().map(str::to_string),
-                published.first().cloned(),
-                "case {case:?}: the default {key} is the first address published, got \
-                 {descriptor}"
-            );
         }
     }
 }
@@ -441,15 +491,12 @@ async fn an_option_a_connector_publishes_names_each_value_it_admits() {
             "case {option}: an option of a connector published as read-only applies to its \
              reads, got {descriptor}"
         );
-        // The type published for a value is the type of the VALUE: an option admitting the two
-        // boolean literals and nothing else describes a boolean.
+        // The type published for a value is the type of the VALUE, and every value of this
+        // document is carried as text — the two boolean literals an option admits included,
+        // because what a job states under the option's key is one of those strings.
         assert_eq!(
             descriptor["DataType"].as_str(),
-            Some(if expected == vec!["true", "false"] {
-                "BOOLEAN"
-            } else {
-                "STRING"
-            }),
+            Some("STRING"),
             "case {option}: the type published is the type of the value, got {descriptor}"
         );
     }
@@ -542,27 +589,28 @@ async fn every_published_default_is_one_of_the_values_its_descriptor_admits() {
 }
 
 /// The type of a value is the type of THAT value, whichever part of the catalog publishes the
-/// descriptor: a descriptor admitting the two boolean literals alone — an option a connector
-/// publishes as much as a shared descriptor of the catalog's own — takes a boolean, while one
-/// admitting values of any other kind takes text.
+/// descriptor: every property of this document carries its value as TEXT — a connector's own
+/// option as much as a shared descriptor of the catalog's own, and a descriptor admitting the
+/// two boolean literals alone as much as one admitting values of any other kind, because what
+/// a create or a job states under the key is a string of its property map either way.
 #[tokio::test]
 async fn the_type_of_a_value_is_the_type_of_that_value() {
     let router = emulator();
 
     // Two connectors' own boolean-valued options, one of a SaaS product and one of an Amazon
     // Web Services service client, beside two of their text-valued ones.
-    for (connection_type, option, data_type) in [
-        ("SALESFORCE", "ALLOW_SKIP_COMPOUND_FIELDS", "BOOLEAN"),
-        ("DYNAMODB", "dynamodb.use.dataframe", "BOOLEAN"),
-        ("SALESFORCE", "TRANSFER_MODE", "STRING"),
-        ("DYNAMODB", "dynamodb.splits", "STRING"),
+    for (connection_type, option) in [
+        ("SALESFORCE", "ALLOW_SKIP_COMPOUND_FIELDS"),
+        ("DYNAMODB", "dynamodb.use.dataframe"),
+        ("SALESFORCE", "TRANSFER_MODE"),
+        ("DYNAMODB", "dynamodb.splits"),
     ] {
         let read = describe(&router, connection_type).await;
         let descriptor = &read["ConnectionOptions"][option];
         assert_eq!(
             descriptor["DataType"].as_str(),
-            Some(data_type),
-            "case {connection_type}/{option}: expected the type {data_type}, got {descriptor}"
+            Some("STRING"),
+            "case {connection_type}/{option}: expected the type STRING, got {descriptor}"
         );
     }
 
@@ -575,9 +623,9 @@ async fn the_type_of_a_value_is_the_type_of_that_value() {
         let descriptor = &read["ConnectionProperties"][property];
         assert_eq!(
             descriptor["DataType"].as_str(),
-            Some("BOOLEAN"),
+            Some("STRING"),
             "case {connection_type}/{property}: a descriptor admitting the boolean literals \
-             alone takes a boolean, got {descriptor}"
+             alone carries its value as text too, got {descriptor}"
         );
     }
 }

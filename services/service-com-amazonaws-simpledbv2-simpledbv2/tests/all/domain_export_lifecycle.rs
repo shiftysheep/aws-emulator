@@ -21,8 +21,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::MAX_DOMAIN_NAME_LEN;
 use service_com_amazonaws_simpledbv2_simpledbv2::state::{
-    ComAmazonawsSimpledbv2Simpledbv2State, StoredExport, IN_PROGRESS_SPAN, MAX_EXPORTS,
-    MAX_EXPORT_ARN_LEN, MAX_PAGE_SIZE, MIN_EXPORT_ARN_LEN, STATUS_PENDING, SUCCEEDED_SPAN,
+    ComAmazonawsSimpledbv2Simpledbv2State, ExportRunOutcome, StoredExport, IN_PROGRESS_SPAN,
+    MAX_EXPORTS, MAX_EXPORT_ARN_LEN, MAX_PAGE_SIZE, MIN_EXPORT_ARN_LEN, STATUS_PENDING,
+    SUCCEEDED_SPAN,
 };
 use service_com_amazonaws_simpledbv2_simpledbv2::EmulatedService;
 
@@ -1244,8 +1245,9 @@ async fn a_start_past_the_store_ceiling_is_refused() {
                 export_manifest: None,
                 export_data_cutoff_time: None,
                 data_snapshot_at: now,
-                failure_code: None,
-                failure_message: None,
+                // Nothing here asks what the clock owes these exports, so each record
+                // carries what a just-minted one carries: a run that has not answered yet.
+                run_outcome: ExportRunOutcome::Running,
                 in_progress_due_at: now + IN_PROGRESS_SPAN,
                 succeeded_due_at: now + SUCCEEDED_SPAN,
             });

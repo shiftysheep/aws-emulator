@@ -223,28 +223,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created under a recycled name from reading an earlier table's indexes.
         let indexed_table = {
             let store = state.lock();
-            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
-                return Err(GetPartitionIndexesErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::database_not_found(
-                            &input.database_name,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
-            };
-            let Some(table) = database
-                .tables
-                .get(&crate::state::fold_name(&input.table_name))
-            else {
-                return Err(GetPartitionIndexesErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A call addressed to a RESOURCE LINK acts on the TARGET it points at, followed
+            // exactly one hop ([`crate::state::resource_links`]): the indexes of a table link
+            // are the target table's, the same records a listing of the target's own partitions
+            // is served from.
+            let table = match store.table_through_links(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            ) {
+                Ok(table) => table,
+                Err(fault) => {
+                    return Err(GetPartitionIndexesErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
             crate::service::partition_indexes::TableIndexKey::of(table)
         };
@@ -261,18 +259,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The whole of a table's index list fits one page: a table holds at most
         // `MAX_INDEXES_PER_TABLE` indexes and this operation models no page size to ask for a
-        // smaller one, so no call of it hands back a `NextToken`. A token a caller does bring
-        // is the `IndexName` the page it names ended at, so the answer resumes at the first
-        // index strictly after that name — the order descriptors are reported in.
-        let resume_at = match input.next_token.as_deref() {
-            Some(cursor) => {
-                descriptors.partition_point(|index| index.index_name.as_str() <= cursor)
-            }
-            None => 0,
-        };
-
+        // smaller one, so no call of it hands back a `NextToken` — and a listing that issues
+        // none has no position a token could name. A `NextToken` a caller does bring is
+        // therefore not a cursor of this enumeration and names no position in it, so it
+        // SKIPS nothing: the answer lists every index of the table once, exactly as a call
+        // carrying no token does.
         Ok(GetPartitionIndexesOutput {
-            partition_index_descriptor_list: Some(descriptors[resume_at..].to_vec()),
+            partition_index_descriptor_list: Some(descriptors),
             next_token: None,
         })
     }

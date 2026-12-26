@@ -1414,6 +1414,24 @@ pub const INVALID_LOCATION_CONSTRAINT_CODE: &str = "InvalidLocationConstraint";
 pub const INVALID_LOCATION_CONSTRAINT_MESSAGE: &str =
     "The specified location-constraint is not valid";
 
+/// The `<Message>` S3 answers [`INVALID_LOCATION_CONSTRAINT_CODE`] with for a create that asks
+/// the new bucket to carry TAGS and names a location constraint the endpoint it was sent to
+/// cannot place a bucket in.
+///
+/// A create carrying `CreateBucketConfiguration$Tags` writes the bucket's tag set as the bucket
+/// comes into being, in the Region the request was sent to, so a constraint naming any other
+/// location is not one such a create can take — and S3 reports that against the CONSTRAINT,
+/// which is the value the caller has to change, rather than against the endpoint
+/// ([`illegal_location_constraint_message`], which is what the same constraint earns on a
+/// create that asks for no tags).
+///
+/// Fixed text, naming neither the constraint nor the Region: the value the request spelled
+/// travels in the `<LocationConstraint>` member of the same document, the way every refused
+/// constraint does ([`INVALID_LOCATION_CONSTRAINT_MESSAGE`] carries it the same way). Recorded
+/// behaviour.
+pub const LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE: &str =
+    "The specified location-constraint is not valid with tagging in this region.";
+
 /// The code S3 answers a `CreateBucket` whose location constraint cannot be served by the
 /// endpoint the request was sent to: "IllegalLocationConstraintException - The specified
 /// location-constraint is not valid", HTTP 400 (Amazon S3 "Error responses", list of error
@@ -1641,23 +1659,52 @@ pub fn malformed_target_kms_key_arn_message(diagnosis: &str) -> String {
 }
 
 /// What S3 answers a `KMSKeyArn` outside the form `SSEKMSEncryption$KMSKeyArn` publishes,
-/// whichever way it falls short — the one place the two sentences of that refusal are chosen
+/// whichever way it falls short — the one place the sentences of that refusal are chosen
 /// between.
 ///
 /// The judgement is made in the order the service makes it: ARN SYNTAX first, so a value the
 /// one ARN parse of this tree (`::service_common::arn::malformed_diagnosis`) cannot read as an
 /// ARN is refused with that parse's diagnosis relayed
-/// ([`malformed_target_kms_key_arn_message`]); and then, for a value that IS an ARN, whether it
-/// names the full KMS key the member requires, which is the sentence naming that form
-/// ([`INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]). Both travel as the 400
-/// [`INVALID_REQUEST_CODE`] this operation models, and neither echoes the submitted value.
+/// ([`malformed_target_kms_key_arn_message`]); then an ARN that names a resource KIND and no
+/// resource of it, which the parse reports as the empty resource it is
+/// ([`EMPTY_ARN_RESOURCE_DIAGNOSIS`]); and then, for a value that IS the ARN of some resource,
+/// whether it names the full KMS key the member requires, which is the sentence naming that form
+/// ([`INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]). All of them travel as the 400
+/// [`INVALID_REQUEST_CODE`] this operation models, and none echoes the submitted value.
 #[must_use]
 pub fn invalid_target_kms_key_arn_message(submitted: &str) -> String {
-    match ::service_common::arn::malformed_diagnosis(submitted) {
-        Some(diagnosis) => malformed_target_kms_key_arn_message(diagnosis),
-        None => INVALID_KMS_KEY_ARN_FORMAT_MESSAGE.to_string(),
+    if let Some(diagnosis) = ::service_common::arn::malformed_diagnosis(submitted) {
+        return malformed_target_kms_key_arn_message(diagnosis);
     }
+    if addresses_no_resource(submitted) {
+        return malformed_target_kms_key_arn_message(EMPTY_ARN_RESOURCE_DIAGNOSIS);
+    }
+    INVALID_KMS_KEY_ARN_FORMAT_MESSAGE.to_string()
 }
+
+/// Whether `value` is an ARN whose resource part names a KIND and no resource OF that kind — its
+/// last segment is empty, which is a value that addresses nothing.
+///
+/// The ARN parse of this tree reads such a value as an ARN (its resource part is not empty: it
+/// carries the kind and the separator), so this is the question that parse's own diagnoses do not
+/// answer, asked through that same parse (`::service_common::arn::parse`) so this reading cannot
+/// disagree with it about where an ARN's resource begins. Both separators AWS writes a resource
+/// kind with — `/` and `:` — end that kind.
+fn addresses_no_resource(value: &str) -> bool {
+    ::service_common::arn::parse(value).is_some_and(|arn| {
+        arn.resource
+            .split(['/', ':'])
+            .next_back()
+            .is_some_and(str::is_empty)
+    })
+}
+
+/// How an ARN parse reports a value whose resource part addresses nothing, as
+/// [`malformed_target_kms_key_arn_message`] relays it.
+///
+/// Recorded behaviour, and a sentence about the ARN rather than about the member: it states which
+/// PART of the value is empty and nothing of the value itself.
+const EMPTY_ARN_RESOURCE_DIAGNOSIS: &str = "resource cannot be empty";
 
 /// The REASON clause S3 refuses an upload that supplies its own encryption key into a bucket
 /// whose default encryption configuration blocks that type with, as [`authorization_denial`]
@@ -2407,7 +2454,7 @@ pub fn v1_metadata_apis_not_allowed_message(v2_operation: &str) -> String {
 /// `TableSseAlgorithm` publishes ([`METADATA_TABLE_SSE_KMS_ALGORITHM`] and the S3-managed
 /// `AES256`), with nothing of the request in it. One sentence for every table that carries
 /// that container, worded where the rule is decided
-/// ([`metadata_table_encryption_refusal`]).
+/// ([`metadata_table_encryption_requirement_refusal`]).
 pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
     "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either \
      set sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
@@ -2425,6 +2472,23 @@ pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
 pub const METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE: &str =
     "The specified KMS key ARN isn't valid. Double-check the format of your KMS key ARN, and \
      then try again.";
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a metadata table whose encryption
+/// names the S3-MANAGED algorithm and a KMS key ARN beside it.
+///
+/// "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is specified,
+/// you must also specify the KMS key Amazon Resource Name (ARN)"
+/// (`MetadataTableEncryptionConfiguration$KmsKeyArn`) states which algorithm a key belongs to;
+/// the other value `TableSseAlgorithm` publishes
+/// ([`crate::state::METADATA_TABLE_S3_MANAGED_ALGORITHM`]) encrypts the table with a key S3
+/// owns, so a caller-supplied key is a value that algorithm rules out. This is the sentence S3
+/// states it in — FIXED text naming the combination refused and both ways out of it, with
+/// nothing of the request in it, so the key the caller sent is not echoed back. One sentence for
+/// every table that carries that container, worded where the rule is decided
+/// ([`metadata_table_encryption_argument_refusal`]).
+pub const METADATA_TABLE_ENCRYPTION_KEY_FORBIDDEN_MESSAGE: &str =
+    "When sseAlgorithm is set to \"AES256\", you can't specify a value for KmsKeyArn. Either \
+     set sseAlgorithm to \"aws:kms\", or remove the KmsKeyArn value, and then try again.";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for an update that DISABLES one of an
 /// S3 Metadata configuration's tables while also carrying an encryption configuration for it.

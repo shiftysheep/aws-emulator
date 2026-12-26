@@ -346,6 +346,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// with the POOL's key pair and names that key by `kid`, so a resource
     /// server verifies it against the key set that pool publishes.
     ///
+    /// `overrides` is what the pool's pre-token-generation function asked of this token
+    /// ([`crate::state::lambda_triggers::TokenOverrides`]), which — like every other token
+    /// this service mints — is applied to the claims the stored state computed and to the
+    /// scopes the grant authorized, before anything is signed. A grant that invoked no
+    /// function hands this nothing to apply.
+    ///
     /// `None` when the pool or the app client is gone, or when the signature
     /// could not be computed — never a token nothing signed.
     ///
@@ -358,12 +364,19 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         client_id: &str,
         scopes: &[String],
         now: SystemTime,
+        overrides: &crate::state::lambda_triggers::TokenOverrides,
     ) -> Option<ClientAuthenticationResultType> {
         let (issuer, signing_keys, access_ttl) = {
             let pool = self.user_pools.get(user_pool_id)?;
             let client = pool.clients.get(client_id)?;
             (pool.issuer(), pool.signing_keys.clone(), client.access_token_ttl())
         };
+
+        // The scopes this token is authorized for: the ones the grant authorized, plus the
+        // ones the function added, less the ones it suppressed — the same merge a user's own
+        // access token applies ([`crate::state::lambda_triggers::TokenOverrides::access_scopes`]),
+        // and what both the `scope` claim below and the record of the token carry.
+        let scopes = overrides.access_scopes(scopes.to_vec());
 
         let issued_at = unix_seconds(now);
         let jti = new_uuid();
@@ -373,7 +386,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         // token at all rather than storing half a record.
         let expires_at = now.checked_add(access_ttl)?;
         let exp = expiry_claim(issued_at, access_ttl)?;
-        let claims = serde_json::json!({
+        let mut claims = serde_json::json!({
             "sub": client_id,
             "iss": issuer,
             "client_id": client_id,
@@ -386,6 +399,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             "exp": exp,
             "jti": jti.clone(),
         });
+        // Last of all, what the pre-token-generation function asked this token's own claims
+        // to be: it customises what the state computed above, so it is applied once every
+        // computed claim is in place and before anything is signed.
+        overrides.apply_to_access_token(&mut claims, client_id);
         let access_token = signed_jws(&claims, signing_keys.for_use(SigningKeyUse::AccessToken))?;
 
         self.issued_tokens
@@ -407,7 +424,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 kind: TokenKind::ClientCredentials,
                 // The scopes this grant authorized, which are what the token's
                 // `scope` claim above carries.
-                scopes: scopes.to_vec(),
+                scopes: scopes.clone(),
                 // Issued alone, with no `origin_jti` claim to share: its own
                 // `jti` is its lineage, so no revocation of a sign-in's tokens
                 // reaches it.
@@ -525,6 +542,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             role_claims,
             signing_keys,
             acr_configuration,
+            tracks_user_sessions,
             access_ttl,
             id_ttl,
             refresh_ttl,
@@ -553,6 +571,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 role_claims: pool.user_group_role_claims(user),
                 signing_keys: pool.signing_keys.clone(),
                 acr_configuration: pool.acr_configuration.clone(),
+                tracks_user_sessions: pool.tracks_user_sessions(),
                 access_ttl: client.access_token_ttl(),
                 id_ttl: client.id_token_ttl(),
                 refresh_ttl: client.refresh_token_ttl(),
@@ -705,6 +724,23 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     "cognito:preferred_role".to_string(),
                     serde_json::Value::String(preferred_role),
                 );
+            }
+        }
+
+        // The TOKEN SESSION these tokens belong to, where the pool tracks its
+        // users' sessions: a sign-in on such a pool opens a session its tokens
+        // name, so both tokens state the id that session is reported and revoked
+        // under ([`token_session_id`], derived from the lineage the session IS).
+        // A refresh joins the lineage it continues, so it states the same id, and
+        // a pool that tracks no session has none for a token to name
+        // ([`UserPool::tracks_user_sessions`], whose configuration is "retained
+        // but dormant" while tracking is off).
+        if tracks_user_sessions {
+            let session = serde_json::Value::String(token_session_id(&origin_jti));
+            for claims in [&mut access_claims, &mut id_claims] {
+                if let Some(members) = claims.as_object_mut() {
+                    members.insert("sid".to_string(), session.clone());
+                }
             }
         }
 

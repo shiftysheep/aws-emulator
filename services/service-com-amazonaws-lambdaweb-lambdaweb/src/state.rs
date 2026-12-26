@@ -48,6 +48,11 @@ pub mod function_logs;
 mod endpoints;
 pub use endpoints::*;
 
+/// The DNS name an endpoint is PUBLISHED under, which is what every endpoint reader
+/// reports as its `domainName`.
+mod endpoint_domain;
+pub use endpoint_domain::*;
+
 /// How a request addresses ONE stored web function: the Region-and-name identity the
 /// store keys a function by, and the rule every single-resource operation resolves it
 /// with.
@@ -192,14 +197,51 @@ pub const MAX_MAX_RESULTS: usize = 50;
 /// `ListWebFunctionRevisionsRequest$filters`).
 pub const STATE_FILTER_NAME: &str = "state";
 
-/// `stateReason` while a web function is still being created.
-pub const FUNCTION_PENDING_REASON: &str = "The function is being created.";
-/// `stateReason` once a web function is serving.
+/// `stateReason` once a web function is serving, which is the state a create reports it in:
+/// the resource is minted settled ([`FunctionState::Active`] is "the function is ready to
+/// use"), and the work a create still owes is its initial REVISION's build and its initial
+/// endpoint's provisioning, each of which carries its own state.
 pub const FUNCTION_ACTIVE_REASON: &str = "The function is active.";
 /// `stateReason` while a revision is still being built.
 pub const REVISION_PENDING_REASON: &str = "The revision is being created.";
 /// `stateReason` once a revision is built.
 pub const REVISION_ACTIVE_REASON: &str = "The revision is active.";
+
+/// What every `revisionId` of a web function begins with, and so what its `revisionArn`
+/// ends in after `/revision/`: the family of identifier this API mints a revision under.
+///
+/// `RevisionId` carries no modelled pattern — it is `@length(1..256)` and nothing else
+/// (source: `smithy_query(query="shape", shape="RevisionId")`) — so the form is the
+/// service's own, and this is it: the prefix, then a short alphanumeric suffix
+/// ([`short_alphanumeric`]).
+pub const REVISION_ID_PREFIX: &str = "rev-";
+
+/// The fewest characters the suffix of a minted id carries, so a freshly seeded store mints
+/// one of the same width as a long-lived one rather than a single digit.
+const SHORT_SUFFIX_WIDTH: usize = 5;
+
+/// `value` as a short lowercase alphanumeric suffix: base 36 — the digits and the lowercase
+/// letters, which is every character such a suffix is written with — left-padded with zeros
+/// to [`SHORT_SUFFIX_WIDTH`] characters and growing past it for a value that needs more.
+///
+/// The rendering is INJECTIVE, so two values never share a suffix: the id a counter is
+/// rendered into identifies the record it was minted for.
+#[must_use]
+pub fn short_alphanumeric(value: u64) -> String {
+    /// The alphabet a base-36 suffix is written in, lowest digit first.
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut rendered = Vec::new();
+    let mut left = value;
+    while left > 0 {
+        rendered.push(DIGITS[usize::try_from(left % 36).unwrap_or_default()]);
+        left /= 36;
+    }
+    while rendered.len() < SHORT_SUFFIX_WIDTH {
+        rendered.push(b'0');
+    }
+    rendered.reverse();
+    String::from_utf8(rendered).unwrap_or_default()
+}
 
 /// The `FunctionState` of a stored web function.
 ///
@@ -378,12 +420,10 @@ pub struct WebFunction {
     pub state_reason: String,
     /// Fixed at creation and never moved again.
     pub created_at: SystemTime,
-    /// Bumped by every mutation of this function, and by the clock-driven
-    /// `Pending -> Active` transition.
+    /// Bumped by every mutation of this function. A function that has been created and
+    /// never updated reports it EQUAL to [`Self::created_at`]: the create is one write, so
+    /// there is one instant to report for both.
     pub updated_at: SystemTime,
-    /// The instant the clock owes this function its `Pending -> Active`
-    /// transition, or `None` once it has been materialised.
-    pub activates_at: Option<SystemTime>,
     pub tags: BTreeMap<String, String>,
     /// The revisions of this function, keyed by `revisionId`.
     pub revisions: BTreeMap<String, Revision>,
@@ -442,19 +482,13 @@ impl WebFunction {
             .and_then(|id| self.revisions.get(id))
     }
 
-    /// Apply every transition the clock has already made due to this function and
-    /// its revisions. The function's `updated_at` moves to the instant the
-    /// transition was DUE, not to now, so the timestamp a caller reads is stable
-    /// across reads.
+    /// Apply every transition the clock has already made due to this function's revisions
+    /// and endpoints. Each of those moves its OWN `updated_at` to the instant its transition
+    /// was DUE, not to now, so the timestamp a caller reads is stable across reads.
+    ///
+    /// The function itself has no transition the clock owes: a create mints it settled (see
+    /// [`FUNCTION_ACTIVE_REASON`]), so nothing here re-stamps the record a create wrote.
     fn materialise_due(&mut self, now: SystemTime) {
-        if self.state == FunctionState::Pending {
-            if let Some(due) = self.activates_at.filter(|due| now >= *due) {
-                self.state = FunctionState::Active;
-                self.state_reason = FUNCTION_ACTIVE_REASON.to_string();
-                self.updated_at = due;
-                self.activates_at = None;
-            }
-        }
         for revision in self.revisions.values_mut() {
             revision.materialise_due(now);
         }
@@ -656,13 +690,26 @@ impl ComAmazonawsLambdawebLambdawebState {
             .retain(|endpoint_arn, _| live.contains(endpoint_arn));
     }
 
-    /// Mint a fresh `revisionId`: the counter rendered in the 8-4-4-4-12 shape
-    /// this service's other revision ids carry (`DeleteResourcePolicy`'s
-    /// `revisionId` is modelled `^[0-9a-f-]{36}$`), which also keeps the id free
-    /// of `/` so it rides in the `{revisionId}` URI label unescaped.
+    /// Mint a fresh `revisionId`: [`REVISION_ID_PREFIX`] and a short alphanumeric suffix,
+    /// which is the family of identifier this API mints a revision under — the form the
+    /// `revisionArn` of a revision ends in, `.../revision/{revisionId}`.
+    ///
+    /// `RevisionId` is a string the model bounds in LENGTH alone (1..256, source:
+    /// `smithy_query(query="shape", shape="RevisionId")`), so the FORM is the service's: the
+    /// suffix is this store's monotonic counter rendered in base 36
+    /// ([`short_alphanumeric`]), which keeps two revisions — of one function or of two —
+    /// from ever sharing an id, orders the ids as they were minted, and leaves the id free of
+    /// `/` so it rides in the `{revisionId}` URI label unescaped.
+    ///
+    /// A POLICY revision id is NOT one of these: the model patterns that one
+    /// (`^[0-9a-f-]{36}$`), and it is minted where that pattern is stated
+    /// ([`ComAmazonawsLambdawebLambdawebState::mint_policy_revision_id`]).
     pub fn mint_revision_id(&mut self) -> String {
         self.next_revision_seq = self.next_revision_seq.wrapping_add(1);
-        hex_uuid_shape(0, self.next_revision_seq)
+        format!(
+            "{REVISION_ID_PREFIX}{}",
+            short_alphanumeric(self.next_revision_seq)
+        )
     }
 
     /// Mint and persist a revision of the function `key` names, returning its

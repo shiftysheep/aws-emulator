@@ -148,6 +148,14 @@ fn classic_networking_support(instance: &InstanceTypeSeed) -> &'static str {
     }
 }
 
+/// The size of one instance type in hundredths of a normalization unit, as the catalog
+/// reads it for every purpose: the published factor for its size, and for a size the
+/// factor table does not rate — a bare-metal instance, its family's largest — the top
+/// size that stands for it.
+pub(crate) fn published_size_hundredths(instance_type: &str) -> u64 {
+    size_hundredths(instance_type).unwrap_or(TOP_SIZE_HUNDREDTHS)
+}
+
 /// The instance's normalized size in hundredths of a normalization unit, or `None` for a
 /// size the published factor table does not rate (a bare-metal instance).
 fn size_hundredths(instance_type: &str) -> Option<u64> {

@@ -192,7 +192,7 @@ async fn a_value_the_caller_applied_reports_under_the_callers_source() {
              not the published value {published_value:?}",
             spec.allowed_values
         );
-        let published_source = source_of_the_published_value(level, name);
+        let published_source = source_of_the_published_value(level, family, name);
         let group = create(
             &router,
             level,
@@ -322,7 +322,7 @@ async fn a_parameter_with_no_published_value_reports_a_setting_as_the_callers_to
                 .is_none_or(|spec| spec.default_value.is_empty()),
             "case {case:?}: this row is about a parameter the published list states no value for"
         );
-        let published_source = source_of_the_published_value(level, name);
+        let published_source = source_of_the_published_value(level, family, name);
         let group = create(
             &router,
             level,

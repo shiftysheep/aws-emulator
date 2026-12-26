@@ -11,13 +11,10 @@
 //! status — so a handler that stopped filtering through the accessors, or an accessor
 //! that changed one of its two branches, fails here.
 
-use std::sync::Arc;
-
 use ::aws_smithy_types::date_time::Format;
 use ::aws_smithy_types::DateTime;
 use ::serde_json::{json, Value};
-use ::smithy_server_runtime::MultiServiceRouter;
-
+use super::test_harness::{harness, ok};
 use super::{
     Activity, ComAmazonawsFreetierAwsfreetierserviceState, ACTIVITY_STATUS_COMPLETED,
     ACTIVITY_STATUS_EXPIRING, ACTIVITY_STATUS_IN_PROGRESS, ACTIVITY_STATUS_NOT_STARTED,
@@ -46,55 +43,6 @@ const REPORTED: [(&str, bool, bool); 4] = [
 const EXPIRES_AT_MILLIS: i64 = 1_699_000_000_000;
 const STARTED_AT_MILLIS: i64 = 1_700_000_000_000;
 const COMPLETED_AT_MILLIS: i64 = 1_700_003_600_500;
-
-/// The `X-Amz-Target` prefix: the service shape's name,
-/// `com.amazonaws.freetier#AWSFreeTierService`.
-const TARGET_PREFIX: &str = "AWSFreeTierService";
-
-/// One emulator: the router with this service mounted over a single shared engine,
-/// exactly as `core/router` assembles it, with the engine handed back so a test can stage
-/// the stored catalog.
-fn harness() -> (MultiServiceRouter, Arc<::engine::InMemoryEngine>) {
-    let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // The harness signs nothing, so authentication is off for this router only.
-    router.set_request_authentication(false);
-    router.register_service(crate::EmulatedService::new(Arc::clone(&engine)));
-    (router, engine)
-}
-
-/// Send one awsJson1_0 request, requiring success, and answer its body.
-async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
-    let request = ::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .header(
-            "authorization",
-            "AWS4-HMAC-SHA256 \
-             Credential=AKIDTESTHARNESS/20260101/us-east-1/freetier/aws4_request, \
-             SignedHeaders=host;x-amz-target, Signature=0",
-        )
-        .body(::bytes::Bytes::from(
-            ::serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let payload: Value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        ::serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-    };
-    assert_eq!(
-        status, 200,
-        "case {operation} {body}: expected HTTP 200, got {status} with {payload}"
-    );
-    payload
-}
 
 /// Put every row of the account's catalog in `status` with all three instants stored,
 /// and answer the rows as the store now holds them.

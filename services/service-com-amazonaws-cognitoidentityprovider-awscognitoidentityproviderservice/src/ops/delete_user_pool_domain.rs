@@ -3,6 +3,11 @@
 //! @op DeleteUserPoolDomain
 //! Given a user pool ID and domain identifier, deletes a user pool domain.
 //!
+//! The domain is resolved through the pool the request names, and a pair that resolves to no
+//! domain at all is ONE refusal class with one sentence, whichever half of the pair failed to
+//! resolve and whatever form the name has; a `Domain` that resolves to a domain ANOTHER stored
+//! pool holds is the mispaired-parameters refusal instead.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -160,20 +165,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // prefix form alone and so does not decide this request either (`crate::service`'s
         // `served_despite`).
         //
-        // What the lookup CAN say about a name is whether any stored domain could be named
-        // by it at all ([`crate::state::names_a_domain`]): a value outside both forms a
-        // domain name takes names no domain and no pool's configuration, and is answered with
-        // the sentence that reports exactly that ([`no_such_domain`]). A value that IS a
-        // domain name and is not one the pool the request names is configured with — a name
-        // nothing created, a name a delete took away, a name ANOTHER pool holds, and a pool
-        // that is not stored at all, which is configured with nothing — is answered with the
-        // sentence about this pool's configuration
-        // ([`domain_not_configured_for_pool`]). A delete stays idempotent-shaped either way:
-        // a teardown reads both sentences as "already gone" rather than a validation refusal.
-        if !crate::state::names_a_domain(&input.domain) {
-            return Err(no_such_domain());
-        }
-
         // This operation addresses the domain by the PAIR `UserPoolId` +
         // `Domain` (`UserPoolId` is **required** here, unlike on
         // `DescribeUserPoolDomain`), and the domain is resolved THROUGH the pool
@@ -181,11 +172,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that name, whichever of its two domain slots holds it and whatever
         // status the clock has it in ("Given a user pool ID and domain
         // identifier, deletes a user pool domain").
-        let Some(pool) = guard.pool_mut(&input.user_pool_id) else {
+        //
+        // The refusal reports WHICH way the pair failed, and what decides it is whether the
+        // `Domain` resolves AT ALL — the name is Amazon Cognito's own namespace rather than
+        // one pool's, so it is looked up across the account ([`crate::state::
+        // ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain`]):
+        //
+        // * a name that resolves to a domain of ANOTHER pool is a live domain this pool is not
+        //   configured with, which is what the refusal reports
+        //   ([`domain_not_configured_for_pool`]) — whether or not the `UserPoolId` beside it
+        //   names a pool this account holds, since the name resolving is what makes the pair
+        //   a mispairing rather than a lookup that found nothing. It is the same sentence
+        //   `UpdateUserPoolDomain` answers that mispairing with;
+        // * a name that resolves to no live domain at all — one nothing created, one a delete
+        //   took away, one no domain could ever be named by, and any name under a pool that is
+        //   not stored — is the one sentence that names neither half of the pair
+        //   ([`no_such_domain`]). A delete stays idempotent-shaped that way: a teardown reads
+        //   it as "already gone" rather than as a validation defect.
+        if guard
+            .domain(&input.domain)
+            .is_some_and(|stored| stored.user_pool_id != input.user_pool_id)
+        {
             return Err(domain_not_configured_for_pool());
+        }
+        let Some(pool) = guard.pool_mut(&input.user_pool_id) else {
+            return Err(no_such_domain());
         };
         if pool.remove_domain_named(&input.domain).is_none() {
-            return Err(domain_not_configured_for_pool());
+            return Err(no_such_domain());
         }
         // The pool itself changed: the domain it used to report is gone.
         pool.last_modified_date = now;
@@ -197,9 +211,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's refusal of a `Domain` no stored domain could ever be named
-/// by ([`crate::state::names_a_domain`]), which therefore names neither a domain
-/// nor a pool configured with one.
+/// This operation's refusal of a `UserPoolId` + `Domain` pair that resolves to no
+/// domain at all: a name nothing ever created, one a delete took away, a pool that is
+/// not stored at all, and a value no stored domain could ever be named by.
 ///
 /// The pair names the domain to delete, so failing to resolve it is a bad
 /// parameter rather than a resource this operation looked up by its own id:
@@ -217,15 +231,16 @@ fn no_such_domain() -> DeleteUserPoolDomainError {
     .into()
 }
 
-/// This operation's refusal of a `Domain` that IS a name a domain can have and
-/// is not one the pool the request names is configured with — a name nothing
-/// ever created, one a delete took away, one another pool holds, and a pool that
-/// is not stored and so is configured with nothing — worded as
+/// This operation's refusal of a request whose `Domain` is a stored domain of a
+/// DIFFERENT pool, worded as
 /// [`crate::state::DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE`].
 ///
-/// The name could have named a domain, so what the refusal reports is this
-/// pool's configuration rather than a value that names nothing: a bad pairing of
-/// the two parameters.
+/// The name RESOLVES, so nothing is missing: the pool the request named is not the one
+/// configured with it, so this is a bad pairing of the two parameters rather than a domain
+/// that is gone. `InvalidParameterException` is "thrown when the Amazon Cognito service
+/// encounters an invalid parameter" (this service's model), and the sentence names neither
+/// half of the pair, so it discloses nothing about the pool that does hold the domain — the
+/// same refusal `UpdateUserPoolDomain` answers the same mispairing with.
 fn domain_not_configured_for_pool() -> DeleteUserPoolDomainError {
     DeleteUserPoolDomainErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(crate::state::DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE.to_string()),

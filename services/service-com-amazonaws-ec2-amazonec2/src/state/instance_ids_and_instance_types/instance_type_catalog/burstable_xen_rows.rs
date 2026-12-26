@@ -6,9 +6,10 @@
 //! The T2 family is a current generation family on PRE-Nitro hardware, which is a combination
 //! no rule of the derivation above covers: it has no EBS-optimized mode at all, its EBS
 //! volumes share one attachment total of their own with its other devices, it predates the
-//! Elastic Network Adapter, its processor publishes the frequency its Turbo reaches rather
-//! than the one its generation number would give, its vCPUs run ONE thread per core at every
-//! size, and its network performance is the published words of the "Network performance"
+//! Elastic Network Adapter, each of its sizes publishes the frequency of the Xeon part THAT
+//! size runs on rather than one figure a generation number would give, its vCPUs run ONE
+//! thread per core at every size, its guest's packets cannot be copied, and its network
+//! performance is the published words of the "Network performance"
 //! column rather than a figure in Gigabit. The size multiplier in the name yields none of
 //! that.
 //!
@@ -50,21 +51,31 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network_bandwidth(T1_BASELINE_GBPS, T1_PEAK_GBPS)
         .traffic_mirroring(false)
         .host_features(true, false),
-    // T2 — burstable performance on an Intel Xeon whose Turbo reaches a sustained 3.3 GHz, on
-    // the Xen hypervisor. Every size reports: no EBS-optimized mode (so no EBS-optimized
-    // performance either), 40 EBS volumes shared with its interfaces, no ENA, one thread per
+    // T2 — burstable performance on the Xen hypervisor. Every size reports: no EBS-optimized
+    // mode (so no EBS-optimized performance either), 40 EBS volumes shared with its interfaces,
+    // no ENA, one thread per
     // core — a T2 vCPU IS a core, so each size publishes its vCPUs as that many cores — and an
     // instance that is migrated on a user-initiated reboot while carrying no local PTP
     // hardware clock. The `large` size takes 12 private addresses per interface rather than the
     // 10 its step of the size ladder publishes, and the two largest sizes take three
     // interfaces rather than four.
+    //
+    // The family runs on TWO Intel Xeon parts and the specification table publishes each size's
+    // own, so the frequency is a fact of the size rather than of the family: the three
+    // narrowest sizes carry the [`T2_NARROW_SUSTAINED_GHZ`] part and the four from the `medium`
+    // up the [`T2_WIDE_SUSTAINED_GHZ`] one. Its hypervisor cannot copy the packets of a
+    // session under a guest, so no size of it is offered Traffic Mirroring, and the smallest
+    // size of all publishes the lowest rung of the pre-Nitro network column and is offered
+    // On-Demand alone.
     PublishedInstanceTypeFacts::of("t2.nano")
         .threads_per_core(1)
         .shared_ebs_attachments(40)
-        .network("Low")
+        .usage_classes(ON_DEMAND_USAGE_CLASS)
+        .network("Very Low")
         .network_bandwidth(0.032, BURSTABLE_XEN_PEAK_GBPS)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_NARROW_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("t2.micro")
         .threads_per_core(1)
@@ -72,7 +83,8 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network("Low to Moderate")
         .network_bandwidth(0.064, BURSTABLE_XEN_PEAK_GBPS)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_NARROW_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("t2.small")
         .threads_per_core(1)
@@ -80,7 +92,8 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network("Low to Moderate")
         .network_bandwidth(0.128, BURSTABLE_XEN_PEAK_GBPS)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_NARROW_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("t2.medium")
         .threads_per_core(1)
@@ -88,7 +101,8 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network("Low to Moderate")
         .network_bandwidth(0.256, BURSTABLE_XEN_PEAK_GBPS)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_WIDE_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("t2.large")
         .threads_per_core(1)
@@ -97,7 +111,8 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network_bandwidth(0.512, BURSTABLE_XEN_PEAK_GBPS)
         .ipv4_per_interface(12)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_WIDE_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("t2.xlarge")
         .threads_per_core(1)
@@ -106,7 +121,8 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network_bandwidth(BURSTABLE_XEN_PEAK_GBPS, BURSTABLE_XEN_PEAK_GBPS)
         .interfaces(3)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_WIDE_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("t2.2xlarge")
         .threads_per_core(1)
@@ -115,9 +131,19 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .network_bandwidth(BURSTABLE_XEN_PEAK_GBPS, BURSTABLE_XEN_PEAK_GBPS)
         .interfaces(3)
         .ena(ENA_UNSUPPORTED)
-        .processor("Intel", 3.3)
+        .processor("Intel", T2_WIDE_SUSTAINED_GHZ)
+        .traffic_mirroring(false)
         .host_features(true, false),
 ];
+
+/// The sustained all-core frequency, in GHz, of the Intel Xeon part the three narrowest sizes
+/// of the Xen burstable family are built on, as that family's specification table publishes it
+/// per size.
+const T2_NARROW_SUSTAINED_GHZ: f64 = 2.5;
+
+/// And the frequency of the part the four sizes from the `medium` up carry, which the same
+/// table publishes for each of them.
+const T2_WIDE_SUSTAINED_GHZ: f64 = 2.3;
 
 /// The Gigabit the Xen burstable family's network device carries, which is the figure every
 /// size of it can reach — 1,024 Megabit, the figure of the paravirtual interface its guest is

@@ -244,6 +244,54 @@ pub fn invalid_integration_response_mapping(value: &str) -> String {
     )
 }
 
+/// Every method response header the method response keyed by `status_code` DECLARES, by the
+/// `method.response.header.{name}` mapping expression that names it.
+///
+/// `IntegrationResponse$responseParameters`' key "is a method response header parameter
+/// name", and the method response headers a method HAS for a status are the ones that
+/// status's own method response declares ("a key-value map specifying required or optional
+/// response parameters that API Gateway can send back to the caller",
+/// `MethodResponse$responseParameters`, whose keys are the same mapping expressions). A
+/// status the method carries no response for therefore declares none, and a header a
+/// response declares as optional (the `false` flag) is declared all the same: the flag says
+/// whether the caller is required to receive it, not whether the header exists.
+///
+/// `pub` because `UpdateIntegrationResponse` patches the same member under the same rule, so
+/// the two operations cannot disagree about which headers a mapping may name.
+pub fn declared_response_headers(
+    method: &crate::state::MethodEntry,
+    status_code: &str,
+) -> ::std::collections::BTreeSet<String> {
+    method
+        .method_responses
+        .get(status_code)
+        .and_then(|response| response.response_parameters.as_ref())
+        .map(|declared| declared.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// The first key of `parameters` that names a method response header `declared` does not
+/// carry, in KEY order so a record carrying several of them is refused with the same one
+/// every time.
+///
+/// The mapping is "passed to the method response from the back end"
+/// (`PutIntegrationResponseRequest$responseParameters`), so its key names a header of the
+/// method response this record maps to: a key naming one that response does not declare maps
+/// onto nothing, which is why it is refused here rather than stored and found to do nothing
+/// at every invocation.
+///
+/// `pub` for `UpdateIntegrationResponse`, which patches the same member.
+pub fn undeclared_response_parameter(
+    parameters: Option<&::std::collections::HashMap<String, String>>,
+    declared: &::std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let mut keys: Vec<&String> = parameters.into_iter().flatten().map(|(key, _)| key).collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .find(|key| !declared.contains(*key))
+        .cloned()
+}
+
 /// Refuse a request whose caller-sized members would grow the store past a bound.
 ///
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
@@ -452,11 +500,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming no method of the resource is reported as the method, and a method standing
         // with an empty slot as the integration
         // (`crate::state::integration_address`).
-        let integration = resource
+        let method = resource
             .method_mut(&input.http_method)
-            .map_err(|message| not_found(&message))?
+            .map_err(|message| not_found(&message))?;
+        // WHICH method response headers this record may map onto: the ones the method
+        // response it maps to declares ([`declared_response_headers`]). Read off the method
+        // before the integration is taken from it, and reported once that address resolved,
+        // so a request naming no integration at all is still answered about the address.
+        let undeclared = undeclared_response_parameter(
+            input.response_parameters.as_ref(),
+            &declared_response_headers(method, &input.status_code),
+        );
+        let integration = method
             .integration_mut()
             .map_err(|message| not_found(&message))?;
+        if let Some(key) = undeclared {
+            return Err(bad_request(
+                super::put_method::invalid_mapping_expression_parameter(&key),
+            ));
+        }
 
         // A status code names at most one response of an integration, and this call WRITES
         // the one it names: `PutIntegrationResponse` is a PUT keyed by the status code, so

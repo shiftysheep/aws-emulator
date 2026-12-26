@@ -5,12 +5,17 @@
 //! Two rules, both read off the configuration the request carries and both decided before
 //! anything is written:
 //!
-//! * every `Priority` the configuration names is named ONCE. "The priority indicates which rule
+//! * every `Priority` the configuration names is named ONCE, and names a rank at or above the
+//!   floor that rank is counted from. "The priority indicates which rule
 //!   has precedence whenever two or more replication rules conflict … the higher the number, the
 //!   higher the priority" (`smithy_query(query="doc",shape="ReplicationRule",member="Priority")`),
 //!   so a container in which two rules carry one number cannot say which of them wins and S3
 //!   refuses it: HTTP 400 `InvalidRequest` with the sentence naming the number that was found
-//!   twice.
+//!   twice; a rank outside the range that rank is counted in is refused with the sentence
+//!   stating that range. Each rule's `ID` is unique the same way: "a unique identifier for the
+//!   rule" (`smithy_query(query="doc",shape="ReplicationRule",member="ID")`) is the handle one
+//!   rule is named by, so a container naming one twice is refused `InvalidArgument` with the
+//!   sentence stating that requirement.
 //! * a rule written in the V2 schema — one carrying a `Filter` — names the elements that schema
 //!   requires of it. "When you add the Filter element in the configuration, you must also add
 //!   the following elements: DeleteMarkerReplication, Status, and Priority"
@@ -192,6 +197,17 @@ fn missing_element_message(element: &str) -> String {
     )
 }
 
+/// The sentence S3 refuses a configuration two of whose rules name one `ID` with: the
+/// requirement itself, naming the member, written out here rather than taken from the code under
+/// test — and the code it carries, a member whose value is not one for it.
+const DUPLICATE_RULE_ID_MESSAGE: &str = "Rule Id must be unique";
+
+/// The sentence S3 refuses a `Priority` outside the range that rank is counted in with: the
+/// published range, both ends of it, written out here rather than taken from the code under test.
+const PRIORITY_RANGE_MESSAGE: &str = "Priority must be between 0 and 2147483647.";
+/// The code the identifier refusal carries: a member whose value is not one for it.
+const INVALID_ARGUMENT: &str = "InvalidArgument";
+
 /// One row: the case, the rules the configuration carries, and the refusal it earns — `None`
 /// for a configuration S3 applies.
 struct Row {
@@ -346,7 +362,11 @@ fn schema_rows() -> Vec<Row> {
 
 /// Drive one table: each row's put against a bucket that already carries a configuration, so a
 /// refusal is visible as the standing one surviving rather than as nothing having been there.
-async fn drive(rows: Vec<Row>, prefix: &str) {
+///
+/// `code` is the `<Code>` every refused row of the table carries: a configuration S3 cannot carry
+/// out as given and a MEMBER whose value is not one for it are two classes, and a table is about
+/// one of them.
+async fn drive(rows: Vec<Row>, prefix: &str, code: &str) {
     let router = router();
     replication_destinations(&router).await;
 
@@ -414,8 +434,8 @@ async fn drive(rows: Vec<Row>, prefix: &str) {
         );
         assert_eq!(
             answer.error_code(),
-            INVALID_REQUEST,
-            "case {case:?}: expected the code {INVALID_REQUEST:?}, got {:?} in {:?}",
+            code,
+            "case {case:?}: expected the code {code:?}, got {:?} in {:?}",
             answer.error_code(),
             text(&answer)
         );
@@ -440,12 +460,153 @@ async fn drive(rows: Vec<Row>, prefix: &str) {
 
 #[tokio::test]
 async fn a_configuration_repeating_a_rule_priority_is_refused_and_records_nothing() {
-    drive(priority_rows(), "replication-priorities").await;
+    drive(priority_rows(), "replication-priorities", INVALID_REQUEST).await;
+}
+
+/// The identifier table: "a unique identifier for the rule" (`ReplicationRule$ID`) is the handle
+/// a caller names ONE rule by, so a container naming one twice leaves every reference to that id
+/// ambiguous and S3 refuses it — whatever each rule's own members say.
+///
+/// The rows span what the rule generalises over: WHICH rules of the container repeat the id (the
+/// first two, the last two of three, two that are not neighbours), the SCHEMA those rules are
+/// written in, whether they replicate into one destination or two, and the configurations whose
+/// identifiers are each named once, which is what shows the refusal is about the repetition.
+fn rule_id_rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "two rules naming one id",
+            rules: vec![Rule::v2("shared", 1), Rule::v2("shared", 2)],
+            refusal: Some(DUPLICATE_RULE_ID_MESSAGE.to_string()),
+        },
+        Row {
+            case: "the LAST two rules of three repeat an id",
+            rules: vec![
+                Rule::v2("first", 1),
+                Rule::v2("twice", 2),
+                Rule::v2("twice", 3),
+            ],
+            refusal: Some(DUPLICATE_RULE_ID_MESSAGE.to_string()),
+        },
+        Row {
+            case: "two rules that are not neighbours repeat an id",
+            rules: vec![
+                Rule::v2("outer", 1),
+                Rule::v2("between", 2),
+                Rule::v2("outer", 3),
+            ],
+            refusal: Some(DUPLICATE_RULE_ID_MESSAGE.to_string()),
+        },
+        Row {
+            case: "two rules repeating an id into DIFFERENT destinations",
+            rules: vec![
+                Rule::v2("fanned", 1),
+                Rule::v2("fanned", 2).with_destination(ANOTHER_DESTINATION_ARN),
+            ],
+            refusal: Some(DUPLICATE_RULE_ID_MESSAGE.to_string()),
+        },
+        Row {
+            case: "two rules of the EARLIER schema repeating an id",
+            rules: vec![Rule::v1("legacy"), Rule::v1("legacy")],
+            refusal: Some(DUPLICATE_RULE_ID_MESSAGE.to_string()),
+        },
+        // And the configurations naming each identifier once, which is what shows the refusal is
+        // about the repetition and not about the member.
+        Row {
+            case: "one rule, so no id can repeat",
+            rules: vec![Rule::v2("sole-id", 1)],
+            refusal: None,
+        },
+        Row {
+            case: "three rules at three distinct ids",
+            rules: vec![
+                Rule::v2("alpha", 1),
+                Rule::v2("beta", 2),
+                Rule::v2("gamma", 3),
+            ],
+            refusal: None,
+        },
+        Row {
+            case: "two ids differing in one character",
+            rules: vec![Rule::v2("near-a", 1), Rule::v2("near-b", 2)],
+            refusal: None,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_configuration_repeating_a_rule_id_is_refused_and_records_nothing() {
+    drive(rule_id_rows(), "replication-rule-ids", INVALID_ARGUMENT).await;
+}
+
+/// RULE: a `Priority` is a RANK among the container's rules, counted up from the lowest one a
+/// rule may carry, so the member's space runs from that floor to the largest number its `integer`
+/// reaches and a number outside it ranks the rule nowhere — a configuration S3 cannot carry out,
+/// refused HTTP 400 `InvalidRequest` with the sentence stating that range, and nothing written.
+///
+/// The rows span the member's space either side of the floor: the first number under it, a
+/// number well under it, the furthest an `integer` reaches, the floor itself, a rank above it and
+/// the top of the range.
+#[tokio::test]
+async fn a_rule_priority_outside_its_range_is_refused_naming_the_range() {
+    let router = router();
+    replication_destinations(&router).await;
+
+    // (case, the priority the rule names, whether the member admits it)
+    let rows: [(&str, i32, bool); 6] = [
+        ("the first number under the floor", -1, false),
+        ("a number well under the floor", -7, false),
+        ("the furthest an integer reaches below it", i32::MIN, false),
+        ("the floor itself", 0, true),
+        ("a rank above the floor", 1, true),
+        ("the top of the range", i32::MAX, true),
+    ];
+
+    for (index, (case, priority, admitted)) in rows.into_iter().enumerate() {
+        let bucket = format!("replication-priority-range-{index}");
+        versioned_bucket(&router, &bucket).await;
+        let mut rule = Rule::v2("ranked", 0);
+        rule.priority = Some(priority);
+        let answer = put_replication(&router, &bucket, &[rule]).await;
+        if admitted {
+            assert_eq!(
+                answer.status,
+                200,
+                "case {case:?}: the member admits this rank, got {} with {:?}",
+                answer.status,
+                text(&answer)
+            );
+            continue;
+        }
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code(),
+                answer.error_message()
+            ),
+            (
+                BAD_REQUEST,
+                INVALID_REQUEST.to_string(),
+                PRIORITY_RANGE_MESSAGE.to_string()
+            ),
+            "case {case:?}: expected HTTP {BAD_REQUEST} {INVALID_REQUEST} \
+             {PRIORITY_RANGE_MESSAGE:?}, got {} with {:?}",
+            answer.status,
+            text(&answer)
+        );
+        let after = get_replication(&router, &bucket).await;
+        assert_eq!(
+            after.error_code(),
+            REPLICATION_CONFIGURATION_NOT_FOUND_CODE,
+            "case {case:?}: a refused put must record nothing, got {} with {:?}",
+            after.status,
+            text(&after)
+        );
+    }
 }
 
 #[tokio::test]
 async fn a_v2_rule_naming_neither_element_its_schema_requires_is_refused() {
-    drive(schema_rows(), "replication-v2-elements").await;
+    drive(schema_rows(), "replication-v2-elements", INVALID_REQUEST).await;
 }
 
 /// A configuration that REPLACES a standing one is judged the same way, and a refused

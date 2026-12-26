@@ -20,7 +20,8 @@ use ::service_common::page_tokens::{scope_digest, PageTokenKey};
 use crate::ops::types::{
     ApplianceListMember, ApplianceNetworkConfigurationForCreate,
     ApplianceNetworkConfigurationForGetAppliance, ApplianceNetworkConfigurationForUpdate,
-    ApplianceNodeListMember, GetAgentUpgradeSettingsOutput, GetApplianceOutput,
+    ApplianceNodeListMember, GetAgentUpgradeSettingsOutput, GetApplianceOutput, GetNodeOutput,
+    VerifiedApplianceNodeListMember,
 };
 
 /// The IMAGE an appliance is deployed from, which `CreateAppliance` reports.
@@ -587,7 +588,14 @@ impl Appliance {
     /// A write every reader makes before it reports: the transition was owed at its due
     /// instant whether or not anybody called, so what a read reports does not depend on
     /// when it was read.
+    ///
+    /// The nodes this appliance holds are settled with it ([`ApplianceNode::settle`]), so one
+    /// call materialises everything the clock owes the appliance and everything it owes the
+    /// nodes read out of it, whichever operation is reading.
     pub fn settle(&mut self, now: Instant) {
+        for node in &mut self.nodes {
+            node.settle(now);
+        }
         let Some(pending) = self.pending.as_ref().filter(|owed| now >= owed.due) else {
             return;
         };

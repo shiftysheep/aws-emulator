@@ -17,6 +17,11 @@
 //! client that validates against the published section accepts exactly the documents this
 //! service reports.
 //!
+//! The section is a schema EXPORTED from that model rather than a JSON Schema document
+//! written by hand: it is titled with the model's name, every member it describes carries a
+//! title of its own, the models it is built out of are carried under `definitions` and
+//! referenced, and it declares no JSON Schema dialect ([`published_schema`]).
+//!
 //! The members are therefore the ones [`super::device_parameters`] builds for EVERY device
 //! — a task states its program's register in the gate-model paradigm parameters whatever
 //! device it names, because that is the document this service builds, reports and runs a
@@ -28,9 +33,6 @@
 use super::device_parameters::{
     DISABLE_QUBIT_REWIRING_DEFAULT, GATE_MODEL_PARAMETERS_SCHEMA, SCHEMA_VERSION,
 };
-
-/// The JSON Schema dialect a published schema document is written in.
-const SCHEMA_DIALECT: &str = "http://json-schema.org/draft-07/schema#";
 
 /// The model of the schema header every Braket device-schema document leads with, and the
 /// reference a member of that type is published as.
@@ -45,6 +47,16 @@ const PARADIGM_REF: &str = "#/definitions/GateModelParameters";
 /// The member of a device-parameters document that states the paradigm parameters — the one
 /// member a document cannot leave out, because it is what states the program's register.
 const PARADIGM_MEMBER: &str = "paradigmParameters";
+/// The member that names the model a Braket device-schema document is an instance of.
+const SCHEMA_HEADER_MEMBER: &str = "braketSchemaHeader";
+/// The two members a schema header carries.
+const NAME_MEMBER: &str = "name";
+/// See [`NAME_MEMBER`].
+const VERSION_MEMBER: &str = "version";
+/// The register a program declares, as the paradigm parameters state it.
+const QUBIT_COUNT_MEMBER: &str = "qubitCount";
+/// Whether the device may NOT rewire that register.
+const REWIRING_MEMBER: &str = "disableQubitRewiring";
 
 /// The schema of the device-parameters document published under `parameters_schema`.
 ///
@@ -53,13 +65,21 @@ const PARADIGM_MEMBER: &str = "paradigmParameters";
 /// is stated in — the qubit count it declares and whether the device may rewire it. Both
 /// models the document is built out of are carried under `definitions` and referenced, as a
 /// published Braket schema document carries them.
+///
+/// A published section is a schema EXPORTED from the schema package's model, not a
+/// hand-authored JSON Schema document: it is titled with the model's own name, every member
+/// it describes carries its own title ([`member_title`]), a member whose model carries a
+/// default is published as that default beside a reference to the model, and a member
+/// described by a reference alone is published as that reference and nothing else. An
+/// exported schema declares no JSON Schema dialect: the dialect is the exporter's, so the
+/// published document states the model, not the dialect it was written in.
 pub(super) fn published_schema(parameters_schema: &str) -> ::serde_json::Value {
     ::serde_json::json!({
-        "$schema": SCHEMA_DIALECT,
         "title": model_name(parameters_schema),
         "type": "object",
         "properties": {
-            "braketSchemaHeader": {
+            SCHEMA_HEADER_MEMBER: {
+                "title": member_title(SCHEMA_HEADER_MEMBER),
                 "default": schema_header(parameters_schema),
                 "allOf": [{ "$ref": SCHEMA_HEADER_REF }],
             },
@@ -67,33 +87,56 @@ pub(super) fn published_schema(parameters_schema: &str) -> ::serde_json::Value {
         },
         "required": [PARADIGM_MEMBER],
         "definitions": {
-            "BraketSchemaHeader": {
+            SCHEMA_HEADER_MODEL: {
                 "title": SCHEMA_HEADER_MODEL,
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string" },
-                    "version": { "type": "string" },
+                    NAME_MEMBER: { "title": member_title(NAME_MEMBER), "type": "string" },
+                    VERSION_MEMBER: {
+                        "title": member_title(VERSION_MEMBER),
+                        "type": "string",
+                    },
                 },
-                "required": ["name", "version"],
+                "required": [NAME_MEMBER, VERSION_MEMBER],
             },
-            "GateModelParameters": {
+            PARADIGM_MODEL: {
                 "title": PARADIGM_MODEL,
                 "type": "object",
                 "properties": {
-                    "braketSchemaHeader": {
+                    SCHEMA_HEADER_MEMBER: {
+                        "title": member_title(SCHEMA_HEADER_MEMBER),
                         "default": schema_header(GATE_MODEL_PARAMETERS_SCHEMA),
                         "allOf": [{ "$ref": SCHEMA_HEADER_REF }],
                     },
-                    "qubitCount": { "type": "integer" },
-                    "disableQubitRewiring": {
-                        "type": "boolean",
+                    QUBIT_COUNT_MEMBER: {
+                        "title": member_title(QUBIT_COUNT_MEMBER),
+                        "type": "integer",
+                    },
+                    REWIRING_MEMBER: {
+                        "title": member_title(REWIRING_MEMBER),
                         "default": DISABLE_QUBIT_REWIRING_DEFAULT,
+                        "type": "boolean",
                     },
                 },
-                "required": ["qubitCount"],
+                "required": [QUBIT_COUNT_MEMBER],
             },
         },
     })
+}
+
+/// How an exported schema titles a described MEMBER the model does not title itself: from
+/// the member's own name, its letters run together as one capitalised word — so the
+/// register a program declares is described under the title `Qubitcount`. A MODEL, by
+/// contrast, is titled with its own name ([`model_name`]), which is why the two titles of
+/// one schema-header member read differently.
+fn member_title(member: &str) -> String {
+    let mut letters = member.chars();
+    match letters.next() {
+        Some(first) => {
+            first.to_ascii_uppercase().to_string() + &letters.as_str().to_ascii_lowercase()
+        }
+        None => String::new(),
+    }
 }
 
 /// The schema header a document of `schema` leads with, as the header the service writes
@@ -271,6 +314,140 @@ mod tests {
             models.len() > 1 && models.iter().any(|model| model == "DwaveDeviceParameters"),
             "case the published catalog: expected a parameters model per device family, \
              including the provider whose ARN segment carries a separator, got {models:?}"
+        );
+    }
+
+    /// RULE: an exported schema titles a described member from the member's own name — its
+    /// letters run together as one capitalised word — which is what makes a member's title
+    /// read differently from the title of the MODEL it is an instance of.
+    ///
+    /// The table is the members a device-parameters document is built out of, whose names
+    /// differ in word count and in where their capitals fall, so a title copied from the
+    /// member name or built with the model naming rule fails on a row of it.
+    #[test]
+    fn an_exported_schema_titles_a_member_from_its_own_name() {
+        for (member, title) in [
+            (SCHEMA_HEADER_MEMBER, "Braketschemaheader"),
+            // A member published as a reference alone carries no title; the row is here
+            // for the derivation rule, which is the same for every member name.
+            (PARADIGM_MEMBER, "Paradigmparameters"),
+            (QUBIT_COUNT_MEMBER, "Qubitcount"),
+            (REWIRING_MEMBER, "Disablequbitrewiring"),
+            (NAME_MEMBER, "Name"),
+            (VERSION_MEMBER, "Version"),
+        ] {
+            assert_eq!(
+                member_title(member),
+                title,
+                "case member {member}: expected the title an exported schema derives from \
+                 the member's name, got {:?}",
+                member_title(member)
+            );
+        }
+    }
+
+    /// The title a described member carries, derived here from the member's own name rather
+    /// than from the module under test: its letters run together as one capitalised word.
+    fn expected_member_title(member: &str) -> String {
+        member
+            .chars()
+            .enumerate()
+            .map(|(index, letter)| {
+                if index == 0 {
+                    letter.to_ascii_uppercase()
+                } else {
+                    letter.to_ascii_lowercase()
+                }
+            })
+            .collect()
+    }
+
+    /// RULE: the `deviceParameters` section of a published capability document is a schema
+    /// EXPORTED from the device's parameters model, so it is titled with that model's name,
+    /// every model it defines is titled with its own name, every member it describes carries
+    /// the title the exporter derives from the member's name, a member described by a
+    /// reference alone carries that reference and nothing else, and the section declares no
+    /// JSON Schema dialect.
+    ///
+    /// The table is the whole published inventory — the rows differ in device type, provider
+    /// (so the exported model's name differs per row) and action family — and it walks every
+    /// described member of the section and of each model it defines, rather than one member
+    /// of one device.
+    #[test]
+    fn a_published_section_is_an_exported_model_schema() {
+        let mut checked_members = 0_usize;
+        let mut referenced_members = 0_usize;
+        for (arn, device) in seeded_devices() {
+            let case = format!("device {arn}");
+            let document: Value = ::serde_json::from_str(&device.device_capabilities)
+                .unwrap_or_else(|error| panic!("case {case}: not JSON ({error})"));
+            let section = document
+                .get("deviceParameters")
+                .unwrap_or_else(|| panic!("case {case}: no deviceParameters: {document}"))
+                .clone();
+
+            // The exported schema states the model it describes, not the dialect it was
+            // written in.
+            assert!(
+                section.get("$schema").is_none(),
+                "case {case}: an exported model schema declares no dialect, got {section}"
+            );
+            assert_eq!(
+                section["title"].as_str(),
+                Some(model_name(&device_parameters::parameters_schema(&device)).as_str()),
+                "case {case}: expected the section to be titled with its model, got {section}"
+            );
+
+            // The section itself, and after it every model it defines under its own name.
+            let mut schemas: Vec<(String, Value)> = vec![("the section".to_string(), section)];
+            let definitions = schemas[0].1["definitions"].clone();
+            for (model, schema) in definitions
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case}: no definitions: {}", schemas[0].1))
+            {
+                assert_eq!(
+                    schema["title"].as_str(),
+                    Some(model.as_str()),
+                    "case {case}: expected the model {model} to be titled with its own \
+                     name, got {schema}"
+                );
+                schemas.push((model.clone(), schema.clone()));
+            }
+
+            for (model, schema) in &schemas {
+                for member in described(schema, &case) {
+                    let described = &schema["properties"][&member];
+                    checked_members += 1;
+                    if described.get("$ref").is_some() {
+                        // A member described by a reference alone is published as that
+                        // reference: there is nothing else for the exporter to state.
+                        referenced_members += 1;
+                        assert_eq!(
+                            described.as_object().map(serde_json::Map::len),
+                            Some(1),
+                            "case {case}: expected {model}.{member} to carry its reference \
+                             and nothing else, got {described}"
+                        );
+                        continue;
+                    }
+                    assert_eq!(
+                        described["title"].as_str(),
+                        Some(expected_member_title(&member).as_str()),
+                        "case {case}: expected {model}.{member} to be titled \
+                         {:?}, got {described}",
+                        expected_member_title(&member)
+                    );
+                }
+            }
+        }
+
+        // Both forms a member is published in are exercised by the table, so neither branch
+        // of the rule goes unchecked.
+        assert!(
+            checked_members > 0 && referenced_members > 0,
+            "case the published catalog: expected the inventory to describe members in both \
+             published forms, got {checked_members} described and {referenced_members} \
+             published as a reference"
         );
     }
 }

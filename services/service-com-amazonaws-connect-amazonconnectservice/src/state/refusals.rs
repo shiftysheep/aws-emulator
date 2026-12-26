@@ -103,6 +103,21 @@ pub fn resource_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// Connect's refusal for a request an operation whose plane supplies NO TEXT for that class
+/// could not resolve a resource for: the same modelled `ResourceNotFoundException` (HTTP 404),
+/// carrying no sentence at all.
+///
+/// Which operations those are is a fact of the plane that fronts them rather than of the model,
+/// so it is stated where every other fact of their wire is
+/// ([`crate::service::wire::SHAPE_IN_THE_HEADER_ALONE_OPERATIONS`]): the class of the refusal
+/// reaches the client in `x-amzn-errortype`, and the document carries the error shape's own
+/// members — of which the service filled in none — so nothing of this refusal varies with the
+/// request. Every operation whose plane DOES state a sentence for a missing resource words it
+/// through [`resource_not_found`] and the sentences beside it.
+pub fn resource_not_found_without_a_sentence() -> ResourceNotFoundException {
+    ResourceNotFoundException { message: None }
+}
+
 /// The `Message` a Connect `ResourceNotFoundException` carries when an operation that
 /// MUTATES an instance's storage configuration cannot resolve the association it was asked
 /// to act on: the configuration is named as the kind of resource that is missing.
@@ -698,6 +713,20 @@ pub fn kms_key_not_found(key: &str) -> ResourceNotFoundException {
 pub fn prompt_not_found(prompt_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(format!("Prompt not found: {prompt_id}")),
+    }
+}
+
+/// Connect's refusal for a `FileId` the addressed resource holds no attached file under:
+/// `Attached file not found: <FileId>`.
+///
+/// Fixed text (`Attached file not found: `) plus one variable part — the `FileId` the REQUEST
+/// carried, verbatim as it spelled it. The attached-file plane names the resource it could not
+/// resolve, as the prompt and flow planes do ([`prompt_not_found`],
+/// [`contact_flow_not_found`]), and the batch metadata read states this same sentence per
+/// identifier it could not resolve, so the service has exactly one spelling of it.
+pub fn attached_file_not_found(file_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Attached file not found: {file_id}")),
     }
 }
 

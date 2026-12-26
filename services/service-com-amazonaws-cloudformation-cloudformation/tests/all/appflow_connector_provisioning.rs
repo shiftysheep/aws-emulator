@@ -51,8 +51,10 @@ const LAMBDA: &str = "LAMBDA";
 
 /// The `ConnectorType` that stands for a connector an account REGISTERED, which
 /// `DescribeConnector` takes beside the label (`smithy_query(query="shape",
-/// shape="ConnectorType")`).
+/// shape="ConnectorType")`), and the upper-case token that service EMITS for that family when it
+/// reports a connector's own type.
 const CUSTOM_CONNECTOR: &str = "CustomConnector";
+const CUSTOM_CONNECTOR_TOKEN: &str = "CUSTOMCONNECTOR";
 
 /// The logical ids the template declares and the keys it publishes the connector's two handles
 /// under.
@@ -281,7 +283,7 @@ async fn deployed_and_torn_down(router: &MultiServiceRouter, row: &DeployRow) {
         ),
         (
             Some(label.as_str()),
-            Some(CUSTOM_CONNECTOR),
+            Some(CUSTOM_CONNECTOR_TOKEN),
             Some(row.description),
             Some(LAMBDA),
             Some(json!({ "lambda": { "lambdaArn": function_arn } })),

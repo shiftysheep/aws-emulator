@@ -29,14 +29,15 @@
 //!   exit codes" ([`MAX_IGNORED_EXIT_CODES`]) — the list the agent compares each exit against
 //!   is bounded, whatever launch type the task runs on.
 //!
-//! Each refusal names the offending MEMBER and the container the request gave it on, in the
-//! sentence this API states a container setting by ([`invalid_container_setting_message`]),
-//! and carries neither the value nor the bound. Weighed before any revision is allocated, so
+//! Each refusal names the offending MEMBER and the container the request gave it on; a value
+//! outside a published RANGE is refused with both of that range's bounds
+//! ([`container_setting_range_message`]), and a list longer than a published CAP with that cap
+//! ([`container_setting_cap_message`]). Weighed
+//! before any revision is allocated, so
 //! a registration Amazon ECS refuses advances the family's revision counter by nothing, and
 //! read off either container shape this API declares — the plain `ContainerDefinition` and
 //! the daemon one, whose members for these rules are the same.
 
-use super::*;
 use crate::ops::types::ContainerRestartPolicy;
 
 /// The smallest `startTimeout`/`stopTimeout` a container of a Fargate task may declare: the
@@ -113,6 +114,35 @@ pub fn fargate_container_timeout_violation(
     None
 }
 
+/// `ClientException$message` for a container setting that carries more entries than the CAP
+/// its own member publishes.
+///
+/// RECORDED behaviour: Amazon ECS names the member, the container the request declared it on
+/// and the cap the member publishes, counted in entries of the list, and carries neither how
+/// many the request gave nor a closing full stop.
+pub fn container_setting_cap_message(member: &str, container_name: &str, cap: usize) -> String {
+    format!("'{member}' for container '{container_name}' exceeds the maximum limit of {cap} values")
+}
+
+/// `ClientException$message` for a container setting whose value falls outside the RANGE its
+/// own member publishes.
+///
+/// RECORDED behaviour: Amazon ECS names the member, the container the request declared it on
+/// and BOTH bounds of the range the member publishes, and carries neither the value the
+/// member held nor which end of the range it crossed — so the one sentence states a value
+/// below the range and a value above it.
+pub fn container_setting_range_message(
+    member: &str,
+    container_name: &str,
+    minimum: i32,
+    maximum: i32,
+) -> String {
+    format!(
+        "The '{member}' setting for container '{container_name}' must be between {minimum} \
+         and {maximum}."
+    )
+}
+
 /// The refusal ONE container earns when its `restartPolicy` carries a period outside the
 /// range the member publishes or ignores more exit codes than it may, or `None` when the
 /// policy is within both — and for a container that declares no policy at all.
@@ -131,18 +161,21 @@ pub fn restart_policy_violation(
         .as_ref()
         .is_some_and(|codes| codes.len() > MAX_IGNORED_EXIT_CODES)
     {
-        return Some(invalid_container_setting_message(
+        return Some(container_setting_cap_message(
             "ignoredExitCodes",
             container_name,
+            MAX_IGNORED_EXIT_CODES,
         ));
     }
     if policy.restart_attempt_period.is_some_and(|seconds| {
         !(MIN_RESTART_ATTEMPT_PERIOD_SECONDS..=MAX_RESTART_ATTEMPT_PERIOD_SECONDS)
             .contains(&seconds)
     }) {
-        return Some(invalid_container_setting_message(
+        return Some(container_setting_range_message(
             "restartAttemptPeriod",
             container_name,
+            MIN_RESTART_ATTEMPT_PERIOD_SECONDS,
+            MAX_RESTART_ATTEMPT_PERIOD_SECONDS,
         ));
     }
     None
@@ -226,8 +259,24 @@ mod tests {
             if *refused {
                 assert_eq!(
                     answer.as_deref(),
-                    Some(invalid_container_setting_message("restartAttemptPeriod", "app").as_str()),
+                    Some(
+                        container_setting_range_message(
+                            "restartAttemptPeriod",
+                            "app",
+                            MIN_RESTART_ATTEMPT_PERIOD_SECONDS,
+                            MAX_RESTART_ATTEMPT_PERIOD_SECONDS,
+                        )
+                        .as_str()
+                    ),
                     "case {case:?}: expected the member's own sentence, got {answer:?}"
+                );
+                assert_eq!(
+                    answer.as_deref(),
+                    Some(
+                        "The 'restartAttemptPeriod' setting for container 'app' must be \
+                         between 60 and 1800."
+                    ),
+                    "case {case:?}: expected Amazon ECS's whole sentence, got {answer:?}"
                 );
             }
         }
@@ -249,8 +298,23 @@ mod tests {
             if *refused {
                 assert_eq!(
                     answer.as_deref(),
-                    Some(invalid_container_setting_message("ignoredExitCodes", "app").as_str()),
+                    Some(
+                        container_setting_cap_message(
+                            "ignoredExitCodes",
+                            "app",
+                            MAX_IGNORED_EXIT_CODES
+                        )
+                        .as_str()
+                    ),
                     "case {case:?}: expected the member's own sentence, got {answer:?}"
+                );
+                assert_eq!(
+                    answer.as_deref(),
+                    Some(
+                        "'ignoredExitCodes' for container 'app' exceeds the maximum limit of \
+                         50 values"
+                    ),
+                    "case {case:?}: expected Amazon ECS's whole sentence, got {answer:?}"
                 );
             }
         }

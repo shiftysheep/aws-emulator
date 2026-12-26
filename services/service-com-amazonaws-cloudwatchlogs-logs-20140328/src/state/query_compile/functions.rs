@@ -589,8 +589,18 @@ const WILDCARD_OPERAND_MESSAGE: &str =
 /// an arithmetic or comparison expression — text carrying one of the operators the query language
 /// writes those with ([`EXPRESSION_OPERATORS`]) where the operator is the argument's OWN, outside
 /// any quoted name, inside which the characters belong to that name instead.
+///
+/// A call is a NAME the brackets holding its arguments open right after
+/// ([`is_opened_by_a_name`]), which is how the language writes every one of its functions. A
+/// bracket standing after no name GROUPS what it wraps, and a group around a field reference is
+/// that same reference — `(a)` and `a` name one field — so the brackets alone compute nothing and
+/// what they wrap is read on the same terms as the text around them.
 fn is_a_computed_value(argument: &str) -> bool {
     let mut quote: Option<char> = None;
+    // The last character read outside a quoted name, which is what says whether a bracket
+    // opens a call's arguments or a group; the blanks a call may be written with before its
+    // bracket are not part of either ([`is_opened_by_a_name`]).
+    let mut preceding: Option<char> = None;
     for character in argument.chars() {
         match quote {
             Some(open) => {
@@ -601,13 +611,24 @@ fn is_a_computed_value(argument: &str) -> bool {
             None => match character {
                 '\'' | '"' | '`' => quote = Some(character),
                 // The brackets of a nested call, which is a value computed per record.
-                '(' | '[' => return true,
+                '(' | '[' if preceding.is_some_and(is_opened_by_a_name) => return true,
                 _ if EXPRESSION_OPERATORS.contains(&character) => return true,
                 _ => {}
             },
         }
+        if !character.is_whitespace() {
+            preceding = Some(character);
+        }
     }
     false
+}
+
+/// Whether a bracket written straight after `character` opens the ARGUMENTS of a call rather than
+/// a group: a call's brackets stand after the name of the function
+/// ([`is_name_character`], and the `@` and `.` a field's name carries), and a bracket after
+/// anything else — the start of the text, a separator, another bracket — opens a group.
+fn is_opened_by_a_name(character: char) -> bool {
+    is_word_character(character)
 }
 
 /// The characters an ARITHMETIC or COMPARISON expression of the query language is written with:

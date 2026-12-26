@@ -598,15 +598,17 @@ async fn a_created_proxy_is_reported_by_every_read_from_the_record_it_stored() {
             "case {case:?}: expected a generated proxy id, got {id:?} from {arn:?}"
         );
         let dns_name = created.dns_name.clone().unwrap_or_default();
+        assert_eq!(
+            dns_name.split('.').next().unwrap_or_default(),
+            format!("{}{}-{id}", state::INTERNAL_SCHEME_PREFIX, row.name),
+            "case {case:?}: expected a published name whose first label names this internal \
+             proxy, got {dns_name:?}"
+        );
         assert!(
-            ::service_common::data_plane_addressing::is_announceable_host(&dns_name)
-                && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&dns_name)
-                && !dns_name.ends_with(&format!(
-                    ".{}",
-                    ::service_common::data_plane_addressing::LOOPBACK_ZONE
-                )),
-            "case {case:?}: expected a published host this emulator answers on rather than a \
-             label minted under the zone it announces in, got {dns_name:?}"
+            dns_name.split('.').any(|label| label == REGION)
+                && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&dns_name),
+            "case {case:?}: expected the Region among the labels of a name outside the zones \
+             AWS serves, got {dns_name:?}"
         );
 
         // The members the request named, reported back.

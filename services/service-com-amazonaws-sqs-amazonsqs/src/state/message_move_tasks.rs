@@ -204,11 +204,14 @@ impl ComAmazonawsSqsAmazonsqsState {
                 continue;
             };
             // What the copy is deduplicated under, on a FIFO destination: the identity of the
-            // message it was MADE from. A redrive delivers a fresh copy whatever the
-            // destination's deduplication window still holds, so the copy needs a token of
-            // its own, and the one it carries is the id of the message it recovers — so two
-            // redrives of one message inside that window name one send, where a producer's
-            // own resend under a live token is still answered with the original send's id.
+            // message it was MADE from. A task DELIVERS a fresh message of the destination
+            // queue — a `MessageId` of its own, none of the delivery history — so the copy
+            // needs a token of its own, and the one it carries is the id of the message it
+            // recovers: two redrives of one message inside that window name one send, where a
+            // producer's own resend under a live token is still answered with the original
+            // send's id. (A dead-letter move is the other case: it enqueues the SAME message,
+            // identity and all, so the sender's own value travels with it —
+            // [`ComAmazonawsSqsAmazonsqsState::dead_letter_due`].)
             let deduplication_id = queue
                 .is_fifo()
                 .then(|| message.message_id.clone())
@@ -233,11 +236,18 @@ impl ComAmazonawsSqsAmazonsqsState {
                 // It is available from the move, so a hold the source queue's own
                 // delivery took is no part of when it became available here.
                 visible_again_at: None,
+                // The task RE-SENDS the message to the destination queue, so the instant
+                // that queue was sent it is the move: `SentTimestamp` "returns the time
+                // the message was sent to the queue" a receive reports it from, and the
+                // queue reporting it took this copy in at the move. A consumer reading a
+                // recovered message's age therefore reads how long ago it was recovered,
+                // not how long it lay in the queue it was recovered from, and the copy's
+                // fresh identity and its send instant agree.
+                sent_at: now,
                 // Retention in the destination runs from the move, which is when that
                 // queue enqueued it, and so does the per-queue delivery count its own
                 // `RedrivePolicy` bounds: the deliveries the source queue made were
-                // not deliveries of this one. Neither re-SENDS it — `SentTimestamp` is
-                // the instant its sender was answered, whichever queue holds it now.
+                // not deliveries of this one.
                 retention_from: now,
                 // The destination queue took the message in at the move, so the age of
                 // the oldest message it holds is counted from there.

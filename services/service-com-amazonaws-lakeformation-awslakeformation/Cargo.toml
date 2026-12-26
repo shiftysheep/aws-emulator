@@ -38,6 +38,11 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so a suite needs no `mod` line.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# `grant_principal_resolution` mounts IAM beside this service, the way the production router
+# mounts them, so a grantee is resolved against identities made through IAM's own wire API.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The form encoding that wire takes its parameters in.
+percent-encoding = "2.3"
 
 [lints]
 workspace = true

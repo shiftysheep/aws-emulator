@@ -107,6 +107,7 @@ fn rows() -> Vec<Row> {
             update: json!({ "description": "first words about this suppression" }),
             expected: json!({
                 "expirationDate": 1_900_000_000_i64,
+                "suppressIndefinitely": false,
                 "description": "first words about this suppression",
             }),
         },
@@ -118,6 +119,7 @@ fn rows() -> Vec<Row> {
             update: json!({ "expirationDate": 2_000_000_000_i64 }),
             expected: json!({
                 "expirationDate": 2_000_000_000_i64,
+                "suppressIndefinitely": false,
                 "description": "kept as it was",
             }),
         },
@@ -169,6 +171,7 @@ fn rows() -> Vec<Row> {
             }),
             expected: json!({
                 "expirationDate": 1_950_000_000_i64,
+                "suppressIndefinitely": false,
                 "description": "edited in one call",
             }),
         },
@@ -704,6 +707,13 @@ async fn a_defined_expiration_is_accepted_and_reported() {
         expected.insert("checkName".to_string(), json!("CONFLICTING_CLIENT_IDS_CHECK"));
         expected.insert("resourceIdentifier".to_string(), identifier);
         merge(&mut expected, &expiration);
+        // The flag is ANSWERED whichever alternative the definition stated: a suppression
+        // that expires at an instant is definitely not indefinite, so the reader reports
+        // `false` for it rather than nothing at all.
+        expected.insert(
+            "suppressIndefinitely".to_string(),
+            json!(expiration.get("expirationDate").is_none()),
+        );
         assert_reports(case, &read.json(), &Value::Object(expected));
     }
 }

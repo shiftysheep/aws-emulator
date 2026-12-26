@@ -24,9 +24,14 @@
 //! The window the rule is about is made OBSERVABLE rather than waited for: the revision's
 //! second container waits for the first to finish (`ContainerDefinition$dependsOn`, condition
 //! `SUCCESS`), so the task is already running — with the container that takes the secrets still
-//! `PENDING` — while the first container's own line is read out of the log group. Nothing of
-//! this service is called between that read and the change to the secret, so the container that
-//! takes the secrets is created strictly after it. Nothing asserts on how long anything took.
+//! `PENDING` — while the first container runs its own program to its end. That end is waited for
+//! by READING this store's records ([`gate_reading`]) and by calling NOTHING: every call this
+//! emulator serves creates the containers whose conditions are met, a read of another service
+//! included — it hands this store's clock over before it answers — so a call made to observe the
+//! gate would itself create the container that takes the secrets, on whichever side of the change
+//! the host's speed happened to put it. With nothing called in between, the container that takes
+//! the secrets is created by the first call made AFTER the change to the secret, whatever the
+//! host's speed. Nothing asserts on how long anything took.
 
 use std::sync::Arc;
 
@@ -37,6 +42,12 @@ use crate::ecs_wire::{
     awsvpc_network_configuration, container_of, create_cluster, list, logs, ok, poll_until,
     present_count, seed_awsvpc_subnets, secrets_manager, string, ACCOUNT, SIGNED_REGION,
 };
+
+/// The Amazon ECS store of the shared engine, as this suite holds it: the records the window
+/// above is waited out against ([`gate_reading`]) and the clock pump's claim is taken on.
+type EcsStore = ::engine::ServiceState<
+    service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::ComAmazonawsEcsAmazonec2containerservicev20141113State,
+>;
 
 /// The log group both containers of every revision below deliver to, and the prefix their
 /// streams are named under.
@@ -313,6 +324,53 @@ async fn delivered(router: &MultiServiceRouter, container: &str, task_arn: &str)
         .unwrap_or_default()
 }
 
+/// What this store's own records say the GATE has reached: the `lastStatus` it reports and the
+/// exit status its program ended with, as `{ "lastStatus": ..., "exitCode": ... }` — and `null`
+/// for a task or a container the store does not hold.
+///
+/// A read of the records and nothing else: it takes the store's guard, copies the two values and
+/// drops it, so it materialises no transition, starts no container and hands no clock over. That
+/// is what makes it the one way this suite can wait for the gate's end — see [`gate_finished`].
+fn gate_reading(state: &EcsStore, task_arn: &str) -> Value {
+    let store = state.lock();
+    store
+        .tasks
+        .get(task_arn)
+        .and_then(|task| {
+            task.containers
+                .iter()
+                .find(|container| container.name.as_deref() == Some(GATE))
+        })
+        .map(|container| {
+            json!({
+                "lastStatus": container.last_status,
+                "exitCode": container.exit_code,
+            })
+        })
+        .unwrap_or(Value::Null)
+}
+
+/// Wait until the GATE has run its program to its end with a zero status — the condition the
+/// container that takes the secrets waits for (`ContainerDependency$condition` `SUCCESS`) — and
+/// answer what the gate reached.
+///
+/// Waited for by READING the records ([`gate_reading`]), because waiting for it through a CALL
+/// would decide the outcome: every call this emulator serves materialises what this store's clock
+/// owes and creates the containers whose conditions are met, and a read of ANOTHER service does
+/// too — the owing service records how to hand its clock over and the serving one asks that
+/// register before it answers — so the container that takes the secrets would be created by the
+/// very call made to observe the gate, before this suite has changed the secret, whenever the host
+/// is fast enough to have recorded the gate's exit first.
+async fn gate_finished(state: &EcsStore, task_arn: &str, case: &str) -> Value {
+    poll_until(
+        case,
+        "the gate's own program to have ended with a zero status",
+        || async { gate_reading(state, task_arn) },
+        |gate| gate["lastStatus"] == json!(STOPPED) && gate["exitCode"] == json!(0),
+    )
+    .await
+}
+
 /// What happens to the secret while the gate runs, which is the one thing the rows differ in.
 #[derive(Debug, Clone, Copy)]
 enum Change {
@@ -386,7 +444,8 @@ async fn a_value_that_goes_away_before_its_container_is_created_stops_the_task()
     .expect("the shared engine carries the Amazon ECS store");
     // Claimed and never released, so no pump of this store moves these tasks between the
     // calls below: the container that takes the secrets is created by a call of this test
-    // alone, which is what puts the change to the secret strictly before it.
+    // alone, and the window the rule is about is waited out without making one
+    // ([`gate_finished`]), which is what puts the change to the secret strictly before it.
     let claimed = state.lock().start_task_clock_pump();
     assert!(
         claimed.is_some(),
@@ -423,20 +482,14 @@ async fn a_value_that_goes_away_before_its_container_is_created_stops_the_task()
             "case {case:?}: expected the dependent container to be waiting, got {running}"
         );
 
-        // The gate's own line, read out of the group it delivered to — a read of CloudWatch
-        // Logs, which moves nothing of this service, so the container that takes the secrets
-        // is not created while this waits.
-        let gate_lines = poll_until(
-            case,
-            "the gate's line to be delivered",
-            || async { json!(delivered(&router, GATE, &task_arn).await) },
-            |lines| lines.as_array().is_some_and(|lines| !lines.is_empty()),
-        )
-        .await;
+        // The gate has finished, waited for by reading this store's records and calling nothing
+        // ([`gate_finished`]), so the container that takes the secrets is not created while this
+        // waits however fast the host runs.
+        let gate = gate_finished(&state, &task_arn, case).await;
         assert_eq!(
-            gate_lines,
-            json!([GATE_LINE]),
-            "case {case:?}: expected the gate to report {GATE_LINE:?}, got {gate_lines}"
+            gate,
+            json!({ "lastStatus": STOPPED, "exitCode": 0 }),
+            "case {case:?}: expected the gate to have ended successfully, got {gate}"
         );
 
         // The change this row is about, made with the gate finished and the container that
@@ -456,6 +509,15 @@ async fn a_value_that_goes_away_before_its_container_is_created_stops_the_task()
         // And the task settles either way, which is what a client waiting on it returns on.
         let settled = task_reporting(&router, cluster, &task_arn, STOPPED, case).await;
         let app = container_of(&settled, APP, case);
+        // The gate ran whatever became of the value the OTHER container takes, so its own line
+        // is in its own stream of the group the configuration names — read now, because reading
+        // it earlier is a call, and a call is what creates the container this row is about.
+        let gate_lines = delivered(&router, GATE, &task_arn).await;
+        assert_eq!(
+            gate_lines,
+            vec![GATE_LINE.to_string()],
+            "case {case:?}: expected the gate to report {GATE_LINE:?}, got {gate_lines:?}"
+        );
         if row.clauses.is_empty() {
             // The control: the container was created, so it reports the status its program
             // ended with and the line it wrote is in its own stream.

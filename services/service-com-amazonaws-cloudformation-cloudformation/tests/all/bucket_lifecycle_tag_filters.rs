@@ -1,30 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `Filter` a tag-narrowed lifecycle rule of an `AWS::S3::Bucket` is reported with.
+//! The `Filter` a narrowed lifecycle rule of an `AWS::S3::Bucket` is reported with.
 //!
-//! RULE: in the CloudFormation translation of a bucket's `LifecycleConfiguration`, a rule
-//! whose declared scope narrows by OBJECT TAGS travels to Amazon S3 as the `And` conjunction
-//! whatever the tag count, and that conjunction states a `Prefix` — the declared one, or the
-//! EMPTY prefix for a rule that declares none — so `GetBucketLifecycleConfiguration` reports
-//! `Filter.And{Prefix, Tags}` and never the single `Filter.Tag` member for such a rule. A
-//! scope that narrows by no tag keeps the mapping the API's own container describes: "a
-//! Filter must have exactly one of Prefix, Tag, ObjectSizeGreaterThan, ObjectSizeLessThan, or
-//! And specified" (`smithy_query(query="shape",shape="LifecycleRuleFilter")`), so one
-//! declared predicate is that predicate's own member, several are the conjunction of them
-//! (which states no prefix unless one was declared), and none is the empty filter that
-//! "applies to all objects in the bucket".
+//! RULE: in the CloudFormation translation of a bucket's `LifecycleConfiguration`, a rule whose
+//! declared scope narrows by ANYTHING BESIDE a key prefix — an object tag, an object-size bound
+//! — travels to Amazon S3 as the `And` conjunction, and that conjunction states a `Prefix`: the
+//! declared one, or the EMPTY prefix for a rule that declares none. So
+//! `GetBucketLifecycleConfiguration` reports `Filter.And{Prefix, …}` for such a rule and never
+//! the single `Filter.Tag` member or a bare object-size bound. A scope that narrows by nothing
+//! but a prefix is that prefix's own member, and one that narrows by nothing at all is the
+//! empty filter that "applies to all objects in the bucket" — the two other shapes the API's own
+//! container describes: "a Filter must have exactly one of Prefix, Tag, ObjectSizeGreaterThan,
+//! ObjectSizeLessThan, or And specified"
+//! (`smithy_query(query="shape",shape="LifecycleRuleFilter")`).
 //!
-//! `Filter.Tag` remains the shape the same single tag takes when a configuration is written
-//! straight through `PutBucketLifecycleConfiguration` — `service-com-amazonaws-s3-amazons3`'s
-//! own `tests/all/bucket_lifecycle_configuration.rs` pins that path — so the two are asserted
-//! apart: this suite is about what the stack's own translation produces.
+//! `Filter.Tag` and the bare bound remain the shapes the same single predicate takes when a
+//! configuration is written straight through `PutBucketLifecycleConfiguration` —
+//! `service-com-amazonaws-s3-amazons3`'s own `tests/all/bucket_lifecycle_configuration.rs` pins
+//! that path — so the two are asserted apart: this suite is about what the stack's own
+//! translation produces.
 //!
 //! The rows differ along what the rule generalises over: the TAG COUNT (one, two, three), the
 //! companion predicates a tag-narrowed scope declares beside the tags (none, a prefix, an
-//! object-size bound), both `Status` values, and — as the contrast rows that keep the rule
-//! from being read too wide — the scopes that narrow by no tag at all (one prefix, two
-//! object-size bounds, nothing). Each row's expected filter is spelled out beside the
-//! properties it declares; nothing is read back out of the answer under test.
+//! object-size bound), both `Status` values, the object-size bounds declared without any tag
+//! (one of them, both, and one beside a declared prefix) and — as the contrast rows that keep
+//! the rule from being read too wide — the scopes that narrow by nothing but a prefix and by
+//! nothing at all. Each row's expected filter is spelled out beside the properties it declares;
+//! nothing is read back out of the answer under test.
 //!
 //! The reverse transition the same surface publishes closes the suite: after
 //! `DeleteBucketLifecycle` the read is refused with the code and the fixed sentence
@@ -254,12 +256,37 @@ fn rows() -> Vec<Row<'static>> {
             expected: scope(false, Some("logs/"), &[], (None, None)),
         },
         Row {
-            case: "no tag, two object-size bounds: a conjunction stating no prefix",
+            case: "no tag, two object-size bounds: the conjunction and the empty prefix",
             id: "SizesOnly",
             status: "Enabled",
             days: 7,
             declared: json!({"ObjectSizeGreaterThan": 1024, "ObjectSizeLessThan": 8192}),
-            expected: scope(true, None, &[], (Some(1024), Some(8192))),
+            expected: scope(true, Some(""), &[], (Some(1024), Some(8192))),
+        },
+        Row {
+            case: "no tag, ONE object-size bound: still the conjunction and the empty prefix",
+            id: "OneSizeOnly",
+            status: "Enabled",
+            days: 9,
+            declared: json!({"ObjectSizeLessThan": 4096}),
+            expected: scope(true, Some(""), &[], (None, Some(4096))),
+        },
+        Row {
+            case: "an object-size bound beside a declared prefix: that prefix, in the \
+                   conjunction",
+            id: "SizeAndPrefix",
+            status: "Enabled",
+            days: 10,
+            declared: json!({"Prefix": "cold/", "ObjectSizeGreaterThan": 2048}),
+            expected: scope(true, Some("cold/"), &[], (Some(2048), None)),
+        },
+        Row {
+            case: "an object-size bound beside the EMPTY prefix the declaration states",
+            id: "SizeAndEmptyPrefix",
+            status: "Enabled",
+            days: 11,
+            declared: json!({"Prefix": "", "ObjectSizeGreaterThan": 8192}),
+            expected: scope(true, Some(""), &[], (Some(8192), None)),
         },
         Row {
             case: "no scope at all: the empty filter, every object of the bucket",

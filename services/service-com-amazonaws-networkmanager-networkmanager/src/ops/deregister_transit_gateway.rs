@@ -12,8 +12,10 @@
 //! (`crate::state::transit_gateway_registration_key`) — is removed, and the record it
 //! removed is reported `DELETING`, the state the clock no longer decides for it, the way
 //! every other removal of a tie in this service reports the record it just removed. A pair
-//! that holds no registration is the missing-resource answer, so a repeat of the call is a
-//! not-found, and a pair whose registration a stored transit gateway Connect peer
+//! that holds no registration is the missing-resource answer — reporting the GATEWAY's own
+//! ARN as its `ResourceId`, the identifier the request addressed the registration by — so a
+//! repeat of the call is a not-found, and a pair whose registration a stored transit gateway
+//! Connect peer
 //! association still stands on is the dependency `ValidationException` (400) every removal
 //! of this service refuses with until the tie is untied.
 //!
@@ -196,10 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The registration the request addresses is the global network / gateway PAIR, so a
         // pair that holds no registration — one never made, one already deregistered, or one
-        // made in a DIFFERENT global network — is the missing-resource answer, naming the
-        // pair as the resource because a registration carries no id of its own. Removing it
+        // made in a DIFFERENT global network — is the missing-resource answer. Removing it
         // is what makes a second deregister of the same pair a 404, and what frees the
         // gateway to be registered with another global network.
+        //
+        // The registration carries no id of its own, so what the refusal reports as the
+        // missing resource is the TRANSIT GATEWAY's own ARN, the identifier the request
+        // addressed the registration by, exactly as the disassociates of this service report
+        // the gateway or peer their association was addressed by: the global network scopes
+        // the lookup rather than naming anything, so the store's key is no identifier a
+        // caller could log, echo or feed back into another call.
         let key = crate::state::transit_gateway_registration_key(
             &input.global_network_id,
             &input.transit_gateway_arn,
@@ -209,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DeregisterTransitGatewayErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
                         crate::state::TRANSIT_GATEWAY_REGISTRATION_KIND,
-                        &key,
+                        &input.transit_gateway_arn,
                     ),
                 )
                 .into(),

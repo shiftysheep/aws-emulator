@@ -17,9 +17,7 @@
 //! own, none at all, a custom one); a name a distribution tenant holds; a target the store
 //! does not hold; and a target identifier of no form a CloudFront identifier takes.
 
-use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    INVALID_VIEWER_CERTIFICATE_MESSAGE, MAX_DISTRIBUTION_CNAMES,
-};
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::MAX_DISTRIBUTION_CNAMES;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, Answer, API_VERSION,
@@ -40,9 +38,23 @@ const ALIAS_ON_A_MULTI_TENANT_DISTRIBUTION: &str =
 /// (`crate::state::INVALID_DOMAIN_NAME_MESSAGE`).
 const INVALID_DOMAIN_NAME: &str = "The request contains an invalid domain name.";
 
+/// The sentence an alternate domain name this operation will not act on is refused with,
+/// written out as the service emits it: fixed text naming the member the value arrived in
+/// (`AssociateAlias$Alias`). Pinned in full by
+/// [`crate::alias_parameter_refusal_names_the_member`].
+const INVALID_ALIAS_PARAMETER: &str =
+    "The parameter Alias contains one or more parameters that are not valid.";
+
 /// `PUT /2020-05-31/distribution/{TargetDistributionId}/associate-alias?Alias=…`, the route
 /// and the query binding the model declares for this operation.
-async fn associate_alias(router: &MultiServiceRouter, target: &str, alias: &str) -> Answer {
+///
+/// `pub(crate)`: [`crate::alias_parameter_refusal_names_the_member`] reads the same route, so
+/// the request is built in ONE place rather than copied.
+pub(crate) async fn associate_alias(
+    router: &MultiServiceRouter,
+    target: &str,
+    alias: &str,
+) -> Answer {
     let encoded: String = alias
         .chars()
         .map(|c| match c {
@@ -63,7 +75,9 @@ async fn associate_alias(router: &MultiServiceRouter, target: &str, alias: &str)
 
 /// A `DistributionConfig` body: one origin, a default cache behaviour, whatever aliases the
 /// caller wants declared, and whatever tenancy or certificate members the row adds.
-fn config_xml(reference: &str, aliases: &[&str], extra: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`associate_alias`] is.
+pub(crate) fn config_xml(reference: &str, aliases: &[&str], extra: &str) -> String {
     let mut out = format!(
         "<DistributionConfig xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
          <CallerReference>{reference}</CallerReference>"
@@ -95,7 +109,9 @@ fn config_xml(reference: &str, aliases: &[&str], extra: &str) -> String {
 }
 
 /// Create one distribution and report its id, failing the case if the create was refused.
-async fn created_distribution(
+///
+/// `pub(crate)` for the same reason [`associate_alias`] is.
+pub(crate) async fn created_distribution(
     router: &MultiServiceRouter,
     case: &str,
     reference: &str,
@@ -117,7 +133,13 @@ async fn created_distribution(
 
 /// Every alternate domain name the stored configuration of `id` declares, read back through
 /// `GetDistribution`.
-async fn read_back_aliases(router: &MultiServiceRouter, case: &str, id: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the same reason [`associate_alias`] is.
+pub(crate) async fn read_back_aliases(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+) -> Vec<String> {
     let read = get_distribution(router, id).await;
     assert_eq!(
         read.status, 200,
@@ -488,8 +510,8 @@ async fn an_association_demands_a_certificate_and_respects_the_cname_quota() {
             );
             assert_eq!(
                 answer.root().find_text("Message"),
-                Some(INVALID_VIEWER_CERTIFICATE_MESSAGE),
-                "case {case}: expected the certificate requirement sentence, got {:?}",
+                Some(INVALID_ALIAS_PARAMETER),
+                "case {case}: expected {INVALID_ALIAS_PARAMETER:?}, got {:?}",
                 answer.root().find_text("Message")
             );
             assert!(

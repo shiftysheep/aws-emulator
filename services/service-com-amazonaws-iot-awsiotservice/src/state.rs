@@ -3966,6 +3966,11 @@ pub use job_projection::*;
 // in `state/job_failure_criteria.rs`, beside the projection that reports them.
 pub mod job_failure_criteria;
 pub use job_failure_criteria::*;
+// A job's CONFIGURATION — its `jobExecutionsRolloutConfig` and its `presignedUrlConfig`,
+// between the shapes this model declares and the record the shared job store holds — lives
+// in `state/job_rollout_configuration.rs`, beside the projection that reports them.
+pub mod job_rollout_configuration;
+pub use job_rollout_configuration::*;
 pub use package_sbom::{
     sbom_is_unreadable, sbom_names_no_object_version, INACCESSIBLE_SBOM_MESSAGE,
     SBOM_VERSION_REQUIRED_MESSAGE,

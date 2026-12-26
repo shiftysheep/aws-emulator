@@ -151,20 +151,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.app_name,
             )));
         };
-        // There is nothing to delete on an app that signs nobody in, which is the same
-        // state a read of such an app reports: the modelled 404 this operation declares.
-        if app.identity_provider.take().is_none() {
-            return Err(not_found(
-                crate::state::identity_provider_not_found_message(&input.app_name),
-            ));
-        }
+        // An @idempotent delete reaches ONE end state however often it is made
+        // (`smithy_query query="operation" operation="DeleteIdentityProviderConfig"` ->
+        // `@idempotent`, output with no members): the app signs nobody in. An app that holds
+        // no configuration — never written, or removed by an earlier delete — is already in
+        // that state, so the call has nothing left to do and succeeds; the 404 this operation
+        // models is for the app itself, which is the resource the request names.
+        app.identity_provider = None;
 
         Ok(DeleteIdentityProviderConfigOutput {})
     }
 }
 
-/// The 404 for an app this service holds none of, and for an app that holds no identity
-/// provider configuration.
+/// The 404 for an app this service holds none of, which is the one resource this request
+/// names.
 fn not_found(message: String) -> DeleteIdentityProviderConfigError {
     DeleteIdentityProviderConfigErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message,

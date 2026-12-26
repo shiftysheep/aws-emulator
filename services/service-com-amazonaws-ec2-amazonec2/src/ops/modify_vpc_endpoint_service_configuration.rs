@@ -407,6 +407,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|parsed| parsed.region)
             .unwrap_or_else(|| state::request_region(ctx.parts()));
 
+        // A service is always offered from the Region it is HOSTED in — that is where its load
+        // balancers are and where an endpoint to it is reached — so that Region is not one of
+        // the "supported Regions to remove from the service configuration"
+        // (`RemoveSupportedRegions`): a request naming it is refused rather than leaving a
+        // service offered from nowhere. The code is the one EC2 answers this class of refusal
+        // with; the sentence STATES THE RULE, with the Region the service is hosted in as its one
+        // variable part, read off the service's own stored name — the service's own wording for
+        // this refusal is not among the answers this emulator is held to, so nothing here quotes
+        // one. Refused before anything is written, so a refused call changes no other Region
+        // either.
+        if lists.remove_regions.contains(&hosted_region) {
+            return Err(Scaffolded::service_error(
+                state::INVALID_PARAMETER,
+                400,
+                format!(
+                    "The Region {hosted_region} hosts this service configuration, so it cannot \
+                     be removed from the Regions the service is offered from"
+                ),
+            ));
+        }
+
         // What the modified record would retain beyond what it retains now, and what it would
         // give back: the caller-chosen ARNs, Regions and private DNS name. Both sides are read
         // through the ONE definition of that charge, and the charge describes the record as it

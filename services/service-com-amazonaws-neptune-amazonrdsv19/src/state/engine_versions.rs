@@ -67,10 +67,11 @@ pub fn exportable_log_types(engine_version: &str) -> Vec<String> {
 /// version can be upgraded to".
 ///
 /// Which releases those are is the shared catalogue's rule
-/// ([`service_common::neptune_engine_catalog::upgrade_targets`]): the next release of the
-/// line and the first release of the line published after it. Every capability a target
-/// reports is the TARGET's own, read from the same catalogue — a caller decides whether to
-/// take an upgrade by what it would be running afterwards.
+/// ([`service_common::neptune_engine_catalog::upgrade_targets`]): every later release the
+/// catalogue publishes — a later release of the line the version runs, and every release of a
+/// line published after it. Every capability a target reports is the TARGET's own, read from
+/// the same catalogue — a caller decides whether to take an upgrade by what it would be running
+/// afterwards.
 pub fn valid_upgrade_targets(row: &EngineVersion) -> Vec<UpgradeTarget> {
     catalog::upgrade_targets(row.version)
         .into_iter()

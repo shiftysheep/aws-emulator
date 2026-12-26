@@ -411,6 +411,11 @@ fn template(row: &Row, index: usize, provider: &str) -> String {
                             "Effect": "Allow",
                             "Principal": {"Federated": "cognito-identity.amazonaws.com"},
                             "Action": "sts:AssumeRoleWithWebIdentity",
+                            "Condition": {
+                                "StringEquals": {
+                                    "cognito-identity.amazonaws.com:aud": {"Ref": POOL_ID_LOGICAL},
+                                },
+                            },
                         }],
                     },
                 }

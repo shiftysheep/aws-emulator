@@ -1549,6 +1549,40 @@ impl EnvironmentPrograms for UnitFilePrograms {
         Some(streams)
     }
 
+    /// The same for a program whose output is the BYTES it computed, and for every other program
+    /// this catalog's own control program does not perform: the catalog beneath this one performs
+    /// it — a unit's own control program writes lines — and what such a program BOUND is recorded
+    /// exactly as the form above records it.
+    fn performed_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<::service_common::posix_shell_session::ProgramAnswer> {
+        if let Some(outcome) = self.controlled(
+            invocation.name,
+            invocation.arguments,
+            invocation.working_directory,
+            invocation.environment,
+            files,
+        ) {
+            return Some(::service_common::posix_shell_session::ProgramAnswer::Lines(
+                written(outcome),
+            ));
+        }
+        let answered = self.inner.performed_invocation(invocation, files)?;
+        for server in self.inner.bound_served_programs() {
+            self.held().listen_server(
+                invocation.name,
+                server.port,
+                invocation.working_directory,
+                false,
+                invocation.error_stream_file,
+                Some(server.program),
+            );
+        }
+        Some(answered)
+    }
+
     /// The init system's control program returns once the job it was asked for is done, so
     /// nothing of this layer runs on; every other program is the layer below's own answer.
     fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
@@ -2716,11 +2750,14 @@ fn resolved_path(root: &str, path: &str) -> String {
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// The ports the guest of the instance `instance_id` names is listening on, in order.
+    /// The ports the SERVERS of the guest of the instance `instance_id` names listen on, in
+    /// order — the ones its own program installed and started, which are the servers this
+    /// emulator can answer a request from ([`Self::serve_instance_guest_http`]).
     ///
-    /// What another service asks to learn which ports of a registered instance anything
-    /// answers on — a load balancer's health check of a target reads exactly this. A READ:
-    /// nothing about the instance moves.
+    /// A caller asking which ports of the machine a CONNECTION is answered on takes
+    /// [`Self::instance_guest_listening_tcp_ports`] instead: the machine also holds the
+    /// sockets of the daemons its image ships enabled, which answer a connection without
+    /// serving a document. A READ: nothing about the instance moves.
     ///
     /// Read beside [`Self::instance_guest_listening_is_known`]: an empty answer is a guest
     /// running no server this emulator holds, which is a statement that nothing listens only
@@ -2730,6 +2767,39 @@ impl ComAmazonawsEc2Amazonec2State {
         self.serving_instance(instance_id)
             .map(|instance| instance.guest_runtime.listening.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Every TCP port ANYTHING of the guest of the instance `instance_id` names is listening
+    /// on, in port order — the servers its own program started AND the daemons its image ships
+    /// ENABLED, which are listening from the moment that machine's init system came up.
+    ///
+    /// What a caller that opens a CONNECTION to a port of the machine asks: a connection is
+    /// answered by whatever holds that socket, and the socket the image's own secure-shell
+    /// daemon holds is held whether or not the machine was given a program of its own
+    /// ([`super::guest_sockets::listening_sockets`] is this emulator's one listing of a
+    /// machine's sockets, which the guest's own report of them reads too). A load balancer
+    /// probing a registered instance reads exactly this, so a machine answers its probe on the
+    /// same port a client of the machine would reach it on.
+    ///
+    /// Only STREAM sockets are reported: a connection is opened on one, and a datagram
+    /// listener of the machine ([`super::guest_cloudwatch_agent`]) accepts none.
+    ///
+    /// Read beside [`Self::instance_guest_listening_is_known`], exactly as
+    /// [`Self::instance_guest_server_ports`] is: an empty answer is a statement that nothing
+    /// listens only for a guest whose own program this emulator performed in full.
+    #[must_use]
+    pub fn instance_guest_listening_tcp_ports(&self, instance_id: &str) -> Vec<i32> {
+        let Some(instance) = self.serving_instance(instance_id) else {
+            return Vec::new();
+        };
+        let mut ports: Vec<i32> = super::guest_sockets::listening_sockets(&instance.guest_runtime)
+            .into_iter()
+            .filter(|socket| socket.family == super::guest_sockets::SocketFamily::Tcp)
+            .map(|socket| socket.port)
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
     }
 
     /// Whether what the guest of the instance `instance_id` names is LISTENING on is known at

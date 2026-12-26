@@ -92,6 +92,15 @@ const AL2023_PARAMETER: &str =
 /// The instance type every launch template here names.
 const INSTANCE_TYPE: &str = "t3.micro";
 
+/// The program the guest of every instance these groups launch runs at boot: it installs the
+/// Apache package of the Amazon Linux family, starts its unit and writes the document the target
+/// group's health check asks for at its own default path — so a member of either group is
+/// LISTENING on the port the checks connect to, and what a row varies is the role's TRUST alone.
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+     yum install -y httpd\n\
+     echo CFN-ASG-TRUST-GUEST > /var/www/html/index.html\n\
+     systemctl enable --now httpd\n";
+
 /// The AWS-managed policy a client attaches to an instance profile's role so an agent on the
 /// instance may register its node. BOTH roles of every row carry it, so the only difference
 /// between them is the trust document.
@@ -509,6 +518,10 @@ fn template(row: &Row) -> String {
                     "LaunchTemplateData": {
                         "ImageId": { "Ref": "ImageId" },
                         "InstanceType": INSTANCE_TYPE,
+                        // "User data must be base64-encoded"
+                        // (`RequestLaunchTemplateData$UserData`), which is what a template
+                        // carrying a program for its instances declares.
+                        "UserData": aws_smithy_types::base64::encode(SERVING_USER_DATA),
                         "SecurityGroupIds": [{ "Ref": "InstanceSecurityGroup" }],
                         "IamInstanceProfile": { "Name": { "Ref": format!("{half}Profile") } },
                     },

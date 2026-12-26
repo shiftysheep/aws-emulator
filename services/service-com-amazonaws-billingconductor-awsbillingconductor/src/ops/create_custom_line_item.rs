@@ -28,7 +28,13 @@
 //! `BillingPeriodRange` whose `InclusiveStartBillingPeriod` names a month outside that
 //! window is refused with the modelled 400 `ValidationException` and nothing is minted
 //! (see [`crate::state::check_billing_period_range_is_modifiable`], the same check
-//! `DeleteCustomLineItem` applies).
+//! `DeleteCustomLineItem` applies). Inside that window the item applies in EXACTLY the
+//! periods the range names, whatever period the billing group it applies to was created
+//! in — the previous period's bill is still open, so a charge may still be put on it —
+//! while which periods a read reports that GROUP for is the group's own life
+//! ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::billing_group_billing_in`]),
+//! a different question: a period the group was not billing in reports this item and no
+//! such group, and its margin summary prices no charge of it.
 //!
 //! A `Tags` key in the reserved `aws:` namespace is refused with the modelled 400
 //! `ValidationException` and nothing is minted (see
@@ -305,12 +311,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The billing periods the item this create mints applies in: the range the
-        // create named, bounded below by the period this call was made in, because a
-        // billing period that closed before the item existed never carries it
-        // ([`crate::state::BillingPeriodSpan::started_now`]). It is the item's own
-        // stretch below AND the span the associations this create stores are derived
-        // from, named once so the two cannot disagree.
+        // The billing periods the item this create mints applies in: EXACTLY the range
+        // the create named, and — when it named none — the one stretch that runs from the
+        // billing period this call was made in on
+        // ([`crate::state::BillingPeriodSpan::started_now`]). A start the request DID name
+        // is kept as it named it, the previous billing period included: the item is
+        // "applied to a single billing group for the current or previous billing period",
+        // whose bill is still open ([`crate::state::billing_period_bill_is_open`]), so how
+        // far back inside that window the charge reaches is the request's to choose, and
+        // the period the named billing group was itself created in does not bound it.
+        // Which periods a read reports that GROUP for is the group's own life
+        // ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::billing_group_billing_in`]),
+        // a different question from the periods this item is effective in: a period the
+        // group was not billing in reports this item and no such group, and prices no
+        // charge of it, which is what its bill of that period really holds.
+        //
+        // It is the item's own stretch below AND the span the associations this create
+        // stores are derived from, named once so the two cannot disagree.
         let item_periods = crate::state::BillingPeriodSpan::started_now(
             period_range
                 .as_ref()
@@ -460,8 +477,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|presentation| presentation.service),
             // The billing periods the item applies in: the range the create named, or —
             // when it named none — the one stretch that runs from the billing period
-            // this create was made in on, because a billing period that closed before
-            // the item existed never carries it
+            // this create was made in on, because a create that names no range states
+            // nothing about the bills before it
             // ([`crate::state::BillingPeriodSpan::started_now`]).
             spans: vec![item_periods],
             tags: input.tags.unwrap_or_default().into_iter().collect(),

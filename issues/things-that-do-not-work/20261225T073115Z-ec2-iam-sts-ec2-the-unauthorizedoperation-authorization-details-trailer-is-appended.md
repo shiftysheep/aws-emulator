@@ -1,0 +1,43 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ec2__iam__sts.asgeni-eni-create-dry-run-unauthorized-for-secrets-only-role ec2__iam__sts.create-tags-outside-the-session-policy-rejected
+Issue-Key: ec2__iam__sts.asgeni-eni-create-dry-run-unauthorized-for-secrets-only-role|run#17|AssertionError|assert err == expected, (
+Issue-Key: ec2__iam__sts|CreateTags|UnauthorizedOperation
+Issue-Finder-Service: com.amazonaws.sts#AWSSecurityTokenServiceV20110615
+Issue-Trace-Services: com.amazonaws.ec2#AmazonEC2 com.amazonaws.iam#AWSIdentityManagementV20100508 com.amazonaws.sts#AWSSecurityTokenServiceV20110615
+Issue-Commit: 2d7f8cc42e68e9bdce190bc49a8a2a46a2f1b508
+
+# ec2: the UnauthorizedOperation authorization-details trailer is appended where AWS emits none, and where it is emitted it drops its sentence-final period (2 causes)
+
+> _Note: this issue was identified against the code base at commit `2d7f8cc42e68e9bdce190bc49a8a2a46a2f1b508`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateNetworkInterface
+
+## Description
+Two net-new root causes in the shared EC2 authorization-denial message renderer. Both are grounded in failing behavioral checks; neither is covered by an open issue (the nearest open ones are 20261217T010516Z-ec2-iam-ec2-unauthorizedoperation-messages-lose-the-per-request-authorization.md and 20261217T212524Z-ec2-describe-filters-pagination-token-refusals-and-unauthorizedoperation.md, which both claim the trailer is MISSING, i.e. the opposite state, and the IAM-side analogue 20261126T141645Z-iam-2-net-new-causes-the-accessdenied-authorization.md, which is a different service). The resolved issue 20261216T210048Z-ec2-iam-sts-ec2-authorization-denials-omit-aws-s-per-request.md added this trailer to EC2 denials; these two causes are what that addition got wrong, and a resolved issue does not cover them.
+
+Cause 1 of 2: the authorization-details trailer is appended to CreateNetworkInterface UnauthorizedOperation denials, whose recordings carry no trailer.
+AWS: recorded behavior only — Smithy (ec2) classifies UnauthorizedOperation as a service-common error with no modelled message, so the template comes from the recording. For CreateNetworkInterface refused to a caller whose identity policy does not allow the action, the message is exactly one sentence: "You are not authorized to perform this operation. User: <caller-arn> is not authorized to perform: ec2:CreateNetworkInterface on resource: <subnet-arn> because no identity-based policy allows the ec2:CreateNetworkInterface action." — fixed text is "You are not authorized to perform this operation. User: ", " is not authorized to perform: ", " on resource: ", " because no identity-based policy allows the " and " action."; the caller ARN, the action name and the subnet ARN are taken from the request and the emulator's state. The recording may be followed only by " Encoded authorization failure message: <blob>" (a per-request value the check strips); it carries no ". Go to <console-url> ..." clause. HTTP status 403, error code UnauthorizedOperation. The same refusal text is required for the DryRun=true form and the real form of the call — AWS answers the denial, not DryRunOperation, for both.
+Emulator: appends " Go to https://<region>.console.aws.amazon.com/iam/home?region=<region>#/authorization-details/<id> for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: <id>" to that sentence. The code (UnauthorizedOperation) and the leading sentence are right; the trailer is extra text AWS does not emit for this denial.
+Why: a client that compares or logs the refusal text for ec2:CreateNetworkInterface sees a message AWS never produces, and any consumer that parses the message to the end of the refusal sentence reads a trailing pointer that does not exist on AWS for this operation. Hypothesis: AWS emits the GetRequestAuthorizationDetails pointer on only some EC2 operations (CreateTags does carry it, see cause 2), so the emulator must not append it unconditionally from one shared renderer.
+Fix: the shared EC2 UnauthorizedOperation message renderer invoked by the CreateNetworkInterface handler's authorization step — the trailer must not be appended for the denials whose recordings carry none.
+Traces: ec2__iam__sts.asgeni-eni-create-dry-run-unauthorized-for-secrets-only-role.
+
+Cause 2 of 2: where the authorization-details trailer IS emitted, it is missing the sentence-final period after the authorization id.
+AWS: recorded behavior only. For CreateTags/DeleteTags refused inside a session whose session policy does not allow the action, the message is the refusal sentence followed by the trailer, and the trailer is a complete sentence terminated by a period: "... because no session policy allows the ec2:CreateTags action. Go to <console-url>/authorization-details/<authorization-id> for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: <authorization-id>." — fixed text is " Go to ", " for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: " and the terminating "."; the console URL's Region and the authorization id (matching [0-9a-z]+) are per-request values, and the SAME id must appear in the link and after "authorization id:". An optional " Encoded authorization failure message: <blob>" may follow. HTTP status 403, error code UnauthorizedOperation.
+Emulator: emits the trailer with both ids matching and the correct wording, but stops at "... authorization id: <id>" with no terminating period, so the message is not AWS's text for this refusal class.
+Why: a client that splits the denial on sentence boundaries, or asserts the documented message shape, reads a truncated final sentence; the id itself is correct, only the terminator is lost.
+Fix: the same shared EC2 authorization-denial serializer that builds the authorization-details trailer — terminate it with a period before any encoded-message suffix.
+Traces: ec2__iam__sts.create-tags-outside-the-session-policy-rejected.
+
+## Evidence
+Cause 1 — ec2__iam__sts.asgeni-eni-create-dry-run-unauthorized-for-secrets-only-role: expected ('UnauthorizedOperation', 'You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<session> is not authorized to perform: ec2:CreateNetworkInterface on resource: arn:aws:ec2:<region>:<account>:subnet/<subnet-id> because no identity-based policy allows the ec2:CreateNetworkInterface action.'); got the same code and sentence with ' Go to https://<region>.console.aws.amazon.com/iam/home?region=<region>#/authorization-details/<id> for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: <id>' appended. The account id, role/session names, subnet id and authorization id shown by the run are that run's values only.
+
+Cause 2 — ec2__iam__sts.create-tags-outside-the-session-policy-rejected: AssertionError: the refusal does not end with its authorization-details pointer: 'You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/sim2real-narrow is not authorized to perform: ec2:CreateTags on resource: arn:aws:ec2:<region>:<account>:security-group/<sg-id> because no session policy allows the ec2:CreateTags action. Go to https://<region>.console.aws.amazon.com/iam/home?region=<region>#/authorization-details/<id> for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: <id>'. The two ids agree and the wording is right; the message ends without the '.' that terminates the trailer sentence on AWS.
+
+## Steps to Reproduce
+Cause 1: create a VPC, a subnet and a security group; create a role trusted by the account whose only inline grant is secretsmanager:DescribeSecret/GetSecretValue; AssumeRole it and call CreateNetworkInterface(SubnetId=..., Groups=[...], DryRun=True) and then without DryRun. Read Error.Message: it carries a ' Go to https://.../authorization-details/<id> ...' trailer after '... because no identity-based policy allows the ec2:CreateNetworkInterface action.' that the recording does not have.
+
+Cause 2: create a role whose inline policy allows ec2:CreateTags on *, AssumeRole it with a session Policy allowing only ec2:DeleteTags, and call CreateTags on a security group. Read Error.Message: the authorization-details trailer is present but does not end with a period after 'authorization id: <id>'.

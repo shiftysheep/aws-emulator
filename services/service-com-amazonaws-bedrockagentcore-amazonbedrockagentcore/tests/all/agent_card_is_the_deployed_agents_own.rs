@@ -1,46 +1,359 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a read of an agent runtime's A2A agent card answers is the document the DEPLOYED CODE
-//! served, at the route a card is read at.
+//! The A2A agent card `GetAgentCard` reports is the DEPLOYED AGENT's own document.
 //!
-//! The rule under test: **the A2A agent card of an agent runtime is a document the agent's own
-//! code serves, so a read of it is delivered to that code as a GET of the card's own route and
-//! is answered with the status, media type and body that code wrote — and a deployment that
-//! stands up no server for the route serves no card at all, which is reported rather than
-//! answered with a document this emulator composed.**
+//! The rule under test: **`GetAgentCard` reports the agent card the code deployed to the
+//! addressed endpoint of an agent runtime serves at the route a card is read at, read in the
+//! session the request names; an agent or alias that resolves to nothing is the modelled 404,
+//! and a deployment that serves no card there is the modelled 424 — no card is composed by
+//! this emulator.**
 //!
-//! The rows differ along what the rule generalises over:
+//! The rows differ along what the read resolves to: an agent whose code serves a card at that
+//! route, an agent whose code stands up no server for it, an agent whose card endpoint answers
+//! an error status, an alias that names no endpoint on an agent that does exist, and an ARN no
+//! runtime was ever created under — and, for a card that IS served, along the DOCUMENT FORM it
+//! carries: scalars alone, a nested object, a list of objects, integers, a float and a JSON
+//! null, each reported member for member because the card is the agent's own document rather
+//! than one this emulator composes from the members it knows about. The card the serving agent
+//! writes carries a marker of its own and the request's own method, route and session, so no
+//! document this emulator composed could pass the row — and the session the read ran in is then
+//! read back by stopping it through `StopRuntimeSession`.
 //!
-//! * the CARD the code serves: a flat card, one carrying a nested object, one carrying a list
-//!   of skills, numbers and booleans — every JSON form a card document can be made of;
-//! * the STATUS the code serves the route with: the success it serves a card in, and a
-//!   non-success it serves no card in;
-//! * HOW the deployment serves its traffic: code that stands a server up, and code that
-//!   registers only the entry point an invocation is delivered to, which serves no card.
+//! Four services have to agree for a row to hold — Amazon S3 holds the code artifact, IAM holds
+//! the execution role, the AgentCore control plane owns the runtime, and this data plane serves
+//! the read — and all four are mounted on one engine in THIS crate's test target, the way
+//! `core/router/src/lib.rs` mounts them and the way the sibling suites of this directory that
+//! deploy an agent already do. It used to live in `core/router/tests/all/`, whose one
+//! integration-test target links every service crate of the workspace and stands at the link
+//! size the x86-64 release is measured against; a suite whose services this crate already
+//! mounts costs that budget nothing here.
 //!
-//! Every row's card carries a marker of its own, and the handler writes the request's own
-//! method, route and session into what it serves, so no document this emulator composed could
-//! pass a row. Nothing here sleeps and nothing is asserted about the wall clock.
+//! Nothing here sleeps and nothing is asserted about the wall clock.
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::PackageModule;
-use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
-/// The file every deployment below is named by.
-const ENTRY_FILE: &str = "main.py";
+// The `@httpLabel` / form-component percent-encoder and the awsQuery element reader every
+// suite of this crate shares.
+use super::harness::{label, xml_element};
 
-/// The session every read of these rows reaches the agent in: a `runtimeSessionId` of the
-/// length that member admits (`SessionType`, 33..256).
+/// The Region every request here is signed for.
+const REGION: &str = "us-east-1";
+
+/// The signing name both AgentCore planes share (`sigv4Name: bedrock-agentcore`): the route
+/// decides which of the two serves a request.
+const AGENTCORE: &str = "bedrock-agentcore";
+
+/// The service principal an execution role of an agent runtime has to admit.
+const AGENTCORE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
+
+/// The bucket every code artifact of this suite is stored in.
+const CODE_BUCKET: &str = "agentcore-agent-card-code";
+
+/// The `AgentManagedRuntimeType` the deployed code is run under (source: smithy_query
+/// query="shape" shape="AgentManagedRuntimeType", values PYTHON_3_10 | PYTHON_3_11 |
+/// PYTHON_3_12 | PYTHON_3_13 | PYTHON_3_14 | NODE_22).
+const PYTHON_RUNTIME: &str = "PYTHON_3_13";
+
+/// The session every read of this suite is addressed under: a `runtimeSessionId` of the length
+/// that member admits (`SessionType`, 33..256).
 const SESSION: &str = "agent-card-read-session-000000001";
 
-/// The ARN a read of these rows addresses.
-const RUNTIME_ARN: &str =
-    "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/cardAgent-abcdefghij";
+/// The endpoint alias a call that names no `qualifier` addresses, which the control plane
+/// establishes with every runtime.
+const DEFAULT_QUALIFIER: &str = "DEFAULT";
 
-/// An agent that SERVES its card at the card's route, answering `status` with `card` and
-/// writing the request's own method, route and session into what it serves.
-fn serving_the_card(card: &::serde_json::Value, status: u16) -> String {
+/// The route a read of the card reaches the deployed code at, which this operation's own URI
+/// mirrors (source: smithy_query query="operation" operation="GetAgentCard", `http.uri`:
+/// `/runtimes/{agentRuntimeArn}/invocations/.well-known/agent-card.json`).
+const CARD_ROUTE: &str = "/.well-known/agent-card.json";
+
+/// The emulator with the four services this suite exercises, mounted on ONE engine exactly as
+/// `core/router/src/lib.rs` mounts them.
+fn build_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// A SigV4 `Authorization` header whose credential scope names `service`, which is what routes
+/// the request. The signature is never checked: request authentication is off.
+fn authorization(service: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/\
+         aws4_request, SignedHeaders=host, Signature=00000000000000000000000000000000000000\
+         00000000000000000000000000"
+    )
+}
+
+/// One request against Amazon S3's REST surface, path-style.
+async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &str) -> (u16, String) {
+    let host = format!("s3.{REGION}.amazonaws.com");
+    let request = http::Request::builder()
+        .method(method)
+        .uri(format!("https://{host}{path}"))
+        .header("host", host)
+        .header("authorization", authorization("s3"))
+        .header("content-type", "application/octet-stream")
+        .body(Bytes::from(body.to_owned()))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    (
+        response.status().as_u16(),
+        String::from_utf8_lossy(response.body()).into_owned(),
+    )
+}
+
+/// `PUT /<bucket>` — S3's `CreateBucket`, which holds every artifact of this suite.
+async fn create_bucket(router: &MultiServiceRouter, case: &str) {
+    let (status, answered) = s3(router, "PUT", &format!("/{CODE_BUCKET}"), "").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateBucket({CODE_BUCKET:?}) must succeed, got {status} with {answered}"
+    );
+}
+
+/// `PUT /<bucket>/<key>` — S3's `PutObject`, which puts the agent's code where its artifact
+/// names it.
+async fn put_object(router: &MultiServiceRouter, case: &str, key: &str, body: &str) {
+    let (status, answered) = s3(router, "PUT", &format!("/{CODE_BUCKET}/{key}"), body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: PutObject({key:?}) must succeed, got {status} with {answered}"
+    );
+}
+
+/// Create one IAM role the control plane can resolve, and answer its ARN.
+async fn create_role(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": AGENTCORE_PRINCIPAL},
+            "Action": "sts:AssumeRole"
+        }]
+    })
+    .to_string();
+    let mut body = "Action=CreateRole&Version=2010-05-08".to_string();
+    for (key, value) in [
+        ("RoleName", name),
+        ("AssumeRolePolicyDocument", policy.as_str()),
+    ] {
+        // A form component is percent-encoded down to RFC 3986's unreserved set, which is
+        // exactly what the shared `@httpLabel` encoder leaves literal.
+        body.push('&');
+        body.push_str(&label(key));
+        body.push('=');
+        body.push_str(&label(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("iam.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization("iam"))
+        .body(Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let created = String::from_utf8_lossy(response.body()).into_owned();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateRole({name:?}) must succeed, got {status} with {created}"
+    );
+    xml_element(&created, "Arn")
+        .unwrap_or_else(|| panic!("case {case:?}: CreateRole answered no ARN: {created}"))
+}
+
+/// `PUT /runtimes/` — the control plane's `CreateAgentRuntime`, deployed from the code artifact
+/// stored at `prefix`. Answers the ARN that service minted.
+async fn create_runtime(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    role_arn: &str,
+    prefix: &str,
+) -> String {
+    let payload = json!({
+        "agentRuntimeName": name,
+        "roleArn": role_arn,
+        "agentRuntimeArtifact": {
+            "codeConfiguration": {
+                "code": {"s3": {"bucket": CODE_BUCKET, "prefix": prefix}},
+                "runtime": PYTHON_RUNTIME,
+                "entryPoint": ["main.py"],
+            }
+        },
+        "networkConfiguration": {"networkMode": "PUBLIC"},
+        // An agent that serves an A2A agent card is an A2A server
+        // (`smithy_query(query="shape",shape="ProtocolConfiguration")`, member
+        // `serverProtocol`).
+        "protocolConfiguration": {"serverProtocol": "A2A"}
+    })
+    .to_string();
+    let request = http::Request::builder()
+        .method("PUT")
+        .uri("/runtimes/")
+        .header(
+            "host",
+            format!("bedrock-agentcore-control.{REGION}.amazonaws.com"),
+        )
+        .header("content-type", "application/json")
+        .header("authorization", authorization(AGENTCORE))
+        .body(Bytes::from(payload))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let created: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_eq!(
+        status, 202,
+        "case {case:?}: CreateAgentRuntime({name:?}) must be accepted, got {status} with {created}"
+    );
+    created["agentRuntimeArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: CreateAgentRuntime answered no ARN: {created}"))
+        .to_string()
+}
+
+/// What one call of the data plane answered.
+#[derive(Debug)]
+struct Answered {
+    status: u16,
+    /// The `X-Amzn-Bedrock-AgentCore-Runtime-Session-Id` header the answer carried.
+    session: String,
+    body: Vec<u8>,
+}
+
+impl Answered {
+    /// The answer's payload as text.
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// The answer as the document it carries, or `Null`.
+    fn document(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+
+    /// The error code a refused call carries, read off the `__type` its restJson1 error
+    /// document names the shape in.
+    fn error_code(&self) -> String {
+        self.document()
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .rsplit('#')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The `message` a refused call carries.
+    fn message(&self) -> String {
+        self.document()
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+/// One call of the AgentCore data plane, with the session in the header the model binds it to.
+async fn data_plane(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    session: &str,
+) -> Answered {
+    let request = http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", format!("bedrock-agentcore.{REGION}.amazonaws.com"))
+        .header("accept", "application/json")
+        .header("x-amzn-bedrock-agentcore-runtime-session-id", session)
+        .header("authorization", authorization(AGENTCORE))
+        .body(Bytes::new())
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let answered_session = response
+        .headers()
+        .get("x-amzn-bedrock-agentcore-runtime-session-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    Answered {
+        status,
+        session: answered_session,
+        body: response.into_body().to_vec(),
+    }
+}
+
+/// `GET /runtimes/{agentRuntimeArn}/invocations/.well-known/agent-card.json` — `GetAgentCard`.
+async fn get_agent_card(
+    router: &MultiServiceRouter,
+    agent_runtime_arn: &str,
+    qualifier: Option<&str>,
+) -> Answered {
+    let mut path = format!(
+        "/runtimes/{}/invocations/.well-known/agent-card.json",
+        label(agent_runtime_arn)
+    );
+    if let Some(named) = qualifier {
+        path.push_str("?qualifier=");
+        path.push_str(&label(named));
+    }
+    data_plane(router, "GET", &path, SESSION).await
+}
+
+/// `POST /runtimes/{agentRuntimeArn}/stopruntimesession` — `StopRuntimeSession`, which is how
+/// the session a card read ran in is read back.
+async fn stop_runtime_session(
+    router: &MultiServiceRouter,
+    agent_runtime_arn: &str,
+    session: &str,
+) -> Answered {
+    let path = format!("/runtimes/{}/stopruntimesession", label(agent_runtime_arn));
+    data_plane(router, "POST", &path, session).await
+}
+
+/// The card the serving agent of this suite is deployed with: a document of its own, carrying
+/// a marker no other row uses.
+fn deployed_card() -> Value {
+    json!({
+        "protocolVersion": "0.3.0",
+        "name": "deployed-card-marker",
+        "description": "the card the deployed agent serves",
+        "version": "2.1.0",
+        "capabilities": {"streaming": true, "pushNotifications": false},
+        "skills": [{"id": "summarise", "tags": ["text", "docs"]}],
+        "maxTurns": 7
+    })
+}
+
+/// An agent that SERVES its card at the card's route, writing the request's own route, method
+/// and session into what it serves.
+fn serving_the_card(card: &Value) -> String {
     format!(
         r#"
 import json
@@ -58,19 +371,11 @@ class Handler(BaseHTTPRequestHandler):
             "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
         )
         body = json.dumps(served).encode("utf-8")
-        self.send_response({status})
+        self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-
-    def do_POST(self):
-        answer = json.dumps({{"answer": "invoked"}}).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(answer)))
-        self.end_headers()
-        self.wfile.write(answer)
 
     def log_message(self, template, *held):
         return None
@@ -83,10 +388,37 @@ if __name__ == "__main__":
     )
 }
 
-/// An agent that registers only the entry point an INVOCATION is delivered to: it stands up no
-/// server, so there is nothing serving the route a card is read at.
-fn serving_only_its_invocation() -> String {
-    r#"
+/// An agent that answers the card's route with an ERROR status instead of a card, as a
+/// deployment whose card endpoint is failing does.
+fn serving_an_error_at_the_card_route(status: u16) -> String {
+    format!(
+        r#"
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"no card here"
+        self.send_response({status})
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, template, *held):
+        return None
+
+
+if __name__ == "__main__":
+    HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+"#
+    )
+}
+
+/// An agent that stands up no server at all: it registers only the entry point an invocation is
+/// delivered to, so it serves no card at the route a card is read at.
+const SERVING_ONLY_ITS_INVOCATION: &str = r#"
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 
 app = BedrockAgentCoreApp()
@@ -98,182 +430,276 @@ def invoke(payload):
 
 
 app.run()
-"#
-    .to_string()
+"#;
+
+/// RULE: `GetAgentCard` reports the document the deployed code served at the card's route, in
+/// the session the request named — and that session is one a later call of the plane addresses,
+/// because the read really reached the agent in it.
+#[tokio::test]
+async fn the_card_reported_is_the_one_the_deployed_code_served() {
+    let router = build_router();
+    let case = "an agent whose code serves its card at the card's route";
+    create_bucket(&router, case).await;
+    let role = create_role(&router, case, "cardAgent-role").await;
+    let key = "cardAgent/main.py";
+    let card = deployed_card();
+    put_object(&router, case, key, &serving_the_card(&card)).await;
+    let runtime_arn = create_runtime(&router, case, "cardAgent", &role, key).await;
+
+    let answered = get_agent_card(&router, &runtime_arn, None).await;
+    let answered_text = answered.text();
+    assert_eq!(
+        answered.status, 200,
+        "case {case:?}: expected HTTP 200 from GetAgentCard, got {} with {answered_text:?}",
+        answered.status
+    );
+    let served = answered.document();
+    for (name, value) in card.as_object().expect("the deployed card is an object") {
+        assert_eq!(
+            served.get(name),
+            Some(value),
+            "case {case:?}: expected the card's {name:?} to be reported as {value}, got \
+             {answered_text:?}"
+        );
+    }
+    // The card really came from a GET of the card's own route, in the session the request
+    // named: the deployed handler wrote each of the three itself.
+    assert_eq!(
+        served.get("readAt").and_then(Value::as_str),
+        Some(CARD_ROUTE),
+        "case {case:?}: expected the read to reach the agent at {CARD_ROUTE:?}, got \
+         {answered_text:?}"
+    );
+    assert_eq!(
+        served.get("readWith").and_then(Value::as_str),
+        Some("GET"),
+        "case {case:?}: expected the read to reach the agent as a GET, got {answered_text:?}"
+    );
+    assert_eq!(
+        served.get("readInSession").and_then(Value::as_str),
+        Some(SESSION),
+        "case {case:?}: expected the read to reach the agent in the session the request named, \
+         got {answered_text:?}"
+    );
+    assert_eq!(
+        answered.session, SESSION,
+        "case {case:?}: expected the answer to report the session the read ran in ({SESSION:?}), \
+         got {:?}",
+        answered.session
+    );
+
+    // Read back: the session the card read ran in is a session of this agent, so stopping it
+    // succeeds — and stopping it a second time finds nothing left to stop.
+    let stopped = stop_runtime_session(&router, &runtime_arn, SESSION).await;
+    assert_eq!(
+        stopped.status,
+        200,
+        "case {case:?}: expected StopRuntimeSession to stop the session the card read ran in, \
+         got {} with {:?}",
+        stopped.status,
+        stopped.text()
+    );
+    let again = stop_runtime_session(&router, &runtime_arn, SESSION).await;
+    assert_eq!(
+        (again.status, again.error_code().as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected the stopped session to have nothing left to stop, got {} with \
+         {:?}",
+        again.status,
+        again.text()
+    );
 }
 
-/// Read the card of ONE deployment of `source`, exactly as the operation does.
-async fn read(source: String) -> Result<agentcore::state::AgentAnswer, agentcore::state::AgentRunFailure>
-{
-    let modules = vec![PackageModule {
-        path: ENTRY_FILE.to_string(),
-        source,
-    }];
-    let entry_point = vec![ENTRY_FILE.to_string()];
-    let environment = BTreeMap::new();
-    agentcore::state::read_agent_card(&agentcore::state::AgentCardRead {
-        modules: &modules,
-        entry_point: &entry_point,
-        session_id: SESSION,
-        invoked_arn: RUNTIME_ARN,
-        environment: &environment,
-    })
-    .await
-    .answered
-}
-
-/// The cards the rows below deploy: every JSON form a card document is made of, each with a
-/// marker of its own. The member names are the A2A agent card's own (`agentCard` is a document
-/// — `smithy_query(query="shape",shape="AgentCard")` states no members — so what a card
-/// carries is the agent's, and this suite asserts the document round-trips member for member
-/// rather than any one shape of card).
-fn cards() -> Vec<(&'static str, ::serde_json::Value)> {
-    vec![
+/// RULE: whatever DOCUMENT FORM the deployed card carries — scalars alone, a nested object, a
+/// list of objects, integers, a float, a JSON null — `GetAgentCard` reports it member for
+/// member, because the card is the agent's own document rather than one this emulator composes
+/// from members it knows about.
+///
+/// The rows differ along that form, which is what the rule generalises over; each row's card
+/// carries a marker of its own, so a row cannot pass on another row's document.
+#[tokio::test]
+async fn every_document_form_of_a_card_is_reported_as_the_agent_served_it() {
+    let router = build_router();
+    create_bucket(&router, "the shared code bucket").await;
+    // (case, the runtime's name, the card that agent is deployed with)
+    let rows: [(&str, &str, Value); 3] = [
         (
-            "a flat card",
-            ::serde_json::json!({
+            "a card of scalars alone",
+            "scalarCardAgent",
+            json!({
                 "protocolVersion": "0.3.0",
-                "name": "flat-card-marker",
+                "name": "scalar-card-marker",
                 "version": "1.0.0",
+                "preferredTransport": "JSONRPC",
+                "maxTurns": 3,
+                "streaming": true
             }),
         ),
         (
-            "a card carrying a nested object",
-            ::serde_json::json!({
+            "a card carrying a nested object and a list of objects",
+            "nestedCardAgent",
+            json!({
                 "protocolVersion": "0.3.0",
                 "name": "nested-card-marker",
-                "capabilities": {"streaming": true, "pushNotifications": false},
+                "capabilities": {
+                    "streaming": false,
+                    "extensions": {"pushNotifications": true, "stateTransitionHistory": false}
+                },
+                "skills": [
+                    {"id": "summarise", "tags": ["text", "docs"]},
+                    {"id": "translate", "tags": ["text"], "inputModes": ["text/plain"]}
+                ]
             }),
         ),
         (
-            "a card carrying a list, numbers and a null",
-            ::serde_json::json!({
+            "a card carrying numbers, a float and a JSON null",
+            "numericCardAgent",
+            json!({
                 "protocolVersion": "0.3.0",
-                "name": "listed-card-marker",
-                "skills": [
-                    {"id": "summarise", "tags": ["text", "docs"]},
-                    {"id": "translate", "tags": []},
-                ],
-                "maxTurns": 7,
+                "name": "numeric-card-marker",
+                "maxTurns": 12,
                 "temperature": 0.25,
-                "provider": ::serde_json::Value::Null,
+                "documentationUrl": Value::Null,
+                "limits": {"requestsPerMinute": 600, "costPerCall": 0.001}
             }),
         ),
-    ]
-}
+    ];
+    for (case, name, card) in rows {
+        let role = create_role(&router, case, &format!("{name}-role")).await;
+        let key = format!("{name}/main.py");
+        put_object(&router, case, &key, &serving_the_card(&card)).await;
+        let runtime_arn = create_runtime(&router, case, name, &role, &key).await;
 
-/// RULE: a read of the agent card is answered with the document the deployed code served at
-/// the card's route, member for member, whatever that document is made of.
-#[tokio::test]
-async fn a_card_read_answers_the_document_the_deployed_code_served() {
-    // The rows are delivered together: each read happens on a thread of its own, so the suite
-    // costs about one read's host time rather than one per row.
-    let mut running = Vec::new();
-    for (case, card) in cards() {
-        let reading = ::tokio::spawn(read(serving_the_card(&card, 200)));
-        running.push((case, card, reading));
-    }
-    for (case, card, reading) in running {
-        let answered = reading.await.expect("the card read's task ended");
-        let answer = match answered {
-            Ok(answer) => answer,
-            Err(failure) => {
-                panic!("case {case:?}: expected the card the deployed code served, got {failure:?}")
-            }
-        };
+        let answered = get_agent_card(&router, &runtime_arn, None).await;
+        let answered_text = answered.text();
         assert_eq!(
-            answer.status, 200,
-            "case {case:?}: expected the status the deployed code served the card with (200), \
-             got {} with {:?}",
-            answer.status,
-            String::from_utf8_lossy(&answer.body)
+            answered.status, 200,
+            "case {case:?}: expected HTTP 200 from GetAgentCard, got {} with {answered_text:?}",
+            answered.status
         );
-        let served: ::serde_json::Value =
-            ::serde_json::from_slice(&answer.body).unwrap_or(::serde_json::Value::Null);
-        let members = card.as_object().expect("the row's card is an object");
-        for (name, value) in members {
+        let served = answered.document();
+        for (member, value) in card.as_object().expect("the deployed card is an object") {
             assert_eq!(
-                served.get(name),
+                served.get(member),
                 Some(value),
-                "case {case:?}: expected the card's {name:?} to be served as {value}, got \
-                 {served}"
+                "case {case:?}: expected the card's {member:?} to be reported as {value}, got \
+                 {answered_text:?}"
             );
         }
-        // The read really reached the agent as a GET of the card's own route, in the session
-        // it was addressed under: the handler wrote each of the three itself.
+        // And it is the DEPLOYED document, read at the card's own route: the handler wrote that
+        // route itself, so nothing this emulator composed could carry it.
         assert_eq!(
-            served.get("readAt").and_then(::serde_json::Value::as_str),
-            Some(agentcore::state::AGENT_CARD_ROUTE),
-            "case {case:?}: expected the read to reach the agent at {:?}, got {served}",
-            agentcore::state::AGENT_CARD_ROUTE
-        );
-        assert_eq!(
-            served.get("readWith").and_then(::serde_json::Value::as_str),
-            Some("GET"),
-            "case {case:?}: expected the read to reach the agent as a GET, got {served}"
-        );
-        assert_eq!(
-            served
-                .get("readInSession")
-                .and_then(::serde_json::Value::as_str),
-            Some(SESSION),
-            "case {case:?}: expected the read to reach the agent in the session it was \
-             addressed under, got {served}"
+            served.get("readAt").and_then(Value::as_str),
+            Some(CARD_ROUTE),
+            "case {case:?}: expected the read to reach the agent at {CARD_ROUTE:?}, got \
+             {answered_text:?}"
         );
     }
 }
 
-/// RULE: the answer carries the status the deployed code served the card's route with, so code
-/// that answers the route with a non-success served no card there — and code that stands up no
-/// server at all serves none either, which is reported as the deployment's own doing and names
-/// the route the card is read at.
+/// RULE: a read that resolves to no endpoint is the modelled 404 naming the qualifier and the
+/// agent it asked for, and a deployment that serves no card at the card's route is the modelled
+/// 424 — in neither case is a card composed for the caller.
 #[tokio::test]
-async fn code_that_serves_no_card_at_the_route_answers_no_card() {
-    let card = ::serde_json::json!({"protocolVersion": "0.3.0", "name": "withheld-marker"});
-    // (case, the status the deployed code answers the card's route with)
-    let refusing: [(&str, u16); 2] = [
-        ("code that answers the card's route with a client error", 404),
-        ("code that answers the card's route with a server error", 503),
-    ];
-    let mut running = Vec::new();
-    for (case, status) in refusing {
-        let reading = ::tokio::spawn(read(serving_the_card(&card, status)));
-        running.push((case, status, reading));
-    }
-    let without_a_server = ::tokio::spawn(read(serving_only_its_invocation()));
+async fn a_read_that_resolves_to_no_card_is_refused_and_composes_none() {
+    let router = build_router();
+    let case = "an agent whose code stands up no server for the card's route";
+    create_bucket(&router, case).await;
+    let role = create_role(&router, case, "cardlessAgent-role").await;
+    let key = "cardlessAgent/main.py";
+    put_object(&router, case, key, SERVING_ONLY_ITS_INVOCATION).await;
+    let runtime_arn = create_runtime(&router, case, "cardlessAgent", &role, key).await;
 
-    for (case, status, reading) in running {
-        let answered = reading.await.expect("the card read's task ended");
-        let answer = match answered {
-            Ok(answer) => answer,
-            Err(failure) => panic!(
-                "case {case:?}: expected the answer the deployed code served, got {failure:?}"
-            ),
-        };
+    let answered = get_agent_card(&router, &runtime_arn, None).await;
+    assert_eq!(
+        (answered.status, answered.error_code().as_str()),
+        (424, "RuntimeClientError"),
+        "case {case:?}: expected the modelled 424 RuntimeClientError, got {} with {:?}",
+        answered.status,
+        answered.text()
+    );
+    assert!(
+        answered.message().contains(CARD_ROUTE),
+        "case {case:?}: expected the refusal to name the route a card is read at, got {:?}",
+        answered.message()
+    );
+
+    // An agent whose card endpoint answers with an ERROR status served no card either, and
+    // the refusal reports the status that endpoint answered. (case, that status)
+    let erroring: [(&str, u16); 2] = [
+        ("an agent whose card endpoint answers a client error", 404),
+        ("an agent whose card endpoint answers a server error", 503),
+    ];
+    for (case, status) in erroring {
+        let name = format!("erroringCardAgent{status}");
+        let role = create_role(&router, case, &format!("{name}-role")).await;
+        let key = format!("{name}/main.py");
+        put_object(
+            &router,
+            case,
+            &key,
+            &serving_an_error_at_the_card_route(status),
+        )
+        .await;
+        let runtime_arn = create_runtime(&router, case, &name, &role, &key).await;
+        let answered = get_agent_card(&router, &runtime_arn, None).await;
         assert_eq!(
-            answer.status, status,
-            "case {case:?}: expected the status the deployed code served ({status}), got {} with \
-             {:?}",
-            answer.status,
-            String::from_utf8_lossy(&answer.body)
+            (answered.status, answered.error_code().as_str()),
+            (424, "RuntimeClientError"),
+            "case {case:?}: expected the modelled 424 RuntimeClientError, got {} with {:?}",
+            answered.status,
+            answered.text()
+        );
+        let expected = format!(
+            "Received error ({status}) from agent card endpoint. Please check your CloudWatch \
+             logs for more information."
+        );
+        assert_eq!(
+            answered.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answered.message()
         );
     }
 
-    let case = "code that registers only the entry point an invocation is delivered to";
-    let answered = without_a_server.await.expect("the card read's task ended");
-    let failure = match answered {
-        Ok(answer) => panic!(
-            "case {case:?}: expected no card to be served, got {} with {:?}",
-            answer.status,
-            String::from_utf8_lossy(&answer.body)
+    // (case, the ARN the read addresses, the qualifier it names)
+    let unresolved: [(&str, String, Option<&str>); 3] = [
+        (
+            "an alias naming no endpoint on an agent that does exist",
+            runtime_arn.clone(),
+            Some("prod"),
         ),
-        Err(failure) => failure,
-    };
-    let reported = format!("{failure:?}");
-    assert!(
-        reported.contains(agentcore::state::AGENT_CARD_ROUTE),
-        "case {case:?}: expected the report to name the route a card is read at ({:?}), got \
-         {reported:?}",
-        agentcore::state::AGENT_CARD_ROUTE
-    );
+        (
+            "an ARN no runtime was ever created under",
+            "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/neverMade-abcdefghij"
+                .to_string(),
+            None,
+        ),
+        (
+            "a value that is no agent runtime ARN at all",
+            "not-an-arn".to_string(),
+            None,
+        ),
+    ];
+    for (case, arn, qualifier) in unresolved {
+        let answered = get_agent_card(&router, &arn, qualifier).await;
+        assert_eq!(
+            (answered.status, answered.error_code().as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the modelled 404 ResourceNotFoundException, got {} with \
+             {:?}",
+            answered.status,
+            answered.text()
+        );
+        let expected = format!(
+            "No endpoint or agent found with qualifier '{}' for agent '{arn}'",
+            qualifier.unwrap_or(DEFAULT_QUALIFIER)
+        );
+        assert_eq!(
+            answered.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answered.message()
+        );
+    }
 }

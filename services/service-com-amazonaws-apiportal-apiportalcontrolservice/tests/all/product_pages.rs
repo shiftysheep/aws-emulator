@@ -46,7 +46,8 @@ fn page_cases() -> Vec<PageCase> {
             case: "the shortest title and body the bounds admit",
             request: json!({"displayContent": {"title": "a", "body": "b"}}),
             title: string_of_length(PAGE_TITLE_MIN),
-            body: string_of_length(PAGE_BODY_MIN).replace('a', "b"),            tags: Value::Null,
+            body: string_of_length(PAGE_BODY_MIN).replace('a', "b"),
+            tags: json!({}),
         },
         PageCase {
             case: "the longest title the bound admits, and a long Markdown body",
@@ -55,7 +56,7 @@ fn page_cases() -> Vec<PageCase> {
             }),
             title: longest_title.clone(),
             body: long_body.clone(),
-            tags: Value::Null,
+            tags: json!({}),
         },
         PageCase {
             case: "an ordinary page created with tags",

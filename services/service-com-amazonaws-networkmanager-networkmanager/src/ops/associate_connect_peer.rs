@@ -9,8 +9,11 @@
 //! carried it (`deviceId` / `linkId`), a peer inside it that names nothing is
 //! `ResourceNotFoundException` (404), a link
 //! not associated with the named device is
-//! `ValidationException` (400), and a peer already tied to another device is
-//! `ConflictException` (409). This is the ONLY file to touch for this operation.
+//! `ValidationException` (400), and a peer already tied to another device or link is the
+//! same `ValidationException` (400) with `Reason` `Other` and no `Fields` entry — the
+//! request is invalid against the association already held, which only a disassociate
+//! clears, so it is not the retryable `ConflictException` (409). This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -267,23 +270,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // So a repeat of the same request has nothing left to create — it reports the
         // stored association as of now and writes nothing, which keeps a retried call from
         // restarting the settle span of an association that is already AVAILABLE — while a
-        // request that would move the same peer to another device or link conflicts with
-        // the association already held.
+        // request that would move the same peer to another device or link is refused as the
+        // request being invalid against the association already held
+        // ([`crate::state::already_associated`]), the answer every associate of this service
+        // gives a resource that may hold only one association.
         if let Some(existing) = store.connect_peer_associations.get(&input.connect_peer_id) {
             if existing.device_id == input.device_id && existing.link_id == link_id {
                 return Ok(AssociateConnectPeerOutput {
                     connect_peer_association: Some(existing.to_shape(now)),
                 });
             }
-            return Err(AssociateConnectPeerErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "Connect peer {} is already associated with device {}",
-                        existing.connect_peer_id, existing.device_id
-                    ),
-                    resource_id: existing.connect_peer_id.clone(),
-                    resource_type: crate::state::CONNECT_PEER_KIND.to_string(),
-                },
+            return Err(AssociateConnectPeerErrorModeled::ValidationException(
+                crate::state::already_associated(
+                    crate::state::CONNECT_PEER_SUBJECT,
+                    &input.connect_peer_id,
+                ),
             )
             .into());
         }

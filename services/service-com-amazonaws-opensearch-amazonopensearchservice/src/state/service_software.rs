@@ -351,15 +351,36 @@ pub const CANCELLABLE_PROCESSING_STATUSES: [&str; 2] = [
     PROCESSING_STATUS_UPDATING_SERVICE_SOFTWARE,
 ];
 
-/// A service software update a caller asked to start LATER: the release it will move
-/// the domain onto, and the instant the schedule the caller named puts it at.
+/// How long a service software update the service has ACCEPTED waits before the
+/// deployment of it begins.
 ///
-/// An update asked for at an instant still ahead has been REQUESTED and has not begun,
-/// which is `DeploymentStatus`'s `PENDING_UPDATE` and the one state
+/// Even the most immediate schedule is a SCHEDULE: `ScheduleAt`'s `NOW` "immediately
+/// schedules the update to happen in the current hour if there's capacity available",
+/// so a start the caller asked for at once is recorded as a requested-and-not-begun
+/// update and picked up this span later, never applied inside the call.
+///
+/// Deliberately NOT zero, because that window is what a caller ACTS IN: it is the one
+/// state `ServiceSoftwareOptions$Cancellable` is true in — "you can only perform this
+/// operation … when the domain's `UpdateStatus` is `PENDING_UPDATE`" — so a client that
+/// schedules an update and then calls it off, re-times it or undoes it with its next
+/// call must still find it waiting. The SAME span other work on a domain is owed
+/// ([`DOMAIN_WORK`]), for the reason that constant states; the real service takes up to
+/// an hour. The due instant is stored on the record and materialised by whichever later
+/// call reads it — nothing sleeps.
+pub const SERVICE_SOFTWARE_UPDATE_PICKUP: Duration = DOMAIN_WORK;
+
+/// A service software update a caller has ASKED FOR and the service has not begun: the
+/// release it will move the domain onto, and the instant the schedule the caller named
+/// puts it at.
+///
+/// An update whose instant is still ahead has been REQUESTED and has not begun, which is
+/// `DeploymentStatus`'s `PENDING_UPDATE` and the one state
 /// `ServiceSoftwareOptions$Cancellable` ("true if you're able to cancel your service
-/// software version update") is true in. It becomes a [`SoftwareDeployment`] when the
-/// clock reaches `starts_at` — materialised by whichever later call reads the record,
-/// so nothing sleeps.
+/// software version update") is true in. Every accepted update passes through it — a
+/// start asked for at once waits [`SERVICE_SOFTWARE_UPDATE_PICKUP`] for the service to
+/// pick it up — and it becomes a [`SoftwareDeployment`] when the clock reaches
+/// `starts_at`, materialised by whichever later call reads the record, so nothing
+/// sleeps.
 #[derive(Debug, Clone)]
 pub struct PendingUpdate {
     /// The release the domain will be moved onto, reported as
@@ -386,8 +407,9 @@ pub struct ServiceSoftware {
     pub available_version: Option<String>,
     /// The deployment in flight, if any.
     pub deployment: Option<SoftwareDeployment>,
-    /// The update a caller asked to start at a later instant, if any: requested, not
-    /// begun, and so the one thing a cancel could still call off.
+    /// The update a caller has asked for and the service has not begun, if any:
+    /// requested, waiting for its instant, and so the one thing a cancel could still
+    /// call off.
     pub pending_update: Option<PendingUpdate>,
     /// The release a rollback would return the domain to: the one it ran before the
     /// deployment that last landed. `None` on a domain no deployment has landed on,
@@ -500,15 +522,15 @@ impl ServiceSoftware {
         !self.deploying() && self.pending_update.is_none() && self.available_version.is_some()
     }
 
-    /// Start the update a call at `now` asked for, to begin at `starts_at`, or answer
+    /// Schedule the update a call at `now` asked for, to begin at `starts_at`, or answer
     /// `None` when no update is available — which is the whole eligibility test, so a
     /// caller cannot start one the record does not allow.
     ///
-    /// A start at or behind `now` begins the deployment with this call; one still ahead
-    /// is recorded as the [`PendingUpdate`] the schedule asked for, which the clock
-    /// turns into a deployment when it reaches that instant. Either way the domain keeps
-    /// running the release it is on until the deployment lands, and the release it is
-    /// moving onto is that deployment's target.
+    /// The update is RECORDED as the [`PendingUpdate`] it is and never applied inside
+    /// the call: it waits for the instant the schedule named ([`Self::pickup_instant`])
+    /// and the clock turns it into a deployment when it reaches that instant. The domain
+    /// keeps running the release it is on until that deployment lands, and the release it
+    /// is moving onto is the update's target.
     pub fn begin_update(
         &mut self,
         now: SystemTime,
@@ -518,19 +540,53 @@ impl ServiceSoftware {
             return None;
         }
         let target = self.available_version.take()?;
-        if starts_at <= now {
-            self.deployment = Some(SoftwareDeployment {
-                target_version: target,
-                completes_at: starts_at.checked_add(DOMAIN_WORK).unwrap_or(starts_at),
-                rollback: false,
-            });
-        } else {
-            self.pending_update = Some(PendingUpdate {
-                target_version: target,
-                starts_at,
-            });
-        }
+        self.pending_update = Some(PendingUpdate {
+            target_version: target,
+            starts_at: Self::pickup_instant(now, starts_at),
+        });
         Some(self.to_options())
+    }
+
+    /// When an update a call at `now` asked to start at `starts_at` is picked up: the
+    /// instant the caller named while it is still ahead of the call, and
+    /// [`SERVICE_SOFTWARE_UPDATE_PICKUP`] past the call when that instant has already
+    /// come.
+    ///
+    /// A deployment never runs backwards, and an update is never applied inside the call
+    /// that asked for it, so a start that is already due is one the service PICKS UP
+    /// rather than one it has carried out. Derived with checked arithmetic, like every
+    /// other instant this record derives.
+    fn pickup_instant(now: SystemTime, starts_at: SystemTime) -> SystemTime {
+        if starts_at > now {
+            return starts_at;
+        }
+        now.checked_add(SERVICE_SOFTWARE_UPDATE_PICKUP).unwrap_or(now)
+    }
+
+    /// Move the update this record carries to `at`, as a reschedule of the domain's
+    /// `SERVICE_SOFTWARE_UPDATE` action leaves it, or answer `None` when there is no
+    /// update left to move.
+    ///
+    /// A release the domain has available and one a caller has already asked for are the
+    /// same update at two points of its own lifetime, so re-timing either leaves it
+    /// requested and waiting for the instant the reschedule named
+    /// ([`Self::pickup_instant`]) — which is what `UpdateScheduledAction` ("reschedules a
+    /// planned domain configuration change for a later time") does to a service software
+    /// update. A deployment already being applied has no instant left to move.
+    pub fn reschedule_update(&mut self, now: SystemTime, at: SystemTime) -> Option<()> {
+        if self.deploying() {
+            return None;
+        }
+        let target = self
+            .pending_update
+            .take()
+            .map(|pending| pending.target_version)
+            .or_else(|| self.available_version.take())?;
+        self.pending_update = Some(PendingUpdate {
+            target_version: target,
+            starts_at: Self::pickup_instant(now, at),
+        });
+        Some(())
     }
 
     /// Call off the update this domain has scheduled and not begun, or answer `None`
@@ -636,6 +692,46 @@ impl ServiceSoftware {
         }
     }
 
+    /// `ServiceSoftwareOptions$NewVersion`: the release this record's service software
+    /// work is moving, or would move, the domain onto — the one being deployed, the one
+    /// an accepted update is waiting to be deployed, or the one available for the domain
+    /// to take. `None` once the domain is settled on the release it runs, which is the
+    /// one state in which it has no service software update at all.
+    pub fn new_version(&self) -> Option<String> {
+        self.deployment
+            .as_ref()
+            .map(|deployment| deployment.target_version.clone())
+            .or_else(|| {
+                self.pending_update
+                    .as_ref()
+                    .map(|pending| pending.target_version.clone())
+            })
+            .or_else(|| self.available_version.clone())
+    }
+
+    /// `ServiceSoftwareOptions$Cancellable`: "true if you're able to cancel your service
+    /// software version update" — only an update that has been requested and has not
+    /// begun, which is the state [`Self::cancel_update`] calls one off in.
+    pub fn cancellable(&self) -> bool {
+        self.pending_update.is_some()
+    }
+
+    /// When the service software work this record carries happens: the instant an
+    /// accepted update waits for, and the instant the deployment in flight began.
+    /// `None` for a release that is merely available, which nothing has given an
+    /// instant yet.
+    pub fn scheduled_at(&self) -> Option<SystemTime> {
+        if let Some(deployment) = self.deployment.as_ref() {
+            return Some(
+                deployment
+                    .completes_at
+                    .checked_sub(DOMAIN_WORK)
+                    .unwrap_or(deployment.completes_at),
+            );
+        }
+        self.pending_update.as_ref().map(|pending| pending.starts_at)
+    }
+
     /// "A description of the service software update status" — derived from the record
     /// rather than stored, so it cannot disagree with the status beside it.
     pub(super) fn description(&self) -> String {
@@ -668,22 +764,9 @@ impl ServiceSoftware {
     pub fn to_options(&self) -> ServiceSoftwareOptions {
         ServiceSoftwareOptions {
             current_version: Some(self.current_version.clone()),
-            new_version: self
-                .deployment
-                .as_ref()
-                .map(|deployment| deployment.target_version.clone())
-                .or_else(|| {
-                    self.pending_update
-                        .as_ref()
-                        .map(|pending| pending.target_version.clone())
-                })
-                .or_else(|| self.available_version.clone()),
+            new_version: self.new_version(),
             update_available: Some(self.update_available()),
-            // "True if you're able to cancel your service software version update":
-            // only a deployment that has been requested and not yet begun can be
-            // cancelled, which is an update asked for at an instant still ahead of the
-            // call that asked for it.
-            cancellable: Some(self.pending_update.is_some()),
+            cancellable: Some(self.cancellable()),
             update_status: Some(self.update_status().to_string()),
             description: Some(self.description()),
             // "The timestamp ... until which you can manually request a service

@@ -159,12 +159,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deleted version is not reported as one the dataset still holds.
         store.expire_deleted_datasets(now);
 
+        // The resource the PATH addresses is resolved before this operation judges
+        // any other value the request carries: a version is addressed through the
+        // dataset it was published from, so an id naming no stored dataset is the
+        // modelled 404 rather than an empty page or a refusal about some other part
+        // of the request.
+        let record = store.datasets.get(&input.dataset_id).ok_or_else(|| {
+            ListDatasetVersionsErrorModeled::ResourceNotFoundException(
+                crate::state::dataset_not_found(),
+            )
+        })?;
+
         // The token is opaque on the wire: it carries the version the previous
         // page ended on, hex-encoded, and the next page starts strictly after
-        // it. It is read BEFORE the dataset the page is OF is resolved: a
-        // continuation token this service never issued is a fault of the
-        // REQUEST, which this control plane reports whether or not the resource
-        // the page would be of exists.
+        // it. A continuation token this service never issued is a fault of the
+        // REQUEST, judged once the dataset the page is OF has been resolved:
+        // a cursor only means anything inside a listing that exists.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -173,15 +183,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?),
         };
-
-        // A version is addressed through the dataset it was published from, so
-        // an id naming no stored dataset is the modelled 404 rather than an
-        // empty page.
-        let record = store.datasets.get(&input.dataset_id).ok_or_else(|| {
-            ListDatasetVersionsErrorModeled::ResourceNotFoundException(
-                crate::state::dataset_not_found(),
-            )
-        })?;
 
         // "Lists all published versions of a dataset, sorted by version number
         // descending (newest first)" — which is what the page walks: each

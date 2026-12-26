@@ -15,14 +15,14 @@
 //! being one turn once the words are known.
 //!
 //! RULE 2: a slot holding a single value is reported with the `value` that holds
-//! it and nothing else. Every member of `Slot` is optional, and the two that
-//! describe a value are the `values` of a list and the `shape` that says which
-//! member a value is in — "when the `shape` value is `List`, it indicates that
-//! the `values` field contains a list of slot values. When the value is
-//! `Scalar`, it indicates that the `value` field contains a single value"
-//! (`Slot$shape`) — so a scalar slot has no list to point at and nothing for a
-//! shape to say, and a client telling the two apart by which optional member is
-//! PRESENT is answered with `value` alone.
+//! it and the `shape` that says so, and with no other member. Every member of
+//! `Slot` is optional, and three of them carry a value — the `value` of a single
+//! value, the `values` of a list and the `subSlots` of a composite — with `shape`
+//! naming which: "when the `shape` value is `List`, it indicates that the
+//! `values` field contains a list of slot values. When the value is `Scalar`, it
+//! indicates that the `value` field contains a single value" (`Slot$shape`). So a
+//! slot holding one value is answered with that `value` under the shape `Scalar`,
+//! and with no list of values to point at.
 //!
 //! The rows span what each rule generalises over: for rule 1, which built-in type
 //! the slot names (one normalizing a number, one normalizing a time), which value
@@ -375,11 +375,12 @@ async fn a_spoken_value_of_a_built_in_slot_type_fills_the_slot() {
     }
 }
 
-/// RULE 2: a slot holding one value carries that `value` and no other member —
-/// whatever filled it, whosever type it is, and whether or not the type settled
-/// on one reading — in the turn's own session state and in the state read back.
+/// RULE 2: a slot holding one value carries that `value` under the shape
+/// `Scalar`, and no other member — whatever filled it, whosever type it is, and
+/// whether or not the type settled on one reading — in the turn's own session
+/// state and in the state read back.
 #[tokio::test]
-async fn a_slot_holding_one_value_carries_that_value_alone() {
+async fn a_slot_holding_one_value_carries_that_value_under_the_scalar_shape() {
     let emulator = Emulator::new();
     // A slot of a type the BOT declares, with its own vocabulary and synonyms.
     let pizza = crate::recognize_text_nlu::pizza_bot(
@@ -435,10 +436,19 @@ async fn a_slot_holding_one_value_carries_that_value_alone() {
         let members = slot_members(state, slot).unwrap_or_else(|| {
             panic!("case {case:?}: the slot must be filled, got {turn}")
         });
-        let due: BTreeSet<String> = ["value".to_string()].into_iter().collect();
+        let due: BTreeSet<String> = ["shape".to_string(), "value".to_string()]
+            .into_iter()
+            .collect();
         assert_eq!(
             members, due,
-            "case {case:?}: a slot holding one value carries that value alone, got {state}"
+            "case {case:?}: a slot holding one value carries that value under the shape that \
+             says so, got {state}"
+        );
+        assert_eq!(
+            state.pointer(&format!("/intent/slots/{slot}/shape")),
+            Some(&json!("Scalar")),
+            "case {case:?}: the one value is in the slot's own `value`, so its shape is \
+             Scalar, got {state}"
         );
 
         let read = emulator.send("GET", &bot.session(&session), None).await;
@@ -456,7 +466,7 @@ async fn a_slot_holding_one_value_carries_that_value_alone() {
         assert_eq!(
             slot_members(stored_state, slot),
             Some(due),
-            "case {case:?}: the state read back carries the same one member, got {stored}"
+            "case {case:?}: the state read back carries the same members, got {stored}"
         );
     }
 }

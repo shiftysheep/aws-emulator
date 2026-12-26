@@ -610,9 +610,12 @@ impl CustomerGatewayAssociationRecord {
 /// every one of the three operations' URIs (`smithy_query query="operation"
 /// operation="AssociateCustomerGateway,DisassociateCustomerGateway,GetCustomerGatewayAssociations"`),
 /// so a pair made in a DIFFERENT global network is not addressable here — exactly as
-/// [`prefix_list_association_key`] scopes a prefix list to its core network. The same
-/// string identifies the association in a not-found refusal, where no single resource id
-/// would.
+/// [`prefix_list_association_key`] scopes a prefix list to its core network.
+///
+/// This string is the store's LOOKUP KEY and nothing else: a refusal about the association
+/// reports the customer gateway's own ARN, the identifier the request addressed the
+/// association by, because the global network is the scope the lookup ran in rather than
+/// part of any identifier a caller can use (see `ops/disassociate_customer_gateway.rs`).
 pub fn customer_gateway_association_key(global_network_id: &str, customer_gateway_arn: &str) -> String {
     format!("{global_network_id}/{customer_gateway_arn}")
 }
@@ -687,8 +690,10 @@ impl TransitGatewayRegistrationRecord {
 /// is addressed THROUGH the global network in every one of the three operations' URIs
 /// (`smithy_query query="operation"
 /// operation="RegisterTransitGateway,DeregisterTransitGateway,GetTransitGatewayRegistrations"`).
-/// The same string identifies the registration in a not-found refusal, where no single
-/// resource id would.
+///
+/// Like that key this string is the store's LOOKUP KEY and nothing else: a refusal about the
+/// registration reports the transit gateway's own ARN, the identifier the request addressed
+/// the registration by (see `ops/deregister_transit_gateway.rs`).
 pub fn transit_gateway_registration_key(
     global_network_id: &str,
     transit_gateway_arn: &str,
@@ -771,8 +776,11 @@ impl TransitGatewayConnectPeerAssociationRecord {
 /// is addressed THROUGH the global network in every one of the three operations' URIs
 /// (`smithy_query query="operation"
 /// operation="AssociateTransitGatewayConnectPeer,DisassociateTransitGatewayConnectPeer,GetTransitGatewayConnectPeerAssociations"`),
-/// so a tie made in a DIFFERENT global network is not addressable here. The same string
-/// identifies the association in a not-found refusal, where no single resource id would.
+/// so a tie made in a DIFFERENT global network is not addressable here.
+///
+/// Like that key this string is the store's LOOKUP KEY and nothing else: a refusal about
+/// the association reports the Connect peer's own ARN, the identifier the request addressed
+/// it by (see `ops/disassociate_transit_gateway_connect_peer.rs`).
 pub fn transit_gateway_connect_peer_association_key(
     global_network_id: &str,
     transit_gateway_connect_peer_arn: &str,

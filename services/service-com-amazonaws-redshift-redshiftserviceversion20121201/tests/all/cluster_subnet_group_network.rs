@@ -18,9 +18,8 @@
 //!   (`smithy_query(query="shape", shape="Subnet")`) — and the zone its name
 //!   alone, so nothing reports a subnet's supported platforms;
 //! * a `SubnetIds` entry the account has no subnet for is refused and NOTHING is
-//!   stored, and a list spanning two VPCs is refused as well ("The requested
-//!   subnet is not valid, or not all of the subnets are in the same VPC" —
-//!   `InvalidSubnet`);
+//!   stored, and a list spanning two VPCs is refused as well — `InvalidSubnet`,
+//!   naming the two conflicting identifiers the request listed;
 //! * every read of the group reports what the write stored, including the
 //!   account's ambient `default` group, which covers its default VPC's subnets.
 //!
@@ -61,6 +60,20 @@ const GROUP_IN_USE_REFUSAL: &str =
 const UNCONFIRMED_SUBNETS_REFUSAL: &str =
     "Your request cannot be completed because a dependent internal service is temporarily \
      unavailable. Wait 30 to 60 seconds and try again.";
+
+/// The sentence a `SubnetIds` list spanning two VPCs earns, spelled out here with
+/// ONE hole per conflicting identifier so the fixed text is a requirement rather
+/// than whatever the code under test renders: `Input subnet `, ` and `, ` are not
+/// in common VPC.`
+///
+/// The two variable parts are taken from the request's own `SubnetIds`, in the
+/// order it listed them — the subnet it named first, whose VPC the group would be
+/// placed in, and the first one belonging to another VPC. `pub(crate)` so the
+/// sibling suite about the modify, which holds the same list to the same rule,
+/// asserts the same sentence.
+pub(crate) fn two_vpcs_refusal(first: &str, other: &str) -> String {
+    format!("Input subnet {first} and {other} are not in common VPC.")
+}
 
 /// One subnet of the account as EC2 reports it: the VPC that contains it and the
 /// zone it lies in. ASKED, never assumed.
@@ -476,23 +489,96 @@ async fn a_group_is_not_created_over_subnets_nobody_can_confirm() {
     }
 }
 
-/// Subnets of two VPCs cannot make one group: a group has ONE `VpcId`.
+/// Subnets of two VPCs cannot make one group: a group has ONE `VpcId`, and the
+/// refusal NAMES the two identifiers that disagree.
+///
+/// The rows differ along what the rule generalises over: how long the list is,
+/// where in it the subnet of another VPC sits (first, in the middle, last), how
+/// many VPCs the list spans, and whether the VPCs involved are ones the client
+/// minted or the account's ambient default one.
 #[tokio::test]
 async fn subnets_of_two_vpcs_cannot_make_one_group() {
     let emulator = Emulator::new();
-    let here = emulator.subnet_ids("the first VPC", 2).await;
-    let elsewhere = emulator.subnet_ids("the second VPC", 1).await;
-    let mixed = vec![here[0].clone(), elsewhere[0].clone(), here[1].clone()];
-
-    let answer = create_group(&emulator, "two-vpcs", &mixed).await;
-    assert_refused("subnets of two VPCs", &answer, 400, "InvalidSubnet");
-    let described = describe_group(&emulator, "two-vpcs").await;
-    assert_refused(
-        "subnets of two VPCs, read back",
-        &described,
-        400,
-        "ClusterSubnetGroupNotFoundFault",
+    // The account's ambient default VPC's subnets, asked for BEFORE any VPC is
+    // minted: the read reports every subnet of the Region, so a later one could
+    // not tell a default VPC's subnet from a minted one.
+    let default_vpc = emulator.account_subnets().await;
+    assert!(
+        !default_vpc.is_empty(),
+        "the account's default VPC must have a subnet, got {default_vpc:?}"
     );
+    let here = emulator.subnet_ids("the first VPC", 4).await;
+    let elsewhere = emulator.subnet_ids("the second VPC", 2).await;
+    let third = emulator.subnet_ids("a third VPC", 1).await;
+
+    // (case, group name, the list the request carries, then the two identifiers
+    // the refusal names)
+    let rows: Vec<(&str, &str, Vec<String>, &str, &str)> = vec![
+        (
+            "a subnet of another VPC in the middle of the list",
+            "two-vpcs-middle",
+            vec![here[0].clone(), elsewhere[0].clone(), here[1].clone()],
+            &here[0],
+            &elsewhere[0],
+        ),
+        (
+            "a subnet of another VPC at the end of a longer list",
+            "two-vpcs-last",
+            vec![
+                here[0].clone(),
+                here[1].clone(),
+                here[2].clone(),
+                here[3].clone(),
+                elsewhere[1].clone(),
+            ],
+            &here[0],
+            &elsewhere[1],
+        ),
+        (
+            // The list's FIRST subnet fixes the VPC the group would be placed
+            // in, so the pair is reported the other way round here.
+            "a subnet of another VPC first, a two-entry list",
+            "two-vpcs-first",
+            vec![elsewhere[0].clone(), here[0].clone()],
+            &elsewhere[0],
+            &here[0],
+        ),
+        (
+            "a list spanning three VPCs",
+            "three-vpcs",
+            vec![here[0].clone(), elsewhere[0].clone(), third[0].clone()],
+            &here[0],
+            &elsewhere[0],
+        ),
+        (
+            "a minted VPC's subnet beside the account's default VPC's",
+            "two-vpcs-default",
+            vec![default_vpc[0].clone(), here[0].clone()],
+            &default_vpc[0],
+            &here[0],
+        ),
+    ];
+
+    for (case, name, subnet_ids, first, other) in rows {
+        let answer = create_group(&emulator, name, &subnet_ids).await;
+        assert_refused(case, &answer, 400, "InvalidSubnet");
+        let expected = two_vpcs_refusal(first, other);
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the refusal {expected:?}, got {:?}",
+            answer.text("Message")
+        );
+
+        // Nothing is stored: a group over two VPCs is not half-created either.
+        let described = describe_group(&emulator, name).await;
+        assert_refused(
+            &format!("{case}, read back"),
+            &described,
+            400,
+            "ClusterSubnetGroupNotFoundFault",
+        );
+    }
 }
 
 /// The account HAS a `default` cluster subnet group, over its default VPC's own

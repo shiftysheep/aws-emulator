@@ -24,8 +24,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    criteria_admits, tag_filter_admits, tags_out, to_date_time, InstanceRecord, SearchCriteria,
-    SearchableFields,
+    criteria_admits, tag_filter_admits, tags_out, to_date_time, InstanceRecord, QueueRecord,
+    SearchCriteria, SearchableFields,
 };
 
 /// How many quick connects one instance holds before `CreateQuickConnect` refuses with the
@@ -33,6 +33,14 @@ use super::{
 /// [`super::INSTANCE_QUOTA`] gives; released by `DeleteQuickConnect` (and by deleting the
 /// instance).
 pub const QUICK_CONNECTS_PER_INSTANCE_QUOTA: usize = 1_000;
+
+/// How many quick connects ONE queue is associated with before `AssociateQueueQuickConnects`
+/// refuses with the modelled `LimitExceededException`. The emulator's own bound on the set a
+/// queue keeps, for the reason [`super::INSTANCE_QUOTA`] gives, taken from the most one call
+/// may name (`QuickConnectsList`, length 1..50,
+/// `smithy_query(query="shape",shape="QuickConnectsList")`); released by
+/// `DisassociateQueueQuickConnects` and by deleting the queue or its instance.
+pub const QUICK_CONNECTS_PER_QUEUE_QUOTA: usize = 50;
 
 /// The `QuickConnectType` values, from the `com.amazonaws.connect#QuickConnectType` enum
 /// (`smithy_query(query="shape",shape="QuickConnectType")` -> USER, QUEUE, PHONE_NUMBER,
@@ -157,6 +165,29 @@ impl QuickConnectRecord {
     }
 }
 
+impl QueueRecord {
+    /// The identifiers this queue would be associated with once `quick_connect_ids` are
+    /// associated with it: the UNION of the set it already holds and the one the request
+    /// names, in the order they were first associated.
+    ///
+    /// A queue's associations are a SET — `ListQueueQuickConnects` reports one summary per
+    /// associated quick connect — so an identifier the queue already holds, or one a single
+    /// request names twice, leaves exactly one association behind rather than a second copy.
+    /// Handed back rather than written, so the caller can hold the result to the bound a
+    /// queue's association set keeps ([`QUICK_CONNECTS_PER_QUEUE_QUOTA`]) before it commits
+    /// anything.
+    #[must_use]
+    pub fn with_quick_connects_associated(&self, quick_connect_ids: &[String]) -> Vec<String> {
+        let mut associated = self.quick_connect_ids.clone();
+        for id in quick_connect_ids {
+            if !associated.iter().any(|held| held == id) {
+                associated.push(id.clone());
+            }
+        }
+        associated
+    }
+}
+
 /// The criteria `SearchQuickConnects` narrows by, read as [`super::resource_search`] reads
 /// every control-plane search criteria of this service.
 impl SearchCriteria for QuickConnectSearchCriteria {
@@ -218,6 +249,22 @@ impl InstanceRecord {
             })
             .map(|(id, record)| (id.clone(), record.to_summary()))
             .collect()
+    }
+
+    /// The first identifier in `quick_connect_ids` this instance holds no quick connect under,
+    /// or `None` when it holds one for every single one of them.
+    ///
+    /// A quick connect is the INSTANCE's resource, so an operation that writes the
+    /// identifiers a queue is associated with resolves them here before it writes anything:
+    /// an association naming a quick connect that does not exist would be a success backed by
+    /// no record, reported by nothing a later read of the queue's associations projects
+    /// ([`Self::associated_quick_connects`]).
+    #[must_use]
+    pub fn missing_quick_connect<'a>(&self, quick_connect_ids: &'a [String]) -> Option<&'a str> {
+        quick_connect_ids
+            .iter()
+            .find(|id| !self.quick_connects.contains_key(*id))
+            .map(String::as_str)
     }
 
     /// Every quick connect of this instance the search `criteria` and `tag_filter` admit, each

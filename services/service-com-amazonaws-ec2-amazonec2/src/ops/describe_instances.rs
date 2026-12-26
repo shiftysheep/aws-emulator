@@ -292,6 +292,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "Indicates whether to include managed resources in the output. If this parameter is
+        // set to true, the output includes resources that are managed by Amazon Web Services
+        // services, even if managed resource visibility is set to hidden"
+        // (`DescribeInstancesRequest$IncludeManagedResources`). What makes an instance hidden
+        // is its own `Operator.HiddenByDefault` — "if true, the resource is hidden by default
+        // based on the managed resource visibility settings for the account"
+        // (`OperatorResponse$HiddenByDefault`), read through this crate's one reading of that
+        // question ([`crate::state::InstanceDetail::hidden_by_default`]) — so that member, and
+        // nothing else, is what this flag reveals.
+        let include_managed_resources = input.include_managed_resources == Some(true);
+
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
         store.materialize_due_transitions();
@@ -345,6 +356,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The Region scope, asked before any filter: an instance of another Region
                 // is invisible to this request, so it is not a candidate at all.
                 if instance_region(instance) != region {
+                    continue;
+                }
+                // And an instance ANOTHER AWS service manages is invisible to a request that
+                // did not ask for managed resources — unless the request NAMED it, which is a
+                // caller asking for that instance by id rather than describing the account.
+                if wanted_ids.is_empty()
+                    && !include_managed_resources
+                    && instance.detail.hidden_by_default()
+                {
                     continue;
                 }
                 if store.instance_matches(reservation, instance, &filters, &mut budget) {

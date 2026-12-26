@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Which fault a VISIBILITY UPDATE of the queue record surface reports for a receipt handle it
+//! cannot act on, end to end over the wire.
+//!
+//! RULE: a visibility update reports two DIFFERENT per-entry faults about a receipt handle, both
+//! inside a 200 and both under the one `ErrorCode` the entry's own member admits for a fault about
+//! the value it carried (`InvalidArgumentException`), and each in one FIXED sentence carrying no
+//! part of the request:
+//!
+//! * a handle this queue never ISSUED — one the service never minted, one a caller mangled, one
+//!   another queue minted — is an invalid handle, in the sentence the VALUE and the addressed
+//!   record path select: a value written as one of the opaque tokens a receive hands a handle out
+//!   as is quoted back, and every other value earns the fixed sentence that path words the fault
+//!   with;
+//! * a handle this queue DID issue whose record is no longer one a visibility change can reach —
+//!   the record was acknowledged, or the delivery the handle was issued for is over and a later
+//!   delivery carries its own handle ("A new receipt handle is issued each time the record is
+//!   received", `QueueRecord$ReceiptHandle`) — names a record that does not exist or is not
+//!   available for a visibility timeout update.
+//!
+//! The same two faults are told apart on BOTH record paths — `UpdateQueueRecordsVisibility` on the
+//! queue's own records and `UpdateDeadLetterQueueRecordsVisibility` on its dead-letter ones — and a
+//! sibling entry of the same batch naming a record the queue can act on is still served.
+//!
+//! RULE: a `QueueARN` a handler of that surface cannot address a queue by is refused
+//! `InvalidArgumentException` naming the PARAMETER and the part of the queue ARN grammar the value
+//! broke, with the submitted value WITHHELD from every clause of the member — the clause states
+//! which requirement the identifier broke, and the identifier itself is never reflected back.
+//!
+//! The rows differ along what each rule generalises over: which record path the operation
+//! addresses, how a handle came to name no record (acknowledged, delivery superseded, never
+//! issued), how a value that is no handle is written (a word, an encoded token, a token of the
+//! very form a receive mints), how many entries the batch carries, and which clause of the queue
+//! ARN grammar an identifier breaks, at the member's published length bound and one past it.
+//!
+//! Every case drives the real `awsJson1_1` request path (`POST /` with `X-Amz-Target:
+//! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses, codes
+//! and messages asserted here are the ones a client sees.
+
+use std::cell::RefCell;
+use std::time::SystemTime;
+
+use serde_json::{json, Value};
+use service_com_amazonaws_kinesis_kinesis_20131202::state::RegionalName;
+
+use crate::stream_tags::{error_code, error_message, poll_until, poll_until_active, Emulator, REGION};
+
+/// The `ErrorCode` a batch entry of this surface carries for a fault about the value it held:
+/// "One of ResourceNotFoundException, InvalidArgumentException, ThrottlingException, or
+/// InternalFailureException" (`UpdateQueueRecordsVisibilityErrorEntry$ErrorCode`), and the one of
+/// them that is about that value.
+const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
+
+/// The modelled parameter error a handler refuses a `QueueARN` it cannot use with.
+const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
+
+/// The sentence a handle this queue never ISSUED earns on its DEAD-LETTER record path when the
+/// value is written as no handle of this service at all — spelled out here, rather than borrowed
+/// from the crate, so the case pins the WORDING a client matches on. Entirely fixed text.
+const HANDLE_NOT_VALID: &str = "The receipt handle is not valid.";
+
+/// The sentence the same kind of value earns on the queue's OWN record path. Entirely fixed text
+/// as well.
+const INPUT_HANDLE_INVALID: &str = "The input receipt handle is invalid.";
+
+/// The sentence a value WRITTEN as one of the opaque tokens a receive hands a handle out as earns
+/// on either path: the value quoted back, which is the one variable part of this one.
+fn not_a_valid_handle(value: &str) -> String {
+    format!("The input receipt handle \"{value}\" is not a valid receipt handle.")
+}
+
+/// Whether `value` is written as one of those tokens: non-empty and entirely in the alphabet the
+/// encoding a receive hands a handle out under draws on (ASCII alphanumerics plus `+`, `/`, `=`).
+/// Written out from the encoding rather than taken from the producer under test.
+fn written_as_a_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|at| at.is_ascii_alphanumeric() || matches!(at, '+' | '/' | '='))
+}
+
+/// The whole sentence a value this queue issued no handle under earns, by the rule above:
+/// quoted back where it is written as a token, and otherwise the sentence the addressed record
+/// path words that fault with.
+fn unissued_handle_sentence(value: &str, dead_letter: bool) -> String {
+    if written_as_a_token(value) {
+        return not_a_valid_handle(value);
+    }
+    if dead_letter {
+        HANDLE_NOT_VALID.to_string()
+    } else {
+        INPUT_HANDLE_INVALID.to_string()
+    }
+}
+
+/// The sentence a handle this queue DID issue whose record has left flight earns. Entirely fixed
+/// text as well: the entry reports the handle it carried in its own member.
+const RECORD_NOT_AVAILABLE: &str =
+    "The record does not exist or is not available for visibility timeout update.";
+
+/// The `@length` maximum of `QueueARN` (`smithy_query(query="shape",shape="QueueARN")` -> len
+/// 1..2048, pattern `^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`).
+const MAX_QUEUE_ARN_LENGTH: usize = 2048;
+
+/// How long a receive that expects records waits for one: generous, because the call returns as
+/// soon as a record is visible ("If a record becomes visible sooner, the call returns sooner",
+/// `ReceiveQueueRecords`), so this bounds nothing a passing case waits out.
+const WAIT_FOR_RECORDS: i64 = 10;
+
+/// The visibility timeout every receive below asks for, long enough that no record it serves
+/// becomes visible again while the case runs.
+const IN_FLIGHT_FOR: i64 = 120;
+
+/// One data stream in the on-demand capacity mode queues are supported on ("Queues are supported
+/// only on data streams in on-demand capacity mode", `CreateQueue`), waited for until the service
+/// reports it `ACTIVE`; answers its `StreamARN`.
+async fn on_demand_stream(emulator: &Emulator, case: &str, name: &str) -> String {
+    emulator
+        .ok(
+            case,
+            "CreateStream",
+            &json!({
+                "StreamName": name,
+                "StreamModeDetails": { "StreamMode": "ON_DEMAND" },
+            }),
+        )
+        .await;
+    poll_until_active(emulator, case, name).await;
+    crate::stream_tags::stream_arn(REGION, name)
+}
+
+/// One queue on `stream_arn` with `max_receive_count` deliveries before a record becomes a
+/// dead-letter record, created over the wire and made `ACTIVE` in the STORE rather than waited
+/// for: the instant its create armed the transition for is brought forward, which is what the
+/// clock does for it on its own, so a case never waits that span out. Answers its `QueueARN`.
+async fn active_queue(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+    stream_arn: &str,
+    max_receive_count: i64,
+) -> String {
+    let created = emulator
+        .ok(
+            case,
+            "CreateQueue",
+            &json!({
+                "QueueName": name,
+                "StreamConfigurationList": [{
+                    "StreamARN": stream_arn,
+                    "StartingPosition": { "Type": "TRIM_HORIZON" },
+                }],
+                "QueueAttributes": {
+                    "VisibilityTimeoutSeconds": IN_FLIGHT_FOR,
+                    "DeadLetterConfiguration": {
+                        "TargetType": "BUILT_IN",
+                        "MaxReceiveCount": max_receive_count,
+                    },
+                },
+            }),
+        )
+        .await;
+    let arn = created["QueueDescription"]["QueueARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: a create reports the queue's ARN, got {created}"))
+        .to_string();
+    {
+        let store = emulator.store();
+        let mut held = store.lock();
+        let queue = held
+            .queues
+            .get_mut(&RegionalName::new(REGION, name))
+            .unwrap_or_else(|| panic!("case {case}: the create stored the queue {name}"));
+        queue.active_at = SystemTime::now();
+    }
+    arn
+}
+
+/// Write one record to `stream_arn` under `partition_key`.
+async fn put(emulator: &Emulator, case: &str, stream_arn: &str, partition_key: &str) {
+    emulator
+        .ok(
+            case,
+            "PutRecord",
+            &json!({
+                "StreamARN": stream_arn,
+                "PartitionKey": partition_key,
+                "Data": aws_smithy_types::base64::encode(partition_key),
+            }),
+        )
+        .await;
+}
+
+/// Receive from `operation` on `queue_arn` until the queue has served a handle for each partition
+/// key of `keys`, answering them keyed by that partition key.
+///
+/// A receive "returns the records that are visible at the moment it is served", so a case looks
+/// AGAIN until every record it needs is in hand rather than waiting a span out.
+async fn receive_handles(
+    emulator: &Emulator,
+    case: &str,
+    queue_arn: &str,
+    keys: &[&str],
+) -> Vec<(String, String)> {
+    let held: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
+    poll_until(case, "every record of the stream delivered", || async {
+        let served = emulator
+            .ok(
+                case,
+                "ReceiveQueueRecords",
+                &json!({
+                    "QueueARN": queue_arn,
+                    "Limit": 10,
+                    "WaitTimeSeconds": WAIT_FOR_RECORDS,
+                    "VisibilityTimeoutSeconds": IN_FLIGHT_FOR,
+                }),
+            )
+            .await;
+        remember(case, &held, &served);
+        let held = held.borrow();
+        keys.iter()
+            .all(|key| held.iter().any(|(seen, _)| seen == key))
+    })
+    .await;
+    held.into_inner()
+}
+
+/// Remember the handle each record of `served` was delivered under, keyed by the partition key the
+/// producer wrote it under, replacing an earlier handle of the same record: "A new receipt handle
+/// is issued each time the record is received" (`QueueRecord$ReceiptHandle`).
+fn remember(case: &str, held: &RefCell<Vec<(String, String)>>, served: &Value) {
+    let records = served["QueueRecords"].as_array().cloned().unwrap_or_default();
+    let mut held = held.borrow_mut();
+    for record in records {
+        let key = record["PartitionKey"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let handle = record["ReceiptHandle"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case}: a served record carries a handle, got {record}")
+            })
+            .to_string();
+        held.retain(|(seen, _)| seen != &key);
+        held.push((key, handle));
+    }
+}
+
+/// The handle served for the record written under `key`.
+fn handle_for(case: &str, held: &[(String, String)], key: &str) -> String {
+    held.iter()
+        .find(|(seen, _)| seen == key)
+        .map(|(_, handle)| handle.clone())
+        .unwrap_or_else(|| panic!("case {case}: expected a handle for the record {key:?}"))
+}
+
+/// The receipt handles a reported `Successful` list carries, in the order it reports them.
+fn successful_handles(case: &str, response: &Value) -> Vec<String> {
+    response["Successful"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: a batch answers a Successful list, got {response}"))
+        .iter()
+        .map(|entry| entry["ReceiptHandle"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The reported `Failed` list, each entry as the three facts it reports: the handle it echoes, the
+/// code it carries and the sentence beside it.
+fn failed_entries(case: &str, response: &Value) -> Vec<(String, String, String)> {
+    response["Failed"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: a batch answers a Failed list, got {response}"))
+        .iter()
+        .map(|entry| {
+            (
+                entry["ReceiptHandle"].as_str().unwrap_or_default().to_string(),
+                entry["ErrorCode"].as_str().unwrap_or_default().to_string(),
+                entry["ErrorMessage"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Every value a batch entry can carry that names no record the queue can act on, and the sentence
+/// it earns: the handles this queue ISSUED whose records have left flight, and values it never
+/// issued at all, written every way a value can be written.
+///
+/// `acknowledged` is a handle whose record an acknowledgement consumed and `superseded` one whose
+/// delivery a later delivery of the same record replaced — two different ways a genuine handle
+/// stops naming a record.
+fn unusable_handles(acknowledged: &[String], superseded: &str) -> Vec<(String, String, String)> {
+    let mut rows: Vec<(String, String, String)> = acknowledged
+        .iter()
+        .enumerate()
+        .map(|(position, handle)| {
+            (
+                format!("a handle whose record was acknowledged ({position})"),
+                handle.clone(),
+                RECORD_NOT_AVAILABLE.to_string(),
+            )
+        })
+        .collect();
+    rows.push((
+        "a handle whose delivery a later delivery replaced".to_string(),
+        superseded.to_string(),
+        RECORD_NOT_AVAILABLE.to_string(),
+    ));
+    // Values this queue never issued a handle under, spanning how a value can be WRITTEN: a word,
+    // a complete encoded token (the codec a handle is handed out through is base64), an
+    // unterminated group of the same alphabet, and a token of the very form a receive mints.
+    for (case, value) in [
+        ("a word no receive ever handed out", "handle-this-queue-never-issued".to_string()),
+        ("an encoded token no receive handed out", "Zm9yZ2VkLWJ5LXRoZS1jYWxsZXI=".to_string()),
+        ("an unterminated group of the same alphabet", "Zm9yZ2VkLW9uZQ".to_string()),
+        (
+            "a token of the form a receive hands out",
+            aws_smithy_types::base64::encode("f".repeat(64)),
+        ),
+    ] {
+        rows.push((
+            case.to_string(),
+            value.clone(),
+            unissued_handle_sentence(&value, false),
+        ));
+    }
+    rows
+}
+
+/// RULE (the queue's own record path): `UpdateQueueRecordsVisibility` tells a handle this queue
+/// never issued from one it DID issue whose record has left flight, reporting each in its own fixed
+/// sentence inside a 200 while a sibling entry naming a record still in flight is served.
+#[tokio::test]
+async fn a_visibility_update_tells_an_unissued_handle_from_a_record_that_left_flight() {
+    let emulator = Emulator::new();
+    let case = "the queue's own record path";
+    let stream_arn = on_demand_stream(&emulator, case, "visibility-handle-classes").await;
+    let queue_arn = active_queue(&emulator, case, "handle-classes", &stream_arn, 5).await;
+    for key in ["first", "second", "kept", "redelivered"] {
+        put(&emulator, case, &stream_arn, key).await;
+    }
+    let served = receive_handles(
+        &emulator,
+        case,
+        &queue_arn,
+        &["first", "second", "kept", "redelivered"],
+    )
+    .await;
+    let first = handle_for(case, &served, "first");
+    let second = handle_for(case, &served, "second");
+    let kept = handle_for(case, &served, "kept");
+    let superseded = handle_for(case, &served, "redelivered");
+
+    // Two records leave flight by being ACKNOWLEDGED: "After a record is acknowledged, the queue
+    // does not deliver it again" (`AcknowledgeQueueRecords`).
+    let acknowledged = emulator
+        .ok(
+            case,
+            "AcknowledgeQueueRecords",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &first }, { "ReceiptHandle": &second }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &acknowledged),
+        vec![first.clone(), second.clone()],
+        "case {case:?}: expected both handles acknowledged, got {acknowledged}"
+    );
+
+    // One leaves flight the OTHER way: its delivery is ended and the record delivered again, so
+    // the queue has issued a later handle for it and the earlier one names nothing.
+    emulator
+        .ok(
+            case,
+            "UpdateQueueRecordsVisibility",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &superseded, "VisibilityTimeoutSeconds": 0 }],
+            }),
+        )
+        .await;
+    let redelivered = receive_handles(&emulator, case, &queue_arn, &["redelivered"]).await;
+    let fresh = handle_for(case, &redelivered, "redelivered");
+    assert_ne!(
+        fresh, superseded,
+        "case {case:?}: expected a fresh handle on redelivery, got {fresh:?}"
+    );
+
+    let rows = unusable_handles(&[first.clone(), second.clone()], &superseded);
+    // Each unusable handle alone, then every one of them in ONE batch beside the handle the queue
+    // can act on: the sentence belongs to the entry and not to the batch it travelled in.
+    for (row, handle, expected) in &rows {
+        let case = format!("{case} / {row}");
+        let answered = emulator
+            .ok(
+                &case,
+                "UpdateQueueRecordsVisibility",
+                &json!({
+                    "QueueARN": &queue_arn,
+                    "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }],
+                }),
+            )
+            .await;
+        assert_eq!(
+            successful_handles(&case, &answered),
+            Vec::<String>::new(),
+            "case {case:?}: expected nothing served, got {answered}"
+        );
+        assert_eq!(
+            failed_entries(&case, &answered),
+            vec![(
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                expected.clone(),
+            )],
+            "case {case:?}: expected {expected:?}, got {answered}"
+        );
+    }
+
+    let case = format!("{case} / every unusable handle beside one in flight");
+    let mut entries: Vec<Value> = rows
+        .iter()
+        .map(|(_, handle, _)| json!({ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }))
+        .collect();
+    entries.push(json!({ "ReceiptHandle": &kept, "VisibilityTimeoutSeconds": 0 }));
+    let answered = emulator
+        .ok(
+            &case,
+            "UpdateQueueRecordsVisibility",
+            &json!({ "QueueARN": &queue_arn, "Entries": entries }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(&case, &answered),
+        vec![kept.clone()],
+        "case {case:?}: expected only the handle in flight served, got {answered}"
+    );
+    assert_eq!(
+        failed_entries(&case, &answered),
+        rows.iter()
+            .map(|(_, handle, expected)| (
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                expected.clone(),
+            ))
+            .collect::<Vec<_>>(),
+        "case {case:?}: expected each entry reported with its own sentence, got {answered}"
+    );
+}
+
+/// RULE (the dead-letter record path): `UpdateDeadLetterQueueRecordsVisibility` tells the same two
+/// faults apart in the same words, so the pair of visibility operations cannot word one of them
+/// differently.
+#[tokio::test]
+async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
+    let emulator = Emulator::new();
+    let case = "the dead-letter record path";
+    let stream_arn = on_demand_stream(&emulator, case, "dead-letter-handle-classes").await;
+    // A ceiling of one, so a single delivery takes a record to it: what then puts the record on the
+    // dead-letter path is that delivery being over.
+    let queue_arn = active_queue(&emulator, case, "dead-handle-classes", &stream_arn, 1).await;
+    for key in ["discarded", "held"] {
+        put(&emulator, case, &stream_arn, key).await;
+    }
+    let served = receive_handles(&emulator, case, &queue_arn, &["discarded", "held"]).await;
+    // Both deliveries are ended at once, which is what takes the records onto the dead-letter path.
+    for (_, handle) in &served {
+        emulator
+            .ok(
+                case,
+                "UpdateQueueRecordsVisibility",
+                &json!({
+                    "QueueARN": &queue_arn,
+                    "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }],
+                }),
+            )
+            .await;
+    }
+
+    let dead: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
+    poll_until(case, "both records on the dead-letter path", || async {
+        let answered = emulator
+            .ok(
+                case,
+                "ReceiveDeadLetterQueueRecords",
+                &json!({
+                    "QueueARN": &queue_arn,
+                    "Limit": 10,
+                    "WaitTimeSeconds": WAIT_FOR_RECORDS,
+                    "VisibilityTimeoutSeconds": IN_FLIGHT_FOR,
+                }),
+            )
+            .await;
+        remember(case, &dead, &answered);
+        dead.borrow().len() == 2
+    })
+    .await;
+    let dead = dead.into_inner();
+    let discarded = handle_for(case, &dead, "discarded");
+    let held = handle_for(case, &dead, "held");
+
+    // "Acknowledging a dead-letter record discards it" (`ReceiveDeadLetterQueueRecords`), so that
+    // handle is one this queue issued whose record has left flight.
+    let acknowledged = emulator
+        .ok(
+            case,
+            "AcknowledgeDeadLetterQueueRecords",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &discarded }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &acknowledged),
+        vec![discarded.clone()],
+        "case {case:?}: expected the dead-letter record discarded, got {acknowledged}"
+    );
+
+    // (the row, the entry's handle, the sentence it earns)
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "a dead-letter handle whose record was acknowledged",
+            discarded.clone(),
+            RECORD_NOT_AVAILABLE.to_string(),
+        ),
+        (
+            "a word no receive ever handed out",
+            "handle-this-queue-never-issued".to_string(),
+            HANDLE_NOT_VALID.to_string(),
+        ),
+        (
+            "an encoded token no receive handed out",
+            "Zm9yZ2VkLXR3bw==".to_string(),
+            not_a_valid_handle("Zm9yZ2VkLXR3bw=="),
+        ),
+    ];
+    let mut entries: Vec<Value> = rows
+        .iter()
+        .map(|(_, handle, _)| json!({ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }))
+        .collect();
+    entries.push(json!({ "ReceiptHandle": &held, "VisibilityTimeoutSeconds": 0 }));
+    let answered = emulator
+        .ok(
+            case,
+            "UpdateDeadLetterQueueRecordsVisibility",
+            &json!({ "QueueARN": &queue_arn, "Entries": entries }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &answered),
+        vec![held.clone()],
+        "case {case:?}: expected only the dead-letter record still held to be served, got \
+         {answered}"
+    );
+    assert_eq!(
+        failed_entries(case, &answered),
+        rows.iter()
+            .map(|(_, handle, expected)| (
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                expected.clone(),
+            ))
+            .collect::<Vec<_>>(),
+        "case {case:?}: expected each entry reported with its own sentence, got {answered}"
+    );
+}
+
+/// RULE: every clause of the `QueueARN` grammar a handler of the record surface refuses an
+/// identifier by states the parameter and the requirement the value broke, and the VALUE decides
+/// whether the sentence reproduces the submitted identifier: the clause faulting the queue NAME the
+/// ARN carries reproduces it while that name is within the length a name of this service may be,
+/// and every clause faulting a segment of the ARN's structure — a segment absent, or carrying what
+/// no queue ARN of this service carries — withholds it, as does the name clause over a name past
+/// that length, which is no name to quote back.
+///
+/// The rows sit at the member's published `@length` bound and one past it (where the request
+/// boundary answers the length clause) and span the clauses a shorter identifier breaks.
+#[tokio::test]
+async fn every_queue_arn_clause_states_its_own_form_of_the_refusal() {
+    let emulator = Emulator::new();
+    let case = "the queue ARN grammar";
+    let stream_arn = on_demand_stream(&emulator, case, "queue-arn-clauses").await;
+    let queue_arn = active_queue(&emulator, case, "arn-clauses", &stream_arn, 5).await;
+
+    // An identifier the queue's own ARN continued with a further path segment and padded to
+    // exactly the member's `@length` maximum, and the same value one character past it.
+    let padded = |length: usize| -> String {
+        let prefix = format!("{queue_arn}/");
+        format!("{prefix}{}", "p".repeat(length - prefix.len()))
+    };
+    let account = engine::EMULATOR_ACCOUNT_ID;
+    // (the row, the identifier, the clause it breaks)
+    let rows: Vec<(&str, String, &str)> = vec![
+        (
+            "a queue name padded to the member's own length maximum",
+            padded(MAX_QUEUE_ARN_LENGTH),
+            "queue name contains invalid characters.",
+        ),
+        (
+            "a queue name one character past that maximum",
+            padded(MAX_QUEUE_ARN_LENGTH + 1),
+            "must have length less than or equal to 2048.",
+        ),
+        (
+            "a queue name carrying a separator",
+            format!("{queue_arn}/extra"),
+            "queue name contains invalid characters.",
+        ),
+        (
+            "no queue name at all",
+            format!("arn:aws:kinesis:{REGION}:{account}:queue/"),
+            "missing queue name.",
+        ),
+        (
+            "a resource that is not a queue's",
+            format!("arn:aws:kinesis:{REGION}:{account}:stream/a-stream"),
+            "resource must start with 'queue/'.",
+        ),
+        (
+            "an account that is not an account id",
+            format!("arn:aws:kinesis:{REGION}:00000000000x:queue/0123456789abcdef"),
+            "account ID must be 12 digits.",
+        ),
+    ];
+    for (row, identifier, clause) in rows {
+        let case = format!("{case} / {row}");
+        let (status, response) = emulator
+            .call(
+                "AcknowledgeDeadLetterQueueRecords",
+                &json!({
+                    "QueueARN": &identifier,
+                    "Entries": [{ "ReceiptHandle": "handle-this-queue-never-issued" }],
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the form refusal, got {status} with body {response}"
+        );
+        let code = error_code(&response);
+        assert_eq!(
+            code, INVALID_ARGUMENT_EXCEPTION,
+            "case {case:?}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+        );
+        // The clause faulting the queue NAME reproduces the submitted identifier, except over a
+        // name past the length a name of this service may be — the padded rows — which carries no
+        // name to quote back.
+        let quotes_value = clause == "queue name contains invalid characters."
+            && !row.starts_with("a queue name padded");
+        let expected = if quotes_value {
+            format!("Value {identifier} for parameter QueueARN is invalid. Reason: {clause}")
+        } else {
+            format!("Value for parameter QueueARN is invalid. Reason: {clause}")
+        };
+        let message = error_message(&response);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // The same requirement read the other way: a structural clause reflects no part of the
+        // submitted identifier, whatever its length, and the name clause reproduces the whole of
+        // it.
+        assert_eq!(
+            message.contains(&identifier),
+            quotes_value,
+            "case {case:?}: expected the submitted identifier {}, got {message:?}",
+            if quotes_value { "reproduced" } else { "withheld" }
+        );
+    }
+
+    // The queue the rows addressed badly is untouched: its real ARN still reads ACTIVE, and the
+    // record surface still reports a handle it never issued per entry rather than refusing.
+    let described = emulator
+        .ok(case, "DescribeQueue", &json!({ "QueueARN": &queue_arn }))
+        .await;
+    assert_eq!(
+        described["QueueDescription"]["QueueStatus"].as_str(),
+        Some("ACTIVE"),
+        "case {case:?}: expected the queue untouched, got {described}"
+    );
+    let answered = emulator
+        .ok(
+            case,
+            "AcknowledgeDeadLetterQueueRecords",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": "handle-this-queue-never-issued" }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        failed_entries(case, &answered),
+        vec![(
+            "handle-this-queue-never-issued".to_string(),
+            ENTRY_INVALID_ARGUMENT.to_string(),
+            HANDLE_NOT_VALID.to_string(),
+        )],
+        "case {case:?}: expected the unissued handle reported per entry, got {answered}"
+    );
+}

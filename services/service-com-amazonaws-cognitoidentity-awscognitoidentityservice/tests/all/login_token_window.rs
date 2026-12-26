@@ -280,6 +280,7 @@ impl Emulator {
             pool_id,
             identity_id,
             authenticated_by,
+            &[],
             cognito::state::OIDC_TOKEN_ISSUER,
             issued_at,
             expiration,

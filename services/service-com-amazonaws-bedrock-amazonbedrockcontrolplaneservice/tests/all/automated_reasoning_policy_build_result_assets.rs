@@ -66,6 +66,12 @@ const ASSET_TYPES: &[&str] = &[
 /// (`AutomatedReasoningPolicyBuildResultAssetType$POLICY_SCENARIOS`).
 const SCENARIO_WORKFLOW_TYPE: &str = "GENERATE_POLICY_SCENARIOS";
 
+/// A workflow type whose build runs on the POLICY'S OWN draft definition: the model names it no
+/// content form, and its work is defined over the policy itself rather than over a definition
+/// the request carries, so a build of one publishes the draft it found
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyWorkflowTypeContent")`).
+const DRAFT_BUILT_WORKFLOW_TYPE: &str = "RESOLVE_POLICY_AMBIGUITIES";
+
 /// The `ResourceNotFoundException` message a read of a result asset a build workflow has
 /// published none of is answered with.
 const NO_ASSETS_MESSAGE: &str = "No assets found";
@@ -287,7 +293,9 @@ async fn start(emu: &Emulator, policy_arn: &str, workflow_type: &str, source: Va
 }
 
 /// The `sourceContent` a build of `workflow_type` is started from: the form that type is
-/// documented as being built from, and the bare source for a type the model names no form for
+/// documented as being built from, and the document list every kind of build admits for a type
+/// the model names no form for — `sourceContent` is `@required` and carries the content the
+/// build runs on, so a start of any kind states some
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyWorkflowTypeContent")`).
 fn source_for(workflow_type: &str) -> Value {
     match workflow_type {
@@ -307,6 +315,9 @@ fn source_for(workflow_type: &str) -> Value {
             },
         }),
         "ITERATIVELY_REFINE_POLICY" => json!({
+            // A refinement is built FROM the definition the request carries, beside the
+            // documents that guide it.
+            "policyDefinition": { "version": "1", "types": [], "variables": [], "rules": [] },
             "workflowContent": {
                 "iterativeRefinementContent": {
                     "documents": [document_json(RETURNS_BLOB, "txt", "returns.txt", None)],
@@ -314,7 +325,11 @@ fn source_for(workflow_type: &str) -> Value {
                 },
             },
         }),
-        _ => json!({}),
+        _ => json!({
+            "workflowContent": {
+                "documents": [document_json(RETURNS_BLOB, "txt", "returns.txt", None)],
+            },
+        }),
     }
 }
 
@@ -569,7 +584,7 @@ async fn a_completed_build_publishes_the_assets_it_produced() {
 #[tokio::test]
 async fn the_quality_report_is_read_off_the_definition_the_build_ran_on() {
     let emu = emulator();
-    let (policy_arn, id) = built(&emu, "quality policy", "IMPORT_POLICY", four_rules()).await;
+    let (policy_arn, id) = built(&emu, "quality policy", DRAFT_BUILT_WORKFLOW_TYPE, four_rules()).await;
 
     let read = result_assets(&emu, &policy_arn, &id, "QUALITY_REPORT", None).await;
     let report = asset_of("quality", &read, &policy_arn, &id, "qualityReport");
@@ -692,11 +707,18 @@ async fn the_published_definition_is_the_one_the_build_ran_on() {
             row.draft_rules.clone().map(definition),
         )
         .await;
-        let mut source = json!({});
+        // `sourceContent` is `@required` and carries the content the build runs on, so every
+        // row states some: the document list a build of any kind admits, beside the policy
+        // definition the row's start carries where it carries one.
+        let mut source = json!({
+            "workflowContent": {
+                "documents": [document_json(RETURNS_BLOB, "txt", "returns.txt", None)],
+            },
+        });
         if let Some(rules) = row.source_rules.clone() {
             source["policyDefinition"] = definition(rules);
         }
-        let id = start(&emu, &policy_arn, "IMPORT_POLICY", source).await;
+        let id = start(&emu, &policy_arn, DRAFT_BUILT_WORKFLOW_TYPE, source).await;
         age_build_workflow(&emu, &policy_arn, &id, WHOLE_BUILD);
 
         let read = result_assets(&emu, &policy_arn, &id, "POLICY_DEFINITION", None).await;
@@ -834,7 +856,13 @@ async fn only_a_completed_build_has_published_an_asset() {
             Some(definition(four_rules())),
         )
         .await;
-        let id = start(&emu, &policy_arn, "IMPORT_POLICY", source_for("IMPORT_POLICY")).await;
+        let id = start(
+            &emu,
+            &policy_arn,
+            DRAFT_BUILT_WORKFLOW_TYPE,
+            source_for(DRAFT_BUILT_WORKFLOW_TYPE),
+        )
+        .await;
         hold_in_status(&emu, &policy_arn, &id, status);
 
         for asset_type in ASSET_TYPES {
@@ -858,7 +886,7 @@ async fn only_a_completed_build_has_published_an_asset() {
 
     // The build that DID run publishes its definition, so the rows above were refused for the
     // status they were held in and not because the operation refuses everything.
-    let (built_arn, built_id) = built(&emu, "built policy", "IMPORT_POLICY", four_rules()).await;
+    let (built_arn, built_id) = built(&emu, "built policy", DRAFT_BUILT_WORKFLOW_TYPE, four_rules()).await;
     let read = result_assets(&emu, &built_arn, &built_id, "POLICY_DEFINITION", None).await;
     asset_of("a completed build", &read, &built_arn, &built_id, "policyDefinition");
 }
@@ -866,7 +894,7 @@ async fn only_a_completed_build_has_published_an_asset() {
 #[tokio::test]
 async fn an_asset_is_addressed_by_the_policy_and_the_workflow() {
     let emu = emulator();
-    let (policy_arn, id) = built(&emu, "addressed policy", "IMPORT_POLICY", four_rules()).await;
+    let (policy_arn, id) = built(&emu, "addressed policy", DRAFT_BUILT_WORKFLOW_TYPE, four_rules()).await;
     // A second policy, so one policy's workflow id is put to another policy.
     let other_arn = policy(&emu, "other policy", Some(definition(four_rules()))).await;
     // An ARN of the shape the member's pattern admits that names no policy of this account.
@@ -1003,6 +1031,9 @@ async fn a_source_document_asset_mirrors_the_document_the_start_carried() {
                 "workflowContent": { "generateFidelityReportContent": { "documents": stated } },
             }),
             _ => json!({
+                // A refinement is built FROM the definition the request carries, beside the
+                // documents that guide it.
+                "policyDefinition": definition(four_rules()),
                 "workflowContent": {
                     "iterativeRefinementContent": {
                         "documents": stated,

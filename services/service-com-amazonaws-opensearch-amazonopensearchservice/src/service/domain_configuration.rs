@@ -322,10 +322,12 @@ pub fn apply_server_defaults(domain: &mut Domain) {
 
     // "All domains created after [February 16, 2023] have an off-peak window by
     // default", opening at ten at night of the DOMAIN'S OWN Region, read as a time of the
-    // UTC day ([`off_peak_window::default_window_start_time`]) — the window
+    // UTC day at the instant the domain was created
+    // ([`off_peak_window::default_window_start_time`]) — the window
     // `Domain::next_off_peak_window_start` reads. The start time a request named is left
     // exactly as it came.
-    let default_start = off_peak_window::default_window_start_time(&domain.region);
+    let default_start =
+        off_peak_window::default_window_start_time(&domain.region, domain.created_at);
     let off_peak = container(&mut domain.off_peak_window_options);
     default_to(&mut off_peak.enabled, true);
     let window = container(&mut off_peak.off_peak_window);

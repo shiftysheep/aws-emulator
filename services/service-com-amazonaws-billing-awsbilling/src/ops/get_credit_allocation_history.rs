@@ -385,8 +385,17 @@ fn selected_key_range(start: &WindowBound, end: &WindowBound) -> (String, String
 /// The stored id is the modeled digit string and the filter is a `Long`, so
 /// they are compared as numbers: an id written with leading zeros names the
 /// same credit, and an id too large for the filter's range names none.
+///
+/// The stored id is read through the one reading of a `creditId` this crate has
+/// ([`crate::state::credit_id_number`]) — the same one the credit a request
+/// names is resolved by and the one a credit write's id is admitted by — with
+/// the filter converted to that reading's scale, so a value outside the shape a
+/// credit id has names no credit here either, and a filter no credit id can
+/// denote (a negative one) names none.
 fn is_filtered_credit(stored: &str, filter: i64) -> bool {
-    stored.parse::<i128>().ok() == Some(i128::from(filter))
+    u128::try_from(filter)
+        .ok()
+        .is_some_and(|number| crate::state::credit_id_number(stored) == Some(number))
 }
 
 /// Whether `allocation` is one the request selects: a bill the consolidated

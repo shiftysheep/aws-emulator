@@ -37,6 +37,15 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Escapes the stored strings written into the data portal page this service serves.
 html-escape = "0.2"
+# The Cedar policy language itself: a designation carries a Cedar permit policy, and this
+# parses that caller-supplied text to decide whether it is one (`state::designations`). The
+# language is the requirement, so the real parser is the only faithful reading of it; a
+# hand-written subset would admit text Cedar rejects and reject text it admits. Cedar has no
+# network, filesystem, process or FFI primitive and no loops, recursion or calls, and only
+# parsing is used here, never evaluation. Already in this workspace's lockfile (two other
+# service crates depend on it), so this adds no component `cargo_audit` was not already
+# checking.
+cedar-policy = "4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

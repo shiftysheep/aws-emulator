@@ -61,7 +61,17 @@ mod page_size_bounds;
 /// the call is authorized against. See that module's own docs.
 mod front_door;
 
+/// Which member of an error body this service reports a failure's text in, and the one seam
+/// every answer of every operation passes through to get there. See that module's own docs.
+mod error_detail_member;
+
+/// The FORM the `x-amzn-errortype` header names a failure's error shape in: the bare shape
+/// name, with no namespace in front of it and no service-stack locator behind it. See that
+/// module's own docs.
+mod error_shape_locator;
+
 use ::service_common::validation_message::aws_validation_refusal_withholding_violations_with;
+use error_detail_member::ServedAnswers;
 use front_door::FrontDoorDefinition;
 
 /// The `com-amazonaws-networkmanager-networkmanager` emulated service: the generated [`ServiceDefinition`] plus
@@ -74,14 +84,21 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// wrapped: the authentication layer's verdict about the CALLER, which the front door
     /// ahead of this API states as its own HTTP 401 `UnauthorizedException` ([`front_door`]).
     entry: FrontDoorDefinition<crate::ServiceDefinition<Eng>>,
-    /// The front that answers a page size outside the bound its listing enforces in the
-    /// modelled `ValidationException`, one per listing whose page-size refusal this service
-    /// words itself — see [`page_size_bounds`].
-    page_size_front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// The one seam every answer of every operation of this service passes through: it serves
+    /// the operation the service names for the request — the page-size front of a listing that
+    /// has one ([`page_size_bounds`]), otherwise the generated routing table's own entry — and
+    /// states the two rules this service's answers carry over the one the framework rendered:
+    /// the member a failure's text travels in ([`error_detail_member`]) and the form its error
+    /// shape is named in ([`error_shape_locator`]).
+    served_answers: ServedAnswers,
     /// The answer the same door gives a request that addresses a network scope by a value
     /// that is not an id of one, served INSTEAD of the operation the request named: it has no
     /// scope to authorize the caller against ([`front_door`]).
     unauthorized_target: ::service_common::front_door::UnauthorizedTarget,
+    /// The answer that door gives a request on the one route it binds nothing for, served
+    /// INSTEAD of the operation the model names for it: the door cannot place the request on
+    /// an action to authorize at all, so no resource is resolved for it ([`front_door`]).
+    unauthorizable_request: front_door::UnauthorizableRequest,
 }
 
 /// One [`page_size_bounds::PageSizeBounds`] per operation named, keyed by the operation's own
@@ -104,11 +121,14 @@ macro_rules! page_size_front {
     }};
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         Self {
             entry: FrontDoorDefinition::new(crate::ServiceDefinition::new(engine)),
             // The listings whose page size this service reads other than as the model's own
@@ -119,12 +139,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             // Every other listing — the rest of the SSE-connect slice included — keeps the
             // constraint walk's own clause over the modelled range, which `override_refusal`
             // below already words as AWS words it.
-            page_size_front: page_size_front![
+            served_answers: ServedAnswers::new(page_size_front![
                 crate::ops::list_sse_connects::ListSseConnects<Eng>,
                 crate::ops::list_network_scopes::ListNetworkScopes<Eng>,
                 crate::ops::list_network_scope_principals::ListNetworkScopePrincipals<Eng>,
-            ],
+            ]),
             unauthorized_target: ::service_common::front_door::UnauthorizedTarget,
+            unauthorizable_request: ::service_common::front_door::UnauthorizableRequest,
         }
     }
 }
@@ -155,22 +176,36 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // addresses before it dispatches anything, and a value that is not an id of a scope
         // leaves it nothing to authorize the call against, so it is refused there rather than
         // answered about the resource ([`front_door`]). It is read first, because authorizing
-        // the call comes before reading what the call says.
+        // the call comes before reading what the call says — and ahead of the stage below,
+        // because a path that addresses no resource of the kind it names is refused whatever
+        // route carries it.
         if front_door::names_no_network_scope(req.uri()) {
             return Some(&self.unauthorized_target);
         }
 
-        // A listing whose page size this service reads other than as the model's own bound on
-        // the member is served through its `PageSizeBounds` front, so the surface serving it
-        // either refuses the page size in the modelled `ValidationException` — with the
-        // `Reason` and `Fields` a client reads it through, which the framework's refusal body
-        // cannot carry — or reads a value naming no page at all as no page size. Every other
-        // request, and every request the front finds nothing to answer, resolves through the
-        // generated routing table unchanged.
+        // The stage behind it: WHICH action the door would authorize. It derives that from the
+        // request line, and the one route this endpoint binds nothing for names no action at
+        // all, so a request on it is refused there — before the operation the model names for
+        // it is dispatched, so nothing about the resource the path addresses is read
+        // ([`front_door`]).
+        if front_door::names_no_authorizable_operation(req.method(), req.uri()) {
+            return Some(&self.unauthorizable_request);
+        }
+
+        // Every operation is served through the one seam that states the two rules this
+        // service's answers carry over the one the framework rendered — the member a failure's
+        // text travels in ([`error_detail_member`]) and the form its error shape is named in
+        // ([`error_shape_locator`]) — which is also where a listing whose page size this service
+        // reads other than as the model's own bound on the member is served through its
+        // `PageSizeBounds` front. Both delegate to the operation the generated routing table
+        // names, so what a request is answered with — a success, a modelled error, a refusal the
+        // walk raised — is still the framework's own.
+        //
+        // A request whose routing key names no modelled operation is left alone, so the
+        // framework renders its own routing failure.
         let routing_key = self.entry.protocol().routing_key(req).ok()?;
-        self.page_size_front
-            .get(routing_key)
-            .map(::std::convert::AsRef::as_ref)
+        self.entry.routing_table().get(routing_key)?;
+        Some(&self.served_answers)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

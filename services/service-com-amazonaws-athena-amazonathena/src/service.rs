@@ -47,6 +47,11 @@
 //! the body the framework renders from them — the seam that sees a whole rendered response,
 //! which is the only one that can.
 //!
+//! `override_operation` carries one more layer, which has to run BEFORE that one: a request
+//! whose body holds a value no modelled member it is bound to can be READ from never became an
+//! input at all, so it is refused in the wire protocol's own class rather than as a constraint
+//! violation ([`unreadable_values`]).
+//!
 //! ## Naming the request a response answers
 //!
 //! Every response this service sends names the request it answered, in the response header
@@ -123,6 +128,12 @@ pub(crate) mod rpc_wire_form;
 /// unreachable once.
 pub(crate) mod rpc_wire;
 
+/// How a request carrying a value the modelled member it is bound to cannot be READ from is
+/// refused — the layer in front of every operation. See the module docs of that file: the
+/// deserialization layer and the constraint layer are different error classes on the wire, and
+/// the framework renders both as one.
+pub(crate) mod unreadable_values;
+
 use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdReportingOperation,
 };
@@ -164,13 +175,18 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// endpoint. Claimed through [`Service::override_operation`], which hands it the requests
     /// it claims (see [`session_connection`]).
     session_connection: session_connection::SessionConnectionRoute<Eng>,
+    /// Answers a request whose body carries a value no modelled member it is bound to can be
+    /// read from ([`unreadable_values`]), composed inside the same request-id report every
+    /// other answer of this service passes through. Held, not built per request, for the
+    /// reason [`Self::refusal_body`] is.
+    unreadable_values: RequestIdReportingOperation<unreadable_values::UnreadableValues>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             // The AUDIT leg sits INNERMOST, so the routing table every layer above resolves
             // an operation from — the RPC wire form, the request-id envelope, and the
@@ -199,6 +215,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             ),
             notebook_editor: notebook_editor::NotebookEditorRoute::new(Arc::clone(&engine)),
             session_connection: session_connection::SessionConnectionRoute::new(engine),
+            unreadable_values: RequestIdReportingOperation::header(
+                unreadable_values::UnreadableValues,
+            ),
         }
     }
 }
@@ -253,6 +272,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // applies the same refusal-body restatement afterwards, so a refusal it renders
         // itself is answered in this service's own body. Resolved ahead of the table-wide
         // wrapper below, which would otherwise claim it.
+        // A value the modelled member it is bound to cannot be READ from is refused FIRST, in
+        // the wire protocol's own class rather than as a constraint violation: deserialization
+        // precedes validation, so a request whose body never became an input reaches neither
+        // the constraint walk nor a handler (see [`unreadable_values`]).
+        if unreadable_values::refuses(self.definition(), req) {
+            return Some(&self.unreadable_values);
+        }
+
         if quoted_values::claims(self.definition(), req) {
             return Some(&self.quoted_values);
         }

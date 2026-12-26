@@ -371,6 +371,18 @@ pub struct ShellSession {
     /// How many `sh -c` programs are running inside one another right now, counted beside
     /// the captures above as the DEPTH this module's own recursion is bounded by.
     nested_programs: usize,
+    /// How many commands naming a utility by its full PATH are being dispatched inside one
+    /// another right now ([`Self::performed_standard_path_program`]).
+    ///
+    /// Counted on its OWN rather than with the nested programs above, because a path is not a
+    /// program running inside another: it is this module dispatching one command a second
+    /// time, under the name the path carries. It is still a level of this module's own
+    /// recursion, and so is held to the same depth those are
+    /// ([`Bounds::substitution_depth`]), because a utility reached that way may dispatch a
+    /// command again — `command` names one it was given, and the operand it is given may name
+    /// this same utility by a path — and nothing a single command line carries is otherwise
+    /// charged for that.
+    path_dispatches: usize,
     /// The files this session's own tree holds, keyed by the path a redirection named — the
     /// tree of a session that was given no machine's.
     files: BTreeMap<String, String>,
@@ -430,8 +442,11 @@ pub struct ShellSession {
     /// What the stage BEFORE the command being performed wrote, which is that command's
     /// standard input — `None` for a command that is not reading one stage of a pipeline.
     /// Held by [`ShellSession::run_pipeline`] for the one command it belongs to, and taken by
-    /// the first command that reads it, the way a stream is consumed by whoever reads it.
-    piped_input: Option<String>,
+    /// the first command that reads it, the way a stream is consumed by whoever reads it. It is
+    /// the BYTES that stage wrote, because a pipe carries bytes: a stage digesting a payload an
+    /// earlier one computed digests exactly what was written, and a command reading its input as
+    /// TEXT reads the text those bytes spell.
+    piped_input: Option<Vec<u8>>,
     /// How long this session's `sleep` commands have stated the program took.
     slept: ::std::time::Duration,
     /// How many commands of this session's program only WAITED ([`Self::run_sleep`]), which
@@ -591,6 +606,20 @@ struct LoopControl {
     goes_on: bool,
     /// How many enclosing loops this leaves — "the n-th enclosing loop", at least one.
     levels: usize,
+}
+
+/// What the ENVIRONMENT answered for one invocation of a program of its own
+/// ([`ShellSession::performed_environment_program`]): the two streams of a program that writes
+/// LINES, the status and the PAYLOAD of one whose output is the bytes it computed, or nothing at
+/// all for a name the environment provides no program for.
+#[derive(Debug)]
+enum Answered {
+    /// The environment provides no program of that name, so nothing ran at all.
+    Nothing,
+    /// What a program whose output is lines of text answered ([`ProgramStreams`]).
+    Lines(ProgramStreams),
+    /// What a program whose output is a payload answered ([`ProgramByteStreams`]).
+    Bytes(ProgramByteStreams),
 }
 
 /// The FILES of the tree this session works over, handed to the ENVIRONMENT's programs
@@ -775,6 +804,7 @@ impl ShellSession {
             last_substitution_status: None,
             substitutions_left: config.bounds.substitutions,
             nested_programs: 0,
+            path_dispatches: 0,
             files: BTreeMap::new(),
             made_directories: ::std::collections::BTreeSet::new(),
             working_tree: false,
@@ -987,7 +1017,7 @@ impl ShellSession {
     /// reads next, and a command whose own input is redirected reads that file instead.
     #[must_use]
     pub fn with_standard_input(mut self, text: String) -> Self {
-        self.piped_input = Some(text);
+        self.piped_input = Some(text.into_bytes());
         self
     }
 
@@ -1068,10 +1098,21 @@ impl ShellSession {
         }
     }
 
+    /// The DIRECTORIES the tree this session works over holds, in path order — the other half
+    /// of [`Self::tree_files`]: a caller that keeps a machine's filesystem between runs keeps
+    /// these too, so the directories one run MADE are there for the next one to resolve a path
+    /// under. Empty for a session that works over a bare set of paths rather than a volume.
+    #[must_use]
+    pub fn tree_directories(&self) -> Vec<&str> {
+        match &self.volume {
+            Some(volume) => volume.stored_directories().collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// How many bytes the files above come to, as one of them accounts for its path and its
     /// contents — what a program of the tree's owner reports as the storage IN USE
-    /// ([`ProgramFiles::stored_byte_count`]).
-    #[must_use]
+    /// ([`ProgramFiles::stored_byte_count`]).    #[must_use]
     pub fn tree_stored_bytes(&self) -> usize {
         self.tree_files()
             .iter()
@@ -1536,7 +1577,7 @@ impl ShellSession {
         let mut failed: Option<i32> = None;
         let last = pipeline.seq.len().saturating_sub(1);
         // What the stage before the one being performed wrote.
-        let mut upstream: Option<String> = None;
+        let mut upstream: Option<Vec<u8>> = None;
         for (index, command) in pipeline.seq.iter().enumerate() {
             // Every stage but the last writes to the stage after it, which is what collects
             // its output here instead of the session.
@@ -1570,7 +1611,7 @@ impl ShellSession {
                     self.negated_pipeline = false;
                     return self.config.statuses.failure;
                 }
-                upstream = Some(captured.text);
+                upstream = Some(captured.held);
             }
             if self.exit_status.is_some() {
                 break;
@@ -1832,7 +1873,7 @@ impl ShellSession {
         let status = self.run_compound(compound);
         self.errors_into_capture = held_errors;
         let captured = self.captures.pop().unwrap_or_default();
-        if captured.overflowed || !self.write_path(&path, &captured.text, append) {
+        if captured.overflowed || !self.write_path_bytes(&path, &captured.held, append) {
             self.redirect_failed = true;
             self.cannot_create(&path);
         }
@@ -2723,7 +2764,7 @@ impl ShellSession {
             // a shell opens it before it resolves the command at all: a command this session
             // has no utility for leaves that file behind, empty.
             let captured = self.captures.pop().unwrap_or_default();
-            if captured.overflowed || !self.write_path(&path, &captured.text, append) {
+            if captured.overflowed || !self.write_path_bytes(&path, &captured.held, append) {
                 self.redirect_failed = true;
                 self.cannot_create(&path);
             }
@@ -2921,10 +2962,23 @@ impl ShellSession {
         // Only a name this session really provides a program for: a path whose name nothing
         // provides is a command of its own, reported as the path it was written with.
         self.resolved_command(program)?;
+        // Dispatching the name a path carries is a level of this module's own recursion, so it
+        // is CHARGED here and held to the depth every other level of it is
+        // ([`Bounds::substitution_depth`]): the utility of that name may dispatch a command of
+        // its own whose operand is a path again, and a command line carries as many words as
+        // its bytes allow. Past the depth the command is answered as one that could not run,
+        // the same answer a program nested past that depth is given — not as a command nothing
+        // resolved, because the utility the path names IS provided here.
+        if self.path_dispatches >= self.config.bounds.substitution_depth {
+            return Some(self.config.statuses.could_not_run);
+        }
+        self.path_dispatches = self.path_dispatches.saturating_add(1);
         // The FUNCTIONS the program defined are not installed in a directory, so a path names
         // the utility of that name rather than a function spelled the same
         // ([`Self::run_named_command`]).
-        Some(self.run_named_command(program, arguments, redirections))
+        let status = self.run_named_command(program, arguments, redirections);
+        self.path_dispatches = self.path_dispatches.saturating_sub(1);
+        Some(status)
     }
 
     /// Perform the PROGRAM the tree this session works over holds for the command `name`, as
@@ -3184,7 +3238,14 @@ impl ShellSession {
                 error_stream_file: error_stream_file.as_deref(),
             };
             let mut files = SessionFiles { session: self };
-            programs.run_invocation(&invocation, &mut files)
+            // ONE ask, answered in whichever form the program's output takes
+            // ([`EnvironmentPrograms::performed_invocation`]): a program whose output is the
+            // BYTES it computed answers a payload, and every other program the lines it wrote.
+            match programs.performed_invocation(&invocation, &mut files) {
+                Some(ProgramAnswer::Bytes(streams)) => Answered::Bytes(streams),
+                Some(ProgramAnswer::Lines(streams)) => Answered::Lines(streams),
+                None => Answered::Nothing,
+            }
         };
         // Whether the program this environment performed RUNS ON rather than returning
         // ([`EnvironmentPrograms::runs_on`]), and whether what it wrote ends with a line
@@ -3193,13 +3254,35 @@ impl ShellSession {
         let runs_on = programs.runs_on(name, arguments);
         let trailing_newline = programs.writes_trailing_newline(name, arguments);
         self.variables = environment;
-        let outcome = answered?;
+        // What the command reports, and — for a program whose output is a PAYLOAD rather than
+        // lines — the bytes it wrote, which are written as bytes below.
+        let (outcome, payload) = match answered {
+            // The environment provides no program of that name, so nothing ran.
+            Answered::Nothing => return None,
+            Answered::Lines(streams) => (streams, None),
+            Answered::Bytes(streams) => (
+                ProgramStreams {
+                    status: streams.status,
+                    output: Vec::new(),
+                    errors: streams.errors,
+                },
+                Some(streams.output),
+            ),
+        };
         // A program of the environment RAN, so the status it exited with is its own answer
         // ([`Self::ran_a_program`]).
         self.ran_a_program = true;
         // The program performed the invocation, so the stream it was handed is consumed: a
         // stream is read by whoever reads it, and nothing after this command reads it twice.
         let _ = self.standard_input(redirections);
+        // A program whose output is a PAYLOAD writes it as the bytes it wrote
+        // ([`Self::write_stdout_bytes`]), with nothing added to it and nothing of it read as a
+        // line.
+        if let Some(written) = &payload {
+            if !written.is_empty() && !self.write_stdout_bytes(written, redirections) {
+                return Some(self.config.statuses.failure);
+            }
+        }
         // The LAST piece of what a program writing BYTES wrote ends where the payload ends:
         // nothing is added after it, so the command written after it continues on the same
         // line, which is what a transfer onto standard output leaves behind.
@@ -3239,7 +3322,12 @@ impl ShellSession {
         }
         match redirections.input.as_deref() {
             Some(path) => self.read_path(path),
-            None => self.piped_input.clone(),
+            // A program of the environment is handed its standard input as TEXT, so what the
+            // stage before it wrote crosses as the text those bytes spell.
+            None => self
+                .piped_input
+                .as_ref()
+                .map(|held| String::from_utf8_lossy(held).into_owned()),
         }
     }
 
@@ -3483,7 +3571,11 @@ impl ShellSession {
     /// The name it RUNS may be this utility again (`command command …`), so the invocation is
     /// resolved ITERATIVELY: every leading occurrence of this utility's own name is stripped
     /// here, with its options, before the command is dispatched once. One invocation therefore
-    /// costs one dispatch whatever the program wrote, and no depth of this utility recurses.
+    /// costs one dispatch whatever the program wrote, and no depth of this utility's own name
+    /// recurses. The same utility named by a PATH (`/bin/command`) is a command of that path,
+    /// dispatched through the path the shell's command search resolves it by, and the depth
+    /// such a dispatch may reach is bounded where it is charged
+    /// ([`Self::performed_standard_path_program`]).
     fn run_command_builtin(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
         let mut arguments: Vec<String> = arguments.to_vec();
         let mut describe = false;
@@ -3755,7 +3847,14 @@ impl ShellSession {
         if capture.overflowed {
             return None;
         }
-        Some(capture.text.trim_end_matches('\n').to_string())
+        // The value of a substitution is a WORD, which is text: the bytes the commands inside it
+        // wrote are the text they spell, with the line breaks at its end removed as a shell
+        // removes them.
+        Some(
+            String::from_utf8_lossy(&capture.held)
+                .trim_end_matches('\n')
+                .to_string(),
+        )
     }
 
     /// The value of an ARITHMETIC expansion (`$((…))`): the number its expression comes to

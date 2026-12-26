@@ -190,6 +190,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record deleted in between is the missing resource it has become.
         let written =
             crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                // A record whose `RoutingMode` evaluates ROUTING RULES routes to REST APIs
+                // alone, so no api of another protocol may be associated with it through either
+                // of its kinds of statement (`crate::state::custom_domain_api_protocol`): the
+                // mapping is refused rather than stored, the same way a routing rule naming such
+                // an api is.
+                if crate::state::uses_routing_rules(home.routing_mode().as_deref())
+                    && !crate::state::is_rest_protocol(&api.protocol_type)
+                {
+                    return Err(bad_request(
+                        crate::state::ROUTING_RULES_DOMAIN_API_PROTOCOL,
+                    ));
+                }
+
                 // One base path of one domain name resolves to exactly one api stage, so a
                 // second mapping for a base path the domain name already maps would make
                 // routing on it ambiguous: that is a conflict "with the current state of a

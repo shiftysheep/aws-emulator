@@ -855,6 +855,9 @@ pub fn seed_pull_through_cache_rule(
             upstream_role_arn: None,
             upstream_repository_prefix: Some("ROOT".to_string()),
             upstream_registry: upstream_registry.map(ToString::to_string),
+            // The instant an update last changed the record: nothing has updated a seeded
+            // rule, so it carries none, as a created rule does
+            // (`src/ops/create_pull_through_cache_rule.rs`).
             updated_at: None,
         },
     );

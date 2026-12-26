@@ -241,11 +241,12 @@ pub(crate) fn assert_summary_matches_record(
                 arm.is_object(),
                 "case {case}: a DNS-validated domain names the DNS arm, got {summary}"
             );
+            assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
             assert!(
                 arm["ResourceRecord"].is_null(),
-                "case {case}: the requested configuration publishes no record, got {summary}"
+                "case {case}: the requested configuration names the method and carries none of \
+                 the CNAME ACM minted for it, got {summary}"
             );
-            assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
             if in_effect {
                 assert_eq!(
                     &active["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
@@ -260,9 +261,8 @@ pub(crate) fn assert_summary_matches_record(
         // certificate's detail to report, on `DomainValidationOptions[*].ValidationDomain`.
         "EMAIL" => {
             let email = &challenge["EmailValidationChallenge"];
-            assert_eq!(
-                reported_mailboxes(&email["ValidationEmails"]),
-                Vec::<String>::new(),
+            assert!(
+                email["ValidationEmails"].is_null(),
                 "case {case}: the requested configuration names no mailbox ACM wrote to, got \
                  {summary}"
             );

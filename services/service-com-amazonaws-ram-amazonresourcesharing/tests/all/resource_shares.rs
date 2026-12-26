@@ -86,13 +86,13 @@ fn share_cases() -> Vec<ShareCase> {
             configuration: default_configuration(),
             associations: vec![("RESOURCE", LOCAL_RESOURCE, false)],
         },
-        // Two resources — one of them owned elsewhere — two principals, external
-        // principals refused, and two tags.
+        // Two resources of this account, two principals — one of them elsewhere —
+        // external principals refused, and two tags.
         ShareCase {
             name: "share-mixed",
             request: json!({
                 "name": "share-mixed",
-                "resourceArns": [LOCAL_RESOURCE, FOREIGN_RESOURCE],
+                "resourceArns": [LOCAL_RESOURCE, LOCAL_RESOURCE_TWO],
                 "principals": ["444455556666", ACCOUNT],
                 "allowExternalPrincipals": false,
                 "tags": [
@@ -108,7 +108,7 @@ fn share_cases() -> Vec<ShareCase> {
             configuration: default_configuration(),
             associations: vec![
                 ("RESOURCE", LOCAL_RESOURCE, false),
-                ("RESOURCE", FOREIGN_RESOURCE, true),
+                ("RESOURCE", LOCAL_RESOURCE_TWO, false),
                 ("PRINCIPAL", "444455556666", true),
                 ("PRINCIPAL", ACCOUNT, false),
             ],

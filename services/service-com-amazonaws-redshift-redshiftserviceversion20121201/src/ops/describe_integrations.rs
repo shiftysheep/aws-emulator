@@ -173,6 +173,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The read a client waits an integration out on: the one this request
+        // NAMES, if it is still being established, is reported from the state it
+        // comes up in. A delete, which is not a bring-up, is NOT waited for — the
+        // record stays readable in `deleting` while it drains (see
+        // [`st::await_provisioned`]).
+        st::await_provisioned(
+            &*self.engine,
+            &state,
+            st::Provisioning::Integration,
+            input.integration_arn.as_deref(),
+        )
+        .await;
+
         let mut store = state.lock();
         // The only write a read makes: the `creating` / `modifying` ->
         // `active` transitions, and the removal of an integration a delete

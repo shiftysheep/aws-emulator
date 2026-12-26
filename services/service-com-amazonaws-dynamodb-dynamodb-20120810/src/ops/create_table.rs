@@ -508,67 +508,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
-        let mut store = state.lock();
-        store.apply_due_transitions(now);
-        // "You tried to create a table that already exists" (the `ResourceInUseException`
-        // doc): a name this region already holds a table under is refused, and WHICH
-        // sentence the refusal states follows the state that table is in — a table whose
-        // creation (or deletion) the clock has not settled yet is a resource still in
-        // use, which is what every other control-plane refusal of a transitioning table
-        // says, while a settled table is simply already there.
-        if store.contains_table(&region, &name) {
-            let transitioning = store
-                .table(&region, &name)
-                .ok()
-                .and_then(|table| match table.status(now) {
-                    crate::state::TableStatus::Creating => Some("created"),
-                    crate::state::TableStatus::Deleting => Some("deleted"),
-                    _ => None,
-                });
-            let message = match transitioning {
-                Some(verb) => format!(
-                    "Attempt to change a resource which is still in use: Table is being \
-                     {verb}: {name}"
-                ),
-                None => format!("Table already exists: {name}"),
-            };
-            return Err(CreateTableErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-        // "There is a soft account quota of 2,500 tables" (the
-        // `LimitExceededException` doc), which AWS applies per account and region: past
-        // it the modelled error is the answer, rather than letting the store grow
-        // without any limit at all.
-        if store.table_count_in(&region) >= crate::state::MAX_TABLES {
-            return Err(CreateTableErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "Subscriber limit exceeded: this account already holds the maximum of {} \
-                         tables in {region}",
-                        crate::state::MAX_TABLES
-                    )),
-                },
-            )
-            .into());
-        }
-        // The region comes from the request's own (unauthenticated) credential scope,
-        // so the per-region quota above bounds the store only together with a cap on
-        // how many regions it keeps tables for.
-        if store.region_bucket_exhausted(&region) {
-            return Err(CreateTableErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "Subscriber limit exceeded: this emulator holds tables for at most {} \
-                         regions, and {region} is not one of them",
-                        crate::state::MAX_REGIONS
-                    )),
-                },
-            )
-            .into());
+        // WHETHER this region can take a table of this name, taken under the store's guard and
+        // then RELEASED: the stream registration and the SSE key resolution below reach into
+        // other services' stores, and no call of this handler holds two at once
+        // ([`table_vacancy`] says what is re-checked once this one is re-acquired).
+        {
+            let mut store = state.lock();
+            store.apply_due_transitions(now);
+            table_vacancy(&store, &region, &name, now)?;
         }
 
         let active_at = now + crate::state::STATUS_TRANSITION;
@@ -577,7 +524,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its records are that service's resources; this table keeps only the latest
         // stream's identity, which the description below reports. Registration
         // happens after every refusal above, so a create that fails registers
-        // nothing.
+        // nothing, and with THIS service's store released, so the two stores are never
+        // held at once.
         let stream = match stream_view_type.as_deref() {
             Some(view_type) => Some(
                 crate::state::register_table_stream(
@@ -595,9 +543,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The table's server-side encryption: a specification that enables it names a KMS
         // key — or asks for the default DynamoDB one — and KMS is what resolves that
         // identifier to the key ARN every later description reports
-        // ([`crate::state::resolve_sse_key`]). Resolved after every refusal above, so a
-        // create that fails associates no key, and in force from the instant the table is
-        // created, which is the instant this call is made.
+        // ([`crate::state::resolve_sse_key`]). Resolved after every refusal above and with
+        // this service's store released, so a create that fails associates no key, nothing
+        // holds the KMS store and this one together, and the key is in force from the instant
+        // the table is created, which is the instant this call is made.
         let encryption = crate::state::requested_encryption(
             &*self.engine,
             &region,
@@ -606,6 +555,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(sse_unresolved)?;
+
+        // The store again, for the insert alone: the refusals are re-taken because this
+        // handler released the guard to make the two calls above, so another create may have
+        // taken the name in between.
+        let mut store = state.lock();
+        store.apply_due_transitions(now);
+        table_vacancy(&store, &region, &name, now)?;
         let table = crate::state::mint_table(crate::state::MintedTable {
             region: region.clone(),
             name: name.clone(),
@@ -677,6 +633,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             table_description: Some(description),
         })
     }
+}
+
+/// Whether `region` can take a table called `name` at `now`, which is every refusal a create
+/// is answered with before anything is registered for it.
+///
+/// It is asked TWICE, because the handler releases this service's store between the two: the
+/// stream registration and the SSE key resolution reach into the DynamoDB Streams and KMS
+/// stores, and no call holds two service stores at once ([`crate::state::encryption_grant`]
+/// states the same discipline for the grant this create settles afterwards). So the answer is
+/// taken once before those calls — a create that is refused registers nothing — and again once
+/// the store is re-acquired for the insert, where another create may have taken the name in
+/// between.
+fn table_vacancy(
+    store: &crate::state::ComAmazonawsDynamodbDynamodb20120810State,
+    region: &str,
+    name: &str,
+    now: ::std::time::SystemTime,
+) -> Result<(), CreateTableError> {
+    // "You tried to create a table that already exists" (the `ResourceInUseException`
+    // doc): a name this region already holds a table under is refused, and WHICH
+    // sentence the refusal states follows the state that table is in — a table whose
+    // creation (or deletion) the clock has not settled yet is a resource still in
+    // use, which is what every other control-plane refusal of a transitioning table
+    // says, while a settled table is simply already there.
+    if store.contains_table(region, name) {
+        let transitioning = store
+            .table(region, name)
+            .ok()
+            .and_then(|table| match table.status(now) {
+                crate::state::TableStatus::Creating => Some("created"),
+                crate::state::TableStatus::Deleting => Some("deleted"),
+                _ => None,
+            });
+        let message = match transitioning {
+            Some(verb) => format!(
+                "Attempt to change a resource which is still in use: Table is being {verb}: {name}"
+            ),
+            None => format!("Table already exists: {name}"),
+        };
+        return Err(CreateTableErrorModeled::ResourceInUseException(
+            ResourceInUseException {
+                message: Some(message),
+            },
+        )
+        .into());
+    }
+    // "There is a soft account quota of 2,500 tables" (the
+    // `LimitExceededException` doc), which AWS applies per account and region: past
+    // it the modelled error is the answer, rather than letting the store grow
+    // without any limit at all.
+    if store.table_count_in(region) >= crate::state::MAX_TABLES {
+        return Err(CreateTableErrorModeled::LimitExceededException(
+            LimitExceededException {
+                message: Some(format!(
+                    "Subscriber limit exceeded: this account already holds the maximum of {} \
+                     tables in {region}",
+                    crate::state::MAX_TABLES
+                )),
+            },
+        )
+        .into());
+    }
+    // The region comes from the request's own (unauthenticated) credential scope,
+    // so the per-region quota above bounds the store only together with a cap on
+    // how many regions it keeps tables for.
+    if store.region_bucket_exhausted(region) {
+        return Err(CreateTableErrorModeled::LimitExceededException(
+            LimitExceededException {
+                message: Some(format!(
+                    "Subscriber limit exceeded: this emulator holds tables for at most {} \
+                     regions, and {region} is not one of them",
+                    crate::state::MAX_REGIONS
+                )),
+            },
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The modelled refusal for a create whose `SSESpecification` could not be served: a key
@@ -1521,10 +1555,11 @@ pub(crate) fn validated_indexes(
             // Defined WITH the table, so there is no table data to read and the member
             // "does not appear in the DescribeTable output" (the `Backfilling` doc).
             backfill: crate::state::IndexBackfill::WithTable,
-            // The index comes into being with the table, so its credit is what has accrued
-            // since ([`crate::state::CapacityBudget::accrued_since`]).
-            read_budget: crate::state::CapacityBudget::accrued_since(now),
-            write_budget: crate::state::CapacityBudget::accrued_since(now),
+            // The index has consumed none of the capacity it is provisioned for, so the whole
+            // burst window of it stands behind its first request
+            // ([`crate::state::CapacityBudget::new`]).
+            read_budget: crate::state::CapacityBudget::new(now),
+            write_budget: crate::state::CapacityBudget::new(now),
         });
     }
     Ok(indexes)

@@ -410,11 +410,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::KEY_USAGE_ENCRYPT_DECRYPT.to_string()
             }
             None => {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "KeyUsage is required for KeySpec {key_spec}; it is optional only for a \
-                     symmetric encryption KMS key. Specify one of {}.",
-                    profile.supported_usages().join(", ")
-                )));
+                // How KMS words this refusal: one FIXED sentence naming neither the spec
+                // the request gave nor the usages that spec accepts — a caller learns
+                // those from the key spec reference, not from the refusal.
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::KEY_USAGE_REQUIRED_MESSAGE,
+                ));
             }
         };
         if !profile.supports(&key_usage) {

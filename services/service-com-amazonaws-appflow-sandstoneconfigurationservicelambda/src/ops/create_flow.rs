@@ -305,18 +305,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ("If you specify input parameters that differ from your first request, an
         // error occurs"). The whole definition is compared, not just the name, so a
         // retry that would have stored something else is refused instead of being
-        // answered 200 with a definition nobody persisted.
+        // answered 200 with a definition nobody persisted — and the refusal is the
+        // CONFLICT with the idempotency record AppFlow kept for the token
+        // ([`crate::state::idempotency_record_does_not_match_request`]), not a complaint
+        // about the request's own syntax.
         if let Some(flow) = input
             .client_token
             .as_deref()
             .and_then(|token| store.flow_for_client_token(token))
         {
             if flow.definition_descriptor().ok_or_else(unrenderable)? != requested_definition {
-                return Err(CreateFlowErrorModeled::ValidationException(ValidationException {
-                    message: Some(format!(
-                        "clientToken was already used to create the flow {} with a different definition",
-                        flow.flow_name
-                    )),
+                return Err(CreateFlowErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::idempotency_record_does_not_match_request()),
                 })
                 .into());
             }

@@ -41,6 +41,11 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! A sixth seam, `override_protocol`, is the one this service also takes: every timestamp
+//! member of this model targets one shape that declares `@timestampFormat("date-time")`, so
+//! each instant it reports is an RFC 3339 string rather than the protocol's default
+//! epoch-seconds number.
 
 /// The order this service lists an enumerated type's value set in when it refuses a
 /// value outside that type — the one thing it restates about a boundary refusal.
@@ -58,15 +63,22 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// This service's wire protocol, built ONCE here because
+    /// [`Service::override_protocol`] hands back a borrow of it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            // Every instant this service reports carries the fraction the stored record
+            // holds, at the resolution it was taken at: the canonical RFC 3339 rendering,
+            // which neither pads nor truncates what the clock measured.
+            protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
 }
@@ -151,5 +163,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // Every timestamp member of this model targets `DateTime`, which declares
+        // `@timestampFormat("date-time")` (`smithy_query(query="shape", shape="DateTime")`):
+        // a web function's `createdAt` and `updatedAt`, a revision's `createdAt`, an
+        // endpoint's two. So every instant this service reports is an RFC 3339 date-time
+        // STRING rather than the protocol's default epoch-seconds number, and a date-time
+        // string sent for one is read as one. The codec is otherwise the model's own
+        // `restJson1`.
+        Some(&self.protocol)
     }
 }

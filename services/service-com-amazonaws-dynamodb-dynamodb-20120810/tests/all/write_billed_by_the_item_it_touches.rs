@@ -9,21 +9,28 @@
 //! the item" (Developer Guide, "Capacity unit consumption for writes") — and the capacity a
 //! PROVISIONED table is provisioned for is a sustained RATE rather than a per-request ceiling,
 //! so a write billed above that rate is not refused for its size: it is served while the table
-//! has not already been lent a burst window's worth of its rate ("DynamoDB currently retains up
-//! to 300 seconds (5 minutes) of unused read and write capacity", Developer Guide, "Using burst
-//! capacity effectively") and charged what it consumed. So the FIRST such write on a table that
-//! has consumed nothing is served and reports the full item size as its `CapacityUnits`, and
-//! only a later write of that size is refused — 400 `ProvisionedThroughputExceededException` (a
-//! modelled error of `UpdateItem`, `smithy_query(query="operation", operation="UpdateItem")`)
-//! carrying the fixed sentence that quota states and ONE `ThrottlingReason` naming the table's
-//! write ceiling and that table's ARN. A refused write applies nothing, so the counter these
-//! updates move ends at exactly the number of updates that were served.
+//! still holds credit ("DynamoDB currently retains up to 300 seconds (5 minutes) of unused read
+//! and write capacity", Developer Guide, "Using burst capacity effectively") or has not already
+//! been lent one such write ahead of its own refill, and charged what it consumed. So the FIRST
+//! such write on a table that has consumed nothing is served and reports the full item size as
+//! its `CapacityUnits`, and only a later write of that size is refused — 400
+//! `ProvisionedThroughputExceededException` (a modelled error of `UpdateItem`,
+//! `smithy_query(query="operation", operation="UpdateItem")`) carrying the fixed sentence that
+//! quota states and ONE `ThrottlingReason` naming the table's write ceiling and that table's
+//! ARN. A refused write applies nothing, so the counter these updates move ends at exactly the
+//! number of updates that were served.
 //!
 //! The rows are a TABLE over what the rule generalises over: the bytes the touched item carries
 //! (a key-only item costing the one-unit minimum, ~120 KB and ~372 KB), the write units the
-//! table is provisioned for (one and five), and the update expression the increment is made with
+//! table is provisioned for (one and two) and the update expression the increment is made with
 //! (a bare `ADD`, and one that also `SET`s an attribute through a name alias) — every one of
-//! them a request of a few dozen bytes whichever item it lands on.
+//! them a request of a few dozen bytes whichever item it lands on. Each row's rate is kept under
+//! the per-partition-key ceiling's own worth of credit ("a single partition can support a
+//! maximum of ... 1,000 write capacity units" per second, Developer Guide, "Designing partition
+//! keys to distribute your workload evenly"), because every increment of a row lands on ONE item
+//! and so on one partition key: a table provisioned for more credit than that partition holds
+//! would meet the key's ceiling first, which [`super::hot_partition_key_write_rate`] measures
+//! instead.
 //!
 //! Every call goes over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<Operation>`)
 //! through the same `MultiServiceRouter` the emulator's front doors use. The sibling suite
@@ -40,8 +47,7 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// item up to 1 KB in size" (Developer Guide, "Read/write capacity mode").
 const WRITE_UNIT_BYTES: usize = 1024;
 
-/// How many seconds of its rate the credit behind a provisioned table holds at most, and so how
-/// far ahead of its own refill it lends for one write billed above that rate: "DynamoDB
+/// How many seconds of its rate the credit behind a provisioned table holds: "DynamoDB
 /// currently retains up to 300 seconds (5 minutes) of unused read and write capacity".
 const BURST_SECONDS: usize = 300;
 
@@ -130,25 +136,26 @@ impl Row {
         self.payload.div_ceil(WRITE_UNIT_BYTES).max(1)
     }
 
-    /// How far ahead of its own refill this row's table lends: one burst window of its rate.
+    /// The units this row's table holds behind its increments: one burst window of its rate.
     fn lending(&self) -> usize {
         usize::try_from(self.write_units).unwrap_or(1) * BURST_SECONDS
     }
 
     /// Whether the rule has this row's increments RUN OUT: a write billed above the table's rate
-    /// is served out of lending that is bounded, so a stream of them is refused once that lending
-    /// is spent. A write of at most one second of the rate is held to the credit the table
-    /// accrues instead, which refills at that rate while the row runs — so for such a row the
-    /// row drives what one write is billed and what the served ones stored, and not a refusal.
+    /// draws on credit and then on a lending that is bounded, so a stream of them is refused once
+    /// both are spent. A write of at most one second of the rate is held to the credit alone,
+    /// which refills at that rate while the row runs — so for such a row the row drives what one
+    /// write is billed and what the served ones stored, and not a refusal.
     fn runs_the_lending_out(&self) -> bool {
         self.cost() > usize::try_from(self.write_units).unwrap_or(1)
     }
 
-    /// How many increments the row makes at most: past the writes of its own size the lending
-    /// could fund, so a row still being served after them is one no ceiling is holding at all.
+    /// How many increments the row makes at most: past the writes of its own size the credit and
+    /// the lending taken ahead of the refill could fund between them, so a row still being served
+    /// after them is one no ceiling is holding at all.
     fn attempts(&self) -> usize {
         if self.runs_the_lending_out() {
-            self.lending() / self.cost() + 4
+            2 * self.lending() / self.cost() + 4
         } else {
             8
         }
@@ -205,8 +212,8 @@ fn rows() -> Vec<Row> {
             increment: Increment::Add,
         },
         Row {
-            case: "five write units, an ADD on a ~372 KB item",
-            write_units: 5,
+            case: "two write units, an ADD on a ~372 KB item",
+            write_units: 2,
             payload: 380_000,
             increment: Increment::Add,
         },

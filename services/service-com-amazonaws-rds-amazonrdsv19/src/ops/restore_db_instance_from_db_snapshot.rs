@@ -894,6 +894,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Filled in below, once the core has assigned the engine listener its
                 // port.
                 served_endpoint: None,
+                // The address THIS restore reached this emulator at, which is what the
+                // restored instance publishes where no plane of its own is opened for it
+                // ([`crate::state::DbInstanceRecord::reached_endpoint`]).
+                reached_endpoint: crate::state::reached_emulator_endpoint(ctx),
                 // And the interface the restored instance answers on inside its DB subnet
                 // group's VPC, placed by Amazon EC2 once this scope has released the guard.
                 vpc_interface: None,

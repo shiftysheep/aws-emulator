@@ -228,6 +228,7 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         job_reply: None,
         callback_reply: None,
         resumed_attempts: None,
+        resumed_retries: None,
         attempts_spent: Vec::new(),
         resumed: None,
         machine_name: test.context.state_machine_name.clone(),

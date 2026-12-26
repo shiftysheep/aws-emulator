@@ -111,14 +111,17 @@ const FIRST_ERROR_STATUS: u16 = 400;
 ///
 /// `Target$Input` is the REQUEST that operation is invoked with — "the text, or
 /// well-formed JSON, passed to the target […] the input must be a well-formed JSON" — so a
-/// stated payload is resolved against the operation's request too: one that does not carry
+/// stated payload is resolved against the operation's request too: text that is no JSON
+/// document at all is no request document, and the write is refused in the family's own
+/// sentence about the `RequestJson` ([`request_json_violation`]); one that does not carry
 /// every member that request requires could never be made, and the write is refused naming
 /// the members it is missing ([`missing_request_fields`]); and one that asks to be invoked
 /// in a MODE this service never invokes a target in is refused on that
 /// ([`invocation_mode_violation`]). `input` is `Target$Input` as the
 /// write states it, and `None` where the write states none — there is then no request
-/// document to resolve, and nothing is claimed about it. That the payload is a JSON DOCUMENT
-/// at all is the rule beside this one ([`super::target_input_document`]).
+/// document to resolve, and nothing is claimed about it. A TEMPLATED target's payload is
+/// held to the form the API it is handed to takes it in, which is the rule beside this one
+/// ([`super::target_input_document`]).
 ///
 /// `None` for every `Target$Arn` that is not written as a universal target — a
 /// templated target names a RESOURCE, whose own form the modelled constraints and the
@@ -170,15 +173,18 @@ pub fn universal_target_violation(target_arn: &str, input: Option<&str>) -> Opti
     }
     // The operation is one a schedule invokes, and `Target$Input` is the REQUEST it is
     // invoked with — the RequestJson this family's sentences are about — so the payload is
-    // read as that request: a document the operation's own request could never be made from
-    // is refused naming what it is missing ([`missing_request_fields`]), rather than stored
-    // on a schedule whose every occurrence could only fail. That the payload is a JSON
-    // DOCUMENT at all is the rule beside this one ([`super::target_input_document`]), which
-    // every target handed a document is held to and which both writing operations apply.
+    // read as that request: text that is no JSON document at all is no request document
+    // either ([`unparseable_request_json`]), and a document the operation's own request
+    // could never be made from is refused naming what it is missing
+    // ([`missing_request_fields`]), rather than stored on a schedule whose every occurrence
+    // could only fail.
     //
     // The same reading settles the INVOCATION MODE such a request may ask for: this
     // service makes the call one way, so a payload asking for the other names a call it
     // never makes ([`invocation_mode_violation`]).
+    if let Some(violation) = request_json_violation(input) {
+        return Some(violation);
+    }
     if let Some(violation) = invocation_mode_violation(service, api, input) {
         return Some(violation);
     }
@@ -189,6 +195,40 @@ pub fn universal_target_violation(target_arn: &str, input: Option<&str>) -> Opti
 /// own sentence about the `RequestJson`, stated once so the reasons below cannot word it two
 /// ways.
 const INVALID_REQUEST_JSON: &str = "Invalid RequestJson provided.";
+
+/// Refuse a universal target whose `Input` is no JSON document at all, and answer `None`
+/// for every payload that is one — and for a write stating none, which states no request
+/// document to read.
+///
+/// `Target$Input` is "the text, or well-formed JSON, passed to the target", and a UNIVERSAL
+/// target's `Input` IS the request of the operation its ARN names — "the input must be a
+/// well-formed JSON" — so text that no reading yields a document from is no request document
+/// either, and the write is refused rather than stored on a schedule whose every occurrence
+/// could only fail. The sentence is the family's own statement about the `RequestJson`
+/// ([`unparseable_request_json`]): what the service says is that the request document
+/// provided is not one, with nothing of the submitted text — no position in it, no fragment
+/// of it — in the words.
+///
+/// A payload past the SIZE this service takes is refused by the bound on that size
+/// ([`super::MAX_TARGET_INPUT_BYTES`]), which is the sentence such a write earns, so one is
+/// not read as a request document here — the same leave [`missing_request_fields`] and
+/// [`invocation_mode_violation`] give it.
+fn request_json_violation(input: Option<&str>) -> Option<String> {
+    let input = input.filter(|input| !input.is_empty())?;
+    if input.len() > super::MAX_TARGET_INPUT_BYTES {
+        return None;
+    }
+    ::serde_json::from_str::<Value>(input)
+        .err()
+        .map(|_| unparseable_request_json())
+}
+
+/// How this service states a request document that is no JSON document: the family's own
+/// sentence about the `RequestJson`, and that the document provided is not a valid one.
+/// Entirely FIXED text — no part of the submitted payload reaches it.
+fn unparseable_request_json() -> String {
+    format!("{INVALID_REQUEST_JSON} Reason The request json provided is invalid.")
+}
 
 /// How this service states a universal target whose api and service do not name one
 /// of the operations it invokes.
@@ -1289,6 +1329,88 @@ mod tests {
                 violation, expected,
                 "case {case:?}: expected {expected:?} for {arn} with {input:?}, got \
                  {violation:?}"
+            );
+        }
+    }
+
+    /// A universal target's `Input` is the named operation's REQUEST DOCUMENT, so text no
+    /// reading yields a document from is refused in the family's own fixed sentence about
+    /// that document — the same sentence whatever the text is, whatever makes it no
+    /// document, and whichever service and operation the ARN names — while every payload
+    /// that IS a document is never refused in those words.
+    ///
+    /// The rows span the class: the forms text stops being a document in (cut short,
+    /// never opened, a value that is no value, a second document after the first, the
+    /// quoting another language uses) beside the forms that ARE documents (an object, an
+    /// empty object, an array, a number, a string, a literal, a document spanning lines),
+    /// each driven against several `(service, operation)` pairs, and one payload past the
+    /// size this service takes, whose own bound states that write's sentence instead.
+    #[test]
+    fn a_universal_targets_unparseable_request_document_is_refused_in_the_fixed_sentence() {
+        // (case, the Input, whether it is a JSON document)
+        let payloads: [(&str, &str, bool); 15] = [
+            ("a request document", r#"{"QueueUrl":"http://127.0.0.1/q","MessageBody":"m"}"#, true),
+            ("the empty object", "{}", true),
+            ("a document spanning lines", "{\n  \"MessageBody\": \"m\"\n}", true),
+            ("a top-level array", "[1,2]", true),
+            ("a number", "7", true),
+            ("a JSON string", "\"text as a document\"", true),
+            ("the literal every reading admits", "null", true),
+            (
+                // The recorded form: a request document cut before its final brace.
+                "a request document cut before its closing brace",
+                r#"{"QueueUrl":"http://127.0.0.1/q","MessageBody":"m""#,
+                false,
+            ),
+            ("a document opened and never closed", "{", false),
+            ("an array cut short", "[1,", false),
+            ("text that is no document at all", "send the message", false),
+            ("text opening like a literal", "nullify the order", false),
+            ("a member stating no value", "{\"MessageBody\":}", false),
+            (
+                // Another language's quoting is no JSON document.
+                "a document written with single quotes",
+                "{'MessageBody':'m'}",
+                false,
+            ),
+            ("a second document after the first", "{} {}", false),
+        ];
+        // Pairs that each name an operation a schedule invokes, so every row reaches the
+        // reading of the request document.
+        let pairs: [(&str, &str); 3] = [
+            ("sqs", "sendMessage"),
+            ("mq", "createTags"),
+            ("securityagent", "updateAgentSpace"),
+        ];
+
+        for (service, api) in pairs {
+            let arn = format!("arn:aws:scheduler:::aws-sdk:{service}:{api}");
+            for (payload_case, payload, is_a_document) in payloads {
+                let case = format!("{service}:{api} handed {payload_case}");
+                let violation = universal_target_violation(&arn, Some(payload));
+                if is_a_document {
+                    assert!(
+                        violation.as_deref() != Some(unparseable_request_json().as_str()),
+                        "case {case:?}: expected no unparseable-document refusal for \
+                         {payload:?}, got {violation:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        violation.as_deref(),
+                        Some(unparseable_request_json().as_str()),
+                        "case {case:?}: expected the fixed sentence for {payload:?}, got \
+                         {violation:?}"
+                    );
+                }
+            }
+            // Past the size this service takes, the sentence is that bound's
+            // ([`super::target_input_violation`]), so nothing is read as a document here.
+            let oversize = "x".repeat(super::super::MAX_TARGET_INPUT_BYTES + 1);
+            let violation = universal_target_violation(&arn, Some(&oversize));
+            assert!(
+                violation.is_none(),
+                "case {service}:{api} handed a payload past the size bound: expected the \
+                 size bound's own sentence, got {violation:?}"
             );
         }
     }

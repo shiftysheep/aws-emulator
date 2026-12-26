@@ -49,7 +49,7 @@ const PUBLISHED_UNANCHORED: &[&str] = &[r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-
 /// The expressions this service publishes without the anchor that CLOSES them: the model's
 /// text, its leading `^` kept and its trailing `$` dropped.
 ///
-/// One row, the NAME grammar of this model:
+/// Two rows, the NAME grammar of this model and its PII-entity-type grammar:
 ///
 /// * `^[0-9a-zA-Z._-]+$`, the text both name shapes of this model declare
 ///   (`smithy_query(query="shape",
@@ -59,7 +59,14 @@ const PUBLISHED_UNANCHORED: &[&str] = &[r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-
 ///   `CreateMediaPipelineKinesisVideoStreamPool$PoolName`) quote `^[0-9a-zA-Z._-]+`, so the
 ///   two shapes are published in one form and the row is about the expression rather than
 ///   about either member.
-const PUBLISHED_UNANCHORED_AT_THE_CLOSE: &[&str] = &[r"^[0-9a-zA-Z._-]+$"];
+/// * `^[A-Z_, ]+$`, the text the PII entity type shape declares
+///   (`smithy_query(query="shape",shape="PiiEntityTypes")` — `@length` 1..300), which both
+///   transcription processor configurations of this model target
+///   (`AmazonTranscribeProcessorConfiguration$PiiEntityTypes` and
+///   `AmazonTranscribeCallAnalyticsProcessorConfiguration$PiiEntityTypes`). The recorded
+///   refusals of both quote `^[A-Z_, ]+`, terminating at the quantifier with no closing
+///   anchor, whichever operation carried the element the value sat in.
+const PUBLISHED_UNANCHORED_AT_THE_CLOSE: &[&str] = &[r"^[0-9a-zA-Z._-]+$", r"^[A-Z_, ]+$"];
 
 /// The expression a clause QUOTES for the modelled expression `declared`: the bare grammar
 /// for a shape this service publishes without either anchor, that text less the anchor that
@@ -89,7 +96,7 @@ mod tests {
     #[test]
     fn a_clause_quotes_the_published_expression() {
         // (case, the model's expression, what a clause quotes)
-        let rows: [(&str, &str, &str); 5] = [
+        let rows: [(&str, &str, &str); 6] = [
             (
                 "a GUID identifier, published without either anchor",
                 r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$",
@@ -99,6 +106,11 @@ mod tests {
                 "the name grammar, published without its closing anchor",
                 r"^[0-9a-zA-Z._-]+$",
                 r"^[0-9a-zA-Z._-]+",
+            ),
+            (
+                "the PII entity type grammar, published without its closing anchor",
+                r"^[A-Z_, ]+$",
+                r"^[A-Z_, ]+",
             ),
             (
                 "an ARN, published as the model declares it",

@@ -5,13 +5,14 @@
 //!
 //! RULE: `Endpoint` "represents the information required for client programs to connect to a cache
 //! node", so every endpoint this service publishes for a cache it SERVES is a pair a connection to
-//! that cache is accepted at, dialled exactly as it was published: an ADDRESS this emulator answers
-//! at for that endpoint — never a name composed by this service, which no resolver a client of this
-//! emulator has would answer — carrying the port the cache's ENGINE was configured to accept
-//! connections on (`CreateCacheCluster$Port` / `CreateReplicationGroup$Port`, or the engine's own
-//! default where the create named none), which is what `Endpoint$Port` reports ("the port number
-//! that the cache engine is listening on"). The port belongs to the CACHE, so it is the same figure
-//! on every endpoint of one cache and the ADDRESS is what tells two endpoints apart.
+//! that cache is accepted at, dialled exactly as it was published: the DNS NAME the cache's own VPC
+//! resolves for that endpoint where the cache was placed in one, and an ADDRESS this emulator
+//! answers at where it was not — never a name nothing resolves — carrying the port the cache's
+//! ENGINE was configured to accept connections on (`CreateCacheCluster$Port` /
+//! `CreateReplicationGroup$Port`, or the engine's own default where the create named none), which is
+//! what `Endpoint$Port` reports ("the port number that the cache engine is listening on"). The port
+//! belongs to the CACHE, so it is the same figure on every endpoint of one cache and the HOST is
+//! what tells two endpoints apart.
 //!
 //! The rows span what the rule generalises over: the kind of cache (a standalone cache cluster, a
 //! cluster mode disabled replication group with a replica, a replication group whose keyspace is
@@ -297,19 +298,15 @@ async fn every_published_cache_endpoint_is_an_address_this_emulator_serves_at_th
                 reply.body
             );
             for (endpoint, address, port) in pairs {
-                // The ADDRESS: one this emulator answers at, never a name of this service's own
-                // composing.
-                let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
-                    panic!(
-                        "case {:?}: {endpoint} must be an address this emulator answers at, got \
-                         the name {address:?}",
-                        row.case
-                    )
-                });
+                // The HOST: one this emulator answers at for that endpoint — the name the
+                // cache's own VPC resolves for it where it was placed in one, and an address of
+                // this emulator's own otherwise, never a name nothing resolves.
                 assert!(
-                    parsed.is_loopback(),
-                    "case {:?}: {endpoint} must be an address of the interface this emulator's \
-                     listeners are bound on, got {address:?}",
+                    ::service_common::data_plane_addressing::names_the_loopback_interface(
+                        &address
+                    ),
+                    "case {:?}: {endpoint} must be a host this emulator answers at, got \
+                     {address:?}",
                     row.case
                 );
                 // The PORT: the one the cache's engine was configured to accept connections on,

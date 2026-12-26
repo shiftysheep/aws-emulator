@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::ops::types::ConnectorDetail;
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
     service_state, ConnectorRegistration, CONNECTOR_MODE_DESTINATION, CONNECTOR_MODE_SOURCE,
-    CONNECTOR_TYPE_CUSTOM, VENDED_CONNECTORS,
+    CONNECTOR_TYPE_CUSTOM, CONNECTOR_TYPE_CUSTOM_TOKEN, VENDED_CONNECTORS,
 };
 
 use super::flow_lifecycle::{appflow, appflow_with_engine, call, Answer, ACCOUNT};
@@ -406,7 +406,7 @@ async fn a_registered_connector_is_described_from_the_store() {
         );
         assert_eq!(
             member(&reported, "connectorType"),
-            CONNECTOR_TYPE_CUSTOM,
+            CONNECTOR_TYPE_CUSTOM_TOKEN,
             "case {case:?}: reported {reported:?}"
         );
         assert_eq!(

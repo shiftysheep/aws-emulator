@@ -21,10 +21,9 @@
 //! per vCPU, and the sizes below the one whose share reaches the published ceiling burst up to
 //! that ceiling, 12,000 Mbps and 48,000 IOPS, instead. The two narrowest sizes are the rows that
 //! do NOT follow from that share: their published IOPS are the 2,500 and 3,600 of the table's
-//! floor. Its EBS volumes are attached to EBS hardware of the type's own, so a virtualized size
-//! reports the `dedicated` kind of limit and the volumes its row publishes, while the BARE METAL
-//! size holds the attachment pool of a whole host of this generation and reports the `shared`
-//! kind.
+//! floor. Its EBS volumes are attached to EBS hardware of the type's own, so every size — the BARE
+//! METAL one included — reports the `dedicated` kind of limit and the volumes its row publishes,
+//! the bare metal size publishing the volumes a whole host of this generation holds.
 //!
 //! The `d` adds the published store: the share of the host's three devices each size holds, which
 //! is a whole device where the share is one and slices of every device where it is not. Local data
@@ -294,9 +293,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_GENERAL_PURPOSE_INSTANCE_TY
         .efa(1),
     PublishedInstanceTypeFacts::of("m9gd.metal-48xl")
         .ebs(72_000, 288_000, 72_000, 288_000)
-        // The attachment pool of a whole host of this generation, shared between the instance's EBS
-        // volumes, its interfaces and its local devices.
-        .shared_ebs_attachments(79)
+        // The volumes a whole host of this generation holds attached, which are attached to EBS
+        // hardware of the type's own rather than out of a pool shared with its other devices.
+        .dedicated_ebs_attachments(79)
         .instance_store(3, 3_800)
         .network_bandwidth(
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,

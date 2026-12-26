@@ -287,6 +287,13 @@ pub fn apply_log_delivery(
 /// publish a `LogDeliveryConfiguration` — the settlement is owed at the instant they answer
 /// whether or not anybody called, exactly as a cluster's own status change is.
 ///
+/// `now` is the instant the REPORT answers at, taken once by the caller and shared with the
+/// pass that settles the caches themselves ([`ComAmazonawsElasticacheAmazonelasticachev9State::settle_all`]).
+/// One report therefore judges a cache and the configurations it carries against the SAME
+/// instant: a configuration whose settled status fell due no later than its cache's own is
+/// reported settled in the body that reports the cache settled, rather than a moment later,
+/// which would cost a client polling both another whole interval of its own.
+///
 /// A member cluster reports, BESIDE its own list,
 /// `CacheCluster$ReplicationGroupLogDeliveryEnabled` — whether it delivers any of its group's
 /// logs — which the call that applies a change derives from that list
@@ -298,11 +305,11 @@ pub fn apply_log_delivery(
 /// rather than being reported as a delivery that was never resolved.
 pub fn settle_log_delivery<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
+    now: SystemTime,
 ) {
     let Some(state) = super::service_state(engine) else {
         return;
     };
-    let now = SystemTime::now();
     // Which destination groups the configurations that are DUE name, collected under this
     // store's lock and answered under CloudWatch Logs' own, so no two locks are held at once.
     let wanted = {

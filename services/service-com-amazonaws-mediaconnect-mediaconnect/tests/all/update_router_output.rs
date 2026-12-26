@@ -783,8 +783,8 @@ async fn an_update_is_refused_while_the_output_is_being_deleted() {
     let (status, code, deleted) = delete_router_output(&emulator, &arn).await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
-        "the delete expected 200, got {status} {code:?}: {deleted}"
+        (202, None),
+        "the delete expected 202, got {status} {code:?}: {deleted}"
     );
     assert_eq!(
         deleted["state"].as_str(),
@@ -812,8 +812,10 @@ async fn an_update_is_refused_while_the_output_is_being_deleted() {
     );
 
     // And once the clock has completed the deletion there is no record at all, so the same
-    // request is a not-found rather than a conflict.
-    tokio::time::sleep(past_transition_span()).await;
+    // request is a not-found rather than a conflict. The owed removal is made due by rewriting
+    // the instant it falls due at rather than by waiting it out (see
+    // `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, refusal) = update_router_output(&emulator, &arn, rename).await;
     assert_eq!(
         (status, code.as_deref()),

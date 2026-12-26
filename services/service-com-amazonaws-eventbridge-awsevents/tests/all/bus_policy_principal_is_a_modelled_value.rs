@@ -8,18 +8,22 @@
 //! states the principal that grant NAMED, and nothing else. `PutPermission$Principal` is
 //! modelled `@length(min: 1, max: 12)` with `@pattern ^(\d{12}|\*)$`
 //! (`smithy_query(query="shape", shape="Principal")`), so the value is a bare 12-digit
-//! account id or the wildcard — and the statement reports exactly that: a bare id under the
-//! `AWS` principal type, the wildcard as the bare string the policy language writes "every
+//! account id or the wildcard — and the statement reports exactly that principal in the
+//! spelling a policy store holds it in: a named account as that account's root ARN
+//! (`arn:aws:iam::<account id>:root`) under the `AWS` principal type, the wildcard as the bare
+//! string the policy language writes "every
 //! principal" as. The consequence this suite pins is the one a client depends on: every
-//! `Principal.AWS` such a document reports is itself a value `PutPermission$Principal`
-//! admits, so a reconciler that reads the policy back, diffs it against the accounts it
-//! granted and re-submits what it read never sees a principal form it cannot have granted.
+//! `Principal.AWS` such a document reports is a principal of the account its grant named and
+//! of no other, so a reconciler that reads the policy back, diffs it against the accounts it
+//! granted and re-submits what it read never sees a principal it cannot resolve to an
+//! account.
 //!
 //! The rows span what the rule generalises over: which account id the grant names (another
 //! account, this emulator's own, leading zeros, the smallest and the largest id the pattern
 //! admits) and the wildcard, bare and carrying the organization condition the documentation
-//! presents. The pattern is checked HERE, against its modelled spelling, rather than by
-//! comparing with what the implementation stored.
+//! presents. The account a stated principal names is read back out of it HERE, against the
+//! root-ARN spelling written out in this file, rather than by comparing with what the
+//! implementation stored.
 //!
 //! What each reader reports for one grant is
 //! `tests/all/bus_permission_principal_is_what_the_grant_named.rs`' rule; this suite is
@@ -36,10 +40,26 @@ const PUT_EVENTS_ACTION: &str = "events:PutEvents";
 /// The only value of `Principal` that is not a 12-digit account id, per its modelled pattern.
 const WILDCARD: &str = "*";
 
-/// `Principal`'s modelled `@pattern ^(\d{12}|\*)$`, read as the pattern states it: the
-/// wildcard, or twelve decimal digits and nothing else.
-fn is_a_modelled_principal(value: &str) -> bool {
-    value == WILDCARD || (value.len() == 12 && value.chars().all(|digit| digit.is_ascii_digit()))
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling that
+/// stands for a whole account in a policy's `Principal` element; written out here rather than
+/// read from the implementation.
+fn account_root_arn(account_id: &str) -> String {
+    format!("arn:aws:iam::{account_id}:root")
+}
+
+/// The account id a stated `AWS` principal names, or `None` for a value that names no whole
+/// account: the wildcard is answered as itself, and a root ARN as the 12 decimal digits it
+/// carries — the two values a grant of `PutPermission$Principal`
+/// (`@pattern ^(\d{12}|\*)$`) can ever produce.
+fn the_account_named(value: &str) -> Option<String> {
+    if value == WILDCARD {
+        return Some(WILDCARD.to_string());
+    }
+    let account = value
+        .strip_prefix("arn:aws:iam::")
+        .and_then(|rest| rest.strip_suffix(":root"))?;
+    (account.len() == 12 && account.chars().all(|digit| digit.is_ascii_digit()))
+        .then(|| account.to_string())
 }
 
 /// Install one grant, which must be accepted.
@@ -102,8 +122,8 @@ async fn reported_principals(
 }
 
 /// Assert `principal` is a principal element a grant of `expected` produces: the wildcard as
-/// the bare string, or the account id under `AWS` — and in either case a value the modelled
-/// `Principal` member itself admits.
+/// the bare string, or that account's root ARN under `AWS` — and in either case a value that
+/// names the account the grant named and no other.
 fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
     let stated = if expected == WILDCARD {
         assert_eq!(
@@ -118,24 +138,27 @@ fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
             panic!("case {case:?}: expected an account under AWS, got {principal}")
         });
         assert_eq!(
-            named, expected,
-            "case {case:?}: expected the account the grant named, got {named:?}"
+            named,
+            account_root_arn(expected),
+            "case {case:?}: expected the root of the account the grant named, got {named:?}"
         );
         named.to_string()
     };
-    assert!(
-        is_a_modelled_principal(&stated),
-        "case {case:?}: every principal a bus policy reports must be a value \
-         PutPermission$Principal admits, got {stated:?}"
+    let names = the_account_named(&stated);
+    assert_eq!(
+        names.as_deref(),
+        Some(expected),
+        "case {case:?}: every principal a bus policy reports must name the account its grant \
+         named, got {stated:?}"
     );
 }
 
-/// RULE: every principal a bus policy this service assembled reports is the value its grant
-/// named, in a form `PutPermission$Principal` itself admits — over every account id the
-/// pattern admits, over the wildcard, after a re-grant under a held statement id, and after
-/// the document a client read is submitted back whole.
+/// RULE: every principal a bus policy this service assembled reports names the account its
+/// grant named, in the one spelling a policy store holds a whole account in — over every
+/// account id the pattern admits, over the wildcard, after a re-grant under a held statement
+/// id, and after the document a client read is submitted back whole.
 #[tokio::test]
-async fn every_reported_bus_policy_principal_is_a_value_the_model_admits() {
+async fn every_reported_bus_policy_principal_names_the_account_its_grant_named() {
     // (case, the statement id, the Principal granted, the Condition the grant carries)
     let rows: Vec<(&str, &str, String, Option<Value>)> = vec![
         (
@@ -206,9 +229,9 @@ async fn every_reported_bus_policy_principal_is_a_value_the_model_admits() {
         for stated in &principals {
             let named = stated["AWS"].as_str().unwrap_or(WILDCARD);
             assert!(
-                is_a_modelled_principal(named),
-                "case {case:?}: every principal of the reported policy must be a value \
-                 PutPermission$Principal admits, got {named:?} among {principals:?}"
+                the_account_named(named).is_some(),
+                "case {case:?}: every principal of the reported policy must name a whole \
+                 account, got {named:?} among {principals:?}"
             );
         }
     }

@@ -461,6 +461,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // The challenge SDK the injection setting asks WAF to insert serves the
+        // inspection a qualifying rule runs, so the setting requires such a rule in the
+        // SAME document. An update is a whole-document write, so this one judgement
+        // covers both ways a caller can break it — turning the setting on while no rule
+        // qualifies, and lowering the qualifying rule's inspection level while the
+        // setting stays on — and a refusal leaves the stored setting, the stored rules
+        // and the lock token exactly as they were
+        // (`crate::state::challenge_sdk_injection_refusal`).
+        if let Some(refusal) = crate::state::challenge_sdk_injection_refusal(
+            input.association_config.as_ref(),
+            input.rules.as_deref().unwrap_or_default(),
+        ) {
+            crate::state::audit(
+                "UpdateWebACL",
+                &input.scope,
+                &input.name,
+                &input.id,
+                "WAFInvalidOperationException",
+            );
+            return Err(UpdateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateWebACLErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {

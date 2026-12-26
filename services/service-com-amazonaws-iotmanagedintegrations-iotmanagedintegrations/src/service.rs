@@ -219,11 +219,14 @@ macro_rules! wrap_operations {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         let mut in_modelled_envelope = OperationRoutingTable::new();
         // EVERY operation the model binds. A declared constraint is a property of the
         // INPUT SHAPE, not of a handler, so the wrapper goes in front of all of them —

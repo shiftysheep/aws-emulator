@@ -83,6 +83,20 @@ impl UserPool {
         })
     }
 
+    /// Where this pool's hosted authorization server is PUBLISHED, for a reader that has to
+    /// NAME the provider this pool is rather than dial it: `https://` followed by the host
+    /// Amazon Cognito serves that server on ([`UserPool::hosted_ui_domain_name`]), or `None`
+    /// for a pool that holds no domain and hosts no such server.
+    ///
+    /// [`UserPool::hosted_ui_base`] is the sibling reading for a locator a CLIENT will fetch
+    /// or follow, which has to lead back to this emulator. This one is the pool's own
+    /// published address: a service that stores another service's provider and REPORTS its
+    /// endpoints identifies the provider by them, so what it reports is the authority that
+    /// provider publishes, not the one this emulator happens to be reached at.
+    pub fn published_hosted_ui_base(&self) -> Option<String> {
+        Some(format!("https://{}", self.hosted_ui_domain_name()?))
+    }
+
     /// This pool's OpenID Connect discovery document, as served at
     /// `/.well-known/openid-configuration` under `document_base` — the base the request being
     /// answered dereferenced it at ([`UserPool::document_base_addressed_at`]).
@@ -111,7 +125,41 @@ impl UserPool {
     /// A pure read: it renders stored state and changes nothing.
     pub fn openid_configuration(&self, document_base: &str) -> serde_json::Value {
         let served = document_base.trim_end_matches('/');
-        let hosted = self.hosted_ui_base(served);
+        self.openid_configuration_hosted_at(served, self.hosted_ui_base(served))
+    }
+
+    /// The same document with the hosted authorization server's endpoints named on the
+    /// authority that server is PUBLISHED at ([`UserPool::published_hosted_ui_base`]) — what
+    /// this pool announces about itself AS A PROVIDER.
+    ///
+    /// The reading for a service that stores this pool as the identity provider of one of its
+    /// own resources and REPORTS the provider's endpoints back: those values identify the
+    /// provider, so they carry the provider's own authority. [`UserPool::openid_configuration`]
+    /// is the reading for the document a relying party FETCHES and then drives, whose locators
+    /// lead back to this emulator.
+    ///
+    /// A pool that hosts no authorization server publishes no such authority, so its endpoints
+    /// stand exactly as the served document names them.
+    ///
+    /// A pure read, as its sibling is.
+    pub fn published_openid_configuration(&self, document_base: &str) -> serde_json::Value {
+        let served = document_base.trim_end_matches('/');
+        self.openid_configuration_hosted_at(
+            served,
+            self.published_hosted_ui_base()
+                .or_else(|| self.hosted_ui_base(served)),
+        )
+    }
+
+    /// The document with its hosted endpoints rooted at `hosted`, and the endpoints of a pool
+    /// hosting no authorization server (`hosted` is `None`) rooted at the base the document
+    /// itself is served under: the one rendering both readings above share.
+    fn openid_configuration_hosted_at(
+        &self,
+        document_base: &str,
+        hosted: Option<String>,
+    ) -> serde_json::Value {
+        let served = document_base.trim_end_matches('/');
         let endpoint = |hosted_path: &str, served_path: &str| match hosted.as_deref() {
             Some(base) => format!("{base}{hosted_path}"),
             None => format!("{served}{served_path}"),

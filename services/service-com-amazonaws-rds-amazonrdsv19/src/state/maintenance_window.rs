@@ -33,6 +33,38 @@ pub fn stored_maintenance_window(requested: &str) -> String {
     requested.to_ascii_lowercase()
 }
 
+/// The form a DB CLUSTER GROUP's preferred maintenance window is REPORTED in: the window as the
+/// request wrote it, with each day abbreviation in the `Ddd` form the member publishes its valid
+/// days in ("Valid Days: Mon, Tue, Wed, Thu, Fri, Sat, Sun").
+///
+/// A DB cluster group's envelopes carry the day abbreviations capitalized that way whatever case
+/// the request used, so a caller that reads the window back — to diff its desired configuration
+/// against the reported one, or to write it straight back — finds the published spelling rather
+/// than one of its own. That is the one difference from the DB instance and DB cluster front
+/// doors, which report the folded form ([`stored_maintenance_window`]).
+///
+/// Every day abbreviation is a run of ASCII letters and the rest of the
+/// `ddd:hh24:mi-ddd:hh24:mi` form is digits and separators, so each run of letters is title-cased
+/// and nothing else is touched: a value that is not a window at all is carried through unchanged
+/// apart from that.
+pub fn published_maintenance_window(window: &str) -> String {
+    let mut published = String::with_capacity(window.len());
+    let mut within_a_day = false;
+    for character in window.chars() {
+        if character.is_ascii_alphabetic() {
+            published.push(match within_a_day {
+                true => character.to_ascii_lowercase(),
+                false => character.to_ascii_uppercase(),
+            });
+            within_a_day = true;
+            continue;
+        }
+        published.push(character);
+        within_a_day = false;
+    }
+    published
+}
+
 /// Whether `at` falls INSIDE an occurrence of `window` — whether the window is OPEN.
 ///
 /// What a change "applied during the next maintenance window" waits for: the window is a

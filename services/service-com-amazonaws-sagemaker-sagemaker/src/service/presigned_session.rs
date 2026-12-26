@@ -99,7 +99,7 @@ impl<Eng: Send + Sync + 'static> PresignedSessionRoute<Eng> {
     }
 
     /// Serve one fetch of a session address.
-    fn serve(&self, req: &RtRequest) -> RtResponse {
+    fn serve(&self, req: &RtRequest, ctx: &OperationContext<'_>) -> RtResponse {
         let Some(addressed) = addressed(req.method(), req.uri()) else {
             return answer(404, PLAIN_MEDIA_TYPE, NO_SESSION);
         };
@@ -127,9 +127,10 @@ impl<Eng: Send + Sync + 'static> PresignedSessionRoute<Eng> {
             &token,
             std::time::SystemTime::now(),
         );
-        // Where the resource this session belongs to publishes its own web address, when it
-        // publishes one: a session that opens at another address is HANDED OFF to it below.
-        let published = store.published_session_address(&addressed.kind, &addressed.resource);
+        // The Studio domain the resource this session belongs to is signed in at, when it is
+        // signed in at a second address of this emulator's: a session that opens there is
+        // HANDED OFF to it below, at the address composed for THIS fetch.
+        let published = store.published_session_domain(&addressed.kind, &addressed.resource);
         drop(store);
 
         match session {
@@ -152,6 +153,7 @@ impl<Eng: Send + Sync + 'static> PresignedSessionRoute<Eng> {
                     .map(|(field, value)| (*field, value.as_str()))
                     .collect();
                 let handed_off = published
+                    .map(|domain_id| crate::state::studio_domain_url(ctx, &domain_id))
                     .filter(|address| {
                         !crate::state::addresses_published_path(address, req.uri())
                     })
@@ -184,9 +186,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for PresignedSessionRoute<Eng> 
         &'r self,
         _svc: &'r dyn Service,
         req: &'r RtRequest,
-        _ctx: &'r OperationContext<'r>,
+        ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        let answer = self.serve(req);
+        let answer = self.serve(req, ctx);
         Box::pin(async move { answer })
     }
 

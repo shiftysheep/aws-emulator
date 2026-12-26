@@ -20,7 +20,7 @@ use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtRespons
 use ::aws_smithy_types::body::SdkBody;
 
 /// The method such an address is followed with, which is the method it was signed for.
-const FETCH_METHOD: &str = "GET";
+pub(super) const FETCH_METHOD: &str = "GET";
 
 /// The media type an answer that is not the document itself carries: the address is followed by
 /// a plain HTTP client rather than by an AWS SDK, so a miss is a line of text and no API error
@@ -56,7 +56,12 @@ pub fn presigned_download_segments(req: &RtRequest, signing_name: &str) -> Optio
 }
 
 /// The path segments of `uri`, percent-DECODED — see [`presigned_download_segments`].
-fn decoded_segments(uri: &str) -> Vec<String> {
+///
+/// `pub(super)`: the refusal these addresses are turned away with reads the same view of the
+/// path ([`super::presigned_download_refusal`]), so the route that serves an address and the
+/// refusal that turns a caller away from it cannot disagree about which requests belong to the
+/// download plane.
+pub(super) fn decoded_segments(uri: &str) -> Vec<String> {
     ::service_common::request_path(uri)
         .strip_prefix('/')
         .unwrap_or_default()

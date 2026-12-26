@@ -3,14 +3,14 @@
 //! `RevokeCertificate`, end to end over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: `RevokeCertificate` applies only to a stored certificate that COULD
-//! be exported, that has been exported, and whose revocation is not already
+//! RULE under test: `RevokeCertificate` applies only to a stored PUBLIC certificate
+//! that COULD be exported, that has been exported, and whose revocation is not already
 //! recorded ("Revokes a public ACM certificate. You can only revoke certificates that
 //! have been previously exported. Once a certificate is revoked, you cannot reuse the
-//! certificate. Revoking a certificate is permanent." — `RevokeCertificate` doc; whether
-//! a certificate could be exported at all is its provenance's answer, with the opt-in
-//! `CertificateOptions$Export` governing the PUBLIC half of it). For
-//! such a certificate it records the revocation on the record — `REVOKED`, with the
+//! certificate. Revoking a certificate is permanent." — `RevokeCertificate` doc; the
+//! certificate type is what says whether a certificate is a public one, and the opt-in
+//! `CertificateOptions$Export` whether a public certificate could be exported at all).
+//! For such a certificate it records the revocation on the record — `REVOKED`, with the
 //! instant it happened and the `RevocationReason` the caller gave, the two members
 //! that "exist only when the certificate status is REVOKED"
 //! (`CertificateDetail$RevokedAt` / `$RevocationReason` docs) — so every later read
@@ -35,6 +35,7 @@ use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, hold_pending_validations, request_certificate,
     router_with_engine, ACCOUNT, REGION,
 };
+use crate::certificate_validation_state_machine::make_validation_succeed_now;
 
 /// Every `RevocationReason` the model declares
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#RevocationReason")`).
@@ -59,24 +60,27 @@ const REVOCATION_REASONS: &[&str] = &[
 const PRIVATE_CA_ARN: &str =
     "arn:aws:acm-pca:us-west-2:000000000000:certificate-authority/12345678-1234-1234-1234-123456789012";
 
+/// The passphrase the exports below assign to the private key they hand out: inside the
+/// modelled `@length 4..128` of `PassphraseBlob` and made of the characters
+/// `ExportCertificateRequest$Passphrase` admits ("any ASCII character except #, $, or %").
+const EXPORT_PASSPHRASE: &[u8] = b"Sim2RealRevokePass7";
+
 /// One success row: the `RequestCertificate` body of the certificate to revoke and
 /// the `RevocationReason` to revoke it for.
 type RevokeCase<'a> = (Value, &'a str);
 
 /// The `RequestCertificate` body of a certificate that can be carried all the way to
-/// a revocation: a private-CA request (nothing to prove, so it reaches `ISSUED`), which
-/// is a certificate ACM holds the key pair of and therefore one that can be exported —
-/// "exports a private certificate issued by a private certificate authority (CA) or a
-/// public certificate" (`ExportCertificate` doc) — and only an exported certificate can
-/// be revoked.
-///
-/// It names NO `Options`: the public-only members of that structure "are not supported
-/// for PRIVATE certificate types", so a request naming one beside a
-/// `CertificateAuthorityArn` is refused.
+/// a revocation: a PUBLIC request — "revokes a public ACM certificate"
+/// (`RevokeCertificate` doc), so a certificate of any other type is not one this
+/// operation applies to — opting in to export, since "you can opt in to allow the export
+/// of your certificates by specifying ENABLED" (`CertificateOptions$Export` doc) is what
+/// lets a public certificate be exported at all, and only an exported certificate can be
+/// revoked.
 pub(crate) fn revocable_request(domain: &str, sans: &[String]) -> Value {
     let mut body = json!({
         "DomainName": domain,
-        "CertificateAuthorityArn": PRIVATE_CA_ARN,
+        "ValidationMethod": "DNS",
+        "Options": { "Export": "ENABLED" },
     });
     if !sans.is_empty() {
         body["SubjectAlternativeNames"] = json!(sans);
@@ -88,6 +92,43 @@ pub(crate) fn revocable_request(domain: &str, sans: &[String]) -> Value {
 /// allowed for, as recorded against the real service.
 fn expected_export_not_allowed_message(arn: &str) -> String {
     format!("Export not allowed for certificate {arn}")
+}
+
+/// What a row does with the validation outcome the store holds before it revokes.
+#[derive(Debug, Clone, Copy)]
+enum Settle {
+    /// Leave the request waiting on proof of domain control.
+    Hold,
+    /// Let the outcome the request is owed fall due.
+    Due,
+    /// Grant the request the proof it waits on, so it is issued
+    /// ([`make_validation_succeed_now`]).
+    Grant,
+}
+
+/// Which refusal a row expects, as the condition it is in rather than its wording.
+#[derive(Debug, Clone, Copy)]
+enum Refusal {
+    /// Export was never allowed for the certificate, so it can never have been exported.
+    ExportNotAllowed,
+    /// Export is allowed but has not happened, so no copy of it is outside ACM.
+    NotExported,
+    /// The certificate is not a public one, which is the only kind this operation revokes.
+    NotPublic,
+}
+
+impl Refusal {
+    /// The sentence ACM answers this condition with for the certificate `arn`.
+    fn sentence(self, arn: &str) -> String {
+        match self {
+            Self::ExportNotAllowed => expected_export_not_allowed_message(arn),
+            Self::NotExported => format!(
+                "Certificate {arn} has not been exported; only a certificate that has been \
+                 exported can be revoked"
+            ),
+            Self::NotPublic => format!("Certificate {arn} is not a public certificate."),
+        }
+    }
 }
 
 /// Move every stored validation outcome into the past, so the next request
@@ -111,12 +152,11 @@ fn make_validation_due_now(engine: &Arc<engine::InMemoryEngine>) {
 /// requires of a certificate ("You can only revoke certificates that have been
 /// previously exported").
 ///
-/// `ExportCertificate` is what sets this flag in production, and it cannot set it here:
-/// this service mints no key pair for a certificate it was asked to issue, so there is
-/// no material for an export to hand back. The test therefore writes the single boolean
-/// the emulator itself stores — exactly the
-/// record that operation will leave behind — and drives the revocation and every read
-/// of it over the wire.
+/// `ExportCertificate` is what sets this flag in production. The test writes the single
+/// boolean the emulator itself stores — exactly the record that operation leaves behind —
+/// and drives the revocation and every read of it over the wire; the suite's own
+/// [`revoking_an_exported_public_certificate_is_reported_by_every_reader`] drives that
+/// export over the wire instead, so the flag this seam writes is one the service does set.
 pub(crate) fn mark_exported(engine: &Arc<engine::InMemoryEngine>, arn: &str) {
     let store = engine.state::<ComAmazonawsAcmCertificatemanagerState>();
     let mut store = store.lock();
@@ -128,15 +168,16 @@ pub(crate) fn mark_exported(engine: &Arc<engine::InMemoryEngine>, arn: &str) {
 }
 
 /// Request the certificate `body` asks for and carry it to `ISSUED`, returning its
-/// ARN. Every step goes over the wire bar the stored due instant, which is moved into
-/// the past so the test does not race the settle delay.
+/// ARN. Every step goes over the wire bar the stored validation outcome, which is granted
+/// the proof a public request waits on so the test does not have to stand a DNS service up
+/// beside this one ([`make_validation_succeed_now`]).
 pub(crate) async fn issued_certificate(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     body: &Value,
 ) -> String {
     let arn = request_certificate(router, body).await;
-    make_validation_due_now(engine);
+    make_validation_succeed_now(engine, &arn);
     let detail = describe(router, &arn).await;
     assert_eq!(
         detail["Status"].as_str(),
@@ -181,7 +222,7 @@ async fn summary(router: &MultiServiceRouter, filters: &Value, arn: &str) -> Opt
 /// record, and every later read reports it — for every `RevocationReason` the model
 /// declares and whatever shape the certificate's name set has.
 #[tokio::test]
-async fn revoking_an_exported_certificate_is_reported_by_every_reader() {
+async fn revoking_an_exported_public_certificate_is_reported_by_every_reader() {
     // One row per `RevocationReason`, each on a certificate of a different shape: a
     // plain name, a wildcard, several subject alternative names, a deep label.
     let cases: Vec<RevokeCase<'_>> = REVOCATION_REASONS
@@ -189,16 +230,16 @@ async fn revoking_an_exported_certificate_is_reported_by_every_reader() {
         .enumerate()
         .map(|(index, reason)| {
             let body = match index % 4 {
-                0 => revocable_request(&format!("plain-{index}.example.com"), &[]),
-                1 => revocable_request(&format!("*.wildcard-{index}.example.net"), &[]),
+                0 => revocable_request(&format!("plain-{index}.probe-domain.com"), &[]),
+                1 => revocable_request(&format!("*.wildcard-{index}.probe-domain.net"), &[]),
                 2 => revocable_request(
-                    &format!("multi-{index}.example.org"),
+                    &format!("multi-{index}.probe-domain.org"),
                     &[
-                        format!("alt-a-{index}.example.org"),
-                        format!("alt-b-{index}.example.org"),
+                        format!("alt-a-{index}.probe-domain.org"),
+                        format!("alt-b-{index}.probe-domain.org"),
                     ],
                 ),
-                _ => revocable_request(&format!("edge.deep.label-{index}.example.io"), &[]),
+                _ => revocable_request(&format!("edge.deep.label-{index}.probe-domain.io"), &[]),
             };
             (body, *reason)
         })
@@ -210,8 +251,23 @@ async fn revoking_an_exported_certificate_is_reported_by_every_reader() {
     for (body, reason) in &cases {
         let case = format!("{reason} on {body}");
         let arn = issued_certificate(&router, &engine, body).await;
-        mark_exported(&engine, &arn);
-
+        // The export this operation rests on, performed over the wire: the certificate
+        // leaves ACM with its key, which is what "you can only revoke certificates that
+        // have been previously exported" is about.
+        let (status, exported) = call(
+            &router,
+            "ExportCertificate",
+            &json!({
+                "CertificateArn": &arn,
+                "Passphrase": aws_smithy_types::base64::encode(EXPORT_PASSPHRASE),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: an export-enabled issued certificate must export, got {status} \
+             {exported}"
+        );
         // Before the call the record carries neither member, which is what the rule
         // ties to the status.
         let before = describe(&router, &arn).await;
@@ -304,78 +360,78 @@ async fn revoking_an_exported_certificate_is_reported_by_every_reader() {
     }
 }
 
-/// RULE: a certificate the store does not hold as exported is outside the state
+/// RULE: a PUBLIC certificate the store does not hold as exported is outside the state
 /// `RevokeCertificate` applies to, whatever status it is in, so the call is refused
-/// with HTTP 400 `ValidationException` and the record is left as it was — and a
-/// certificate export was never allowed for at all is refused with the sentence ACM
-/// answers for that condition, built from the ARN the request named.
+/// with HTTP 400 `ValidationException` and the record is left as it was — with the
+/// sentence of its own condition: export was never allowed for it, it has not been
+/// exported yet, or it is no public certificate at all.
 #[tokio::test]
 async fn revoking_a_certificate_that_was_never_exported_is_refused() {
-    // Each row: what it is, the `RequestCertificate` body, whether the stored
-    // validation outcome is materialised before the revoke, the status the record is
-    // then in, the reason the revoke asks for, and whether the certificate is one that
-    // COULD be exported at all (its provenance, plus the public opt-in). The rows span
-    // both ways a certificate can fail to be exported and every status a stored
-    // certificate can be in when the call arrives. Every row runs on its own store, so
-    // holding one certificate pending cannot disturb another.
-    let cases: &[(&str, Value, bool, &str, &str, bool)] = &[
+    // Each row: what it is, the `RequestCertificate` body, what the stored validation
+    // outcome is made to do before the revoke, the status the record is then in, the reason
+    // the revoke asks for, and the sentence the refusal must carry. The rows span every way
+    // a certificate can be outside the revocable state — export never allowed, export
+    // allowed but not performed, a type this operation does not apply to — and every status
+    // a stored certificate can be in when the call arrives. Every row runs on its own
+    // store, so holding one certificate pending cannot disturb another.
+    let cases: &[(&str, Value, Settle, &str, &str, Refusal)] = &[
         (
             "pending validation, a public certificate export was not opted in for",
-            json!({ "DomainName": "pending.example.com", "ValidationMethod": "DNS" }),
-            false,
+            json!({ "DomainName": "pending.probe-domain.com", "ValidationMethod": "DNS" }),
+            Settle::Hold,
             "PENDING_VALIDATION",
             "UNSPECIFIED",
-            false,
+            Refusal::ExportNotAllowed,
         ),
         (
             "a failed public request, export not opted in",
             json!({ "DomainName": "failed.invalid", "ValidationMethod": "EMAIL" }),
-            true,
+            Settle::Due,
             "FAILED",
             "KEY_COMPROMISE",
-            false,
+            Refusal::ExportNotAllowed,
         ),
         (
-            "issued, exportable by provenance but never exported",
+            "issued by a private authority, exported or not",
             json!({
-                "DomainName": "*.issued.example.net",
-                "SubjectAlternativeNames": ["alt.issued.example.net"],
+                "DomainName": "*.issued.probe-domain.net",
+                "SubjectAlternativeNames": ["alt.issued.probe-domain.net"],
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,
             }),
-            true,
+            Settle::Due,
             "ISSUED",
             "CA_COMPROMISE",
-            true,
+            Refusal::NotPublic,
         ),
         (
             "issued and exportable but never exported",
-            revocable_request("exportable.example.com", &[]),
-            true,
+            revocable_request("exportable.probe-domain.com", &[]),
+            Settle::Grant,
             "ISSUED",
             "CESSATION_OF_OPERATION",
-            true,
+            Refusal::NotExported,
         ),
         (
             "pending validation with export opted in",
             json!({
-                "DomainName": "exportable-pending.example.com",
+                "DomainName": "exportable-pending.probe-domain.com",
                 "ValidationMethod": "DNS",
                 "Options": { "Export": "ENABLED" },
             }),
-            false,
+            Settle::Hold,
             "PENDING_VALIDATION",
             "A_A_COMPROMISE",
-            true,
+            Refusal::NotExported,
         ),
     ];
 
-    for (case, body, settle, expected_status, reason, exportable) in cases {
+    for (case, body, settle, expected_status, reason, refusal) in cases {
         let (router, engine) = router_with_engine();
         let arn = request_certificate(&router, body).await;
-        if *settle {
-            make_validation_due_now(&engine);
-        } else {
-            hold_pending_validations(&engine);
+        match settle {
+            Settle::Hold => hold_pending_validations(&engine),
+            Settle::Due => make_validation_due_now(&engine),
+            Settle::Grant => make_validation_succeed_now(&engine, &arn),
         }
 
         let before = describe(&router, &arn).await;
@@ -394,23 +450,15 @@ async fn revoking_a_certificate_that_was_never_exported_is_refused() {
         assert_eq!(
             (status, error_code(&response).as_str()),
             (400, "ValidationException"),
-            "case {case}: expected 400 ValidationException for an unexported certificate, \
-             got {status} {response}"
+            "case {case}: expected 400 ValidationException for a certificate outside the \
+             revocable state, got {status} {response}"
         );
-        let message = error_message(&response);
-        let expected_export_message = expected_export_not_allowed_message(&arn);
-        if *exportable {
-            assert!(
-                message.contains(&arn) && message != expected_export_message,
-                "case {case}: expected a refusal naming {arn} for a certificate that could \
-                 be exported but never was, got {message:?}"
-            );
-        } else {
-            assert_eq!(
-                message, expected_export_message,
-                "case {case}: expected message {expected_export_message:?}, got {message:?}"
-            );
-        }
+        let expected_message = refusal.sentence(&arn);
+        assert_eq!(
+            error_message(&response),
+            expected_message,
+            "case {case}: expected message {expected_message:?}, got {response}"
+        );
 
         // The refusal wrote nothing: the record is exactly what it was.
         let after = describe(&router, &arn).await;
@@ -440,7 +488,7 @@ async fn revoking_an_already_revoked_certificate_keeps_the_first_revocation() {
                 // The reason reads as a label the modelled `DomainNameString` grammar
                 // admits: its underscore is not a character that grammar allows.
                 &format!(
-                    "twice-{}.example.com",
+                    "twice-{}.probe-domain.com",
                     second_reason.to_lowercase().replace('_', "-")
                 ),
                 &[],
@@ -499,7 +547,7 @@ async fn revoking_one_certificate_leaves_its_siblings_alone() {
         let arn = issued_certificate(
             &router,
             &engine,
-            &revocable_request(&format!("sibling-{index}.example.com"), &[]),
+            &revocable_request(&format!("sibling-{index}.probe-domain.com"), &[]),
         )
         .await;
         mark_exported(&engine, &arn);
@@ -538,7 +586,7 @@ async fn an_unmodelled_revocation_reason_is_refused() {
     let arn = issued_certificate(
         &router,
         &engine,
-        &revocable_request("reason.example.com", &[]),
+        &revocable_request("reason.probe-domain.com", &[]),
     )
     .await;
     mark_exported(&engine, &arn);
@@ -599,7 +647,7 @@ async fn revoking_an_unresolvable_arn_is_refused_before_any_write() {
     let live = issued_certificate(
         &router,
         &engine,
-        &revocable_request("live.example.com", &[]),
+        &revocable_request("live.probe-domain.com", &[]),
     )
     .await;
     mark_exported(&engine, &live);

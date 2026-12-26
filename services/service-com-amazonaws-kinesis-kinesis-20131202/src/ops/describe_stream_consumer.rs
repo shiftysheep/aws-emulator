@@ -272,6 +272,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And an ARN of another Region addresses no consumer this request could reach: a
+        // Kinesis resource "is also scoped by Amazon Web Services Region", so the region
+        // segment of either ARN the request carries is compared to the endpoint's ahead of the
+        // lookup ([`crate::state::arn_region_refusal`]).
+        if let Some(refusal) = input
+            .consumer_arn
+            .as_deref()
+            .or(input.stream_arn.as_deref())
+            .and_then(|arn| crate::state::arn_region_refusal(&region, arn))
+        {
+            return Err(DescribeStreamConsumerErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
 
         let store = state.lock();
         // `StreamId` is documented "Not Implemented. Reserved for future use", so no stream

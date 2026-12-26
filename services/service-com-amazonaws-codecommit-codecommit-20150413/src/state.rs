@@ -3336,7 +3336,11 @@ pub const PULL_REQUEST_DOES_NOT_EXIST_MESSAGE: &str =
 ///
 /// The one place this crate words that code, for the same reason
 /// [`repository_does_not_exist_message`] is the one place it words its own: every
-/// operation taking a `pullRequestId` refuses an id naming no pull request identically.
+/// operation taking a `pullRequestId` refuses an id naming no pull request with the
+/// wording its own refusal carries, read off this helper rather than worded in the
+/// handler. The one operation that words a withdrawn id with NOTHING goes through
+/// [`status_update_pull_request_does_not_exist_message`], which is the same split kept
+/// in the same place.
 #[must_use]
 pub fn pull_request_does_not_exist_message(pull_request_id: &str, id_was_minted: bool) -> String {
     if !id_was_minted {
@@ -3347,6 +3351,32 @@ pub fn pull_request_does_not_exist_message(pull_request_id: &str, id_was_minted:
          {pull_request_id}. To get a list of valid pull requests for this repository, use \
          ListPullRequests."
     )
+}
+
+/// `PullRequestDoesNotExistException`'s `message` member for the operation that moves
+/// a pull request's STATUS, which words that code with nothing where the id is one
+/// this account minted and can no longer serve: `None`, so the refusal carries the
+/// code and the status alone and no `message` member reaches the wire.
+///
+/// WHICH text this code carries is the refusing operation's own, not one wording the
+/// whole service shares: the operations that would have REPORTED the pull request name
+/// the withdrawn id in their refusal ([`pull_request_does_not_exist_message`]'s minted
+/// arm), while the status update answers it unworded. An id nothing was ever minted as
+/// is the arm both agree on — the fixed sentences of
+/// [`PULL_REQUEST_DOES_NOT_EXIST_MESSAGE`] — so this is the one place the split lives
+/// and no handler words the code itself.
+#[must_use]
+pub fn status_update_pull_request_does_not_exist_message(
+    pull_request_id: &str,
+    id_was_minted: bool,
+) -> Option<String> {
+    if id_was_minted {
+        return None;
+    }
+    Some(pull_request_does_not_exist_message(
+        pull_request_id,
+        id_was_minted,
+    ))
 }
 
 /// `InvalidPullRequestIdException`'s message, worded around the value the request

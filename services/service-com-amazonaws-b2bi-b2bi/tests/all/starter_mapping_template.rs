@@ -1206,9 +1206,9 @@ async fn the_generated_template_maps_to_the_sampled_document() {
 type BodyTableCase<'a> = (&'a str, &'a str, &'a str, Vec<(&'a str, usize)>);
 
 /// RULE: every element of a segment INSIDE the transaction is the bare placeholder, one per
-/// element position of that segment's X12 table — the recorded 850 template carries BEG_01
-/// through BEG_12 and CUR_01 through CUR_09 — so a caller's mapping can address every field
-/// the standard defines for the segment, not only the ones a sample happened to fill.
+/// element position of that segment's X12 table — the beginning segment of a purchase order
+/// carries BEG_01 through BEG_12 — so a caller's mapping can address every field the standard
+/// defines for the segment, not only the ones a sample happened to fill.
 ///
 /// The rows are the segments of the requested transaction set's table, with the count the
 /// X12 segment directory gives each one — a segment the body groups into its detail loop
@@ -1219,8 +1219,7 @@ async fn a_body_segment_carries_every_element_position_of_its_table() {
     let router = b2bi_router();
 
     // Each row: the case, the `X12TransactionSet`, and the (segment id, element count)
-    // pairs the segments of its body carry. Counts: the ASC X12 segment directory,
-    // except the currency segment, whose nine elements are the recorded template's.
+    // pairs the segments of its body carry. Counts: the ASC X12 segment directory.
     let cases: Vec<BodyTableCase<'_>> = vec![
         (
             "850 purchase order",
@@ -1228,7 +1227,7 @@ async fn a_body_segment_carries_every_element_position_of_its_table() {
             "VERSION_4010",
             vec![
                 ("BEG", 12),
-                ("CUR", 9),
+                ("CUR", 21),
                 ("REF", 4),
                 // The line-item segment and the description inside its occurrence.
                 ("PO1", 25),
@@ -1866,6 +1865,79 @@ async fn a_body_segment_offers_the_element_positions_of_the_requested_release() 
                     );
                 }
             }
+        }
+    }
+}
+
+/// RULE: the element positions a body segment offers are counted from the segment's own entry
+/// in the ASC X12 segment directory and from nothing else — in particular not from how far a
+/// quoted template was quoted — so a segment whose entry runs long offers every one of its
+/// positions and nothing past them.
+///
+/// The rows are the segments whose directory entry runs past ten element positions, which is
+/// where a quoted template stops being readable: the currency segment (twenty-one elements:
+/// the entity and currency the transaction is priced in, the exchange rate, the second party's
+/// entity and currency, the market the rate is quoted on, then five date/time triplets), the
+/// baseline item segments of a purchase order and an invoice and the line-item change segment
+/// (a leading group then ten product/service id qualifier-and-id pairs, twenty-five,
+/// twenty-five and twenty-seven elements) and the item identification segment (thirty-one).
+/// Source: the ASC X12 segment directory, the source
+/// `create_starter_mapping_template::BODY_SEGMENTS` names. The rows differ along the segment,
+/// the transaction set whose table places it — including sets the issue did not cite — and the
+/// release, since the directory gives these segments the same entry at every release the model
+/// declares.
+#[tokio::test]
+async fn a_long_body_segment_offers_every_position_its_directory_entry_defines() {
+    let router = b2bi_router();
+
+    // (the `X12TransactionSet`, the `X12Version`, the segment, the element positions its
+    // directory entry defines)
+    let rows: Vec<(&str, &str, &str, usize)> = vec![
+        ("X12_850", "VERSION_4010", "CUR", 21),
+        ("X12_850", "VERSION_4010", "PO1", 25),
+        ("X12_855", "VERSION_4060", "CUR", 21),
+        ("X12_860", "VERSION_5010", "CUR", 21),
+        ("X12_860", "VERSION_5010", "POC", 27),
+        ("X12_865", "VERSION_5010_HIPAA", "CUR", 21),
+        ("X12_810", "VERSION_4030", "CUR", 21),
+        ("X12_810", "VERSION_4030", "IT1", 25),
+        ("X12_846", "VERSION_4050", "LIN", 31),
+    ];
+
+    for (transaction_set, version, segment, count) in rows {
+        let case = format!("{transaction_set} at {version}, segment {segment}");
+        let case = case.as_str();
+        assert!(
+            X12_VERSION_VALUES.contains(&version),
+            "case {case:?}: {version} is not a modelled X12Version"
+        );
+        let (status, body) = call(
+            &router,
+            "CreateStarterMappingTemplate",
+            request("JSONATA", transaction_set, version),
+        )
+        .await;
+        let template = mapping_template(case, status, &body);
+        let (transaction, _, _) = segments(case, &template);
+        let positions =
+            segment_positions(&transaction["segments"], segment).unwrap_or_else(|| {
+                panic!("case {case:?}: the body must carry the {segment} segment, got {transaction}")
+            });
+        let wanted: Vec<String> = (1..=count)
+            .map(|position| format!("{segment}_{position:02}"))
+            .collect();
+        assert_eq!(
+            positions, wanted,
+            "case {case:?}: segment {segment} must offer every element position its directory \
+             entry defines and none past them, got {positions:?}"
+        );
+        for position in &positions {
+            let value = body_element(&transaction, position);
+            assert_eq!(
+                value.as_deref(),
+                Some(PLACEHOLDER),
+                "case {case:?}: {position} must be the bare placeholder, got {value:?}"
+            );
         }
     }
 }

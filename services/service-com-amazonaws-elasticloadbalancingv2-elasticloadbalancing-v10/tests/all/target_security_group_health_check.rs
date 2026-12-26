@@ -227,6 +227,17 @@ async fn security_group(router: &MultiServiceRouter, vpc: &str, name: &str) -> S
     reported("setup", &created, "groupId")
 }
 
+/// The user data every instance below is launched with: it installs the Apache package of the
+/// Amazon Linux family, starts its unit and writes the document the health check's own default
+/// path asks for — so the guest of every instance of this suite is LISTENING on the checked
+/// port and what decides each row is the firewall alone
+/// (`all/instance_target_health_check_port.rs` is the suite about the port).
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+     yum update -y\n\
+     yum install -y httpd\n\
+     systemctl start httpd\n\
+     echo ok > /var/www/html/index.html\n";
+
 /// Launch one instance in `subnet`, in the security group `group`, at `address`.
 async fn run_instance(
     router: &MultiServiceRouter,
@@ -246,6 +257,13 @@ async fn run_instance(
             p("SubnetId", subnet),
             p("SecurityGroupId.1", group),
             p("PrivateIpAddress", address),
+            p(
+                "UserData",
+                &::base64::Engine::encode(
+                    &::base64::engine::general_purpose::STANDARD,
+                    SERVING_USER_DATA,
+                ),
+            ),
         ],
     )
     .await;

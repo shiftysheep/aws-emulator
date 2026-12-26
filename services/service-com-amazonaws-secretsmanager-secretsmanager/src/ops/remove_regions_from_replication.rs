@@ -202,7 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's Smithy model) names AWS Regions, and `RegionType`'s pattern admits
         // endless values that are no Region at all, so one that names nothing is
         // refused for WHAT IT IS rather than silently removing no replica
-        // ([`crate::state::unknown_replica_region`]).
+        // ([`crate::state::unknown_replica_region`]). Read HERE, before the secret is
+        // resolved, because such a value is decidable from the request alone: it is
+        // refused whether or not the `SecretId` names a secret, which is what keeps
+        // this refusal ahead of `ResourceNotFoundException`. The other half of what a
+        // replica Region may be — a Region other than the secret's own — needs the
+        // secret, so it is read once the secret is resolved, below.
         let named = input.remove_replica_regions.iter().map(String::as_str);
         if let Some(message) = crate::state::unknown_replica_region(named) {
             return Err(
@@ -240,18 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state_unavailable());
         };
 
-        // "A parameter value is not valid for the current state of the resource.
-        // Possible causes: The secret is scheduled for deletion."
-        if secret.scheduled_for_deletion() {
-            return Err(
-                RemoveRegionsFromReplicationErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(crate::state::MARKED_FOR_DELETION_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
-        }
+        // A secret scheduled for deletion is NOT refused here: until the recovery
+        // window elapses the secret still exists, and which Regions hold a copy of
+        // it is managed the same way as for any other secret. The deletion state
+        // refuses the calls that write the secret's content; removing a Region
+        // writes none of it.
+
         // The replication of a secret is governed by its primary: a replica holds
         // no replicas of its own to remove.
         if secret.is_replica() {
@@ -261,6 +260,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(
                             crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE.to_string(),
                         ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "The Regions of the replicas to remove": a Region holds a replica of this
+        // secret only when it is a Region OTHER than the one the secret itself is
+        // homed in — a secret is no replica of itself, so its own Region holds
+        // nothing this call could delete and naming it is refused for WHAT IT IS,
+        // in the same class and with the same one sentence a Region code naming no
+        // Region at all is refused with ([`crate::state::unusable_replica_region`]).
+        // Read before any replica is dropped, so such a request removes nothing.
+        let named_regions = input.remove_replica_regions.iter().map(String::as_str);
+        if let Some(message) = crate::state::unusable_replica_region(&secret.region, named_regions)
+        {
+            return Err(
+                RemoveRegionsFromReplicationErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
                     },
                 )
                 .into(),

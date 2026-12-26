@@ -31,6 +31,34 @@
 
 use super::*;
 
+/// The claim an Amazon Cognito Identity token states its PRINCIPAL TAGS under: the
+/// AWS-namespaced claim name a tag-carrying OpenID Connect token of this service publishes
+/// them in, which is what the `sts:AssumeRoleWithWebIdentity` exchange of such a token reads
+/// to attach them as the session's tags.
+pub const PRINCIPAL_TAGS_CLAIM: &str = "https://aws.amazon.com/tags";
+
+/// The one member that claim's value holds: the map of tag id to the LIST of values held
+/// under it, one value per tag id for the pairs an identity pool's exchange carries.
+const PRINCIPAL_TAGS_CLAIM_MEMBER: &str = "principal_tags";
+
+/// The value of the [`PRINCIPAL_TAGS_CLAIM`] claim a token carrying `tags` states, and `None`
+/// for an issue that carries none at all — such a token states the claim not at all rather
+/// than an empty map, a token asserting only what its issuer says about it.
+///
+/// A tag id given twice keeps every value it was given, in the order they were given, which
+/// is the list the claim's member holds per tag id.
+#[must_use]
+pub fn principal_tags_claim(tags: &[(String, String)]) -> Option<::serde_json::Value> {
+    if tags.is_empty() {
+        return None;
+    }
+    let mut stated: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (tag_id, value) in tags {
+        stated.entry(tag_id.clone()).or_default().push(value.clone());
+    }
+    Some(::serde_json::json!({ PRINCIPAL_TAGS_CLAIM_MEMBER: stated }))
+}
+
 /// The condition-key FAMILY the tags an assume REQUESTS are named in, each member after the
 /// tag key it carries: `aws:RequestTag/Department` holds the value the assume asks to attach
 /// under the tag key `Department`. It is the key a role's trust policy gates a tagged assume

@@ -33,7 +33,8 @@ use ecr::state;
 /// The `description` Amazon ECR reports beside the terminal status of a run whose image it
 /// could not scan, spelled out here rather than imported so a change to the constant the
 /// handler reads fails this suite.
-const UNSUPPORTED_IMAGE_DESCRIPTION: &str = "UnsupportedImageError: The image is not supported.";
+const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
+    "UnsupportedImageError: The operating system and/or package manager are not supported.";
 
 /// The manifest member each image form declares its filesystem layers in: the Docker image
 /// manifest V2 schema 2 and the OCI image manifest use `layers` (descriptors), the older V2

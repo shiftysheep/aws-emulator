@@ -164,9 +164,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::authorization::work_group_arn(ctx, &work_group),
         )
         .map_err(ListNamedQueriesError::AccessDenied)?;
-        // "The maximum number of queries to return in this request", bounded by the
-        // modelled maximum of `MaxNamedQueriesCount`, which is also the page a request
-        // naming none gets and the most `NamedQueryIdList` can carry.
+        // "The maximum number of queries to return in this request": a request asking for
+        // FEWER results than a listing pages at asks for a page this service does not have,
+        // which Athena states as a rule of its own naming the member and the minimum this
+        // member's shape declares (`crate::state::page_size_below_the_minimum`). Measured here
+        // rather than at the boundary because the shape ADMITS that page size, so the
+        // framework's own walk hands such a request to this handler.
+        if let Some(stated) =
+            crate::state::page_size_below_the_minimum(input.max_results, MIN_PAGE_IDS)
+        {
+            return Err(invalid_request(stated));
+        }
+        // Bounded by the modelled maximum of `MaxNamedQueriesCount`, which is also the page a
+        // request naming none gets and the most `NamedQueryIdList` can carry.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_IDS))
             .unwrap_or(0)
             .min(usize::try_from(MAX_PAGE_IDS).unwrap_or(0));
@@ -233,6 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `MaxNamedQueriesCount` (range 0..50) and also the page size a request that names none
 /// gets.
 const MAX_PAGE_IDS: i32 = 50;
+
+/// The `@range` MINIMUM of that same shape, which a refusal of a page size below the smallest
+/// page this listing returns names (`crate::state::max_results_below_the_minimum`).
+const MIN_PAGE_IDS: i32 = 0;
 
 /// The operation's own client error (HTTP 400), carrying `message`: "Indicates that
 /// something is wrong with the input to the request." Both refusals above are caused by the

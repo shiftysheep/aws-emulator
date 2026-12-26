@@ -182,6 +182,17 @@ pub fn mount_client_programs<Eng: Send + Sync + 'static>(
                         .iter()
                         .chain(mount_target.ipv6_address.iter())
                         .cloned()
+                        // Beside the mount target's own addresses, the endpoints the service
+                        // provisioned for the file system ([`super::mount_sessions`]): those
+                        // are the addresses a mount session hands a client, and this mount
+                        // target is the path the client's VPC reaches them through, so a
+                        // mount naming one of them names this same export.
+                        .chain(
+                            file_system
+                                .mount_endpoints
+                                .iter()
+                                .map(|endpoint| endpoint.ipv4_address.clone()),
+                        )
                         .collect(),
                 ))
             })

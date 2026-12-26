@@ -69,7 +69,7 @@ const CATALOG_ROWS: &[CatalogRow] = &[
     CatalogRow {
         connection_type: "SERVICENOW",
         source: "ServiceNow",
-        authentication_types: &["BASIC", "OAUTH2"],
+        authentication_types: &["OAUTH2", "BASIC"],
     },
     CatalogRow {
         connection_type: "DATADOG",
@@ -79,7 +79,7 @@ const CATALOG_ROWS: &[CatalogRow] = &[
     CatalogRow {
         connection_type: "STRIPE",
         source: "Stripe",
-        authentication_types: &["BASIC"],
+        authentication_types: &["CUSTOM"],
     },
     // A relational engine, a document store, a record stream and a file transfer endpoint.
     CatalogRow {
@@ -235,12 +235,12 @@ async fn types_reached_the_same_way_differ_where_their_catalog_entries_differ() 
     let adobe = describe(&router, "ADOBEANALYTICS").await;
     let servicenow = describe(&router, "SERVICENOW").await;
     let datadog = describe(&router, "DATADOG").await;
-    let stripe = describe(&router, "STRIPE").await;
+    let mixpanel = describe(&router, "MIXPANEL").await;
 
     for (case, first, second) in [
         ("ADOBEANALYTICS / SERVICENOW", &adobe, &servicenow),
         ("SERVICENOW / DATADOG", &servicenow, &datadog),
-        ("DATADOG / STRIPE", &datadog, &stripe),
+        ("DATADOG / MIXPANEL", &datadog, &mixpanel),
     ] {
         assert_ne!(
             supported_authentication_types(first),
@@ -313,14 +313,17 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
 
     // One vendor OAuth2 source the issue cited, one it did not, and one that takes an
     // account's own credentials as well. Each row states who supplies each of the two
-    // addresses of the provider's authorization server, which follows what that CONNECTOR's
-    // own catalog publishes: an address it publishes is the service's to supply and the
-    // caller reads it, and one it publishes none for is written by the caller when the
-    // connection is created, so that create has to state it.
-    for (connection_type, token_url, authorization_code_url) in [
-        ("ADOBEANALYTICS", "USER_INPUT", "READ_ONLY"),
-        ("SALESFORCE", "READ_ONLY", "READ_ONLY"),
-        ("SERVICENOW", "READ_ONLY", "READ_ONLY"),
+    // addresses of the provider's authorization server, and whether a create has to write the
+    // token endpoint, both of which follow what that CONNECTOR's own catalog publishes: ONE
+    // address it publishes is the service's to supply and the caller reads it, SEVERAL are the
+    // values a create picks between, and an endpoint it publishes none for is written by the
+    // caller when the connection is created, so that create has to state it.
+    for (connection_type, token_url, authorization_code_url, token_url_required) in [
+        ("ADOBEANALYTICS", "USER_INPUT", "READ_ONLY", true),
+        ("SALESFORCE", "USER_INPUT", "USER_INPUT", false),
+        // The instance serves both endpoints of the exchange itself, so its own catalog
+        // records that the create writes each of them.
+        ("SERVICENOW", "USER_INPUT", "USER_INPUT", true),
     ] {
         let case = connection_type;
         let body = describe(&router, connection_type).await;
@@ -347,14 +350,12 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
                 "case {case}: {key} is supplied as {supplied_by}, got {properties}"
             );
         }
-        // The provider's token endpoint is addressed by every create that obtains a token,
-        // whoever writes the address: the caller where the catalog publishes none of the
-        // provider's own, and the service where it publishes the addresses to pick between.
+        // The provider's token endpoint is due of every create that WRITES it: where the
+        // catalog publishes the address instead, the service supplies it and no create has to.
         assert_eq!(
             properties["TokenUrl"]["Required"].as_bool(),
-            Some(true),
-            "case {case}: the token URL is due of every create, whoever writes it, got \
-             {properties}"
+            Some(token_url_required),
+            "case {case}: the token URL is due of every create that writes it, got {properties}"
         );
         // The authorization code belongs to one grant, so it is conditional rather than
         // required of every create.

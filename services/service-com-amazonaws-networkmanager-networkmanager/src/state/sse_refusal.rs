@@ -20,7 +20,10 @@
 //!   operation carried it and whether it travelled as a path label, a query parameter or a body
 //!   member;
 //! * a Region list shorter than its `@length` minimum is stated by [`too_few_sse_regions`] over
-//!   that minimum.
+//!   that minimum;
+//! * a member this surface declares `@required` and the request left out is stated by
+//!   [`absent_sse_parameter`] over that member, as the MODEL declares it
+//!   ([`SSE_SURFACE_MEMBERS`]).
 //!
 //! Everything else — every other member, every other constraint class, and a refusal mixing one
 //! of these with one of them — keeps the envelope, so a refusal this module does not state
@@ -29,7 +32,8 @@
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 use super::{
-    FIELD_SSE_REGIONS, SSE_CONNECT_KIND, SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_ID_PREFIX,
+    FIELD_REGION_NAME, FIELD_SSE_CONNECT_ID, FIELD_SSE_REGIONS, FIELD_SSE_VENDOR,
+    SSE_CONNECT_KIND, SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_ID_PREFIX,
 };
 
 /// The error code the sentences below are answered with: this service's own modelled
@@ -37,6 +41,28 @@ use super::{
 /// which is the code the framework would have answered too. Restated here because the refusal
 /// seam replaces the code and the message TOGETHER.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The members the SSE CONNECT surface declares and no other surface of this service does,
+/// as the constraint walk spells a member (lowerCamel:
+/// `aws_smithy_schema_server::constraints::path`).
+///
+/// The whole set is read off the request shapes of this surface (`smithy_query
+/// query="operation"
+/// operation="CreateSseConnect,UpdateSseConnect,GetSseConnect,GetSseConnectRoutes,\
+/// ListSSERegions,CreateSseConnectTransitGatewayAttachment,\
+/// ListSseConnectTransitGatewayAttachments"`), minus the members those shapes share with the
+/// rest of the service: `TransitGatewayArn` is declared `@required` by the transit gateway
+/// registration, peering and context store surfaces too, and `CoreNetworkId` / `SseConnectArn`
+/// by the core network ATTACHMENT surface, whose own recordings carry the clause envelope.
+/// That is the same line [`admitted_id_form`] draws for the id patterns: a member this surface
+/// shares with another is left to the envelope, so one surface's sentence cannot answer
+/// another's refusal.
+const SSE_SURFACE_MEMBERS: &[&str] = &[
+    FIELD_SSE_CONNECT_ID,
+    FIELD_SSE_REGIONS,
+    FIELD_SSE_VENDOR,
+    FIELD_REGION_NAME,
+];
 
 /// The run of hex digits an SSE connect id ends in, as the model's `@pattern`s write it
 /// (`^sse-connect-[0-9a-f]{8,17}$`, `^sse-connect-tgw-attach-[0-9a-f]{17}$`; `smithy_query
@@ -79,6 +105,14 @@ fn sse_surface_clause(violation: &Violation) -> Option<String> {
         ViolationKind::MinLength(least) if violation.path == FIELD_SSE_REGIONS => {
             Some(too_few_sse_regions(&violation.path, *least))
         }
+        // A member of this surface the request left out. Stated for the surface's own members
+        // ([`SSE_SURFACE_MEMBERS`]) rather than for every member of this service, whose
+        // recorded refusals of an absent member carry the clause envelope.
+        ViolationKind::MissingRequiredMember
+            if SSE_SURFACE_MEMBERS.contains(&violation.path.as_str()) =>
+        {
+            Some(absent_sse_parameter(&declared_member_name(&violation.path)))
+        }
         _ => None,
     }
 }
@@ -103,6 +137,42 @@ pub fn invalid_sse_value(member: &str, form: &str) -> String {
 #[must_use]
 pub fn too_few_sse_regions(member: &str, least: i64) -> String {
     format!("{member} must contain at least {least} regions.")
+}
+
+/// What this surface says for a member it declares `@required` that the request left out: the
+/// member, and what the caller has to do about it.
+///
+/// Entirely fixed text apart from `member`, which is the member the walk faulted as the MODEL
+/// declares it ([`declared_member_name`]) — the spelling the sentences of this class name a
+/// parameter by, and the one a caller has to send. Nothing of the request is echoed, exactly as
+/// in the two sentences above.
+#[must_use]
+pub fn absent_sse_parameter(member: &str) -> String {
+    format!(
+        "The request must include the {member} parameter. Add the required parameter and retry \
+         the request."
+    )
+}
+
+/// The member name as the MODEL declares it, from the lowerCamel path the constraint walk
+/// reports: `regionName` -> `RegionName`.
+///
+/// The walk spells a member in lowerCamel (`aws_smithy_schema_server::constraints::path`) while
+/// this service's members are declared in PascalCase, so the first character of each dotted
+/// segment is upper-cased and nothing else is touched. The two sentences above name the member
+/// as the WIRE spells it instead, which is what their own recordings carry: which spelling a
+/// sentence names is part of that sentence, not of the member.
+fn declared_member_name(path: &str) -> String {
+    path.split('.')
+        .map(|segment| {
+            let mut characters = segment.chars();
+            match characters.next() {
+                None => String::new(),
+                Some(first) => first.to_uppercase().chain(characters).collect::<String>(),
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(".")
 }
 
 /// The form `pattern` admits, for the `@pattern` of one of the ids this surface mints — a fixed
@@ -161,6 +231,147 @@ mod tests {
                 expected,
                 "case {pattern:?}: expected {expected:?}, got {stated:?}"
             );
+        }
+    }
+
+    /// One violation, as the constraint walk reports it.
+    fn violation(path: &str, kind: ViolationKind, value: Option<&str>) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind,
+            value: value.map(str::to_string),
+            sensitive: false,
+        }
+    }
+
+    /// RULE: a member of THIS surface the request left out is stated as the sentence of that
+    /// class, naming the member as the model declares it; a member of another surface, and
+    /// every other constraint class, keeps the clause envelope (stated as `None` here).
+    ///
+    /// The rows differ along what the rule generalises over: which member was left out (the
+    /// Region of a routes read, the Region list and the vendor of a create, the connect id a
+    /// body member carries), the surfaces that share a member with this one, and the other
+    /// constraint classes this module states or declines.
+    #[test]
+    fn an_absent_member_of_this_surface_is_stated_as_the_parameter_the_request_must_include() {
+        // (case, the violation, the sentence expected)
+        let rows: Vec<(&str, Violation, Option<String>)> = vec![
+            (
+                "the Region a routes read is addressed at",
+                violation(FIELD_REGION_NAME, ViolationKind::MissingRequiredMember, None),
+                Some(absent_sse_parameter("RegionName")),
+            ),
+            (
+                "the Region list of a create",
+                violation(FIELD_SSE_REGIONS, ViolationKind::MissingRequiredMember, None),
+                Some(absent_sse_parameter("SseRegions")),
+            ),
+            (
+                "the vendor of a create",
+                violation(FIELD_SSE_VENDOR, ViolationKind::MissingRequiredMember, None),
+                Some(absent_sse_parameter("SseVendor")),
+            ),
+            (
+                "the connect id a body member carries",
+                violation(
+                    FIELD_SSE_CONNECT_ID,
+                    ViolationKind::MissingRequiredMember,
+                    None,
+                ),
+                Some(absent_sse_parameter("SseConnectId")),
+            ),
+            (
+                "a member the transit gateway surfaces declare required too",
+                violation(
+                    "transitGatewayArn",
+                    ViolationKind::MissingRequiredMember,
+                    None,
+                ),
+                None,
+            ),
+            (
+                "a member of the core network attachment surface",
+                violation("coreNetworkId", ViolationKind::MissingRequiredMember, None),
+                None,
+            ),
+            (
+                "an absent member of another surface entirely",
+                violation("globalNetworkId", ViolationKind::MissingRequiredMember, None),
+                None,
+            ),
+            (
+                "a Region list below its minimum, which is the other sentence of this surface",
+                violation(FIELD_SSE_REGIONS, ViolationKind::MinLength(2), Some("[]")),
+                Some(too_few_sse_regions(FIELD_SSE_REGIONS, 2)),
+            ),
+            (
+                "a member of this surface too long, a class this surface does not state",
+                violation(FIELD_SSE_VENDOR, ViolationKind::MaxLength(64), Some("x")),
+                None,
+            ),
+        ];
+
+        for (case, broken, expected) in rows {
+            let stated = sse_surface_clause(&broken);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the clause {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: the surface claims a refusal only when EVERY violation it carries is one it states,
+    /// and states it under this service's modelled `ValidationException`. The rows differ along
+    /// the number of violations, which violation comes first and whether one of them is another
+    /// surface's.
+    #[test]
+    fn a_refusal_mixing_in_another_surfaces_violation_is_left_to_the_envelope() {
+        let absent_region = violation(FIELD_REGION_NAME, ViolationKind::MissingRequiredMember, None);
+        let short_list = violation(FIELD_SSE_REGIONS, ViolationKind::MinLength(2), Some("[]"));
+        let other_surface = violation(
+            "globalNetworkId",
+            ViolationKind::MissingRequiredMember,
+            None,
+        );
+        // (case, the violations, the message expected)
+        let rows: Vec<(&str, Vec<Violation>, Option<String>)> = vec![
+            (
+                "one violation of this surface",
+                vec![absent_region.clone()],
+                Some(absent_sse_parameter("RegionName")),
+            ),
+            (
+                "two violations of this surface, stated by the first",
+                vec![absent_region.clone(), short_list.clone()],
+                Some(absent_sse_parameter("RegionName")),
+            ),
+            (
+                "the same two in the other order",
+                vec![short_list, absent_region.clone()],
+                Some(too_few_sse_regions(FIELD_SSE_REGIONS, 2)),
+            ),
+            (
+                "one of this surface beside one of another",
+                vec![absent_region, other_surface.clone()],
+                None,
+            ),
+            ("another surface alone", vec![other_surface], None),
+        ];
+
+        for (case, violations, expected) in rows {
+            let stated = sse_surface_refusal(&Refusal::Invalid(violations));
+            assert_eq!(
+                stated.as_ref().map(|refused| refused.message.clone()),
+                expected,
+                "case {case:?}: expected the refusal {expected:?}, got {stated:?}"
+            );
+            if let Some(refused) = stated {
+                assert_eq!(
+                    refused.code, VALIDATION_EXCEPTION,
+                    "case {case:?}: this surface answers its modelled validation failure, got \
+                     {refused:?}"
+                );
+            }
         }
     }
 }

@@ -80,7 +80,10 @@ const COGNITO_IDENTITY_PROVIDER: &str = "cognito-identity.amazonaws.com";
 const SEVERAL_DEVELOPER_PROVIDERS: &str =
     "An identity pool only supports one developer provider. The logins provided have more \
      than one developer provider.";
-const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
+/// The sentence a call whose `Logins` map names the pool's own developer provider where a
+/// PUBLIC provider's login has to be is refused with. Fixed text, pinned here for the same
+/// reason.
+const NO_PUBLIC_PROVIDER: &str = "Please provide a valid public provider";
 /// The sentence the exchange refuses a `Logins` map with that is no login of the identity it
 /// names nor of a provider the pool declares. Fixed text, pinned here for the same reason.
 const UNMATCHED_LOGINS: &str = "Logins don't match. Please include at least one valid login \
@@ -347,13 +350,13 @@ async fn a_logins_map_naming_several_developer_providers_is_refused() {
     }
 }
 
-/// RULE: a `Logins` entry keyed by the pool's OWN developer provider carries a developer user
-/// identifier and no token, so the credential exchange refuses it as the value it is — while an
+/// RULE: a `Logins` entry keyed by the pool's OWN developer provider names no PUBLIC provider,
+/// so the credential exchange refuses it as the bad input parameter it is — while an
 /// entry keyed by a domain the pool's configuration does not hold names no provider this
-/// service can place at all, so nothing about it says its value is not a token: it is simply no
-/// login of the identity named or of a provider the pool declares, and the exchange answers it
-/// the login mismatch it is. An entry of a provider this service CAN place is not refused for
-/// either reason.
+/// service can place at all, so nothing about it says it is not a public provider's: it is
+/// simply no login of the identity named or of a provider the pool declares, and the exchange
+/// answers it the login mismatch it is. An entry of a provider this service CAN place is not
+/// refused for either reason.
 #[tokio::test]
 async fn the_exchange_refuses_a_developer_provider_entry_whatever_domain_names_it() {
     let emulator = Emulator::new(false);
@@ -368,21 +371,24 @@ async fn the_exchange_refuses_a_developer_provider_entry_whatever_domain_names_i
         .expect("GetId answers an IdentityId")
         .to_string();
 
-    // (case, the logins presented, the sentence owed)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the logins presented, the exception shape owed, the sentence owed)
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "the pool's own developer provider",
             json!({DEVELOPER_PROVIDER: "backend-user-1"}),
-            NOT_A_COGNITO_TOKEN,
+            "InvalidParameterException",
+            NO_PUBLIC_PROVIDER,
         ),
         (
             "a domain the pool was never created with",
             json!({"login.example.other": "other-backend-user"}),
+            "NotAuthorizedException",
             UNMATCHED_LOGINS,
         ),
         (
             "a bare back-end name",
             json!({"my_backend": "bare-name-user"}),
+            "NotAuthorizedException",
             UNMATCHED_LOGINS,
         ),
         (
@@ -391,18 +397,19 @@ async fn the_exchange_refuses_a_developer_provider_entry_whatever_domain_names_i
                 "login.example.other": "other-backend-user",
                 "login.example.third": "third-backend-user",
             }),
+            "NotAuthorizedException",
             UNMATCHED_LOGINS,
         ),
     ];
 
-    for (case, logins, owed) in &rows {
+    for (case, logins, shape, owed) in &rows {
         let answered = answer(
             &emulator,
             EXCHANGE,
             &json!({"IdentityId": &guest, "Logins": logins}),
         )
         .await;
-        assert_refused(case, &answered, "NotAuthorizedException", owed);
+        assert_refused(case, &answered, shape, owed);
         assert!(
             answered.1.get("Credentials").is_none(),
             "case {case:?}: a refused exchange vends nothing, got {}",

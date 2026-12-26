@@ -115,6 +115,11 @@ pub const SPACE_PATH_SEGMENT: &str = "space";
 /// name, so it is stable across reads and distinct per space — the space is reached THROUGH
 /// its domain, and the member's doc has the caller append a redirect parameter to whatever
 /// this answers (`smithy_query(query="doc", shape="DescribeSpaceResponse", member="Url")`).
+///
+/// Composed on EVERY call that publishes it, from the domain address THIS request resolves,
+/// for the reason [`studio_domain_url`] gives: the space's own half of the address is its name
+/// and is replayed, while the authority is the answering request's and is re-read, so the
+/// `Url` always names where the caller being answered reaches this emulator.
 pub fn studio_space_url(domain_url: &str, space_name: &str) -> String {
     format!("{domain_url}/{SPACE_PATH_SEGMENT}/{space_name}")
 }
@@ -167,9 +172,6 @@ pub struct Space {
     pub space_settings: Option<SpaceSettings>,
     pub ownership_settings: Option<OwnershipSettings>,
     pub space_sharing_settings: Option<SpaceSharingSettings>,
-    /// The space's Studio address ([`studio_space_url`]), resolved once on the write path
-    /// from the domain's own, so every reader reports the one address.
-    pub url: String,
     pub tags: Vec<Tag>,
     pub status: String,
     pub creation_time: SystemTime,

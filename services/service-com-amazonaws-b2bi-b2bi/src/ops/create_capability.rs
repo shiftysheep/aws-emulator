@@ -338,7 +338,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // could not find — and before the store is locked, since resolving a bucket is a
         // call into the account's object storage.
         for bucket in configured_buckets(&input.configuration) {
-            if !crate::state::owns_bucket(ctx, &region, bucket).await {
+            if !crate::state::owns_bucket(ctx.callback(), &region, bucket).await {
                 return Err(buckets_not_owned());
             }
         }

@@ -13,9 +13,12 @@
 //! a refusal is reported the way that service's own SDK raises it) — so a resource a stack
 //! creates is the same resource a client's own call would have created, and that service's own
 //! `Get…` reports it. Every property of these types IS the member of the same name on its
-//! create, so there is no re-casing anywhere in this file; a declared property no arm maps
-//! onto the request is REFUSED rather than dropped, so a stack never reports a resource
-//! configured with less than its declaration asked for.
+//! create, with the ONE exception the route list of a multi-region endpoint is
+//! ([`ROUTE_DETAILS_PROPERTY`]), which the type states under its own name and the create takes
+//! under another; a declared property no arm maps onto the request is REFUSED rather than
+//! dropped, and a declared member carried onto the request under the wrong name would reach the
+//! owning service as nothing at all — either way a stack never reports a resource configured
+//! with less than its declaration asked for.
 //!
 //! None of the seven identities is a value the owning service mints: a configuration set, a
 //! contact list, a dedicated IP pool, a multi-region endpoint and a tenant are each addressed by
@@ -40,6 +43,12 @@ use super::*;
 // catalogue ([`super::event_buses::declared_members`]), so these arms share it rather than
 // carrying a copy.
 use super::event_buses::declared_members;
+
+// The shallow rename of ONE member of a declared structure, for the one pair in this catalogue
+// whose two names differ ([`ROUTE_DETAILS_PROPERTY`]): written once for the arm that needed it
+// first ([`super::application_signals::with_renamed_member`]), so this file calls it rather than
+// carrying a second copy.
+use super::application_signals::with_renamed_member;
 
 /// Which of the seven resources a declaration is, carried by the one `Provisioner` variant
 /// these arms are reached through so the seven share one set of arms.
@@ -159,6 +168,19 @@ const STATUS_MEMBER: &str = "Status";
 const EVENT_DESTINATIONS_MEMBER: &str = "EventDestinations";
 const NAME_MEMBER: &str = "Name";
 
+/// The property a multi-region endpoint states its routing in, which travels onto
+/// `CreateMultiRegionEndpoint` as the `Details` member of the same name.
+const DETAILS_PROPERTY: &str = "Details";
+
+/// The route list INSIDE that property, under the name the resource type states it
+/// ([`ROUTE_DETAILS_PROPERTY`]) and the one the create takes it under
+/// ([`ROUTES_DETAILS_MEMBER`], `smithy_query(query="shape", shape="Details")`: the API's
+/// `Details$RoutesDetails`, "a list of route configuration details"). They are the only pair
+/// in this catalogue whose two names differ, so the route list is carried onto the member that
+/// create reads rather than passed on under the name the template wrote it ([`endpoint_details`]).
+const ROUTE_DETAILS_PROPERTY: &str = "RouteDetails";
+const ROUTES_DETAILS_MEMBER: &str = "RoutesDetails";
+
 /// The property each type takes the resource's NAME from, where neither naming convention
 /// ([`crate::state::template::physical_name`]) finds it: the type's last segment plus `Name`
 /// is `DedicatedIpPoolName`, `MultiRegionEndpointName` and
@@ -243,7 +265,7 @@ fn mapped_properties(resource_kind: Resource) -> Vec<&'static str> {
             TAGS_MEMBER,
         ],
         Resource::DedicatedIpPool => vec![POOL_NAME_PROPERTY, "ScalingMode", TAGS_MEMBER],
-        Resource::MultiRegionEndpoint => vec![ENDPOINT_NAME_PROPERTY, "Details", TAGS_MEMBER],
+        Resource::MultiRegionEndpoint => vec![ENDPOINT_NAME_PROPERTY, DETAILS_PROPERTY, TAGS_MEMBER],
         Resource::Tenant => vec![TENANT_NAME_MEMBER, TAGS_MEMBER],
         Resource::VdmAttributes => vec!["DashboardAttributes", "GuardianAttributes"],
     }
@@ -331,7 +353,10 @@ pub(super) async fn create_ses_v2_resource(
             Ok(Created::default())
         }
         Resource::MultiRegionEndpoint => {
-            let mut request = declared_members(&resource.properties, &["Details"]);
+            let mut request = Map::new();
+            if let Some(declared) = resource.properties.get(DETAILS_PROPERTY) {
+                request.insert(DETAILS_PROPERTY.to_string(), endpoint_details(declared));
+            }
             request.insert(
                 ENDPOINT_NAME_PROPERTY.to_string(),
                 Value::String(resource.physical_resource_id.clone()),
@@ -403,6 +428,22 @@ pub(super) async fn create_ses_v2_resource(
             Ok(Created::default())
         }
     }
+}
+
+/// The `Details` a declaration of `AWS::SES::MultiRegionEndpoint` states, as
+/// `CreateMultiRegionEndpoint` takes it: the route list the resource type states under
+/// [`ROUTE_DETAILS_PROPERTY`] is the [`ROUTES_DETAILS_MEMBER`] that create reads its routes
+/// from, so it travels under THAT name — carried on under the template's own name it would
+/// reach the owning service as a `Details` with no routes in it at all, and every such stack
+/// would be refused the one route an endpoint must have rather than provisioned.
+///
+/// Everything else the declaration states inside the property travels unchanged, the route list
+/// a declaration already states under the create's own member included: the shallow rename of
+/// ONE member this file shares with the other arm that needs one
+/// ([`super::application_signals::with_renamed_member`]) re-shapes nothing else, so a member
+/// these arms do not know about still reaches the owning service and is resolved there.
+fn endpoint_details(declared: &Value) -> Value {
+    with_renamed_member(declared, ROUTE_DETAILS_PROPERTY, ROUTES_DETAILS_MEMBER)
 }
 
 /// Create the event destination an `AWS::SES::ConfigurationSetEventDestination` declares, ON
@@ -938,4 +979,112 @@ fn event_destinations_uri(configuration_set: &str) -> String {
 /// The URI ONE event destination of a configuration set is addressed at.
 fn event_destination_uri(configuration_set: &str, name: &str) -> String {
     named_uri(&event_destinations_uri(configuration_set), name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The route list a declaration states reaches the create under the member that call reads
+    /// its routes from, whatever name the declaration stated it under and however many routes it
+    /// holds — and everything else inside the property travels unchanged, so the owning service
+    /// resolves the declaration rather than a `Details` with no routes in it.
+    #[test]
+    fn the_declared_route_list_reaches_the_member_the_create_reads() {
+        /// One row: the `Details` a declaration states, and the document the create is made with.
+        struct Row {
+            case: &'static str,
+            declared: Value,
+            expected: Value,
+        }
+
+        let rows: &[Row] = &[
+            Row {
+                case: "the route list under the name the resource type states it",
+                declared: ::serde_json::json!({ "RouteDetails": [{ "Region": "eu-central-1" }] }),
+                expected: ::serde_json::json!({ "RoutesDetails": [{ "Region": "eu-central-1" }] }),
+            },
+            Row {
+                // The same list stated under the member the create itself takes, which is
+                // already the name that call reads: nothing to carry it onto.
+                case: "the route list under the name the create takes it",
+                declared: ::serde_json::json!({ "RoutesDetails": [{ "Region": "us-west-2" }] }),
+                expected: ::serde_json::json!({ "RoutesDetails": [{ "Region": "us-west-2" }] }),
+            },
+            Row {
+                // How MANY routes the list holds is the owning service's to resolve — it admits
+                // exactly one — so a list of two is carried whole rather than trimmed here.
+                case: "two declared routes",
+                declared: ::serde_json::json!({
+                    "RouteDetails": [{ "Region": "us-west-2" }, { "Region": "ap-south-1" }]
+                }),
+                expected: ::serde_json::json!({
+                    "RoutesDetails": [{ "Region": "us-west-2" }, { "Region": "ap-south-1" }]
+                }),
+            },
+            Row {
+                case: "an empty route list",
+                declared: ::serde_json::json!({ "RouteDetails": [] }),
+                expected: ::serde_json::json!({ "RoutesDetails": [] }),
+            },
+            Row {
+                // A member these arms know nothing about is still the owning service's to
+                // resolve, so it travels on beside the route list.
+                case: "a member beside the route list",
+                declared: ::serde_json::json!({
+                    "RouteDetails": [{ "Region": "us-west-2" }],
+                    "SomeOtherMember": "stated"
+                }),
+                expected: ::serde_json::json!({
+                    "RoutesDetails": [{ "Region": "us-west-2" }],
+                    "SomeOtherMember": "stated"
+                }),
+            },
+            Row {
+                // Both names stated at once: the one the create reads is the value that call
+                // takes, so the member it names is never displaced.
+                case: "both names stated",
+                declared: ::serde_json::json!({
+                    "RouteDetails": [{ "Region": "eu-west-1" }],
+                    "RoutesDetails": [{ "Region": "us-west-2" }]
+                }),
+                expected: ::serde_json::json!({ "RoutesDetails": [{ "Region": "us-west-2" }] }),
+            },
+            Row {
+                // A property that is no document at all carries no member to carry over, and is
+                // the owning service's to refuse.
+                case: "a property that is no document",
+                declared: ::serde_json::json!("us-west-2"),
+                expected: ::serde_json::json!("us-west-2"),
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let mapped = endpoint_details(&row.declared);
+            assert_eq!(
+                mapped, row.expected,
+                "case {case:?}: expected the create to be made with {}, got {mapped}",
+                row.expected
+            );
+        }
+    }
+
+    /// Both names of the route list are properties the type's declaration may state, and the
+    /// property that holds them is one this arm maps — a property no arm maps is refused before
+    /// anything is provisioned, so the route list has to be reachable through a mapped one.
+    #[test]
+    fn the_route_list_sits_inside_a_mapped_property() {
+        assert!(
+            mapped_properties(Resource::MultiRegionEndpoint).contains(&DETAILS_PROPERTY),
+            "case {DETAILS_PROPERTY:?}: expected the property the routes are stated in to be \
+             mapped, got {:?}",
+            mapped_properties(Resource::MultiRegionEndpoint)
+        );
+        assert_ne!(
+            ROUTE_DETAILS_PROPERTY, ROUTES_DETAILS_MEMBER,
+            "case {ROUTE_DETAILS_PROPERTY:?}: the declared name and the member the create reads \
+             are two names, not one"
+        );
+    }
 }

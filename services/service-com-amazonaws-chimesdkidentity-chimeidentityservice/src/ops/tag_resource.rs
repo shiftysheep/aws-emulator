@@ -231,6 +231,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The reserved tag-key namespace is the platform's own: a call that would write a key
+        // in it is refused as a WHOLE — before the directory is touched — so an ordinary key
+        // sent in the same list is not applied either. The namespace, its casing and the
+        // sentence are the family's one statement of the rule
+        // (`::service_common::chime_tags`); the shape and the `Code` are this model's.
+        if ::service_common::chime_tags::mutates_a_system_tag(
+            input.tags.iter().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
+                // The `ErrorCode` value this family states a malformed request by
+                // (`smithy_query(query="shape",shape="ErrorCode")`).
+                code: Some("BadRequest".to_string()),
+                message: Some(
+                    ::service_common::chime_tags::SYSTEM_TAG_MUTATION_REFUSED.to_string(),
+                ),
+            })
+            .into());
+        }
+
         // The pairs a tag write applies, through the ONE function every tag write of this
         // service goes through: a key the list repeats keeps the value the request names
         // LAST for it, which is what the shared directory's merge over the order it is

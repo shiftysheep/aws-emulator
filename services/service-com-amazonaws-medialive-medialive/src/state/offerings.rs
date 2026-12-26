@@ -41,23 +41,37 @@
 //!
 //! ## What an offering reports
 //!
-//! Every member is derived from the catalog entry and the region the request was
-//! signed for: the id from the entry's position in the catalog (so an id names
-//! the same configuration on every call and in every process), the ARN from that
-//! id, the resource specification from the entry itself, and the prices from the
-//! entry by [`OfferingSpec::usage_price`]. Nothing is built out of the request in
-//! flight beyond the region the caller addressed.
+//! Every member is taken from the catalog entry and the region the request was
+//! signed for: the id the catalog publishes that configuration under (or, for a
+//! configuration no recording of the catalog discloses an id for, the one its
+//! position names, so an id still names the same configuration on every call and
+//! in every process), the ARN from that id, the resource specification from the
+//! entry itself, and the prices from the entry by [`OfferingSpec::usage_price`].
+//! Nothing is built out of the request in flight beyond the region the caller
+//! addressed.
 //!
-//! The two members AWS does not give a machine-readable rule for — the
-//! service-assigned opaque `OfferingId` and the recurring price — are this
-//! EMULATOR's, not the real service's data: the id names the entry's place in
-//! this catalog ([`offering_id`]) and the price is a pure function of the entry
-//! (see [`OfferingSpec::usage_price`]), so a read of one offering is stable and
-//! comparable with another's, but neither is AWS's published price list and
-//! nothing should treat them as such. The description's PROSE, by contrast,
-//! follows the form `OfferingDescription` documents and the recorded catalog
-//! entries read out (see [`OfferingSpec::description`]), so what a client shows a
-//! human reads the way the service's own wording does.
+//! The two members AWS gives no machine-readable rule for — the
+//! service-assigned opaque `OfferingId` and the recurring price — are PUBLISHED
+//! CATALOG DATA, so where a recording of the catalog discloses the id or the
+//! charge the service publishes a configuration's offering under, that value is
+//! carried with the configuration ([`PUBLISHED_OFFERINGS`]) and reported for it:
+//! an offering id is what `PurchaseOffering` and `DescribeOffering` take, so a
+//! client that read one off the service reaches the same reserved configuration
+//! here. A configuration the catalog discloses neither for reads:
+//!
+//! * the id the entry's place in this catalog names ([`offering_id`]), which is
+//!   stable (the same configuration keeps the same id on every call and in every
+//!   process) and resolvable both ways, and
+//! * a charge DERIVED from the configuration ([`OfferingSpec::usage_price`]) on
+//!   the published catalog's own scale — the per-resource-type bases below are
+//!   calibrated so the derivation reproduces the charges the catalog publishes
+//!   for the configurations a recording of it discloses — so a read of one
+//!   offering is stable and comparable with another's. It is still not AWS's
+//!   whole price list and nothing should treat it as such.
+//!
+//! The description's PROSE follows the form `OfferingDescription` documents and
+//! the recorded catalog entries read out (see [`OfferingSpec::description`]), so
+//! what a client shows a human reads the way the service's own wording does.
 
 use std::sync::OnceLock;
 
@@ -125,21 +139,133 @@ pub const OFFERING_FIXED_PRICE: f64 = 0.0;
 /// configuration, as a factor applied once per term shorter than the offering's
 /// own (see [`OfferingSpec::usage_price`]).
 ///
-/// CHOSEN, like the prices it scales: the rule it keeps is that a longer
-/// commitment never costs more per period than a shorter one, so it is below one
-/// and above zero.
+/// The factor is the catalog's: the configurations a recording of the catalog
+/// discloses include the same multiplex leased for both published terms, and the
+/// longer lease's charge is this fraction of the shorter one's. It keeps the rule
+/// a term discount has to keep — a longer commitment never costs more per period
+/// than a shorter one — so it is below one and above zero.
 const LONGER_TERM_RATE: f64 = 0.85;
 
-/// The id of the catalog's FIRST offering; the one at position `index` is this
-/// plus `index`.
+/// How many decimal places a charge in [`OFFERING_CURRENCY_CODE`] is published
+/// to: the published charges carry ten-thousandths of the unit, so a derived
+/// charge is rounded to the same place rather than to whole cents, which would
+/// not render a published charge at all.
+const PRICE_PLACES: f64 = 10_000.0;
+
+/// The recurring charge an INPUT offering is derived from
+/// ([`OfferingSpec::derived_usage_price`]): what the charge the catalog
+/// publishes for the single-pipeline UHD AVC input it leases at its lowest
+/// bitrate band works out to once that configuration's own factors are divided
+/// out of it, so the derivation is on the published catalog's scale.
+const INPUT_PRICE_BASE: f64 = 0.041_42;
+
+/// The same reading of the published standard AVC multiplex charges: both the
+/// resolutions and both the terms the catalog is recorded as publishing a
+/// multiplex for work out to this one base under the same factors.
+const MULTIPLEX_PRICE_BASE: f64 = 0.27;
+
+/// The id of the catalog's FIRST offering; the one at position `index` whose
+/// published id the catalog does not disclose is this plus `index`.
 ///
 /// `OfferingId` is documented "Unique offering ID, e.g. '87654321'" — an
 /// eight-digit numeric string — and the catalog is far shorter than the eight
-/// digits allow, so every offering's id has that shape. Deriving the id from the
-/// position makes it stable (the same configuration keeps the same id on every
-/// call) and resolvable both ways, which is what lets `DescribeOffering` and
-/// `PurchaseOffering` find a configuration from an id alone.
+/// digits allow, so such an offering's id has that shape. Deriving the id from
+/// the position makes it stable (the same configuration keeps the same id on
+/// every call) and resolvable both ways, which is what lets `DescribeOffering`
+/// and `PurchaseOffering` find a configuration from an id alone.
+///
+/// No configuration is reachable by two ids: every id in
+/// [`PUBLISHED_OFFERINGS`] is far above the range these cover, so a published id
+/// never resolves positionally, and the position of an entry the catalog
+/// publishes an id of its own for resolves to nothing, because that value is not
+/// the id the entry is reported under (see [`offering_index`]). A test of this
+/// module holds the catalog to both halves.
 const FIRST_OFFERING_ID: u64 = 10_000_000;
+
+/// One catalog entry whose published `OfferingId` and recurring charge a
+/// recording of the catalog discloses.
+///
+/// PUBLISHED DATA, exactly as the published monitor templates' names and prose
+/// are (see [`super::managed_monitor_templates`]): the service assigns an
+/// offering its id and sets its charge, and nothing in the model derives either,
+/// so where a recording of the catalog reports them for a configuration they are
+/// carried with that configuration instead of being minted here. A client that
+/// read an offering id off the service therefore describes and purchases the same
+/// reserved configuration here.
+#[derive(Debug, Clone, Copy)]
+struct PublishedOffering {
+    /// The configuration the catalog publishes this offering for; the entry of
+    /// [`catalog`] equal to it is the one reported under [`Self::id`].
+    spec: OfferingSpec,
+    /// The `OfferingId` the catalog publishes that configuration's offering
+    /// under.
+    id: &'static str,
+    /// The `UsagePrice` it is published at, in [`OFFERING_CURRENCY_CODE`].
+    usage_price: f64,
+}
+
+/// The configurations whose published id and charge a recording of this catalog
+/// discloses.
+///
+/// Each row is one reserved configuration the catalog is recorded as publishing,
+/// with the id and the recurring charge that recording reports for it. The rest
+/// of the catalog's rows are reported as the module docs state, because no
+/// recording of the catalog discloses their ids.
+const PUBLISHED_OFFERINGS: &[PublishedOffering] = &[
+    PublishedOffering {
+        spec: OfferingSpec {
+            resource_type: reservation_resource_type::INPUT,
+            channel_class: super::channel_class::SINGLE_PIPELINE,
+            codec: "AVC",
+            maximum_bitrate: Some("MAX_10_MBPS"),
+            resolution: "UHD",
+            maximum_framerate: None,
+            video_quality: None,
+            special_feature: None,
+            duration: OFFERING_DURATIONS[0],
+        },
+        id: "304736645",
+        usage_price: 0.2071,
+    },
+    PublishedOffering {
+        spec: OfferingSpec {
+            resource_type: reservation_resource_type::MULTIPLEX,
+            channel_class: super::channel_class::STANDARD,
+            codec: "AVC",
+            maximum_bitrate: None,
+            resolution: "FHD",
+            maximum_framerate: None,
+            video_quality: None,
+            special_feature: None,
+            duration: OFFERING_DURATIONS[0],
+        },
+        id: "304741391",
+        usage_price: 2.025,
+    },
+    PublishedOffering {
+        spec: OfferingSpec {
+            resource_type: reservation_resource_type::MULTIPLEX,
+            channel_class: super::channel_class::STANDARD,
+            codec: "AVC",
+            maximum_bitrate: None,
+            resolution: "HD",
+            maximum_framerate: None,
+            video_quality: None,
+            special_feature: None,
+            duration: OFFERING_DURATIONS[1],
+        },
+        id: "304735075",
+        usage_price: 1.1475,
+    },
+];
+
+/// The published row for `spec`, or `None` when no recording of the catalog
+/// discloses that configuration's id and charge.
+fn published_offering(spec: &OfferingSpec) -> Option<&'static PublishedOffering> {
+    PUBLISHED_OFFERINGS
+        .iter()
+        .find(|published| published.spec == *spec)
+}
 
 /// One catalog entry: the resource configuration that offering reserves.
 ///
@@ -256,19 +382,42 @@ fn scoped_values(
         .collect()
 }
 
-/// The id of the offering at `index` in the catalog.
+/// The id of the offering at `index` in the catalog: the one the catalog
+/// publishes that configuration under where a recording of the catalog discloses
+/// it, and the id the position names for every other configuration.
 pub fn offering_id(index: usize) -> String {
-    (FIRST_OFFERING_ID + index as u64).to_string()
+    match catalog().get(index).and_then(published_offering) {
+        Some(published) => published.id.to_string(),
+        None => (FIRST_OFFERING_ID + index as u64).to_string(),
+    }
 }
 
 /// The position in the catalog an `OfferingId` names, or `None` when the id
 /// names no offering this catalog holds — including every value that is not one
 /// of its ids at all, and every value that spells one of them some other way
 /// than [`offering_id`] renders it ([`super::minted_number`] is that rule).
+///
+/// A published id is matched as the catalog publishes it, character for
+/// character, so a value that merely spells the same number another way names no
+/// offering by it either.
+///
+/// An offering answers to exactly the ONE id [`offering_id`] reports it under:
+/// the id a configuration's POSITION would name is not one the catalog ever
+/// handed out for an entry it publishes an id of its own for, so that value
+/// names no offering, exactly as any other value the catalog never minted does.
 pub fn offering_index(offering_id: &str) -> Option<usize> {
+    if let Some(published) = PUBLISHED_OFFERINGS
+        .iter()
+        .find(|published| published.id == offering_id)
+    {
+        return catalog().iter().position(|spec| *spec == published.spec);
+    }
     let id = super::minted_number(offering_id)?;
     let index = usize::try_from(id.checked_sub(FIRST_OFFERING_ID)?).ok()?;
-    (index < catalog().len()).then_some(index)
+    let spec = catalog().get(index)?;
+    // The entry at that position is reported under the id the catalog publishes
+    // for it, so this value is not the id it was listed under.
+    published_offering(spec).is_none().then_some(index)
 }
 
 /// The offering an `OfferingId` names, as the region it was asked for reports
@@ -341,26 +490,51 @@ impl OfferingSpec {
     /// The recurring charge for one reserved resource of this configuration,
     /// over one period of its lease.
     ///
-    /// CHOSEN, not AWS's price list: no AWS document gives a machine-readable
-    /// price for a MediaLive offering, and inventing one caller's recorded
-    /// number would be worse than a rule. So the price is DERIVED from the
+    /// The charge the CATALOG publishes for this configuration where a recording
+    /// of the catalog discloses it ([`PUBLISHED_OFFERINGS`]) — a published charge
+    /// is data the service sets and nothing in the model derives, so that table
+    /// is the AUTHORITATIVE value for the configurations it holds and the
+    /// derivation below is calibrated to it rather than the other way round.
+    ///
+    /// For every other configuration the charge is DERIVED from the
     /// configuration — a base per resource type scaled by each member that costs
     /// capacity, then by the term — which keeps the three properties a caller can
     /// rely on: the same configuration always costs the same (a read is stable),
     /// a configuration that reserves more never costs less than one that reserves
     /// less, and a longer commitment never costs more per period than a shorter
-    /// one.
+    /// one. The bases are on the published catalog's own SCALE: the input and
+    /// multiplex ones are what the charges the catalog publishes for a
+    /// configuration of each kind work out to under the same factors, so the
+    /// derivation reproduces every published charge (a test of this module holds
+    /// it to that), and the other two sit between them in the order the kinds
+    /// reserve capacity in. A derived charge is still not AWS's price for that
+    /// configuration.
     ///
-    /// Rounded to whole cents, because `UsagePrice` is a charge in
-    /// [`OFFERING_CURRENCY_CODE`].
+    /// Rounded to [`PRICE_PLACES`], the place the published charges carry.
     pub fn usage_price(&self) -> f64 {
+        match published_offering(self) {
+            Some(published) => published.usage_price,
+            None => self.derived_usage_price(),
+        }
+    }
+
+    /// The charge the scale above works out for this configuration, for a
+    /// configuration the catalog publishes no charge of its own for.
+    fn derived_usage_price(&self) -> f64 {
+        // The input base is the charge the catalog publishes for the
+        // single-pipeline UHD AVC input it leases at the lowest bitrate band,
+        // divided by the factors below; the multiplex base is the same reading
+        // of the published standard AVC multiplex charges.
         let base = match self.resource_type {
-            reservation_resource_type::INPUT => 25.0,
-            reservation_resource_type::OUTPUT => 50.0,
-            reservation_resource_type::CHANNEL => 75.0,
+            reservation_resource_type::INPUT => INPUT_PRICE_BASE,
+            // An output reserves the egress side of what an input reserves the
+            // ingress side of, and a channel reserves the encoding between them:
+            // CHOSEN, between the two bases the catalog's own charges give.
+            reservation_resource_type::OUTPUT => INPUT_PRICE_BASE * 2.0,
+            reservation_resource_type::CHANNEL => INPUT_PRICE_BASE * 3.0,
             // MULTIPLEX, and anything a later model adds: a multiplex reserves
             // the transport for many programs at once.
-            _ => 100.0,
+            _ => MULTIPLEX_PRICE_BASE,
         };
         // A standard channel has two encoding pipelines and a single pipeline
         // channel only has one (the `ChannelClass` doc), so it reserves twice
@@ -422,7 +596,7 @@ impl OfferingSpec {
             * video_quality
             * special_feature
             * term;
-        (price * 100.0).round() / 100.0
+        (price * PRICE_PLACES).round() / PRICE_PLACES
     }
 
     /// The sentence `OfferingDescription` carries: the reserved resource this
@@ -879,5 +1053,103 @@ fn channel_offering_configuration(channel: &ChannelRecord) -> ChannelOfferingCon
         maximum_bitrate: specification
             .and_then(|specification| specification.maximum_bitrate.clone()),
         resolution: specification.and_then(|specification| specification.resolution.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rule: a published offering's id names one entry of this catalog, and no
+    /// entry can be reached by two ids — the published ids lie outside the range
+    /// the positional ids cover.
+    #[test]
+    fn a_published_id_names_one_entry_and_no_entry_has_two_ids() {
+        let derived = FIRST_OFFERING_ID..FIRST_OFFERING_ID + catalog().len() as u64;
+        for published in PUBLISHED_OFFERINGS {
+            let case = published.id;
+            let positions: Vec<usize> = catalog()
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| **spec == published.spec)
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(
+                positions.len(),
+                1,
+                "case {case:?}: expected the published configuration to be one entry of the \
+                 catalog, got {positions:?}"
+            );
+            let index = positions[0];
+            assert_eq!(
+                offering_id(index),
+                case,
+                "case {case:?}: expected the entry to be reported under its published id, got \
+                 {:?}",
+                offering_id(index)
+            );
+            assert_eq!(
+                offering_index(case),
+                Some(index),
+                "case {case:?}: expected the published id to resolve to that entry, got {:?}",
+                offering_index(case)
+            );
+            let number: u64 = case
+                .parse()
+                .unwrap_or_else(|_| panic!("case {case:?}: expected a numeric offering id"));
+            assert!(
+                !derived.contains(&number),
+                "case {case:?}: expected a published id outside the positional range \
+                 {derived:?}, got {number}"
+            );
+            // The other half of "no entry has two ids": the value this entry's
+            // POSITION would have named is not an id the catalog handed out for
+            // it, so it names no offering at all.
+            let positional = (FIRST_OFFERING_ID + index as u64).to_string();
+            assert_eq!(
+                offering_index(&positional),
+                None,
+                "case {case:?}: expected the positional id {positional:?} of a published entry \
+                 to name no offering, got {:?}",
+                offering_index(&positional)
+            );
+        }
+    }
+
+    /// Rule: the derived charge is on the published catalog's scale — the bases
+    /// it is built from are what the published charges work out to, so the
+    /// derivation reproduces every charge the catalog publishes.
+    ///
+    /// The rows are every published charge, which span both kinds of reserved
+    /// resource the catalog discloses a charge for, two resolutions and both
+    /// published terms.
+    #[test]
+    fn the_derived_scale_reproduces_every_published_charge() {
+        for published in PUBLISHED_OFFERINGS {
+            let case = published.id;
+            let derived = published.spec.derived_usage_price();
+            assert_eq!(
+                derived, published.usage_price,
+                "case {case:?}: expected the derived scale to work out the published charge, got \
+                 {derived} against {}",
+                published.usage_price
+            );
+        }
+    }
+
+    /// Rule: every entry of the catalog is reported under an id that resolves
+    /// back to that same entry, so a listed offering can be described and
+    /// purchased by the id it was listed under.
+    #[test]
+    fn every_entry_is_reported_under_an_id_that_resolves_to_it() {
+        for (index, _) in catalog().iter().enumerate() {
+            let id = offering_id(index);
+            assert_eq!(
+                offering_index(&id),
+                Some(index),
+                "case {id:?}: expected the id of entry {index} to resolve to it, got {:?}",
+                offering_index(&id)
+            );
+        }
     }
 }

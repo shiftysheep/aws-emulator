@@ -446,11 +446,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     served: ServedOperation<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(engine)),
             forbidden: FrontDoorAnswer(FrontDoorRefusal::forbidden()),
@@ -480,7 +480,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             return false;
         };
         if key
-            != <crate::ops::put_deployment_parameter::PutDeploymentParameter<Eng> as Operation>::NAME
+            != <crate::ops::put_deployment_parameter::PutDeploymentParameter<
+                ::engine::InMemoryEngine,
+            > as Operation>::NAME
         {
             return false;
         }
@@ -526,7 +528,7 @@ where
         .any(is_oversized_sensitive_payload)
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

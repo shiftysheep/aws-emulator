@@ -14,9 +14,12 @@
 //!   the figures come from the container header of the audio the service read, and a
 //!   member the audio declares nothing for is absent rather than guessed.
 //!
-//! * The transcript holds NO words: nothing in this emulator decodes audio, so
-//!   `Results` is the true result of a transcription that produced none — an empty
-//!   `Transcript` and an empty `Items` list, both PRESENT so a client can walk them.
+//! * The transcript holds the SPEECH the audio carried and nothing else: the rows here
+//!   are audio carrying none, so `Results` is the true result of a transcription that
+//!   recovered nothing — an empty `Transcript` and an empty `Items` list, both PRESENT so
+//!   a client can walk them. What a transcript of audio that DOES carry speech holds is
+//!   asserted over audio this emulator spoke
+//!   (`crate::sync_transcription_of_spoken_media`).
 //!
 //! * The AUDIO is refused with the code the model documents for the problem.
 //!   `BadRequestException$Reason` is "A code that identifies why the audio in your
@@ -24,8 +27,8 @@
 //!   problems with your audio. It isn't returned for other validation errors"
 //!   (`smithy_query(query="doc", shape="BadRequestException", member="Reason")`), and
 //!   that doc states what each code means — so a refusal about the audio carries its
-//!   code and the documented sentence, and a refusal about anything else carries no
-//!   `Reason` at all.
+//!   code and the sentence of its own error class, and a refusal about anything else
+//!   carries no `Reason` at all.
 //!
 //! * A request whose members contradict each other is refused before anything is read:
 //!   the combinations the operation documents ("Include either `Language` or
@@ -336,21 +339,29 @@ async fn audio_the_service_cannot_transcribe_is_refused_with_its_own_reason() {
         ),
     ];
 
-    /// What each code MEANS, verbatim from `BadRequestException$Reason`'s own
-    /// documentation — the sentence a refusal carrying that code states.
-    fn documented(reason: &str) -> &'static str {
+    /// The sentence a refusal carrying each code states: the wording this service gives
+    /// that error class, which for the two classes it states itself is not a restatement
+    /// of what the model documents the code with — an address that resolves to no object
+    /// carries this service's absent-object sentence (the one every member of it that
+    /// names an object is refused with,
+    /// `crate::absent_s3_address_messages::URI_NAMES_NO_OBJECT`), and audio under the
+    /// published floor carries the floor it is judged against.
+    fn documented(reason: &str) -> String {
         match reason {
-            "audioTooLong" => "The audio is longer than the maximum duration of 1 hour.",
-            "audioTooShort" => "The audio is shorter than 0.5 seconds.",
-            "audioFileTooLarge" => "The audio is larger than the maximum size.",
-            "unsupportedAudioFormat" => "The media format isn't supported.",
+            "audioTooLong" => "The audio is longer than the maximum duration of 1 hour.".to_string(),
+            "audioTooShort" => "Your audio is too short to transcribe. Provide audio at least 0.5 \
+                 seconds long and try your request again."
+                .to_string(),
+            "audioFileTooLarge" => "The audio is larger than the maximum size.".to_string(),
+            "unsupportedAudioFormat" => "The media format isn't supported.".to_string(),
             "unsupportedChannelCount" => {
                 "You enabled ChannelIdentification and the audio has more than two channels."
+                    .to_string()
             }
             "mediaDownloadFailed" => {
-                "Amazon Transcribe couldn't download the audio at your MediaFileUri."
+                crate::absent_s3_address_messages::URI_NAMES_NO_OBJECT.to_string()
             }
-            _ => "Amazon Transcribe couldn't decode the audio.",
+            _ => "Amazon Transcribe couldn't decode the audio.".to_string(),
         }
     }
 
@@ -368,7 +379,7 @@ async fn audio_the_service_cannot_transcribe_is_refused_with_its_own_reason() {
         assert_eq!(
             message,
             documented(expected),
-            "case {case:?}: expected the sentence the model documents for {expected:?}, \
+            "case {case:?}: expected the sentence this service words {expected:?} with, \
              got {message:?}"
         );
     }

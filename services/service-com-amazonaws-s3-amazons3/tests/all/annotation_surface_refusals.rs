@@ -41,6 +41,9 @@
 //!    it asks for annotations, and served when it excludes them.
 //! 8. The annotation directive states which of the SOURCE's annotations a copy carries over,
 //!    so a self-copy that changes only it changes nothing about the object and is refused 400.
+//! 9. An annotation is part of the stored record of ONE version, so writing or removing one
+//!    alters a version that is already there — which S3 Object Lock bars while it protects that
+//!    version (a legal hold, or a retention period that has not expired).
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -55,6 +58,8 @@ use super::object_annotations::{
 use super::object_customer_key_encryption::{
     borrowed, bucket_permitting_customer_keys, customer_key, presenting,
 };
+use super::object_legal_hold::{legal_hold_payload, lock_enabled_bucket, put_object_legal_hold};
+use super::object_retention::{now_seconds, put_object_retention, retention_payload, ONE_HOUR};
 use super::object_versioning::{delete_object, set_versioning};
 
 /// The codes and sentences the refusals below carry, spelled out here rather than read from
@@ -129,6 +134,13 @@ const SELF_COPY_MESSAGE: &str = "This copy request is illegal because it is tryi
                                  object to itself without changing the object's metadata, \
                                  storage class, website redirect location or encryption \
                                  attributes.";
+
+/// The refusal a call that would alter a version S3 Object Lock protects earns: the 403 and the
+/// sentence that condition carries.
+const OBJECT_LOCK_ACCESS_DENIED_CODE: &str = "AccessDenied";
+/// See [`OBJECT_LOCK_ACCESS_DENIED_CODE`] — the sentence S3 words that one condition in.
+const OBJECT_LOCK_ACCESS_DENIED_MESSAGE: &str =
+    "Access Denied because object protected by object lock.";
 
 /// `length` bytes of valid UTF-8 text, cycling the printable ASCII range from a fixed start,
 /// so a large payload is varied without anything random — and still text, which is what an
@@ -1049,5 +1061,134 @@ async fn a_copy_asking_for_annotations_in_a_directory_bucket_is_refused() {
                 text(&read)
             );
         }
+    }
+}
+
+/// RULE: an annotation is part of the stored record of ONE version and a write of it creates no
+/// new version, so an annotation write or removal ALTERS a version that is already there — which
+/// S3 Object Lock bars while it protects that version: a legal hold, or a retention period that
+/// has not expired, whichever mode it runs in. Such a call is refused HTTP 403 `AccessDenied`
+/// with the sentence S3 words an Object Lock refusal in, and the version's annotations are left
+/// exactly as they were.
+///
+/// The rows span what the rule generalises over: WHICH protection stands (a `GOVERNANCE`
+/// retention, a `COMPLIANCE` one, a legal hold with no retention at all) and, beside them, the
+/// states that protect nothing (a version carrying no lock, and one whose legal hold has been
+/// lifted) — and each protected row is driven through BOTH calls that alter the record, the
+/// write of an annotation and the removal of one.
+#[tokio::test]
+async fn an_annotation_write_on_a_locked_version_is_refused() {
+    let router = router();
+    let name = "annotation-object-lock";
+    lock_enabled_bucket(&router, name).await;
+    let until = now_seconds() + ONE_HOUR;
+
+    // (case, the retention mode to place — none for a row that places no period, whether a
+    // legal hold is turned on, whether the version is PROTECTED afterwards).
+    let rows: [(&str, Option<&str>, Option<&str>, bool); 5] = [
+        ("a governance retention", Some("GOVERNANCE"), None, true),
+        ("a compliance retention", Some("COMPLIANCE"), None, true),
+        ("a legal hold with no retention", None, Some("ON"), true),
+        ("a lock that holds nothing", None, Some("OFF"), false),
+        ("no object lock at all", None, None, false),
+    ];
+
+    for (index, (case, mode, hold, protected)) in rows.into_iter().enumerate() {
+        let key = format!("locked-{index}.txt");
+        object(&router, name, &key, b"locked bytes").await;
+
+        // One annotation written BEFORE the lock goes on, so the removal below addresses a name
+        // the version really carries and the refusal is about the lock alone.
+        let seeded = put_annotation(&router, name, &key, "reviewer", b"ada", &[]).await;
+        assert_eq!(
+            seeded.status, 200,
+            "case {case:?}: the annotation must be recorded before the lock, got {} with body \
+             {:?}",
+            seeded.status,
+            text(&seeded)
+        );
+
+        if let Some(mode) = mode {
+            let placed = put_object_retention(
+                &router,
+                name,
+                &key,
+                "",
+                &[],
+                &retention_payload(Some(mode), Some(until)),
+            )
+            .await;
+            assert_eq!(
+                placed.status, 200,
+                "case {case:?}: the retention must be placed, got {} with body {:?}",
+                placed.status,
+                text(&placed)
+            );
+        }
+        if let Some(status) = hold {
+            let held = put_object_legal_hold(
+                &router,
+                name,
+                &key,
+                "",
+                &[],
+                &legal_hold_payload(Some(status)),
+            )
+            .await;
+            assert_eq!(
+                held.status, 200,
+                "case {case:?}: the legal hold must be applied, got {} with body {:?}",
+                held.status,
+                text(&held)
+            );
+        }
+
+        let written = put_annotation(&router, name, &key, "stage", b"approved", &[]).await;
+        let removed = delete_annotation(&router, name, &key, "reviewer", "", &[]).await;
+        if !protected {
+            assert_eq!(
+                (written.status, removed.status),
+                (200, 204),
+                "case {case:?}: a version nothing protects takes both calls, got {} and {} with \
+                 bodies {:?} and {:?}",
+                written.status,
+                removed.status,
+                text(&written),
+                text(&removed)
+            );
+            continue;
+        }
+        for (call, answer) in [("the write", &written), ("the removal", &removed)] {
+            assert_eq!(
+                (answer.status, answer.error_code(), answer.error_message()),
+                (
+                    403,
+                    OBJECT_LOCK_ACCESS_DENIED_CODE.to_string(),
+                    OBJECT_LOCK_ACCESS_DENIED_MESSAGE.to_string()
+                ),
+                "case {case:?}/{call}: expected HTTP 403 {OBJECT_LOCK_ACCESS_DENIED_CODE} \
+                 {OBJECT_LOCK_ACCESS_DENIED_MESSAGE:?}, got {} with body {:?}",
+                answer.status,
+                text(answer)
+            );
+        }
+
+        // Nothing moved: the annotation the version carried is still there, and the one the
+        // refused write named was never recorded.
+        let kept = get_annotation(&router, name, &key, "reviewer").await;
+        assert_eq!(
+            kept.status, 200,
+            "case {case:?}: the refused removal must leave the annotation there, got {} with \
+             body {:?}",
+            kept.status,
+            text(&kept)
+        );
+        let absent = get_annotation(&router, name, &key, "stage").await;
+        assert_eq!(
+            absent.status, 404,
+            "case {case:?}: the refused write must have recorded nothing, got {} with body {:?}",
+            absent.status,
+            text(&absent)
+        );
     }
 }

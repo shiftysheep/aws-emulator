@@ -710,6 +710,12 @@ fn machine_access<Eng: Send + Sync + 'static>(
             ec2_store::instance_endpoint_policies(engine, instance_id),
             &principal,
             ::engine::emulator_account_id(),
+            // ... and WHETHER its network carries its traffic beyond its VPC at all, read off the
+            // same store: a service's endpoint is reached through a route of the subnet the
+            // machine stands in, so a machine with neither such a route nor an endpoint for the
+            // service reaches that service's endpoint not at all
+            // ([`::service_common::vpc_endpoint_calls::CallEgress::carries`]).
+            ec2_store::instance_carries_traffic_beyond_its_vpc(engine, instance_id),
         )
     });
     MachineAccess {

@@ -28,7 +28,7 @@
 //! 3. A revision addressing a domain this store serves none for is denied, and one addressing
 //!    a request the domain does not hold is a miss; neither writes anything.
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // The listing fixture every subscription suite shares, and the reader they all round-trip
 // through, so nothing here carries a second copy of either.
 use crate::subscription_request_decisions::{publish_asset_listing, read_back};
@@ -83,6 +83,11 @@ async fn catalog(
     let (_, listing) = publish_asset_listing(dz, &domain, &producer, "Revisable").await;
     if !owned_by_the_caller {
         attribute_project_to(engine, &domain, &producer, ANOTHER_OWNER);
+        // The producing project is somebody else's now, so the calling identity holds a
+        // non-owner MEMBERSHIP in it instead: a decision over what a project publishes is
+        // taken by that project's members, and the cases here settle an ask by deciding it.
+        dz.add_member(&domain, &producer, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+            .await;
     }
     Catalog {
         domain,

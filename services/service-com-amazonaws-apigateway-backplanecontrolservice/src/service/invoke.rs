@@ -299,6 +299,10 @@ mod jwt_authorizer;
 /// cache answers.
 pub mod integration_response;
 pub mod lambda_proxy;
+/// WHICH SERVICE a request names itself for, read off its SigV4 credential scope: the one
+/// statement that keeps another service's call on this emulator's own endpoint off the
+/// addressings below that read an api or a stage out of a bare path segment.
+mod named_service;
 mod onward_endpoint;
 /// Which interface VPC endpoint a request carried over a VPC link arrives at this plane
 /// through, which is what a private api's resource policy is conditioned on.
@@ -692,6 +696,14 @@ pub struct Addressed<'a> {
     /// resolution reads the delivery address and [`stated_host`] weighs this one against the
     /// api it resolved.
     stated_host: Option<&'a str>,
+    /// The signing name the request's own SigV4 credential scope names, where it carries one
+    /// ([`named_service`]) — which service the request says it was built for.
+    ///
+    /// Carried with the addressing because two of the addressings [`resolve`] reads take the
+    /// api or the stage from a BARE path segment on a host that names no service, and at the
+    /// one endpoint this emulator serves its whole surface at that segment is all that
+    /// separates this plane's traffic from another service's modelled path space.
+    scoped_service: Option<String>,
     path: &'a str,
     /// The [`API_ID_HEADER`] the request carries, which is how a request on an endpoint's
     /// own DNS name — a host that names the ENDPOINT, not the api — names the api.
@@ -732,6 +744,7 @@ impl<'a> Addressed<'a> {
                 parts.uri.authority().map(http::uri::Authority::as_str),
                 parts.headers.get("host").and_then(|host| host.to_str().ok()),
             ),
+            scoped_service: named_service::of_parts(parts),
             path: parts.uri.path(),
             api_id_header: parts
                 .headers
@@ -754,6 +767,7 @@ impl<'a> Addressed<'a> {
                 authority_of(req.uri()),
                 req.headers().get("host"),
             ),
+            scoped_service: named_service::of_request(req),
             path: path_of(req.uri()),
             api_id_header: req.headers().get(API_ID_HEADER),
             delivered_through: None,
@@ -874,13 +888,21 @@ struct Resolved<'s, 'r> {
 ///   stage's. Which service a host names is the FRONT DOOR's own rule
 ///   ([`service_named_by_host`]), so the stage is read exactly for the request the front door
 ///   could place nowhere, and a host that names some service — this service's own control
-///   plane, or another service's endpoint — keeps answering as that service. The host alone
-///   decides it, and not the whole routing key: an `AWS_IAM` method is invoked with a SigV4
-///   credential, whose scope resolves a routing key for every such request, so a claim
-///   conditioned on the key having resolved nothing would leave exactly the signed invokes
-///   unclaimed. When several apis publish a stage of that name the request names no ONE
-///   api, so nothing is resolved rather than one of them guessed at; each is reachable by an
-///   addressing that names it, which is what the prefixed form above is for.
+///   plane, or another service's endpoint — keeps answering as that service. When several
+///   apis publish a stage of that name the request names no ONE api, so nothing is resolved
+///   rather than one of them guessed at; each is reachable by an addressing that names it,
+///   which is what the prefixed form above is for.
+///
+/// Those last two addressings are the only ones that take the api or the stage out of a BARE
+/// path segment, so they are the only ones held to what the request says it IS: the signing
+/// name its own SigV4 credential scope names ([`named_service`]). Every service of this
+/// emulator is reached at the one endpoint, where no host names a service, so a segment that
+/// happens to spell an api id or a stage name is also the first segment of some other
+/// service's modelled path space — and a request built for THAT endpoint is its, however this
+/// service's records read its path. Neither a request carrying no credential (the unsigned
+/// invoke) nor one scoped to this endpoint's own two signing names is withheld, which is
+/// exactly what the `AWS_IAM` caller sends; the whole routing key is not read, because on an
+/// api's own endpoint host that key is the api id rather than a service.
 ///
 /// This service's own CONTROL-plane path space is never read as a stage: a request whose
 /// first segment is one of the model's route segments is a control-plane call on whatever
@@ -970,6 +992,16 @@ fn resolve<'s, 'r>(
     {
         // Another service's endpoint: whatever its path carries is that service's to
         // answer, so neither addressing below is read and one request keeps one claimant.
+        return None;
+    }
+    // And the same question of the request ITSELF, which is the only one left to ask once the
+    // host names no service: a client on the machine this emulator runs on reaches every
+    // service at the one endpoint, so what says a `/{first-segment}/…` call there is another
+    // service's is the credential scope it was built with ([`named_service`]). Asked for the
+    // two addressings below alone, the ones that read the api or the stage out of a bare path
+    // segment: on an address that NAMES one api, the request addressed this plane whatever its
+    // credential says.
+    if named_service::names_another_service(addressed.scoped_service.as_deref()) {
         return None;
     }
     // PATH-STYLE: the first segment names an api this service holds, and the invoke path
@@ -1979,7 +2011,12 @@ async fn serving<Eng: Send + Sync + 'static>(
                     tracing_enabled: stage.tracing_enabled,
                 },
                 &mut carried_trace,
-            );
+            )
+            // WHO this call speaks for, resolved once above: an integration whose `credentials`
+            // pass the caller's identity through makes its backend call AS that principal, so
+            // the principal travels with the call that performs it
+            // ([`passed_through_caller`]).
+            .signed_by(signing.clone());
 
             // The api's own RESOURCE POLICY, consulted BEFORE the method's own `Authorizer`
             // where one decides this call: an explicit `Deny` in the document refuses the
@@ -3020,6 +3057,12 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
 /// forwarded-for header is never that address; the stage states the connection's own,
 /// and WAF reads the claim only where a statement's forwarded-IP configuration asks it
 /// to.
+///
+/// The headers are the viewer's own plus the forwarded chain the stage's front end states
+/// about the request ([`stage_forwarded_chain::stated`]): a hop that carries a request
+/// onward states where it took it from in the forwarded-for header, and it does so before
+/// the web ACL inspects the request, so that chain is part of what a statement reads and of
+/// what a record and a sample of the request report.
 fn inspected_request(req: &RtRequest, invoke_path: &str) -> waf_edge::InspectedRequest {
     let headers: Vec<(String, String)> = req
         .headers()
@@ -3030,7 +3073,7 @@ fn inspected_request(req: &RtRequest, invoke_path: &str) -> waf_edge::InspectedR
         req.method(),
         invoke_path,
         query_of(req.uri()),
-        headers,
+        stage_forwarded_chain::stated(headers, waf_edge::IN_PROCESS_CLIENT_IP),
         request_payload(req),
         waf_edge::IN_PROCESS_CLIENT_IP,
     )
@@ -4847,6 +4890,11 @@ mod endpoint_space;
 mod method_request;
 pub use method_request::*;
 
+/// WHO an integration's backend call is made as when the record passes the CALLER's identity
+/// through, and what that identity's own permissions make of it, in a file of its own: one
+/// reading for both integration types that may carry such a record.
+mod passed_through_caller;
+
 /// The FINDINGS a payload earns against the model's schema, in a file of its own: the one
 /// concern that is about the WORDS a validator's report is stated in rather than about which
 /// request is admitted.
@@ -4867,6 +4915,10 @@ pub(crate) use wire_response::*;
 /// it is reported by, in a file of its own: the one concern that is about the CONNECTION a
 /// call was made over rather than about which request is served.
 pub mod client_certificate;
+/// The forwarded chain a stage's front end STATES about a request before the web ACL in
+/// front of the stage inspects it, in a file of its own: the one concern that is about where
+/// the front end took the request from rather than about what the request itself says.
+mod stage_forwarded_chain;
 /// What a METHOD's own `authorizationType` makes of one invoke — which authorizer decides the
 /// call, what an admitted one publishes and which gateway response a refused one is answered
 /// through — in a file of its own; its names are reached unqualified by the resolution above.

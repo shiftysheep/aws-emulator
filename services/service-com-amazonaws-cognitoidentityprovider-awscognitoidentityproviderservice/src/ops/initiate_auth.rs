@@ -798,6 +798,13 @@ const EMAIL_OTP: &str = crate::state::EMAIL_OTP_CHALLENGE;
 /// The attribute an email one-time password is delivered to.
 const EMAIL: &str = crate::state::EMAIL_ATTRIBUTE;
 
+/// The text-message one-time-password challenge (`ChallengeNameType`), which is
+/// also the `SignInPolicyType.AllowedFirstAuthFactors` value that admits it.
+const SMS_OTP: &str = crate::state::SMS_OTP_CHALLENGE;
+
+/// The attribute a text-message one-time password is delivered to.
+const PHONE_NUMBER: &str = crate::state::PHONE_NUMBER_ATTRIBUTE;
+
 /// The `AuthParameters` entry that names the device the sign-in comes from:
 /// "Add `DEVICE_KEY` if you want to bypass multi-factor authentication with a
 /// remembered device" (`InitiateAuth.AuthParameters` in this service's model).
@@ -2016,15 +2023,15 @@ fn choice_sign_in(
                 .and_then(|pool| pool.user(&stored_username))
                 .and_then(|user| user.verified_destination_of(EMAIL))
                 .ok_or_else(|| {
-                    invalid_parameter(format!(
-                        "Cannot start {EMAIL_OTP} authentication as there is no \
-                         registered/verified {EMAIL}"
+                    invalid_parameter(crate::state::no_verified_destination_message(
+                        EMAIL_OTP, EMAIL,
                     ))
                 })?;
             // Starting the challenge is what sends the code: it is stored on the
             // session the response resumes, so answering that session is the only way
             // to use it and a second challenge gets its own session and its own code.
-            let code = crate::state::VerificationCode::issued_email_otp(EMAIL, &destination, now);
+            let code =
+                crate::state::VerificationCode::issued_one_time_password(EMAIL, &destination, now);
             // The delivery is reported as this API reports every sent code: the
             // medium, and the stored address masked.
             let challenge_parameters = crate::state::delivered_code_challenge_parameters(&code);
@@ -2055,6 +2062,71 @@ fn choice_sign_in(
             Ok(ChoiceServed::Challenge {
                 answer: Box::new(InitiateAuthOutput {
                     challenge_name: Some(EMAIL_OTP.to_string()),
+                    session: Some(session),
+                    challenge_parameters: Some(challenge_parameters),
+                    authentication_result: None,
+                    available_challenges: None,
+                }),
+                issued: Some(issued),
+            })
+        }
+        // The text-message half of the same pair: "for `SMS_OTP` and
+        // `EMAIL_OTP`, respond with the username and answer. Your user pool will
+        // send a code for the user to submit in the next challenge response"
+        // (`ChallengeResponses` in this service's model) — so this preference is
+        // served by SENDING the code to the number the user holds, and the
+        // challenge that asks for it back is what this sign-in is answered with.
+        SMS_OTP => {
+            // A one-time password is a message, so it needs an address: only a
+            // VERIFIED phone number is one this challenge is delivered to.
+            let destination = state
+                .pool(&user_pool_id)
+                .and_then(|pool| pool.user(&stored_username))
+                .and_then(|user| user.verified_destination_of(PHONE_NUMBER))
+                .ok_or_else(|| {
+                    invalid_parameter(crate::state::no_verified_destination_message(
+                        SMS_OTP,
+                        PHONE_NUMBER,
+                    ))
+                })?;
+            // Starting the challenge is what sends the code: it is stored on the
+            // session the response resumes, so answering that session is the only way
+            // to use it and a second challenge gets its own session and its own code.
+            let code = crate::state::VerificationCode::issued_one_time_password(
+                PHONE_NUMBER,
+                &destination,
+                now,
+            );
+            // The delivery is reported as this API reports every sent code: the
+            // medium, and the stored number masked.
+            let challenge_parameters = crate::state::delivered_code_challenge_parameters(&code);
+            // The code itself is handed to the custom sender of the medium it
+            // travelled over, which on a pool that configures one is the only place
+            // this one-time password is delivered at all.
+            let issued = IssuedCode {
+                user_pool_id: user_pool_id.clone(),
+                username: stored_username.clone(),
+                code: code.code.clone(),
+                attribute: code.attribute.clone(),
+            };
+            let session = state.start_session(
+                now,
+                crate::state::AuthSession {
+                    user_pool_id,
+                    client_id: client_id.to_string(),
+                    username: stored_username,
+                    challenge_name: SMS_OTP.to_string(),
+                    expires_at: session_expires_at,
+                    code: Some(code),
+                    spent: false,
+                    issued_by: crate::state::SessionIssuer::SignIn,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
+                },
+            );
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(InitiateAuthOutput {
+                    challenge_name: Some(SMS_OTP.to_string()),
                     session: Some(session),
                     challenge_parameters: Some(challenge_parameters),
                     authentication_result: None,

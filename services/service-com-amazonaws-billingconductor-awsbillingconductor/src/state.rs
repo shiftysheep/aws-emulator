@@ -402,7 +402,10 @@ impl BillingPeriodSpan {
     /// inclusive start begins in the CURRENT billing period rather than in the unbounded
     /// past — the bound every billing-period-scoped record this service stores carries
     /// ([`PricingRuleAssociationRecord::started_now`]). An inclusive start the call did
-    /// name is kept as the call spelled it, and an absent END stays open: nothing has
+    /// name is KEPT as the call spelled it — a start the operation was allowed to name at
+    /// all is one whose bill is still open ([`billing_period_bill_is_open`],
+    /// [`check_billing_period_range_is_modifiable`]), and what a request may still put on
+    /// an open bill is the request's to say — and an absent END stays open: nothing has
     /// ended the resource, so it stands in every later period.
     pub fn started_now(inclusive_start: Option<String>, exclusive_end: Option<String>) -> Self {
         Self::new(

@@ -1085,19 +1085,30 @@ impl ReplicationGroupRecord {
         ))
     }
 
-    /// The address the endpoint of the role `label` is published at: an address of this
-    /// emulator's OWN, derived from the name ElastiCache gives that role, because no resolver a
-    /// client of this emulator has answers a name this service composes — a published endpoint
-    /// is an address a connection to it is accepted at, and the role's own address is what this
-    /// emulator answers for it ([`crate::state::role_routing`] routes it to the member holding
-    /// the role, and the name that role answers at inside the group's VPC answers the same
-    /// router).
+    /// The value the endpoint of the role `label` is published at: the NAME that role answers
+    /// at inside the VPC the group was placed in, and — for a group in no VPC of the account,
+    /// where no resolver a client of it has answers a name this service composes — an address
+    /// of this emulator's OWN derived from the name ElastiCache gives that role.
     ///
-    /// The ONE mapping from the label ElastiCache gives a role to the address this emulator
-    /// publishes for it, so the address a read reports for a role
-    /// ([`NodeGroupRecord::primary_endpoint`]) and the address the register of served planes
+    /// Either way it is a value a connection to that endpoint is accepted at:
+    /// [`crate::state::role_routing`] records both under the router that opens the connection
+    /// on the plane of whichever member holds the role.
+    ///
+    /// The ONE mapping from the label ElastiCache gives a role to the value this emulator
+    /// publishes for it, so the value a read reports for a role
+    /// ([`NodeGroupRecord::primary_endpoint`]) and the value the register of served planes
     /// holds that role's router under ([`crate::state::role_routing`]) cannot drift apart.
     pub(super) fn role_endpoint_address_of(&self, label: &str) -> String {
+        // A group placed in a VPC of the account publishes the NAME that role answers at
+        // inside it, which that VPC's own resolver answers with the addresses of the members
+        // the role is served from ([`vpc_cache_node_names::role_host`]) — the DNS hostname
+        // `Endpoint$Address` names, and a name this emulator both resolves and serves the
+        // group at ([`crate::state::role_routing`] records it, routed to the member holding
+        // the role). A group in no VPC of the account is answered by no resolver a client of
+        // it has, so it publishes an address of this emulator's own instead.
+        if self.cache_subnet_group_name.is_some() {
+            return vpc_cache_node_names::role_host(self, label);
+        }
         match label == vpc_cache_node_names::WRITER_LABEL {
             true => self.primary_endpoint_address(),
             false => self.reader_endpoint_address(),

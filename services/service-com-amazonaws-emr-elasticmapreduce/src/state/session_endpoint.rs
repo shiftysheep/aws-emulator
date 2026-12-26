@@ -90,7 +90,8 @@ pub fn session_not_ready_for_endpoint(session_id: &str, state: &str) -> InvalidR
 ///
 /// * WHERE this emulator answers for this request
 ///   ([`::service_common::data_plane_addressing::announced_emulator_base`]), which is the
-///   reading this service's cluster surface names a master node by ([`super::served_master_host`]):
+///   reading this service's cluster surface named a master node by until that member became
+///   the node's own private DNS name ([`super::ClusterRecord::master_public_dns_name`]):
 ///   the endpoint the request ADDRESSED when it addressed this emulator's own — a client
 ///   configured with one endpoint resolves nothing else, so it is handed back the very address
 ///   it is already talking to — else the address a forwarding front end states the client

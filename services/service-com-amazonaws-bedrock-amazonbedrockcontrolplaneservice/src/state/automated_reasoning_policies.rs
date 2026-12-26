@@ -38,6 +38,56 @@ pub const MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT: usize = 100;
 /// `:<version>` suffix of a versioned ARN).
 pub const POLICY_DEFINITION_FORMAT_VERSION: &str = "1";
 
+/// What a BUILD carrying a policy definition whose `version` is a definition FORMAT version
+/// this service does not publish is refused with, WORD FOR WORD.
+///
+/// RECORDED behaviour, and wholly FIXED text: Amazon Bedrock states that the version is not
+/// recognized and carries neither the token the request spelled nor the one it publishes, so a
+/// caller learns the class of the refusal and re-reads the member's documented default. A
+/// property of the DOCUMENT rather than of the call carrying it
+/// ([`POLICY_DEFINITION_FORMAT_VERSION`] is the one token every read of a definition states),
+/// so every call that takes a definition answers this one sentence for it.
+pub const UNRECOGNIZED_POLICY_DEFINITION_VERSION: &str = "Unrecognized version";
+
+/// The `ValidationException` message a BUILD carrying `definition` as the content it runs on is
+/// refused with when that document states a format version this service does not publish, or
+/// `None` for one stating the token every read of a definition states
+/// ([`POLICY_DEFINITION_FORMAT_VERSION`], the member's own modelled `@default`, which is also
+/// what an omitted token means on the wire).
+///
+/// RECORDED for the build a definition is SUBMITTED to as its source content, which is where a
+/// document this service cannot read stops the work before it is scheduled: an import builds the
+/// policy out of that document. The policy's own writes are not held to it — the corpus records
+/// a draft written under another token — so the question is asked where the document is what a
+/// build RUNS ON.
+#[must_use]
+pub fn unrecognized_definition_version_message(
+    definition: Option<&AutomatedReasoningPolicyDefinition>,
+) -> Option<String> {
+    definition
+        .filter(|definition| !reads_definition_format_version(&definition.version))
+        .map(|_| UNRECOGNIZED_POLICY_DEFINITION_VERSION.to_string())
+}
+
+/// Whether `token` names the definition format version this service reads.
+///
+/// The format is versioned by its MAJOR number: the token this service publishes is
+/// [`POLICY_DEFINITION_FORMAT_VERSION`], and a document stating that major number with a minor
+/// component behind it (`1.0`, the spelling the canonical document of a `definitionHash` states,
+/// [`POLICY_DEFINITION_DIGEST_FORMAT_VERSION`]) states the same format. A token naming ANOTHER
+/// major number, or one that is no number at all, names a format this service cannot read. The
+/// EMPTY token is the member's own modelled `@default`, which is what an omitted token means on
+/// the wire, so it names the published format too.
+fn reads_definition_format_version(token: &str) -> bool {
+    if token.is_empty() {
+        return true;
+    }
+    let mut components = token.split('.');
+    components.next() == Some(POLICY_DEFINITION_FORMAT_VERSION)
+        && components
+            .all(|minor| !minor.is_empty() && minor.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
 /// The definition-format token the CANONICAL document a `definitionHash` is taken over
 /// states ([`super::canonical_policy_definition`]).
 ///
@@ -52,17 +102,24 @@ pub const POLICY_DEFINITION_FORMAT_VERSION: &str = "1";
 /// digest is taken OVER, and the two are independent.
 pub const POLICY_DEFINITION_DIGEST_FORMAT_VERSION: &str = "1.0";
 
-/// The most build workflows ONE Automated Reasoning policy may hold at once, past which a
-/// start is refused with `ServiceQuotaExceededException`.
+/// The most build workflows ONE Automated Reasoning policy may HOLD at once, past which a
+/// start is refused with `ServiceQuotaExceededException`
+/// ([`build_workflow_quota_message`]).
 ///
-/// The emulator's own bound rather than a published quota, and it is the length the
-/// listing that reports them is modelled with: `ListAutomatedReasoningPolicyBuildWorkflows`
-/// answers an `AutomatedReasoningPolicyBuildWorkflowSummaries` of `@length(min: 0, max:
-/// 1000)`
-/// (`smithy_query(query="operation",operation="ListAutomatedReasoningPolicyBuildWorkflows")`),
-/// so a policy that held more could not report them all. Without a server-side cap a
-/// caller could also grow this part of the store with nothing but fresh starts.
-pub const MAX_BUILD_WORKFLOWS_PER_POLICY: usize = 1000;
+/// RECORDED behaviour: Amazon Bedrock accepts a second build workflow on one policy and refuses
+/// the THIRD as a service quota. What the cap counts is the workflows the policy still HOLDS
+/// rather than the builds still running: a workflow is deleted by
+/// `DeleteAutomatedReasoningPolicyBuildWorkflow`, which is what frees the policy for the next
+/// build, and a build that has reached a terminal status leaves its workflow — its annotations,
+/// its result assets, its scenario set — behind to be read.
+///
+/// Enforcing it is also what bounds this part of the store: without a server-side cap a caller
+/// could grow it with nothing but fresh starts. It is well inside the length the listing that
+/// reports these workflows is modelled with (`AutomatedReasoningPolicyBuildWorkflowSummaries`,
+/// `@length(min: 0, max: 1000)`:
+/// `smithy_query(query="operation",operation="ListAutomatedReasoningPolicyBuildWorkflows")`), so
+/// a policy can always report every workflow it holds.
+pub const MAX_BUILD_WORKFLOWS_PER_POLICY: usize = 2;
 
 /// How long a build workflow dwells in each status of its progression before the clock
 /// owes it the next one: the span from the start to [`BUILD_WORKFLOW_STATUS_PREPROCESSING`],
@@ -266,18 +323,23 @@ pub const REQUEST_BUILD_WORKFLOW_NOT_FOUND: &str = "Build workflow not found";
 /// requirement.
 pub const BUILD_WORKFLOW_INVALID_CONTENT: &str = "Invalid content for workflow type.";
 
-/// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its `ResourceInUseException`
-/// message when the policy a start addresses is one a build workflow is still working on.
+/// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its
+/// `ServiceQuotaExceededException` message when the policy a start addresses already holds as
+/// many build workflows as it may ([`MAX_BUILD_WORKFLOWS_PER_POLICY`]).
 ///
-/// RECORDED behaviour: the fixed text "Existing build workflow in progress for policy arn: "
-/// and, as the ONLY variable part, the `policyArn` the request carried. Amazon Bedrock names
-/// the busy POLICY and nothing of the build that is holding it — neither the in-flight
-/// workflow's id nor its status — so a caller that backs off and retries matches the
-/// sentence and learns which policy to wait on, and the service's internal status vocabulary
-/// stays out of the refusal.
+/// RECORDED behaviour as to the CLASS — Amazon Bedrock refuses the third build workflow of one
+/// policy as a service quota rather than as a resource in use — while the WORDING is this
+/// emulator's own and remains unverified: no recording of this service exposes the sentence.
+/// It states the quota that was reached and takes its variable parts, the `policyArn` the
+/// request carried and the maximum itself, from the request and from this service's own bound,
+/// so a caller learns which policy is full and what to clear, and a later recording can correct
+/// the fixed text and nothing else.
 #[must_use]
-pub fn build_workflow_in_progress_message(policy_arn: &str) -> String {
-    format!("Existing build workflow in progress for policy arn: {policy_arn}")
+pub fn build_workflow_quota_message(policy_arn: &str) -> String {
+    format!(
+        "automated reasoning policy {policy_arn} already holds the maximum of \
+         {MAX_BUILD_WORKFLOWS_PER_POLICY} build workflows; delete one or request a quota increase"
+    )
 }
 
 /// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its `ConflictException`
@@ -333,17 +395,38 @@ pub fn policy_arn_carries_version(policy_arn: &str) -> bool {
 /// artifact answers as its `ValidationException` message, for the artifact `kind` that is in
 /// the way.
 ///
-/// RECORDED behaviour: the sentence is fixed text — "There are " and " that have not been
-/// deleted." — around the KIND of artifact, which Amazon Bedrock names in the singular and
-/// in the words the operation's own `force` member lists those kinds with ("policy version,
-/// test case, test result",
-/// `smithy_query(query="doc",shape="DeleteAutomatedReasoningPolicyRequest",member="force")`).
-/// Neither the policy ARN nor a count appears in it, so one kind is what a refusal names
+/// RECORDED behaviour, and ONE SENTENCE PER KIND rather than one sentence with the kind
+/// slotted into it: Amazon Bedrock words this validation for each kind of artifact `force`
+/// itself lists ("policy version, test case, test result",
+/// `smithy_query(query="doc",shape="DeleteAutomatedReasoningPolicyRequest",member="force")`)
+/// in that kind's own words. A policy still holding VERSIONS is refused with a sentence of
+/// its own ([`AUTOMATED_REASONING_POLICY_HAS_VERSIONS`]); every other kind is stated as
+/// "There are " and " that have not been deleted." around the noun recorded for THAT kind,
+/// which is the plural for the test cases and the singular for the build workflows. Neither
+/// the policy ARN nor a count appears in any of them, so one kind is what a refusal names
 /// however many artifacts of that kind the policy holds.
 #[must_use]
 pub fn automated_reasoning_policy_artifact_not_deleted_message(kind: &str) -> String {
+    if kind == AUTOMATED_REASONING_POLICY_VERSION_ARTIFACT {
+        return AUTOMATED_REASONING_POLICY_HAS_VERSIONS.to_string();
+    }
     format!("There are {kind} that have not been deleted.")
 }
+
+/// The artifact kind a policy's own numbered VERSIONS are named by, which
+/// [`automated_reasoning_policy_artifact_not_deleted_message`] answers its own sentence for.
+pub const AUTOMATED_REASONING_POLICY_VERSION_ARTIFACT: &str = "policy version";
+
+/// What an unforced `DeleteAutomatedReasoningPolicy` of a policy that has cut a VERSION
+/// answers as its `ValidationException` message, WORD FOR WORD.
+///
+/// RECORDED behaviour, and wholly FIXED text: Amazon Bedrock states that the policy cannot be
+/// deleted while versions of it exist and carries neither the policy ARN nor how many
+/// versions it holds. A sentence of its own rather than the "There are … that have not been
+/// deleted." one the other artifact kinds are refused with, so a client that keys on the
+/// refusal learns which artifact is in the way.
+pub const AUTOMATED_REASONING_POLICY_HAS_VERSIONS: &str =
+    "Cannot delete policy with existing versions.";
 
 /// What a write to a build workflow whose `lastUpdatedAt` concurrency token is not the one
 /// the stored workflow holds answers as its `ConflictException` message.
@@ -1036,6 +1119,14 @@ const AUTOMATED_REASONING_POLICY_EXPRESSION_WORDS: &[&str] = &[
 /// write carrying it is refused before it lands — which is also what keeps a policy's stored
 /// definition one a later build, test or read runs against.
 ///
+/// WHICH sentence states the refusal follows from whether the defect can be placed at one
+/// declaration: a rule naming a concept the definition does not declare is reported AS THAT
+/// RULE ([`undeclared_rule_name_message`]), as a variable of an undefined type is reported as
+/// that variable ([`undefined_variable_type_message`]), while a definition that says two
+/// things under one name or carries an expression that cannot be read at all is refused with
+/// the fixed sentence that states nothing but the verdict
+/// ([`AUTOMATED_REASONING_POLICY_NOT_VALID`]).
+///
 /// The rules are read over `expression` alone. `alternateExpression` is "the human-readable
 /// form of the rule expression, often in natural language", so the names in it are prose
 /// rather than references and it is held to none of this.
@@ -1058,12 +1149,48 @@ pub fn invalid_policy_definition_message(
             declared.extend(value.value.split(' '));
         }
     }
-    let ambiguous = declares_one_name_twice(definition);
-    let unreadable = definition.rules.iter().flatten().any(|rule| {
-        unreadable_expression(&rule.expression)
-            || names_an_undeclared_concept(&rule.expression, &declared)
-    });
-    (ambiguous || unreadable).then(|| AUTOMATED_REASONING_POLICY_NOT_VALID.to_string())
+    if declares_one_name_twice(definition) {
+        return Some(AUTOMATED_REASONING_POLICY_NOT_VALID.to_string());
+    }
+    // The RULE that broke, named: a rule whose expression carries a name the definition does
+    // not declare is reported as that rule ([`undeclared_rule_name_message`]), which is the
+    // diagnosis Amazon Bedrock answers for it. The rules are read in the order the definition
+    // states them, so the rule a refusal names is the first one that is not formal logic over
+    // the policy's own concepts.
+    if let Some(rule) = definition
+        .rules
+        .iter()
+        .flatten()
+        .find(|rule| names_an_undeclared_concept(&rule.expression, &declared))
+    {
+        return Some(undeclared_rule_name_message(&rule.id));
+    }
+    definition
+        .rules
+        .iter()
+        .flatten()
+        .any(|rule| unreadable_expression(&rule.expression))
+        .then(|| AUTOMATED_REASONING_POLICY_NOT_VALID.to_string())
+}
+
+/// What a write carrying a policy definition whose rule `rule_id` names a concept the
+/// definition does not declare is refused with.
+///
+/// RECORDED wording: Amazon Bedrock names the RULE, in double quotes, and states that it uses
+/// a name that is not defined or does not evaluate to a boolean value — one sentence for both
+/// ways a rule's expression fails to be a constraint over the policy's concepts. The rule's id
+/// is the message's one variable part, taken from the definition the request carried; neither
+/// the name that did not resolve nor the names that would have resolved appears in it. Worded
+/// like the sentence a variable of an undefined type is refused with
+/// ([`undefined_variable_type_message`]): a defect this service can place is reported at the
+/// declaration it is in, where [`AUTOMATED_REASONING_POLICY_NOT_VALID`] is what is left for a
+/// definition whose defect is not one declaration's.
+#[must_use]
+pub fn undeclared_rule_name_message(rule_id: &str) -> String {
+    format!(
+        "Rule \"{rule_id}\" uses a name that is not defined or does not evaluate to a boolean \
+         value."
+    )
 }
 
 /// Whether `definition` declares one name twice: two variables, two custom types, two values

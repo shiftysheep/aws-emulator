@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProxyUpdates
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProxyUpdates`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProxyUpdates::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! A READ: the updates submitted against the proxy `proxyIdentifier` names are read out of
+//! that proxy's record in [`crate::state::ComAmazonawsElbproxyElbproxyState`], "most recently
+//! submitted first" — so this reports exactly the ids `UpdateProxyConfiguration` handed back,
+//! with each update's two statuses and their instants derived against the clock, which is the
+//! one thing about an update that moves on its own (`crate::state::proxy_updates`). An
+//! identifier this account holds no proxy for, including one whose proxy has been deleted, is
+//! a `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -91,10 +90,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `ListProxyUpdatesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#ListProxyUpdates")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#ListProxyUpdates",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListProxyUpdatesErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
@@ -149,20 +156,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProxyUpdates` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProxyUpdatesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProxyUpdates"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListProxyUpdatesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        // A `nextToken` is opaque and only ever travels back unchanged, so one this
+        // service did not mint names no page to resume: it is refused rather than read as
+        // a start key, which would silently answer from the beginning of the history.
+        let start = match input.next_token.as_deref() {
+            Some(token) => match crate::state::decode_cursor(token) {
+                Some(start) => Some(start),
+                None => {
+                    return Err(ListProxyUpdatesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                "The nextToken is not a pagination token this service issued."
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+            None => None,
+        };
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+
+        let Some(proxy) = store.proxy(&input.proxy_identifier) else {
+            return Err(ListProxyUpdatesErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::proxy_not_found_message(&input.proxy_identifier),
+                },
+            )
+            .into());
+        };
+        // "Most recently submitted first": the summaries are keyed by the inverted
+        // submission instant (`crate::state::update_page_key`), so the key order the shared
+        // pager walks IS that order and an opaque `nextToken` resumes inside it.
+        let summaries = proxy.update_summaries(now);
+        let page = crate::state::page(&summaries, start.as_deref(), input.max_results, Clone::clone);
+        Ok(ListProxyUpdatesOutput {
+            items: page.items,
+            next_token: page.next_token,
+        })
     }
 }

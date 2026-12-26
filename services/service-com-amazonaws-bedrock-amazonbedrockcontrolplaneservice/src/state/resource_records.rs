@@ -236,11 +236,13 @@ pub struct EvaluationJobRecord {
     /// gone is taken again by that call ([`Self::overdue_run`]).
     pub run_claimed_at: Option<SystemTime>,
     /// When [`Self::status`] is owed its move out of [`EVALUATION_JOB_STATUS_IN_PROGRESS`] by
-    /// the CLOCK, or `None` once the run has ended or a caller has stopped or deleted the job.
+    /// the CLOCK, or `None` once that move has been made or a caller has stopped or deleted
+    /// the job.
     ///
-    /// What it covers is the job whose run nothing performed: a run that ended decides the
-    /// status itself and clears this ([`Self::record_run`]), so the clock owes a move only
-    /// where no run will make one.
+    /// Owed from the create that accepted the job, whatever its configuration names: WHICH
+    /// status the move leads to is the run's ([`Self::terminal_status`]) and WHEN it is made
+    /// is this instant's, so a run performed inside the create leaves the job running until it
+    /// arrives and a job whose run nothing performs is moved by the clock alone.
     ///
     /// The due INSTANT, not a timer, for the same reason
     /// [`ModelImportJobRecord::completed_due_at`] is one.
@@ -412,28 +414,29 @@ impl EvaluationJobRecord {
     /// Write back what the run established, and give the run back when it established
     /// nothing.
     ///
-    /// The terminal status this job ends in is decided here: a job that ran ends
+    /// WHICH terminal status this job ends in is decided here: a job that ran ends
     /// [`EVALUATION_JOB_STATUS_COMPLETED`], and one whose configuration could not be run
     /// ends [`EVALUATION_JOB_STATUS_FAILED`] with the sentences it failed on. A run
     /// that established nothing at all leaves the job still owing it, so a later call takes
     /// it again rather than reporting a job that did nothing as having run.
     ///
-    /// A run that ENDED decides WHEN the job reaches that status as well as WHICH it is: the
-    /// work the job's completion was owed for has been performed by the time this is called,
-    /// so there is no transition left for the clock to make due and the job carries the
-    /// status its run ended in from here — which the call that accepted the job reaches
-    /// before it answers, so the FIRST read a client takes reports the run rather than a job
-    /// that is still running after its results were saved. `now` is the instant that run
-    /// ended, which is when the record changed.
+    /// WHEN the job reaches that status is the CLOCK's, not this call's: the move out of the
+    /// non-terminal status the create minted is owed at the instant that create recorded
+    /// ([`Self::completed_due_at`], one [`EVALUATION_JOB_COMPLETE_AFTER`] after it), so a run
+    /// that ended inside that span writes its outcome to the record and leaves the job
+    /// RUNNING until the instant arrives — [`Self::settle`] is what materialises the move,
+    /// stamped at the instant it was owed. An accepted job is therefore reported in the
+    /// non-terminal status for that whole span however quickly its run was performed, which is
+    /// what keeps the answers only a running job has — "Stops an evaluation job that is
+    /// current being created or running"
+    /// (`smithy_query(query="operation",operation="StopEvaluationJob")`), and the batch delete
+    /// that admits none but a terminal job — reachable by a client that calls straight after
+    /// the 202. Where the instant has already passed, the status this decides is the job's
+    /// from here and `now` — the instant the run ended, which is when the record changed — is
+    /// what it reports as its last modification.
     ///
-    /// What the clock still owes is the job whose run NOTHING performed
-    /// ([`Self::completed_due_at`], one [`EVALUATION_JOB_COMPLETE_AFTER`] after the create):
-    /// a configuration naming work this emulator runs none of never reaches this at all, so
-    /// it stays in the non-terminal [`EVALUATION_JOB_STATUS_IN_PROGRESS`] for that span and a
-    /// client reads and stops the running job the real service reports
-    /// ([`Self::settle`] materialises that move). A job a caller has stopped in the meantime
-    /// is owed no completion at all and is in neither status this reports a run in, so
-    /// nothing here moves it.
+    /// A job a caller has stopped in the meantime is owed no completion at all and is in
+    /// neither status this reports a run in, so nothing here moves it.
     pub fn record_run(&mut self, now: SystemTime, outcome: evaluation_run::RunOutcome) {
         // The claim this writes back is settled, however it ended: what the record holds from
         // here on is an outcome, or a run owed again, rather than a claim being waited for.
@@ -460,13 +463,20 @@ impl EvaluationJobRecord {
                 self.run_recorded = false;
             }
         }
-        // A run that ended leaves the job nothing to wait for: the status it decided is the
-        // job's from here, so a job that `Failed` reports the sentences it failed on instead
-        // of a completion it never reached, and one that ran reports `Completed` with its
-        // results already saved. A run that established nothing decided no status, and a job
-        // in any other status — one a caller stopped or deleted — is no job this reports a run
-        // for; both are left as they stand.
-        if self.run_recorded && self.has_begun() {
+        // WHICH status the job ends in is the run's: a job that `Failed` reports the
+        // sentences it failed on instead of a completion it never reached, and one that ran
+        // reports `Completed` with its results already saved. A run that established nothing
+        // decided no status, and a job in any other status — one a caller stopped or deleted
+        // — is no job this reports a run for; both are left as they stand.
+        //
+        // WHEN it reaches that status stays the CLOCK's: the move out of the non-terminal
+        // status the create minted is owed at the instant that create recorded
+        // ([`Self::completed_due_at`]), and a run that ended before that instant leaves the
+        // job running until it arrives ([`Self::settle`] materialises the move). That is what
+        // keeps the running phase — and every answer it gates, a stop among them — reachable
+        // by a caller that calls straight after the create was accepted.
+        if self.run_recorded && self.has_begun() && self.completed_due_at.is_none_or(|due| now >= due)
+        {
             // `now` is reported as the last modification only where the status this settles
             // is a CHANGE to the record, so a call that records a run the job already carries
             // the outcome of moves nothing.
@@ -479,10 +489,9 @@ impl EvaluationJobRecord {
     }
 
     /// Materialise the status move the clock has already made due at `now`: the move of a job
-    /// whose run nothing performed to the status it was headed for
-    /// ([`Self::terminal_status`]), or a stopping job's to
-    /// [`EVALUATION_JOB_STATUS_STOPPED`]. A job whose run ENDED was carried to its status by
-    /// that run ([`Self::record_run`]) and has no due instant left for this to find.
+    /// to the status it was headed for ([`Self::terminal_status`], the one its run established
+    /// where a run has ended and the one an accepted job is headed for where none has), or a
+    /// stopping job's to [`EVALUATION_JOB_STATUS_STOPPED`].
     ///
     /// The only write a reporting operation on this resource makes: it was owed at the due
     /// instant even if nobody had called, which is why that instant — not `now` — is the
@@ -1070,11 +1079,50 @@ pub const MODEL_INVOCATION_JOB_STATUS_STOPPING: &str = "Stopping";
 /// stopped: "Stopped – This job was stopped by a user".
 pub const MODEL_INVOCATION_JOB_STATUS_STOPPED: &str = "Stopped";
 
+/// `ModelInvocationJobStatus` — the terminal status of a batch inference job whose turn to
+/// run never came in time: "Expired – This job timed out because it was scheduled but
+/// didn't begin before the set timeout duration. Submit a new job request."
+pub const MODEL_INVOCATION_JOB_STATUS_EXPIRED: &str = "Expired";
+
+/// The `ModelInvocationJobStatus` values a batch inference job is FINISHED in: the status
+/// doc describes each of them as a job that has completed, failed, timed out or been
+/// stopped, with no queued or running inference left and nothing further the service will
+/// move it to (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`).
+///
+/// This is the whole terminal part of the enum
+/// (`crate::ops::types::MODEL_INVOCATION_JOB_STATUS_VALUES`): every other value names a job
+/// that is still on its way somewhere — the four a stop winds down
+/// ([`MODEL_INVOCATION_JOB_STOPPABLE_STATUSES`]) and
+/// [`MODEL_INVOCATION_JOB_STATUS_STOPPING`], which is a stop already in flight.
+pub const MODEL_INVOCATION_JOB_TERMINAL_STATUSES: &[&str] = &[
+    MODEL_INVOCATION_JOB_STATUS_COMPLETED,
+    MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED,
+    MODEL_INVOCATION_JOB_STATUS_FAILED,
+    MODEL_INVOCATION_JOB_STATUS_STOPPED,
+    MODEL_INVOCATION_JOB_STATUS_EXPIRED,
+];
+
+/// What `StopModelInvocationJob` answers as its `ValidationException` message for a stop of
+/// a batch inference job that has already finished: the precondition the stop failed, naming
+/// the job the request addressed and the status the store holds it in.
+///
+/// `Job with ARN ` and ` is not in a stoppable state. State was: ` are the fixed text; `arn`
+/// is the job's own `ModelInvocationJobArn` ([`ModelInvocationJobRecord::arn`]) — the
+/// spelling a caller that addressed the job by its bare id never submitted — and `status` is
+/// the `ModelInvocationJobStatus` read off the stored job
+/// ([`ModelInvocationJobRecord::status`]), so the sentence reports the state the refusal was
+/// decided on rather than any one run's.
+#[must_use]
+pub fn model_invocation_job_not_stoppable(arn: &str, status: &str) -> String {
+    format!("Job with ARN {arn} is not in a stoppable state. State was: {status}")
+}
+
 /// The `ModelInvocationJobStatus` values a batch inference job can still be stopped from:
 /// a job that has been submitted, is being validated, is queued or is running has work a
 /// stop winds down (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`).
-/// Every other value of the enum is either terminal or a stop already in flight, which is
-/// why a stop of one of those changes nothing.
+/// Every other value of the enum is either terminal
+/// ([`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`], which a stop is REFUSED on) or a stop
+/// already in flight, which is why a stop of one of those changes nothing.
 pub const MODEL_INVOCATION_JOB_STOPPABLE_STATUSES: &[&str] = &[
     MODEL_INVOCATION_JOB_STATUS_SUBMITTED,
     MODEL_INVOCATION_JOB_STATUS_VALIDATING,
@@ -1326,6 +1374,14 @@ pub struct ModelInvocationJobRecord {
 }
 
 impl ModelInvocationJobRecord {
+    /// Whether this job has FINISHED: its status is one of the terminal
+    /// [`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`], so no inference of it is queued or
+    /// running and nothing moves it any further.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        MODEL_INVOCATION_JOB_TERMINAL_STATUSES.contains(&self.status)
+    }
+
     /// Whether a stop has work to wind down on this job: its status is one a job that has
     /// not finished carries ([`MODEL_INVOCATION_JOB_STOPPABLE_STATUSES`]).
     #[must_use]

@@ -471,6 +471,50 @@ pub fn sign_in_policy_without_the_password_factor(policies: Option<&UserPoolPoli
         })
 }
 
+/// The message a user-pool write is refused with when its sign-in policy allows
+/// the text-message one-time password as a first factor while the pool would
+/// have no way to send one ([`sms_otp_first_factor_without_sms_configuration`]).
+///
+/// Fixed text: it names the factor that was asked for and the configuration the
+/// pool is missing for it, and nothing of the pool or the other factors the
+/// request listed.
+pub const SMS_OTP_FIRST_AUTH_FACTOR_MESSAGE: &str = "SMS_OTP can not be configured as AuthFactor \
+     as user pool is missing valid SMS configuration.";
+
+/// Whether the configuration a write would leave the pool with allows a sign-in
+/// to START with a factor the pool could never deliver a code for.
+///
+/// `SignInPolicyType.AllowedFirstAuthFactors` is "the sign-in methods that a user
+/// pool supports as the first factor. You can permit users to start
+/// authentication with a standard username and password, or with other one-time
+/// password and hardware factors" (this service's model), and the text-message
+/// one-time password is delivered the way every other text message of a pool is:
+/// through the Amazon SNS caller its `SmsConfiguration` names
+/// ([`names_an_sms_caller`], the one reading of that question this service
+/// shares with the pool's own SMS delivery path and with the SMS MFA factor). So
+/// a policy that admits [`SMS_OTP_AUTH_FACTOR`] on a pool with no such
+/// configuration advertises a first factor whose code nothing could send, and is
+/// refused rather than stored.
+///
+/// Both arguments are the EFFECTIVE values of the request — what the pool would
+/// hold once it is written — so the pair is judged as the caller left it,
+/// whichever operation wrote it.
+#[must_use]
+pub fn sms_otp_first_factor_without_sms_configuration(
+    policies: Option<&UserPoolPolicyType>,
+    sms_configuration: Option<&SmsConfigurationType>,
+) -> bool {
+    policies
+        .and_then(|policies| policies.sign_in_policy.as_ref())
+        .and_then(|policy| policy.allowed_first_auth_factors.as_ref())
+        .is_some_and(|factors| {
+            factors
+                .iter()
+                .any(|factor| factor == SMS_OTP_AUTH_FACTOR)
+        })
+        && !names_an_sms_caller(sms_configuration)
+}
+
 /// The message a user-pool write is refused with when it asks for verification
 /// before an attribute update without auto-verifying that attribute
 /// ([`verification_before_update_without_auto_verification`]).

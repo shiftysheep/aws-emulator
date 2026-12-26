@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetNode
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetNode`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetNode::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE node of an appliance, read out of that appliance's node collection
+//! ([`crate::state::ApplianceNode`]) — the same records `ListNodes` pages over, so a read of
+//! one node and a listing of the appliance's nodes cannot disagree about an ARN, an address,
+//! a status, a health, a build or a timestamp.
+//!
+//! An `ApplianceArn` this emulator holds no appliance for, and a `NodeArn` that appliance
+//! holds no node for, are REFUSED (404 `ResourceNotFoundException`): a caller that reads a
+//! node to decide whether it exists learns that it does not, rather than that the emulator
+//! is broken.
+//!
+//! A node comes up OUT OF BAND, when the image this service published is deployed and
+//! activated with the token the create minted, and no operation of this model registers one
+//! — so an appliance created through this API holds none, and every node ARN it is asked
+//! about reads as the absent node it is.
 //!
 //! ## Shape of an operation
 //!
@@ -97,9 +103,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `GetNodeError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#GetNode")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#GetNode",
+    extra_errors = ["ResourceNotFoundException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetNodeErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -153,18 +164,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetNode` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetNodeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetNode"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetNodeError::from(GetNodeErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        let mut store = state.lock();
+        // A node belongs to exactly one appliance, so it is resolved against THAT appliance:
+        // an appliance this emulator holds no record of holds no node to read either, and is
+        // refused rather than answered with a hollow record.
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
+            return Err(GetNodeErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // A read reports the node as of NOW: the transition the clock already owes the
+        // appliance and the nodes it holds was due at its own instant whether or not anybody
+        // called, so it is materialised before the record is rendered. That is the only
+        // write a read makes.
+        appliance.settle(now);
+
+        // A node ARN the appliance holds no node for names nothing to report: it is refused,
+        // so a caller branching on the not-found class takes that branch.
+        let Some(node) = appliance.node(&input.node_arn) else {
+            return Err(
+                GetNodeErrorModeled::ResourceNotFoundException(node_not_found(&input.node_arn))
+                    .into(),
+            );
+        };
+        Ok(node.get_output(appliance))
     }
 }

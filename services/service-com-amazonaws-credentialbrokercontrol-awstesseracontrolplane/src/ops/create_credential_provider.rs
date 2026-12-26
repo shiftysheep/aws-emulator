@@ -156,9 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // A name the pool already holds is refused before anything is written,
             // for the same reason.
-            if let Some(held) = pool.provider_named(&input.name) {
+            if pool.provider_named(&input.name).is_some() {
                 return Err(CreateCredentialProviderErrorModeled::ConflictException(
-                    crate::state::provider_name_taken(&input.name, &pool.id, &held.id),
+                    crate::state::provider_name_taken(&input.name, &pool.id),
                 )
                 .into());
             }

@@ -29,6 +29,11 @@
 //! whether it stops at a collection or names a value inside one, how many references the
 //! expression makes, the api's `ProtocolType`, and whether the expression arrives on the
 //! create or on a later patch.
+//!
+//! "NOTHING is written" is asserted over the WHOLE record and not over the expression alone
+//! ([`a_refused_route_selection_patch_leaves_the_whole_api_as_it_was`]): a refused patch is a
+//! rejected edit, so every other member it named is left unwritten too and the api stays
+//! patchable afterwards.
 
 use serde_json::{json, Value};
 
@@ -336,6 +341,127 @@ async fn update_api_keeps_the_stored_expression_when_the_patch_names_no_namespac
             expected_after,
             "case {:?}: expected the api to carry {expected_after:?}, got {fetched}",
             row.case
+        );
+    }
+}
+
+/// The same rule read over the WRITE rather than over the answer: a patch refused for its
+/// `RouteSelectionExpression` writes NOTHING, so the api a later caller reads is byte for byte
+/// the record the last TAKEN patch left — every member the refused patch named included — and
+/// the api is still patchable afterwards.
+///
+/// Each row is a refused expression from [`rows`], sent on an api that has already been edited
+/// once and carrying the members a taken patch would have written (a description and a
+/// version), so a refusal that wrote part of its patch is visible. The recorded case — a bare
+/// `$request.body` patched onto a live WEBSOCKET api whose description had just been changed —
+/// is one row of that table.
+#[tokio::test]
+async fn a_refused_route_selection_patch_leaves_the_whole_api_as_it_was() {
+    let emulator = emulator();
+
+    for (index, row) in rows()
+        .into_iter()
+        .filter(|row| row.refused_reference.is_some())
+        .enumerate()
+    {
+        let case = row.case;
+        let reference = row
+            .refused_reference
+            .expect("the rows are filtered to the refused ones");
+
+        // A fully populated api, so a member the refused patch names has a stored value to be
+        // compared against.
+        let mut request = websocket_api(&format!("selection-write-{index}"), STORED_EXPRESSION);
+        request["description"] = json!("the api as created");
+        request["version"] = json!("2024-01-01");
+        let (status, created) = call(&emulator, "POST", "/v2/apis", Some(request)).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: the api under patch must be created, got {status} {created}"
+        );
+        let api_id = as_str(&created, "apiId");
+
+        // The control: a patch of another member is taken, so what follows is weighed against a
+        // LIVE api that has already been edited.
+        let described_as = "agent message gateway";
+        let (status, described) = call(
+            &emulator,
+            "PATCH",
+            &format!("/v2/apis/{api_id}"),
+            Some(json!({ "description": described_as })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: a patch of the description must be taken, got {status} {described}"
+        );
+        assert_eq!(
+            as_str(&described, "description"),
+            described_as,
+            "case {case:?}: expected the patched description to be reported, got {described}"
+        );
+
+        // The refused patch, carrying members a taken patch WOULD have written.
+        let (status, refused) = call(
+            &emulator,
+            "PATCH",
+            &format!("/v2/apis/{api_id}"),
+            Some(json!({
+                "routeSelectionExpression": row.expression,
+                "description": "a description the refusal must not store",
+                "version": "2026-12-20"
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400 patching to {:?}, got {status} {refused}",
+            row.expression
+        );
+        assert_eq!(
+            error_code(&refused),
+            "BadRequestException",
+            "case {case:?}: expected BadRequestException, got {refused}"
+        );
+        assert_eq!(
+            as_str(&refused, "message"),
+            format!("{UNEXPECTED_VARIABLE}{reference}"),
+            "case {case:?}: expected the refusal to name {reference:?}, got {refused}"
+        );
+
+        // Nothing of that patch reached the store: the record is the one the taken patch left,
+        // member for member.
+        let (status, fetched) = call(&emulator, "GET", &format!("/v2/apis/{api_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetApi must answer 200, got {status} {fetched}"
+        );
+        assert_eq!(
+            fetched, described,
+            "case {case:?}: expected the refused patch to have written nothing; expected \
+             {described}, got {fetched}"
+        );
+
+        // And the refusal left a usable api rather than a half-written one: another field of
+        // the message body is taken and read back.
+        let patched_expression = "$request.body.type";
+        let (status, patched) = call(
+            &emulator,
+            "PATCH",
+            &format!("/v2/apis/{api_id}"),
+            Some(json!({ "routeSelectionExpression": patched_expression })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: a patch naming a body field must be taken, got {status} {patched}"
+        );
+        let (status, fetched) = call(&emulator, "GET", &format!("/v2/apis/{api_id}"), None).await;
+        assert_eq!(
+            (status, as_str(&fetched, "routeSelectionExpression")),
+            (200, patched_expression.to_string()),
+            "case {case:?}: expected the api to carry {patched_expression:?}, got \
+             {status} {fetched}"
         );
     }
 }

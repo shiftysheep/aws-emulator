@@ -36,6 +36,14 @@ const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
 /// a spin.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(20);
 
+/// The event times the two records this suite writes carry, in epoch seconds — the spelling
+/// a `Fractional` event-time feature takes ("Fractional: EventTime feature values must be a
+/// Unix timestamp in seconds", `EventTimeFeatureName`), which is the type the group these
+/// rows create declares that feature with. The second is a day after the first, so the
+/// later write is never a historic record.
+const SEEDED_EVENT_TIME: &str = "1767225600";
+const LATER_EVENT_TIME: &str = "1767312000";
+
 /// `DescribeFeatureGroup` on the control plane, in its awsJson1_1 RPC form.
 async fn describe_feature_group(router: &MultiServiceRouter, name: &str) -> Answer {
     dispatch(
@@ -116,7 +124,7 @@ async fn assert_each_spelling(
             "PUT",
             &format!("/FeatureGroup/{group}"),
             &[],
-            Some(json!({ "Record": record("R2", "2026-01-02T00:00:00Z", "later") })),
+            Some(json!({ "Record": record("R2", LATER_EVENT_TIME, "later") })),
         )
         .await;
         if *served {
@@ -172,7 +180,7 @@ async fn deleting_a_feature_group_withdraws_its_online_store_from_the_data_plane
             "PUT",
             &format!("/FeatureGroup/{name}"),
             &[],
-            Some(json!({ "Record": record("R1", "2026-01-01T00:00:00Z", "original") })),
+            Some(json!({ "Record": record("R1", SEEDED_EVENT_TIME, "original") })),
         )
         .await;
         assert_eq!(

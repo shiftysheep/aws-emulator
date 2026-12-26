@@ -179,8 +179,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(bookmark) = bookmark else {
             return Err(ResetJobBookmarkErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::job_continuation_not_found(
+                    // The same miss the read of a continuation answers, which this operation
+                    // addresses the same way ([`super::get_job_bookmark::continuation_not_found`]).
+                    message: Some(super::get_job_bookmark::continuation_not_found(
                         &input.job_name,
+                        input.run_id.as_deref(),
                     )),
                     from_federation_source: None,
                 },

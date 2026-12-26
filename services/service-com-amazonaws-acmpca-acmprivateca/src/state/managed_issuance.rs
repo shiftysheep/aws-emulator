@@ -117,10 +117,18 @@ pub struct ManagedIssuanceRequest<'a> {
     /// The validity the asking service's own certificates carry, measured from the
     /// issuance.
     pub validity: Duration,
-    /// The service principal of the Amazon Web Services service making the request
-    /// (`acm.amazonaws.com` for a certificate manager), which the CA records on the
-    /// certificate and states in its audit report.
-    pub requested_by_service_principal: &'a str,
+    /// The service principal of the Amazon Web Services service that asks the CA for this
+    /// certificate ON ITS OWN ACCOUNT (`acm.amazonaws.com` for a certificate manager
+    /// reissuing a certificate under its managed renewal, the connector's own principal for
+    /// a device enrolling through it), which the CA records on the certificate and states in
+    /// its audit report.
+    ///
+    /// `None` when the asking service is passing the ACCOUNT's own request for this
+    /// certificate along, as a certificate manager does for a request its caller made naming
+    /// the CA: the certificate was asked for by the account rather than by a service, so the
+    /// CA records no service principal for it and its audit-report row states none — just as
+    /// for a certificate asked for through this service's own API.
+    pub requested_by_service_principal: Option<&'a str>,
 }
 
 /// What `certificate_authority_arn` publishes about itself at `now`, or `None` when this
@@ -260,9 +268,12 @@ fn sign_managed_issuance<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
             // request naming no template is answered under: it is named on the resource
             // exactly as `IssueCertificate` names it there.
             None,
-            // The service that asked for it, which is what the CA's audit report states for
-            // a certificate the client did not ask the API for itself.
-            Some(request.requested_by_service_principal.to_string()),
+            // The service that asked for it on its own account, which is what the CA's audit
+            // report states for a certificate neither the client nor the service's own caller
+            // asked for.
+            request
+                .requested_by_service_principal
+                .map(::std::string::ToString::to_string),
             now,
         )
         .ok_or(ManagedIssuanceRefusal::RequestFailed)?;
@@ -293,9 +304,10 @@ impl CertificateAuthorityRecord {
     /// The ONE place an issued end-entity certificate comes into being: both the
     /// `IssueCertificate` operation and the managed issuance above go through it, so the
     /// serial, the ARN, the DER and the instant issuance completes are the same whichever
-    /// asked for it. `requested_by_service_principal` is what says WHICH of the two asked:
-    /// the asking service's own principal for a managed issuance, and none at all for a
-    /// client that asked this service's API itself.
+    /// asked for it. `requested_by_service_principal` is what says WHO asked: the asking
+    /// service's own principal for an issuance that service made on its own account, and
+    /// none at all for one the ACCOUNT asked for — whether through this service's own API or
+    /// through a request another service passed along for it.
     ///
     /// `None` when the certificate cannot be encoded — the certification request's subject,
     /// the allocated serial or the resolved validity window is not one a certificate can

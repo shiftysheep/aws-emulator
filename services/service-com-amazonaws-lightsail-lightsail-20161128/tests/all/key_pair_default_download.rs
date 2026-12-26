@@ -310,7 +310,7 @@ fn assert_held_record(case: &str, row: &Row, key_pair: &Value, body: &Value, fin
             .unwrap_or_default()
             .contains(ACCOUNT),
         "case {case}: a support code names the account the service holds the key pair in, not \
-         the caller's, got {key_pair:?}"
+         the one the call was signed for, got {key_pair:?}"
     );
 }
 

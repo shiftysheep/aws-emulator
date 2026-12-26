@@ -24,6 +24,11 @@
 //!   literal it carries are the ones the definition wrote. A member that CONFIGURES a
 //!   state rather than being data it puts out ([`DATA_MEMBERS`]) is not remembered at
 //!   all.
+//!
+//! A document a function PARSED out of a string (`States.StringToJson`) was given as text
+//! too, even though the document the walk builds around it was not: the digits each of
+//! its numbers was written with are remembered on their own and put back wherever a
+//! reported document carries that value ([`ParsedNumbers`]).
 
 use super::*;
 
@@ -257,11 +262,15 @@ impl Supplied {
 
     /// `value` as this service REPORTS it: the bytes it was GIVEN in where this walk
     /// was given it, and the encoding the walk produced it in otherwise.
+    ///
+    /// A document the walk BUILT around a number it parsed out of text carries that
+    /// number's own digits ([`with_parsed_literals`]): the value was given to the walk as
+    /// text too, even though the document around it was not.
     pub(super) fn echo(&self, value: &Value) -> String {
         let canonical = value.to_string();
         match self.texts.get(&canonical) {
             Some(reported) => reported.clone(),
-            None => canonical,
+            None => with_parsed_literals(value, canonical),
         }
     }
 }
@@ -274,6 +283,263 @@ impl Supplied {
 /// literals, and a document the definition BUILT is reported as built.
 pub(super) fn echoed_payload(value: &Value, supplied: &Supplied) -> String {
     supplied.echo(value)
+}
+
+/// The DIGITS the numbers of a document this walk PARSED OUT OF TEXT were written with,
+/// keyed by the encoding a re-serialization of the parsed value answers.
+///
+/// A number parsed out of text is a number this service was GIVEN rather than one a
+/// definition computed, and the module header's rule holds for it exactly as it does for
+/// a document given whole: an integer past a double's 53 bits comes back with the digits
+/// it was written with. The text is not a document of the definition, though — it is the
+/// string `States.StringToJson` was handed — so the value is remembered on its own, and
+/// is put back wherever a document the walk reports carries it
+/// ([`written_with_literals`]).
+///
+/// Only a literal the parse did not already encode as written is held: where the encoding
+/// of the parsed value denotes the same number as the digits written ([`same_number`]),
+/// nothing was lost and the value is reported as this process encodes it — `1e2` as
+/// `100.0`, `1.50` as `1.5` — and a literal written as a WHOLE number is reported as one
+/// ([`reported_literal`]). A value two literals were written as differently is POISONED,
+/// for the reason [`Supplied`] poisons such a key: reporting one literal's digits for the
+/// other would answer a figure nothing wrote.
+///
+/// The key is the ENCODING of the value, as [`Supplied`]'s is, so a number the definition
+/// itself computed to a value a remembered literal was also written as is reported with
+/// that literal's digits. That is the same collision [`Supplied`] carries for a whole
+/// document, and it is held to the same bound: only a literal whose digits the encoding
+/// does not already answer is remembered at all, so the digits put back are a reading of
+/// the same number either way.
+#[derive(Debug, Default)]
+struct ParsedNumbers {
+    literals: BTreeMap<String, String>,
+    poisoned: BTreeSet<String>,
+}
+
+impl ParsedNumbers {
+    /// How many values this walk has answered for: the literals it may put back, and the
+    /// values it may not ([`ParsedNumbers::remember`]).
+    fn answered_for(&self) -> usize {
+        self.literals.len().saturating_add(self.poisoned.len())
+    }
+
+    /// Hold the text the number whose canonical encoding is `canonical` is reported with,
+    /// for a literal that is reported with one at all ([`reported_literal`]).
+    fn remember(&mut self, canonical: String, literal: &str) {
+        if self.poisoned.contains(&canonical) {
+            return;
+        }
+        let Some(reported) = reported_literal(literal, &canonical) else {
+            // Nothing to put back, and the literal is a written form of that value: no
+            // other literal's digits may be reported for it either.
+            self.literals.remove(&canonical);
+            self.poisoned.insert(canonical);
+            return;
+        };
+        match self.literals.get(&canonical) {
+            // Written twice, as the same digits: one literal, held once.
+            Some(held) if *held == reported => {}
+            // Written twice, as DIFFERENT digits: neither may be put back.
+            Some(_) => {
+                self.literals.remove(&canonical);
+                self.poisoned.insert(canonical);
+            }
+            None => {
+                self.literals.insert(canonical, reported);
+            }
+        }
+    }
+}
+
+/// The text a number written as `literal` is REPORTED with, where the encoding of the
+/// parsed value (`canonical`) is not already it; `None` where nothing is put back.
+///
+/// Two rules, each about what the parse did to the digits:
+///
+/// * a literal the parse could not keep — an integer past a double's 53 bits, a fraction
+///   of more digits than one holds — is reported with the digits it was WRITTEN with,
+///   which is the whole point of remembering it;
+/// * a literal the parse kept has nothing to put back, EXCEPT where it was written as a
+///   whole number and this process encodes that number with a point or an exponent: a
+///   whole number is reported as one, so `-0` is reported as the zero it is and an
+///   integer a double still holds exactly keeps its digits rather than coming back in
+///   exponent form.
+fn reported_literal(literal: &str, canonical: &str) -> Option<String> {
+    if literal == canonical {
+        return None;
+    }
+    if !same_number(literal, canonical) {
+        return Some(literal.to_string());
+    }
+    let whole_literal = !literal.contains(['.', 'e', 'E']);
+    let whole_canonical = !canonical.contains(['.', 'e', 'E']);
+    if !whole_literal || whole_canonical {
+        return None;
+    }
+    let (_, digits, _) = normalized_number(literal)?;
+    // A zero carries no sign, so the one whole literal this process encodes with a point
+    // is reported as the zero it denotes rather than as the text it was written with.
+    Some(match digits.is_empty() {
+        true => "0".to_string(),
+        false => literal.to_string(),
+    })
+}
+
+/// Whether two JSON number literals denote the SAME number, whatever each was written as:
+/// a sign on a zero, leading and trailing zeros, a decimal point and an exponent are how
+/// a number is written rather than which number it is.
+///
+/// Read to tell a literal the parse KEPT from one it could not ([`ParsedNumbers`]). Text
+/// neither reading can be made of is treated as the same number, so nothing is put back
+/// for it.
+fn same_number(left: &str, right: &str) -> bool {
+    match (normalized_number(left), normalized_number(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => true,
+    }
+}
+
+/// The parts of a JSON number literal that decide WHICH number it is: whether it is
+/// negative, its significant digits, and where the decimal point sits in front of them —
+/// the value being `0.<digits> × 10^<point>`. `None` for text that is no number literal.
+///
+/// A zero carries no sign and no point, so `-0`, `0` and `0.000` are one reading.
+fn normalized_number(text: &str) -> Option<(bool, String, i64)> {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (rest, 0),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (mantissa, ""),
+    };
+    if mantissa.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|at| at.is_ascii_digit()) {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    // The point sits after the whole part, moved by the exponent and by every leading
+    // zero dropped from the digits; trailing zeros sit behind the point and decide
+    // nothing.
+    let significant = digits.trim_start_matches('0');
+    let point = exponent
+        .checked_add(i64::try_from(whole.len()).ok()?)?
+        .checked_sub(i64::try_from(digits.len() - significant.len()).ok()?)?;
+    let significant = significant.trim_end_matches('0');
+    match significant.is_empty() {
+        true => Some((false, String::new(), 0)),
+        false => Some((negative, significant.to_string(), point)),
+    }
+}
+
+thread_local! {
+    /// The numbers the walk running on THIS thread parsed out of text, installed for as
+    /// long as that walk lasts ([`GivenDocuments`]).
+    static PARSED: ::std::cell::RefCell<ParsedNumbers> =
+        ::std::cell::RefCell::new(ParsedNumbers::default());
+}
+
+/// Remember the digits every number literal of the JSON document `text` was written
+/// with, as the figures a document carrying one of those values is reported with
+/// ([`ParsedNumbers`]).
+///
+/// The descent is over the document's own structure, read by the maintained JSON reader
+/// one level at a time ([`RawValue`]), so a literal is seen exactly where the parsed
+/// value holds a number. It is bounded as every other walk over caller text here is: by
+/// [`MAX_DEFINITION_DEPTH`], and by [`MAX_SUPPLIED_DOCUMENTS`] values answered for
+/// ([`ParsedNumbers::answered_for`]) however many numbers the text carries, the text
+/// itself being bounded by what one state's document may carry.
+pub(super) fn remember_number_literals(text: &str) {
+    PARSED.with(|parsed| remembered_literals(text, 0, &mut parsed.borrow_mut()));
+}
+
+/// [`remember_number_literals`], carrying how deeply the document it is reading nests.
+fn remembered_literals(text: &str, depth: usize, parsed: &mut ParsedNumbers) {
+    if depth > MAX_DEFINITION_DEPTH || parsed.answered_for() >= MAX_SUPPLIED_DOCUMENTS {
+        return;
+    }
+    let text = text.trim();
+    match text.chars().next() {
+        Some('{') => {
+            if let Ok(members) = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(text) {
+                for member in members.values() {
+                    remembered_literals(member.get(), depth + 1, parsed);
+                }
+            }
+        }
+        Some('[') => {
+            if let Ok(items) = serde_json::from_str::<Vec<Box<RawValue>>>(text) {
+                for item in &items {
+                    remembered_literals(item.get(), depth + 1, parsed);
+                }
+            }
+        }
+        _ => {
+            let Ok(number @ Value::Number(_)) = serde_json::from_str::<Value>(text) else {
+                return;
+            };
+            parsed.remember(number.to_string(), text);
+        }
+    }
+}
+
+/// `value` written with the digits the numbers under it were parsed from, where this walk
+/// parsed any out of text; `canonical` is the encoding the walk produced it in, which is
+/// what a walk that parsed none reports.
+fn with_parsed_literals(value: &Value, canonical: String) -> String {
+    PARSED.with(|parsed| {
+        let parsed = parsed.borrow();
+        match parsed.literals.is_empty() {
+            true => canonical,
+            false => written_with_literals(value, &parsed),
+        }
+    })
+}
+
+/// `value` encoded exactly as `serde_json` encodes it, except that a number whose digits
+/// this walk remembers is written with those digits ([`ParsedNumbers`]).
+///
+/// The walk is the document's own, and a document reaching it was parsed by the
+/// maintained JSON reader, so its nesting is bounded by that reader's own recursion
+/// limit.
+fn written_with_literals(value: &Value, parsed: &ParsedNumbers) -> String {
+    match value {
+        Value::Number(_) => {
+            let canonical = value.to_string();
+            match parsed.literals.get(&canonical) {
+                Some(literal) => literal.clone(),
+                None => canonical,
+            }
+        }
+        Value::Array(items) => {
+            let mut text = String::from("[");
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                text.push_str(&written_with_literals(item, parsed));
+            }
+            text.push(']');
+            text
+        }
+        Value::Object(members) => {
+            let mut text = String::from("{");
+            for (at, (name, held)) in members.iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                text.push_str(&Value::String(name.clone()).to_string());
+                text.push(':');
+                text.push_str(&written_with_literals(held, parsed));
+            }
+            text.push('}');
+            text
+        }
+        scalar => scalar.to_string(),
+    }
 }
 
 thread_local! {
@@ -301,6 +567,11 @@ thread_local! {
 pub(super) struct GivenDocuments {
     /// What was installed for the walk this one interrupted.
     restored: Supplied,
+    /// And the numbers that walk had parsed out of text, which are this walk's to parse
+    /// again ([`ParsedNumbers`]): a walk reports the digits ITS own text was written
+    /// with, so a thread that carries one walk after another never reports a figure the
+    /// walk before it read.
+    restored_numbers: ParsedNumbers,
 }
 
 impl GivenDocuments {
@@ -309,6 +580,7 @@ impl GivenDocuments {
     pub(super) fn of(supplied: &Supplied) -> Self {
         Self {
             restored: GIVEN.with(|given| given.replace(supplied.clone())),
+            restored_numbers: PARSED.with(|parsed| parsed.take()),
         }
     }
 }
@@ -317,6 +589,8 @@ impl Drop for GivenDocuments {
     fn drop(&mut self) {
         let restored = std::mem::take(&mut self.restored);
         GIVEN.with(|given| given.replace(restored));
+        let restored = std::mem::take(&mut self.restored_numbers);
+        PARSED.with(|parsed| parsed.replace(restored));
     }
 }
 
@@ -382,6 +656,99 @@ mod tests {
                 reported,
                 document.to_string(),
                 "expected {document} to be reported as the walk produced it, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: two number literals denote the same number when they differ only in HOW the
+    /// number is written — the sign of a zero, leading and trailing zeros, where the
+    /// decimal point sits, an exponent — and different numbers otherwise, which is what
+    /// tells a literal the parse KEPT from one it could not ([`same_number`]).
+    ///
+    /// The rows differ along which part of the writing differs (sign, zeros, point,
+    /// exponent, case of the exponent mark), along the magnitude (zero, small, past a
+    /// double's 53 bits), and along the sign.
+    #[test]
+    fn two_literals_of_one_number_are_told_from_two_numbers() {
+        // (case, one literal, the other, whether they denote the same number)
+        let cases: &[(&str, &str, &str, bool)] = &[
+            ("a signed zero and a zero", "-0", "0", true),
+            ("a zero written with a point", "0.000", "0", true),
+            ("a trailing zero in the fraction", "1.50", "1.5", true),
+            ("an exponent and the digits it spells", "1e2", "100", true),
+            ("a capital exponent mark", "1E2", "1e2", true),
+            ("a negative exponent", "15e-1", "1.5", true),
+            ("a leading zero", "0.5", ".5", true),
+            ("two different numbers", "1", "2", false),
+            ("a sign that is not on a zero", "-1", "1", false),
+            (
+                "a wide integer and the double it rounds to",
+                "123456789012345678901234567890",
+                "1.2345678901234568e29",
+                false,
+            ),
+            (
+                "the first integer past a double's 53 bits and the one below",
+                "9007199254740993",
+                "9007199254740992",
+                false,
+            ),
+            ("text that is no number at all", "nine", "9", true),
+        ];
+        for (case, left, right, same) in cases {
+            let answered = same_number(left, right);
+            assert_eq!(
+                answered, *same,
+                "case {case:?}: expected same_number({left:?}, {right:?}) to be {same}, got \
+                 {answered}"
+            );
+        }
+    }
+
+    /// RULE: a number a walk parsed out of text is reported with the digits it was written
+    /// with wherever a document carries it, and a number the parse KEPT is reported as this
+    /// process encodes it ([`ParsedNumbers`]).
+    #[test]
+    fn a_number_parsed_out_of_text_is_reported_with_the_digits_it_was_written_with() {
+        /// Far past what a double holds: the digits an id or an amount can carry.
+        const THIRTY_DIGITS: &str = "123456789012345678901234567890";
+
+        let _given = GivenDocuments::of(&Supplied::default());
+        remember_number_literals(&format!("{{\"id\":{THIRTY_DIGITS},\"signed\":-0,\"n\":2}}"));
+        let supplied = Supplied::default();
+        let parsed: Value = serde_json::from_str(&format!(
+            "{{\"id\":{THIRTY_DIGITS},\"signed\":-0,\"n\":2}}"
+        ))
+        .expect("the document parses");
+        // One row per place the value can sit: the document itself, a document built
+        // around it, and an array of them.
+        let cases: &[(&str, Value, String)] = &[
+            (
+                "the document the digits were parsed out of",
+                parsed.clone(),
+                format!("{{\"id\":{THIRTY_DIGITS},\"signed\":0,\"n\":2}}"),
+            ),
+            (
+                "a document built around one of its numbers",
+                ::serde_json::json!({ "out": parsed.get("id").cloned().unwrap_or(Value::Null) }),
+                format!("{{\"out\":{THIRTY_DIGITS}}}"),
+            ),
+            (
+                "an array built around it",
+                ::serde_json::json!([parsed.get("id").cloned().unwrap_or(Value::Null), 2]),
+                format!("[{THIRTY_DIGITS},2]"),
+            ),
+            (
+                "a document carrying none of them",
+                ::serde_json::json!({ "other": "text" }),
+                "{\"other\":\"text\"}".to_string(),
+            ),
+        ];
+        for (case, document, expected) in cases {
+            let reported = supplied.echo(document);
+            assert_eq!(
+                &reported, expected,
+                "case {case:?}: expected {expected:?}, got {reported:?}"
             );
         }
     }

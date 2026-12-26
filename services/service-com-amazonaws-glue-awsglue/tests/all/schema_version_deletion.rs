@@ -149,37 +149,55 @@ fn delete_body(versions: &str) -> Value {
 /// (`3-3`), a reversed range (which covers nothing), and a span naming only versions the
 /// set does not hold.
 #[tokio::test]
-async fn a_version_span_deletes_exactly_the_versions_it_names() {    // (case, the `Versions` value, the version numbers left afterwards)
-    let rows: Vec<(&str, &str, Vec<i64>)> = vec![
-        ("one version in the middle", "3", vec![2, 4, 5, 6]),
-        ("the latest version", "6", vec![2, 3, 4, 5]),
-        ("a range of two", "3-4", vec![2, 5, 6]),
-        ("a range reaching past the last version", "4-99", vec![2, 3]),
-        ("a degenerate range", "3-3", vec![2, 4, 5, 6]),
+async fn a_version_span_deletes_exactly_the_versions_it_names() {
+    // (case, the `Versions` value, the version numbers left afterwards, the version numbers
+    // the answer reports a per-version error for — the ones the span named that the set holds
+    // no version under)
+    let rows: Vec<(&str, &str, Vec<i64>, Vec<i64>)> = vec![
+        ("one version in the middle", "3", vec![2, 4, 5, 6], vec![]),
+        ("the latest version", "6", vec![2, 3, 4, 5], vec![]),
+        ("a range of two", "3-4", vec![2, 5, 6], vec![]),
+        (
+            "a range reaching past the last version",
+            "4-20",
+            vec![2, 3],
+            (7..=20).collect(),
+        ),
+        ("a degenerate range", "3-3", vec![2, 4, 5, 6], vec![]),
         (
             // `[1-9][0-9]*-[1-9][0-9]*` admits a descending pair, which covers no version
             // at all, so the set is left as it was.
             "a reversed range, which covers nothing",
             "6-3",
             vec![2, 3, 4, 5, 6],
+            vec![],
         ),
         (
             "a version the set does not hold",
             "9",
             vec![2, 3, 4, 5, 6],
+            vec![9],
         ),
     ];
 
-    for (case, versions, remaining) in rows {
+    for (case, versions, remaining, absent) in rows {
         // Check-pointed below every version held, and holding no version 1, so neither
         // documented prohibition is in play for these rows.
         let (router, engine) = emulator_holding(SEEDED_VERSIONS, NO_SCHEMA_VERSION);
         let answered = ok(&router, "DeleteSchemaVersions", &delete_body(versions)).await;
+        let reported: Vec<i64> = answered["SchemaVersionErrors"]
+            .as_array()
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(|error| error["VersionNumber"].as_i64())
+                    .collect()
+            })
+            .unwrap_or_default();
         assert_eq!(
-            answered.get("SchemaVersionErrors"),
-            Some(&json!([])),
-            "case {case:?}: every named version was deleted or already absent, so the \
-             answer must carry an empty list of per-version errors, got {answered}"
+            reported, absent,
+            "case {case:?}: the answer reports one per-version error per version the span \
+             named that the set does not hold, expected {absent:?}, got {answered}"
         );
 
         let held = held_versions(&engine);

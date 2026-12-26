@@ -4,9 +4,9 @@
 //! the `rpcv2Cbor` wire.
 //!
 //! The rule under test: **a create this service's model accepts is SERVED — 200 carrying the
-//! whole minted bus — whatever other optional members the request states or omits, the
-//! idempotency token among them
-//! (`crate::a_create_is_served_whether_or_not_it_states_a_token`); the 400 class of this
+//! whole minted bus — whatever other optional members the request states or omits, beside the
+//! idempotency token every call that is idempotent on one requires
+//! (`crate::an_idempotency_token_is_required`); the 400 class of this
 //! operation
 //! is reserved for
 //! an input the
@@ -29,8 +29,8 @@
 //! * which optional members a served create states — only the member the model requires beside
 //!   the token a code-generated client fills in, each of the others, and the token at each
 //!   published bound of its `@length` and at both ends of its `@pattern`'s character range (that
-//!   a create stating no token at all is served just the same is
-//!   `crate::a_create_is_served_whether_or_not_it_states_a_token`'s rule);
+//!   a create stating no token at all is refused for the member is
+//!   `crate::an_idempotency_token_is_required`'s rule);
 //! * the published bounds of the name grammar and of the retention period;
 //! * which CONSTRAINT a refused create breaks, over three different members and both
 //!   constraint kinds (`@length`/`@range` and `@pattern`), so the 400 is keyed to the model

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The addresses the extension CATALOG publishes: the ARN of a published extension, and the
-//! address its documentation is announced at.
+//! address its documentation is published at.
 //!
 //! Two rules, both about a resource the SERVICE publishes rather than one an account owns:
 //!
@@ -9,13 +9,13 @@
 //!   resource is annotated `noRegion`, so the Region field is empty, and the account field
 //!   carries the published-resource token rather than this emulator's account id, which is
 //!   the one other value the modelled `Arn` pattern admits there;
-//! * a URL this service announces for a caller to FETCH is rooted at the endpoint the
-//!   request reached this emulator on, never at a host this emulator does not serve.
+//! * a release's documentation link is published CONTENT, read out of the catalog record in
+//!   the production the modelled `Url` states, and so is the same for every caller whatever
+//!   endpoint its request reached this emulator on.
 //!
-//! The rows span the whole catalog and, for the announced address, the forms a client's
-//! endpoint takes: an address literal with a port, a name with a port, and a host of AWS's
-//! own — which is a caller that resolves AWS's hostnames and is answered the address this
-//! process itself is served at.
+//! The rows span the whole catalog and, for the documentation link, the endpoint forms a
+//! client is configured with: an address literal with a port, a name with a port, and a host
+//! of AWS's own.
 
 use serde_json::Value;
 
@@ -110,79 +110,114 @@ async fn a_published_extension_arn_names_no_region_and_no_account() {
     }
 }
 
-/// One endpoint a client reached this emulator at, and the base every address this service
-/// announces to it is then rooted at.
+/// The production the model states for every `documentationLink`, copied from the `Url`
+/// shape the member targets (`smithy_query(query="shape", shape="Url")`): an https URL on a
+/// DNS host, with no port and no address literal.
+const URL_PATTERN: &str =
+    r"^https://([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}(/[a-zA-Z0-9._~-]+)*/?$";
+
+/// The documentation link each item of a catalog listing reports, by extension id.
+type CatalogLinks = Vec<(String, Option<String>)>;
+
+/// The documentation link of every item one `ListExtensions` page reports, by extension id,
+/// for a request that reached this emulator at `host`.
+async fn documentation_links(host: &str) -> CatalogLinks {
+    let router = emulator();
+    let (status, listed) = call_reaching(&router, REGION, host, "GET", "/extensions", None).await;
+    assert_eq!(
+        status, 200,
+        "host {host:?}: list the catalog, got {status} {listed}"
+    );
+    listed["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap_or_default().to_string(),
+                item["documentationLink"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// One endpoint a client reached this emulator at.
 struct ReachedCase {
     case: &'static str,
     /// The `Host` the client states, which is the endpoint it was configured with.
     host: &'static str,
-    /// The base the announced address carries, or `None` for a client that resolves AWS's
-    /// own hostnames — which is answered the base this process itself is served at.
-    base: Option<&'static str>,
 }
 
-/// RULE: a URL this service announces for a caller to fetch is rooted at the endpoint the
-/// request reached this emulator on; a host this emulator does not serve is never
-/// announced.
+/// RULE: a release's documentation link is PUBLISHED CONTENT held in the catalog record —
+/// the address its publisher serves the document at, in the production the modelled `Url`
+/// states — so the catalog reports the same link whichever endpoint the request reached this
+/// emulator on, and never an address composed from that endpoint.
 ///
-/// The rows span the endpoint forms a client is configured with. The last one is the client
-/// that resolves AWS's own hostnames: it states no address of this emulator, so it is
-/// answered the base this process is served at — which, for a service mounted in-process on
-/// no port, is the reserved host the framework names for an emulator that is served nowhere,
-/// and still not a host AWS serves.
+/// The rows span the endpoint forms a client is configured with — an address literal with a
+/// port, a name with a port, and a host of AWS's own — and the assertion is twofold: every
+/// reported link satisfies the modelled production (which admits neither a port nor an
+/// address literal), and the whole catalog's links are byte-identical across the rows.
 #[tokio::test]
-async fn an_announced_documentation_address_is_rooted_at_the_reached_endpoint() {
-    for ReachedCase { case, host, base } in [
+async fn a_published_documentation_link_is_catalog_data_and_not_the_reached_endpoint() {
+    let url = ::regex::Regex::new(URL_PATTERN).expect("the modelled Url production compiles");
+    let mut across_endpoints: Vec<(&str, CatalogLinks)> = Vec::new();
+    for ReachedCase { case, host } in [
         ReachedCase {
             case: "an address literal with a port",
             host: "127.0.0.1:9297",
-            base: Some("https://127.0.0.1:9297"),
         },
         ReachedCase {
             case: "a loopback name with a port",
             host: "localhost:44043",
-            base: Some("https://localhost:44043"),
         },
         ReachedCase {
             case: "a host of AWS's own",
             host: "cloudextensions.us-west-2.amazonaws.com",
-            base: None,
         },
     ] {
-        let router = emulator();
-        let (status, listed) =
-            call_reaching(&router, REGION, host, "GET", "/extensions", None).await;
-        assert_eq!(status, 200, "case {case:?}: unexpected answer {listed}");
-        let expected = base.unwrap_or(::smithy_server_runtime::UNSERVED_URL_BASE);
-        let items = listed["items"].as_array().cloned().unwrap_or_default();
-        let announced: Vec<&str> = items
+        let links = documentation_links(host).await;
+        let published: Vec<&(String, Option<String>)> = links
             .iter()
-            .filter_map(|item| item["documentationLink"].as_str())
+            .filter(|(_, link)| link.is_some())
             .collect();
         assert!(
-            !announced.is_empty(),
-            "case {case:?}: the catalog must announce a documentation address, got {listed}"
+            !published.is_empty(),
+            "case {case:?}: the catalog publishes a documentation link, got {links:?}"
         );
-        for link in announced {
+        for (id, link) in &published {
+            let link = link.as_deref().unwrap_or_default();
             assert!(
-                link.starts_with(&format!("{expected}/")),
-                "case {case:?}: an announced address is rooted at the endpoint reached, \
-                 expected a URL under {expected:?}, got {link:?}"
+                url.is_match(link),
+                "case {case:?}: {id:?}: a documentation link is a published https URL on a DNS \
+                 host, as the modelled Url states, got {link:?}"
             );
             assert!(
-                !link.contains("amazonaws.com"),
-                "case {case:?}: a host this emulator does not serve is never announced, got \
-                 {link:?}"
+                !link.contains(host),
+                "case {case:?}: {id:?}: the link is catalog data, not the endpoint the request \
+                 reached, got {link:?}"
             );
         }
+        across_endpoints.push((case, links));
+    }
+    let (first_case, first) = across_endpoints
+        .first()
+        .cloned()
+        .expect("the rows are not empty");
+    for (case, links) in &across_endpoints {
+        assert_eq!(
+            links, &first,
+            "case {case:?}: the published links are the same as for case {first_case:?}, got \
+             {links:?}"
+        );
     }
 }
 
-/// RULE: the member is announced only for a release the catalog publishes documentation
-/// for — the catalog holds a release that publishes none, and that one reports no address
+/// RULE: the member is reported only for a release the catalog publishes documentation
+/// for — the catalog holds a release that publishes none, and that one reports no link
 /// rather than an invented one.
 #[tokio::test]
-async fn a_release_that_publishes_no_documentation_announces_no_address() {
+async fn a_release_that_publishes_no_documentation_reports_no_link() {
     let router = emulator();
     let items = catalog(&router).await;
     let without: Vec<&str> = items

@@ -60,8 +60,7 @@ pub const PROVIDER_TYPE_IAM_IDENTITY_CENTER: &str = "IAM_IDENTITY_CENTER";
 
 /// How long after the call that starts it an access-control transition takes to settle.
 ///
-/// A CHOSEN span, not an AWS-documented one, picked like
-/// [`super::identity_provider::IDENTITY_PROVIDER_ACTIVATION_SPAN`]: long enough that a
+/// A CHOSEN span, not an AWS-documented one: long enough that a
 /// caller reading the configuration straight after writing it still sees the transition it
 /// started, short enough that a caller polling for the settled status is not kept waiting.
 /// Stored as an instant and never slept on.

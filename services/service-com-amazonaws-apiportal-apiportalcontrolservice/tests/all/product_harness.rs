@@ -95,6 +95,12 @@ impl Emulator {
 
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
         let raw = response.into_body();
         let body = if raw.is_empty() {
             Value::Null
@@ -106,7 +112,11 @@ impl Emulator {
                 )
             })
         };
-        Answer { status, body }
+        Answer {
+            status,
+            body,
+            error_type,
+        }
     }
 
     pub async fn create_product(&self, request: &Value) -> Answer {
@@ -142,6 +152,41 @@ impl Emulator {
             "/products".to_string()
         } else {
             format!("/products?{query}")
+        };
+        self.call("GET", &uri, &Value::Null).await
+    }
+
+    /// `CreatePortal` with the request body `request`.
+    pub async fn create_portal(&self, request: &Value) -> Answer {
+        self.call("POST", "/portals", request).await
+    }
+
+    /// `GetPortal`.
+    pub async fn get_portal(&self, portal_id: &str) -> Answer {
+        self.call(
+            "GET",
+            &format!("/portals/{}", encode(portal_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `DeletePortal`.
+    pub async fn delete_portal(&self, portal_id: &str) -> Answer {
+        self.call(
+            "DELETE",
+            &format!("/portals/{}", encode(portal_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `ListPortals` with the query string `query` (already assembled, without `?`).
+    pub async fn list_portals(&self, query: &str) -> Answer {
+        let uri = if query.is_empty() {
+            "/portals".to_string()
+        } else {
+            format!("/portals?{query}")
         };
         self.call("GET", &uri, &Value::Null).await
     }
@@ -318,10 +363,13 @@ impl Default for Emulator {
     }
 }
 
-/// What the emulator answered: the HTTP status and the JSON body.
+/// What the emulator answered: the HTTP status, the JSON body and the wire error code the
+/// answer names in `x-amzn-errortype` — the header `restJson1` resolves an error shape from,
+/// which is where a refusal stated AHEAD of the service's own envelope carries its code.
 pub struct Answer {
     pub status: u16,
     pub body: Value,
+    pub error_type: String,
 }
 
 impl Answer {
@@ -357,9 +405,15 @@ impl Answer {
 
     /// The `productId`s of a `ListProducts` answer, in the order it reported them.
     pub fn item_ids(&self) -> Vec<String> {
+        self.item_strings("productId")
+    }
+
+    /// The values of the string member `member` across a listing's `items`, in the order
+    /// it reported them.
+    pub fn item_strings(&self, member: &str) -> Vec<String> {
         self.items()
             .iter()
-            .map(|item| item["productId"].as_str().unwrap_or_default().to_string())
+            .map(|item| item[member].as_str().unwrap_or_default().to_string())
             .collect()
     }
 

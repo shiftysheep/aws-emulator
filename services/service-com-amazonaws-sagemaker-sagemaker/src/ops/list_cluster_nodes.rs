@@ -233,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // class left in the response's error-code field.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&input.cluster_name) else {
             return Err(ListClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.listed_nodes_cluster_not_found(&input.cluster_name)),
+                message: Some(store.node_scoped_cluster_not_found(&input.cluster_name)),
             })
             .into());
         };

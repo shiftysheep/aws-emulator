@@ -41,15 +41,15 @@
 //! one account from there on, so the absorbed id is left in the state a join leaves the side
 //! it absorbed in and no later call reaches it as the guest it was.
 //!
-//! One call registers ONE of the backend's users, so the identity it registers a developer
-//! user identifier in is one that can still become that user's: a new identity of the pool,
-//! an unauthenticated one, an identity only the backend's own users reach, or one only an
-//! identity provider's login proves. An identity that ALREADY stands for a provider's user
-//! AND one of the backend's users is the joined account an implicit link made of the two, and
-//! another of the backend's users comes onto it only by a JOIN of the two identities their
-//! registrations stand for — the merge that leaves one record carrying the developer provider
-//! once per user it stands for — so a fresh identifier presented for it is refused as the
-//! link it cannot make. That JOIN is what a call presenting a developer user identifier the
+//! One call registers ONE of the backend's users, and an identity holds ONE user per developer
+//! provider, so the identity it registers a developer user identifier in is one that holds none
+//! of the backend's users yet: a new identity of the pool, an unauthenticated one, or one only
+//! an identity provider's login proves. An identity that ALREADY stands for one of the
+//! backend's users holds its user, and another of them comes onto it only by a JOIN of the two
+//! identities their registrations stand for — the merge that leaves one record carrying the
+//! developer provider once per user it stands for — so a fresh identifier presented for it is
+//! refused as the link it cannot make. That JOIN is what a call presenting a developer user
+//! identifier the
 //! pool has ALREADY registered elsewhere asks for, and this operation performs it where the
 //! identity that registration stands for is an account the BACKEND's own logins alone reach
 //! and the call has PROVEN the identity it names: the named identity survives, answering its
@@ -57,6 +57,13 @@
 //! other registration is an account an identity PROVIDER's login also proves, the join is of
 //! two federated accounts, which only `MergeDeveloperIdentities` performs: the conflict
 //! between those identities.
+//!
+//! A call that names NO identity and presents a developer user identifier the pool has
+//! registered against nothing is served on the account a login it presents already proves,
+//! there being one such account: the logins one call presents name ONE account, so the
+//! identifier is one more login of it and the call answers that identity's id, registering the
+//! identifier in it. A new identity of the pool is minted only where nothing the call carries
+//! names an account at all.
 //!
 //! A MERGE makes the two identities it joins ONE account: the merged-away side's logins all
 //! resolve to the identity that survives it, so a login of that survivor is a login of the
@@ -492,7 +499,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         // presented login fails to prove.
         let mut named_identity_is_idp_proven = false;
         let mut named_identity_has_been_linked = false;
-        let mut named_identity_is_inaccessible = false;
+        let mut named_identity_has_logins = false;
+        let mut named_identity_is_unreachable = false;
         let mut named_identity = input.identity_id.clone();
         if let Some(identity_id) = &input.identity_id {
             match store.scoped_identity(&input.identity_pool_id, identity_id) {
@@ -521,10 +529,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                     );
                 }
                 Ok(identity) => {
-                    // Whether the identity the request NAMED is one no login of its own
-                    // reaches: an identity an unlink or a merge left linked to nothing
-                    // ([`crate::state::Identity::is_disabled`]).
-                    named_identity_is_inaccessible = identity.is_disabled();
+                    // Whether the identity the request NAMED is one an UNLINK left reached by no
+                    // login of its own ([`crate::state::Identity::is_disabled`]) rather than one
+                    // a MERGE merged away: the second is another NAME for the account the
+                    // identity that survived the merge stands for, which the id still resolves
+                    // through, while the first stands for itself and nothing reaches it.
+                    named_identity_is_unreachable =
+                        identity.is_disabled() && !identity.merged_away;
                     // The identity still standing for the account that id names, which every
                     // question below is asked of.
                     let standing_for = store.canonical_identity(identity_id);
@@ -537,6 +548,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                             .iter()
                             .any(|provider| *provider != developer_provider);
                         named_identity_has_been_linked = identity.has_been_linked();
+                        // And whether a login reaches it TODAY: the providers it is linked to
+                        // are the logins a call naming it has to show one of. An identity an
+                        // unlink left linked to nothing has none, exactly as an unauthenticated
+                        // one has none, so its id alone is what names it.
+                        named_identity_has_logins = !identity.logins.is_empty();
                     }
                     named_identity = Some(standing_for);
                 }
@@ -550,6 +566,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 &developer_user_identifier,
             )
             .cloned();
+
+        // Every identity the presented logins PROVE, each once: the logins the pool has
+        // indexed against an identity, and the identity a token this service minted was minted
+        // for ([`identities_proven_by`]). Resolved before the identity this call is about,
+        // because a login the pool has proven for an identity is one of the things that NAMES
+        // the account the call is for.
+        let proven = store.identities_proven_by(&input.identity_pool_id, &input.logins, now);
+        // Whether one of the presented logins is a login OF the identity the request names —
+        // the same question every login-authorized call of this service is authorized by
+        // (`logins_name_identity`), answered from the identities just resolved.
+        let mut proves_the_named_identity = named_identity
+            .as_ref()
+            .is_some_and(|named| proven.contains(named));
+
+        // An identity an UNLINK left linked to NOTHING is INACCESSIBLE — "removing the last
+        // linked login will make this identity inaccessible" (`UnlinkIdentity`,
+        // `smithy_query(query="doc",shape="UnlinkIdentity")`) — and the developer user it stood
+        // for is one the pool has registered nothing against any more, so it "will be considered
+        // [a] new [identity] next time [it is] seen"
+        // (`smithy_query(query="doc",shape="UnlinkDeveloperIdentity")`). A call naming such an
+        // identity and presenting a developer user identifier the pool has registered NOTHING
+        // against is therefore served as the call naming no identity it is: the identity it
+        // named takes no part in it — nothing is linked into an inaccessible identity and it is
+        // left exactly as the unlink left it — and the user is registered in a NEW identity of
+        // the pool. Where a presented login DOES prove the account that identity belongs to the
+        // call stays bound to it (for one a merge merged away, a login of the identity standing
+        // for the account, the two being one account from the merge on), and where the
+        // identifier IS one the pool has registered, that registration names an account of its
+        // own and the call is the one naming an identity while presenting a login of another,
+        // decided below.
+        if named_identity_is_unreachable && !proves_the_named_identity && registered_to.is_none() {
+            named_identity = None;
+            named_identity_is_idp_proven = false;
+            named_identity_has_been_linked = false;
+            named_identity_has_logins = false;
+            proves_the_named_identity = false;
+        }
 
         // An identity the request names that NO login has ever been linked to — the
         // UNAUTHENTICATED (guest) identity `GetId` mints for a call presenting none — is
@@ -567,11 +620,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
 
         // The identity this call is about: the one the request names, else the one the
         // developer user identifier is already registered under (which is what makes the
-        // operation idempotent per identifier), else none yet — a new identity.
+        // operation idempotent per identifier), else the account a login the call PRESENTS
+        // already proves, else none yet — a new identity.
+        //
+        // The logins one call presents name ONE account, so a login the pool has already
+        // proven for an identity names THAT identity's account: a developer user identifier the
+        // pool has registered against nothing, presented beside such a login, is one more login
+        // of that same account — "supplying multiple logins will create an implicit linked
+        // account" — so the call is served on that identity, answering its id and registering
+        // the identifier in it. It is the identity still STANDING for that account that the
+        // call is about ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::canonical_identity`]),
+        // a merge having made the two one. Logins proving SEVERAL accounts name no one account
+        // and are the conflict decided below.
         let resolved = if ignores_named_identity {
             registered_to.clone()
         } else {
-            named_identity.clone().or_else(|| registered_to.clone())
+            named_identity
+                .clone()
+                .or_else(|| registered_to.clone())
+                .or_else(|| {
+                    (proven.len() == 1).then(|| store.canonical_identity(&proven[0]))
+                })
         };
 
         // Every login the call presents belongs to the ONE account this call is about, and
@@ -594,13 +663,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         //   developer identity is one more login of the same backend's user, and a developer
         //   login the pool has already registered against the named identity is that
         //   identity's own re-login, so none of those is refused here.
-        let proven = store.identities_proven_by(&input.identity_pool_id, &input.logins, now);
-        // Whether one of the presented logins is a login OF the identity the request names —
-        // the same question every login-authorized call of this service is authorized by
-        // (`logins_name_identity`), answered from the identities just resolved.
-        let proves_the_named_identity = named_identity
-            .as_ref()
-            .is_some_and(|named| proven.contains(named));
+        //
         // The identity the presented developer user identifier is already registered under,
         // JOINED into the identity this call has proven. An identity the pool reaches through
         // the BACKEND's own logins alone stands for that backend's users and for no provider's
@@ -639,43 +702,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 && registered_to.as_deref() != Some(named)
         });
         // Whether the call would register a developer user identifier the pool has registered
-        // against NOTHING in an identity that ALREADY stands for a provider's user AND one of
-        // the backend's users at once — the account an implicit link makes of the two
-        // ("supplying multiple logins will create an implicit linked account"). One call
-        // registers ONE of the backend's users, and such an identity is already the joined
-        // account of a provider's user and one of them, so another of the backend's users
-        // comes onto it only by a JOIN of the two identities their registrations stand for —
-        // the merge that leaves one record carrying the developer provider once per user it
-        // stands for. The link itself is therefore not one this call can make. An identity
-        // only the backend's own users reach, one only an identity provider's login proves,
-        // an unauthenticated one and a new identity of the pool each still take the
-        // registration, so none of them is refused here.
-        let adds_to_a_joined_account = registered_to.is_none()
+        // against NOTHING in an identity that ALREADY stands for one of the backend's users.
+        // One call registers ONE of the backend's users, and an identity holds one user per
+        // developer provider: another of them comes onto it only by a JOIN of the two
+        // identities their registrations stand for — the merge that leaves one record carrying
+        // the developer provider once per user it stands for — so the link itself is not one
+        // this call can make, whatever else that identity stands for. The re-login of a user
+        // the identity already holds is not this case (the pool has that identifier registered,
+        // so it names the identity it is registered under), and an identity only an identity
+        // provider's login proves, an unauthenticated one and a new identity of the pool each
+        // still take the registration, so none of those is refused here.
+        let adds_a_second_developer_user = registered_to.is_none()
             && resolved.as_deref().is_some_and(|identity_id| {
-                let logins =
-                    store.pool_logins_of_identity(&input.identity_pool_id, identity_id);
-                logins
+                store
+                    .pool_logins_of_identity(&input.identity_pool_id, identity_id)
                     .iter()
                     .any(|(provider, _)| *provider == developer_provider)
-                    && logins
-                        .iter()
-                        .any(|(provider, _)| *provider != developer_provider)
             });
 
-        // An identity reached through NO login of its own — a DISABLED one, which an unlink
-        // or a merge left linked to nothing ("removing the last linked login will make this
-        // identity inaccessible", `UnlinkIdentity`,
-        // `smithy_query(query="doc",shape="UnlinkIdentity")`) — is an identity no caller can
-        // show a login of, and linking the logins presented INTO the identity named is the
-        // one thing this operation does with an identity a call has not proven. So a call
-        // naming such an identity is served only where a presented login DOES prove the
-        // account it belongs to: for one a merge merged away, a login of the surviving
-        // identity, the two being one account from the merge on. Presented anything else, the
-        // call has shown no authority over the identity it named, which is the authorization
-        // failure every login-authorized call of this service answers in one sentence
+        // An identity a login reaches TODAY is a FEDERATED (or backend-authenticated) user's
+        // account, and linking the logins presented INTO the identity named is the one thing
+        // this operation does with the identity a request names — so what a call naming such an
+        // identity has to show is a login OF it, the same authority every login-authorized call
+        // of this service is decided by. A call presenting only some other user's login, and one
+        // presenting none of that identity's at all, have shown no authority over it, which is
+        // the authorization failure they are
         // ([`crate::state::UNMATCHED_LOGINS_MESSAGE`]) — fixed text, so it tells a caller
-        // nothing about what the pool holds for that identity.
-        if named_identity_is_inaccessible && !proves_the_named_identity {
+        // nothing about what the pool holds for that identity. An identity NO login reaches is
+        // named by its id alone, there being no login of it for a call to present: an
+        // UNAUTHENTICATED (guest) identity, and one an unlink left linked to nothing — "removing
+        // the last linked login will make this identity inaccessible" — so a call naming one of
+        // those is not refused here and the registration it asks for is made in it. An identity
+        // a MERGE merged away is another NAME for the account the identity standing for it
+        // holds, which this call resolved through, so what it asks for is a login of THAT
+        // account.
+        if named_identity_has_logins && !proves_the_named_identity {
             return Err(
                 GetOpenIdTokenForDeveloperIdentityErrorModeled::NotAuthorizedException(
                     NotAuthorizedException {
@@ -685,7 +746,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 .into(),
             );
         }
-        if proves_another_account || would_join_a_proven_identity || adds_to_a_joined_account {
+        if proves_another_account || would_join_a_proven_identity || adds_a_second_developer_user {
             // Which refusal this is follows WHOSE ownership the request got wrong, and how
             // many of the link's two sides are identities the pool already HOLDS.
             //
@@ -718,10 +779,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             // condition of what the pool HOLDS rather than of what the caller may do, so no
             // login the caller could add would clear it
             // ([`crate::state::CANNOT_LINK_LOGINS_MESSAGE`], also fixed text). A fresh
-            // developer user identifier the call would register in the joined account of a
-            // provider's user and one of the backend's users is the same fact about the pool:
-            // that identity already stands for both, and only a JOIN of two identities puts
-            // another of the backend's users on it.
+            // developer user identifier the call would register in an identity that already
+            // stands for one of the backend's users is the same fact about the pool: that
+            // identity holds its one user per developer provider, and only a JOIN of the two
+            // identities their registrations stand for puts another of them on it.
             if registered_to.is_some() && proves_the_named_identity {
                 return Err(
                     GetOpenIdTokenForDeveloperIdentityErrorModeled::ResourceConflictException(
@@ -924,6 +985,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 ));
             }
         }
+        // The PRINCIPAL TAGS this issue carries: "the principal tags that you want to
+        // associate with the minted token", stated by the call itself rather than mapped off a
+        // provider's claims, which the token states as its own tags claim and the exchange that
+        // redeems it attaches as the session's tags. In tag-id order, so one request's issue
+        // states one claim however the map was sent; a call that named none states none.
+        let principal_tags: ::std::collections::BTreeMap<String, String> = input
+            .principal_tags
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let principal_tags: Vec<(String, String)> = principal_tags.into_iter().collect();
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
         // failure of this service, not a token. The issuer it names is this service's own,
         // whatever endpoint the call reached it at ([`crate::state::OIDC_TOKEN_ISSUER`]).
@@ -931,6 +1004,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             &input.identity_pool_id,
             &identity_id,
             &authenticated_by,
+            &principal_tags,
             crate::state::OIDC_TOKEN_ISSUER,
             now,
             expiration,
@@ -957,9 +1031,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             issued_at: now,
             expiration,
             authenticated_by: authenticated_by.clone(),
-            principal_tags: input
-                .principal_tags
-                .map(|tags| tags.into_iter().collect()),
+            principal_tags: (!principal_tags.is_empty())
+                .then(|| principal_tags.iter().cloned().collect()),
         };
         store.record_open_id_token(token.clone(), issued.clone(), now);
         // The same issuance, in the registry the service that REDEEMS this token reads

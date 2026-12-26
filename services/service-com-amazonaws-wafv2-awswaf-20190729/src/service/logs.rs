@@ -48,6 +48,9 @@
 
 mod delivered_objects;
 mod delivered_streams;
+/// The permissions the log delivery needs on an Amazon S3 destination, written into that
+/// bucket's own policy by the put that accepts the destination.
+pub mod delivery_grants;
 /// Whether the destination a configuration NAMES is one WAF can resolve at all, which is
 /// what `PutLoggingConfiguration` judges before it stores the configuration.
 pub mod destinations;
@@ -330,10 +333,12 @@ const CLOUDFRONT_KEY_SEGMENT: &str = "cloudfront";
 /// is created and served at the one endpoint that serves that scope, so that is the Region
 /// its ARN names); the account whose logs they are is the one that ARN names too. The key's
 /// own Region SEGMENT is [`CLOUDFRONT_KEY_SEGMENT`] for a CLOUDFRONT-scoped web ACL, whose
-/// files land under the distribution segment rather than under a Region. `at_millis` is the
+/// files land under the distribution segment rather than under a Region. A destination that
+/// addressed a KEY PREFIX of the bucket has WAF's whole layout nested under that prefix.
+/// `at_millis` is the
 /// instant the record was produced at, which is the minute its object is keyed under.
 fn destination(configured: &str, entry: &WebAclEntry, at_millis: i64) -> Option<Destination> {
-    let bucket = match destinations::addressed(configured)? {
+    let (bucket, key_prefix) = match destinations::addressed(configured)? {
         destinations::Addressed::LogGroup(log_group) => {
             return Some(Destination::LogGroup {
                 region: arn_region(configured),
@@ -347,7 +352,7 @@ fn destination(configured: &str, entry: &WebAclEntry, at_millis: i64) -> Option<
                 stream: stream.to_string(),
             })
         }
-        destinations::Addressed::Bucket(bucket) => bucket,
+        destinations::Addressed::Bucket { bucket, key_prefix } => (bucket, key_prefix),
     };
     let region = {
         let named = arn_region(&entry.web_acl.arn);
@@ -372,6 +377,7 @@ fn destination(configured: &str, entry: &WebAclEntry, at_millis: i64) -> Option<
         .unwrap_or_else(|| ::engine::emulator_account_id().to_string());
     Some(Destination::Bucket {
         key: delivered_objects::log_file_key(
+            key_prefix,
             &account_id,
             key_region,
             &entry.web_acl.name,
@@ -1254,20 +1260,47 @@ mod tests {
         ];
         for (case, scope, arn_region, path, addressed, key_segment) in rows {
             let entry = web_acl_entry(scope, arn_region, path);
-            let resolved = destination("arn:aws:s3:::aws-waf-logs-guard", &entry, 0);
-            let Some(Destination::Bucket { region, key, .. }) = resolved else {
-                panic!("case {case:?}: a bucket ARN must resolve a bucket, got {resolved:?}");
-            };
-            assert_eq!(
-                region, addressed,
-                "case {case:?}: expected the object store addressed in {addressed:?}, got \
-                 {region:?}"
-            );
-            let expected = format!("AWSLogs/000000000000/WAFLogs/{key_segment}/guard/");
-            assert!(
-                key.starts_with(&expected),
-                "case {case:?}: expected the key under {expected:?}, got {key:?}"
-            );
+            // Each web ACL's files are keyed the same way whether the destination named
+            // the bucket alone or a key prefix inside it, which the whole layout nests
+            // under.
+            for (form, configured, under) in [
+                ("the bucket alone", "arn:aws:s3:::aws-waf-logs-guard", ""),
+                (
+                    "the bucket and a key prefix",
+                    "arn:aws:s3:::aws-waf-logs-guard/edge-traffic",
+                    "edge-traffic/",
+                ),
+            ] {
+                let resolved = destination(configured, &entry, 0);
+                let Some(Destination::Bucket {
+                    region,
+                    key,
+                    bucket,
+                }) = resolved
+                else {
+                    panic!(
+                        "case {case:?} / {form:?}: a bucket ARN must resolve a bucket, got \
+                         {resolved:?}"
+                    );
+                };
+                assert_eq!(
+                    bucket, "aws-waf-logs-guard",
+                    "case {case:?} / {form:?}: expected the bucket the ARN names, got \
+                     {bucket:?}"
+                );
+                assert_eq!(
+                    region, addressed,
+                    "case {case:?} / {form:?}: expected the object store addressed in \
+                     {addressed:?}, got {region:?}"
+                );
+                let expected =
+                    format!("{under}AWSLogs/000000000000/WAFLogs/{key_segment}/guard/");
+                assert!(
+                    key.starts_with(&expected),
+                    "case {case:?} / {form:?}: expected the key under {expected:?}, got \
+                     {key:?}"
+                );
+            }
         }
     }
 
@@ -1277,7 +1310,7 @@ mod tests {
         // its own and with everything under it, an Amazon S3 bucket, an Amazon Data Firehose
         // delivery stream, and the forms that name no destination a record is written to.
         let entry = web_acl_entry(crate::state::SCOPE_REGIONAL, "us-west-2", "regional");
-        let rows: [(&str, &str, Option<&str>); 8] = [
+        let rows: [(&str, &str, Option<&str>); 9] = [
             (
                 "a log group",
                 "arn:aws:logs:us-west-2:000000000000:log-group:aws-waf-logs-guard",
@@ -1304,8 +1337,13 @@ mod tests {
                 None,
             ),
             (
-                "a bucket named with a key prefix, which is no bucket name",
+                "a bucket with a key prefix, which is that bucket and a place inside it",
                 "arn:aws:s3:::aws-waf-logs-guard/prefix",
+                Some("bucket aws-waf-logs-guard"),
+            ),
+            (
+                "an Amazon S3 access point, which is no bucket of objects",
+                "arn:aws:s3:::accesspoint:aws-waf-logs-guard",
                 None,
             ),
             (

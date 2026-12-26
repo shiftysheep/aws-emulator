@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHEN one write asks for more capacity than its table's rate supplies in a second: it is
-//! SERVED, by a table that was created seconds ago and has accrued only seconds of credit.
+//! SERVED, by a table provisioned for a few units a second.
 //!
 //! RULE: the capacity a table PROVISIONS is a sustained rate and not a per-request ceiling, so
 //! no single write is refused FOR its size. A write of at most one second of that rate is held
 //! to the credit standing behind the table — the capacity it left unused, which is why a run of
-//! such writes against a table seconds old is refused in part
-//! ([`super::burst_credit_accrues_with_the_table`]) — while a write LARGER than one second of
-//! the rate is one that credit was never going to cover: it is served while the table has not
-//! already drawn a whole burst window ahead of its own refill ("DynamoDB currently retains up
-//! to 300 seconds (5 minutes) of unused read and write capacity", Developer Guide, "Using burst
-//! capacity effectively"), charged the units it consumed, and refused only once that lending is
-//! spent — with `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of every
-//! write surface, `smithy_query(query="operation", operation="PutItem")`) carrying the fixed
-//! sentence that quota states and the `ThrottlingReason` of the ceiling that bound. So a client
-//! can write a large item to a table it has just created, and a stream of such writes is still
-//! held to the provisioning.
+//! such writes past that reservoir is refused in part
+//! ([`super::idle_table_banks_a_window_of_burst_credit`]) — while a write LARGER than one second
+//! of the rate is one a small rate's credit was never going to cover ("DynamoDB currently
+//! retains up to 300 seconds (5 minutes) of unused read and write capacity", Developer Guide,
+//! "Using burst capacity effectively", so a one-unit table holds 300 units while a 350 KB item
+//! costs more): it is served while the table has not already been lent one such write ahead of
+//! its own refill, charged the units it consumed, and refused once that lending is spent — with
+//! `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of every write surface,
+//! `smithy_query(query="operation", operation="PutItem")`) carrying the fixed sentence that
+//! quota states and the `ThrottlingReason` of the ceiling that bound. So a client can write a
+//! large item to a table it has just created, and a stream of such writes is still held to the
+//! provisioning.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the operation the write is
 //! made with (the item API's put and update, and the transactional surface), the units the
@@ -72,16 +73,17 @@ impl Row {
         self.payload.div_ceil(WRITE_UNIT_BYTES)
     }
 
-    /// How far ahead of its own refill this row's table lends: one burst window of its rate.
+    /// The units this row's table holds behind its first write: one burst window of its rate.
     fn lending(&self) -> usize {
         usize::try_from(self.write_units).unwrap_or(1) * BURST_SECONDS
     }
 
     /// How many further writes the row makes before it calls the lending unbounded: past the
-    /// writes of its own size that lending could fund, so a row whose writes are still being
-    /// served after them is one the ceiling is not holding at all.
+    /// writes of its own size the reservoir and the lending taken ahead of the refill could fund
+    /// between them, so a row whose writes are still being served after them is one the ceiling
+    /// is not holding at all.
     fn attempts(&self) -> usize {
-        self.lending() / self.cost() + 4
+        2 * self.lending() / self.cost() + 4
     }
 
     /// The request slot `slot` of this row makes against `table`, and the key it addresses.
@@ -162,8 +164,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// Create the table a row runs against — provisioned for its write rate and amply for reads —
-/// and wait out its `CREATING` span, which is what makes the writes below arrive at a table
-/// that has existed for seconds.
+/// and wait out its `CREATING` span, which is what makes the writes below arrive at a table that
+/// is ACTIVE and has consumed nothing.
 async fn table_for(router: &MultiServiceRouter, name: &str, row: &Row) {
     ok(
         router,
@@ -189,8 +191,8 @@ async fn a_write_past_one_second_of_the_rate_is_served_by_a_table_seconds_old() 
         let table = format!("Fresh{index}");
         table_for(&router, &table, &row).await;
 
-        // The key-only write such a load opens with: one unit, which the credit a table
-        // seconds old has accrued covers — and spends.
+        // The key-only write such a load opens with: one unit, which the credit behind a table
+        // that has consumed nothing covers — and spends.
         let (status, answered) = call(
             &router,
             "PutItem",
@@ -199,8 +201,8 @@ async fn a_write_past_one_second_of_the_rate_is_served_by_a_table_seconds_old() 
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the one-unit write the credit of a table seconds old covers is \
-             served, got {status} with {answered}"
+            "case {case:?}: the one-unit write the credit behind a table that has consumed \
+             nothing covers is served, got {status} with {answered}"
         );
 
         // The large write that follows it immediately: its own draw is larger than one second

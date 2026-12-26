@@ -75,11 +75,13 @@ use crate::state::provisioner::{
     declared_inventory_configurations, declared_lifecycle_configuration, declared_logging_status,
     declared_metrics_configurations, declared_notification_configuration,
     declared_ownership_controls, declared_public_access_block, declared_replication_configuration,
-    declared_website_configuration, s3_client, tags_of, ACCELERATE_CONFIGURATION,
-    ANALYTICS_CONFIGURATIONS, BUCKET_ENCRYPTION, INTELLIGENT_TIERING_CONFIGURATIONS,
-    INVENTORY_CONFIGURATIONS, LIFECYCLE_CONFIGURATION, LOGGING_CONFIGURATION,
-    METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION, OWNERSHIP_CONTROLS,
-    PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION, WEBSITE_CONFIGURATION,
+    declared_website_configuration, declared_abac_status, declared_canned_acl,
+    declared_object_lock_configuration, put_bucket_abac, s3_client, tags_of, ABAC_STATUS,
+    ACCELERATE_CONFIGURATION, ACCESS_CONTROL, ANALYTICS_CONFIGURATIONS, BUCKET_ENCRYPTION,
+    INTELLIGENT_TIERING_CONFIGURATIONS, INVENTORY_CONFIGURATIONS, LIFECYCLE_CONFIGURATION,
+    LOGGING_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
+    OBJECT_LOCK_CONFIGURATION, OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION,
+    REPLICATION_CONFIGURATION, WEBSITE_CONFIGURATION,
 };
 use crate::state::StoredResource;
 
@@ -112,6 +114,9 @@ const APPLIED_PROPERTIES: &[&str] = &[
     INVENTORY_CONFIGURATIONS,
     INTELLIGENT_TIERING_CONFIGURATIONS,
     METRICS_CONFIGURATIONS,
+    ACCESS_CONTROL,
+    OBJECT_LOCK_CONFIGURATION,
+    ABAC_STATUS,
 ];
 
 /// The `HandlerErrorCode` class a name already in use falls in
@@ -449,6 +454,46 @@ async fn write_subresource(
                 .await
                 .map_err(|error| refusal_of(&error))?;
         }
+        // The SECURITY CONTROLS the declaration asks the bucket to enforce, each through the
+        // one call Amazon S3 publishes for writing it on a bucket that exists: the canned ACL
+        // is a `PutBucketAcl` ("sets the permissions on an existing bucket using access control
+        // lists"), the Object Lock configuration a `PutObjectLockConfiguration` ("places an
+        // Object Lock configuration on the specified bucket") and the ABAC status a
+        // `PutBucketAbac` ("sets the attribute-based access control (ABAC) property of the
+        // general purpose bucket"). Each value is read by the SAME reading the create installs
+        // it through, so one declaration cannot mean two things.
+        //
+        // Amazon S3 publishes no call that UN-sets any of the three — there is no ACL, no lock
+        // configuration and no ABAC status standing for "none" — so a declaration that dropped
+        // one has nothing sent for it and the bucket keeps what it carries, exactly as a dropped
+        // `VersioningConfiguration` does ([`put_versioning`]).
+        ACCESS_CONTROL => {
+            if let Some(canned) = declared_canned_acl(declared) {
+                client
+                    .put_bucket_acl()
+                    .bucket(bucket)
+                    .acl(canned)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        OBJECT_LOCK_CONFIGURATION => {
+            if let Some(configuration) = declared_object_lock_configuration(declared)? {
+                client
+                    .put_object_lock_configuration()
+                    .bucket(bucket)
+                    .object_lock_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        ABAC_STATUS => {
+            if let Some(status) = declared_abac_status(declared) {
+                put_bucket_abac(ctx, region, bucket, &status).await?;
+            }
+        }
         // Applied beside this, by the call that writes that one property.
         _ => {}
     }
@@ -737,8 +782,23 @@ mod tests {
             (
                 "a property no call here writes",
                 ::serde_json::json!({}),
-                ::serde_json::json!({"AccessControl": "PublicRead"}),
+                ::serde_json::json!({"ObjectLockEnabled": true}),
                 false,
+            ),
+            (
+                // The three SECURITY CONTROLS this provider writes on a bucket that exists,
+                // each through the one call Amazon S3 publishes for it.
+                "the canned ACL, the Object Lock configuration and the ABAC status together",
+                ::serde_json::json!({"AccessControl": "Private"}),
+                ::serde_json::json!({
+                    "AccessControl": "PublicRead",
+                    "AbacStatus": {"Status": "Enabled"},
+                    "ObjectLockConfiguration": {
+                        "ObjectLockEnabled": "Enabled",
+                        "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 30}}
+                    }
+                }),
+                true,
             ),
             (
                 "a website configuration added to a bucket that carried none",
@@ -783,7 +843,7 @@ mod tests {
                 ::serde_json::json!({}),
                 ::serde_json::json!({
                     "Tags": [{"Key": "owner", "Value": "platform"}],
-                    "AccessControl": "PublicRead"
+                    "ObjectLockEnabled": true
                 }),
                 false,
             ),

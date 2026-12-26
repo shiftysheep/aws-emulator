@@ -40,9 +40,14 @@
 //! ([`restart_revision`]), and the deployment is recorded with that revision, which
 //! is what every later read of it reports. A deployment group whose deployments have
 //! never succeeded holds no such revision, so there is nothing to restart and the
-//! call is refused for the revision it has no source for (see
-//! [`super::REVISION_LOCATION_MISSING`], the answer every `CreateDeployment` with
-//! nothing to deploy earns).
+//! call is refused for a revision that does not exist
+//! ([`RESTART_WITHOUT_TARGET_REVISION`]).
+//!
+//! Both verdicts are about the deployment the request DESCRIBES — the members its
+//! mode excludes, and the revision its mode has no source for — so both are reached
+//! before anything about the group's capacity to run another deployment right now:
+//! a request describing a deployment CodeDeploy cannot create at all is answered for
+//! that, not for a deployment of the group that is still in flight.
 
 use super::agent_deployment::COMPUTE_PLATFORM_SERVER;
 use super::{
@@ -111,6 +116,20 @@ pub const RESTART_TAKES_NO_REVISION: &str =
 pub const RESTART_TAKES_NO_UPDATE_OUTDATED_INSTANCES_ONLY: &str =
     "UpdateOutdatedInstancesOnly should not be specified for a restart deployment, the \
      application is restarted on every instance of the deployment group";
+
+/// `RevisionDoesNotExistException` (HTTP 400): the sentence a restart deployment of a
+/// deployment group that holds no revision to restart is refused with.
+///
+/// A restart re-deploys the revision the deployment group last deployed
+/// successfully, so a group that has never deployed one successfully names no
+/// revision for this call to run — which is a revision that does not exist, the
+/// condition `RevisionDoesNotExistException` states ("The named revision does not
+/// exist with the user or Amazon Web Services account"). Entirely fixed text: it
+/// states where a restart's revision comes from and what has to happen first, so no
+/// name, id or value of the request or of the store stands in it.
+pub const RESTART_WITHOUT_TARGET_REVISION: &str =
+    "No target revision associated with the deployment group, so there is no revision to \
+     restart. A restart requires a previous successful deployment.";
 
 /// `InvalidComputePlatformException` (HTTP 400): the sentence a restart deployment
 /// of an application on a compute platform that does not run them is refused with.

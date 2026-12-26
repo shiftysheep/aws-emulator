@@ -56,7 +56,10 @@ const SHARED_MEMBERS: &[&str] = &[
 
 /// `ListApplications`: `GET /2021-01-01/opensearch/list-applications`, with `query`
 /// carrying whatever the case asks for (`&maxResults=…`, `&statuses=…`, `&nextToken=…`).
-async fn list_applications(emulator: &Emulator, query: &str) -> Answer {
+///
+/// Reached by a sibling suite as `super::application_listing::list_applications`, so the
+/// crate holds ONE driver of this route.
+pub(crate) async fn list_applications(emulator: &Emulator, query: &str) -> Answer {
     let query = query.strip_prefix('&').unwrap_or(query);
     let uri = if query.is_empty() {
         format!("{PREFIX}/opensearch/list-applications")

@@ -678,9 +678,9 @@ async fn an_import_is_refused_for_what_it_cannot_govern() {
     );
 
     // One stack stands behind ONE provisioned product: importing it again under another
-    // name would leave two provisioned products governing one deployment. The resource is
-    // already ASSOCIATED with the provisioned product that governs it, which is what the
-    // request got wrong about the resource it named.
+    // name would leave two provisioned products governing one deployment. The resource the
+    // request named is already ASSOCIATED WITH SERVICE CATALOG, which is what the request
+    // got wrong about it; the refusal names that resource and nothing of this service's own.
     let (status, refused) = call(
         &router,
         "ImportAsProvisionedProduct",
@@ -702,10 +702,15 @@ async fn an_import_is_refused_for_what_it_cannot_govern() {
     assert_eq!(
         message(&refused),
         format!(
-            "Resource with physical id {stack_id} has already been associated with provisioned \
-             product {provisioned_product_id}."
+            "Resource with physical id {stack_id} has already been associated with Service \
+             Catalog."
         ),
         "case {case:?}: expected the already-associated sentence, got {refused}"
+    );
+    assert!(
+        !message(&refused).contains(&provisioned_product_id),
+        "case {case:?}: expected the refusal to name no provisioned product of this service's \
+         own, got {refused}"
     );
 
     // A stack in a status an import cannot be performed from — one that has been deleted is
@@ -823,4 +828,105 @@ async fn a_stack_updated_since_its_creation_is_importable() {
     );
     stack_settles_to(&router, case, &stack_id, DELETE_COMPLETE).await;
     parameters_stop_resolving(&router, case, &[parameter, "/sim/import/updated-second"]).await;
+}
+
+/// A resource this account already governs is refused about the RESOURCE THE REQUEST NAMED:
+/// the sentence is fixed text reporting that the resource is already associated with
+/// Service Catalog, and its one variable part is the `PhysicalId` the request carried,
+/// taken verbatim — whichever handle of the stack that value is, and whichever handle the
+/// import that governs it named it by. Which provisioned product governs the resource is
+/// this service's own bookkeeping and is not part of the refusal.
+#[tokio::test]
+async fn a_resource_already_governed_is_refused_about_the_resource_the_request_named() {
+    // The rows differ along the FORM of the `PhysicalId` the refused request names the
+    // already-governed stack by — the id CloudFormation minted for it (the handle
+    // `PhysicalId` "only currently supports", an ARN) and the name it holds it under, which
+    // addresses the same stack — so the sentence is held to the request's own value rather
+    // than to any handle this service resolved.
+    let case = "a resource already under Service Catalog management";
+    let router = emulator_with_automation_and_launch_services();
+    create_template_bucket(&router).await;
+
+    for (row, by_name) in [false, true].into_iter().enumerate() {
+        let label = format!("sc-import-governed-{row}");
+        let template = template_with(case, &[&format!("sim-import-governed-{row}")]);
+        stage_template(&router, &label, &template).await;
+        let product_id = create_product_with_info(
+            &router,
+            &label,
+            CFN_PRODUCT,
+            &json!({"LoadTemplateFromURL": staged_template_url(&label)}),
+            &format!("{label}-product"),
+        )
+        .await;
+        let artifact_id = first_provisioning_artifact_id(&router, &product_id).await;
+        let portfolio_id =
+            create_portfolio(&router, &label, "acme", &[], &format!("{label}-pf")).await;
+        seed_launch_path(&router, &product_id, &portfolio_id).await;
+
+        // The stack, adopted once by its minted id: from here on this account governs it.
+        let stack_name = format!("{label}-stack");
+        let stack_id = create_stack(&router, case, &stack_name, &template).await;
+        let (status, imported) = call(
+            &router,
+            "ImportAsProvisionedProduct",
+            &json!({
+                "ProductId": product_id,
+                "ProvisioningArtifactId": artifact_id,
+                "ProvisionedProductName": label,
+                "PhysicalId": stack_id,
+                "IdempotencyToken": format!("{label}-import"),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} row {row}: expected the import of {stack_id} to be accepted, got \
+             {status} with {imported}"
+        );
+        let provisioned_product_id = imported["RecordDetail"]["ProvisionedProductId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?} row {row}: no ProvisionedProductId in {imported}")
+            })
+            .to_string();
+
+        // The second import of that same stack, named by this row's handle of it.
+        let physical_id = match by_name {
+            true => stack_name.clone(),
+            false => stack_id.clone(),
+        };
+        let (status, refused) = call(
+            &router,
+            "ImportAsProvisionedProduct",
+            &json!({
+                "ProductId": product_id,
+                "ProvisioningArtifactId": artifact_id,
+                "ProvisionedProductName": format!("{label}-again"),
+                "PhysicalId": physical_id,
+                "IdempotencyToken": format!("{label}-import-again"),
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "InvalidParametersException"),
+            "case {case:?} row {row}: expected the second import of {physical_id} to be refused \
+             about the resource it names, got {status} with {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!(
+                "Resource with physical id {physical_id} has already been associated with \
+                 Service Catalog."
+            ),
+            "case {case:?} row {row}: expected the already-associated sentence to name the \
+             request's own PhysicalId, got {refused}"
+        );
+        assert!(
+            !message(&refused).contains(&provisioned_product_id),
+            "case {case:?} row {row}: expected the refusal to name no provisioned product of \
+             this service's own, got {refused}"
+        );
+    }
 }

@@ -140,6 +140,7 @@ const S3_ARN_NAMESPACE: &str = "s3";
 /// spellings are read from.
 pub async fn attachment_refused(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    budget: &super::peer_answers::Budget,
     region: &str,
     caller_arn: &str,
     config: &LogDestinationConfig,
@@ -152,11 +153,13 @@ pub async fn attachment_refused(
     }
     let bucket = named_destination(config)?;
     let client = s3(ctx, region)?;
-    // Awaited under the one bound this crate puts on an ask of another service
-    // ([`crate::state::peer_answers`]): an ask that does not come back is read as
-    // the unanswered ask it is, so the update that made it still answers its
-    // caller rather than waiting on the bucket's owner forever.
-    let answer = super::peer_answers::answered(
+    // Awaited on the one budget this crate gives the request that made the ask
+    // ([`crate::state::peer_answers::Budget`]): an ask that does not come back is
+    // read as the unanswered ask it is, so the update that made it still answers
+    // its caller rather than waiting on the bucket's owner forever — and a
+    // configuration naming several destinations waits out that one budget in
+    // total rather than one bound per destination it asks about.
+    let answer = budget.answered(
         "the policy of the bucket a log destination names",
         client.get_bucket_policy().bucket(bucket).send(),
     )

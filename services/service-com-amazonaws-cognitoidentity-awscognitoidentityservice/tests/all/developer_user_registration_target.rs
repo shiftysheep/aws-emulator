@@ -3,20 +3,23 @@
 //! WHICH identity `GetOpenIdTokenForDeveloperIdentity` may register one of the backend's users
 //! in, and what it does with a user the pool has already registered elsewhere.
 //!
-//! RULE: one call registers ONE of the backend's users, so the identity it registers a
-//! developer user identifier in is one that can still become that user's — a new identity of
-//! the pool, an unauthenticated one, an identity only the backend's own users reach, or one
+//! RULE: one call registers ONE of the backend's users, and an identity holds ONE user per
+//! developer provider, so the identity it registers a
+//! developer user identifier in is one that holds none of the backend's users yet — a new
+//! identity of
+//! the pool, an unauthenticated one, or one
 //! only an identity provider's login proves, which a public-provider login presented beside
 //! the developer one is linked into ("Supplying multiple logins will create an implicit linked
 //! account",
 //! `smithy_query(query="operation",operation="GetOpenIdTokenForDeveloperIdentity")`). An
-//! identity that ALREADY stands for a provider's user AND one of the backend's users is the
-//! joined account that implicit link made of the two, and another of the backend's users comes
+//! identity that ALREADY stands for one of the backend's users holds its user, and another of
+//! them comes
 //! onto it only by a JOIN of the two identities their registrations stand for, so a developer
 //! user identifier the pool has registered against nothing is refused for it — the modelled
 //! `ResourceConflictException` ("Thrown when a user tries to use a login which is already
 //! linked to another account", `smithy_query(query="doc",shape="ResourceConflictException")`)
-//! carrying "Cannot link these logins.". That JOIN is what a call presenting an identifier the
+//! carrying "Cannot link these logins." — whatever else that identity stands for, and whatever
+//! the call presents of it. That JOIN is what a call presenting an identifier the
 //! pool has ALREADY registered elsewhere asks for, and this operation performs it where that
 //! registration stands for an account the BACKEND's own logins alone reach and the call has
 //! PROVEN the identity it names: the named identity survives, answering its own id and
@@ -28,9 +31,10 @@
 //! login, and a refused call writes nothing.
 //!
 //! The rows differ along what the rule generalises over: what the identity the request names
-//! holds (the joined account of a provider's user and one of the backend's, an identity only a
-//! user pool's id token proves, one only a public provider's access token proves, one only the
-//! backend's users reach, an unauthenticated guest), whether the presented developer user
+//! holds (the joined account of a provider's user and one of the backend's, an identity only
+//! the backend's users reach, an identity only a
+//! user pool's id token proves, one only a public provider's access token proves, an
+//! unauthenticated guest), whether the presented developer user
 //! identifier is new or already registered, what the identity it is registered under holds,
 //! and which kind of login carries the proof of the identity named.
 //!
@@ -68,6 +72,10 @@ const CLIENT_ID: &str = "registerclient";
 /// A public provider of the fixture pool: one of the names `GetId$Logins` publishes, whose
 /// login is an opaque OAuth access token rather than an identity token.
 const PUBLIC_PROVIDER: &str = "graph.facebook.com";
+
+/// The `Logins` provider name a token THIS service minted is presented under, which is how a
+/// call PROVES an identity only the backend's own users reach.
+const COGNITO_IDENTITY_PROVIDER: &str = "cognito-identity.amazonaws.com";
 
 /// The two fixed sentences AWS words these refusals with, spelled out here so the wire-visible
 /// text is pinned by the test rather than read back out of the crate.
@@ -200,8 +208,8 @@ async fn identity_count(emulator: &Emulator, pool_id: &str) -> usize {
 }
 
 /// RULE: a developer user identifier the pool has registered against nothing is refused for an
-/// identity that already stands for a provider's user AND one of the backend's users, and so is
-/// the join of two accounts an identity provider's login proves — each as the conflict it is,
+/// identity that already stands for one of the backend's users, and so is the join of two
+/// accounts an identity provider's login proves — each as the conflict it is,
 /// in the body and in the `x-amzn-errortype` header the shape travels in, and a refused call
 /// writes nothing.
 #[tokio::test]
@@ -240,6 +248,35 @@ async fn a_registration_an_identity_cannot_take_is_refused_as_the_conflict_it_is
     )
     .await;
 
+    // An identity only the BACKEND's own users reach: one this operation registered a single
+    // developer user in, holding no identity provider's login at all. A row names it to show
+    // that such an identity takes no second user of the backend either.
+    let backends_own_user = "the-backends-only-user";
+    let backends_own = registered(
+        &emulator,
+        "the registration of an identity only the backend's users reach",
+        &pool_id,
+        &[(DEVELOPER_PROVIDER, backends_own_user)],
+        None,
+    )
+    .await;
+    // A token of that identity's own, so the call naming it can PROVE it: what is left to
+    // refuse is then the link itself and not the caller's authority over the identity.
+    let backends_own_token = emulator
+        .ok(
+            OPERATION,
+            &token_request(
+                &pool_id,
+                &[(DEVELOPER_PROVIDER, backends_own_user)],
+                None,
+                None,
+            ),
+        )
+        .await["Token"]
+        .as_str()
+        .expect("the mint answers a Token")
+        .to_string();
+
     // Identities only an identity provider's login proves, of the two kinds of provider the
     // pool is configured with.
     let user_pool_login = user_pool_token("a-user-pool-user");
@@ -255,7 +292,9 @@ async fn a_registration_an_identity_cannot_take_is_refused_as_the_conflict_it_is
     type Row<'a> = (&'a str, &'a str, Vec<Login<'a>>, &'a str);
     let rows: Vec<Row<'_>> = vec![
         // A developer user identifier the pool has registered against NOTHING, for an identity
-        // that already stands for a provider's user and one of the backend's.
+        // that already stands for a provider's user and one of the backend's — presented with a
+        // login of that account, so the call has shown the authority it asks and what is left is
+        // the link it cannot make.
         (
             "the joined account, its own id token beside a new identifier",
             joined.as_str(),
@@ -265,10 +304,17 @@ async fn a_registration_an_identity_cannot_take_is_refused_as_the_conflict_it_is
             ],
             CANNOT_LINK_LOGINS,
         ),
+        // An identity the BACKEND's own logins alone reach holds its one user per developer
+        // provider too, so a fresh identifier for it is the same link it cannot make — here
+        // presented with a token of that identity's own, which proves it.
         (
-            "the joined account, a new identifier and none of its logins",
-            joined.as_str(),
-            vec![(DEVELOPER_PROVIDER, "a-second-brand-new-backend-user")],
+            "an identity only the backend's own users reach, its own token beside a new \
+             identifier",
+            backends_own.as_str(),
+            vec![
+                (COGNITO_IDENTITY_PROVIDER, backends_own_token.as_str()),
+                (DEVELOPER_PROVIDER, "a-third-brand-new-backend-user"),
+            ],
             CANNOT_LINK_LOGINS,
         ),
         // The join of two accounts an identity provider's login proves, over which side the
@@ -309,6 +355,7 @@ async fn a_registration_an_identity_cannot_take_is_refused_as_the_conflict_it_is
     let watched = [
         ("the joined account", joined.as_str()),
         ("the other joined account", other_joined.as_str()),
+        ("the identity only the backend's users reach", backends_own.as_str()),
         ("the identity a user pool's id token proves", user_pool_proven.as_str()),
         ("the identity a public token proves", facebook_proven.as_str()),
     ];
@@ -361,7 +408,11 @@ async fn a_registration_an_identity_cannot_take_is_refused_as_the_conflict_it_is
         identities_before,
         "a refused call mints no identity, expected {identities_before} of them"
     );
-    for (identifier, owed) in [(joined_user, &joined), (other_joined_user, &other_joined)] {
+    for (identifier, owed) in [
+        (joined_user, &joined),
+        (other_joined_user, &other_joined),
+        (backends_own_user, &backends_own),
+    ] {
         assert_eq!(
             &resolved_identity(&emulator, &pool_id, identifier).await,
             owed,

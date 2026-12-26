@@ -28,7 +28,9 @@
 //! request that spells no scheme out, whose documented default is the public one), and HOW
 //! MANY Availability Zones the load balancer is placed across (one, two) — and the set a row
 //! is judged on is the WHOLE set of its node interfaces, which is what tells one address per
-//! node from one address shared by every node. A later `SetSubnets` is the same rule over a
+//! node from one address shared by every node. Each of those interfaces is also judged to sit in
+//! one of the load balancer's own subnets and to carry an address out of THAT subnet's range,
+//! which is what makes it the node of that zone. A later `SetSubnets` is the same rule over a
 //! zone added after the create.
 //!
 //! The interfaces are the account's EC2 records, so every read of them goes through EC2's
@@ -145,6 +147,9 @@ const ROWS: &[Row] = &[
 /// The account's network: the VPC, its subnets and the security group a load balancer of it
 /// is associated with, all made through EC2's own API.
 struct Network {
+    /// The VPC the subnets and the groups belong to, which is where a FURTHER group of the same
+    /// VPC is created ([`a_security_group_change_reaches_the_nodes_own_interfaces`]).
+    vpc: String,
     subnets: Vec<String>,
     security_group: String,
 }
@@ -191,6 +196,7 @@ async fn seed_network(router: &MultiServiceRouter) -> Network {
     .await;
     let security_group = reported("setup", &created, "groupId");
     Network {
+        vpc,
         subnets,
         security_group,
     }
@@ -366,17 +372,74 @@ async fn accepts_a_connection(
     );
 }
 
-/// Judge one row's interfaces: how many there are, the addresses they announce, and the set the
-/// value the load balancer published resolves to.
+/// Judge the PRIVATE address each node carries: an interface sits in one of the subnets the
+/// load balancer is attached to and carries an address out of THAT subnet's own range, which is
+/// what makes it a node of the load balancer in that zone rather than an interface placed
+/// anywhere.
+///
+/// `NetworkInterface$PrivateIpAddress` is "the IPv4 address of the network interface within the
+/// subnet", so the range is the subnet's own ([`SUBNETS`], which pairs each subnet of the
+/// network with the block it was created with).
+fn assert_each_node_sits_in_its_own_subnet(
+    case: &str,
+    network: &Network,
+    interfaces: &[::aws_sdk_ec2::types::NetworkInterface],
+) {
+    for interface in interfaces {
+        let subnet = interface.subnet_id().unwrap_or_else(|| {
+            panic!("case {case:?}: expected the node interface to name its subnet, got {interface:?}")
+        });
+        let placed = network
+            .subnets
+            .iter()
+            .position(|held| held == subnet)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the node to sit in a subnet of the network, got \
+                     {subnet:?}"
+                )
+            });
+        let (cidr, _zone) = SUBNETS[placed];
+        let prefix = cidr
+            .split_once(".0/")
+            .map(|(network_part, _)| format!("{network_part}."))
+            .expect("each subnet of this suite is created with a /24 block");
+        let address = interface.private_ip_address().unwrap_or_else(|| {
+            panic!("case {case:?}: expected the node to carry a private address, got {interface:?}")
+        });
+        assert!(
+            address.starts_with(&prefix),
+            "case {case:?}: expected the node's private address to come out of its own subnet \
+             ({cidr}), got {address:?}"
+        );
+    }
+}
+
+/// Everything a row is judged against that is the same for every row: the wire, the engine the
+/// two services share, the EC2 client the interfaces are read through, and the network they are
+/// placed in.
+struct Fixture {
+    router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
+    ec2: ::aws_sdk_ec2::Client,
+    network: Network,
+}
+
+/// Judge one row's interfaces: how many there are, where each sits, the addresses they announce,
+/// and the set the value the load balancer published resolves to.
 async fn assert_nodes_announce_their_own_addresses(
-    router: &MultiServiceRouter,
-    engine: &Arc<engine::InMemoryEngine>,
-    ec2: &::aws_sdk_ec2::Client,
+    fixture: &Fixture,
     case: &str,
     publication: &Published,
     zones: usize,
     public_nodes: bool,
 ) {
+    let Fixture {
+        router,
+        engine,
+        ec2,
+        network,
+    } = fixture;
     let interfaces = node_interfaces(ec2, case, &publication.arn).await;
     assert_eq!(
         interfaces.len(),
@@ -385,6 +448,7 @@ async fn assert_nodes_announce_their_own_addresses(
         interfaces.len(),
         interface_description(&publication.arn)
     );
+    assert_each_node_sits_in_its_own_subnet(case, network, &interfaces);
     let announced = announced(&interfaces);
     let port = served_port(&publication.dns_name);
     match (public_nodes, port) {
@@ -457,13 +521,17 @@ async fn a_nodes_announced_address_is_the_one_the_published_name_resolves_to() {
     let (router, engine) = emulator_with_ec2_engine();
     let network = seed_network(&router).await;
     let ec2 = ec2_client(&router);
+    let fixture = Fixture {
+        router,
+        engine,
+        ec2,
+        network,
+    };
 
     for row in ROWS {
-        let publication = create(&router, row, &network).await;
+        let publication = create(&fixture.router, row, &fixture.network).await;
         assert_nodes_announce_their_own_addresses(
-            &router,
-            &engine,
-            &ec2,
+            &fixture,
             row.case,
             &publication,
             row.zones,
@@ -483,6 +551,12 @@ async fn a_zone_added_later_announces_the_same_published_address() {
     let (router, engine) = emulator_with_ec2_engine();
     let network = seed_network(&router).await;
     let ec2 = ec2_client(&router);
+    let fixture = Fixture {
+        router,
+        engine,
+        ec2,
+        network,
+    };
 
     let row = Row {
         case,
@@ -492,18 +566,15 @@ async fn a_zone_added_later_announces_the_same_published_address() {
         zones: 2,
         public_nodes: true,
     };
-    let publication = create(&router, &row, &network).await;
-    assert_nodes_announce_their_own_addresses(
-        &router, &engine, &ec2, case, &publication, row.zones, true,
-    )
-    .await;
+    let publication = create(&fixture.router, &row, &fixture.network).await;
+    assert_nodes_announce_their_own_addresses(&fixture, case, &publication, row.zones, true).await;
 
     let mut form = action("SetSubnets");
     form.push(p("LoadBalancerArn", &publication.arn));
-    for (index, subnet) in network.subnets.iter().enumerate() {
+    for (index, subnet) in fixture.network.subnets.iter().enumerate() {
         form.push(p(&format!("Subnets.member.{}", index + 1), subnet));
     }
-    let resubnetted = call(&router, &form).await;
+    let resubnetted = call(&fixture.router, &form).await;
     assert_eq!(
         resubnetted.status, 200,
         "case {case:?}: expected SetSubnets to be served, got {} body {}",
@@ -511,13 +582,115 @@ async fn a_zone_added_later_announces_the_same_published_address() {
     );
 
     assert_nodes_announce_their_own_addresses(
-        &router,
-        &engine,
-        &ec2,
+        &fixture,
         case,
         &publication,
-        network.subnets.len(),
+        fixture.network.subnets.len(),
         true,
     )
     .await;
+}
+
+/// RULE, over the GROUPS the load balancer carries: a load balancer's security groups govern
+/// traffic to exactly its own node interfaces, so `SetSecurityGroups` — which "associates the
+/// specified security groups with the specified Application Load Balancer … the specified
+/// security groups override the previously associated security groups" — is reflected on each of
+/// those interfaces in the account's inventory, while every interface keeps the address it holds.
+///
+/// Read over the same two services on one engine as the rules above, because the groups are what
+/// a client diagnosing its own network reads off `DescribeNetworkInterfaces`.
+#[tokio::test]
+async fn a_security_group_change_reaches_the_nodes_own_interfaces() {
+    let case = "an internet-facing application load balancer across two zones";
+    let (router, engine) = emulator_with_ec2_engine();
+    let network = seed_network(&router).await;
+    let ec2 = ec2_client(&router);
+    let fixture = Fixture {
+        router,
+        engine,
+        ec2,
+        network,
+    };
+
+    let row = Row {
+        case,
+        name: "node-addr-app-regrouped",
+        lb_type: "application",
+        scheme: Some("internet-facing"),
+        zones: 2,
+        public_nodes: true,
+    };
+    let publication = create(&fixture.router, &row, &fixture.network).await;
+    let placed = node_interfaces(&fixture.ec2, case, &publication.arn).await;
+    assert_eq!(
+        placed.len(),
+        row.zones,
+        "case {case:?}: expected one node interface per enabled zone, got {placed:?}"
+    );
+    for interface in &placed {
+        assert_eq!(
+            interface
+                .groups()
+                .iter()
+                .filter_map(|group| group.group_id())
+                .collect::<Vec<&str>>(),
+            vec![fixture.network.security_group.as_str()],
+            "case {case:?}: expected the group the load balancer was created with on its node, \
+             got {interface:?}"
+        );
+    }
+
+    // A second group of the same VPC, made through EC2 itself, which the load balancer is then
+    // associated with instead.
+    let created = ec2_ok(
+        &fixture.router,
+        case,
+        "CreateSecurityGroup",
+        &[
+            p("VpcId", &fixture.network.vpc),
+            p("GroupName", "node-address-second-group"),
+            p("GroupDescription", "a second group of the same VPC"),
+        ],
+    )
+    .await;
+    let second = reported(case, &created, "groupId");
+    let mut form = action("SetSecurityGroups");
+    form.push(p("LoadBalancerArn", &publication.arn));
+    form.push(p("SecurityGroups.member.1", &second));
+    let regrouped = call(&fixture.router, &form).await;
+    assert_eq!(
+        regrouped.status, 200,
+        "case {case:?}: expected SetSecurityGroups to be served, got {} body {}",
+        regrouped.status, regrouped.body
+    );
+
+    let held = node_interfaces(&fixture.ec2, case, &publication.arn).await;
+    assert_eq!(
+        held.len(),
+        placed.len(),
+        "case {case:?}: a group change places no interface and releases none, got {held:?}"
+    );
+    for interface in &held {
+        assert_eq!(
+            interface
+                .groups()
+                .iter()
+                .filter_map(|group| group.group_id())
+                .collect::<Vec<&str>>(),
+            vec![second.as_str()],
+            "case {case:?}: expected the group the load balancer carries now on its node, got \
+             {interface:?}"
+        );
+        let before = placed
+            .iter()
+            .find(|placed| placed.network_interface_id() == interface.network_interface_id())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the same interfaces, got {interface:?}")
+            });
+        assert_eq!(
+            interface.private_ip_address(),
+            before.private_ip_address(),
+            "case {case:?}: expected the node to keep the address it holds, got {interface:?}"
+        );
+    }
 }

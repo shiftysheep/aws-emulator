@@ -82,7 +82,10 @@ const PHRASE_ROWS: &[PhraseRow] = &[
 
 /// The `(Text, BeginOffset, EndOffset)` of every key phrase of one answer, in the order
 /// the answer lists them.
-fn phrases_of(case: &str, answer: &Value) -> Vec<(String, usize, usize)> {
+///
+/// `pub(crate)` so the suite asserting where a phrase ENDS
+/// (`key_phrases_end_at_their_sentence.rs`) reads a reported phrase the one way.
+pub(crate) fn phrases_of(case: &str, answer: &Value) -> Vec<(String, usize, usize)> {
     answer["KeyPhrases"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected a KeyPhrases array, got {answer}"))
@@ -99,7 +102,10 @@ fn phrases_of(case: &str, answer: &Value) -> Vec<(String, usize, usize)> {
 
 /// Every phrase the answer carries is the document's own characters between its own
 /// offsets, in document order, and ends on a word of the document.
-fn assert_phrase_spans(case: &str, text: &str, phrases: &[(String, usize, usize)]) {
+///
+/// `pub(crate)` so the suite asserting where a phrase ENDS
+/// (`key_phrases_end_at_their_sentence.rs`) checks a reported span the one way.
+pub(crate) fn assert_phrase_spans(case: &str, text: &str, phrases: &[(String, usize, usize)]) {
     let characters: Vec<char> = text.chars().collect();
     let mut previous_end = 0usize;
     for (reported, begin, end) in phrases {

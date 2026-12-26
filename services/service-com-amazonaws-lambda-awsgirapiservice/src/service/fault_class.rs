@@ -244,6 +244,22 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
         shape: "InvalidParameterValueException",
         states: None,
     },
+    // The SURPLUS-TENANT refusal of a SYNCHRONOUS `Invoke` — an invocation that names a tenant
+    // of a function configured for no tenancy (`crate::state::UNEXPECTED_TENANT_ID_MESSAGE`) —
+    // recorded with its message alone (corpus `simparity-wire-aws-v1`, fixture
+    // `invoke-tenant-id-on-function-without-tenancy-rejected`, answered
+    // `400 InvalidParameterValueException` with no `Type` member at all). The row names the
+    // SENTENCE, because the opposite direction of the same requirement on this operation — the
+    // invocation of a tenant-isolated function that names no tenant — is recorded WITH the
+    // member, as is every other refusal this operation answers under this shape. The
+    // ASYNCHRONOUS leg of this very refusal is recorded with the member too, which is why the
+    // handler states it itself for that leg (`crate::ops::invoke`): a body that already names
+    // its class keeps the one it names.
+    NamesNoClass {
+        operation: "Invoke",
+        shape: "InvalidParameterValueException",
+        states: Some(crate::state::UNEXPECTED_TENANT_ID_MESSAGE),
+    },
 ];
 
 /// The error shape `body` names, as the model names it: the shape member every error body of

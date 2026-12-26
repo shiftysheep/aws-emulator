@@ -339,24 +339,40 @@ enum Backing {
 
 /// The credential a row signs its assume with, and the challenge parameters that assume itself
 /// carries.
+///
+/// A row that presents a challenge presents a code of its OWN device (`device_name`): a
+/// one-time pass code authenticates once, so two rows replaying one code would be the REPLAY
+/// this service refuses rather than the backing the row is about.
 async fn backing_credential(
     router: &MultiServiceRouter,
-    serial_number: &str,
-    seed: &str,
+    device_name: &str,
     backing: Backing,
 ) -> (String, Vec<(&'static str, String)>) {
-    let challenge = || {
-        vec![
-            ("SerialNumber", serial_number.to_string()),
-            ("TokenCode", pass_code(seed, current_step(SystemTime::now()))),
-        ]
-    };
     match backing {
         Backing::LongTermKey => (USER_KEY_ID.to_string(), Vec::new()),
-        Backing::LongTermKeyWithChallenge => (USER_KEY_ID.to_string(), challenge()),
-        Backing::MfaSession => (minted_session(router, &challenge()).await, Vec::new()),
         Backing::PlainSession => (minted_session(router, &[]).await, Vec::new()),
+        Backing::LongTermKeyWithChallenge => (
+            USER_KEY_ID.to_string(),
+            fresh_challenge(router, device_name).await,
+        ),
+        Backing::MfaSession => {
+            let challenge = fresh_challenge(router, device_name).await;
+            (minted_session(router, &challenge).await, Vec::new())
+        }
     }
+}
+
+/// The challenge a device enrolled for this row alone answers: a live code of a device no
+/// earlier call of the suite has presented one of.
+async fn fresh_challenge(
+    router: &MultiServiceRouter,
+    device_name: &str,
+) -> Vec<(&'static str, String)> {
+    let (serial_number, seed) = given_enabled_device(router, USER, device_name).await;
+    vec![
+        ("SerialNumber", serial_number),
+        ("TokenCode", pass_code(&seed, current_step(SystemTime::now()))),
+    ]
 }
 
 /// The access key id of a `GetSessionToken` session minted for the user with `challenge`.
@@ -378,7 +394,13 @@ async fn minted_session(router: &MultiServiceRouter, challenge: &[(&str, String)
 async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
     let (router, engine) = emulator_with_iam();
     let user_arn = given_user(&engine);
-    let (serial_number, seed) = given_enabled_device(&router, USER, "operator-device").await;
+    // The account holds this user a device from the start, which is what decides how far a
+    // refusal of its long-term key reads: a request of that same key carrying the device's pass
+    // code is admitted (the rows below show it), so such a refusal rests on a decision about the
+    // request and closes with the pointer at that decision's authorization detail. The table for
+    // that line, the user holding NO device included, is
+    // `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs`.
+    given_enabled_device(&router, USER, "mfa-clause-enrolment").await;
 
     let bool_true = format!("{{\"Bool\":{{\"{MFA_KEY}\":\"true\"}}}}");
     let bool_false = format!("{{\"Bool\":{{\"{MFA_KEY}\":\"false\"}}}}");
@@ -467,7 +489,7 @@ async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
             Some(43_200),
         );
         let (access_key_id, challenge) =
-            backing_credential(&router, &serial_number, &seed, *backing).await;
+            backing_credential(&router, &format!("mfa-clause-device-{index}"), *backing).await;
         let mut params = vec![
             ("RoleArn", role_arn.clone()),
             ("RoleSessionName", SESSION_NAME.to_string()),
@@ -503,10 +525,10 @@ async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
             // with the clause under test, so a refusal of one is a refusal the clause withheld
             // — and this service states what it refused and never why, so the message is that
             // sentence and nothing after it. The exception is the credential that answers NO
-            // value for the key: a clause over it can never hold for a long-term access key, so
-            // no grant about the action is in force for that credential at all and its refusal
-            // closes with the pointer at the decision's authorization detail, naming an id
-            // minted for that one request twice.
+            // value for the key, whose user the account holds a device for: the same key
+            // presenting that device's pass code is admitted, so what refused this request is a
+            // decision about it and the refusal closes with the pointer at that decision's
+            // authorization detail, naming an id minted for that one request twice.
             let head = format!(
                 "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
                  {role_arn}"
@@ -538,7 +560,6 @@ async fn the_role_session_answers_the_mfa_key_the_way_the_assume_did() {
     let (router, engine) = emulator_with_iam();
     given_user(&engine);
     let (role_arn, _role_id) = seed_demo_role(&engine);
-    let (serial_number, seed) = given_enabled_device(&router, USER, "operator-device").await;
 
     // Each row: the case, how the assume is backed, and what the session it mints answers the
     // global MFA key with afterwards.
@@ -565,9 +586,9 @@ async fn the_role_session_answers_the_mfa_key_the_way_the_assume_did() {
         ),
     ];
 
-    for (case, backing, present) in rows {
+    for (index, (case, backing, present)) in rows.iter().enumerate() {
         let (access_key_id, challenge) =
-            backing_credential(&router, &serial_number, &seed, *backing).await;
+            backing_credential(&router, &format!("carried-mfa-device-{index}"), *backing).await;
         let mut params = vec![
             ("RoleArn", role_arn.clone()),
             ("RoleSessionName", SESSION_NAME.to_string()),

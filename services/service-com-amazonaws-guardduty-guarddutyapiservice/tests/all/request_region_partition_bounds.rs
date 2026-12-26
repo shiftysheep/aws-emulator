@@ -18,7 +18,10 @@
 //! map with its plan idempotency index (which is bounded with eviction by
 //! `MAX_CLIENT_TOKENS` in its own right — `tests/all/client_token_store.rs`), and the
 //! detector map with everything a detector owns — its members, filters, IPSets and
-//! findings — plus the detector idempotency index, bounded the same way.
+//! findings — plus the detector idempotency index, bounded the same way. A partition
+//! a detector create took stays taken once that detector is deleted, because the
+//! Region's GuardDuty enablement stays settled either way, so no create-then-delete
+//! cycle buys another one.
 //!
 //! Every request goes over the wire through `MultiServiceRouter::dispatch`.
 
@@ -241,4 +244,62 @@ async fn the_detector_region_bound_leaves_a_region_already_held_alone() {
             "the detector in Region {n}: got {status} {created:?}"
         );
     }
+}
+
+/// Deleting a Region's detector does not buy the caller another partition.
+///
+/// A Region a create settled keeps its partition once its detector is deleted — the
+/// Region's enablement is settled either way, and the store remembers it so a later
+/// read does not hand the deleted detector back — so a create-then-delete cycle over
+/// distinct invented Region names cannot make the store partition again and again.
+/// Without that, each cycle would cost two requests and leave one permanent record.
+#[tokio::test]
+async fn a_delete_does_not_free_the_region_partition_its_create_took() {
+    let router = new_router();
+
+    // Every partition the store will take, each one used and then given up.
+    for n in 0..MAX_DETECTOR_REGIONS {
+        let region = format!("zz-detector-cycle-{n}");
+        let (status, created) = create_detector_in(&router, &region).await;
+        assert_eq!(
+            status, 200,
+            "the detector in Region {n}: got {status} {created:?}"
+        );
+        let detector_id = created["detectorId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the detector in Region {n}: expected a detectorId, got {created:?}"))
+            .to_string();
+        let (status, deleted) = call_in(
+            &router,
+            &region,
+            "DELETE",
+            &format!("/detector/{detector_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "deleting the detector in Region {n}: got {status} {deleted:?}"
+        );
+    }
+
+    // The store holds no detector at all now, and still will not partition again.
+    let one_too_many = "zz-detector-cycle-one-region-too-many";
+    let (status, refused) = create_detector_in(&router, one_too_many).await;
+    assert_eq!(
+        status, 400,
+        "a create in one Region too many after the cycles: expected 400, got {status} {refused:?}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "InvalidInputException",
+        "a create in one Region too many after the cycles: expected the \
+         InvalidInputException class, got {refused:?}"
+    );
+    let (_, listed) = call_in(&router, one_too_many, "GET", "/detector", None).await;
+    assert_eq!(
+        listed["detectorIds"],
+        json!([]),
+        "the refused Region must hold no detector, got {listed:?}"
+    );
 }

@@ -491,8 +491,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let end = start.saturating_add(page_size).min(matching.len());
 
             let page = &matching[start..end];
-            // The listing serves the single-database read's projection of each element, less
-            // the identity members the model does not declare, which a listing does not carry
+            // The listing serves the single-database read's projection of each element,
+            // identity members included
             // ([`crate::state::DatabaseEntry::to_listed_database`]) — so only
             // `AttributesToGet` narrows an element further, and then to exactly the members it
             // named.

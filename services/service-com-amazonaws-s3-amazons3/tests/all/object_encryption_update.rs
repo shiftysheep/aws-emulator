@@ -452,9 +452,10 @@ async fn an_update_naming_a_kms_key_arn_that_is_not_one_is_an_invalid_request() 
     //
     // The rows differ in WHICH part of that form the value misses: a value carrying no ARN
     // prefix at all (a sentence, a bare key id, an alias name), a value that stops inside each
-    // field of the ARN grammar in turn, a field submitted empty, and then the ARN-shaped values
-    // the member still does not take — an alias ARN, another service's namespace, an account
-    // field outside the published digits, an empty Region, and a key resource naming no key.
+    // field of the ARN grammar in turn, a field submitted empty, a key resource naming no key at
+    // all — which the parse reports as the empty resource it is — and then the ARN-shaped values
+    // the member still does not take: an alias ARN, another service's namespace, an account
+    // field outside the published digits and an empty Region.
     // Nothing of the submitted value may reach either sentence.
     let rows: &[(&str, Option<&str>)] = &[
         (
@@ -497,11 +498,16 @@ async fn an_update_naming_a_kms_key_arn_that_is_not_one_is_an_invalid_request() 
             "arn:aws:kms:us-east-1:000000000000:",
             Some("Malformed ARN - no resource specified"),
         ),
+        // An ARN whose resource names the key KIND and no key of it: recorded behaviour relays
+        // the parse's own report of that empty resource rather than the sentence naming the form.
+        (
+            "arn:aws:kms:us-east-1:000000000000:key/",
+            Some("resource cannot be empty"),
+        ),
         ("arn:aws:kms:us-east-1:000000000000:alias/the-objects-key", None),
         ("arn:aws:s3:us-east-1:000000000000:key/1234abcd", None),
         ("arn:aws:kms:us-east-1:00000000000:key/1234abcd", None),
         ("arn:aws:kms::000000000000:key/1234abcd", None),
-        ("arn:aws:kms:us-east-1:000000000000:key/", None),
     ];
     for (value, diagnosis) in rows {
         let answer = update_object_encryption(&router, bucket, key, "", &payload(value, None)).await;

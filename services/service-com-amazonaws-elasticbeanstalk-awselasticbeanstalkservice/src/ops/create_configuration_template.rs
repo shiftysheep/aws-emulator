@@ -200,6 +200,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx);
 
+        // IAM decides whether this caller may create the template the request names BEFORE
+        // anything this account holds is read or written, so a caller its policies do not
+        // permit is refused and the call leaves nothing behind. The decision is made
+        // against the ARN of the template the request names, with the condition keys the
+        // request carries: the application the template would be in, the solution stack it
+        // would be created from, and the tags it passes — so a grant scoped by
+        // `elasticbeanstalk:InApplication`, by `elasticbeanstalk:FromSolutionStack` or by
+        // `aws:RequestTag/<key>` is answered here exactly as IAM answers it.
+        if let Some(message) = crate::service::authorization::refusal_in_context(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::configuration_template_arn(
+                &region,
+                &input.application_name,
+                &input.template_name,
+            ),
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name)
+                .from_solution_stack(&region, input.solution_stack_name.as_deref())
+                .with_tags(input.tags.as_deref().unwrap_or_default()),
+        ) {
+            return Err(CreateConfigurationTemplateError::access_denied(message));
+        }
+
         // A statement about the REQUEST is answered before any resource the
         // request names is resolved: an absent or contradictory input does not
         // depend on what this account holds, so it cannot be reported as a
@@ -485,7 +510,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same way the request's own list is: a configuration whose inherited
         // settings plus the request's would exceed the bound is refused rather
         // than stored.
-        let option_settings = crate::state::merge_option_settings(&inherited, requested_settings);
+        // The relations this service KEEPS between option values are applied to
+        // the merged configuration before it is stored, so the template holds a
+        // configuration the environment it configures could run rather than the
+        // contradiction a request may state (`crate::state::scaling_trigger_timing`).
+        let option_settings = crate::state::reconciled_option_settings(
+            crate::state::merge_option_settings(&inherited, requested_settings),
+        );
         if option_settings.len() > crate::state::MAX_CONFIGURATION_OPTION_SETTINGS {
             return Err(CreateConfigurationTemplateError::invalid_parameter_value(
                 crate::state::too_many_option_settings_message(option_settings.len()),

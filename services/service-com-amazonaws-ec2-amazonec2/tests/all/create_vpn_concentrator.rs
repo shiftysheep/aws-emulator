@@ -725,16 +725,22 @@ struct RefusalCase {
     /// `Type` as the request sends it, or `None` when it names none at all.
     concentrator_type: Option<&'static str>,
     /// `TransitGatewayId` as the request sends it, or `None` when it names none at all.
-    transit_gateway_id: Option<&'static str>,
+    transit_gateway_id: Option<String>,
     /// The `<Code>` EC2 answers.
     code: &'static str,
     /// The `<Message>` EC2 answers.
-    message: &'static str,
+    message: String,
 }
 
 /// The rows: the parameter the request left out or sent empty, and every form a
 /// `TransitGatewayId` that resolves to no gateway of the account can take.
-fn refusal_cases() -> Vec<RefusalCase> {
+///
+/// The rows about a PARAMETER name the gateway `held`, which the account does hold: EC2
+/// resolves the gateway a create names before it answers for the request's own parameter
+/// values (`tests/all/resource_resolution_before_parameter_constraints.rs` pins that order), so
+/// a row that is about the parameter has to name a gateway that resolves for the parameter to
+/// be what it is answered for.
+fn refusal_cases(held: &str) -> Vec<RefusalCase> {
     vec![
         // The recorded request this issue was filed about: a create naming no transit
         // gateway at all.
@@ -743,30 +749,32 @@ fn refusal_cases() -> Vec<RefusalCase> {
             concentrator_type: Some("ipsec.1"),
             transit_gateway_id: None,
             code: MISSING_PARAMETER,
-            message: "The request must contain the parameter transitGatewayId",
+            message: "The request must contain the parameter transitGatewayId".to_string(),
         },
         RefusalCase {
             case: "an empty transitGatewayId",
             concentrator_type: Some("ipsec.1"),
-            transit_gateway_id: Some(""),
+            transit_gateway_id: Some(String::new()),
             code: MISSING_PARAMETER,
-            message: "The request must contain the parameter transitGatewayId",
+            message: "The request must contain the parameter transitGatewayId".to_string(),
         },
         RefusalCase {
             case: "no type at all",
             concentrator_type: None,
-            transit_gateway_id: Some("tgw-0123456789abcdef0"),
+            transit_gateway_id: Some(held.to_string()),
             code: BOUNDARY_MISSING_MEMBER,
             message: "The request must include the Type parameter. Add the required parameter \
-                      and retry the request.",
+                      and retry the request."
+                .to_string(),
         },
         RefusalCase {
             case: "an empty type",
             concentrator_type: Some(""),
-            transit_gateway_id: Some("tgw-0123456789abcdef0"),
+            transit_gateway_id: Some(held.to_string()),
             code: BOUNDARY_ENUM_VIOLATION,
             message: "1 validation error detected: Value '' at 'type' failed to satisfy \
-                      constraint: Member must satisfy enum value set: [ipsec.1]",
+                      constraint: Member must satisfy enum value set: [ipsec.1]"
+                .to_string(),
         },
         // A type outside the ONE member `VpnConcentratorType` publishes
         // (`smithy_query(query="shape",shape="VpnConcentratorType")`): refused rather than
@@ -774,24 +782,25 @@ fn refusal_cases() -> Vec<RefusalCase> {
         RefusalCase {
             case: "a type outside the published catalog",
             concentrator_type: Some("ipsec.2"),
-            transit_gateway_id: Some("tgw-0123456789abcdef0"),
+            transit_gateway_id: Some(held.to_string()),
             code: BOUNDARY_ENUM_VIOLATION,
             message: "1 validation error detected: Value 'ipsec.2' at 'type' failed to \
-                      satisfy constraint: Member must satisfy enum value set: [ipsec.1]",
+                      satisfy constraint: Member must satisfy enum value set: [ipsec.1]"
+                .to_string(),
         },
         RefusalCase {
             case: "a long-form gateway id nothing holds",
             concentrator_type: Some("ipsec.1"),
-            transit_gateway_id: Some("tgw-0ffffffffffffffff"),
+            transit_gateway_id: Some("tgw-0ffffffffffffffff".to_string()),
             code: INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
-            message: "Transit Gateway tgw-0ffffffffffffffff was deleted or does not exist.",
+            message: "The transit-gateway ID 'tgw-0ffffffffffffffff' does not exist".to_string(),
         },
         RefusalCase {
             case: "a short-form gateway id nothing holds",
             concentrator_type: Some("ipsec.1"),
-            transit_gateway_id: Some("tgw-0abcd123"),
+            transit_gateway_id: Some("tgw-0abcd123".to_string()),
             code: INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
-            message: "Transit Gateway tgw-0abcd123 was deleted or does not exist.",
+            message: "The transit-gateway ID 'tgw-0abcd123' does not exist".to_string(),
         },
         // A value outside the form EC2 prints a transit gateway id in names no gateway that
         // could ever have existed, so it is refused as malformed BEFORE the lookup — the one
@@ -800,16 +809,16 @@ fn refusal_cases() -> Vec<RefusalCase> {
         RefusalCase {
             case: "an id of another resource kind",
             concentrator_type: Some("ipsec.1"),
-            transit_gateway_id: Some("vpc-0123456789abcdef0"),
+            transit_gateway_id: Some("vpc-0123456789abcdef0".to_string()),
             code: INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
-            message: "Invalid Transit Gateway id vpc-0123456789abcdef0.",
+            message: "Invalid Transit Gateway id vpc-0123456789abcdef0.".to_string(),
         },
         RefusalCase {
             case: "not a resource id at all",
             concentrator_type: Some("ipsec.1"),
-            transit_gateway_id: Some("not-an-id"),
+            transit_gateway_id: Some("not-an-id".to_string()),
             code: INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
-            message: "Invalid Transit Gateway id not-an-id.",
+            message: "Invalid Transit Gateway id not-an-id.".to_string(),
         },
     ]
 }
@@ -833,13 +842,13 @@ async fn a_create_that_cannot_be_served_is_refused_and_writes_nothing() {
         transit_gateway_id,
         code,
         message,
-    } in refusal_cases()
+    } in refusal_cases(&transit_gateway_id)
     {
         let mut params = Vec::new();
         if let Some(value) = concentrator_type {
             params.push(param("Type", value));
         }
-        if let Some(value) = transit_gateway_id {
+        if let Some(value) = transit_gateway_id.as_deref() {
             params.push(param("TransitGatewayId", value));
         }
         let (status, body) = create(&router, &params).await;
@@ -942,6 +951,28 @@ async fn a_dry_run_reports_the_outcome_and_writes_nothing() {
     assert_eq!(
         actual, INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
         "case {case:?}: expected the code {INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND}, got {actual}"
+    );
+
+    // And a dry run naming a value that is no gateway id at all is refused for that form: there
+    // is nothing to look up whatever the caller may do.
+    let case = "a dry run naming a value that is no gateway id";
+    let (status, body) = create(
+        &router,
+        &[
+            param("Type", concentrator_type()),
+            param("TransitGatewayId", "not-an-id"),
+            param("DryRun", "true"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with body {body}"
+    );
+    let actual = error_code(&body);
+    assert_eq!(
+        actual, INVALID_TRANSIT_GATEWAY_ID_MALFORMED,
+        "case {case:?}: expected the code {INVALID_TRANSIT_GATEWAY_ID_MALFORMED}, got {actual}"
     );
 
     // And the create the dry run asked about still works.

@@ -408,6 +408,10 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // An access point takes no tags on the way in: `CreateAccessPoint`'s own `Tags`
+            // list is the point's, and CloudFormation propagates none of the stack's tags to
+            // it ([`s3_access_point::create`]).
+            Self::S3AccessPoint => s3_access_point::create(ctx, region, resource).await,
             // All three Studio types are taggable: each publishes a `Tags` property and its
             // create takes that list, so the domain, the user profile and the space a stack
             // creates carry the tags CloudFormation gives them beside the declared ones
@@ -516,6 +520,7 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::readiness(ctx, region, kind, physical_resource_id).await
             }
+            Self::S3AccessPoint => Ok(s3_access_point::readiness()),
             // A provisioning template and a role alias each EXIST from the moment their
             // create answers ([`iot_provisioning_resources::ready`]).
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::ready()),
@@ -836,6 +841,9 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::ready_attributes(ctx, region, kind, physical_resource_id).await
             }
+            // An access point's alias, ARN and network origin are the ones its own create read
+            // back, so there is nothing left to read once it is up.
+            Self::S3AccessPoint => Ok(BTreeMap::new()),
             // A provisioning template's `TemplateArn` and a role alias's `RoleAliasArn` are
             // the ones their own creates answered with, so there is nothing left to read once
             // either is up.
@@ -1112,6 +1120,7 @@ impl Owner {
             // handle then answers that service's modelled 404 — so none of the four waits for
             // anything ([`s3files_resources::removal`]).
             Self::S3FilesResource(_) => Ok(s3files_resources::removal()),
+            Self::S3AccessPoint => Ok(s3_access_point::removal()),
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::removal()),
             // `DeleteThing` takes the thing's record away as it answers too
             // ([`iot_thing::removal`]).
@@ -1444,6 +1453,10 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::update(ctx, region, kind, resource, declared).await
             }
+            // Every property of an access point is one `CreateAccessPoint` takes and no call of
+            // that service changes, so a changed declaration is reported as not applied and the
+            // algorithm above replaces the point instead.
+            Self::S3AccessPoint => Ok(None),
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::update(ctx, region, kind, resource, declared).await
             }
@@ -1842,6 +1855,9 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::retag(ctx, region, kind, resource, declared, propagated).await
             }
+            // CloudFormation propagates no tag to an access point, so nothing is asked about
+            // its tags.
+            Self::S3AccessPoint => Ok(()),
             // The tags of a provisioning template and of a role alias that already exist are
             // reconciled by no arm here yet either, so nothing is asked about them.
             Self::IotProvisioningResource(_) => Ok(()),
@@ -2207,6 +2223,10 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::delete(ctx, region, kind, resource).await
             }
+            // Amazon S3 Control takes no snapshot of an access point on the way out: there is
+            // no such call, so a `Snapshot` deletion policy on this type takes the point off
+            // with no snapshot invented for it.
+            Self::S3AccessPoint => s3_access_point::delete(ctx, region, resource).await,
             // Nor of a provisioning template or a role alias, for the same reason.
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::delete(ctx, region, kind, resource).await
@@ -2525,6 +2545,9 @@ impl Owner {
             }
             Self::S3FilesResource(kind) => {
                 s3files_resources::actual_configuration(ctx, region, kind, resource).await?
+            }
+            Self::S3AccessPoint => {
+                s3_access_point::actual_configuration(ctx, region, resource).await?
             }
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::actual_configuration(ctx, region, kind, resource)
@@ -2863,6 +2886,8 @@ impl Owner {
             Self::EfsResource(_) => message.to_string(),
             // And so do S3 Files' four providers.
             Self::S3FilesResource(_) => message.to_string(),
+            // Amazon S3 Control's provider reports that service's own message as it came too.
+            Self::S3AccessPoint => message.to_string(),
             // And so do Amazon SageMaker AI's three Studio providers.
             Self::SageMakerStudio(_) => message.to_string(),
             // And so do its providers for the entities beside them.
@@ -3357,6 +3382,11 @@ pub(in crate::state) enum Owner {
     /// the mount target a VPC's subnet reaches it through. Which of them it is travels with
     /// the owner, so the algorithm resolves the type once.
     S3FilesResource(s3files_resources::Kind),
+    /// `AWS::S3::AccessPoint`, whose arms are [`s3_access_point`]'s: the access point Amazon S3
+    /// Control's own `CreateAccessPoint` makes on a bucket under the name the stack decided,
+    /// whose alias and ARN that service answers with and whose network origin it sets from the
+    /// VPC configuration the create carried.
+    S3AccessPoint,
 }
 
 /// The owner of a template resource type, or `None` for a type this emulator leaves
@@ -3528,6 +3558,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = s3files_resources::kind_of(resource_type) {
         return Some(Owner::S3FilesResource(kind));
+    }
+    if resource_type == s3_access_point::S3_ACCESS_POINT {
+        return Some(Owner::S3AccessPoint);
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));

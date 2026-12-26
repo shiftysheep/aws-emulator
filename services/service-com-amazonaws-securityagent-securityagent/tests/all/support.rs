@@ -250,6 +250,84 @@ pub fn documents_with_locations(documents: &Value) -> Value {
     )
 }
 
+/// The `purpose` every SCOPED document a response of this service reports carries when the
+/// request that supplied it named none: the service's own fixed default, spelled out here so
+/// the expectation is the suite's rather than the implementation's.
+pub const SCOPE_DOCUMENT_PURPOSE_DEFAULT: &str = "TEMP_DEFAULT_VALUE";
+
+/// A `scopeDocs` list a request SUPPLIED, as a response of this service reports it back:
+/// [`documents_with_locations`], plus the `purpose` the service fills in on an entry the
+/// request gave none for ([`SCOPE_DOCUMENT_PURPOSE_DEFAULT`]).
+pub fn scope_documents_as_reported(documents: &Value) -> Value {
+    let mut reported = documents_with_locations(documents);
+    for entry in reported
+        .as_array_mut()
+        .expect("documents_with_locations answers an array")
+    {
+        let object = entry
+            .as_object_mut()
+            .expect("expected a document list of objects");
+        let stated = object
+            .get("purpose")
+            .and_then(Value::as_str)
+            .is_some_and(|purpose| !purpose.is_empty());
+        if !stated {
+            object.insert(
+                "purpose".to_string(),
+                serde_json::json!(SCOPE_DOCUMENT_PURPOSE_DEFAULT),
+            );
+        }
+    }
+    reported
+}
+
+/// The nine lists every `assets` a threat-model response carries reports: the seven the
+/// `Assets` shape declares plus the two the recorded wire carries beside them,
+/// `excludePaths` and `allowedDomains`.
+pub const REPORTED_ASSET_LISTS: [&str; 9] = [
+    "endpoints",
+    "actors",
+    "documents",
+    "sourceCode",
+    "integratedRepositories",
+    "trustedCaCertificates",
+    "clientCertificates",
+    "excludePaths",
+    "allowedDomains",
+];
+
+/// An asset bag a request SUPPLIED, as a threat-model response reports it back: every one of
+/// [`REPORTED_ASSET_LISTS`] present — the list the request named, or an empty one when it
+/// named none — with each `documents` entry resolved to where it lives
+/// ([`documents_with_locations`]).
+///
+/// Stated here once because every suite that compares an asset bag it supplied against the
+/// bag a threat-model response reports expects that one projection, and spelled out rather
+/// than read off the service's own projection, so the expectation is the suite's and not the
+/// implementation's.
+pub fn assets_as_reported(supplied: Option<&Value>) -> Value {
+    let mut reported = serde_json::Map::new();
+    for name in REPORTED_ASSET_LISTS {
+        // `excludePaths` and `allowedDomains` are not members of the `Assets` INPUT shape, so
+        // nothing a request supplies under either reaches the store: a response reports them
+        // as the empty arrays the recorded wire carries, whatever a case sent.
+        let supplied_list = match name {
+            "excludePaths" | "allowedDomains" => None,
+            _ => supplied.and_then(|assets| assets.get(name)),
+        };
+        let list = supplied_list
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let list = if name == "documents" {
+            documents_with_locations(&list)
+        } else {
+            list
+        };
+        reported.insert(name.to_string(), list);
+    }
+    Value::Object(reported)
+}
+
 /// The `(id, reason)` pairs the `failed` list of a batch operation reports, in order, reading
 /// each entry's id from the member `id_member` the operation's failure shape names.
 pub fn failures(payload: &Value, id_member: &str, case: &str) -> Vec<(String, String)> {

@@ -46,11 +46,14 @@
 //! function is isolated, and an invocation that names a tenant of a function that is NOT
 //! isolated names a tenant no environment of it is keyed by, so it is refused rather than
 //! served in the one un-tenanted environment such a function has
-//! ([`tenancy_invocation_refusal`]). A call that enters no execution environment at all — the
-//! dry run, which "validate[s] parameter values and verif[ies] that the user or role has
-//! permission to invoke the function" and runs nothing — needs no environment to be chosen
-//! for it, so it needs no tenant either; it is still held to the surplus-tenant half, which
-//! is a statement about the value the request carried.
+//! ([`tenancy_invocation_refusal`]).
+//!
+//! Both directions are about WHICH ENVIRONMENT the invocation is served in, so neither is
+//! asked of a call that is served in none. The dry run — which "validate[s] parameter values
+//! and verif[ies] that the user or role has permission to invoke the function" and runs
+//! nothing — chooses no environment, so it is answered with its documented 204 whatever
+//! tenant it names and whatever tenancy the function carries: RECORDED, from AWS's own answer
+//! to a validating invocation of a function configured for no tenancy that carries a tenant.
 //!
 //! A function carrying no `TenancyConfig` at all asks for no tenant, and is invoked exactly
 //! as before by a call that names none.
@@ -107,7 +110,8 @@ pub const UNEXPECTED_TENANT_ID_MESSAGE: &str = "The invoked function is not enab
 /// `tenancy_config` is the configuration the invocation RESOLVED — the version's own stored
 /// one — and `tenant_id` what the call carried. `enters_an_execution_environment` says
 /// whether this call runs the function in one at all: a call that runs nothing (the dry run)
-/// needs no environment chosen for it, so it needs no tenant either.
+/// has no environment chosen for it, and both halves of the requirement are about which
+/// environment serves the invocation, so such a call is held to neither.
 ///
 /// Both directions of the one requirement are decided here: an isolated function has to be
 /// invoked for a tenant, and a function that is not isolated has to be invoked for none.
@@ -117,11 +121,21 @@ pub fn tenancy_invocation_refusal(
     tenant_id: Option<&str>,
     enters_an_execution_environment: bool,
 ) -> Option<String> {
+    // A call that runs the function in NO execution environment needs none chosen for it, so
+    // neither direction of the requirement is asked of it: the dry run "validate[s] parameter
+    // values and verif[ies] that the user or role has permission to invoke the function", and
+    // which environment a tenant's invocation would have entered is no part of either —
+    // RECORDED behaviour, from the dry run of a function configured for no tenancy that names
+    // a tenant, which AWS answers with the documented 204 and an empty body rather than a
+    // refusal.
+    if !enters_an_execution_environment {
+        return None;
+    }
     let named_tenant = tenant_id.is_some_and(|tenant| !tenant.is_empty());
     if !tenant_isolated(tenancy_config) {
         return named_tenant.then(|| UNEXPECTED_TENANT_ID_MESSAGE.to_string());
     }
-    if named_tenant || !enters_an_execution_environment {
+    if named_tenant {
         return None;
     }
     Some(ABSENT_TENANT_ID_MESSAGE.to_string())
@@ -220,8 +234,9 @@ mod tests {
     }
 
     /// RULE: an invocation that enters an execution environment of a function configured for
-    /// tenant isolation has to name the tenant it is for, and an invocation of a function
-    /// configured for no tenancy may name none.
+    /// tenant isolation has to name the tenant it is for, an invocation of a function
+    /// configured for no tenancy may name none, and a call that enters no execution
+    /// environment at all is held to neither half.
     ///
     /// The rows differ along what the rule generalises over: whether the function carries a
     /// configuration at all, which mode it carries, what the invocation named as its tenant,
@@ -294,7 +309,21 @@ mod tests {
                 tenancy_config: None,
                 tenant_id: Some("tenant-a"),
                 enters: false,
-                refused: true,
+                refused: false,
+            },
+            Row {
+                case: "an isolated function, validated with a tenant it is not keyed by",
+                tenancy_config: Some(&per_tenant),
+                tenant_id: Some("tenant-b"),
+                enters: false,
+                refused: false,
+            },
+            Row {
+                case: "a mode this model does not declare, validated with a tenant",
+                tenancy_config: Some(&unknown_mode),
+                tenant_id: Some("tenant-a"),
+                enters: false,
+                refused: false,
             },
             Row {
                 case: "a function configured for no tenancy, invoked with an empty tenant",

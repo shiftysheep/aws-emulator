@@ -135,7 +135,7 @@ async fn given_key(router: &MultiServiceRouter, case: &str, region: &str) -> Str
 
 /// An alias in `region` for the key `target`, answered as the ALIAS ARN — the other form the
 /// modelled `KmsKeyArn` pattern admits (`:(key|alias)\/[0-9a-zA-Z-_]*$`).
-async fn given_alias(
+pub(crate) async fn given_alias(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,

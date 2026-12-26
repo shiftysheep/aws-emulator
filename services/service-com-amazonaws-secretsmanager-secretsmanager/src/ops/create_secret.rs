@@ -640,24 +640,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            // A replica lives in an AWS Region, so the Region code has to name one:
-            // `RegionType`'s pattern admits endless values that name no Region at all
-            // ([`crate::state::unknown_replica_region`]).
-            if let Some(message) = crate::state::unknown_replica_region([replica_region]) {
+            // A replica lives in an AWS Region OTHER than the one the secret is created
+            // in: `RegionType`'s pattern admits endless values that name no Region at
+            // all, and the creating Region holds the secret itself rather than a replica
+            // of it ([`crate::state::unusable_replica_region`]).
+            if let Some(message) =
+                crate::state::unusable_replica_region(&region, [replica_region])
+            {
                 return Err(CreateSecretErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(message.to_string()),
-                    },
-                )
-                .into());
-            }
-            if replica_region == region {
-                return Err(CreateSecretErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(format!(
-                            "Invalid AddReplicaRegions. The secret is created in \
-                             {replica_region}, so it can't be replicated there."
-                        )),
                     },
                 )
                 .into());

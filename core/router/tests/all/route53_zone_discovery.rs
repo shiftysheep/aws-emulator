@@ -12,7 +12,6 @@
 //! asked for, `NextMarker` present exactly when `IsTruncated` is true) is asserted here, in
 //! one place, so every caller gets it.
 //!
-//! `tagged_hosted_zone_selects_a_sending_domain.rs`,
 //! `ses_sending_switch_gates_sends_from_a_tag_discovered_domain.rs` and
 //! `tag_discovered_zone_receives_mail_into_s3.rs` still carry their own copies of this
 //! walk, written before this module existed; they are to be pointed at it by their own

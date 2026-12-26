@@ -14,7 +14,7 @@
 //!   refused with `InvalidInputException`, whichever write submitted it;
 //! * "`AutoUpgradeMetadata` … is null when the job is not configured to auto" — a definition ON
 //!   the channel is observed by exactly one assessment, which exists for as long as it sits
-//!   there: the write owes it and the clock makes it due a span later, pinning a concrete
+//!   there: the write that switches a job onto the channel begins it, pinning a concrete
 //!   release ENDS it, and a later write back onto the channel begins another;
 //! * an analysis is addressed by the job it belongs to together with its `AnalysisId`, so an id
 //!   another job's analysis carries names no analysis of this one;
@@ -32,8 +32,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     ComAmazonawsGlueAwsglueState, AUTO_UPGRADE_STATUS_OBSERVING, AUTO_UPGRADE_STATUS_STOPPED,
-    AUTO_UPGRADE_STATUS_SUCCEEDED, AUTO_UPGRADE_STATUS_UPGRADING,
-    AUTO_UPGRADE_STATUS_WAITING_FOR_CONSENT, DEFAULT_GLUE_VERSION, UPGRADE_CONSENT_APPROVE,
+    AUTO_UPGRADE_STATUS_SUCCEEDED, AUTO_UPGRADE_STATUS_UPGRADE_SUCCEEDED,
+    AUTO_UPGRADE_STATUS_UPGRADING, AUTO_UPGRADE_STATUS_WAITING_FOR_CONSENT, DEFAULT_GLUE_VERSION,
+    UPGRADE_CONSENT_APPROVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -89,37 +90,9 @@ async fn get_job(router: &MultiServiceRouter, name: &str) -> Value {
         .unwrap_or_else(|| panic!("GetJob must report a Job, got {body}"))
 }
 
-/// Make the assessment every job of `region` is owed DUE, so a suite reads what the clock would
-/// have reached without waiting for the span out.
-fn make_upgrade_analyses_due(engine: &Arc<engine::InMemoryEngine>) {
-    let state = engine.state::<ComAmazonawsGlueAwsglueState>();
-    let mut store = state.lock();
-    let names: Vec<String> = store
-        .jobs_in(crate::wire::REGION)
-        .iter()
-        .map(|job| job.name.clone())
-        .collect();
-    // One second back, not more: the window the assessment then OBSERVES the job for runs from
-    // the instant it began, so a due instant far in the past would make the assessment ask for
-    // a decision at once rather than observe the job at all.
-    let past = SystemTime::now() - Duration::from_secs(1);
-    for name in names {
-        if let Some(job) = store.job_mut(crate::wire::REGION, &name) {
-            if job.upgrade_analysis_due_at.is_some() {
-                job.upgrade_analysis_due_at = Some(past);
-            }
-        }
-    }
-}
-
-/// The `AutoUpgradeMetadata` `GetJob` reports for `name`, once the assessment the write owed
-/// has been made due.
-async fn observed_metadata(
-    router: &MultiServiceRouter,
-    engine: &Arc<engine::InMemoryEngine>,
-    name: &str,
-) -> Value {
-    make_upgrade_analyses_due(engine);
+/// The `AutoUpgradeMetadata` `GetJob` reports for `name`, which the write that switched the job
+/// onto the channel began.
+async fn observed_metadata(router: &MultiServiceRouter, name: &str) -> Value {
     let job = get_job(router, name).await;
     job.get("AutoUpgradeMetadata")
         .cloned()
@@ -304,25 +277,17 @@ async fn the_automatic_release_channel_is_refused_to_a_definition_it_cannot_serv
     }
 }
 
-/// A definition SWITCHED onto the channel is observed by exactly one assessment, which the
-/// write OWES and the clock makes due a span later: a read taken straight after the write
-/// reports none, and a read once the span has passed reports the analysis, the release it would
-/// move the job to and the release it came from. A definition CREATED on the channel was
-/// running no release before it, so nothing assesses it.
+/// A definition SWITCHED onto the channel is observed by exactly one assessment, which the write
+/// itself begins: the very next read reports the analysis, the release it would move the job to
+/// and the release it came from. A definition CREATED on the channel was running no release
+/// before it, so nothing assesses it.
 #[tokio::test]
-async fn an_assessment_becomes_due_a_span_after_the_write_that_asked_for_the_channel() {
-    let (router, engine) = emulator_with_engine();
+async fn an_assessment_begins_with_the_write_that_asked_for_the_channel() {
+    let router = emulator();
     let name = "owed-assessment";
     given_job_switched_to_auto(&router, name, "4.0").await;
 
-    let created = get_job(&router, name).await;
-    assert_eq!(
-        created.get("AutoUpgradeMetadata"),
-        None,
-        "a read taken before the span the assessment is owed after reports none, got {created}"
-    );
-
-    let metadata = observed_metadata(&router, &engine, name).await;
+    let metadata = observed_metadata(&router, name).await;
     assert_eq!(
         metadata.get("Status").and_then(Value::as_str),
         Some(AUTO_UPGRADE_STATUS_OBSERVING),
@@ -357,7 +322,6 @@ async fn an_assessment_becomes_due_a_span_after_the_write_that_asked_for_the_cha
         &create_body(born, json!({ "GlueVersion": "auto", "MaxRetries": 1 })),
     )
     .await;
-    make_upgrade_analyses_due(&engine);
     let read_born = get_job(&router, born).await;
     assert_eq!(
         read_born.get("AutoUpgradeMetadata"),
@@ -412,7 +376,7 @@ async fn an_assessment_ends_with_the_jobs_place_on_the_channel() {
         let (router, engine) = emulator_with_engine();
         let name = format!("ended-{index}");
         given_job_switched_to_auto(&router, &name, "4.0").await;
-        let metadata = observed_metadata(&router, &engine, &name).await;
+        let metadata = observed_metadata(&router, &name).await;
         let analysis_id = metadata
             .get("AnalysisId")
             .and_then(Value::as_str)
@@ -481,7 +445,7 @@ async fn an_approving_consent_moves_the_assessment_to_the_upgrade() {
     let (router, engine) = emulator_with_engine();
     let name = "approved";
     given_job_switched_to_auto(&router, name, "5.0").await;
-    let metadata = observed_metadata(&router, &engine, name).await;
+    let metadata = observed_metadata(&router, name).await;
     let analysis_id = metadata
         .get("AnalysisId")
         .and_then(Value::as_str)
@@ -510,7 +474,7 @@ async fn an_approving_consent_moves_the_assessment_to_the_upgrade() {
         "expected ValidationException for an analysis in another status, got {refused}"
     );
     make_consent_due(&engine, name);
-    let waiting = observed_metadata(&router, &engine, name).await;
+    let waiting = observed_metadata(&router, name).await;
     assert_eq!(
         waiting.get("Status").and_then(Value::as_str),
         Some(AUTO_UPGRADE_STATUS_WAITING_FOR_CONSENT),
@@ -570,8 +534,8 @@ async fn an_approving_consent_moves_the_assessment_to_the_upgrade() {
     );
 
     // The upgrade the approval started is DONE one span later, which ENDS the assessment: the
-    // job is on the release the analysis named as its target, so the job reports no assessment
-    // and the analysis reports the status the upgrade came to.
+    // job is on the release the analysis named as its target, which is the release it then
+    // reports as its current one, and the analysis reports the status the upgrade came to.
     make_upgrades_due(&engine, name);
     let completed = ok(
         &router,
@@ -585,10 +549,21 @@ async fn an_approving_consent_moves_the_assessment_to_the_upgrade() {
         "the approved upgrade is done one span later, got {completed}"
     );
     let job = get_job(&router, name).await;
+    // The job is still ON the channel, so it still reports the assessment — in the status the
+    // JOB's own record names that phase by (`AutoUpgradeStatus`, where the analysis's own
+    // `Status` says `SUCCEEDED`).
     assert_eq!(
-        job.get("AutoUpgradeMetadata"),
-        None,
-        "an assessment the upgrade ended is no longer observing the job, got {job}"
+        (
+            job["AutoUpgradeMetadata"]["Status"].as_str(),
+            job["AutoUpgradeMetadata"]["AnalysisId"].as_str(),
+            job.get("CurrentGlueVersion").and_then(Value::as_str),
+        ),
+        (
+            Some(AUTO_UPGRADE_STATUS_UPGRADE_SUCCEEDED),
+            Some(analysis_id.as_str()),
+            Some(DEFAULT_GLUE_VERSION),
+        ),
+        "the upgrade leaves the job running the release the analysis targeted, got {job}"
     );
     assert_eq!(
         job.get("GlueVersion").and_then(Value::as_str),
@@ -601,11 +576,11 @@ async fn an_approving_consent_moves_the_assessment_to_the_upgrade() {
 /// names no analysis is refused: the rows differ along what the request got wrong.
 #[tokio::test]
 async fn a_call_on_an_analysis_the_job_does_not_hold_is_refused() {
-    let (router, engine) = emulator_with_engine();
+    let router = emulator();
     for name in ["holder", "other"] {
         given_job_switched_to_auto(&router, name, "4.0").await;
     }
-    let held = observed_metadata(&router, &engine, "holder").await;
+    let held = observed_metadata(&router, "holder").await;
     let held_id = held
         .get("AnalysisId")
         .and_then(Value::as_str)
@@ -756,10 +731,10 @@ async fn a_call_on_an_analysis_the_job_does_not_hold_is_refused() {
 /// under the id the job named — a record of its own, exactly as a RUN of that definition is.
 #[tokio::test]
 async fn deleting_the_definition_ends_the_assessment_and_leaves_it_readable() {
-    let (router, engine) = emulator_with_engine();
+    let router = emulator();
     let name = "deleted-while-observed";
     given_job_switched_to_auto(&router, name, "4.0").await;
-    let metadata = observed_metadata(&router, &engine, name).await;
+    let metadata = observed_metadata(&router, name).await;
     let analysis_id = metadata
         .get("AnalysisId")
         .and_then(Value::as_str)
@@ -793,10 +768,10 @@ async fn deleting_the_definition_ends_the_assessment_and_leaves_it_readable() {
 /// analyses and never the same one twice.
 #[tokio::test]
 async fn re_enabling_the_channel_begins_another_assessment() {
-    let (router, engine) = emulator_with_engine();
+    let router = emulator();
     let name = "re-enabled";
     given_job_switched_to_auto(&router, name, "5.0").await;
-    let first = observed_metadata(&router, &engine, name).await;
+    let first = observed_metadata(&router, name).await;
     let first_id = first
         .get("AnalysisId")
         .and_then(Value::as_str)
@@ -816,7 +791,7 @@ async fn re_enabling_the_channel_begins_another_assessment() {
     )
     .await;
 
-    let second = observed_metadata(&router, &engine, name).await;
+    let second = observed_metadata(&router, name).await;
     let second_id = second
         .get("AnalysisId")
         .and_then(Value::as_str)

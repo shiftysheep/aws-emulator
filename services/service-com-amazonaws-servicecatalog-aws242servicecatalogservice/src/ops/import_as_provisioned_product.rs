@@ -362,19 +362,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A stack stands behind ONE provisioned product — a launch stood it up for that
         // product, or an import adopted it for one — so importing it twice would leave two
         // provisioned products governing one deployment and two terminations deleting it.
-        // The resource is already ASSOCIATED with the provisioned product that governs it,
-        // which is what the request got wrong about the resource it named, so this is the
-        // parameter error rather than a duplicate of the resource the request would create.
+        // The resource is already ASSOCIATED with Service Catalog, which is what the request
+        // got wrong about the resource it named, so this is the parameter error rather than
+        // a duplicate of the resource the request would create. The refusal addresses that
+        // resource by the `PhysicalId` the caller named it with and nothing else: which
+        // provisioned product governs it is this service's own bookkeeping, so it travels to
+        // the log rather than to the caller.
         if let Some(governed) = store.provisioned_product_by_stack(&stack.stack_id, now) {
-            let governed = governed.id.clone();
             ::tracing::debug!(
                 stack = %stack.stack_id,
-                provisioned_product = %governed,
+                provisioned_product = %governed.id,
                 "this stack is already governed as a provisioned product"
             );
             return Err(invalid_parameters(crate::state::already_imported_message(
                 &input.physical_id,
-                &governed,
             )));
         }
         // The name is weighed again against the store this import writes into, which another

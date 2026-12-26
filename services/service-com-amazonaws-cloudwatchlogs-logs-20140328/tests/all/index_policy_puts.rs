@@ -516,7 +516,8 @@ async fn a_put_onto_a_log_group_the_account_does_not_hold_is_refused() {
 }
 
 /// A field index policy is stored only on a log group in the class that supports one; a put
-/// onto a group in any other class is refused and stores nothing.
+/// onto a group in any other class is refused, its reader is refused the same way, and nothing
+/// is stored.
 #[tokio::test]
 async fn a_put_is_accepted_only_for_a_log_group_in_the_supported_class() {
     let logs = Logs::new();
@@ -532,7 +533,7 @@ async fn a_put_is_accepted_only_for_a_log_group_in_the_supported_class() {
         } else {
             let (code, message) = logs.refusal(OP, &put_body(&group, &document)).await;
             assert_eq!(
-                code, "InvalidParameterException",
+                code, "ValidationException",
                 "case {class}: only a log group in the {INDEX_POLICY_CLASS} class supports a field index policy, got {code}"
             );
             // The sentence is the service's one wording for a feature the log group's class
@@ -543,10 +544,23 @@ async fn a_put_is_accepted_only_for_a_log_group_in_the_supported_class() {
                 message, expected,
                 "case {class}: expected {expected:?}, got {message:?}"
             );
-            let described = described_one(&logs, &group).await;
-            assert!(
-                described.is_none(),
-                "case {class}: a refused put stores nothing, got {described:?}"
+            // The feature is unavailable on the class as a whole, so the READ of the group's
+            // index policies carries the same refusal — which is also what says the refused put
+            // stored nothing: there is no policy for any reader to report.
+            let (read_code, read_message) = logs
+                .refusal(
+                    "DescribeIndexPolicies",
+                    &json!({"logGroupIdentifiers": [&group]}),
+                )
+                .await;
+            assert_eq!(
+                read_code, "ValidationException",
+                "case {class}: the read of an unsupported class is refused, got {read_code} \
+                 ({read_message})"
+            );
+            assert_eq!(
+                read_message, expected,
+                "case {class}: expected the read to carry {expected:?}, got {read_message:?}"
             );
         }
     }

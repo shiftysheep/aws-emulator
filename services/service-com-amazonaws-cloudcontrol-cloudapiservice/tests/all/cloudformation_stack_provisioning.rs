@@ -38,7 +38,7 @@ use super::emulator::{
 };
 
 /// The type whose resources CloudFormation provisions through its own API.
-const STACK: &str = "AWS::CloudFormation::Stack";
+pub(crate) const STACK: &str = "AWS::CloudFormation::Stack";
 
 /// How long a wait in this suite runs before the case fails.
 ///
@@ -51,7 +51,7 @@ const STACK_BUDGET: Duration = Duration::from_secs(180);
 
 /// Poll the request `token` names until it reports a TERMINAL status, answering the
 /// `ProgressEvent` it reports then.
-async fn terminal(case: &str, emulator: &Emulator, token: &str) -> Value {
+pub(crate) async fn terminal(case: &str, emulator: &Emulator, token: &str) -> Value {
     let started = Instant::now();
     loop {
         let (status, body) = emulator.status(token).await;
@@ -87,7 +87,7 @@ async fn settled(case: &str, emulator: &Emulator, token: &str) -> Value {
 
 /// Create one resource and wait until the owning service reports it created, answering its
 /// primary identifier — the one that service assigned, never a value a case chose.
-async fn provision(case: &str, emulator: &Emulator, desired: &Value) -> String {
+pub(crate) async fn provision(case: &str, emulator: &Emulator, desired: &Value) -> String {
     let accepted = emulator.create_ok(STACK, desired, None).await;
     let event = settled(case, emulator, &text(&accepted, "RequestToken")).await;
     text(&event, "Identifier")
@@ -109,7 +109,7 @@ async fn delete_and_settle(case: &str, emulator: &Emulator, identifier: &str) {
 const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 
 /// The status CloudFormation reports for a stack whose create has completed.
-const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+pub(crate) const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
 /// The status CloudFormation reports for a stack whose deletion has completed — which a
 /// NAME no longer resolves to, so a read of it is addressed by the stack id that is this
@@ -150,7 +150,7 @@ fn gated_template(gates: &[Gate]) -> String {
 
 /// The desired state a create of this type carries: the stack's name and the template it is
 /// deployed from, which is the one form the type's schema states a template in by value.
-fn desired_state(stack_name: &str, template: &str) -> Value {
+pub(crate) fn desired_state(stack_name: &str, template: &str) -> Value {
     json!({ "StackName": stack_name, "TemplateBody": template })
 }
 
@@ -204,7 +204,7 @@ async fn resource_status(emulator: &Emulator, stack_name: &str, logical_id: &str
 }
 
 /// The `StackStatus` CloudFormation's own read reports for the stack `name_or_id` names.
-async fn stack_status(emulator: &Emulator, name_or_id: &str) -> String {
+pub(crate) async fn stack_status(emulator: &Emulator, name_or_id: &str) -> String {
     let described = emulator
         .cfn_ok("DescribeStacks", &[("StackName", name_or_id)])
         .await;
@@ -411,7 +411,7 @@ struct ModelCase {
 
 /// A template with no gate at all — a wait condition HANDLE, which is a resource of
 /// CloudFormation's own that nothing waits on — declaring the parameters a row passes.
-fn ungated_template(parameters: &[&str]) -> String {
+pub(crate) fn ungated_template(parameters: &[&str]) -> String {
     let declared: Value = Value::Object(
         parameters
             .iter()
@@ -618,7 +618,10 @@ fn refused_cases() -> Vec<RefusedCase> {
         RefusedCase {
             case: "a desired state carrying no template at all",
             desired: Some(json!({ "StackName": "cc-refused-no-template" })),
-            error_code: "InvalidRequest",
+            // CloudFormation itself refused the call this handler made, under an error code
+            // its own model declares no shape for, so the handler maps it to no verdict of
+            // its own (`stack_downstream_refusal_classification`).
+            error_code: "GeneralServiceException",
             // The owning service's one sentence for a request that names no source for the
             // template it submits, which is what CloudFormation refused this create with.
             detail: "Either Template URL or Template Body must be specified.",

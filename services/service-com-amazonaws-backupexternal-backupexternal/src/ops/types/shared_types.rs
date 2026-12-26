@@ -92,6 +92,52 @@ pub fn appliance_id_of(appliance_arn: &str) -> &str {
 /// `ApplianceArn` carries (`appliance`), capitalised as the word a message opens with.
 pub const APPLIANCE_RESOURCE_LABEL: &str = "Appliance";
 
+/// The `ResourceNotFoundException` a READ addressed by a node's own `NodeArn` answers when
+/// the appliance it names holds no such node.
+///
+/// Worded by [`resource_not_found`], and the identifier it names is the `NodeArn` AS THE
+/// REQUEST SENT IT: a read addressed by the node's whole ARN names that whole ARN back, so a
+/// caller reading the refusal sees exactly the value it asked about. (`VerifyNodes` names a
+/// node by its bare identifier instead, in a sentence of its own —
+/// [`verify_node_not_found`].)
+#[must_use]
+pub fn node_not_found(node_arn: &str) -> ResourceNotFoundException {
+    resource_not_found(NODE_RESOURCE_LABEL, node_arn)
+}
+
+/// The `ResourceNotFoundException` `VerifyNodes` answers for a node ARN the appliance it
+/// names holds no node for.
+///
+/// A whole SENTENCE about the node rather than the terse `<resource> not found: <id>` a read
+/// addressed by one resource answers with: the verification speaks about each node of a list
+/// it was handed, and names it by the node's own identifier (the segment its `NodeArn` ends
+/// with, `:appliance-node:[a-zA-Z0-9-]{36}$`), exactly as [`appliance_not_found`] names an
+/// appliance by its.
+#[must_use]
+pub fn verify_node_not_found(node_arn: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!(
+            "{NODE_RESOURCE_LABEL} {} not found.",
+            node_id_of(node_arn)
+        ),
+    }
+}
+
+/// The node's OWN identifier: the segment its `NodeArn` ends with
+/// (`:appliance-node:[a-zA-Z0-9-]{36}$`). A value that is not a node ARN at all — one the
+/// request boundary's own pattern check would have refused first — is named as it arrived.
+///
+/// Stated once so every message that names a node by its identifier names it identically.
+#[must_use]
+pub fn node_id_of(node_arn: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(node_arn, crate::state::NODE_RESOURCE_TYPE)
+        .unwrap_or(node_arn)
+}
+
+/// How this service's refusals NAME the node resource: the resource type a `NodeArn` carries
+/// (`appliance-node`), as the word a message about one uses.
+pub const NODE_RESOURCE_LABEL: &str = "Node";
+
 /// The `ResourceNotFoundException` an operation addressed by a `TaggableResourceArn` answers
 /// when this emulator holds no such resource in the Region the request was signed for.
 ///
@@ -135,7 +181,50 @@ pub fn appliance_state_conflict(
     management_status: &str,
     required: &[&str],
 ) -> ConflictException {
-    let appliance_id = appliance_id_of(appliance_arn);
+    resource_state_conflict(
+        action,
+        &APPLIANCE_RESOURCE_LABEL.to_lowercase(),
+        appliance_id_of(appliance_arn),
+        management_status,
+        required,
+    )
+}
+
+/// The `ConflictException` an operation answers when the NODE it names cannot serve the
+/// request in the management status it stands in.
+///
+/// The same sentence [`appliance_state_conflict`] words, about the node instead: the
+/// operation that could not be performed, the node's own identifier ([`node_id_of`]), the
+/// status the node stands in, and the statuses the operation admits.
+#[must_use]
+pub fn node_state_conflict(
+    action: &str,
+    node_arn: &str,
+    management_status: &str,
+    required: &[&str],
+) -> ConflictException {
+    resource_state_conflict(
+        action,
+        &NODE_RESOURCE_LABEL.to_lowercase(),
+        node_id_of(node_arn),
+        management_status,
+        required,
+    )
+}
+
+/// The one sentence every state conflict of this service is worded by, for the resource
+/// `resource` (as the sentence names the kind) holding the identifier `resource_id`.
+///
+/// Stated once so a refusal about an appliance and a refusal about a node read the same way
+/// but for the resource they name.
+#[must_use]
+fn resource_state_conflict(
+    action: &str,
+    resource: &str,
+    resource_id: &str,
+    management_status: &str,
+    required: &[&str],
+) -> ConflictException {
     let requirement = if required.is_empty() {
         String::new()
     } else {
@@ -143,11 +232,17 @@ pub fn appliance_state_conflict(
     };
     ConflictException {
         message: format!(
-            "Cannot {action} appliance {appliance_id}: appliance is in state \
+            "Cannot {action} {resource} {resource_id}: {resource} is in state \
              {management_status}{requirement}."
         ),
     }
 }
+
+/// The management status `VerifyNodes` states as the one it admits, in the refusal
+/// [`node_state_conflict`] words for a node that stands in another: the operation "verifies
+/// the specified nodes, which must have a status of `PENDING_VERIFICATION`".
+pub const STATE_CONFLICT_REQUIRES_PENDING_VERIFICATION: &[&str] =
+    &[crate::state::NODE_STATUS_PENDING_VERIFICATION];
 
 /// The management status an operation that CHANGES a stored appliance states as the one it
 /// admits, in the refusal [`appliance_state_conflict`] words for an appliance that stands in

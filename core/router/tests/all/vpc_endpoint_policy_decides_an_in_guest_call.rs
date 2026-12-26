@@ -464,7 +464,18 @@ fn image_id(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> S
 }
 
 /// The network this suite's instance runs in: a VPC of its own, one subnet, and a route table
-/// that subnet is associated with — which is the table a gateway endpoint is created for.
+/// that subnet is associated with — which is the table a gateway endpoint is created for — with
+/// a route that carries the subnet's traffic OUT of the VPC through an internet gateway.
+///
+/// That route is the suite's PREMISE rather than part of what it decides: what every case here
+/// asks is what an endpoint POLICY says about a call, and a call is decided by a policy only
+/// once the machine reaches the service at all — a subnet whose table carries nothing out of the
+/// VPC and holds no endpoint for the service reaches that service's endpoint not at all, which
+/// is what the machine's own network decides before any document is read
+/// (`service_common::vpc_endpoint_calls::CallEgress::carries`). The route states "this machine
+/// can reach Amazon S3", so each case below is about the document alone; the control that runs
+/// with NO endpoint is then the account's own call rather than a machine that is wired not to
+/// make one.
 fn dedicated_network(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
@@ -503,6 +514,34 @@ fn dedicated_network(
         "the association",
         "AssociateRouteTable",
         &[("RouteTableId", &route_table), ("SubnetId", &subnet)],
+    );
+    // ... and the route that carries this subnet's traffic out of the VPC, which is the suite's
+    // premise (see above).
+    let created = ec2_ok(
+        router,
+        runtime,
+        "the internet gateway",
+        "CreateInternetGateway",
+        &[],
+    );
+    let gateway = element(&created, "internetGatewayId");
+    ec2_ok(
+        router,
+        runtime,
+        "the attachment",
+        "AttachInternetGateway",
+        &[("InternetGatewayId", &gateway), ("VpcId", &vpc)],
+    );
+    ec2_ok(
+        router,
+        runtime,
+        "the route out",
+        "CreateRoute",
+        &[
+            ("RouteTableId", &route_table),
+            ("DestinationCidrBlock", "0.0.0.0/0"),
+            ("GatewayId", &gateway),
+        ],
     );
     (vpc, subnet, route_table)
 }

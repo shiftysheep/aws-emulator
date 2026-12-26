@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDatabase
+//!
+//! Returns the ONE database of one data catalog the request addresses, out of the store that
+//! HOLDS it: the account's Glue Data Catalog for `AwsDataCatalog` and for a registered `GLUE`
+//! catalog naming the same catalog id, and the schemas the CONNECTOR FUNCTION a `LAMBDA`
+//! catalog's parameters name lists for one of that type
+//! ([`crate::state::federated_metadata`]) — the same resolution the LISTING of those databases
+//! takes ([`crate::ops::list_databases`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -141,7 +149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The modelled `@pattern` every `CatalogNameString` carries, which the framework's
         // boundary declares and cannot apply: a value the MODEL excludes names no catalog and
@@ -156,32 +164,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names and the registry this account holds, exactly as it is for the LISTING of
         // the same databases (`crate::ops::list_databases`) and for the read of one table's
         // metadata — so one catalog name reads alike whichever metadata read addresses it.
-        let catalog_id = {
+        let source = {
             let Some(state) = crate::state::service_state(&*self.engine) else {
                 return Err(internal_server("Athena state is not reachable on this engine"));
             };
             // The registry's lock is taken and released here, before the catalog's own
             // store is reached, so no two stores are ever held at once.
             let store = state.lock();
-            match crate::state::metadata_source(&store.data_catalogs, &input.catalog_name) {
-                crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
-                crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
-                    return Err(metadata_exception(crate::state::metastore_unreachable(
-                        &input.catalog_name,
-                        &catalog_type,
-                    )));
-                }
-                crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
-                    return Err(metadata_exception(crate::state::foreign_glue_catalog(
-                        &input.catalog_name,
-                        &catalog_id,
-                    )));
-                }
-                crate::state::MetadataSource::Unregistered => {
-                    return Err(invalid_request(crate::state::metadata_catalog_not_found(
-                        &input.catalog_name,
-                    )));
-                }
+            crate::state::metadata_source(&store.data_catalogs, &input.catalog_name)
+        };
+        let catalog_id = match source {
+            crate::state::MetadataSource::GlueDataCatalog(catalog_id) => catalog_id,
+            // A catalog whose own parameters name a connector function is served by
+            // INVOKING that function: the databases it holds are the schemas that function
+            // lists, so a database it lists is one this read reports.
+            crate::state::MetadataSource::ConnectorFunction(connector) => {
+                let reader = crate::state::federated_metadata::ConnectorMetadata::new(
+                    &*self.engine,
+                    ctx,
+                    connector,
+                );
+                return match reader.database(&input.database_name).await {
+                    Ok(database) => Ok(GetDatabaseOutput {
+                        database: Some(database),
+                    }),
+                    Err(relayed) => Err(metadata_exception(relayed)),
+                };
+            }
+            crate::state::MetadataSource::ExternalMetastore(catalog_type) => {
+                return Err(metadata_exception(crate::state::metastore_unreachable(
+                    &input.catalog_name,
+                    &catalog_type,
+                )));
+            }
+            crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => {
+                return Err(metadata_exception(crate::state::foreign_glue_catalog(
+                    &input.catalog_name,
+                    &catalog_id,
+                )));
+            }
+            crate::state::MetadataSource::Unregistered => {
+                return Err(invalid_request(crate::state::metadata_catalog_not_found(
+                    &input.catalog_name,
+                )));
             }
         };
 

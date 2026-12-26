@@ -492,6 +492,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (answer, retained)
         };
 
+        // The interfaces the members' nodes held in the account's VPC are given
+        // back with them, and the retained primary keeps its own: the pass
+        // reconciles that inventory with the cache nodes this store holds now
+        // (`crate::state::ec2_cache_node_interfaces`), before the socket below, so
+        // the retained primary's plane records the address its node holds there.
+        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // The retained primary's own socket, opened once the store is released:
         // it holds what the group held, and the address it answers on is
         // published on its record, so `DescribeCacheClusters` reports an endpoint
@@ -500,11 +506,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::serve_cache_cluster_holding(&*self.engine, &state, &member, keyspace)
                 .await;
         }
-        // The interfaces the members' nodes held in the account's VPC are given
-        // back with them, and the retained primary keeps its own: the pass
-        // reconciles that inventory with the cache nodes this store holds now
-        // (`crate::state::ec2_cache_node_interfaces`).
-        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
 
         Ok(DeleteReplicationGroupOutput {
             replication_group: Some(answer),

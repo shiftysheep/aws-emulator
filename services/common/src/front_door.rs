@@ -102,6 +102,16 @@
 //! verification layer — and answers it the same way, served ahead of dispatch through
 //! [`UnauthorizedTarget`].
 //!
+//! Beside those stands which action is being authorized at all: that layer derives it from the
+//! request line, and a request it cannot place on a route the endpoint binds names no action,
+//! so it is refused there with HTTP [`UNAUTHORIZABLE_REQUEST_STATUS`], the wire code
+//! [`UNAUTHORIZABLE_REQUEST_CODE`] and the fixed sentence [`UNAUTHORIZABLE_REQUEST_MESSAGE`]
+//! ([`unauthorizable_request_response`]), served ahead of dispatch through
+//! [`UnauthorizableRequest`] — the resource the path addresses is never resolved, because
+//! nothing says which action would act on it. WHERE that stage falls among the others is each
+//! endpoint's own fact, so the service that serves this decides which of its stages reads the
+//! request first.
+//!
 //! # The stage ahead of both: how LARGE the request is
 //!
 //! Before a front door reads who is calling or what the call says, it decides whether the
@@ -199,6 +209,84 @@ pub fn unauthorized_response() -> RtResponse {
     headers.insert("content-type", JSON_CONTENT_TYPE);
     headers.insert("x-amzn-errortype", UNAUTHORIZED_CODE);
     response
+}
+
+/// The HTTP status a REST front door refuses a request it cannot place on an operation to
+/// authorize with: the CALL was not authorized, rather than a caller the layer could not
+/// verify (401), a resource that does not exist (404) or something this emulator has yet to
+/// implement (501).
+pub const UNAUTHORIZABLE_REQUEST_STATUS: u16 = 403;
+
+/// The wire error code that refusal names, in `x-amzn-errortype` — the header `restJson1`
+/// resolves an error shape from. It is the class the authorization layer reached, which the
+/// models of the services behind one usually also declare at this status, so a client reads
+/// the same class whichever of the two answered.
+pub const UNAUTHORIZABLE_REQUEST_CODE: &str = "AccessDeniedException";
+
+/// The one sentence that refusal states, for every request it refuses.
+///
+/// Wholly fixed text: it names neither the method, the path nor any operation, because the
+/// layer got as far as looking for an action to authorize and no further — so nothing of the
+/// request is echoed back into it.
+pub const UNAUTHORIZABLE_REQUEST_MESSAGE: &str =
+    "Unable to determine service/operation name to be authorized";
+
+/// The front door's refusal of a request it cannot place on an operation to authorize: the
+/// status, the wire error code in the header a client resolves an error from, and a body
+/// carrying the one fixed sentence under the layer's own lowercase member — and nothing else.
+///
+/// Built here rather than through the framework's refusal renderer for the reason
+/// [`unauthorized_response`] is: that renderer answers the protocol's own status in the
+/// service's modelled envelope, and this refusal is neither.
+#[must_use]
+pub fn unauthorizable_request_response() -> RtResponse {
+    let body = ::serde_json::json!({ UNAUTHORIZED_MESSAGE_MEMBER: UNAUTHORIZABLE_REQUEST_MESSAGE });
+    let status = StatusCode::try_from(UNAUTHORIZABLE_REQUEST_STATUS)
+        .expect("the refusal's status is a constant");
+    let mut response = RtResponse::new(status, SdkBody::from(body.to_string()));
+    let headers = response.headers_mut();
+    headers.insert("content-type", JSON_CONTENT_TYPE);
+    headers.insert("x-amzn-errortype", UNAUTHORIZABLE_REQUEST_CODE);
+    response
+}
+
+/// The front door's refusal of a request it cannot place on an operation to authorize, as the
+/// one [`ErasedOperation`] a service hands back from
+/// [`smithy_server_runtime::Service::override_operation`] for such a request.
+///
+/// A REST front door derives the action it authorizes from the request line — the method and
+/// the path, matched against the routes the endpoint publishes — before anything behind it
+/// reads the call. A request it cannot place on one of them names no action, so there is
+/// nothing to authorize and the layer refuses it as the authorization failure it is
+/// ([`unauthorizable_request_response`]), whatever resource the path addresses and whatever
+/// state that resource is in.
+///
+/// WHICH requests those are is each endpoint's own fact — the routes its frontend binds need
+/// not be the ones its model publishes — so a service reads its own request line and serves
+/// this for the ones its door cannot place.
+///
+/// Stateless: its answer is computed from nothing at all, and nothing it is handed is read or
+/// written — a refused request reaches no handler, so it mints nothing and leaves every store
+/// as it was.
+#[derive(Debug, Clone, Copy)]
+pub struct UnauthorizableRequest;
+
+impl ErasedOperation for UnauthorizableRequest {
+    fn run<'r>(
+        &'r self,
+        _svc: &'r dyn Service,
+        _req: &'r RtRequest,
+        _ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        crate::served_future::answered(unauthorizable_request_response())
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // `None` is "defer to the modelled operation the routing key names", so a request
+        // this stage passes is signed exactly as that operation's model declares it, and the
+        // authentication layer still refuses a caller it cannot verify ahead of this stage.
+        None
+    }
 }
 
 /// The HTTP status a REST front door refuses a request whose body is longer than the

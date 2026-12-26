@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RevokeUserSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RevokeUserSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! One of the signed-in user's OWN sessions, ended: the `AccessToken` the sign-in issued
+//! is what names the user, resolved through
+//! [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::signed_in_user`],
+//! and the `SessionId` names a session of that same user
+//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::revoke_user_session`],
+//! the one reading both revocations of this API share), so ending a TOKEN session revokes
+//! every token of the sign-in that opened it and ending an SSO session removes the browser
+//! session.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RevokeUserSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "You can't revoke the session that the calling access token belongs to" (this operation
+//! in this service's model): the session the presented token belongs to is refused with
+//! `ForbiddenException` ([`crate::state::CURRENT_SESSION_NOT_REVOCABLE_MESSAGE`]) — a
+//! "sign out my other devices" call ends the others and leaves the caller signed in — while
+//! an id that resolves to no active session of this user, another user's included, reports
+//! the session that cannot be found ([`crate::state::SESSION_NOT_FOUND_MESSAGE`]).
+//!
+//! These sessions are what SERVER-SIDE session tracking holds, so a pool that does not
+//! track them revokes nothing and is refused with the `OperationNotEnabledException` that
+//! reports the missing configuration
+//! ([`crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE`]), exactly as its listing is.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +187,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RevokeUserSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RevokeUserSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RevokeUserSession"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        // A token's lifetime, and a session's, are read against the clock, so a session
+        // the clock has already ended is one this call cannot revoke.
+        let now = ::std::time::SystemTime::now();
+
+        let mut guard = state.lock();
+        let (pool, user) = guard
+            .signed_in_user(&input.access_token, now)
+            .map_err(token_rejected)?;
+        // Server-side session tracking is what the pool holds these sessions under, so a
+        // pool with it off has no session to revoke — whatever tokens its users hold.
+        if !pool.tracks_user_sessions() {
+            return Err(session_tracking_not_enabled());
+        }
+        // The user is identified by its immutable id, so only that user's own sessions
+        // answer this call.
+        let user_pool_id = pool.id.clone();
+        let sub = user.sub.clone();
+
+        // The session the CALLING token belongs to is the one this operation cannot end,
+        // whichever generation of that session's tokens was presented: that refusal is a
+        // different answer from a session that cannot be found, so it is given first.
+        if guard.session_id_of_token(&input.access_token).as_deref()
+            == Some(input.session_id.as_str())
+        {
+            return Err(current_session_not_revocable());
+        }
+
+        if !guard.revoke_user_session(&user_pool_id, &sub, &input.session_id, now) {
+            return Err(session_not_found());
+        }
+
+        // The sessions linked to the one this call ended, interpreted over the links the
+        // stored state holds: a token session records no SSO session it came through —
+        // which is why a listing reports no `OriginSessionId` for one — so nothing is
+        // linked to it and `LINKED` reaches exactly what `NONE` reaches.
+        let _ = &input.revoke_associated_sessions;
+
+        // The revocation is the whole answer: the response models no member.
+        Ok(RevokeUserSessionOutput {})
     }
+}
+
+/// This operation's answer to an `AccessToken` that names no signed-in user.
+///
+/// The rejection the shared token resolution hands back decides which modelled error THIS
+/// operation raises, and carries the sentence it is worded with
+/// ([`crate::state::TokenRejection`], which states both once so that no two operations
+/// report the same state differently) — the same mapping its own listing applies
+/// (`crate::ops::list_user_sessions`), since both resolve the caller from one token.
+fn token_rejected(rejection: crate::state::TokenRejection) -> RevokeUserSessionError {
+    let message = rejection.message();
+    match rejection {
+        // The caller named neither the pool nor the app client — the token did — so these
+        // refusals name the one that is gone.
+        crate::state::TokenRejection::PoolGone(_)
+        | crate::state::TokenRejection::ClientGone(_) => {
+            RevokeUserSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::UserGone => {
+            RevokeUserSessionErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::UserNotConfirmed => {
+            RevokeUserSessionErrorModeled::UserNotConfirmedException(UserNotConfirmedException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::PasswordResetRequired => {
+            RevokeUserSessionErrorModeled::PasswordResetRequiredException(
+                PasswordResetRequiredException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        }
+        _ => RevokeUserSessionErrorModeled::NotAuthorizedException(NotAuthorizedException {
+            message: Some(message),
+        })
+        .into(),
+    }
+}
+
+/// This operation's `OperationNotEnabledException` for a pool that does not track its
+/// users' sessions ([`crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE`]).
+fn session_tracking_not_enabled() -> RevokeUserSessionError {
+    RevokeUserSessionErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `ForbiddenException` for the session the calling access token belongs
+/// to ([`crate::state::CURRENT_SESSION_NOT_REVOCABLE_MESSAGE`]).
+fn current_session_not_revocable() -> RevokeUserSessionError {
+    RevokeUserSessionErrorModeled::ForbiddenException(ForbiddenException {
+        message: Some(crate::state::CURRENT_SESSION_NOT_REVOCABLE_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `ResourceNotFoundException` for a `SessionId` that names no active
+/// session of the signed-in user ([`crate::state::SESSION_NOT_FOUND_MESSAGE`]).
+fn session_not_found() -> RevokeUserSessionError {
+    RevokeUserSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::SESSION_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> RevokeUserSessionError {
+    RevokeUserSessionErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }

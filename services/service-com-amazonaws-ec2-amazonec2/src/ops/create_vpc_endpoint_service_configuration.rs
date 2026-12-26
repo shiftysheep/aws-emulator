@@ -275,16 +275,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The Regions from which service consumers can access the service"
         // (`SupportedRegions`): a value that names no Region of the Region catalog names no
         // consumers either, so it is refused rather than stored as a Region nothing is in.
-        let supported_regions =
+        let requested_regions =
             state::deduplicate_ids(input.supported_regions.as_deref().unwrap_or_default());
-        if supported_regions.len() > state::MAX_RESOURCE_IDS {
+        if requested_regions.len() > state::MAX_RESOURCE_IDS {
             return Err(state::invalid_parameter_value(format!(
                 "supportedRegion carries {supplied} Regions, above the maximum of {maximum}",
-                supplied = supported_regions.len(),
+                supplied = requested_regions.len(),
                 maximum = state::MAX_RESOURCE_IDS,
             )));
         }
-        if let Some(unknown) = supported_regions
+        if let Some(unknown) = requested_regions
             .iter()
             .find(|region| !state::is_catalog_region(region))
         {
@@ -350,6 +350,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let services = state::require_service_state(&*self.engine)?;
         let region = state::request_region(ctx.parts());
         let mut store = services.lock();
+
+        // The Regions the service is OFFERED from: the Region it is hosted in, which is where
+        // its load balancers are and where an endpoint to it is reached, plus every further
+        // Region the request named consumers may reach it from. A service is always offered
+        // from its host Region — "the Regions from which service consumers can access the
+        // service" includes the one hosting it, and that Region cannot be taken away either
+        // (`crate::ops::modify_vpc_endpoint_service_configuration`) — so it is seeded here
+        // rather than left to the request, which never has to name it.
+        let mut supported_regions = vec![region.clone()];
+        supported_regions.extend(
+            requested_regions
+                .iter()
+                .filter(|named| **named != region)
+                .cloned(),
+        );
 
         // "Unique, case-sensitive identifier that you provide to ensure the idempotency of
         // the request": a repeat of a request this store already served answers with the

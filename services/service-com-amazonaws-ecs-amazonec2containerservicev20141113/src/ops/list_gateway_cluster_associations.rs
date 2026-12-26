@@ -4,10 +4,10 @@
 //! Implemented: the associations this service's state holds are reported, filtered as the
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
-//! gateway holding no associations. A `status` filter names the SET of statuses to report: an
-//! entry outside `GatewayClusterAssociationStatus` names no status to report and puts nothing
-//! in that set, so it is served beside entries that do name one and refused only when the
-//! filter names no reportable status at all.
+//! gateway holding no associations. A `status` filter names the SET of statuses to report, and
+//! EVERY entry of it is held to `GatewayClusterAssociationStatus`: an entry outside that enum
+//! names no status an association is ever in, so the filter is refused rather than served as
+//! one this listing filtered by, wherever in the filter that entry sits.
 //!
 //! ## Shape of an operation
 //!
@@ -168,17 +168,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "The association status to filter the results by": a FILTER names the SET of statuses
-        // to report, so how MANY entries name them does not matter, neither does a status named
-        // twice, and neither does an entry naming no status an association is ever in — such an
-        // entry puts nothing in the set, and the listing reports what the rest of the set names
-        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`] leaves the member to this
-        // reading). What this listing REFUSES is a filter that names no reportable status at
-        // all, which selects nothing it could report and is the client action this surface
-        // answers with its own sentence
-        // ([`crate::state::association_status_filter_violation`]).
+        // to report, so how MANY entries name them does not matter and neither does a status named
+        // twice — a filter naming only statuses no association is in selects nothing and is served
+        // as the empty listing it is. What EVERY value it carries has to be is one of the statuses
+        // the association's own enum publishes: a value outside it names no status an association
+        // is ever in, so the listing could never filter by it, and this surface answers that as
+        // the client action it is, naming the first such value
+        // ([`crate::state::gateway_status_filter_violation`], the one reading every listing of
+        // this surface holds its own filter to).
         let filtered_statuses = input.status.as_deref();
         if let Some(value) = filtered_statuses.and_then(|statuses| {
-            crate::state::association_status_filter_violation(
+            crate::state::gateway_status_filter_violation(
                 statuses,
                 GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
             )

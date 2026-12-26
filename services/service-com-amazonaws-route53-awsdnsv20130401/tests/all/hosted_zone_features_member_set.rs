@@ -14,7 +14,7 @@
 //!   private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`), the same Change
 //!   History status, and one entry per guardrail that applies to it — all but the one that
 //!   "applies only to public hosted zones" (`ChangeGuardrail$Name`);
-//! * no single-zone projection carries `FailureReasons`, because no features change this
+//! * no projection carries `FailureReasons`, because no features change this
 //!   store accepts fails, nor `AcceleratedRecoveryStatus` for a PRIVATE zone, which the
 //!   feature cannot be configured on, nor the member its kind of zone has no feature for.
 //!
@@ -25,13 +25,14 @@
 //! The rows span what the rule generalises over: public and private zones, one to three
 //! labels, with and without a comment, with and without a trailing dot, and the VPC Region
 //! a private zone names; the readers span every single-zone projection of a `HostedZone`,
-//! with the account-wide listing beside them as the contrast.
+//! with the account-wide listing beside them — one shape, so a row carries the member set
+//! of its own kind of zone too.
 
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::hosted_zone_features::poll_until_status;
 use crate::hosted_zone_features_envelope::{
-    features_blocks, features_of, update_comment, update_features,
+    features_of, hosted_zone_blocks, update_comment, update_features,
 };
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::resource_tags::element_text;
@@ -126,7 +127,7 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
     for member in MEMBERS_NO_READER_CARRIES {
         assert!(
             !container.contains(&format!("<{member}>")),
-            "case {case:?}: no single-zone projection reports {member}, got {container:?}"
+            "case {case:?}: no projection reports {member}, got {container:?}"
         );
     }
     for member in MEMBERS_EVERY_ZONE_CARRIES {
@@ -195,30 +196,38 @@ async fn every_single_zone_projection_carries_the_member_set_of_its_kind_of_zone
         }
     }
 
-    // The CONTRAST: the account-wide listing reports the public-DNS fallback posture for
-    // every zone of the account, public ones included — a summary row reports the posture a
-    // zone's state holds rather than the features of its kind.
+    // And the account-wide listing is no second projection: `HostedZone` is one shape, so a
+    // row carries the member set of its own kind of zone, exactly as that zone's read does.
+    // Each row's kind is read off the row itself, so the assertion does not depend on the
+    // order the listing serves the account in.
     let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
     assert_eq!(
         listed.status, 200,
         "the account-wide listing: expected 200, got {} with body {}",
         listed.status, listed.body
     );
-    let containers = features_blocks(&listed.body);
+    let projected = hosted_zone_blocks(&listed.body);
     assert_eq!(
-        containers.len(),
+        projected.len(),
         rows.len(),
-        "the account-wide listing: expected one container per zone of the account ({}), got \
-         {}; body {}",
+        "the account-wide listing: expected one row per zone of the account ({}), got {}; \
+         body {}",
         rows.len(),
-        containers.len(),
+        projected.len(),
         listed.body
     );
-    for container in containers {
-        assert!(
-            container.contains("<PublicDNSFallbackStatus>"),
-            "the account-wide listing: every row reports the zone's fallback posture, got \
-             {container:?}"
+    for block in projected {
+        let name = element_text(block, "Name").unwrap_or_else(|| {
+            panic!("the account-wide listing: every row carries its Name; row {block:?}")
+        });
+        let private = element_text(block, "PrivateZone").as_deref() == Some("true");
+        let container = element_text(block, "Features").unwrap_or_else(|| {
+            panic!("the account-wide listing: every row carries its Features; row {block:?}")
+        });
+        assert_member_set(
+            &format!("{name} projected by ListHostedZones"),
+            &container,
+            private,
         );
     }
 }

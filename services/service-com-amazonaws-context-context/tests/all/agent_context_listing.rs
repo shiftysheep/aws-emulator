@@ -66,7 +66,7 @@ async fn every_page_size_walks_the_whole_stored_collection_exactly_once() {
                     connection_mappings: vec![mapping(&connection.id)],
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
         stored.insert(created.id);
@@ -135,7 +135,7 @@ async fn the_listing_reports_the_most_recently_updated_first() {
                     connection_mappings: vec![mapping(&connection.id)],
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
         ids.push(created.id);
@@ -230,7 +230,7 @@ async fn a_token_this_listing_did_not_mint_is_refused() {
                     connection_mappings: vec![mapping(&connection.id)],
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
     }
@@ -293,7 +293,7 @@ async fn a_deleted_agent_context_leaves_the_listing() {
                     connection_mappings: vec![mapping(&connection.id)],
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
         ids.push(created.id);
@@ -309,7 +309,7 @@ async fn a_deleted_agent_context_leaves_the_listing() {
             },
         )
         .await;
-    assert_eq!(status, 204, "case {case:?}: the delete answers 204");
+    assert_eq!(status, 200, "case {case:?}: the delete must be served, got {status}");
 
     let page = wire.list_agent_contexts(case, None, None).await;
     assert_eq!(

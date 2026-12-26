@@ -377,7 +377,12 @@ fn reported_datastore_attributes(reported: &Value) -> BTreeMap<String, String> {
         );
     }
     // A CloudFormation attribute is text and a timestamp is a value on the wire, so each
-    // instant is rendered the one way this crate renders a reported one ([`instant_text`]).
+    // instant is read the one way this crate reads a reported one ([`instant_text`]) and
+    // published at the width that service publishes it at
+    // ([`millisecond_instant_text`]): AWS HealthImaging publishes a data store's `createdAt`
+    // and `updatedAt` at millisecond precision, and an attribute states the same instant as
+    // the member it was read from, so a client that compares the value the stack published
+    // with the one its own `GetDatastore` answers reads one instant spelled one way.
     for (attribute, member) in [
         (HEALTH_IMAGING_CREATED_AT_ATTRIBUTE, CREATED_AT_MEMBER),
         (HEALTH_IMAGING_UPDATED_AT_ATTRIBUTE, UPDATED_AT_MEMBER),
@@ -386,7 +391,7 @@ fn reported_datastore_attributes(reported: &Value) -> BTreeMap<String, String> {
             attribute.to_string(),
             reported
                 .get(member)
-                .and_then(instant_text)
+                .and_then(millisecond_instant_text)
                 .unwrap_or_default(),
         );
     }

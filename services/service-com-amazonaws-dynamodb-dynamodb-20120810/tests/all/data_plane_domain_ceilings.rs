@@ -1379,9 +1379,9 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
 
     // Smithy models `BatchWriteItemInput$RequestItems` with `@length{min:1,max:25}` over
     // the write requests it carries (`smithy_query(query="operation",
-    // operation="BatchWriteItem")`), and a list outside that bound — at either end — is
-    // stated at the map member, by the lowerCamel path the request validator builds, carrying
-    // the value shape's whole set. The rows are both ends of it. A
+    // operation="BatchWriteItem")`), and a list outside that bound — at EITHER end — is stated
+    // at the map member, by the lowerCamel path the request validator builds, carrying the
+    // value shape's whole set. The rows are both ends of it. A
     // map with no entry at all is not among them: this operation requires the parameter of
     // its own accord and words that absence itself
     // (`tests/all/batch_write_table_key_forms.rs` pins the sentence).

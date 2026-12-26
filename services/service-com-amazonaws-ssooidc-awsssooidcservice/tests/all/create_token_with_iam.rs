@@ -75,6 +75,36 @@ fn granted_scopes(case: &str, body: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// The IAM Identity Center instance the identity fixtures below belong to: the instance
+/// whose identity store holds the users a token can be bound to and whose applications
+/// such a token is minted for.
+const INSTANCE_ID: &str = "ssoins-1234567890abcdef";
+
+/// The ARN of an application of [`INSTANCE_ID`] — what `clientId` names for a token the
+/// JWT-bearer grant minted, and so what [`ssooidc::state::IssuedToken::client_id`] carries
+/// for one.
+fn application_arn(application_id: &str) -> String {
+    format!(
+        "arn:aws:sso::{}:application/{INSTANCE_ID}/{application_id}",
+        engine::emulator_account_id()
+    )
+}
+
+/// The Identity Center identity a token minted from a user's own authentication is bound
+/// to: the instance, its identity store, the `UserId` of the user, and the trusted token
+/// issuer that acted for them. `user_id` is what varies between the cases below.
+fn bound_identity(user_id: &str) -> ssooidc::state::BoundIdentity {
+    ssooidc::state::BoundIdentity {
+        instance_arn: format!("arn:aws:sso:::instance/{INSTANCE_ID}"),
+        identity_store_id: "d-1234567890".to_string(),
+        user_id: user_id.to_string(),
+        trusted_token_issuer_arn: format!(
+            "arn:aws:sso::{}:trustedTokenIssuer/{INSTANCE_ID}/tti-{user_id}",
+            engine::emulator_account_id()
+        ),
+    }
+}
+
 /// RULE: the token-exchange grant mints a NEW persisted token for the client named by
 /// `clientId` out of the access token presented as `subjectToken` — carrying the subject
 /// token's scopes, or the narrower set the request asked for — echoes the token type the
@@ -362,10 +392,10 @@ async fn the_refresh_grant_rotates_a_persisted_refresh_token() {
 
 /// RULE: a grant request this operation cannot resolve to something the service issued or
 /// configured is refused with the modeled error for WHY it cannot: a grant type outside
-/// the four this API serves authenticates no client of this endpoint and is
-/// `InvalidClientException` (HTTP 401), a member the
-/// grant needs that is missing or carries an unsupported value is
-/// `InvalidRequestException`, and a grant that resolves to nothing — an unknown client, an
+/// the four this API serves names no grant flow of the endpoint at all, so the REQUEST is
+/// malformed and is `InvalidRequestException` (HTTP 400), as is a member the
+/// grant needs that is missing or carries an unsupported value, and a grant that resolves
+/// to nothing — an unknown client, an
 /// unknown token, a code or assertion this service never issued, or a token issued to
 /// another client — is `InvalidGrantException`. The table varies the grant type, which
 /// member is wrong, and whether the client and the presented value are known.
@@ -384,28 +414,28 @@ async fn an_unresolvable_grant_is_refused_with_the_error_for_why() {
 
     let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
         // The grant type is settled before anything else, so a request naming a
-        // grant this API does not serve is refused as an unauthenticated client
+        // grant this API does not serve is refused as the malformed request it is
         // whether or not the client it names is known.
         (
             "the device-code grant, which this API does not serve",
             json!({"clientId": "unknown", "grantType": GRANT_TYPE_DEVICE_CODE, "deviceCode": "x"}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "a grant type no OAuth profile of this service defines",
             json!({"clientId": holder.client_id, "grantType": "client_credentials"}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "an empty grant type",
             json!({"clientId": holder.client_id, "grantType": ""}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "a client this service has no OAuth grant configured for",
@@ -792,21 +822,8 @@ async fn the_registration_reclaim_keeps_a_token_minted_for_an_application() {
     // identity-store user whose assertion it spent. The exchange's own path needs an
     // assertion signed by a trusted token issuer outside this suite's one service, so the
     // record is written through the writer that exchange calls.
-    let instance_arn = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
-    let application_arn = format!(
-        "arn:aws:sso::{}:application/ssoins-1234567890abcdef/apl-1234567890abcdef",
-        engine::emulator_account_id()
-    );
-    let bound_to = ssooidc::state::BoundIdentity {
-        instance_arn: instance_arn.to_string(),
-        identity_store_id: "d-1234567890".to_string(),
-        user_id: "f81d4fae-7dec-11d0-a765-00a0c91e6bf6".to_string(),
-        trusted_token_issuer_arn: format!(
-            "arn:aws:sso::{}:trustedTokenIssuer/ssoins-1234567890abcdef\
-             /tti-f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
-            engine::emulator_account_id()
-        ),
-    };
+    let application_arn = application_arn("apl-1234567890abcdef");
+    let bound_to = bound_identity("f81d4fae-7dec-11d0-a765-00a0c91e6bf6");
     let identity_bound = emulator
         .state()
         .lock()
@@ -881,5 +898,239 @@ async fn the_registration_reclaim_keeps_a_token_minted_for_an_application() {
         Some(&bound_to),
         "the kept record must carry the identity the exchange answered, got {:?}",
         token.identity
+    );
+}
+
+/// Mint an identity-bound access token for `application`, bound to `identity`, through the
+/// writer the JWT-bearer grant of this operation mints one with — that grant's own path
+/// needs an assertion signed by a trusted token issuer outside this suite's one service.
+/// Answers the access token and the sign-in session it belongs to.
+fn identity_bound_token(
+    emulator: &Emulator,
+    application: &str,
+    identity: &ssooidc::state::BoundIdentity,
+) -> (String, String) {
+    let state = emulator.state();
+    let mut store = state.lock();
+    let token = store.issue_identity_bound_token(
+        application,
+        REGION,
+        vec!["openid".to_string(), "sso:account:access".to_string()],
+        identity.clone(),
+        std::time::SystemTime::now(),
+    );
+    (token.access_token, token.sign_in_session)
+}
+
+/// The sign-in session the persisted access token `access_token` belongs to.
+fn sign_in_session(emulator: &Emulator, access_token: &str) -> String {
+    let state = emulator.state();
+    let store = state.lock();
+    store
+        .access_tokens
+        .get(access_token)
+        .unwrap_or_else(|| panic!("the token presented as a subject is on record"))
+        .sign_in_session
+        .clone()
+}
+
+/// Assert the token `response` minted belongs to the sign-in session `session` and is
+/// bound to `identity` — to no identity at all when there is none — and that it states
+/// exactly what being bound to one means: the signed `idToken` naming that user and the
+/// application it was minted for, and the trusted context assertion the response and that
+/// token both carry.
+fn assert_minted_identity(
+    case: &str,
+    emulator: &Emulator,
+    response: &Value,
+    requester_id: &str,
+    identity: Option<&ssooidc::state::BoundIdentity>,
+    session: &str,
+) {
+    let access_token = text(response, "accessToken");
+    let state = emulator.state();
+    let store = state.lock();
+    let stored = store
+        .access_tokens
+        .get(&access_token)
+        .unwrap_or_else(|| panic!("case {case:?}: the minted token must be persisted"));
+    assert_eq!(
+        stored.identity.as_ref(),
+        identity,
+        "case {case:?}: expected the stored token to be bound to {identity:?}, got {:?}",
+        stored.identity
+    );
+    assert_eq!(
+        stored.sign_in_session, session,
+        "case {case:?}: expected the minted token to belong to the sign-in session the \
+         grant being spent belongs to, got {stored:?}"
+    );
+
+    let Some(identity) = identity else {
+        assert!(
+            response["idToken"].is_null(),
+            "case {case:?}: a token bound to no identity identifies no user, so it states \
+             no idToken, got {response}"
+        );
+        assert!(
+            response["awsAdditionalDetails"].is_null(),
+            "case {case:?}: a token bound to no identity states no identity context, got \
+             {response}"
+        );
+        assert!(
+            stored.identity_context.is_none(),
+            "case {case:?}: a token bound to no identity carries no trusted context \
+             assertion, got {stored:?}"
+        );
+        return;
+    };
+
+    let id_token = text(response, "idToken");
+    let identity_context = response["awsAdditionalDetails"]["identityContext"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected an awsAdditionalDetails.identityContext in {response}")
+        });
+    assert_eq!(
+        stored.identity_context.as_deref(),
+        Some(identity_context),
+        "case {case:?}: the stored token must carry the trusted context assertion the \
+         response states, got {stored:?}"
+    );
+    let claims = service_common::jwt::read(&id_token)
+        .unwrap_or_else(|defect| panic!("case {case:?}: the idToken must be a JWT, got {defect:?}"));
+    // `sub` "identifies the principal that is the subject of the JWT" (RFC 7519 §4.1.2):
+    // the Identity Store user the token is bound to.
+    for (claim, expected) in [
+        ("sub", identity.user_id.as_str()),
+        (service_common::jwt::AUDIENCE_CLAIM, requester_id),
+        (ssooidc::state::IDENTITY_CONTEXT_CLAIM, identity_context),
+    ] {
+        assert_eq!(
+            claims.claim_str(claim),
+            Some(expected),
+            "case {case:?}: expected the idToken claim {claim:?} to be {expected:?}, got {:?}",
+            claims.claim_str(claim)
+        );
+    }
+}
+
+/// RULE: a grant that is itself a token of a sign-in session already on record
+/// authenticates nobody, so the token it mints is bound to the SAME Identity Center
+/// identity the grant being spent is bound to, and the response states that identity —
+/// the `idToken` that "identifies the user associated with the issued access token", and
+/// the `awsAdditionalDetails.identityContext` that token's `sts:identity_context` claim
+/// carries — exactly when there is an identity to state.
+///
+/// The rows span what the rule generalises over: whether the subject token is bound to an
+/// identity and to WHICH user of the identity store, and which token type the requester
+/// asked to receive. The refresh token one row hands back is then rotated, which is the
+/// same rule read against the other grant that spends a token of a session on record.
+#[tokio::test]
+async fn an_exchange_mints_a_token_bound_to_the_subject_tokens_identity() {
+    let emulator = Emulator::new();
+    let (requester_id, _) = emulator
+        .registered_client(json!({"clientName": "requesting-app"}))
+        .await;
+
+    // Two identity-bound subject tokens, each of a different user's own sign-in session…
+    let alice = bound_identity("f81d4fae-7dec-11d0-a765-00a0c91e6bf6");
+    let bob = bound_identity("a3bb189e-8bf9-3888-9912-ace4e6543002");
+    let (alice_token, alice_session) =
+        identity_bound_token(&emulator, &application_arn("apl-000000000000a1ce"), &alice);
+    let (bob_token, bob_session) =
+        identity_bound_token(&emulator, &application_arn("apl-000000000000b0b1"), &bob);
+    // …and a client-only one: the device flow's token, which no user of an identity store
+    // is recorded behind.
+    let client_only = holder(
+        &emulator,
+        json!({"clientName": "client-only-app", "scopes": ["openid", "sso:account:access"]}),
+    )
+    .await;
+    let client_only_session = sign_in_session(&emulator, &client_only.access_token);
+
+    // `(the case, the subjectToken, the session it belongs to, the identity it is bound
+    //  to, the token type the requester asks to receive)`.
+    let rows: Vec<(
+        &str,
+        &str,
+        &str,
+        Option<&ssooidc::state::BoundIdentity>,
+        &str,
+    )> = vec![
+        (
+            "an identity-bound subject token, exchanged for an access token",
+            alice_token.as_str(),
+            alice_session.as_str(),
+            Some(&alice),
+            TOKEN_TYPE_URI_ACCESS_TOKEN,
+        ),
+        (
+            "another user's identity-bound subject token, exchanged for a refresh token",
+            bob_token.as_str(),
+            bob_session.as_str(),
+            Some(&bob),
+            TOKEN_TYPE_URI_REFRESH_TOKEN,
+        ),
+        (
+            "a client-only subject token",
+            client_only.access_token.as_str(),
+            client_only_session.as_str(),
+            None,
+            TOKEN_TYPE_URI_ACCESS_TOKEN,
+        ),
+    ];
+
+    let mut rotatable: Option<String> = None;
+    for (case, subject_token, session, identity, requested_token_type) in rows {
+        let body = json!({
+            "clientId": requester_id,
+            "grantType": GRANT_TYPE_TOKEN_EXCHANGE,
+            "subjectToken": subject_token,
+            "subjectTokenType": TOKEN_TYPE_URI_ACCESS_TOKEN,
+            "requestedTokenType": requested_token_type,
+        });
+        let (status, response) = create_token_with_iam(&emulator, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {response}"
+        );
+        assert_minted_identity(
+            case,
+            &emulator,
+            &response,
+            &requester_id,
+            identity,
+            session,
+        );
+        if identity.is_some() && requested_token_type == TOKEN_TYPE_URI_REFRESH_TOKEN {
+            rotatable = Some(text(&response, "refreshToken"));
+        }
+    }
+
+    // The OTHER grant that spends a token of a session already on record: rotating the
+    // refresh token the exchange handed out mints a token of the same session, bound to
+    // the same user, and states that user again.
+    let refresh_token = rotatable.expect("one row asked to receive a refresh token");
+    let (status, response) = create_token_with_iam(
+        &emulator,
+        &json!({
+            "clientId": requester_id,
+            "grantType": GRANT_TYPE_REFRESH_TOKEN,
+            "refreshToken": refresh_token,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the rotation of an identity-bound grant answered {status} with {response}"
+    );
+    assert_minted_identity(
+        "the rotation of a refresh token the exchange of an identity-bound token minted",
+        &emulator,
+        &response,
+        &requester_id,
+        Some(&bob),
+        &bob_session,
     );
 }

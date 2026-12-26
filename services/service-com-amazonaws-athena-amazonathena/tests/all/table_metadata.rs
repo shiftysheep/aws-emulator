@@ -22,8 +22,9 @@
 //! `MaxResults` with the returned `NextToken` pages the catalog's own name order without
 //! dropping or repeating a name. A data catalog a client REGISTERS decides where its own
 //! metadata comes from: a `GLUE` catalog naming this account's catalog id reads the same
-//! tables, and one served by an external metastore or a connector function answers the
-//! metastore's error.
+//! tables, one served by an external metastore answers the metastore's error, and one served
+//! by a connector function answers what invoking that function answered (the reads against a
+//! connector that answers are `tests/all/federated_catalog_metadata.rs`).
 //!
 //! Every table here is created over GLUE's real wire (`AWSGlue.CreateTable`) against the
 //! same shared engine both services are mounted on, exactly as a client creates one, and
@@ -980,7 +981,12 @@ async fn a_registered_catalog_reads_the_catalog_its_parameters_name() {
                 "Parameters": { "function": "arn:aws:lambda:us-east-1:000000000000:function:connector" }
             }),
             None,
-            "lambda_connector",
+            // The metadata of such a catalog is served by INVOKING the function its own
+            // parameters name, so a read of it that reaches no connector reports what that
+            // invocation answered, naming the function it was made to — never a refusal of
+            // the catalog itself (`tests/all/federated_catalog_metadata.rs` drives both
+            // reads against a connector that answers).
+            "LambdaFunction[arn:aws:lambda:us-east-1:000000000000:function:connector]",
         ),
     ];
 

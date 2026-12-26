@@ -8,7 +8,9 @@
 //! `{<key>=<value>, …}` over every entry submitted, joined by `", "`, in key order — however
 //! many entries that collection holds, the one holding none included. So the value half of
 //! such a clause follows the MEMBER, not the entry count: a map one entry past its maximum is
-//! echoed as fully as the empty map is.
+//! echoed as fully as the empty map is. Which MEMBERS state no value at all is
+//! [`crate::constraint_refusal_wording`]'s rule, and the CHANNEL create's own tag map is one of
+//! them — it is walked here as the contrast row, with the same maps and the same bounds.
 //!
 //! The recorded case this was derived from carries 201 two-letter keys under
 //! `AddTagsToStream` and is one row of the table below. The rows differ along what the rule
@@ -57,6 +59,12 @@ fn clause(rendered: &str, requirement: &str) -> String {
     format!("Value '{rendered}' at 'tags' failed to satisfy constraint: {requirement}")
 }
 
+/// The same clause for the member whose value this front door WITHHOLDS: the member's path and
+/// the requirement alone, with no map quoted.
+fn withheld_clause(requirement: &str) -> String {
+    format!("Value at 'tags' failed to satisfy constraint: {requirement}")
+}
+
 /// `entries` as this service's clauses render a map: `{<key>=<value>, …}` in KEY order,
 /// whatever order the request carried them in.
 fn rendered_map(entries: &[(String, String)]) -> String {
@@ -86,21 +94,26 @@ fn entries(count: usize, prefix: &str, key_length: usize, value: &str) -> Vec<(S
         .collect()
 }
 
-/// One operation carrying a `TagMap`, and a request for it that is valid APART from that map,
-/// so a refusal of it holds exactly the clause the case is about.
-fn requests(tags: &Value, resource: &str, source_stream: &str) -> Vec<(&'static str, Value)> {
+/// One operation carrying a `TagMap`, a request for it that is valid APART from that map, and
+/// whether the clause about that map states NO value — which follows the member as its own
+/// input shape declares it, so the CHANNEL create's tag map is named without the map it
+/// carried while every other one is echoed.
+fn requests(tags: &Value, resource: &str, source_stream: &str) -> Vec<(&'static str, Value, bool)> {
     vec![
         (
             "AddTagsToStream",
             json!({ "StreamName": "tag-map-bound", "Tags": tags }),
+            false,
         ),
         (
             "CreateStream",
             json!({ "StreamName": "tag-map-bound", "ShardCount": 1, "Tags": tags }),
+            false,
         ),
         (
             "TagResource",
             json!({ "ResourceARN": resource, "Tags": tags }),
+            false,
         ),
         (
             "CreateChannel",
@@ -110,13 +123,15 @@ fn requests(tags: &Value, resource: &str, source_stream: &str) -> Vec<(&'static 
                 "StreamConfigurationList": [stream_configuration(source_stream, "JSON", None)],
                 "Tags": tags,
             }),
+            true,
         ),
     ]
 }
 
-/// A map outside its modelled `@length` is refused with the WHOLE map quoted, over every
-/// operation of this service that carries one — and the entry count only decides which bound
-/// the clause names, never whether it carries a value at all.
+/// A map outside its modelled `@length` is refused at the map member's own path over every
+/// operation of this service that carries one — with the WHOLE map quoted where the member's
+/// clause states a value and with no map at all where it is withheld — and the entry count only
+/// decides which bound the clause names.
 #[tokio::test]
 async fn a_map_outside_its_length_is_quoted_whole() {
     let emulator = Emulator::new();
@@ -176,9 +191,10 @@ async fn a_map_outside_its_length_is_quoted_whole() {
     ];
 
     for (case, submitted, requirement) in rows {
-        let expected = envelope(&clause(&rendered_map(&submitted), &requirement));
+        let quoted = envelope(&clause(&rendered_map(&submitted), &requirement));
+        let withheld = envelope(&withheld_clause(&requirement));
         let tags = tag_map(&submitted);
-        for (operation, body) in requests(&tags, &resource, &source_stream) {
+        for (operation, body, states_no_value) in requests(&tags, &resource, &source_stream) {
             let case = format!("{case} on {operation}");
             let (status, response) = emulator.call(operation, &body).await;
             assert_eq!(
@@ -191,9 +207,10 @@ async fn a_map_outside_its_length_is_quoted_whole() {
                 "case {case}: expected {VALIDATION_EXCEPTION}, got {response}"
             );
             let message = error_message(&response);
+            let expected = if states_no_value { &withheld } else { &quoted };
             assert_eq!(
-                message, expected,
-                "case {case}: expected the map quoted whole as {expected:?}, got {message:?}"
+                message, *expected,
+                "case {case}: expected the clause {expected:?}, got {message:?}"
             );
         }
     }
@@ -209,7 +226,7 @@ async fn a_map_at_its_length_maximum_earns_no_clause_about_it() {
     let source_stream = stream_arn(REGION, "tag-map-source");
     let tags = tag_map(&entries(TAG_MAP_MAX, "t", 2, "v"));
 
-    for (operation, body) in requests(&tags, &resource, &source_stream) {
+    for (operation, body, _) in requests(&tags, &resource, &source_stream) {
         let case = format!("a map at the maximum on {operation}");
         let (status, response) = emulator.call(operation, &body).await;
         let message = if status == 200 {

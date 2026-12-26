@@ -39,7 +39,7 @@ use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::set_delete_terminality::{
-    assert_entity_set_absent, read_entity_set_until_deleted, ENTITY_SET_DELETION_STATUSES,
+    assert_entity_set_absent, read_entity_set_until_deleted,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE,
@@ -327,7 +327,7 @@ async fn a_list_names_every_live_trusted_entity_set_in_order() {
 /// id goes on reporting the deletion through to its terminal status — asserted
 /// over several create-delete cycles, each create differing from the last.
 #[tokio::test]
-async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion() {
+async fn a_deleted_trusted_entity_set_leaves_the_list_and_reports_its_absence() {
     let router = new_router();
     let detector = enabled_detector(&router).await;
     let mut gone: Vec<String> = Vec::new();
@@ -356,9 +356,8 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion()
         gone.push(id);
     }
 
-    // Leaving the LIST is not leaving the reader: every id a cycle deleted goes on
-    // reporting its own deletion, through to the terminal status the clock owes it.
-    // Each wait ends on that CONDITION, never on a fixed pause.
+    // Leaving the LIST is leaving the reader too: every id a cycle deleted answers the
+    // service's absence from the instant its delete was served.
     for id in &gone {
         read_entity_set_until_deleted(&router, &detector, "trustedentityset", id, "deleted cycles")
             .await;
@@ -369,18 +368,7 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion()
             None,
         )
         .await;
-        if status == 200 {
-            let reported = body["status"].as_str().unwrap_or_default();
-            assert!(
-                ENTITY_SET_DELETION_STATUSES.contains(&reported),
-                "case \"deleted cycles\": a deleted set reports its deletion, got {reported:?} \
-                 {body:?}"
-            );
-        } else {
-            // The retention is bounded, so a read stops resolving once a later delete
-            // has evicted the record — and nothing else.
-            assert_entity_set_absent("deleted cycles", status, &body, id);
-        }
+        assert_entity_set_absent("deleted cycles", status, &body, id);
     }
 }
 

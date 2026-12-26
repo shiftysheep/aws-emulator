@@ -123,9 +123,8 @@
 //!   refused after the fact. Every path must be a REFERENCE path, which identifies
 //!   one node, so the cost of an evaluation is its segment count rather than the
 //!   size of the document;
-//! * [`MAX_CHOICE_RULES`] and [`MAX_TEMPLATE_PATHS`] — how many expressions ONE
-//!   visit to a state may evaluate, and [`MAX_GLOB_CHARS`] what one `StringMatches`
-//!   may cost;
+//! * [`MAX_CHOICE_RULES`] — how many rules ONE visit to a state may evaluate, and
+//!   [`MAX_GLOB_CHARS`] what one `StringMatches` may cost;
 //! * [`MAX_INTERPRET_WORK`] — the WORK the run may do, checked at every transition
 //!   and every `Map` item and charged by the primitives that spend it — plus
 //!   [`WORK_PER_TRANSITION`] at every transition, whatever its state looked at, which
@@ -1473,12 +1472,6 @@ pub const MAX_PATH_CHARS: usize = 1_024;
 /// It is otherwise bounded only by the 1 MiB definition.
 pub const MAX_CHOICE_RULES: usize = 64;
 
-/// The most `"<name>.$"` members one payload template may carry.
-///
-/// Emulator bound, for the same reason: each one is an expression evaluated on every
-/// visit to the state, so the member count multiplies that state's work.
-pub const MAX_TEMPLATE_PATHS: usize = 64;
-
 /// The most characters a `StringMatches` pattern may carry.
 ///
 /// Emulator bound: matching a glob against a value costs the pattern's length times
@@ -1966,6 +1959,21 @@ pub struct ParkedWait {
     /// state and carry on in the branch that waited while the branches that had finished
     /// keep what they produced.
     pub frames: Vec<ParkedFrame>,
+    /// How many attempts each retrier of the state has spent, for a suspension that is a
+    /// RETRY INTERVAL rather than a `Wait` state's span — in the order the state declares
+    /// its retriers.
+    ///
+    /// "IntervalSeconds — the number of seconds before the first retry attempt": the next
+    /// attempt of a state whose work failed happens at the END of the interval its retrier
+    /// declares, so the walk stops at the state exactly as it stops at a `Wait` and the
+    /// attempt is made by the continuation the clock starts — which is what makes a
+    /// definition that polls by retrying observe the world as that interval left it. The
+    /// budget a `Retry` gives is the STATE's rather than one attempt's, so it travels with
+    /// the suspension: the continuation seeds its retrier counts from this and the retrier
+    /// that has spent its `MaxAttempts` retries nothing further.
+    ///
+    /// EMPTY for a `Wait` state's own park, which spends no retrier.
+    pub retries_taken: Vec<u64>,
 }
 
 /// The task a `Task` state scheduled and SUSPENDED at, as the walk computed it:
@@ -3299,6 +3307,72 @@ pub fn resume_wait(
     })
 }
 
+/// Walk `definition` on from the state whose RETRY INTERVAL has RUN OUT, and report what
+/// happened.
+///
+/// "IntervalSeconds — the number of seconds before the first retry attempt": the walk that
+/// reached the state made an attempt that failed and stopped there, with the interval its
+/// retrier declares still ahead ([`ParkedWait::retries_taken`]); this is the walk that makes
+/// the NEXT attempt. It enters that same state again, with the raw input it was entered
+/// with, so the state's own members are evaluated again and its work is done again — and
+/// what that work observes is the world as the interval left it, which is what lets a
+/// definition that polls by retrying ever get through.
+///
+/// `retries_taken` is the budget the state's retriers have already spent, which seeds this
+/// walk's own retry loop so `MaxAttempts` counts every attempt the execution has made at the
+/// state rather than restarting at each interval.
+///
+/// `input`, `start`, `elapsed` and `entered_at` are read exactly as [`resume_wait`] reads
+/// them. `None` when the definition declares no such state any more.
+#[allow(clippy::too_many_arguments)]
+pub fn resume_retry(
+    definition: &str,
+    input: &str,
+    start: SystemTime,
+    context: &Context,
+    from: &RedriveStep,
+    frames: &[ParkedFrame],
+    entered_at: Option<i64>,
+    retries_taken: &[u64],
+    elapsed: Duration,
+    first_event_id: i64,
+    settle: Duration,
+    tasks: &dyn Tasks,
+) -> Option<Run> {
+    let state_input: Value = serde_json::from_str(&from.state_input).ok()?;
+    // Which state of the definition the walk begins at: the retried state itself for one at
+    // the top level, and the outermost concurrent state around it for one nested inside one.
+    let begins_at = frames
+        .first()
+        .map_or(from.state_name.as_str(), |frame| frame.state_name.as_str());
+    let declares_it = serde_json::from_str::<Value>(definition)
+        .ok()?
+        .get("States")?
+        .get(begins_at)
+        .is_some();
+    declares_it.then(|| {
+        interpret(
+            definition,
+            input,
+            start,
+            context,
+            Entry::AfterRetry(
+                frames.to_vec(),
+                from.state_name.clone(),
+                state_input,
+                entered_at,
+                retries_taken.to_vec(),
+            ),
+            elapsed,
+            first_event_id,
+            settle,
+            true,
+            tasks,
+        )
+        .0
+    })
+}
+
 /// Walk `definition` on from the `Map` state whose Map Run has FINISHED its items, and
 /// report what happened.
 ///
@@ -3546,6 +3620,15 @@ enum Entry {
     /// of the definition — which the walk re-enters and picks up at each of them
     /// ([`ParkedWait::frames`]), exactly as [`Entry::AtNested`] does.
     AfterWait(Vec<ParkedFrame>, String, Value, Option<i64>),
+    /// At the state whose RETRY INTERVAL has now run out, with the raw input it was
+    /// entered with: the state runs exactly as [`Entry::At`] runs one — this is its next
+    /// attempt, so its work is done again — and the retrier budget the suspension carried
+    /// seeds that state's own `Retry` ([`ParkedWait::retries_taken`]), so `MaxAttempts`
+    /// counts every attempt the execution has made at it.
+    ///
+    /// The frames are the concurrent states it sits inside, which the walk re-enters and
+    /// picks up at each of them, exactly as [`Entry::AfterWait`] does.
+    AfterRetry(Vec<ParkedFrame>, String, Value, Option<i64>, Vec<u64>),
     /// At the `Map` state whose MAP RUN has now finished its items: the state runs exactly
     /// as [`Entry::At`] runs one, and the frames are the concurrent states it sits inside —
     /// empty for one at the top level of the definition — which the walk re-enters and
@@ -4206,6 +4289,14 @@ struct Interpreter<'tasks> {
     /// and TAKEN there, so it seeds exactly the one state the answer resumes and no
     /// state the walk reaches afterwards.
     resumed_attempts: Option<Vec<u64>>,
+    /// The state whose RETRY INTERVAL this walk is CONTINUING from, with the budget its
+    /// retriers had spent when the interval was parked ([`Entry::AfterRetry`]): the state
+    /// runs again here, as its next attempt, and its retry loop takes that budget up
+    /// instead of restarting it.
+    ///
+    /// TAKEN by the retry loop of exactly the state it names, so no state the walk reaches
+    /// afterwards is seeded from it. `None` for every other walk.
+    resumed_retries: Option<(String, Vec<u64>)>,
     /// How many attempts each retrier of the state being run has spent so far, which
     /// the retry loop publishes as it goes: a state that SUSPENDS records it on the
     /// task, so the walk that continues from the answer can take the budget up again.
@@ -4512,34 +4603,31 @@ fn path_result(
 /// function invocation.
 ///
 /// A template is a CALLER's, and so is the document each of its members selects
-/// from, so the PRODUCT of the two — how many members it declares, how many of them
-/// are expressions to evaluate, and how large each member's value is — is what has to
-/// be bounded. Every member is measured as it is rendered and spent from one budget
-/// of [`MAX_PAYLOAD_BYTES`], and at most [`MAX_TEMPLATE_PATHS`] of them may be
-/// expressions, so the template can never build more than a state's output may carry
-/// nor evaluate more expressions than one visit to a state is allowed.
+/// from, so the PRODUCT of the two — how many members it declares and how large each
+/// member's value is — is what has to be bounded. Every member is measured as it is
+/// rendered and spent from one budget of [`MAX_PAYLOAD_BYTES`], so the template can
+/// never build more than a state's output may carry, however many of its members are
+/// expressions; what EVALUATING them costs is charged to the run's own work allowance
+/// ([`work_meter`]), which is what bounds a template that carries many.
 fn payload_template(node: &Value, input: &Value, context: &Value) -> Result<Value, Failure> {
     let mut budget = TemplateBudget::of_one_payload();
     render_template(node, input, context, 1, &mut budget)
 }
 
-/// What one payload template may still build, and still evaluate.
+/// What one payload template may still build.
 struct TemplateBudget {
     bytes: usize,
-    paths: usize,
 }
 
 impl TemplateBudget {
-    /// The allowance ONE payload template is given: what a state's document may carry,
-    /// and the expressions one visit to a state may evaluate.
+    /// The allowance ONE payload template is given: what a state's document may carry.
     ///
     /// Read in two places, so a template and the `Assign` block beside it — which is a
     /// payload template of this language too
-    /// ([`Interpreter::jsonpath_assign`]) — are bounded by the same figures.
+    /// ([`Interpreter::jsonpath_assign`]) — are bounded by the same figure.
     fn of_one_payload() -> Self {
         Self {
             bytes: MAX_PAYLOAD_BYTES,
-            paths: MAX_TEMPLATE_PATHS,
         }
     }
     /// Spend `bytes` of what the template may still build.
@@ -4553,23 +4641,6 @@ impl TemplateBudget {
             // the ceiling is the same failure an over-large state output is
             // ([`result_too_large`]); the state is named by the one being executed.
             None => Err(named(DATA_LIMIT_ERROR, result_too_large(UNNAMED_PRODUCER))),
-        }
-    }
-
-    /// Charge one expression evaluation.
-    fn charge_path(&mut self) -> Result<(), Failure> {
-        match self.paths.checked_sub(1) {
-            Some(left) => {
-                self.paths = left;
-                Ok(())
-            }
-            None => Err(named(
-                PARAMETER_PATH_ERROR,
-                format!(
-                    "the payload template carries more than the {MAX_TEMPLATE_PATHS} paths this \
-                     service evaluates"
-                ),
-            )),
         }
     }
 }
@@ -4810,8 +4881,26 @@ fn retry_entries<'a>(state: &'a Map<String, Value>, member: &str) -> &'a [Value]
 /// `2024-03-01T12:00:00Z` are one instant and compare equal. The maintained date-time
 /// implementation parses it, NOT the wire-timestamp parser this service's modelled
 /// members are deserialised by, whose RFC 3339 profile accepts no offset at all.
+///
+/// The date and the time are SEPARATED as the profile separates them: "MUST conform to
+/// the RFC3339 profile of ISO 8601" writes `full-date "T" full-time`, so the mark between
+/// them is the `T` (which RFC 3339 also spells lower case) and text separating them any
+/// other way — a space, as a SQL or log timestamp is written — denotes no instant of the
+/// language, whatever date-time implementation would otherwise read it.
 fn iso_millis(text: &str) -> Result<i64, String> {
+    let not_an_instant = || format!("'{text}' is not an ISO 8601 instant");
+    if !text
+        .as_bytes()
+        .get(DATE_TIME_SEPARATOR_AT)
+        .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'T'))
+    {
+        return Err(not_an_instant());
+    }
     ::chrono::DateTime::parse_from_rfc3339(text)
         .map(|parsed| parsed.timestamp_millis())
-        .map_err(|_| format!("'{text}' is not an ISO 8601 instant"))
+        .map_err(|_| not_an_instant())
 }
+
+/// Where the mark that separates the date from the time sits in an RFC 3339 instant: after
+/// the `full-date`, which the profile writes as four digits, a month and a day.
+const DATE_TIME_SEPARATOR_AT: usize = "2024-03-01".len();

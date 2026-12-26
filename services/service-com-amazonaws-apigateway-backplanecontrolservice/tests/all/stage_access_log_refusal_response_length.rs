@@ -6,9 +6,11 @@
 //! THE RULE UNDER TEST, one level above any one refusal:
 //!
 //! > The body the `execute-api` data plane serves for a refusal it renders from a gateway
-//! > response type's own default template is exactly that document — the endpoint appends no
-//! > byte of its own to it, and in particular no line terminator — and every count the stage
-//! > reports of that answer is that document's own byte count: `$context.responseLength`, the
+//! > response type's own default template is that document followed only by whatever terminates
+//! > THAT type's own default body (a single line feed for the class a route the deployment
+//! > holds no method for is answered through, and no byte for every other type) — and every
+//! > count the stage
+//! > reports of that answer is that body's own byte count: `$context.responseLength`, the
 //! > variable the stage's access-log format renders the size of the answer through, equals the
 //! > bytes the caller received.
 //!
@@ -81,9 +83,11 @@ const KEYED_ROUTE: &str = "keyed";
 /// The document the served `MOCK` method answers from its own response template.
 const SERVED_DOCUMENT: &str = r#"{"served":"open"}"#;
 
-/// The documents the refusals of this suite carry, each the whole body of its answer.
+/// The bodies the refusals of this suite carry, each the whole body of its answer: the
+/// document the rendering produced, plus the single line feed that terminates the one response
+/// type whose own default body carries one.
 const UNAUTHORIZED_DOCUMENT: &str = r#"{"message":"Unauthorized"}"#;
-const NO_ROUTE_DOCUMENT: &str = r#"{"message":"Missing Authentication Token"}"#;
+const NO_ROUTE_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}\n";
 const FORBIDDEN_DOCUMENT: &str = r#"{"message":"Forbidden"}"#;
 
 /// One request this suite sends to the deployed stage, and the whole answer the rule owes it.
@@ -94,8 +98,9 @@ struct Row {
     /// The headers the request presents beside the media type.
     headers: &'static [(&'static str, &'static str)],
     status: u16,
-    /// The body VERBATIM: the document the answer's rendering produced, which is the whole
-    /// body — nothing follows it — and whose byte count the stage has to report.
+    /// The body VERBATIM: the document the answer's rendering produced and whatever terminates
+    /// that response type's own default body, which together are the whole body — and whose
+    /// byte count the stage has to report.
     document: &'static str,
 }
 
@@ -151,9 +156,10 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: the body of an answer the stage renders itself is the rendered document and no byte
-/// more, and the size the stage reports for it — its access log's `$context.responseLength` —
-/// is that document's own byte count.
+/// RULE: the body of an answer the stage renders itself is the rendered document and the
+/// terminator that response type's own default body carries and no byte more, and the size the
+/// stage reports for it — its access log's `$context.responseLength` — is that body's own byte
+/// count.
 #[tokio::test]
 async fn the_reported_response_length_is_the_served_body_s_own_byte_count() {
     let router = emulator();

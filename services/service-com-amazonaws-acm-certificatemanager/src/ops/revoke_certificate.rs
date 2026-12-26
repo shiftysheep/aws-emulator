@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RevokeCertificate
-//! IMPLEMENTED: records the revocation of the certificate named by `CertificateArn`
+//! IMPLEMENTED: records the revocation of the PUBLIC certificate named by `CertificateArn`
 //! on the stored record — `REVOKED`, with the instant it happened and the reason the
 //! caller gave — so `DescribeCertificate` and `ListCertificates` report it, and
-//! refuses any certificate the store shows is not in the state this operation
-//! applies to.
+//! refuses any certificate the store shows is not of the type, or not in the state, this
+//! operation applies to.
 //!
 //! ## Shape of an operation
 //!
@@ -218,12 +218,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "Revokes a PUBLIC ACM certificate" (`RevokeCertificate` doc): the
-        // certificates this operation revokes are the ones ACM itself issued. A
-        // certificate whose material came from outside ACM is not one of them — ACM
-        // never signed it and operates no revocation list it appears on — so the call
-        // does not apply to it at all, before any question of export arises.
-        if certificate.is_imported() {
+        // "Revokes a PUBLIC ACM certificate" (`RevokeCertificate` doc): the certificates
+        // this operation revokes are the ones ACM's own public authority issued, and the
+        // certificate type is what says so ([`crate::state::Certificate::is_public`]). The
+        // two other types are outside it, before any question of export arises:
+        //
+        // * a certificate a PRIVATE certificate authority signed is revoked by that
+        //   authority, which keeps the revocation list it would appear on, so ACM revokes
+        //   nothing for one;
+        // * a certificate whose material came from outside ACM was signed by an authority
+        //   ACM does not operate either, so it appears on no revocation list ACM keeps.
+        //
+        // Both are reported with the sentence ACM answers for a certificate that is not a
+        // public one, naming the ARN the request asked for.
+        if !certificate.is_public() {
             return Err(RevokeCertificateErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::not_a_public_certificate_message(
@@ -242,11 +250,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // put a certificate outside it, each reported with its own sentence so a
         // caller can tell them apart:
         //
-        // * export was never possible for the certificate, which its provenance decides
-        //   and `ExportCertificate` refuses on the same answer
-        //   (`crate::state::Certificate::is_exportable`) — so it can never have been
-        //   exported, and this is the sentence ACM answers
-        //   (`export_not_allowed_message`);
+        // * export was never opted in to for the certificate, which for a public
+        //   certificate is what decides whether it could be exported at all
+        //   (`crate::state::Certificate::is_exportable`, the same answer
+        //   `ExportCertificate` refuses on) — so it can never have been exported, and
+        //   this is the sentence ACM answers (`export_not_allowed_message`);
         // * export is possible but the certificate has not been exported yet, so there
         //   is no copy of it outside ACM to revoke;
         // * its revocation is already recorded, and revocation is permanent.

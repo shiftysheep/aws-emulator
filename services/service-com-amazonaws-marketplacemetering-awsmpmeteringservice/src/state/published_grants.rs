@@ -297,13 +297,10 @@ fn settle_entitled_customers(store: &mut MeteringState, product_code: &str) {
         .licenses
         .values()
         .filter(|license| license.product_code == product_code)
-        .flat_map(|license| {
-            [
-                license.customer_aws_account_id.clone(),
-                license.customer_identifier.clone(),
-            ]
-        })
-        .filter(|form| !form.is_empty())
+        // Which forms name the licence's buyer is the identity type's rule, not this
+        // seam's: the set is written in exactly the forms a metering call's entitlement
+        // decision reads it in ([`License::customer`] -> `CustomerIdentity::forms`).
+        .flat_map(|license| license.customer().forms().map(ToString::to_string))
         .collect();
     if let Some(product) = store.products.get_mut(product_code) {
         product.entitled_customers = buyers;

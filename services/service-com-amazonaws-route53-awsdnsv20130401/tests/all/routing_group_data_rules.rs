@@ -631,10 +631,13 @@ async fn ip_based_siblings_must_reference_one_cidr_collection() {
             reply.error_code(),
             reply.body
         );
+        // The refusal names the member ALREADY at the name and type ("east", routed
+        // through the first collection), not the one being created, and states the
+        // collection the group is pinned to.
         let expected = format!(
-            "[RRSet with DNS name {name}., type A, SetIdentifier {identifier}, and routing to \
+            "[RRSet with DNS name {name}., type A, SetIdentifier east, and routing to \
              CidrCollectionId={second} CidrLocationId={location} cannot be created because a CIDR \
-             RRSet with the same name and type already exists with a different CidrCollectionId.]"
+             RRSets with a different collection id ({first}) already exist]"
         );
         assert_eq!(
             reply.first("Error/Message"),

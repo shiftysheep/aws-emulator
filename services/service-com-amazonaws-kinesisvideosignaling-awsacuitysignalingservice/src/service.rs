@@ -143,7 +143,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     protocol: stated_output_members::StatedOutputRestJson,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -160,7 +160,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// carries the error body this endpoint's wire carries ([`rest_json_error_body`]). The
     /// error SHAPE each of them names is the framework renderer's own bare shape name, which is
     /// the form `restJson1` names a shape in ([`error_type_header`]), so no layer rewrites it.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut front_door = FrontDoorTable::worded(body_rejection::applied_body_wording);
         front_door
             .serve(ServedErrorBody::new(Relaxed::new(

@@ -621,6 +621,12 @@ fn write(
         .alarms
         .get(identifier)
         .and_then(|stored| stored.action_invocation);
+    // And so does what the alarm has already DECIDED its state over, for the same reason
+    // (`cw::StoredAlarm::decided_over_measurement_secs`).
+    let decided_over_measurement_secs = store
+        .alarms
+        .get(identifier)
+        .and_then(|stored| stored.decided_over_measurement_secs);
     store.alarms.insert(
         identifier.to_string(),
         cw::StoredAlarm {
@@ -647,6 +653,7 @@ fn write(
             // here for a later evaluation to replace (`cw::alarm_evaluation`).
             state_reached_without_datapoints: false,
             action_invocation,
+            decided_over_measurement_secs,
         },
     );
     store.record_history(

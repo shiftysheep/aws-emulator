@@ -45,6 +45,12 @@
 //! so the next read of such a job vends it a working session again ("a long-running job
 //! can call GetJobDetails again to obtain new credentials").
 //!
+//! What that session may DO is the artifacts of that execution's worker jobs and nothing
+//! else of the bucket holding them: it is minted SCOPED to them
+//! (`state::artifact_session`), so a call it signs for any other object of the artifact
+//! store — the pipeline's own source object among them — is refused by the service that
+//! serves it rather than served as the account.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -188,7 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .lock()
             .due_artifact_credentials(::std::time::SystemTime::now());
         for access_key_id in due {
-            let _ = ctx.credential_store().delete(&access_key_id);
+            crate::state::artifact_session::forget(
+                &*self.engine,
+                ctx.credential_store(),
+                &access_key_id,
+            );
         }
 
         // A job whose action is no longer waiting for a worker is not a job any more
@@ -213,6 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // docs). The state guard is not held while the credential store mints it.
         if let Some(execution_id) = serving {
             crate::state::vend_artifact_credentials(
+                &*self.engine,
                 &state,
                 ctx,
                 &execution_id,

@@ -4253,7 +4253,13 @@ impl ComAmazonawsSecretsmanagerSecretsmanagerState {
             .map(|(key, _)| key.clone())
             .collect();
         for key in due {
-            self.remove(&key);
+            let Some(purged) = self.remove(&key) else {
+                continue;
+            };
+            // A replica is a record of the primary it tracks, holding no content
+            // of its own, so it exists only while that primary does (see
+            // [`ComAmazonawsSecretsmanagerSecretsmanagerState::remove_replicas_of`]).
+            self.remove_replicas_of(&purged);
         }
     }
 

@@ -1186,8 +1186,11 @@ const QPU_RESULT_TYPES: &[ResultTypeSeed] = &[
 /// `supportedOperations` names GATES, so it carries nothing a program expresses in any
 /// other way: not the OpenQASM statements that measure, reset or globally phase a
 /// register, not the `u` the standard gate library builds the named gates out of, and
-/// not a caller-supplied matrix, which a program asks for with a pragma
-/// ([`MATRIX_PRAGMAS`]) rather than by naming an operation.
+/// not a caller-supplied matrix, which an OpenQASM program asks for with a pragma
+/// ([`MATRIX_PRAGMAS`]) rather than by naming an operation. What a program names depends
+/// on the language it is written in, so this catalog is published per action with the
+/// operations only one of the two languages names moved into or out of it (see
+/// [`published_operations`]).
 const GATE_MODEL_OPERATIONS: &[&str] = &[
     "barrier",
     "ccnot",
@@ -1228,6 +1231,34 @@ const GATE_MODEL_OPERATIONS: &[&str] = &[
     "gpi2",
     "ms",
 ];
+
+/// What only an OPENQASM program names as an operation.
+///
+/// `barrier` is a STATEMENT of the OpenQASM language — it orders the statements around it
+/// rather than acting on the state — and the legacy JAQCD instruction set, whose program is
+/// a list of instructions and nothing else, has no counterpart for it, so the legacy action
+/// entry does not publish it as an operation a program may name.
+const OPENQASM_ONLY_OPERATIONS: &[&str] = &["barrier"];
+
+/// What only a JAQCD program names as an operation: the legacy IR's own instruction for a
+/// matrix the PROGRAM supplies.
+///
+/// A JAQCD program applies such a matrix by naming an instruction, so the legacy action
+/// entry publishes it in `supportedOperations`; an OpenQASM program asks for the same thing
+/// with a pragma ([`MATRIX_PRAGMAS`]) instead, which is why the OpenQASM catalog names no
+/// operation for it. A device publishes it exactly where it publishes those pragmas as
+/// supported — a device with no native gate layer applies whatever matrix a program hands
+/// it — so the one rule decides both.
+const JAQCD_MATRIX_OPERATION: &str = "unitary";
+
+/// Where the published legacy catalog carries [`JAQCD_MATRIX_OPERATION`]: immediately
+/// before this operation of the standard gate catalog.
+///
+/// A named position rather than a derived one — a published list's order is data of the
+/// catalog ([`GATE_MODEL_OPERATIONS`] is published in its own order and not a sorted one),
+/// so where the instruction sits in it is published too and is not something a comparison
+/// between names can work out.
+const JAQCD_MATRIX_OPERATION_BEFORE: &str = "v";
 
 /// Where `deviceDocumentation.externalDocumentationUrl` points: the Amazon Braket
 /// developer guide, whose supported-devices page documents every published device.
@@ -1886,7 +1917,7 @@ fn action_properties(seed: &DeviceSeed, action_type: &str) -> serde_json::Value 
     }
     entry.insert(
         "supportedOperations".to_string(),
-        serde_json::json!(published_operations(seed)),
+        serde_json::json!(published_operations(seed, action_type)),
     );
     if action_type == ACTION_OPENQASM {
         let (supported, forbidden) = pragmas(seed);
@@ -1938,8 +1969,34 @@ fn action_properties(seed: &DeviceSeed, action_type: &str) -> serde_json::Value 
 /// that catalog does not already name: a device executes its native gates, so a program
 /// for it may name them. Nothing else is published — advertising an operation the service
 /// does not accept is what makes a client build a program it cannot submit.
-fn published_operations(seed: &DeviceSeed) -> Vec<&'static str> {
-    let mut operations: Vec<&'static str> = seed.supported_operations.to_vec();
+///
+/// The catalog is the one of the ACTION's own program language, because `supportedOperations`
+/// is what a client builds a program in THAT language out of: a gate the two languages share
+/// is published by both entries, and what only one of them names as an operation is published
+/// by that entry alone (see [`OPENQASM_ONLY_OPERATIONS`] and [`JAQCD_MATRIX_OPERATION`]).
+fn published_operations(seed: &DeviceSeed, action_type: &str) -> Vec<&'static str> {
+    let legacy = action_type == ACTION_JAQCD;
+    // A device applies a matrix the program supplies exactly where it has no native gate
+    // layer to compile the program down to — the same rule that decides the matrix pragmas
+    // ([`pragmas`]) — so only such a device publishes the legacy matrix instruction.
+    let legacy_matrix = legacy && seed.native_gates.is_empty();
+    let mut operations: Vec<&'static str> = Vec::with_capacity(seed.supported_operations.len());
+    for operation in seed.supported_operations {
+        if legacy && OPENQASM_ONLY_OPERATIONS.contains(operation) {
+            continue;
+        }
+        // The legacy instruction set's own matrix instruction is published among the
+        // standard catalog, at the position that catalog carries it at.
+        if legacy_matrix && *operation == JAQCD_MATRIX_OPERATION_BEFORE {
+            operations.push(JAQCD_MATRIX_OPERATION);
+        }
+        operations.push(operation);
+    }
+    // A catalog that names no such position publishes the instruction after it, so the
+    // legacy entry never loses an operation a program of that language may name.
+    if legacy_matrix && !operations.contains(&JAQCD_MATRIX_OPERATION) {
+        operations.push(JAQCD_MATRIX_OPERATION);
+    }
     for native in seed.native_gates {
         if !operations.contains(native) {
             operations.push(native);

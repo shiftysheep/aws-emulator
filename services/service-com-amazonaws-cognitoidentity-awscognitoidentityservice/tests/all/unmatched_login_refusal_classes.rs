@@ -8,13 +8,14 @@
 //! `NotAuthorizedException` with that very sentence — `Logins don't match. Please include at
 //! least one valid login for this identity or identity pool.` The NARROWER sentence `Invalid
 //! login token. Not a Cognito token.` is reserved for a value this service can say is no
-//! Cognito token where a token HAS to be, which is two entries and only two: one under this
-//! service's own provider name (`cognito-identity.amazonaws.com`, the name a token it minted
+//! Cognito token where a token HAS to be: an entry under this service's own provider name
+//! (`cognito-identity.amazonaws.com`, the name a token it minted
 //! is handed back under, `smithy_query(query="doc",shape="GetCredentialsForIdentityInput")`)
-//! that no issuance of the addressed pool resolves, and one under the pool's OWN
+//! that no issuance of the addressed pool resolves. An entry under the pool's OWN
 //! `DeveloperProviderName` — "the 'domain' by which Cognito will refer to your users"
-//! (`smithy_query(query="doc",shape="CreateIdentityPoolInput",member="DeveloperProviderName")`),
-//! which issues no token, so the value under it is a developer user IDENTIFIER. A `Logins`
+//! (`smithy_query(query="doc",shape="CreateIdentityPoolInput",member="DeveloperProviderName")`)
+//! — is neither: that name is no PUBLIC provider, so the entry is the bad input parameter it
+//! is, `InvalidParameterException` with `Please provide a valid public provider`. A `Logins`
 //! entry keyed by any OTHER name names a provider this service cannot place at all: its value
 //! is a credential only the issuer could check, so nothing says it is not a token — only that
 //! it is no login of the identity the call names nor of a provider the pool declares, which is
@@ -42,7 +43,7 @@ const OPERATION: &str = "GetCredentialsForIdentity";
 /// The status every refusal of this service travels with.
 const REFUSED_STATUS: u16 = 400;
 
-/// The wire code every refusal below carries.
+/// The wire code the refusals about the LOGINS presented carry.
 const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 
 /// AWS's two fixed sentences, spelled as literals so the wire-visible text is pinned by the
@@ -50,6 +51,9 @@ const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 const UNMATCHED_LOGINS: &str = "Logins don't match. Please include at least one valid login \
                                 for this identity or identity pool.";
 const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
+/// And the sentence a map naming the pool's own developer domain where a PUBLIC provider's
+/// login has to be is refused with, pinned for the same reason.
+const NO_PUBLIC_PROVIDER: &str = "Please provide a valid public provider";
 
 /// The pool's own developer domain, the one name the exchange can place as a back end's.
 const DEVELOPER_PROVIDER: &str = "login.example.backend";
@@ -116,8 +120,9 @@ async fn exchange(emulator: &Emulator, identity_id: &str, logins: &Value) -> (u1
     emulator.call(OPERATION, &Value::Object(request)).await
 }
 
-/// Assert that the exchange was refused with the fixed sentence `owed` and vended nothing.
-fn assert_refused(case: &str, status: u16, body: &Value, owed: &str) {
+/// Assert that the exchange was refused with the exception shape `code` and the fixed sentence
+/// `owed`, and vended nothing.
+fn assert_refused(case: &str, status: u16, body: &Value, code: &str, owed: &str) {
     assert_eq!(
         status, REFUSED_STATUS,
         "case {case:?}: expected HTTP {REFUSED_STATUS} for a refused exchange, got {status} \
@@ -125,8 +130,8 @@ fn assert_refused(case: &str, status: u16, body: &Value, owed: &str) {
     );
     let answered = error_code(body);
     assert!(
-        answered.ends_with(NOT_AUTHORIZED),
-        "case {case:?}: expected {NOT_AUTHORIZED}, got {answered:?} in {body}"
+        answered.ends_with(code),
+        "case {case:?}: expected {code}, got {answered:?} in {body}"
     );
     let actual = body["message"].as_str().unwrap_or_default();
     assert_eq!(
@@ -161,46 +166,54 @@ async fn an_unplaceable_login_is_refused_the_logins_mismatch() {
         .map(|entry| (format!("login.example.tenant{entry}"), json!("an-opaque-credential")))
         .collect();
 
-    // (case, the logins presented, the sentence owed)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the logins presented, the exception shape owed, the sentence owed)
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "a dotted domain the pool does not declare",
             json!({"login.example.tenant": "an-opaque-credential"}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "a bare back-end name",
             json!({"my_backend": "an-opaque-credential"}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "a provider name at the modelled minimum length",
             json!({&short_name: "an-opaque-credential"}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "a provider name at the modelled maximum length",
             json!({&long_name: "an-opaque-credential"}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "a published public provider the pool does not declare",
             json!({"graph.facebook.com": "an-oauth-access-token"}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "a token value at the modelled minimum length",
             json!({"login.example.tenant": &short_token}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "a token value at the modelled maximum length",
             json!({"login.example.tenant": &long_token}),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
             "the ten entries the map admits, none of them placeable",
             Value::Object(full_map),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         (
@@ -209,24 +222,29 @@ async fn an_unplaceable_login_is_refused_the_logins_mismatch() {
                 "login.example.tenant": "an-opaque-credential",
                 "accounts.google.com": "a-google-credential",
             }),
+            NOT_AUTHORIZED,
             UNMATCHED_LOGINS,
         ),
         // The reserved sentence, which the rows above must not be answered with.
         (
             "a value under this service's own provider name that this pool never minted",
             json!({COGNITO_IDENTITY_PROVIDER: unminted}),
+            NOT_AUTHORIZED,
             NOT_A_COGNITO_TOKEN,
         ),
+        // And the pool's own developer domain, which names no PUBLIC provider at all: the bad
+        // input parameter it is, not a decision about the logins presented.
         (
             "a developer user identifier under the pool's own developer domain",
             json!({DEVELOPER_PROVIDER: "backend-user-1"}),
-            NOT_A_COGNITO_TOKEN,
+            "InvalidParameterException",
+            NO_PUBLIC_PROVIDER,
         ),
     ];
 
-    for (case, logins, owed) in &rows {
+    for (case, logins, code, owed) in &rows {
         let (status, body) = exchange(&emulator, &guest, logins).await;
-        assert_refused(case, status, &body, owed);
+        assert_refused(case, status, &body, code, owed);
     }
 
     // The control: the guest exchange itself — the one that presents no login at all — is
@@ -284,7 +302,7 @@ async fn a_federated_identity_presented_another_login_is_the_same_mismatch() {
 
     for (case, logins) in &rows {
         let (status, body) = exchange(&emulator, &federated, logins).await;
-        assert_refused(case, status, &body, UNMATCHED_LOGINS);
+        assert_refused(case, status, &body, NOT_AUTHORIZED, UNMATCHED_LOGINS);
     }
 
     // The control: the identity's OWN login still buys the credential, so the rows above were

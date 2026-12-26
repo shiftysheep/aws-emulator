@@ -10,12 +10,11 @@
 //! here, each over a table whose rows differ along what makes the lookup fail:
 //!
 //! * the two operations addressed by the pair `UserPoolId` + `Domain` resolve the domain
-//!   THROUGH the pool they name, and word that one lookup differently: the removal reports
-//!   the configuration the named pool does not have for every name a domain CAN be called
-//!   (a pool that is not stored included, since it is configured with nothing) and reports
-//!   a value no domain name could ever be as the name that resolves to nothing at all,
-//!   while the reconfiguration reports the POOL when the pool half names none and the
-//!   domain it cannot find when the pool is stored;
+//!   THROUGH the pool they name, and word that one lookup differently: the removal answers
+//!   one sentence for every pair that resolves to no domain of the pool it names (a pool
+//!   that is not stored included, since it holds nothing, and a value no domain name could
+//!   ever be with it), while the reconfiguration reports the POOL when the pool half names
+//!   none and the domain it cannot find when the pool is stored;
 //! * the terms-document operations addressed by the pair `UserPoolId` + `TermsId` word an
 //!   absent pool WITHOUT a terminating full stop, where the operations that address a pool
 //!   itself punctuate the same sentence;
@@ -55,13 +54,13 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 /// A password satisfying a default pool's password policy.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
-/// The sentence the removal of a user pool domain answers for a value no domain of a user
-/// pool could ever be named by.
+/// The sentence the removal of a user pool domain answers for every pair that resolves to no
+/// domain at all.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
-/// The sentence both pair-addressed domain operations answer when the pool they name is not
-/// configured with the domain they name.
-const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
+/// The sentence the removal answers when the `Domain` it states RESOLVES, to a domain another
+/// stored pool holds: the pair is mispaired rather than unresolvable.
+const DOMAIN_NOT_CONFIGURED_FOR_POOL: &str = "The domain is not configured for this user pool.";
 
 /// The sentence `UpdateUserPoolDomain` answers when the pool it names holds no domain under
 /// the name it states.
@@ -183,7 +182,7 @@ fn absent_pools() -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_domain_removal_reports_the_configuration_the_named_pool_does_not_have() {
+async fn a_domain_removal_reports_the_pair_it_cannot_resolve() {
     let router = router();
     let holder = pool(&router, "removal-holder").await;
     let neighbour = pool(&router, "removal-neighbour").await;
@@ -215,58 +214,63 @@ async fn a_domain_removal_reports_the_configuration_the_named_pool_does_not_have
     .await;
 
     // The rows differ along the form and length of the name, along what it resolves to
-    // elsewhere in the store, and along whether the pool half is stored at all. The lengths
-    // are the published bounds of `DomainType`, length 1..63
-    // (`smithy_query(query="shape",shape="DomainType")`).
+    // elsewhere in the store, and along whether the pool half is stored at all. Every one of
+    // them resolves to no domain of the pool the request names, which is ONE refusal class
+    // however the resolution failed. The lengths are the published bounds of `DomainType`,
+    // length 1..63 (`smithy_query(query="shape",shape="DomainType")`).
     let longest = format!("d{}", "x".repeat(62));
     let rows: Vec<(&str, String, String, &str)> = vec![
         (
             "a well-formed prefix nothing ever created",
             holder.clone(),
             "unheld-prefix".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            NO_SUCH_DOMAIN,
         ),
         (
             "a one-character name, the published length minimum",
             holder.clone(),
             "a".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            NO_SUCH_DOMAIN,
         ),
         (
             "a 63-character name, the published length maximum",
             holder.clone(),
             longest,
-            DOMAIN_NOT_CONFIGURED,
+            NO_SUCH_DOMAIN,
         ),
         (
             "a fully-qualified name, the form a custom domain's name takes",
             holder.clone(),
             "unheld.example.com".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            NO_SUCH_DOMAIN,
         ),
         (
             "a name ANOTHER pool holds",
             holder.clone(),
             "neighbour-prefix".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            // The one row whose name RESOLVES: nothing is missing, so what is refused is the
+            // PAIR rather than a lookup that found nothing.
+            DOMAIN_NOT_CONFIGURED_FOR_POOL,
         ),
         (
             "a custom domain a delete took away",
             neighbour.clone(),
             "dropped-prefix".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            NO_SUCH_DOMAIN,
         ),
         (
             "a well-formed name on a pool nothing created",
             absent_pools()[0].clone(),
             "held-prefix".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            // The name RESOLVES — to the domain the holder pool keeps — so the pairing is
+            // what is refused, whatever the pool half names.
+            DOMAIN_NOT_CONFIGURED_FOR_POOL,
         ),
         (
             "a well-formed name on a pool id at the published maximum",
             absent_pools()[3].clone(),
             "unheld-prefix".to_string(),
-            DOMAIN_NOT_CONFIGURED,
+            NO_SUCH_DOMAIN,
         ),
         (
             "an underscore, which no form of a domain name admits",
@@ -308,7 +312,7 @@ async fn a_domain_removal_reports_the_configuration_the_named_pool_does_not_have
             "case {case:?}: expected a 400 InvalidParameterException saying {expected:?}, got \
              {status} with {payload}"
         );
-        // Both sentences are fixed text in full: neither half of the pair is echoed, so the
+        // The sentence is fixed text in full: neither half of the pair is echoed, so the
         // refusal discloses nothing about the pool that does hold a domain. A name of fewer
         // than four characters is not checked for, since such a string occurs inside
         // ordinary prose.

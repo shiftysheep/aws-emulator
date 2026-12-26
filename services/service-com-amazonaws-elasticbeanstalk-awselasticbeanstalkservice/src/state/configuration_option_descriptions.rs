@@ -329,7 +329,13 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
     ),
     (
         NAMESPACE_ENVIRONMENT,
-        "LoadBalancerType",
+        OPTION_LOAD_BALANCER_IS_SHARED,
+        "Whether the Application Load Balancer in front of the environment is one it shares \
+         with other environments rather than one of its own.",
+    ),
+    (
+        NAMESPACE_ENVIRONMENT,
+        OPTION_LOAD_BALANCER_TYPE,
         "Type of load balancer the environment runs behind.",
     ),
     (

@@ -9,6 +9,10 @@
 //! idempotent); one settled in any other status can no longer reach it, which is an
 //! inconsistent state. A job stays stored, and listed, in whatever status it settles in.
 //!
+//! An accepted cancellation ENDS the job's processing, so the job records the duration it
+//! occupied (`crate::state::record_protected_job_end`) and reports it here and on every later
+//! read.
+//!
 //! Jobs are an ability of the COLLABORATION behind the membership in the path: one whose
 //! members hold no `CAN_RUN_JOB` ability runs no job, so this call is denied for that
 //! collaboration (`crate::state::protected_job_plane_denial`) BEFORE the job is looked up.
@@ -279,6 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.job.status = st::PROTECTED_JOB_STATUS_CANCELLING.to_string();
         record.terminal_status = target_status;
         record.terminal_due = Some(now + st::PROTECTED_JOB_SETTLE_DELAY);
+        // The job stops being processed here: the analysis it was waiting on is abandoned, so
+        // this instant is the end of the job's own duration
+        // (`crate::state::record_protected_job_end`), which every read of it reports from now
+        // on — including the CANCELLED status the clock settles it in.
+        st::record_protected_job_end(&mut record.job, now);
 
         // Answer out of the STORED record, so this response cannot differ from what
         // GetProtectedJob reports for the same job.

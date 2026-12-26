@@ -51,6 +51,29 @@ use super::*;
 pub(in crate::state) const CODECONNECTIONS_SIGNING_NAME: &str = "codeconnections";
 const CODECONNECTIONS_TARGET_PREFIX: &str = "CodeConnections_20231201";
 
+/// WHICH endpoint of this API family a call is made to: the signing name its request is signed
+/// for, which also routes it, and the `X-Amz-Target` prefix its operations are named under.
+///
+/// Two endpoints publish this surface — the one this module is named for and the earlier one the
+/// same connections were created through before the API was renamed
+/// ([`super::codestarconnections_resources`]) — and each holds its OWN resources, so a connection
+/// is created in, read back from and removed from the endpoint whose type the template declared.
+/// Everything else about a connection is identical on both, which is why the arms below are one
+/// body taking this descriptor rather than two.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::state) struct ConnectionsApi {
+    /// That endpoint's signing name, which is also its `awsService.arnNamespace`.
+    pub(in crate::state) signing_name: &'static str,
+    /// The `X-Amz-Target` prefix its service shape's own name gives.
+    pub(in crate::state) target_prefix: &'static str,
+}
+
+/// This module's own endpoint, which both its types are provisioned through.
+pub(in crate::state) const CODECONNECTIONS_API: ConnectionsApi = ConnectionsApi {
+    signing_name: CODECONNECTIONS_SIGNING_NAME,
+    target_prefix: CODECONNECTIONS_TARGET_PREFIX,
+};
+
 /// The two resource types this module provisions. The middle segment is that model's own
 /// `awsService.cloudFormationName` (`CodeConnections`).
 pub(in crate::state) const CODECONNECTIONS_CONNECTION: &str = "AWS::CodeConnections::Connection";
@@ -216,6 +239,19 @@ pub(super) async fn create_codeconnections_connection(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
+    create_connection(CODECONNECTIONS_API, ctx, region, resource, propagated).await
+}
+
+/// [`create_codeconnections_connection`]'s body, over whichever endpoint of this API family
+/// `api` names — the one this module provisions its own types through, or the earlier one the
+/// legacy type is provisioned through ([`super::codestarconnections_resources`]).
+pub(super) async fn create_connection(
+    api: ConnectionsApi,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
     refuse_unmapped_properties(resource, CONNECTION_PROPERTIES)?;
     let mut request = declared_request(&resource.properties, CONNECTION_CREATE_MEMBERS);
     let tags = tags_of(&resource.properties, propagated);
@@ -225,7 +261,8 @@ pub(super) async fn create_codeconnections_connection(
             tags_as_list(&tags, UPPER_CASED_TAG),
         );
     }
-    let answered = call_codeconnections(
+    let answered = call_connections(
+        api,
         ctx,
         region,
         CREATE_CONNECTION,
@@ -243,7 +280,7 @@ pub(super) async fn create_codeconnections_connection(
     // The status and the owning account are that service's own to decide, and the create
     // answers neither — so they are read off its own report of the connection it just made,
     // which is the same read drift detection makes.
-    if let Some(reported) = reported_connection(ctx, region, &connection_arn).await? {
+    if let Some(reported) = reported_connection(api, ctx, region, &connection_arn).await? {
         for (attribute, member) in [
             (CONNECTION_STATUS_ATTRIBUTE, CONNECTION_STATUS_MEMBER),
             (
@@ -287,7 +324,8 @@ pub(super) async fn create_codeconnections_host(
         );
     }
     let answered =
-        call_codeconnections(ctx, region, CREATE_HOST, &Value::Object(request)).await?;
+        call_connections(CODECONNECTIONS_API, ctx, region, CREATE_HOST, &Value::Object(request))
+            .await?;
     let Some(host_arn) = reported_text(&answered, HOST_ARN_MEMBER) else {
         return Err(unanswered(CREATE_HOST, HOST_ARN_MEMBER));
     };
@@ -339,7 +377,14 @@ pub(super) async fn update_codeconnections_host(
         HOST_ARN_MEMBER.to_string(),
         Value::String(resource.physical_resource_id.clone()),
     );
-    call_codeconnections(ctx, region, UPDATE_HOST, &Value::Object(request)).await?;
+    call_connections(
+        CODECONNECTIONS_API,
+        ctx,
+        region,
+        UPDATE_HOST,
+        &Value::Object(request),
+    )
+    .await?;
     // The update answers nothing at all, so the resource keeps the identity it publishes; the
     // status that service holds the host in is re-read, since an update can move it.
     let mut attributes = BTreeMap::new();
@@ -359,8 +404,20 @@ pub(super) async fn delete_codeconnections_connection(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
+    delete_connection(CODECONNECTIONS_API, ctx, region, physical_resource_id).await
+}
+
+/// [`delete_codeconnections_connection`]'s body, over whichever endpoint of this API family
+/// `api` names.
+pub(super) async fn delete_connection(
+    api: ConnectionsApi,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<(), Refusal> {
     tolerate_absence(
-        call_codeconnections(
+        call_connections(
+            api,
             ctx,
             region,
             DELETE_CONNECTION,
@@ -380,7 +437,8 @@ pub(super) async fn delete_codeconnections_host(
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
     tolerate_absence(
-        call_codeconnections(
+        call_connections(
+            CODECONNECTIONS_API,
             ctx,
             region,
             DELETE_HOST,
@@ -414,7 +472,18 @@ pub(super) async fn describe_codeconnections_connection(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let Some(reported) = reported_connection(ctx, region, physical_resource_id).await? else {
+    describe_connection(CODECONNECTIONS_API, ctx, region, physical_resource_id).await
+}
+
+/// [`describe_codeconnections_connection`]'s body, over whichever endpoint of this API family
+/// `api` names.
+pub(super) async fn describe_connection(
+    api: ConnectionsApi,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    let Some(reported) = reported_connection(api, ctx, region, physical_resource_id).await? else {
         return Ok(None);
     };
     Ok(Some(reported_properties(
@@ -465,8 +534,22 @@ pub(super) async fn retag_codeconnections_resource(
     declared: &Value,
     propagated: &[(String, String)],
 ) -> Result<(), Refusal> {
+    retag_connections_resource(CODECONNECTIONS_API, ctx, region, resource, declared, propagated)
+        .await
+}
+
+/// [`retag_codeconnections_resource`]'s body, over whichever endpoint of this API family `api`
+/// names.
+pub(super) async fn retag_connections_resource(
+    api: ConnectionsApi,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
     let addressed = handle(RESOURCE_ARN_MEMBER, &resource.physical_resource_id);
-    let listed = match call_codeconnections(ctx, region, LIST_TAGS_FOR_RESOURCE, &addressed).await {
+    let listed = match call_connections(api, ctx, region, LIST_TAGS_FOR_RESOURCE, &addressed).await {
         Ok(answered) => answered,
         Err(refusal) if refusal.code == CODECONNECTIONS_RESOURCE_NOT_FOUND => return Ok(()),
         Err(refusal) => return Err(refusal),
@@ -479,12 +562,12 @@ pub(super) async fn retag_codeconnections_resource(
             TAGS_MEMBER.to_string(),
             tags_as_list(&added, UPPER_CASED_TAG),
         );
-        call_codeconnections(ctx, region, TAG_RESOURCE, &Value::Object(request)).await?;
+        call_connections(api, ctx, region, TAG_RESOURCE, &Value::Object(request)).await?;
     }
     if !removed.is_empty() {
         let mut request = tagging_request(&resource.physical_resource_id);
         request.insert(TAG_KEYS_MEMBER.to_string(), tag_keys_as_list(&removed));
-        call_codeconnections(ctx, region, UNTAG_RESOURCE, &Value::Object(request)).await?;
+        call_connections(api, ctx, region, UNTAG_RESOURCE, &Value::Object(request)).await?;
     }
     Ok(())
 }
@@ -492,11 +575,13 @@ pub(super) async fn retag_codeconnections_resource(
 /// The connection that service reports for one ARN, or `None` where it holds none — which for a
 /// READ is a connection that is gone rather than a failure.
 async fn reported_connection(
+    api: ConnectionsApi,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     connection_arn: &str,
 ) -> Result<Option<Value>, Refusal> {
-    match call_codeconnections(
+    match call_connections(
+        api,
         ctx,
         region,
         GET_CONNECTION,
@@ -516,7 +601,15 @@ async fn reported_host(
     region: &str,
     host_arn: &str,
 ) -> Result<Option<Value>, Refusal> {
-    match call_codeconnections(ctx, region, GET_HOST, &handle(HOST_ARN_MEMBER, host_arn)).await {
+    match call_connections(
+        CODECONNECTIONS_API,
+        ctx,
+        region,
+        GET_HOST,
+        &handle(HOST_ARN_MEMBER, host_arn),
+    )
+    .await
+    {
         Ok(answered) => Ok(Some(answered)),
         Err(refusal) if refusal.code == CODECONNECTIONS_RESOURCE_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
@@ -551,7 +644,8 @@ fn unanswered(operation: &str, member: &str) -> Refusal {
 
 /// One operation of that service on the awsJson1_0 wire its model declares, named so a refusal
 /// is reported the way that service's own SDK raises it.
-async fn call_codeconnections(
+async fn call_connections(
+    api: ConnectionsApi,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     operation: &str,
@@ -559,10 +653,10 @@ async fn call_codeconnections(
 ) -> Result<Value, Refusal> {
     call_json_rpc_named(
         ctx,
-        CODECONNECTIONS_SIGNING_NAME,
+        api.signing_name,
         region,
         AWS_JSON_1_0,
-        &format!("{CODECONNECTIONS_TARGET_PREFIX}.{operation}"),
+        &format!("{}.{operation}", api.target_prefix),
         operation,
         request,
     )

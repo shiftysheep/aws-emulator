@@ -140,15 +140,18 @@ pub(super) fn refusal(
     } else {
         HashMap::new()
     };
+    let input = input.map(|schema| schema.shape_id().shape_name());
     // A clause stated at a MAP member is asked for only when a violation names an entry of
     // one — a path with a step below the member that is no list element's — so a refusal
-    // holding none never reads the request again.
+    // holding none never reads the request again. Such a GROUPED clause — the one clause a
+    // constraint one of a map's values broke earns, stated at the map member — is never asked
+    // the withholding question ([`WITHHELD_VALUE_MEMBERS`] says why): it is built by the seam
+    // that holds the request, under that seam's own bounds on what a clause may quote.
     let map_values = if stated.iter().any(|violation| names_a_map_entry(&violation.path)) {
         map_values()
     } else {
         HashMap::new()
     };
-    let input = input.map(|schema| schema.shape_id().shape_name());
     ::service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
         &Refusal::Invalid(stated),
         stated_expression,
@@ -283,17 +286,31 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// stream creation echoes the value it carried — the same name, the same target shape and the
 /// same constraint class, stated differently because they are two members. A channel's name, a
 /// channel's ARN, a channel listing's stream filter, a destination's expected bucket owner, a
-/// destination's table bucket ARN, a queue's ARN and
-/// a delivery destination's error output prefix
+/// destination's table bucket ARN, a queue's ARN,
+/// a delivery destination's error output prefix, a channel's LOGGING CONFIGURATION at every
+/// depth it nests and the PAGINATION TOKEN a listing continues at
 /// are withheld wherever they appear: a refusal of a `ChannelName` or a `ChannelARN` outside
 /// its expression — or past its length — of a `QueueARN` outside its expression or past its
 /// length, of a
 /// `StreamFilter` outside its length, and of an
-/// `ExpectedBucketOwner`, a `TableBucketARN` or an `ErrorOutputPrefix` outside its length or
+/// `ExpectedBucketOwner`, a `TableBucketARN`, an `ErrorOutputPrefix`, a `LogGroupName`, a
+/// `LogStreamName` or a `NextToken` outside its length or
 /// its expression names the member and the
-/// requirement alone. So is the page size a CHANNEL listing takes
-/// (`ListChannelsInput$MaxResults`), where the page size another operation's input declares is
-/// another member, which states its value. A whole INPUT SHAPE can withhold the value of every
+/// requirement alone. A token is withheld at EVERY operation that takes one: it is the opaque
+/// state a listing hands back for the next page ("the token that was returned... to indicate
+/// where the output should continue from"), so no caller's cursor comes back inside error text
+/// however long it is. So is the page size and the tag map a CHANNEL takes
+/// (`ListChannelsInput$MaxResults`, `CreateChannelInput$Tags`), where the page size and the tag
+/// map another operation's input declares are other members, which state their value — a
+/// stream create's own tag map and a tagging call's are echoed as submitted.
+///
+/// The question is asked about the clause ONE MEMBER earns. A GROUPED clause — the one clause a
+/// constraint broken by a collection's elements or a map's values earns, stated at the
+/// collection member with the element shape's whole requirement nested inside it — is built by
+/// the seam that holds the request and is not asked it
+/// (`service_common::validation_message` documents that composition), so a channel's tag map is
+/// named without its entries for its own `@length` and quoted for a constraint one of its VALUES
+/// broke. A whole INPUT SHAPE can withhold the value of every
 /// member it declares ([`WITHHELD_VALUE_INPUTS`]), which is the same rule read over the shape
 /// rather than over one member. The expected owner is "the Amazon Web Services account ID of the expected
 /// owner of the destination bucket" (`S3StorageConfiguration$ExpectedBucketOwner`), and an
@@ -320,9 +337,12 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     (None, "channelName"),
     (None, "errorOutputPrefix"),
     (None, "expectedBucketOwner"),
+    (None, "loggingConfiguration"),
+    (None, "nextToken"),
     (None, "queueARN"),
     (None, "streamFilter"),
     (None, "tableBucketARN"),
+    (Some("CreateChannelInput"), "tags"),
     (Some("ListChannelsInput"), "maxResults"),
 ];
 
@@ -368,10 +388,18 @@ const WITHHELD_VALUE_INPUTS: &[&str] = &[
 ///   ([`crate::state::data_too_long_message`]), so a bound the model carries and one the
 ///   service applies read alike.
 fn withholds_value(input: Option<&str>, violation: &Violation) -> bool {
-    blob_member(&violation.path)
+    withholds_path(input, &violation.path)
+}
+
+/// Whether the clause for the member at `path`, found against the input shape named `input`,
+/// states no value — the same four rules [`withholds_value`] documents, read off the member PATH
+/// alone, so a clause built from the request ([`crate::service`]) and a clause built from a
+/// violation cannot disagree about which half a member states.
+fn withholds_path(input: Option<&str>, path: &str) -> bool {
+    blob_member(path)
         || withheld_input(input)
-        || withheld_member(input, &violation.path)
-        || inside_withheld_subtree(&violation.path)
+        || withheld_member(input, path)
+        || inside_withheld_subtree(path)
 }
 
 /// The collection members every member NESTED INSIDE an element of which states no value,

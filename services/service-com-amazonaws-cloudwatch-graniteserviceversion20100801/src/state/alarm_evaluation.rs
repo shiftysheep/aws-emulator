@@ -1280,14 +1280,18 @@ impl State {
     /// decision ([`super::alarm_actions::scaling_policy_actions`]).
     ///
     /// Two things gate it, and both are about the alarm rather than about any receiver. The data
-    /// has to be NEW: an evaluation that graded the same datapoints over again has found nothing
-    /// out, which is why an alarm nothing has published for goes on standing in its state without
-    /// invoking anything. And the invocations are spaced by the cadence a standing alarm
-    /// re-invokes at ([`REINVOCATION_INTERVAL_SECS`]), rather than one per evaluation this store
-    /// happens to take.
+    /// has to be NEW: an evaluation that graded nothing newer than the alarm has already decided
+    /// its state over has found nothing out, which is why an alarm nothing has published for goes
+    /// on standing in its state without invoking anything — and what the alarm has decided is a
+    /// fact about its GRADING rather than about any invocation, so an alarm that graded a
+    /// datapoint while its actions were switched off has decided over it just the same
+    /// ([`StoredAlarm::decided_over_measurement_secs`]), and the switch coming back on raises
+    /// nothing for it. And the invocations are spaced by the cadence a standing alarm re-invokes
+    /// at ([`REINVOCATION_INTERVAL_SECS`]), rather than one per evaluation this store happens to
+    /// take.
     fn reinvoke_actions(&mut self, name: &str, evaluation: &Evaluation, now_secs: f64) {
         // A state no datapoint of the series decided says nothing new about it: the arm that
-        // stood in for the empty window is the same arm the last invocation rests on.
+        // stood in for the empty window is the same arm the state already rests on.
         let Some(measured_through_secs) = evaluation
             .measured_through_secs
             .filter(|_| evaluation.measured)
@@ -1297,14 +1301,18 @@ impl State {
         let Some(stored) = self.alarms.get_mut(name) else {
             return;
         };
-        let decided_anew = stored.action_invocation.is_none_or(|held| {
-            held.over_measurement_secs
-                .is_none_or(|over| measured_through_secs > over)
-                && now_secs - held.invoked_at_secs >= REINVOCATION_INTERVAL_SECS
-        });
-        if !decided_anew {
+        let decided_anew = stored
+            .decided_over_measurement_secs
+            .is_none_or(|over| measured_through_secs > over);
+        let spaced = stored
+            .action_invocation
+            .is_none_or(|held| now_secs - held.invoked_at_secs >= REINVOCATION_INTERVAL_SECS);
+        if !(decided_anew && spaced) {
             return;
         }
+        // This evaluation has now decided the state over that measurement, whatever it goes on
+        // to invoke for it.
+        stored.decided_over_measurement_secs = Some(measured_through_secs);
         // An alarm whose action switch is off invokes nothing at all, so this re-assertion
         // raises no invocation either ([`super::alarm_actions::ActionInvocation::raised_by`]).
         let raised = super::alarm_actions::ActionInvocation::raised_by(
@@ -1501,6 +1509,16 @@ impl State {
             now_secs,
             evaluation.measured_through_secs,
         );
+        // What this evaluation DECIDED the state over, which is what a later evaluation
+        // re-asserting the same state compares its own grading against — recorded whether or not
+        // the move invoked anything, because an alarm grades and decides the same with its
+        // actions switched off ([`StoredAlarm::decided_over_measurement_secs`]). A move no
+        // datapoint of the series decided leaves the measurement the alarm last decided over
+        // standing: it found nothing out about the series.
+        stored.decided_over_measurement_secs = evaluation
+            .measured_through_secs
+            .filter(|_| evaluation.measured)
+            .or(stored.decided_over_measurement_secs);
         stored.alarm.state_updated_timestamp = Some(to_timestamp(now_secs));
         // "The timestamp of the last change to the alarm's StateValue."
         // (`MetricAlarm$StateTransitionedTimestamp`) — this evaluation changed it.

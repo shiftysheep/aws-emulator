@@ -334,6 +334,27 @@ pub trait EnvironmentPrograms: ::std::fmt::Debug + Send + Sync {
         })
     }
 
+    /// What this environment answered for one whole invocation, in whichever form the program's
+    /// output takes ([`ProgramAnswer`]) — the form the SESSION asks.
+    ///
+    /// A program whose output is the BYTES it computed rather than lines of text — one that writes
+    /// a payload through the BINARY BUFFER of that stream, which is how a program writes bytes
+    /// that are no text at all — is performed by overriding this; everything else answers through
+    /// [`Self::run_invocation`], which is what the default does, so a catalog that has nothing to
+    /// do with bytes states nothing about them.
+    ///
+    /// It is ONE ask, so the catalog that performs an invocation is decided exactly as it was
+    /// before either form existed: a layered catalog walks its halves in order and the first that
+    /// performs the invocation answers, whichever form it answers in.
+    fn performed_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramAnswer> {
+        self.run_invocation(invocation, files)
+            .map(ProgramAnswer::Lines)
+    }
+
     /// Whether the program `name` with `arguments` RUNS ON once it has started, rather than
     /// returning to the shell that ran it: a server started in the FOREGROUND does not return,
     /// so it holds the program that started it — nothing written after it is performed, and the
@@ -460,6 +481,34 @@ pub struct ProgramStreams {
     pub errors: Vec<String>,
 }
 
+/// What one program answered when what it wrote on standard output is the BYTES it computed
+/// rather than lines of text ([`EnvironmentPrograms::performed_invocation`]).
+#[derive(Debug, Clone, Default)]
+pub struct ProgramByteStreams {
+    /// The status the program exited with, which is the status the command carrying it answers.
+    pub status: i32,
+    /// The bytes it wrote to standard output, in the order it wrote them — a payload rather than
+    /// lines, so nothing is added to it and nothing of it is read as a line.
+    pub output: Vec<u8>,
+    /// The lines it wrote to standard ERROR, which are text as every diagnostic is.
+    pub errors: Vec<String>,
+}
+
+/// What the environment answered for ONE invocation, in whichever form the program's output takes:
+/// the LINES of text a program writing lines wrote, or the PAYLOAD a program whose output is the
+/// bytes it computed wrote.
+///
+/// The form the session ASKS ([`EnvironmentPrograms::performed_invocation`]), so the catalog that
+/// performs an invocation is the same one whichever of the two forms it answers in — a catalog
+/// layered under another cannot be reached ahead of it by answering a different form.
+#[derive(Debug, Clone)]
+pub enum ProgramAnswer {
+    /// What a program writing lines of text answered ([`ProgramStreams`]).
+    Lines(ProgramStreams),
+    /// What a program whose output is a payload answered ([`ProgramByteStreams`]).
+    Bytes(ProgramByteStreams),
+}
+
 /// The programs of TWO environments over one session, asked in order.
 ///
 /// What an environment provides is not always held in one place: a machine has the programs
@@ -520,6 +569,18 @@ impl EnvironmentPrograms for LayeredPrograms {
         self.own
             .run_invocation(invocation, files)
             .or_else(|| self.supplied.run_invocation(invocation, files))
+    }
+
+    /// The same order: one walk decides which catalog performs the invocation, whichever form it
+    /// answers in.
+    fn performed_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramAnswer> {
+        self.own
+            .performed_invocation(invocation, files)
+            .or_else(|| self.supplied.performed_invocation(invocation, files))
     }
 
     /// Either catalog's answer: the names the two provide are each catalog's own, so a program
@@ -604,6 +665,14 @@ impl EnvironmentPrograms for SharedPrograms {
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramStreams> {
         self.held.run_invocation(invocation, files)
+    }
+
+    fn performed_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramAnswer> {
+        self.held.performed_invocation(invocation, files)
     }
 
     fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
@@ -1946,8 +2015,12 @@ pub(super) fn within_parse_bounds(line: &str, bounds: &Bounds) -> bool {
 /// What one command SUBSTITUTION, or one redirected command, has captured so far.
 #[derive(Debug, Default)]
 pub(super) struct Capture {
-    /// The bytes the commands inside it wrote to standard output.
-    pub(super) text: String,
+    /// The bytes the commands inside it wrote to standard output — BYTES, because a standard
+    /// stream carries bytes: a program that writes a payload it computed writes bytes that are no
+    /// text at all, and the stage of a pipeline reading them reads exactly what was written. Text
+    /// written on the stream is the bytes of that text, and a caller taking the capture as a WORD
+    /// takes the text those bytes spell.
+    pub(super) held: Vec<u8>,
     /// How many of those bytes it may hold: what a file may hold for a redirected command
     /// ([`Bounds::file_bytes`]), and what a substitution may be worth
     /// ([`Bounds::substitution_bytes`]).

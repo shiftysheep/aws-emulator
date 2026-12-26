@@ -175,29 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // Absent `MaxResults` pages at the largest size the model allows; a value
-        // outside the modelled 1..100 range is REFUSED rather than clamped, so a
-        // page size this handler cannot honour is answered the way the real
-        // service answers it. The boundary validator already refuses such a value
-        // from the wire, so this is the same rule stated where the page is sized.
-        let page_size = match input.max_results {
-            None => crate::state::MAX_RESULTS_LIMIT as usize,
-            Some(requested) => match usize::try_from(requested) {
-                Ok(size) if (1..=crate::state::MAX_RESULTS_LIMIT as usize).contains(&size) => size,
-                _ => {
-                    return Err(ListKafkaVersionsErrorModeled::BadRequestException(
-                        BadRequestException {
-                            invalid_parameter: Some("maxResults".to_string()),
-                            message: Some(format!(
-                                "MaxResults must be between 1 and {}, not {requested}.",
-                                crate::state::MAX_RESULTS_LIMIT
-                            )),
-                        },
-                    )
-                    .into())
-                }
-            },
-        };
+        // Absent `MaxResults` pages at the largest size the model allows. A page size
+        // the service does not serve is answered ahead of this handler
+        // ([`crate::service::page_size_order`]), naming the member, so what arrives
+        // here is a page size this catalog pages by.
+        let page_size = usize::try_from(input.max_results.unwrap_or(crate::state::MAX_RESULTS_LIMIT))
+            .unwrap_or(crate::state::MAX_RESULTS_LIMIT as usize)
+            .clamp(1, crate::state::MAX_RESULTS_LIMIT as usize);
 
         let page = crate::state::kafka_version_page(resume_after, page_size);
         Ok(ListKafkaVersionsOutput {

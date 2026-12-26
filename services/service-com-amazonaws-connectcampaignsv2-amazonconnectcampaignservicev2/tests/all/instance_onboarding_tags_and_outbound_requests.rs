@@ -1045,8 +1045,8 @@ async fn a_client_token_outside_its_pattern_is_refused_and_a_valid_one_reaches_t
 /// A campaign configured for several channels takes a request on each of them: the
 /// channel gate is the campaign's own `channelSubtypeConfig`, not a fixed channel.
 ///
-/// The rows are the four members of the `ChannelSubtypeParameters` union, two of which
-/// this campaign configures and two of which it does not.
+/// The rows are the five members of the `ChannelSubtypeParameters` union, two of which
+/// this campaign configures and three of which it does not.
 #[tokio::test]
 async fn a_multi_channel_campaign_takes_a_request_on_every_channel_it_configures() {
     let region = "us-west-1";
@@ -1121,6 +1121,11 @@ async fn a_multi_channel_campaign_takes_a_request_on_every_channel_it_configures
                     "templateParameters": {}
                 }
             }),
+            false,
+        ),
+        (
+            "task, which it does not",
+            json!({"task": {"taskName": "Call the customer back"}}),
             false,
         ),
     ];

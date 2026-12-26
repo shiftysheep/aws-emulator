@@ -36,13 +36,17 @@
 //! rewrote it so that it resolves to this machine uses — against the one api of each pair the
 //! member is set on and the twin it is not.
 //!
+//! Each phase is driven at the OTHER address of the same endpoint too: the value the control
+//! plane PUBLISHES as that api's `ApiEndpoint`, dialled AS GIVEN on the socket of its own that
+//! value names — the position a client that honours the announced value is in — because the two
+//! addresses of one api must answer alike, and the refusal there is held to the same "the
+//! function was never reached" reading, read from the function's own log.
+//!
 //! What the owning crates' own suites pin and this one does not restate: the addressings and both
 //! protocols of the disabled endpoint in process
-//! (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/disabled_execute_api_endpoint.rs`)
-//! and the same transition at the address the control plane PUBLISHES
-//! (`apigatewayv2_published_endpoint_enforcements_on_a_started_emulator`). What is added here is
-//! the api's own `execute-api` host over a real socket, with the route's function actually
-//! running.
+//! (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/disabled_execute_api_endpoint.rs`).
+//! What is added here is the api's own `execute-api` host and its published address over a real
+//! socket, with the route's function actually running.
 
 use std::time::{Duration, Instant};
 
@@ -93,7 +97,9 @@ const ANSWERS_THE_MARKER: &str = r#"import os
 
 
 def handler(event, context):
-    nonce = (event.get("queryStringParameters") or {}).get("nonce") or "none"
+    headers = event.get("headers") or {}
+    query = event.get("queryStringParameters") or {}
+    nonce = headers.get("x-sim2real-nonce") or query.get("nonce") or "none"
     print("handled %s" % nonce)
     return {"statusCode": 200, "body": os.environ["MARKER"]}
 "#;
@@ -465,7 +471,73 @@ fn log_once_it_holds(emulator: &Started, function: &str, nonce: &str) -> String 
     }
 }
 
-/// RULE: every spelling of an api's own `execute-api` host is resolved to that api and answered
+/// The `ApiEndpoint` the control plane PUBLISHES for `api_id`, read back off `GetApi` — the value
+/// a client is handed and dials, "the URI of the API … the stage name is typically appended to
+/// this URI to form a complete path to a deployed API stage" (`Api$ApiEndpoint`).
+fn published_endpoint(emulator: &Started, api_id: &str) -> String {
+    let api = apigatewayv2(
+        emulator,
+        "GetApi",
+        "GET",
+        &format!("/v2/apis/{api_id}"),
+        None,
+        200,
+    );
+    let announced = member("GetApi", &api, "apiEndpoint");
+    assert!(
+        announced.starts_with("https://"),
+        "setup: an HTTP api announces an https endpoint, got {announced:?}"
+    );
+    announced
+}
+
+/// One unsigned `GET /hit` at the address the api PUBLISHED, dialled AS GIVEN — the position a
+/// client that honours `ApiEndpoint` is in: it appends the route's path to that value and opens a
+/// connection to whatever authority the value names, carrying no credential at all. The nonce
+/// rides in the header the route's function logs.
+fn get_published(emulator: &Started, announced: &str, nonce: &str) -> Answered {
+    let uri = format!("{announced}{ROUTE_PATH}");
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(&uri)
+        .header("x-sim2real-nonce", nonce)
+        .body(Vec::new())
+        .expect("a well-formed request");
+    let response = emulator
+        .client()
+        .execute(request.try_into().expect("a request reqwest can send"))
+        .unwrap_or_else(|error| {
+            panic!(
+                "nothing answered at the published {uri}: {error}; the log:\n{}",
+                emulator.log()
+            )
+        });
+    let status = response.status().as_u16();
+    Answered {
+        status,
+        body: response.text().unwrap_or_default(),
+    }
+}
+
+/// Look at the published address until it answers `status` SETTLED — [`SETTLED_SAMPLES`]
+/// consecutive answers of that status — and answer the last one seen, so a case asserts on the
+/// CONDITION rather than on how fast this host runs.
+fn settled_published(emulator: &Started, announced: &str, label: &str, status: u16) -> Answered {
+    let deadline = Instant::now() + BUDGET;
+    let mut look = 0usize;
+    let mut last = get_published(emulator, announced, &format!("{label}-0"));
+    let mut run = usize::from(last.status == status);
+    while run < SETTLED_SAMPLES && Instant::now() < deadline {
+        std::thread::sleep(LOOK_AGAIN);
+        look += 1;
+        last = get_published(emulator, announced, &format!("{label}-{look}"));
+        run = if last.status == status { run + 1 } else { 0 };
+    }
+    last
+}
+
+/// RULE: every spelling of an api's own `execute-api` host, and the address the api PUBLISHES as
+/// its `ApiEndpoint`, are resolved to that api and answered
 /// from its records — served by the route's function, refused `404` `{"message":"Not Found"}`
 /// without reaching that function while `DisableExecuteApiEndpoint` is set (the twin api over the
 /// same function serving in the same instant), and served again once the member is cleared.
@@ -476,6 +548,10 @@ fn an_apis_own_execute_api_host_answers_from_its_records_in_every_spelling() {
     let arn = given_function(&emulator, "apigwv2-execute-api-host-stack", function);
     let target = given_api(&emulator, "execute-api-host-target", function, &arn);
     let twin = given_api(&emulator, "execute-api-host-twin", function, &arn);
+    // The OTHER address of the same endpoint: the value each api PUBLISHES, which a client that
+    // honours `ApiEndpoint` dials as given.
+    let target_published = published_endpoint(&emulator, &target);
+    let twin_published = published_endpoint(&emulator, &twin);
     let authority = emulator.authority();
     let port = authority
         .rsplit_once(':')
@@ -500,6 +576,24 @@ fn an_apis_own_execute_api_host_answers_from_its_records_in_every_spelling() {
                  {host:?}, got {answered:?}"
             );
         }
+    }
+    // And at the address each api published for a client to dial.
+    for (label, announced) in [
+        ("target", &target_published),
+        ("twin", &twin_published),
+    ] {
+        let served = settled_published(&emulator, announced, &format!("s-pub-{label}"), SERVED);
+        assert_eq!(
+            served.status, SERVED,
+            "expected the {label} api served {SERVED} at its published {announced:?}, got \
+             {served:?}; the log:\n{}",
+            emulator.log()
+        );
+        assert!(
+            served.carries_the_functions_body(),
+            "expected the {label} api answered by the function itself at its published \
+             {announced:?}, got {served:?}"
+        );
     }
 
     // The target turns its own default endpoint off. Nothing of either api is redeployed.
@@ -540,6 +634,36 @@ fn an_apis_own_execute_api_host_answers_from_its_records_in_every_spelling() {
             "case {case:?}: expected the twin's answer from the function itself, got {served:?}"
         );
     }
+    // The same two answers at the two published addresses: the target's serves nothing of the api
+    // while the member is set, and the twin's is served by the same function in the same instant.
+    let refused = settled_published(&emulator, &target_published, "d-pub-target", NOT_FOUND);
+    assert_eq!(
+        refused.status, NOT_FOUND,
+        "expected {NOT_FOUND} at the published {target_published:?} while the default endpoint is \
+         off, got {refused:?}; the log:\n{}",
+        emulator.log()
+    );
+    assert_eq!(
+        refused.message(),
+        NOT_FOUND_MESSAGE,
+        "expected the {NOT_FOUND_MESSAGE:?} envelope at the published {target_published:?}, got \
+         {refused:?}"
+    );
+    assert!(
+        !refused.carries_the_functions_body(),
+        "a refusal carries nothing of the function behind the route, got {refused:?}"
+    );
+    let served = settled_published(&emulator, &twin_published, "d-pub-twin", SERVED);
+    assert_eq!(
+        served.status, SERVED,
+        "expected the twin api still served at its published {twin_published:?}, got {served:?}; \
+         the log:\n{}",
+        emulator.log()
+    );
+    assert!(
+        served.carries_the_functions_body(),
+        "expected the twin's published answer from the function itself, got {served:?}"
+    );
 
     // ONE refused request is followed by a served one, and the function's log — caught up to the
     // served request's own line — holds nothing of the refused one: the gateway answered it before
@@ -559,12 +683,34 @@ fn an_apis_own_execute_api_host_answers_from_its_records_in_every_spelling() {
          log:\n{}",
         emulator.log()
     );
-    let held = log_once_it_holds(&emulator, function, served_known_by);
-    assert!(
-        !held.contains(&format!("handled {refused_known_by}")),
-        "a refused request never reaches the route's function, so its log must hold no line for \
-         {refused_known_by:?}, got {held}"
+    // The same pair at the two published addresses, each known by a nonce of its own.
+    let refused_at_published = "refused-at-the-published-address";
+    let refused = get_published(&emulator, &target_published, refused_at_published);
+    assert_eq!(
+        refused.status, NOT_FOUND,
+        "the request refused at the published address must be answered {NOT_FOUND}, got {refused:?}"
     );
+    let served_at_published = "served-at-the-published-address";
+    let served = get_published(&emulator, &twin_published, served_at_published);
+    assert_eq!(
+        served.status, SERVED,
+        "the twin's published address must serve the request that follows the refused one, got \
+         {served:?}; the log:\n{}",
+        emulator.log()
+    );
+    let held = log_once_it_holds(&emulator, function, served_at_published);
+    assert!(
+        held.contains(&format!("handled {served_known_by}")),
+        "the twin served the request {served_known_by:?}, so its function's log must hold a line \
+         for it, got {held}"
+    );
+    for refused_known_by in [refused_known_by.as_str(), refused_at_published] {
+        assert!(
+            !held.contains(&format!("handled {refused_known_by}")),
+            "a refused request never reaches the route's function, so its log must hold no line \
+             for {refused_known_by:?}, got {held}"
+        );
+    }
 
     // Clearing the member puts every spelling of the same host back to being served, with no
     // redeployment of the stage.
@@ -584,4 +730,23 @@ fn an_apis_own_execute_api_host_answers_from_its_records_in_every_spelling() {
             "case {case:?}: expected the restored host answered by the function, got {restored:?}"
         );
     }
+    // And the published address is served by the function again too.
+    let restored = settled_published(&emulator, &target_published, "r-pub-target", SERVED);
+    assert_eq!(
+        restored.status, SERVED,
+        "expected the published {target_published:?} served {SERVED} again once the member is \
+         cleared, got {restored:?}; the log:\n{}",
+        emulator.log()
+    );
+    assert!(
+        restored.carries_the_functions_body(),
+        "expected the restored published address answered by the function, got {restored:?}"
+    );
+    let delivered_known_by = "delivered-after-the-restore";
+    let delivered = get_published(&emulator, &target_published, delivered_known_by);
+    assert_eq!(
+        delivered.status, SERVED,
+        "the restored published address must keep serving, got {delivered:?}"
+    );
+    log_once_it_holds(&emulator, function, delivered_known_by);
 }

@@ -63,6 +63,7 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_schema::Schema;
 use service_common::validation::{
     list_of_element, refusing_violations_with_mapped_echoes_quoting_up_to, submitted_request_leaves,
+    SubmittedEcho,
 };
 use service_common::validation_message::{
     aws_validation_refusal_over_elements_quoting_withholding,
@@ -256,9 +257,28 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
     if refusing.is_empty() && !refuses_a_published_class {
         return None;
     }
+    // Only the walk above and the classes beside it are about `Op` at all: the deciding below
+    // takes this operation's input SCHEMA as a value, so it is ONE compiled body for every
+    // operation this layer wraps rather than one per operation — this service wraps each of
+    // its own, so a body compiled per operation is paid once per operation in every binary
+    // they are linked into.
+    quoting_refusal_of(Op::INPUT_SCHEMA, refusing, submitted_lists, published)
+}
+
+/// [`quoting_refusal`] once the request has been READ: the violations the walk found, the
+/// lists it recorded and the clauses a published character class earned, decided against the
+/// operation's input schema as a VALUE — the one body of that deciding, with nothing in it
+/// about the operation's own type.
+fn quoting_refusal_of(
+    input_schema: &'static Schema,
+    refusing: Vec<(Violation, SubmittedEcho)>,
+    submitted_lists: ::std::collections::HashMap<String, String>,
+    published: Vec<Violation>,
+) -> Option<RtResponse> {
+    let refuses_a_published_class = !published.is_empty();
     // The schemas an element constraint set is read off: this operation's own input, so the
     // set a clause states is the MODEL's constraints for the member the clause names.
-    let input_schemas: [&'static Schema; 1] = [Op::INPUT_SCHEMA];
+    let input_schemas: [&'static Schema; 1] = [input_schema];
     // A clause about a collection's own `@length` quotes the collection from the ECHO the
     // collecting walk recorded for that member, in place of the size summary the framework
     // stored for it.

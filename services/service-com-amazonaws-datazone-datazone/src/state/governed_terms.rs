@@ -46,19 +46,6 @@ pub fn governed_term_not_enabled_message(term_id: &str) -> String {
     format!("GlossaryTerm: {term_id} is not enabled")
 }
 
-/// The `ValidationException` message a request naming a term whose glossary carries no
-/// [`GLOSSARY_USAGE_RESTRICTION_ASSET_GOVERNED_TERMS`] restriction is refused with: only a
-/// restricted glossary's terms are governed terms, so a term of any other glossary is bad
-/// input for this member.
-///
-/// Worded in the form the service's recorded refusal of an unusable term takes
-/// ([`governed_term_not_enabled_message`]), with the same one variable part read from the
-/// request.
-#[must_use]
-pub fn governed_term_not_restricted_message(term_id: &str) -> String {
-    format!("GlossaryTerm: {term_id} is not in a restricted glossary")
-}
-
 /// The `ValidationException` message a request that would take an asset past
 /// [`MAX_GOVERNED_TERMS_PER_ASSET`] is refused with: the one variable part is the bound
 /// itself, which the model states.
@@ -73,14 +60,27 @@ pub fn too_many_governed_terms_message() -> String {
 /// Why a request's `governedGlossaryTerms` cannot be associated with an asset, as the
 /// modelled error each case is answered with.
 ///
-/// A closed set, so a handler cannot invent a third way to refuse the member.
+/// A closed set, so a handler cannot invent a fourth way to refuse the member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GovernedTermRefusal {
     /// The domain holds no glossary term under one of the ids named: a resource the
     /// request addresses is not there, so the call is answered as a miss.
     TermNotFound,
-    /// Every term named is stored, but one of them cannot be associated: bad input,
-    /// answered with this message.
+    /// A term named is stored, but it is not part of the restricted vocabulary this call
+    /// governs.
+    ///
+    /// Governed terms ARE the entries of a restricted glossary ("The glossary terms in a
+    /// restricted glossary", smithy_query operation="AssociateGovernedTerms"), and WHICH
+    /// vocabulary a caller may attach to an entity is settled by the caller's DESIGNATION
+    /// POLICY rather than by the shape of the request: a term outside the restricted
+    /// glossaries is outside what that policy grants, so the call is DENIED with the
+    /// designation-policy refusal ([`super::designation_policy_denied_message`], HTTP 403)
+    /// instead of being reported as bad input. That refusal names no term, no glossary and no
+    /// principal — only the operation the caller invoked — so it discloses nothing about what
+    /// the request addressed.
+    NotPermitted,
+    /// Every term named is stored and inside that vocabulary, but one of them cannot be
+    /// associated: bad input, answered with this message.
     Invalid(String),
 }
 
@@ -102,18 +102,18 @@ pub fn governed_terms_after_association(
             .glossary_terms
             .get(term_id)
             .ok_or(GovernedTermRefusal::TermNotFound)?;
+        // A governed term is an entry of a RESTRICTED glossary; a term of any other glossary
+        // is outside the vocabulary this call governs and is attached through an asset's own
+        // `glossaryTerms` instead. Asked BEFORE the term's own state, because a call the
+        // caller is not permitted to make is denied before its input is examined.
+        if !is_restricted_glossary(domain, &term.glossary_id) {
+            return Err(GovernedTermRefusal::NotPermitted);
+        }
         // A term that is not enabled is not usable, so it cannot be put in front of an
         // asset's consumers.
         if term.status != GLOSSARY_TERM_STATUS_ENABLED {
             return Err(GovernedTermRefusal::Invalid(
                 governed_term_not_enabled_message(term_id),
-            ));
-        }
-        // A governed term is an entry of a RESTRICTED glossary; a term of any other
-        // glossary is attached through an asset's own `glossaryTerms` instead.
-        if !is_restricted_glossary(domain, &term.glossary_id) {
-            return Err(GovernedTermRefusal::Invalid(
-                governed_term_not_restricted_message(term_id),
             ));
         }
         if !associated.iter().any(|held| held == term_id) {
@@ -124,6 +124,43 @@ pub fn governed_terms_after_association(
         return Err(GovernedTermRefusal::Invalid(too_many_governed_terms_message()));
     }
     Ok(associated)
+}
+
+/// The governed terms `asset` carries once `requested` is DISASSOCIATED from it, or why that
+/// disassociation is refused.
+///
+/// The inverse of [`governed_terms_after_association`] and its mirror image: every term named
+/// is resolved against the domain BEFORE anything is written, so a refused call leaves the
+/// asset carrying exactly what it carried, and the terms the asset keeps stay in the order
+/// they were first associated in. Removing is a SET DIFFERENCE, so a term the asset does not
+/// carry takes nothing away and repeating the call leaves the asset exactly as the first one
+/// did.
+///
+/// A term outside the restricted vocabulary is refused the same way the association of one is
+/// ([`GovernedTermRefusal::NotPermitted`]): which vocabulary a caller may act on does not
+/// depend on the direction the call acts in. A term's own STATUS is not read here, and
+/// deliberately so: being enabled is a precondition of PUTTING a term in front of an asset's
+/// consumers, so a governed term that has since been disabled can still be taken back off.
+pub fn governed_terms_after_disassociation(
+    domain: &Domain,
+    asset: &Asset,
+    requested: &[String],
+) -> Result<Vec<String>, GovernedTermRefusal> {
+    for term_id in requested {
+        let term = domain
+            .glossary_terms
+            .get(term_id)
+            .ok_or(GovernedTermRefusal::TermNotFound)?;
+        if !is_restricted_glossary(domain, &term.glossary_id) {
+            return Err(GovernedTermRefusal::NotPermitted);
+        }
+    }
+    Ok(asset
+        .governed_glossary_terms
+        .iter()
+        .filter(|held| !requested.iter().any(|term_id| term_id == *held))
+        .cloned()
+        .collect())
 }
 
 /// Whether the glossary `glossary_id` of `domain` is a RESTRICTED glossary: one whose

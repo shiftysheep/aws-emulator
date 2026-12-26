@@ -57,16 +57,17 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 /// The label it publishes for it: the kind of role the value names.
 const ROLE_ARN_DISPLAY_NAME: &str = "IAM service role";
 
-/// The capability flags the catalog publishes for every connection type it serves.
+/// The capability flags both connection-type reads publish for every type the catalog serves.
 const CATALOG_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsCatalogFederation",
     "SupportsCustomHttpProxy",
     "SupportsServiceManagedAuthorization",
 ];
 
-/// The flag published for a connector driven by a REST CONFIGURATION — one an account
-/// registered, or one the catalog publishes as a REST integration — and for no catalogued
-/// connector of the service's own.
+/// The flag stating whether the connector RETRIEVES the resources of its source, which a
+/// LISTING's brief publishes for every type it lists and a READ of one type publishes for a
+/// connector a REST CONFIGURATION drives — one an account registered, or one the catalog
+/// publishes as a REST integration.
 const REST_DRIVEN_ONLY_FLAG: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
@@ -339,12 +340,13 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// The flags a READ of one connection type publishes are the catalog's three and, beside them,
-/// whether the connector retrieves the resources of its source — published for a connector a
-/// REST CONFIGURATION drives, whose entity configurations are what state how its entities are
-/// reached (a type an account registered, and one the catalog publishes as a REST integration),
-/// and for no catalogued connector of the service's own. A LISTING's brief publishes it for
-/// none, so every brief carries the catalog's three alone.
+/// A READ of one connection type publishes the catalog's three flags and, for a connector a REST
+/// CONFIGURATION drives, whether that connector retrieves the resources of its source — its
+/// entity configurations are what state how its entities are reached. A LISTING's brief publishes
+/// that capability for EVERY type it lists, because a brief is the discovery document a client
+/// gates its connector choice on and a capability left out of it reads false by omission. This
+/// service routes to no connector's resources, so wherever the capability is published it is
+/// published as retrieving none.
 ///
 /// The rows span the kinds the rule divides: the two kinds a REST configuration drives, and a
 /// catalogued connector of each family the service reaches a source by.
@@ -399,9 +401,10 @@ async fn the_resource_retrieval_flag_is_published_for_a_rest_driven_connector_al
             )
         });
         let listed = &brief["Capabilities"];
-        assert!(
-            listed.get(REST_DRIVEN_ONLY_FLAG).is_none(),
-            "case {case:?}: expected no {REST_DRIVEN_ONLY_FLAG} in a brief, got {listed}"
+        assert_eq!(
+            listed.get(REST_DRIVEN_ONLY_FLAG).and_then(Value::as_bool),
+            Some(false),
+            "case {case:?}: every brief publishes {REST_DRIVEN_ONLY_FLAG}, got {listed}"
         );
         for flag in CATALOG_CAPABILITY_FLAGS {
             assert_eq!(

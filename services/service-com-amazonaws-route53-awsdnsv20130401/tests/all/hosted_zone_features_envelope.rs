@@ -97,19 +97,23 @@ pub(crate) const FEATURES_MEMBERS: [&str; 4] = [
 /// same reason [`CHANGE_GUARDRAIL_ELEMENTS`] is: they are members of the `Features`
 /// container as much as the flat ones are, so a container carrying them is not carrying
 /// something foreign.
-const CHANGE_HISTORY_ELEMENTS: [&str; 3] = ["ChangeHistory", "Status", "RetentionStartsAt"];
+///
+/// `pub(crate)` so a sibling suite holding a projected zone's container to the elements it
+/// may carry names the same ones rather than growing a second copy.
+pub(crate) const CHANGE_HISTORY_ELEMENTS: [&str; 3] = ["ChangeHistory", "Status", "RetentionStartsAt"];
 
 /// The elements the per-guardrail set inside the container is serialised as: the
 /// container of the set, one entry, and the two elements an entry carries. The set itself
 /// is the sibling suite `hosted_zone_change_guardrails`'s rule, which is why this suite
 /// names only the element NAMES: they are members of the `Features` container as much as
 /// the modelled ones are, so a container carrying them is not carrying something foreign.
-const CHANGE_GUARDRAIL_ELEMENTS: [&str; 4] =
+///
+/// `pub(crate)` for the same reason [`CHANGE_HISTORY_ELEMENTS`] is.
+pub(crate) const CHANGE_GUARDRAIL_ELEMENTS: [&str; 4] =
     ["ChangeGuardrails", "ChangeGuardrail", "Name", "Status"];
 
 /// The `HostedZoneFeatures` member reporting whether a zone falls back to
-/// public DNS: the posture the account-wide listing reports for every zone it
-/// projects, while a single-zone projection carries it for the zones the feature is
+/// public DNS: the posture a projection carries for the zones the feature is
 /// "supported only for" — the PRIVATE ones
 /// (`CreateHostedZone$EnablePublicDNSFallback`).
 ///
@@ -429,12 +433,10 @@ struct ZoneRow {
 }
 
 impl ZoneRow {
-    /// The public-DNS fallback status a SINGLE-ZONE projection of this zone must
+    /// The public-DNS fallback status a projection of this zone must
     /// report: the OFF posture on a PRIVATE zone, the zones public DNS fallback is
     /// "supported only for" and which nothing in this table turns it on for, and NOTHING on
-    /// a public zone, which the feature is not supported for. The posture every zone's state
-    /// holds is what a row of the ACCOUNT-WIDE listing reports besides
-    /// ([`ZoneRow::listed_fallback`]).
+    /// a public zone, which the feature is not supported for.
     fn expected_fallback(&self) -> Option<&'static str> {
         self.private.then_some(PUBLIC_DNS_FALLBACK_DISABLED)
     }
@@ -451,11 +453,10 @@ impl ZoneRow {
     }
 
     /// The public-DNS fallback status the ACCOUNT-WIDE listing must report for
-    /// this zone: the OFF posture, since nothing in this table turns the feature
-    /// on for any of its zones — every listed zone has a posture, public or
-    /// private.
+    /// this zone: `HostedZone` is ONE shape, so a row reports what the zone's own
+    /// read reports for it ([`ZoneRow::expected_fallback`]).
     fn listed_fallback(&self) -> Option<&'static str> {
-        Some(PUBLIC_DNS_FALLBACK_DISABLED)
+        self.expected_fallback()
     }
 }
 
@@ -1089,9 +1090,10 @@ async fn every_page_of_the_listing_pairs_each_zone_with_its_own_feature_statuses
         }
         expected.push(Held {
             name: canonical_name(row.name),
-            // Every listed zone reports the posture it is in, which nothing
-            // here turns on.
-            fallback: Some(PUBLIC_DNS_FALLBACK_DISABLED),
+            // The listing projects the same `HostedZone` the zone's own read does, so a row
+            // carries the fallback posture of a zone whose kind has that feature — the
+            // private rows here — and nothing on a public one.
+            fallback: (!public).then_some(PUBLIC_DNS_FALLBACK_DISABLED),
             accelerated: public.then_some(ACCELERATED_RECOVERY_ENABLED),
         });
     }
@@ -1217,14 +1219,15 @@ struct SelectedZone {
 
 impl SelectedZone {
     /// What this zone's own `Features` container must report wherever the
-    /// listing projects it: the public-DNS fallback posture it is in, and the
+    /// listing projects it: the public-DNS fallback posture of a zone whose kind
+    /// has that feature — the PRIVATE ones — and the
     /// accelerated-recovery status of a zone the feature applies to — the off
     /// status, nothing having configured that feature on it, and no status at all
     /// for a private zone.
     fn held(&self) -> Held {
         Held {
             name: canonical_name(self.name),
-            fallback: Some(PUBLIC_DNS_FALLBACK_DISABLED),
+            fallback: self.private.then_some(PUBLIC_DNS_FALLBACK_DISABLED),
             accelerated: (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED),
         }
     }
@@ -1464,21 +1467,16 @@ struct PostureRow {
 }
 
 impl PostureRow {
-    /// The public-DNS fallback status the listing must report for this zone: the
-    /// posture the zone's own state holds, which every zone has.
+    /// The public-DNS fallback status the listing must report for this zone: what
+    /// the zone's own read reports for it, the listing projecting the same
+    /// `HostedZone` ([`PostureRow::read_fallback`]).
     fn listed_fallback(&self) -> Option<&'static str> {
-        Some(if self.fallback_on {
-            PUBLIC_DNS_FALLBACK_ENABLED
-        } else {
-            PUBLIC_DNS_FALLBACK_DISABLED
-        })
+        self.read_fallback()
     }
 
-    /// The public-DNS fallback status a SINGLE-ZONE read of this zone must
+    /// The public-DNS fallback status a read of this zone must
     /// report: the posture the zone's state holds on a PRIVATE zone, the zones the feature
-    /// is "supported only for", and NOTHING on a public one — while the account-wide
-    /// listing reports the posture of every zone it projects
-    /// ([`PostureRow::listed_fallback`]).
+    /// is "supported only for", and NOTHING on a public one.
     fn read_fallback(&self) -> Option<&'static str> {
         self.private.then_some(if self.fallback_on {
             PUBLIC_DNS_FALLBACK_ENABLED
@@ -1754,11 +1752,11 @@ async fn the_listing_pairs_every_drawn_zone_with_its_own_fallback_posture() {
     // The same rule as the tables above, as an INVARIANT over drawn accounts:
     // whatever zones an account holds, the account-wide listing projects each of
     // them with a `Features` container that is a STRUCTURE carrying THAT zone's
-    // own public-DNS fallback status — the off status for a zone nothing has
-    // turned the feature on for — so neither an empty container nor another
-    // zone's posture can pass. How many zones the account holds, each name's
-    // label count and label lengths, and which zones hold the feature on, are all
-    // drawn.
+    // own statuses — the fallback posture of a zone whose kind has that feature,
+    // off for a zone nothing has turned it on for — so neither an empty container
+    // nor another zone's posture can pass. How many zones the account holds, each
+    // name's label count and label lengths, whether a zone is private, and which
+    // zones hold the feature on, are all drawn.
     let mut rng = StdRng::seed_from_u64(DRAWN_ZONE_SEED);
     for draw in 0..ACCOUNTS_DRAWN {
         let (router, engine) = router_with_store();
@@ -1767,7 +1765,18 @@ async fn the_listing_pairs_every_drawn_zone_with_its_own_fallback_posture() {
         let mut expected: Vec<Held> = Vec::new();
         for index in 0..zones {
             let name = drawn_zone_name(&mut rng, index);
-            let created = create_zone(&router, &name, &format!("drawn-{draw}-{index}"), "").await;
+            // The KIND of zone is drawn, because which features a zone has at all follows
+            // from it: the fallback feature is a private zone's, the recovery one a public
+            // zone's.
+            let private = rng.random_bool(0.5);
+            let extra = if private {
+                "<HostedZoneConfig><PrivateZone>true</PrivateZone></HostedZoneConfig>\
+                 <VPC><VPCRegion>us-east-1</VPCRegion><VPCId>vpc-1a2b3c4d</VPCId></VPC>"
+            } else {
+                ""
+            };
+            let created =
+                create_zone(&router, &name, &format!("drawn-{draw}-{index}"), extra).await;
             assert_eq!(
                 created.status, 201,
                 "case {case:?}: expected 201 from CreateHostedZone for {name:?}, got {} with \
@@ -1783,14 +1792,14 @@ async fn the_listing_pairs_every_drawn_zone_with_its_own_fallback_posture() {
             }
             expected.push(Held {
                 name: canonical_name(&name),
-                fallback: Some(if fallback_on {
+                fallback: private.then_some(if fallback_on {
                     PUBLIC_DNS_FALLBACK_ENABLED
                 } else {
                     PUBLIC_DNS_FALLBACK_DISABLED
                 }),
-                // Nothing configures accelerated recovery on a drawn zone, and every drawn
-                // zone is a public one, so each reports the off status for the feature.
-                accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+                // Nothing configures accelerated recovery on a drawn zone, so each public
+                // one reports the off status for the feature and no private one reports it.
+                accelerated: (!private).then_some(ACCELERATED_RECOVERY_DISABLED),
             });
         }
 
@@ -1976,15 +1985,15 @@ fn read_listed_zones(case: &str, body: &str) -> Vec<(String, Option<ReadFeatures
 }
 
 /// Assert one listed zone's container is the modelled STRUCTURE carrying that
-/// zone's own statuses: `fallback` for the public-DNS fallback status every
-/// listed zone has, `accelerated` for the other feature's status where the zone
+/// zone's own statuses: `fallback` for the public-DNS fallback status of a zone
+/// whose kind has that feature, `accelerated` for the other feature's status where the zone
 /// holds one, each as a child element with a value, and no text of the
 /// container's own — the shape the type of the member requires.
 fn assert_read_structure(
     case: &str,
     name: &str,
     read: Option<&ReadFeatures>,
-    fallback: &str,
+    fallback: Option<&str>,
     accelerated: Option<&str>,
 ) {
     let read = read.unwrap_or_else(|| {
@@ -2018,7 +2027,7 @@ fn assert_read_structure(
     let reported = read.member(PUBLIC_DNS_FALLBACK_STATUS);
     assert_eq!(
         reported,
-        Some(fallback),
+        fallback,
         "case {case:?}: zone {name:?}: expected {PUBLIC_DNS_FALLBACK_STATUS} {fallback:?}, got \
          {reported:?}; container {:?}",
         read.members
@@ -2067,7 +2076,7 @@ async fn every_listed_zones_features_container_reads_back_as_a_structure() {
         let case = format!("an account holding {} zone(s)", rows.len());
         let (router, engine) = router_with_store();
         // What each zone's own container must report.
-        let mut expected: Vec<(String, Option<&'static str>, &'static str)> = Vec::new();
+        let mut expected: Vec<(String, Option<&'static str>, Option<&'static str>)> = Vec::new();
         let mut configured: Vec<(&str, String)> = Vec::new();
 
         for (index, row) in rows.iter().enumerate() {
@@ -2095,8 +2104,7 @@ async fn every_listed_zones_features_container_reads_back_as_a_structure() {
             expected.push((
                 canonical_name(row.name),
                 row.read_accelerated(),
-                row.listed_fallback()
-                    .expect("every listed zone reports the fallback posture it is in"),
+                row.listed_fallback(),
             ));
         }
 
@@ -2141,7 +2149,7 @@ async fn every_listed_zones_features_container_reads_back_as_a_structure() {
                         listed.body
                     )
                 });
-            assert_read_structure(&case, name, features.as_ref(), fallback, *accelerated);
+            assert_read_structure(&case, name, features.as_ref(), *fallback, *accelerated);
         }
     }
 }
@@ -2298,7 +2306,7 @@ async fn every_single_zone_projection_reports_a_status_for_every_change_guardrai
     // is answered only inside its VPCs, so the guardrail that "applies only to public hosted
     // zones" is reported for no projection of one. The rows span the zones
     // (label count, public/private, commented or not) and every single-zone projection of
-    // each; the account-wide listing's summary rows are asserted at the end.
+    // each; the account-wide listing's rows are asserted at the end.
     let router = router();
     let rows = zone_rows();
     for (index, row) in rows.iter().enumerate() {
@@ -2337,19 +2345,39 @@ async fn every_single_zone_projection_reports_a_status_for_every_change_guardrai
         }
     }
 
-    // The account-wide listing projects each zone as a summary ROW, which reports the
-    // zone's fallback posture and no guardrail set.
+    // The account-wide listing is no second projection: `HostedZone` is one shape, so a row
+    // reports the guardrail set of its own kind of zone, exactly as that zone's read does.
     let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
     assert_eq!(
         listed.status, 200,
         "expected 200 from ListHostedZones, got {} with body {}",
         listed.status, listed.body
     );
-    for block in features_of("ListHostedZones", &listed, rows.len()) {
+    let projected = hosted_zone_blocks(&listed.body);
+    assert_eq!(
+        projected.len(),
+        rows.len(),
+        "expected one row per zone of the account ({}), got {}; body {}",
+        rows.len(),
+        projected.len(),
+        listed.body
+    );
+    for block in projected {
+        let name = element_text(block, "Name")
+            .unwrap_or_else(|| panic!("every listed zone carries its Name; row {block:?}"));
+        let row = row_named(&rows, &name);
+        let container = element_text(block, "Features")
+            .unwrap_or_else(|| panic!("every listed zone carries its Features; row {block:?}"));
+        let reported = read_guardrail_set(&container);
+        let expected = Some(expected_guardrail_set(
+            row.private,
+            guardrails_on_a_new_zone(row.private),
+        ));
         assert_eq!(
-            read_guardrail_set(block),
-            None,
-            "a row of the account-wide listing carries no guardrail set; container {block:?}"
+            reported, expected,
+            "case {:?} projected by ListHostedZones: expected the guardrail set {expected:?}, \
+             in order, got {reported:?}; container {container:?}",
+            row.case
         );
     }
 }

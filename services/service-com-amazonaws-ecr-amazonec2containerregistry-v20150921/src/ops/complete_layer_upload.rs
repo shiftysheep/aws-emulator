@@ -333,15 +333,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "layer digest does not match the assembled layer",
                 &caller_akid,
                 CompleteLayerUploadErrorModeled::InvalidLayerException(InvalidLayerException {
-                    // ECR states the verdict and nothing else: not one of the digests the
-                    // request offered is the digest it calculated. It echoes neither the
-                    // offered digests, nor the digest it calculated, nor the byte count —
-                    // a client learns only that its claim did not hold.
-                    message: Some(
-                        "None of the provided layer digests match the calculated layer \
-                         digest"
-                            .to_string(),
-                    ),
+                    // ECR states the verdict and nothing else (see
+                    // `crate::state::LAYER_DIGEST_MISMATCH_MESSAGE`).
+                    message: Some(crate::state::LAYER_DIGEST_MISMATCH_MESSAGE.to_string()),
                 }),
             )
             .into());

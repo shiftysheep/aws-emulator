@@ -4,13 +4,14 @@
 //! the wire (the `Xray` harness in [`super::xray_wire`]).
 //!
 //! One rule, asserted over tables that span what it generalises over rather than
-//! over one request: the pages of one query are steps of `[StartTime, EndTime)`
-//! measured back from the window's OWN `EndTime` — never cut on the absolute
-//! epoch-hour grid — so
+//! over one request: the pages of one query are the page-length BUCKETS OF THE
+//! CLOCK that `[StartTime, EndTime)` reaches back through, walked from the bucket
+//! the window's own `EndTime` falls in, so
 //!
-//! * a window no longer than one step ([`TRACE_PAGE_SECONDS`]) is answered in
-//!   ONE page carrying every trace it holds, wherever its bounds fall relative
-//!   to the top of an hour, and that page carries no `NextToken`;
+//! * a window holding no whole bucket ([`TRACE_PAGE_SECONDS`]) reaches back
+//!   through no boundary a page could be cut at, so it is answered in ONE page
+//!   carrying every trace it holds, wherever its bounds fall relative to the top
+//!   of an hour, and that page carries no `NextToken`;
 //! * `ApproximateTime` ("the start time of this page of results") is read off
 //!   the REQUESTED bounds — the start of the stretch of time THAT PAGE reads its
 //!   results out of, which is the rule

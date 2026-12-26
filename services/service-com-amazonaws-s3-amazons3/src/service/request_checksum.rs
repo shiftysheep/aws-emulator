@@ -21,7 +21,11 @@
 //!   never sent — "when you send this header, there must be a corresponding
 //!   `x-amz-checksum` or `x-amz-trailer` header sent. Otherwise, Amazon S3 fails the request
 //!   with the HTTP status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`, and
-//!   the same sentence on every operation that binds the member).
+//!   the same sentence on every operation that binds the member), where the CORRESPONDING
+//!   value is the one computed under the algorithm the header names, so a request that sent
+//!   another algorithm's checksum instead names an algorithm no value of it was computed under
+//!   and is refused for that value of the header
+//!   ([`crate::state::IntegrityRejection::ChecksumAlgorithmUnmatchedByValue`]).
 //!
 //! and, ahead of both, on the operations that judge the hint at all
 //! ([`hint_is_judged_by_its_value`]),
@@ -310,19 +314,29 @@ fn rejection(operation: &str, req: &RtRequest) -> Option<crate::state::Integrity
     }
     let declared = declared_checksums(req);
     // "When you send this header, there must be a corresponding `x-amz-checksum` or
-    // `x-amz-trailer` header sent" — a request that named the algorithm its payload is
-    // checksummed under and carried neither declares a check it never supplied. The condition
-    // is stated about SENDING the header, so it holds for every algorithm the member
-    // publishes; one it does not publish was already refused above.
+    // `x-amz-trailer` header sent" — and the value that CORRESPONDS to the header is the one
+    // computed under the algorithm it names ([`carries_the_named_checksum`]), which is the only
+    // value S3 could recompute to make the check the request asked for. So a request naming an
+    // algorithm it supplied no value under is refused, and WHICH refusal it earns is what it
+    // sent instead:
     //
-    // A value declared under ANOTHER algorithm satisfies it, because the value is what counts:
-    // "if you provide an individual checksum, Amazon S3 ignores any provided ChecksumAlgorithm
-    // parameter" (`PutObjectRequest$ChecksumAlgorithm`).
-    if names_an_algorithm(req)
-        && declared.declared_count() == 0
-        && !declares_a_trailing_checksum(req)
-    {
-        return Some(crate::state::IntegrityRejection::DeclaredAlgorithmWithoutChecksum);
+    // * nothing at all — no `x-amz-checksum-*` value and no trailing one declared — states a
+    //   check it never supplied, which is the condition that sentence is about, and
+    // * a value under ANOTHER algorithm leaves the header naming an algorithm no value of the
+    //   request was computed under, so what cannot be acted on is the header's own value, the
+    //   same thing a value outside the published set leaves ([`names_an_unpublished_algorithm`]
+    //   answers that one, and both carry one sentence).
+    //
+    // The second is a statement about the hint, so it is asked only of an operation that judges
+    // the hint at all ([`hint_is_judged_by_its_value`]); one that does not read it serves such a
+    // request and is judged by the digest it carried, which is recomputed below.
+    if names_an_algorithm(req) && !carries_the_named_checksum(req) {
+        if declared.declared_count() == 0 && !declares_a_trailing_checksum(req) {
+            return Some(crate::state::IntegrityRejection::DeclaredAlgorithmWithoutChecksum);
+        }
+        if hint_is_judged_by_its_value(operation) {
+            return Some(crate::state::IntegrityRejection::ChecksumAlgorithmUnmatchedByValue);
+        }
     }
     if CHECKSUM_VALUES_BOUND_TO_MEMBERS.contains(&operation) {
         return None;
@@ -342,11 +356,12 @@ fn rejection(operation: &str, req: &RtRequest) -> Option<crate::state::Integrity
 /// (`PutObjectRequest$ChecksumAlgorithm`) — so a request that sent it owes a value whichever
 /// algorithm it named.
 ///
-/// WHICH algorithm it named is not judged here — that is
-/// [`names_an_unpublished_algorithm`]'s one question — because what S3 verifies is the
-/// checksum the request actually carried ([`rejection`] compares exactly that): "if you
-/// provide an individual checksum, Amazon S3 ignores any provided ChecksumAlgorithm
-/// parameter" (the same member).
+/// WHICH algorithm it named is judged by [`names_an_unpublished_algorithm`], against the set
+/// the member publishes, and by [`carries_the_named_checksum`], against the value the request
+/// carried — the value being what S3 recomputes: "if you provide an individual checksum, Amazon
+/// S3 ignores any provided ChecksumAlgorithm parameter" (the same member), which is why a
+/// request carrying the named algorithm's checksum beside another's is served and judged by the
+/// digests it sent.
 fn names_an_algorithm(req: &RtRequest) -> bool {
     header(req, SDK_CHECKSUM_ALGORITHM_HEADER).is_some()
 }
@@ -386,6 +401,32 @@ fn names_an_unpublished_algorithm(req: &RtRequest) -> bool {
             .iter()
             .any(|published| published.eq_ignore_ascii_case(named))
     })
+}
+
+/// Whether `req` carries the checksum of the algorithm its [`SDK_CHECKSUM_ALGORITHM_HEADER`]
+/// NAMES — the value the model calls the corresponding one: "when you send this header, there
+/// must be a corresponding `x-amz-checksum` or `x-amz-trailer` header sent"
+/// (`PutObjectRequest$ChecksumAlgorithm`).
+///
+/// Two ways to carry it, the two that sentence names: the algorithm's own
+/// `x-amz-checksum-<algorithm>` header ([`crate::state::checksum_header_name`] spells it), or a
+/// framed body whose `x-amz-trailer` declares that very header as the trailing one — the value
+/// then arrives after the payload and is judged where the body is still framed
+/// ([`super::chunked_upload`]).
+///
+/// The algorithm is read case-insensitively, as the hint's value is everywhere in this module,
+/// and a request that named no algorithm at all carries nothing to correspond to it, which is
+/// what the `None` answers.
+fn carries_the_named_checksum(req: &RtRequest) -> bool {
+    let Some(named) = header(req, SDK_CHECKSUM_ALGORITHM_HEADER) else {
+        return false;
+    };
+    let corresponding = crate::state::checksum_header_name(named);
+    if header(req, &corresponding).is_some() {
+        return true;
+    }
+    header(req, super::chunked_upload::TRAILER_HEADER)
+        .is_some_and(|trailing| trailing.eq_ignore_ascii_case(&corresponding))
 }
 
 /// Whether `req` declares that its checksum travels in the TRAILER of a framed body, which

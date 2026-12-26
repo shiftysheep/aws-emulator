@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAlgorithms
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAlgorithms`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAlgorithms::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: filters, sorts and pages the algorithms `CreateAlgorithm` stored in
+//! `crate::state`, materialising first the status transition the clock already owes each
+//! one. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -131,6 +125,22 @@ impl<Eng> ListAlgorithms<Eng> {
     }
 }
 
+/// `SortBy`'s documented default for this listing ("The parameter by which to sort the
+/// results. The default is `CreationTime`." — the member doc reproduced above), which is
+/// the service-wide [`crate::state::DEFAULT_SORT_BY`].
+const DEFAULT_SORT_BY: &str = crate::state::DEFAULT_SORT_BY;
+
+/// `SortOrder`'s documented default for this listing ("The sort order for the results. The
+/// default is `Ascending`.") — the opposite of [`crate::state::DEFAULT_SORT_ORDER`], hence
+/// named here rather than taken from it.
+const DEFAULT_SORT_ORDER: &str = crate::state::ORDER_ASCENDING;
+
+/// `AlgorithmSortBy`'s name-valued member, matched by name so the sort key is never chosen
+/// by comparing a bare literal. The accepted value SET is the generated
+/// [`ALGORITHM_SORT_BY_VALUES`], so a refusal stays in step with the model; the only other
+/// member is `CreationTime`, this listing's default.
+const SORT_BY_NAME: &str = "Name";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListAlgorithms<Eng>
 {
@@ -148,18 +158,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAlgorithms` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAlgorithmsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAlgorithms"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Both accepted sets are the generated member lists of the modelled enums, so a
+        // refusal cannot drift from the model.
+        let sort_by = input.sort_by.as_deref().unwrap_or(DEFAULT_SORT_BY);
+        if !ALGORITHM_SORT_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                ALGORITHM_SORT_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input.sort_order.as_deref().unwrap_or(DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+
+        let mut store = state.lock();
+
+        // The only write this reporting call makes: the transition out of `Pending` the
+        // clock already owed each algorithm. It was due at the algorithm's stored
+        // `completed_at` whether or not anybody listed the algorithms, so listing them
+        // changes nothing a later caller sees that the clock had not already changed — and
+        // it happens BEFORE the status below is read, so the listing and a following
+        // `DescribeAlgorithm` report the same settled record.
+        let now = ::std::time::SystemTime::now();
+        let settled: Vec<String> = store
+            .algorithms
+            .values_mut()
+            .filter_map(|algorithm| algorithm.settle_status(now).then(|| algorithm.arn.clone()))
+            .collect();
+
+        let mut matching: Vec<&crate::state::Algorithm> = store
+            .algorithms
+            .values()
+            .filter(|algorithm| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| algorithm.name.contains(needle))
+            })
+            .filter(|algorithm| {
+                // Both bounds are inclusive, as `ListModels`' `CreationTimeAfter` doc
+                // states it ("greater than or equal to the specified time") and as this
+                // service's other listings apply them, so a timestamp copied straight out
+                // of a prior response's `CreationTime` still selects that algorithm.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(algorithm.creation_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `AlgorithmName`
+        // ascending in both directions, so two algorithms created in the same instant keep
+        // one order whichever way the page is sorted — and a `NextToken` resolved against a
+        // freshly computed result set lands on the same boundary.
+        matching.sort_by(|left, right| {
+            let by_key = if sort_by == SORT_BY_NAME {
+                left.name.cmp(&right.name)
+            } else {
+                // The only remaining member is `CreationTime`, this listing's default.
+                crate::state::timestamp_key(crate::state::timestamp(left.creation_time)).cmp(
+                    &crate::state::timestamp_key(crate::state::timestamp(right.creation_time)),
+                )
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|algorithm| algorithm.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // This operation documents no `MaxResults` default, so an absent one takes the
+        // service's own page ceiling, which also caps an explicit one: no single call can
+        // serialise the whole store. The token below is emitted whenever anything is left,
+        // so a paginating client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < matching.len() => Some(crate::state::encode_page_token(&last.name)),
+            _ => None,
+        };
+
+        let output = ListAlgorithmsOutput {
+            algorithm_summary_list: page
+                .iter()
+                .map(|algorithm| AlgorithmSummary {
+                    algorithm_name: algorithm.name.clone(),
+                    algorithm_arn: algorithm.arn.clone(),
+                    algorithm_description: algorithm.description.clone(),
+                    creation_time: crate::state::timestamp(algorithm.creation_time),
+                    algorithm_status: algorithm.status.clone(),
+                })
+                .collect(),
+            next_token,
+        };
+        drop(store);
+
+        for arn in &settled {
+            // Each transition is a state change, so it leaves the same record a create
+            // does rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+        Ok(output)
     }
 }
+

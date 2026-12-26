@@ -673,7 +673,8 @@ async fn the_relaxation_belongs_to_this_operation_alone() {
 /// The rows differ along HOW the body carries no value for it — omitted or empty — and
 /// along what else the body carries, because the refusal is about the member with no value.
 /// (A member sent as JSON `null` is not one of them: that body does not READ as this input
-/// at all, and the codec refuses it in the framework's own envelope.)
+/// at all, and the same door refuses it as a request that could not be parsed — see
+/// `request_body_reading`.)
 #[tokio::test]
 async fn a_body_with_no_flow_name_is_refused_by_the_front_door() {
     let router = appflow();

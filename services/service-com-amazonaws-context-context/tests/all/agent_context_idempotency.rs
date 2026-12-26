@@ -60,7 +60,7 @@ async fn an_identical_retry_returns_the_stored_agent_context() {
             "CreateAgentContext",
             CREATE_AGENT_CONTEXT_INPUT_SCHEMA,
             &request(in_order()),
-            201,
+            200,
         )
         .await;
 
@@ -76,7 +76,7 @@ async fn an_identical_retry_returns_the_stored_agent_context() {
                 "CreateAgentContext",
                 CREATE_AGENT_CONTEXT_INPUT_SCHEMA,
                 &request(sources),
-                201,
+                200,
             )
             .await;
         assert_eq!(
@@ -144,7 +144,7 @@ async fn a_connection_retry_ignores_the_members_its_doc_excludes() {
             "CreateConnection",
             CREATE_CONNECTION_INPUT_SCHEMA,
             &base(),
-            201,
+            200,
         )
         .await;
 
@@ -178,7 +178,7 @@ async fn a_connection_retry_ignores_the_members_its_doc_excludes() {
                 "CreateConnection",
                 CREATE_CONNECTION_INPUT_SCHEMA,
                 &change(base()),
-                201,
+                200,
             )
             .await;
         assert_eq!(

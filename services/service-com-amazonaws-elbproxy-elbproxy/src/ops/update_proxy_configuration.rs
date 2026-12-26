@@ -282,12 +282,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The update this call submitted, kept on the proxy so the id the response hands
         // back names an update this account holds.
         let update_id = crate::state::mint_update_id(&proxy.arn, now);
-        let update_id = proxy.record_update(crate::state::ProxyUpdate {
+        let update_id = proxy.record_update(crate::state::ProxyUpdate::submitted(
             update_id,
-            update_type: crate::state::UPDATE_TYPE_CONFIGURATION.to_string(),
-            submitted_at: now,
-            propagated_at: now + crate::state::PROXY_READY_AFTER,
-        });
+            crate::state::UPDATE_TYPE_CONFIGURATION.to_string(),
+            now,
+        ));
 
         Ok(UpdateProxyConfigurationOutput {
             // "The configuration metadata for the proxy after the update": read back off the

@@ -54,6 +54,16 @@ fn missing_the_key(attribute: &str) -> String {
     format!("{INVALID_PARAMETER}: Missing the key {attribute} in the item")
 }
 
+/// The sentence a key value read for `element` earns when that element declares another
+/// type: an item SHORT of a declared key hands an element a value read for another
+/// attribute, which is held to the type the element it was read for is declared with.
+fn type_mismatch(element: &str, declared: &str, supplied: &str) -> String {
+    format!(
+        "{INVALID_PARAMETER}: Type mismatch for key {element} expected: {declared} actual: \
+         {supplied}"
+    )
+}
+
 /// The `Message` a cancelled transaction carries: the fixed sentence over the per-member
 /// reason codes, joined the way the response lists them.
 fn cancelled_message(codes: &[&str]) -> String {
@@ -136,7 +146,7 @@ async fn a_member_the_key_schema_turns_down_cancels_the_transaction() {
         MemberRow {
             case: "an item with no value for the partition key",
             elements: vec![json!({"Put": {"TableName": PAIRED, "Item": {"sk": {"N": "1"}}}})],
-            reasons: vec![("ValidationError", Some(missing_the_key("pk")))],
+            reasons: vec![("ValidationError", Some(type_mismatch("pk", "S", "N")))],
         },
         MemberRow {
             case: "an item with no value for the sort key",
@@ -277,7 +287,7 @@ async fn a_statement_the_key_schema_turns_down_cancels_the_transaction() {
             elements: vec![json!({"Statement": format!(
                 "INSERT INTO \"{PAIRED}\" VALUE {{'sk': 2}}"
             )})],
-            reasons: vec![("ValidationError", Some(missing_the_key("pk")))],
+            reasons: vec![("ValidationError", Some(type_mismatch("pk", "S", "N")))],
         },
         MemberRow {
             case: "a well-formed statement beside an insert missing a key",

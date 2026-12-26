@@ -98,8 +98,12 @@ const BOUND: &[Bound] = &[
         Some("The maximum number of members that can belong to a project."),
     ),
     // The WORKFLOW DEFINITION file size, a fourth code that answered nothing: measured in
-    // kilobits and the one row of this table whose own published sentence no source
-    // available here states, so it carries none.
+    // kilobits, with the sentence the recorded listing states under its code — this service's
+    // measured-plane form, which names the kibibytes the sentence reports the size in rather
+    // than counting a plane. Beside it the REFERENCES one push may carry, published with the
+    // sentence stated under its own code, and the OUTPUT ARTIFACTS of one workflow action, the
+    // one row of this table whose own published sentence no source available here states,
+    // which carries none.
     Bound {
         unit: "Kilobits",
         ..plane(
@@ -108,9 +112,17 @@ const BOUND: &[Bound] = &[
             "Workflow definition file size",
             256.0,
             false,
-            None,
+            Some("The maximum size (in KiB) of a workflow definition file."),
         )
     },
+    plane(
+        "codecatalyst",
+        "L-079FC7E0",
+        "References per push",
+        4000.0,
+        false,
+        Some("The maximum number of references per push, including create, delete, and update."),
+    ),
     plane(
         "codecatalyst",
         "L-4C7E2CDD",
@@ -150,6 +162,14 @@ const BOUND: &[Bound] = &[
         10.0,
         false,
         Some("The maximum number of input artifacts per action in a workflow."),
+    ),
+    plane(
+        "codecatalyst",
+        "L-F1F2445C",
+        "Workflows output artifacts per action",
+        10.0,
+        false,
+        None,
     ),
     // databrew — the two planes of the JOB class, which are separate quotas under separate
     // codes, and the per-ruleset RULE plane.

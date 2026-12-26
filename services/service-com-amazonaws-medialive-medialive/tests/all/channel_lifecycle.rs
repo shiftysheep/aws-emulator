@@ -253,37 +253,32 @@ async fn the_channel_lifecycle_runs_the_pipelines_the_class_gives_it() {
             deleted["pipelinesRunningCount"]
         );
 
-        // `DELETED` is terminal and the id is dead: a second delete names no
-        // channel left to delete, so it is answered as not found rather than as
-        // a state conflict — the answer that tells a client to recreate the
-        // channel instead of retrying this id.
+        // `DELETED` is terminal, and a second delete asks for the state the
+        // channel is already in: it is answered with the record itself (200,
+        // `State` `DELETED`) rather than with a refusal, so a teardown step that
+        // runs twice converges instead of reporting an error on its second pass.
+        // The not-found refusal is reserved for an id the account never held.
         let (status, again) = call(&router, "DELETE", &format!("/prod/channels/{id}"), None).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected deleting a DELETED channel to be not found, got {status}: {again}"
+            status, 200,
+            "case {case:?}: expected deleting a DELETED channel to be idempotent, got {status}: {again}"
         );
         assert_eq!(
-            error_code(status, &again),
-            "NotFoundException",
-            "case {case:?}: expected NotFoundException, got {again}"
+            (&again["id"], &again["state"]),
+            (&json!(id), &json!("DELETED")),
+            "case {case:?}: expected the repeated delete to answer with the tombstone, got {again}"
         );
 
-        // The deleted channel is still this account's record of it, so the list
-        // goes on carrying it in that state.
+        // The one thing the delete took away: the channel's place in the
+        // collection. `DescribeChannel` above still reports the record; the
+        // listing reports what the account currently holds.
         let (status, listed) = call(&router, "GET", "/prod/channels", None).await;
         assert_eq!(status, 200, "case {case:?}: ListChannels: got {status}: {listed}");
-        let channels = listed["channels"].as_array().cloned().unwrap_or_default();
         assert_eq!(
-            channels.len(),
-            1,
-            "case {case:?}: expected the deleted channel to still be listed, got {:?}",
+            listed["channels"],
+            json!([]),
+            "case {case:?}: expected the deleted channel to leave the listing, got {:?}",
             listed["channels"]
-        );
-        assert_eq!(
-            (&channels[0]["id"], &channels[0]["state"]),
-            (&json!(id), &json!("DELETED")),
-            "case {case:?}: expected the deleted channel listed as DELETED, got {:?}",
-            channels[0]
         );
     }
 }
@@ -669,7 +664,10 @@ async fn the_store_is_bounded_and_a_full_store_fits_one_page() {
 
     // One channel deleted frees the input it attached while its record stays in
     // the account — a `DELETED` channel still counts against the bound — so the
-    // store is still full when the create below asks for one more.
+    // store is still full when the create below asks for one more. The clock is
+    // then let run out, so the tombstone has reached the terminal `DELETED` it
+    // keeps: the listing below reports the channels the account currently holds,
+    // which is every one of them but that tombstone.
     let gone = first["id"].as_str().unwrap_or_default().to_string();
     let freed = first["inputAttachments"][0]["inputId"]
         .as_str()
@@ -681,6 +679,8 @@ async fn the_store_is_bounded_and_a_full_store_fits_one_page() {
         status, 200,
         "freeing one input: DeleteChannel: got {status}: {deleted}"
     );
+    wait_for_the_clock();
+    let listed_channels = MAX_CHANNELS - 1;
 
     let (status, body) = call(
         &router,
@@ -722,8 +722,9 @@ async fn the_store_is_bounded_and_a_full_store_fits_one_page() {
         assert_eq!(status, 200, "case {case:?}: ListChannels: got {status}: {page}");
         assert_eq!(
             page["channels"].as_array().map(Vec::len),
-            Some(MAX_CHANNELS),
-            "case {case:?}: expected the page to hold all {MAX_CHANNELS} channels, got {:?}",
+            Some(listed_channels),
+            "case {case:?}: expected the page to hold all {listed_channels} channels the account \
+             holds, got {:?}",
             page["channels"].as_array().map(Vec::len)
         );
         assert!(
@@ -735,7 +736,7 @@ async fn the_store_is_bounded_and_a_full_store_fits_one_page() {
 
     // A maxResults BELOW the store's size is honoured verbatim, and a token is
     // handed out because channels are left over.
-    let asked_for = MAX_CHANNELS - 1;
+    let asked_for = listed_channels - 1;
     let (status, page) = call(
         &router,
         "GET",

@@ -149,7 +149,14 @@ impl<Eng: Send + Sync + 'static> RequestPipeline<Eng> {
                 super::authorization::authorize(&*self.engine, ctx, key, &resource, &context).err()
             })
             .or_else(|| {
-                super::pass_role::pass_role_refusal(&*self.engine, ctx, key, protocol, req)
+                super::pass_role::pass_role_refusal(
+                    &*self.engine,
+                    ctx,
+                    key,
+                    protocol,
+                    req,
+                    &region,
+                )
             })?;
         Some(access_denied_response(definition, req, &denied))
     }

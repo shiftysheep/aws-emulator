@@ -424,9 +424,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The ADDRESS the initial endpoint is published on, opened before anything is
-        // stored: the endpoint reports it as its `domainName`, and this emulator answers
-        // the endpoint's own HTTP requests there. An emulator that vends no listener
-        // answers a modelled server error rather than publishing a domain nothing serves.
+        // stored: this emulator answers the endpoint's own HTTP requests there, under the
+        // DNS name the endpoint reports as its `domainName`
+        // (`crate::state::endpoint_domain_name`). An emulator that vends no listener answers
+        // a modelled server error rather than publishing a domain nothing serves.
         //
         // The listener is handed WHICH endpoint it publishes and no decision of this
         // create's: what a request there has to present is the stored endpoint's own
@@ -434,26 +435,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::endpoint_plane::serve_request`), so an `IamAuth` endpoint
         // refuses a request presenting no SigV4 credential.
         let endpoint_plane = match (&input.endpoint_config, &input.revision_config) {
-            (Some(config), Some(_)) => Some(
-                crate::state::open_endpoint_plane(
-                    &*self.engine,
-                    &state,
-                    &key,
+            (Some(config), Some(_)) => {
+                let domain_name = crate::state::endpoint_domain_name(
+                    ctx.parts(),
+                    ctx.endpoint().as_str(),
+                    &region,
+                    &input.function_name,
                     &config.endpoint_name,
-                    ctx.callback(),
-                )
-                .await
-                .ok_or_else(|| {
-                    CreateWebFunctionErrorModeled::InternalServerException(
-                        InternalServerException {
-                            message: Some(
-                                "the web function endpoint's address could not be opened"
-                                    .to_string(),
-                            ),
-                        },
+                );
+                Some(
+                    crate::state::open_endpoint_plane(
+                        &*self.engine,
+                        &state,
+                        &key,
+                        &config.endpoint_name,
+                        &domain_name,
+                        ctx.callback(),
                     )
-                })?,
-            ),
+                    .await
+                    .ok_or_else(|| {
+                        CreateWebFunctionErrorModeled::InternalServerException(
+                            InternalServerException {
+                                message: Some(
+                                    "the web function endpoint's address could not be opened"
+                                        .to_string(),
+                                ),
+                            },
+                        )
+                    })?,
+                )
+            }
             _ => None,
         };
 
@@ -472,15 +483,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::WebFunction {
                 function_name: input.function_name.clone(),
                 function_arn,
-                // A function the service reports as `Pending` turns `Active` only
-                // once the clock has made that transition due, and
-                // `PROVISIONING_DELAY` is never zero — so a caller reading straight
-                // back still sees `Pending`.
-                state: crate::state::FunctionState::Pending,
-                state_reason: crate::state::FUNCTION_PENDING_REASON.to_string(),
+                // A web function is minted SETTLED: this create resolves to a function
+                // that is "ready to use" (`FunctionState`'s own reading of `Active`), so
+                // the response reports that state and the matching reason rather than a
+                // transient one. What the create still owes the clock belongs to the
+                // resources UNDER it — the initial revision's build and the initial
+                // endpoint's provisioning — each of which carries its own state.
+                state: crate::state::FunctionState::Active,
+                state_reason: crate::state::FUNCTION_ACTIVE_REASON.to_string(),
                 created_at: now,
+                // One write, so one instant: a function that has been created and never
+                // updated reports `updatedAt` equal to `createdAt`.
                 updated_at: now,
-                activates_at: Some(now + crate::state::PROVISIONING_DELAY),
                 tags: input.tags.unwrap_or_default().into_iter().collect(),
                 revisions: ::std::collections::BTreeMap::new(),
                 latest_revision_id: None,
@@ -530,6 +544,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }],
                 },
                 &region,
+                plane.domain_name(),
                 plane.authority(),
                 now,
             );

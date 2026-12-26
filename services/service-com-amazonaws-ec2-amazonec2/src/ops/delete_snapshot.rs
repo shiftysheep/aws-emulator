@@ -220,6 +220,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(snapshot_lock_prevents_deletion(&input.snapshot_id));
         }
 
+        // A snapshot another Amazon Web Services service created and MANAGES is that service's
+        // to delete — it exists for a resource of that service, which would be left reporting
+        // data that is gone — so a caller's own delete of one is refused in that service's name
+        // ([`crate::state::service_managed_artefacts`]). The managing service withdraws its
+        // record before it performs the deletion itself, so this refuses the caller and not the
+        // owner.
+        if let Some(owning_service) =
+            crate::state::snapshot_managed_by(&*self.engine, &region, &input.snapshot_id)
+        {
+            return Err(crate::state::managed_snapshot_not_permitted(
+                &input.snapshot_id,
+                &owning_service,
+            ));
+        }
+
         // The request is one that would have succeeded, so a dry run stops HERE: "If you
         // have the required permissions, the error response is DryRunOperation" (`DryRun`).
         // Nothing has been removed yet, and nothing is.

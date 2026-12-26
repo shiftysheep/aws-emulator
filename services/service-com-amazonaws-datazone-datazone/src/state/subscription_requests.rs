@@ -81,22 +81,19 @@ pub fn created_subscription_request_status(
     }
 }
 
-/// The `ValidationException` message `AcceptSubscriptionRequest` refuses a request that
-/// already carries the OPPOSITE decision with: the request was rejected, so there is no
-/// accept left to take on it. Entirely fixed text — recorded from the service — so it
-/// echoes nothing of the request or of the store back. (A request that already carries
-/// THIS decision is a repeat of it, which the operation is `@idempotent` under:
-/// [`SubscriptionRequest::carries_decision`].)
+/// The `ValidationException` message `AcceptSubscriptionRequest` refuses a request that no
+/// longer awaits a decision with: a decision was already taken on it, so there is no accept
+/// left to take. Entirely fixed text — recorded from the service — so it echoes nothing of
+/// the request or of the store back, whichever terminal status the request carries and
+/// however it reached it ([`SubscriptionRequest::awaits_a_decision`]).
 pub const SUBSCRIPTION_ALREADY_DECIDED_MESSAGE: &str =
     "The approved subscription is already revoked or unsubscribed.";
 
-/// The `ValidationException` message `RejectSubscriptionRequest` refuses a request that
-/// already carries the OPPOSITE decision with.
+/// The `ValidationException` message `RejectSubscriptionRequest` refuses a request that no
+/// longer awaits a decision with.
 ///
 /// Fixed text followed by ONE variable part: the status the request currently carries,
-/// read from the store. (A request that already carries THIS decision is a repeat of it,
-/// which the operation is `@idempotent` under:
-/// [`SubscriptionRequest::carries_decision`].)
+/// read from the store ([`SubscriptionRequest::awaits_a_decision`]).
 pub fn cannot_reject_message(status: &str) -> String {
     format!("Cannot reject a subscription request with status {status}")
 }
@@ -158,13 +155,14 @@ impl SubscriptionRequest {
     ///
     /// A decision is taken ONCE: a request that is already resolved — by an earlier
     /// decision, or by the ask itself when the asker owns what it asked for
-    /// ([`created_subscription_request_status`]) — admits no FURTHER decision, so the
-    /// decision operation asking for the OPPOSITE one of the two refuses it with a
-    /// `ValidationException` and writes nothing, each in its own wording
-    /// ([`SUBSCRIPTION_ALREADY_DECIDED_MESSAGE`], [`cannot_reject_message`]). Asking for
-    /// the decision the request ALREADY carries is not a further decision but a repeat of
-    /// the one taken, which both operations are `@idempotent` under
-    /// ([`Self::carries_decision`]).
+    /// ([`created_subscription_request_status`]) — admits no FURTHER decision, so BOTH
+    /// decision operations refuse it with a `ValidationException` and write nothing, each
+    /// in its own wording ([`SUBSCRIPTION_ALREADY_DECIDED_MESSAGE`],
+    /// [`cannot_reject_message`]) — the operation asking for the OPPOSITE decision, and the
+    /// one asking again for the decision the request ALREADY carries. Such a repeat is
+    /// redundant rather than idempotent: RECORDED behaviour, the service refusing a second
+    /// accept of an already-accepted request as bad input, while `@idempotent` says only
+    /// that a retry of the call reaches no further state.
     ///
     /// It is also what a REVISION of the ask asks ([`Self::revise_reason`]): a settled ask
     /// is no longer open to change, so `UpdateSubscriptionRequest` refuses one that is no
@@ -172,20 +170,6 @@ impl SubscriptionRequest {
     /// ([`cannot_update_message`]).
     pub fn awaits_a_decision(&self) -> bool {
         self.status == SUBSCRIPTION_REQUEST_STATUS_PENDING
-    }
-
-    /// Whether this request already carries the decision `status`, so a decision operation
-    /// asking for that very status is a REPEAT of the decision that was taken rather than a
-    /// second one.
-    ///
-    /// Both decision operations are `@idempotent` (smithy_query
-    /// operation="AcceptSubscriptionRequest,RejectSubscriptionRequest"), so re-asking for
-    /// the decision a request already carries has the effect the first call had and nothing
-    /// more: the handler writes NOTHING — no reviewer, no comment, no later `updatedAt` and
-    /// no second subscription — and answers the stored record. The one rule both handlers
-    /// ask, so neither can treat a repeat as a fresh decision.
-    pub fn carries_decision(&self, status: &str) -> bool {
-        self.status == status
     }
 
     /// Record a decision on this request: the terminal `status`, the reviewer that took

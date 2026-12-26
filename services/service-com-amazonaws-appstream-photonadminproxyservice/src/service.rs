@@ -114,11 +114,11 @@ macro_rules! wrap_operations {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             issued_streaming_url: StreamingSessionRoute::new(
                 Arc::clone(&engine),
@@ -140,6 +140,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// `every_modelled_operation_states_its_refusals` holds this list to the model's own
     /// surface.
     fn stated_refusals() -> OperationRoutingTable {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this impl block was generic.
+        type Eng = ::engine::InMemoryEngine;
         let mut table = OperationRoutingTable::new();
         wrap_operations!(
             table,
@@ -421,7 +424,7 @@ pub fn emulated_service(
     EmulatedService::new(engine)
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry, which
@@ -522,7 +525,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// protocol for them, the same one every operation of this service is served in. Nothing
 /// else about the request changes: it still goes through the router's own authentication
 /// and through [`Service::override_operation`], which is what serves it.
-impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng> {
+impl ErasedServiceDefinition for EmulatedService<::engine::InMemoryEngine> {
     fn identity(&self) -> &ServiceIdentity {
         self.entry.identity()
     }

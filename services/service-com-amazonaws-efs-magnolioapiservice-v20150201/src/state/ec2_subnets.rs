@@ -14,9 +14,10 @@
 //!
 //! Everything a mount target reports about its placement — `VpcId`, `AvailabilityZoneName`,
 //! `AvailabilityZoneId`, and the `IpAddress`/`Ipv6Address` it "can be mounted by using" — is
-//! read off the record EC2 answered with, never built here. In particular the address comes
-//! out of the block EC2 reports for that subnet, which is what makes it an address the
-//! instances in the subnet can reach.
+//! read off the record EC2 answered with, never built here. In particular the address is the
+//! one EC2 assigned to the network interface it created for the mount target
+//! ([`super::ec2_interfaces`]), which is what makes it an address the instances in the subnet
+//! can reach.
 //!
 //! FAIL-CLOSED: a hop that could not be made resolves nothing, and a mount target cannot be
 //! placed in a subnet the account cannot be shown to have, because this operation PLACES it
@@ -43,8 +44,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// no subnet for is then an absent row instead of a failure of the whole call.
 const SUBNET_ID_FILTER: &str = "subnet-id";
 
-/// How many addresses at the START of a subnet's CIDR block carry no resource of the account,
-/// and how many at its end.
+/// How many addresses at the START of a subnet's CIDR block carry no resource of the account.
 ///
 /// "AWS reserves five IP addresses in each subnet CIDR block" — the network address, the VPC
 /// router, the Amazon DNS address, one reserved for future use, and the broadcast address
@@ -87,7 +87,7 @@ pub struct SubnetPlacement {
 /// (`service_common::arn::region_label`, the one place this tree states that grammar) instead
 /// of being interpolated as given: `None` for a value that would name an authority the caller
 /// chose rather than the peer service this emulator asks.
-fn ec2(
+pub(super) fn ec2(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_ec2::Client> {
@@ -283,44 +283,6 @@ pub async fn unknown_security_group(
             })
         })
         .cloned()
-}
-
-/// The `ordinal`-th address a subnet addressing out of `cidr_block` can assign, counting from
-/// its first assignable one ([`RESERVED_LEADING_ADDRESSES`]).
-///
-/// THE one place this service turns a subnet's IPv4 block into an address of a mount target,
-/// so every address it reports lies inside the block EC2 reported for the subnet the mount
-/// target was placed in. `None` when `cidr_block` is no IPv4 CIDR block, or when the block has
-/// no such address — one counted past its last assignable address.
-#[must_use]
-pub fn assignable_ipv4(cidr_block: &str, ordinal: u32) -> Option<String> {
-    let block: ::ipnet::Ipv4Net = cidr_block.parse().ok()?;
-    let address = u32::from(block.network())
-        .checked_add(RESERVED_LEADING_ADDRESSES)?
-        .checked_add(ordinal)?;
-    // The last address of the block is reserved too, so an address that reaches it is past
-    // what the block can assign.
-    if address >= u32::from(block.broadcast()) {
-        return None;
-    }
-    Some(Ipv4Addr::from(address).to_string())
-}
-
-/// The IPv6 counterpart of [`assignable_ipv4`], over the subnet's IPv6 block.
-///
-/// An IPv6 subnet block reserves the same first four addresses, and it is a `/64` or larger,
-/// so the counted address stays inside the block for every ordinal this service reaches.
-#[must_use]
-pub fn assignable_ipv6(cidr_block: &str, ordinal: u32) -> Option<String> {
-    let block: ::ipnet::Ipv6Net = cidr_block.parse().ok()?;
-    let address = u128::from(block.network())
-        .checked_add(u128::from(RESERVED_LEADING_ADDRESSES))?
-        .checked_add(u128::from(ordinal))?;
-    let candidate = Ipv6Addr::from(address);
-    if !block.contains(&candidate) {
-        return None;
-    }
-    Some(candidate.to_string())
 }
 
 /// Whether `address` is one `cidr_block` can assign to a mount target: inside the block, and

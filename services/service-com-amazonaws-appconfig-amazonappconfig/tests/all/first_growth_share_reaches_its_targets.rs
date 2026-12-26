@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! EVERY interval of a paced rollout has a share of targets that receives the configuration
-//! DURING it, and that share is in force from the moment it has been delivered — so the
-//! interval is the window a client watching a gradual rollout has to sample the deployment
-//! in, and the rollout is observable, and stoppable, while it is partial.
+//! DURING it, and that share is in force from the END of that interval — so the interval is
+//! the window a client watching a gradual rollout has to sample the deployment in, and the
+//! rollout is observable, and stoppable, while it is partial.
 //!
 //! RULE: a strategy's `GrowthFactor` is "the percentage of targets to receive a deployed
 //! configuration during each interval" and a deployment's `PercentageComplete` is "the
@@ -11,17 +11,17 @@
 //! (`smithy_query(query="doc", shape="CreateDeploymentStrategyRequest",
 //! member="GrowthFactor")`,
 //! `smithy_query(query="doc", shape="Deployment", member="PercentageComplete")`), so each
-//! interval of the rollout window has its own share and that share RECEIVES the configuration
-//! inside that interval: one delivery into the rollout the share its growth factor names is
-//! available — a value inside the `Percentage` range the member targets, `@range min 1 max
-//! 100` — and in force for exactly that share of the targets until the next interval
-//! delivers, while the rollout still lasts the `DeploymentDurationInMinutes` the deployment
-//! reports. The share the deployment reports and the share its readers serve at are the same
-//! one, so a fleet reading while the rollout is part-way through is SPLIT between the two
-//! versions.
+//! interval of the rollout window has its own share and that share has RECEIVED the
+//! configuration once that interval has elapsed: one interval into the rollout the share its
+//! growth factor names is available — a value inside the `Percentage` range the member
+//! targets, `@range min 1 max 100` — and in force for exactly that share of the targets until
+//! the next interval has elapsed, while the rollout still lasts the
+//! `DeploymentDurationInMinutes` the deployment reports. The share the deployment reports and
+//! the share its readers serve at are the same one, so a fleet reading while the rollout is
+//! part-way through is SPLIT between the two versions.
 //!
-//! Nothing is reached before that first delivery: reaching a share of the targets is a
-//! transition AppConfig performs AFTER the call that asked for the deployment, which answers
+//! Nothing is reached for the first interval of the window: reaching a share of the targets is
+//! a transition AppConfig performs AFTER the call that asked for the deployment, which answers
 //! `DEPLOYING` with no target reached.
 //!
 //! The rows differ along what the rule generalises over: both `GrowthType` values, growth
@@ -165,10 +165,10 @@ fn strategy(row: &Paced) -> DeploymentStrategy {
 }
 
 /// RULE, against the state records: a paced rollout stands where the start left it until its
-/// first growth step has delivered, and is then available to the share that interval receives
-/// — a share inside the modelled `Percentage` range and in force for exactly the targets
-/// below it, until the next interval delivers — while the window it is paced over keeps the
-/// length the deployment reports.
+/// first growth interval has elapsed, and is then available to the share that interval
+/// receives — a share inside the modelled `Percentage` range and in force for exactly the
+/// targets below it, until the next interval has elapsed — while the window it is paced over
+/// keeps the length the deployment reports.
 #[test]
 fn the_first_growth_interval_reaches_its_share_of_the_targets() {
     let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -188,29 +188,28 @@ fn the_first_growth_interval_reaches_its_share_of_the_targets() {
             at_start.percentage_complete
         );
         let interval = at_start.growth_interval();
-        let delivery = state::growth_delivery::delivery_span(interval);
 
-        // Until that first step has delivered the rollout still stands where the start left
+        // Until that first interval has elapsed the rollout still stands where the start left
         // it: the share the interval receives has not received it yet.
         let mut before_the_first_delivery =
             Deployment::start(new_deployment(), &paced_by, started_at);
-        before_the_first_delivery.materialize(started_at + delivery - SPAN_SLACK);
+        before_the_first_delivery.materialize(started_at + interval - SPAN_SLACK);
         assert_eq!(
             before_the_first_delivery.percentage_complete, 0.0,
-            "case {case:?}: before a delivery of {delivery:?} no share has received the \
-             configuration yet, got {}",
+            "case {case:?}: before the first interval of {interval:?} has elapsed no share has \
+             received the configuration yet, got {}",
             before_the_first_delivery.percentage_complete
         );
 
-        // And once it has delivered, exactly its own share has — then and still at the end of
-        // its own interval, because the next share is delivered one interval later.
+        // And once it has elapsed, exactly its own share has — then and still just before the
+        // next interval ends, because the next share is reached one interval later.
         let mut after_the_first_interval =
             Deployment::start(new_deployment(), &paced_by, started_at);
-        after_the_first_interval.materialize(started_at + delivery + SPAN_SLACK);
+        after_the_first_interval.materialize(started_at + interval + SPAN_SLACK);
         let reached = after_the_first_interval.percentage_complete;
         assert!(
             (reached - row.first_share).abs() < SHARE_SLACK,
-            "case {case:?}: one delivery of {delivery:?} in, the {}% the first interval \
+            "case {case:?}: one interval of {interval:?} in, the {}% the first interval \
              receives is available, got {reached}",
             row.first_share
         );
@@ -221,11 +220,11 @@ fn the_first_growth_interval_reaches_its_share_of_the_targets() {
         );
         let mut at_the_first_interval_end =
             Deployment::start(new_deployment(), &paced_by, started_at);
-        at_the_first_interval_end.materialize(started_at + interval + SPAN_SLACK);
+        at_the_first_interval_end.materialize(started_at + interval * 2 - SPAN_SLACK);
         assert!(
             (at_the_first_interval_end.percentage_complete - row.first_share).abs()
                 < SHARE_SLACK,
-            "case {case:?}: the first interval's {}% holds until the next one delivers, got \
+            "case {case:?}: the first interval's {}% holds until the next one has elapsed, got \
              {}",
             row.first_share,
             at_the_first_interval_end.percentage_complete

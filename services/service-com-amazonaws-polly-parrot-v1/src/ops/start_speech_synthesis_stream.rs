@@ -748,8 +748,13 @@ fn chunk_of_runs(
     if samples.is_empty() {
         return Ok(None);
     }
-    let mut chunk =
-        encoded_chunk(output_format, sample_rate, &samples).ok_or(ChunkFailure::Encoding)?;
+    // WHAT THE CHUNK SAYS, for the formats whose samples cannot carry it: the runs of this
+    // chunk as ONE declaration, each run's words timed from where that run begins in the
+    // chunk ([`declared_runs`]) — the same string a file of this audio carries in its own
+    // container metadata.
+    let declared = declared_runs(&spoken, sample_rate);
+    let mut chunk = encoded_chunk(output_format, sample_rate, &samples, declared.as_deref())
+        .ok_or(ChunkFailure::Encoding)?;
     if output_format == SAMPLE_CARRYING_FORMAT {
         for (at, speech) in &spoken {
             let Some(stream) = chunk.get_mut(at * 2..) else {
@@ -764,6 +769,36 @@ fn chunk_of_runs(
 /// The one `OutputFormat` whose stream carries the samples themselves, and so the words
 /// written into them ([`super::synthesize_speech::spoken_pcm`], which states why).
 const SAMPLE_CARRYING_FORMAT: &str = "pcm";
+
+/// The runs of one chunk as a single declaration: every run's words, timed from where that
+/// run begins in the chunk, under what the FIRST of them declares the speech to be.
+///
+/// A chunk's runs are one stretch of one session's speech, spoken by the one voice the
+/// session named in the one language it named, so they declare themselves alike; what
+/// differs between them is only when each is spoken. `None` where the runs say no word at
+/// all, which declares nothing.
+fn declared_runs(
+    spoken: &[(usize, ::service_common::spoken_audio::SpokenSpeech)],
+    sample_rate: u32,
+) -> Option<String> {
+    let rate = u64::from(sample_rate.max(1));
+    let mut combined = ::service_common::spoken_audio::SpokenSpeech::default();
+    for (at, speech) in spoken {
+        let begins = (*at as u64).saturating_mul(1000) / rate;
+        if combined.words.is_empty() {
+            combined.language.clone_from(&speech.language);
+            combined.voice.clone_from(&speech.voice);
+        }
+        combined.words.extend(speech.words.iter().map(|word| {
+            ::service_common::spoken_audio::SpokenWord {
+                text: word.text.clone(),
+                start_ms: word.start_ms.saturating_add(begins),
+                end_ms: word.end_ms.saturating_add(begins),
+            }
+        }));
+    }
+    ::service_common::spoken_audio::speech_metadata(&combined)
+}
 
 /// The most seconds of audio one stream produces.
 ///
@@ -791,7 +826,12 @@ fn max_samples(sample_rate: u32) -> usize {
 /// stream was accepted, and every one of those values is a rate these encoders carry, so
 /// that is this emulator failing to encode a rate it admitted — never a second refusal of
 /// a member the request was already told was acceptable.
-fn encoded_chunk(output_format: &str, sample_rate: u32, samples: &[f32]) -> Option<Vec<u8>> {
+fn encoded_chunk(
+    output_format: &str,
+    sample_rate: u32,
+    samples: &[f32],
+    declared: Option<&str>,
+) -> Option<Vec<u8>> {
     match output_format {
         "pcm" => Some(audio::pcm(samples)),
         "mulaw" => Some(audio::mulaw(samples)),
@@ -799,9 +839,9 @@ fn encoded_chunk(output_format: &str, sample_rate: u32, samples: &[f32]) -> Opti
         "ogg_vorbis" => audio::ogg_vorbis(samples, sample_rate),
         // The two formats whose samples are not written: see
         // [`super::synthesize_speech::legacy_audio`]. Their chunks still last as long as
-        // the speech they stand for.
-        "ogg_opus" => audio::ogg_opus_silence_for(samples, sample_rate),
-        "mp3" => audio::mp3_silence_for(samples, sample_rate),
+        // the speech they stand for, and still say what it says.
+        "ogg_opus" => audio::ogg_opus_silence_for(samples, sample_rate, declared),
+        "mp3" => audio::mp3_silence_for(samples, sample_rate, declared),
         // `respond` has already narrowed `OutputFormat` to the formats this operation
         // serves, so reaching here would be this emulator failing to encode a format it
         // admitted.

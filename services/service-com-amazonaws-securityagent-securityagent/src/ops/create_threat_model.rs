@@ -223,6 +223,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(violation) = crate::state::threat_model_inputs_violation(&assets, &scope_docs) {
             return Err(invalid(violation));
         }
+        // The agent reads the documents a request points it at by assuming the role that
+        // request names, so a write supplying documents names the role beside them — the one
+        // rule `crate::state::documents_require_service_role` states, which the update of a
+        // threat model enforces too. On a create the rule cannot fire: `serviceRole` is
+        // `@required` and a blank one was refused above, so a create that reaches this line
+        // always names a role. It is stated here so the rule lives in ONE place and a reader
+        // of either write path finds it, not because a create can fail it.
+        if let Some(violation) = crate::state::documents_require_service_role(
+            Some(&assets),
+            Some(&scope_docs),
+            Some(&input.service_role),
+        ) {
+            return Err(invalid(violation));
+        }
 
         let mut state = state.lock();
 
@@ -312,6 +326,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             report_destination: projected.report_destination,
             created_at: projected.created_at,
             updated_at: projected.updated_at,
+            owner_id: projected.owner_id,
+            agent_instance_id: projected.agent_instance_id,
         };
         state
             .threat_models

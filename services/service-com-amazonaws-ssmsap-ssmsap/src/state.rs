@@ -2524,7 +2524,9 @@ impl RegionState {
     /// rule decides whether an `ApplicationId` names an application registered here and
     /// ONE place words the refusal, while the error channel stays the handler's — each
     /// call that models no `ResourceNotFoundException` lifts what comes back into its own
-    /// modelled variant (`DeregisterApplication`, `GetComponent`, `GetDatabase`). A
+    /// modelled variant. WHICH calls answer this condition is enumerated once, at the
+    /// construction site of the refusal ([`no_registered_application`]), rather than a
+    /// second time here. A
     /// caller that only needs to know the id resolves discards the record this hands
     /// back; one that goes on to read under the application reads it from here rather
     /// than looking the id up a second time.
@@ -4118,7 +4120,20 @@ pub const MISSING_SETTINGS_MESSAGE: &str = "No update option was specified.";
 
 /// The modelled `ValidationException` an operation that models no
 /// `ResourceNotFoundException` is refused with when no registered application answers
-/// the reference it named (`GetApplication`, `DeregisterApplication`).
+/// the reference it named.
+///
+/// The ONE construction site of this refusal, so this is also the ONE census of the
+/// calls that answer the condition with it: `GetApplication` builds it here for the
+/// reference it resolved by ([`RegionState::resolve_application_id`]), and
+/// `DeregisterApplication`, `GetComponent` and `GetDatabase` reach it through the
+/// Region's own id resolver ([`RegionState::registered_application`]), which words it
+/// for the `ApplicationId` those requests carried. Each of the four lifts what comes
+/// back into the modelled variant its own model declares, so a call reworded or added
+/// later joins this census instead of wording the condition a second time. That the
+/// calls really do answer it this way is pinned by the suite that reads the operations
+/// taking an `ApplicationId` off the shipped model
+/// (`tests/all/application_reference_refusals.rs`), so a census derived from the model
+/// rather than from this sentence is what an operation added later is checked against.
 ///
 /// A registration is scoped to an account and Region, so what the refusal states is
 /// that THIS account holds no such application: it names the account the lookup ran in

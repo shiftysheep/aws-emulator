@@ -127,7 +127,7 @@ macro_rules! wrap_operations {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -137,7 +137,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// the wrapper goes in front of all of them — implemented or still scaffolded. A stub
     /// answers 501 for a request it could serve and the modelled 400 for one no operation
     /// could, which is the order the real service evaluates them in.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut in_modelled_envelope = OperationRoutingTable::new();
         wrap_operations!(
             in_modelled_envelope,

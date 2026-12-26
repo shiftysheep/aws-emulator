@@ -8,12 +8,14 @@
 //!
 //! The rule under test: the listing reports every version the named template holds —
 //! oldest-first, each summary the version's own `versionId`, `creationDate` and whether it
-//! is the version in effect — in pages of at most `maxResults`, with a `nextToken` issued
-//! only while a next set exists; a `templateName` the account holds no template under names
-//! no version set to page through and is refused.
+//! is the version in effect — in ONE answer: a template's versions are capped, so the whole
+//! set is the answer, no `nextToken` is issued and neither `maxResults` nor a token a
+//! request carries changes what comes back; a `templateName` the account holds no template
+//! under names no version set to report and is refused.
 //!
 //! The table spans what the rule generalises over: the page size (every value from one
-//! version per page to past the whole set, and a request that names none), how many versions
+//! version per page to past the whole set, the largest the model admits, and a request that
+//! names none), how many versions
 //! the template holds, a version that was deleted, which version is in effect, and the
 //! `templateName` value classes the model admits
 //! (`smithy_query(query="operation",operation="ListProvisioningTemplateVersions")`:
@@ -146,48 +148,41 @@ impl Emulator {
         .await
     }
 
-    /// Every version the listing reports, read page by page until it issues no further
-    /// token, with how many pages that took.
-    async fn every_version(&self, template_name: &str, max_results: Option<i64>) -> (Vec<Value>, usize) {
-        let mut rows: Vec<Value> = Vec::new();
-        let mut pages = 0usize;
-        let mut token: Option<String> = None;
-        loop {
-            let reply = self
-                .list_versions(template_name, max_results, token.as_deref())
-                .await;
-            assert_eq!(
-                reply.status,
-                200,
-                "case maxResults={max_results:?} page {pages}: expected 200, got {} body {}",
-                reply.status,
-                reply.text()
-            );
-            let body = reply.json();
-            let page = body["versions"]
-                .as_array()
-                .unwrap_or_else(|| panic!("no versions array in {}", reply.text()))
-                .clone();
-            if let Some(max_results) = max_results {
-                assert!(
-                    page.len() as i64 <= max_results,
-                    "case maxResults={max_results} page {pages}: expected at most {max_results} \
-                     rows, got {}",
-                    page.len()
-                );
-            }
-            rows.extend(page);
-            pages += 1;
-            token = body["nextToken"].as_str().map(str::to_string);
-            if token.is_none() {
-                return (rows, pages);
-            }
-            assert!(
-                pages <= MAX_VERSIONS as usize + 1,
-                "case maxResults={max_results:?}: the listing kept issuing tokens past \
-                 {pages} pages"
-            );
-        }
+    /// Every version the listing reports for a request naming `max_results`, beside the
+    /// `nextToken` it issued — which is how a case checks that the whole version set came
+    /// back in ONE answer.
+    async fn every_version(
+        &self,
+        template_name: &str,
+        max_results: Option<i64>,
+    ) -> (Vec<Value>, Option<String>) {
+        self.one_answer(template_name, max_results, None).await
+    }
+
+    /// One answer of the listing: the versions it reported and the token it issued.
+    async fn one_answer(
+        &self,
+        template_name: &str,
+        max_results: Option<i64>,
+        next_token: Option<&str>,
+    ) -> (Vec<Value>, Option<String>) {
+        let reply = self
+            .list_versions(template_name, max_results, next_token)
+            .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case maxResults={max_results:?} nextToken={next_token:?}: expected 200, got {} \
+             body {}",
+            reply.status,
+            reply.text()
+        );
+        let body = reply.json();
+        let rows = body["versions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no versions array in {}", reply.text()))
+            .clone();
+        (rows, body["nextToken"].as_str().map(str::to_string))
     }
 }
 
@@ -276,10 +271,11 @@ async fn template_with_versions(emulator: &Emulator, template_name: &str, versio
     (1..=versions).collect()
 }
 
-/// RULE: the listing reports every version the template holds, oldest-first, in pages of at
-/// most `maxResults`, and issues a token only while a next set exists.
+/// RULE: the listing reports every version the template holds, oldest-first, in ONE answer
+/// and with no `nextToken` — a template's versions are capped, so the whole set is the
+/// answer and `maxResults` does not cut it into pages.
 #[tokio::test]
-async fn every_version_is_listed_oldest_first_however_the_pages_are_sized() {
+async fn every_version_is_listed_oldest_first_whatever_max_results_asks_for() {
     // The rows span the version counts a template can hold, from a template that has only
     // ever had its create's version to one at the cap.
     for held in 1..=MAX_VERSIONS {
@@ -296,25 +292,18 @@ async fn every_version_is_listed_oldest_first_however_the_pages_are_sized() {
             .collect();
 
         for max_results in page_sizes {
-            let (rows, pages) = emulator.every_version(&template_name, max_results).await;
+            let (rows, token) = emulator.every_version(&template_name, max_results).await;
             assert_eq!(
                 version_ids(&rows),
                 expected,
                 "case {template_name} maxResults={max_results:?}: expected {expected:?} \
-                 oldest-first, got {:?}",
+                 oldest-first in one answer, got {:?}",
                 version_ids(&rows)
             );
-            // A page size of n over m versions takes ceil(m/n) pages, and the last of them
-            // is what carries no token; a request naming no size takes exactly one.
-            // Signed arithmetic, so the rounding is written out rather than taken from
-            // `div_ceil`, which is unstable for a signed count.
-            let expected_pages = max_results
-                .map_or(1, |size| (held + size - 1) / size)
-                .max(1) as usize;
             assert_eq!(
-                pages, expected_pages,
-                "case {template_name} maxResults={max_results:?}: expected {expected_pages} \
-                 page(s), got {pages}"
+                token, None,
+                "case {template_name} maxResults={max_results:?}: expected no nextToken, got \
+                 {token:?}"
             );
         }
     }
@@ -343,7 +332,7 @@ async fn a_summary_is_the_version_the_reader_reports() {
             repointed.text()
         );
 
-        let (rows, _pages) = emulator.every_version(template_name, Some(2)).await;
+        let (rows, _token) = emulator.every_version(template_name, Some(2)).await;
         assert_eq!(
             version_ids(&rows),
             held,
@@ -402,7 +391,7 @@ async fn the_listing_follows_the_version_set() {
             reply.status,
             reply.text()
         );
-        let (rows, _pages) = emulator.every_version(template_name, None).await;
+        let (rows, _token) = emulator.every_version(template_name, None).await;
         assert_eq!(
             version_ids(&rows),
             expected,
@@ -443,7 +432,7 @@ async fn the_listing_follows_the_version_set() {
 
         // The listing reports it in the position its id puts it — after the versions still
         // held, not in the gap a delete left.
-        let (rows, _pages) = emulator.every_version(template_name, Some(1)).await;
+        let (rows, _token) = emulator.every_version(template_name, Some(1)).await;
         assert_eq!(
             version_ids(&rows),
             vec![3, added],
@@ -499,7 +488,7 @@ async fn the_listing_reports_the_capped_version_set_and_nothing_past_it() {
             refused.text()
         );
 
-        let (rows, _pages) = emulator.every_version(template_name, None).await;
+        let (rows, _token) = emulator.every_version(template_name, None).await;
         assert_eq!(
             version_ids(&rows),
             expected,
@@ -543,62 +532,44 @@ async fn a_template_the_account_does_not_hold_has_no_version_set() {
     }
 }
 
-/// RULE: a `nextToken` is this listing's own position in it — a token no page of this
-/// listing issued is refused rather than resuming some other listing from the middle.
+/// RULE: this listing issues no `nextToken`, so a token a request carries names no set it
+/// left off at — it is ignored and the whole version set comes back, with no token of its
+/// own.
 #[tokio::test]
-async fn a_token_this_listing_never_issued_is_refused() {
+async fn a_token_this_listing_never_issued_is_ignored() {
     let emulator = Emulator::new();
-    template_with_versions(&emulator, "first-template", 3).await;
+    let held = template_with_versions(&emulator, "first-template", 3).await;
     template_with_versions(&emulator, "second-template", 3).await;
 
-    let issued = emulator
-        .list_versions("second-template", Some(1), None)
-        .await
-        .json()["nextToken"]
-        .as_str()
-        .expect("a truncated listing issues a token")
-        .to_string();
-
-    // The rows span a token of ANOTHER template's listing and the forms a caller can
-    // invent: not hex, hex of an odd length, hex of something no listing issued.
+    // No answer of this listing carries a token to replay, so every token below is one a
+    // caller invented: the rows span the forms it can take — hex of something readable as a
+    // position, text that is not hex, and hex of an odd length.
     for (case, token) in [
-        ("a token of another template's listing", issued.as_str()),
         ("a token that is not hex", "not-a-token"),
         ("a token of an odd hex length", "abc"),
         ("a token that is hex of nothing this listing issued", "6162"),
     ] {
-        let reply = emulator
-            .list_versions("first-template", Some(2), Some(token))
+        let (rows, issued) = emulator
+            .one_answer("first-template", Some(1), Some(token))
             .await;
         assert_eq!(
-            (reply.status, reply.error_code()),
-            (400, "InvalidRequestException".to_string()),
-            "case {case}: expected 400 InvalidRequestException, got {} {}",
-            reply.status,
-            reply.text()
+            version_ids(&rows),
+            held,
+            "case {case}: expected the whole version set {held:?}, got {:?}",
+            version_ids(&rows)
+        );
+        assert_eq!(
+            issued, None,
+            "case {case}: expected no nextToken, got {issued:?}"
         );
     }
 
-    // The token the listing DID issue resumes it, so the refusals above are the token's
-    // provenance and not the paging.
-    let resumed = emulator
-        .list_versions("second-template", Some(1), Some(&issued))
-        .await;
-    assert_eq!(
-        resumed.status,
-        200,
-        "case the listing's own token: expected 200, got {} body {}",
-        resumed.status,
-        resumed.text()
-    );
-    assert_eq!(
-        version_ids(
-            resumed.json()["versions"]
-                .as_array()
-                .expect("a served page carries its versions")
-        ),
-        vec![2],
-        "case the listing's own token: expected the version after the first page, got {}",
-        resumed.text()
-    );
+    // And no answer of the listing issues one, whatever page size it is asked for.
+    for max_results in [Some(1), Some(2), Some(250), None] {
+        let (_rows, issued) = emulator.every_version("second-template", max_results).await;
+        assert_eq!(
+            issued, None,
+            "case maxResults={max_results:?}: expected no nextToken, got {issued:?}"
+        );
+    }
 }

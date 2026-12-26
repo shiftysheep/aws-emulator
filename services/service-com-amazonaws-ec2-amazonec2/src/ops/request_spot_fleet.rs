@@ -175,6 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             FLEET_TYPE_MAINTAIN, FLEET_TYPE_REQUEST,
             INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE,
+            LaunchTags,
             MAX_CLIENT_TOKEN_CHARS, MAX_SPOT_FLEET_POOLS, MAX_SPOT_FLEET_REQUESTS,
             MAX_SPOT_FLEET_SPOT_INSTANCES, MAX_STORED_BYTES, MAX_STORED_INSTANCES,
             MAX_STORED_SPOT_INSTANCE_REQUESTS, RESOURCE_TYPE_SPOT_FLEET_REQUEST,
@@ -572,8 +573,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?;
             }
             validate_hourly_price("spotPrice", launch.spot_price.as_deref())?;
+            // "The tags to apply during creation" (`$TagSpecifications`), whose one supported
+            // resource type is the instance: the instances this pool launches carry them, read
+            // through the one reading of a launch source's tags and held to the bounds a
+            // resource's tags are held to before anything retains a copy of them.
+            let launch_tags = LaunchTags::of_spot_fleet_launch_specification(
+                launch.tag_specifications.as_deref().unwrap_or_default(),
+            );
+            launch_tags.validate()?;
             pools.push(SpotFleetPoolPlacement {
                 launch: launch_from_specification(launch),
+                launch_tags,
                 weighted_capacity: spot_fleet_pool_weighted_capacity(launch.weighted_capacity)?,
                 // "The maximum price per unit hour that you are willing to pay for a Spot
                 // Instance" of this pool, falling back to the fleet's own maximum.
@@ -615,7 +625,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The caller-chosen bytes this call would retain: the fleet's own, plus those of
-        // every Spot Instance request it would place, by the one definition of each charge.
+        // every Spot Instance request it would place and every instance those requests would
+        // launch, by the one definition of each charge.
         let placed_bytes = pools
             .iter()
             .map(|pool| {
@@ -624,7 +635,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     spot_price: pool.spot_price.clone(),
                     ..SpotInstanceRequest::default()
                 };
-                spot_instance_request_payload_bytes(&probe, None).saturating_mul(pool.count)
+                spot_instance_request_payload_bytes(&probe, None)
+                    // The launch source's tags are retained TWICE per placement: once by the
+                    // Spot Instance request the pool places and once by the instance its
+                    // fulfilment launches, so both copies are asked for here.
+                    .saturating_add(pool.launch_tags.payload_bytes().saturating_mul(2))
+                    .saturating_mul(pool.count)
             })
             .fold(0usize, usize::saturating_add);
         let payload_bytes =

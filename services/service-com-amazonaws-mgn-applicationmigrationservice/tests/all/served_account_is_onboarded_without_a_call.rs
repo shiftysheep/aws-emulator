@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What this service answers the account it presents credentials for on a store nothing has
-//! called, end to end over HTTP.
+//! What this service answers the account the client's own onboarding call recorded, end to end
+//! over HTTP.
 //!
-//! THE RULE UNDER TEST: the account an emulated service's own credentials speak for is already
-//! onboarded for that service — a client never has to onboard the account it is already using —
-//! so every operation whose model declares `UninitializedAccountException` answers a request
+//! THE RULE UNDER TEST: an account is initialized for this service only once an
+//! `InitializeService` call has concluded for it, and once it has, every operation whose model
+//! declares `UninitializedAccountException` answers a request
 //! acting on that account by the operation's OWN contract (a create mints its record, a listing
 //! answers its items list, a call addressing an id the account holds nothing under answers the
-//! not-found refusal) without any `InitializeService` call first. The account precondition is
-//! still answerable, and is the answer for an account this store holds no onboarding of: the
-//! linked-account path an `accountID` member addresses, and the served account once its record
+//! not-found refusal). The account precondition is
+//! the answer for an account this store holds no onboarding of: a store nothing has called, the
+//! linked-account path an `accountID` member addresses, and the account again once its record
 //! is taken back out.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate and in
@@ -23,7 +23,7 @@
 //! deserialize → handle → serialize path a client drives, and what a create wrote is read back
 //! through this service's own listing. The harness (`Mgn`, `error_code`, the account constants)
 //! is the one `application_lifecycle.rs` defines; what nothing but the onboarding call records
-//! for any OTHER account is `only_the_onboarding_call_records_an_onboarding.rs`.
+//! for any account is `only_the_onboarding_call_records_an_onboarding.rs`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mgn_applicationmigrationservice::state::DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS;
@@ -52,6 +52,15 @@ struct GatedCall {
     body: Value,
     served_status: u16,
     addresses_an_account: bool,
+}
+
+/// How a store is put in the position a row is about: nothing called on it at all, the client's
+/// own onboarding call made, or that record made and then taken back out.
+#[derive(Clone, Copy)]
+enum Precondition {
+    NothingCalled,
+    Onboarded,
+    Withdrawn,
 }
 
 /// The gated calls this suite spans: a create in four resource families, two listings, and an
@@ -144,28 +153,29 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
     ]
 }
 
-/// RULE: on an emulator nothing has called, every gated entry point answers the account this
-/// emulator presents credentials for by the operation's own contract — whether the request
-/// leaves that account to the signature or names it in an `accountID` member — and never with
-/// the account precondition.
+/// RULE: once the client's own `InitializeService` call has recorded the onboarding, every gated
+/// entry point answers the account it recorded by the operation's own contract — whether the
+/// request leaves that account to the signature or names it in an `accountID` member — and never
+/// with the account precondition.
 #[tokio::test]
-async fn every_gated_operation_serves_the_served_account_with_no_onboarding_call() {
+async fn every_gated_operation_serves_the_account_the_onboarding_call_recorded() {
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
-            // A fresh emulator per row, with NOTHING called on it: what answers the request is
-            // the store as it comes up.
+            // A fresh emulator per row, onboarded by the client's own first call: what answers
+            // the request is the record that call wrote.
             let mgn = Mgn::new();
+            mgn.initialize().await;
             let (status, answer) = mgn.call(call.operation, &call.body).await;
             assert_eq!(
                 status, call.served_status,
-                "case {:?} (accountID {account:?}): the served account must be answered {}, got \
+                "case {:?} (accountID {account:?}): an onboarded account must be answered {}, got \
                  {status} with {answer:?}",
                 call.case, call.served_status
             );
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} (accountID {account:?}): the served account must never be told it is \
+                "case {:?} (accountID {account:?}): an onboarded account must never be told it is \
                  uninitialized, got {answer:?}",
                 call.case
             );
@@ -174,23 +184,31 @@ async fn every_gated_operation_serves_the_served_account_with_no_onboarding_call
 }
 
 /// RULE: the account precondition stays answerable — an account this store holds no onboarding
-/// of is refused with the modelled shape, the status and the fixed sentence, both for the
-/// linked account an `accountID` member addresses and for the served account once its own
-/// record is taken back out.
+/// of is refused with the modelled shape, the status and the fixed sentence, for a store nothing
+/// has called, for the linked account an `accountID` member addresses once the caller's own
+/// account is onboarded, and for that account again once its own record is taken back out.
 #[tokio::test]
 async fn an_account_holding_no_onboarding_is_still_refused() {
-    // (the case, the account the request names, whether the served account's record is
-    // withdrawn first)
-    let rows: Vec<(&str, Option<&str>, bool)> = vec![
-        ("a linked account the caller cannot onboard", Some(OTHER_ACCOUNT), false),
-        ("the served account with its record withdrawn", None, true),
+    // (the case, the account the request names, how the store is put in that position)
+    let rows: Vec<(&str, Option<&str>, Precondition)> = vec![
+        (
+            "a linked account the caller cannot onboard",
+            Some(OTHER_ACCOUNT),
+            Precondition::Onboarded,
+        ),
+        ("a store nothing has called", None, Precondition::NothingCalled),
+        (
+            "the served account with its record withdrawn",
+            None,
+            Precondition::Withdrawn,
+        ),
         (
             "the served account named explicitly, with its record withdrawn",
             Some(EMULATOR_ACCOUNT),
-            true,
+            Precondition::Withdrawn,
         ),
     ];
-    for (case, account, withdrawn) in rows {
+    for (case, account, precondition) in rows {
         for call in gated_calls(account) {
             if account == Some(OTHER_ACCOUNT) && !call.addresses_an_account {
                 // Only an operation whose model carries an `accountID` member can be asked
@@ -198,8 +216,13 @@ async fn an_account_holding_no_onboarding_is_still_refused() {
                 continue;
             }
             let mgn = Mgn::new();
-            if withdrawn {
-                mgn.withdraw_initialization();
+            match precondition {
+                Precondition::NothingCalled => {}
+                Precondition::Onboarded => mgn.initialize().await,
+                Precondition::Withdrawn => {
+                    mgn.initialize().await;
+                    mgn.withdraw_initialization();
+                }
             }
             let (status, error_type, answer) = mgn
                 .call_reporting_error_type(call.operation, &call.body)
@@ -230,7 +253,7 @@ async fn an_account_holding_no_onboarding_is_still_refused() {
     }
 }
 
-/// RULE: a create the served account is answered without an onboarding call wrote REAL state —
+/// RULE: a create the onboarded account is answered wrote REAL state —
 /// the record it answered is the record this service's own listing reports, with the timeout the
 /// request set (or the service's default where it set none) and the tags it named: `tags` is
 /// answered by the create only when the request asked for tags, and reported by the listing as
@@ -242,7 +265,7 @@ async fn an_account_holding_no_onboarding_is_still_refused() {
 /// (`smithy_query(query="operation",operation="CreateRemoteSourceAction")`:
 /// `RemoteSourceActionTimeoutSeconds` range 60..5400, `TagsMap` `@length` 0..50).
 #[tokio::test]
-async fn a_create_served_without_an_onboarding_call_is_backed_by_state() {
+async fn a_create_served_after_the_onboarding_call_is_backed_by_state() {
     // The default the service establishes is a time the modelled member can carry
     // (`RemoteSourceActionTimeoutSeconds`, range 60..5400).
     assert!(
@@ -270,6 +293,7 @@ async fn a_create_served_without_an_onboarding_call_is_backed_by_state() {
     ];
     for (case, extra) in rows {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let mut body = json!({
             "name": "collect-inventory",
             "ssmParameterName": format!("{MANAGED_PREFIX}mgn-inventory"),
@@ -281,7 +305,8 @@ async fn a_create_served_without_an_onboarding_call_is_backed_by_state() {
         let (status, created) = mgn.call("CreateRemoteSourceAction", &body).await;
         assert_eq!(
             status, 201,
-            "case {case:?}: a create needs no onboarding call, got {status} with {created:?}"
+            "case {case:?}: an onboarded account's create must be served, got {status} with \
+             {created:?}"
         );
         assert_eq!(
             created["timeoutSeconds"].as_i64(),

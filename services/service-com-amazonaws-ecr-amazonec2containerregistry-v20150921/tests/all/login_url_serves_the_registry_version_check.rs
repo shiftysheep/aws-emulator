@@ -59,9 +59,12 @@ const API_VERSION: &str = "registry/2.0";
 /// document.
 const REGISTRY_JSON: &str = "application/json";
 
-/// The error code the Docker Registry HTTP API V2 error-code table states for a request
-/// presenting no credential the registry honours.
-const UNAUTHORIZED_CODE: &str = "UNAUTHORIZED";
+/// The body a refusal of a request presenting NO credential carries, as ECR words one.
+const NOT_AUTHORIZED_BODY: &str = "Not Authorized\n";
+
+/// The error code the registry API's error document states for a credential this registry
+/// cannot read as one of its own.
+const DENIED_CODE: &str = "DENIED";
 
 /// The label run every Amazon ECR registry NAME carries between the owning account's id and
 /// the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents spells
@@ -148,17 +151,14 @@ struct Answered {
 }
 
 impl Answered {
-    /// The error code the registry's error document states, or the empty string when the
-    /// answer is not one.
-    fn code(&self) -> String {
-        serde_json::from_str::<Value>(&self.body)
-            .ok()
-            .and_then(|document| {
-                document["errors"][0]["code"]
-                    .as_str()
-                    .map(ToString::to_string)
+    /// Whether the answer refuses the credential the request presented: ECR's own plain
+    /// sentence for a request that presented none, and the registry API's error document
+    /// naming [`DENIED_CODE`] for one that presented a credential this registry cannot read.
+    fn refuses_the_credential(&self) -> bool {
+        self.body == NOT_AUTHORIZED_BODY
+            || serde_json::from_str::<Value>(&self.body).is_ok_and(|document| {
+                document["errors"][0]["code"].as_str() == Some(DENIED_CODE)
             })
-            .unwrap_or_default()
     }
 }
 
@@ -361,32 +361,34 @@ async fn the_published_login_url_refuses_a_credential_this_registry_did_not_mint
         let (url, token) = issued_at(&router, &case, arrival.reached, SIGNING_REGIONS[0]).await;
         let authority = dialable_authority(arrival, &case, &url);
 
-        // (case, the credential presented)
-        let mut refused: Vec<(&str, Option<String>)> = vec![(
+        // (case, the credential presented, the status it is refused with)
+        let mut refused: Vec<(&str, Option<String>, u16)> = vec![(
+            // A token this registry never minted is not a credential of its own at all, so
+            // it is refused as the corrupt token it is rather than challenged.
             "a token this registry never minted",
             Some(format!("Basic {unminted}")),
+            400,
         )];
         // A request presenting NO credential is a registry client's only where the address it
         // was published at names no service: the front door reads the first label of a host as
         // a service name, and a credential-less request to such a host is that service's to
         // answer rather than this registry's (`service::registry_v2`'s own claim).
         if ::service_common::data_plane_addressing::service_named_by_host(&authority).is_none() {
-            refused.push(("no credential at all", None));
+            refused.push(("no credential at all", None, 401));
         }
-        for (presented, credential) in &refused {
+        for (presented, credential, status) in &refused {
             let case = format!("{case}, {presented}");
             let answered =
                 registry_request(&router, &authority, ROOT_PATHS[0], credential.as_deref()).await;
             assert_eq!(
-                answered.status, 401,
-                "case {case:?}: expected the registry's challenge at {url:?}, got HTTP {} with \
+                answered.status, *status,
+                "case {case:?}: expected the registry's refusal at {url:?}, got HTTP {} with \
                  {:?}",
                 answered.status, answered.body
             );
-            assert_eq!(
-                answered.code(),
-                UNAUTHORIZED_CODE,
-                "case {case:?}: expected the registry API's own error code, got {:?}",
+            assert!(
+                answered.refuses_the_credential(),
+                "case {case:?}: expected ECR's own refusal body, got {:?}",
                 answered.body
             );
             // A client discovers the API from a refusal too, so the version header is stated

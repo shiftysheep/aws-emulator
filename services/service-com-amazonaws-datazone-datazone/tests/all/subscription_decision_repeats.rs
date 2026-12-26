@@ -2,20 +2,21 @@
 
 //! End-to-end HTTP tests for a DataZone subscription-request decision asked for AGAIN.
 //!
-//! The rule under test: `AcceptSubscriptionRequest` and `RejectSubscriptionRequest` are both
-//! `@idempotent` (smithy_query
-//! operation="AcceptSubscriptionRequest,RejectSubscriptionRequest"), so asking one of them
-//! for the decision a request ALREADY carries is a repeat of the decision that was taken, not
-//! a second decision: the call answers 200 with the stored record and writes NOTHING — no
-//! further reviewer, no comment, no later `updatedAt` and no second access. Only the OPPOSITE
-//! decision has none left to take on such a request, and that one is refused 400
-//! `ValidationException` in its own wording.
+//! The rule under test: a decision on a subscription request is taken ONCE, so
+//! `AcceptSubscriptionRequest` and `RejectSubscriptionRequest` are admitted only while the
+//! stored request still awaits a decision. A request that awaits none — whichever terminal
+//! `SubscriptionRequestStatus` it carries and however it reached it — is refused 400
+//! `ValidationException` in the asked-for operation's own wording and NOTHING is written: no
+//! further reviewer, no comment, no later `updatedAt` and no further access. That holds for
+//! the OPPOSITE decision and for the decision the request already carries alike: asking again
+//! for the decision that was taken is redundant rather than idempotent (`@idempotent` says a
+//! retry of the call reaches no further state, not that the service decides twice).
 //!
-//! The rows differ along what the rule generalises over: which decision is repeated, HOW the
-//! request reached the status it carries (a decision call took it, or the ask itself resolved
-//! it because the asker owns the producing project), and whether the first call and the
-//! repeat carry a `decisionComment` — including a repeat whose comment differs from the one
-//! the record holds, which the repeat must not record.
+//! The rows differ along what the rule generalises over: which decision the request carries,
+//! HOW it reached that status (a decision call took it, or the ask itself resolved it because
+//! the asker owns the producing project), and whether the first call and the repeat carry a
+//! `decisionComment` — including a repeat whose comment differs from the one the record
+//! holds, which the refused repeat must not record.
 //!
 //! Every assertion is made on the HTTP answer only — a handler that answered from a
 //! hardcoded value instead of from the store fails here. One FIXTURE seam reaches into the
@@ -27,7 +28,7 @@
 //! ([`crate::subscription_request_decisions::read_back`]), and the access it granted through
 //! theirs ([`crate::subscription_request_served_answers::accesses_of`]).
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // The listing fixture and the two readers the subscription suites share, so nothing here
 // carries a second copy of any of them: the stored record as
 // `GetSubscriptionRequestDetails` reports it, and the accesses `ListSubscriptions` reports
@@ -47,18 +48,21 @@ use service_com_amazonaws_datazone_datazone::state::{
 /// an ask against its listing awaits a decision.
 const ANOTHER_OWNER: &str = "c21d4b73-9e8f-4a05-b6c7-1d2e3f4a5b6c";
 
-/// One row: a request driven to the status it carries, then the decision it already carries
-/// asked for again and the opposite one asked for after it.
+/// The DataZone user every call here is made as, read from the service's own constant.
+const CALLER: &str = service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID;
+
+/// One row: a request driven to the status it carries, then both decisions asked for on it —
+/// the one it already carries and the opposite one.
 struct Repeat {
     label: &'static str,
     /// Whether the ask is made against the listing of a project the CALLER owns, which is
     /// what resolves the ask when it is made (so no decision call takes it).
     resolved_by_the_ask: bool,
-    /// `accept` or `reject`: the decision the request carries, and the one asked for again.
+    /// `accept` or `reject`: the decision the request carries.
     decision: &'static str,
     /// The comment the first decision call carried, when a call took the decision at all.
     first_comment: Option<&'static str>,
-    /// The comment the REPEAT carries, which the record must not gain.
+    /// The comment the later calls carry, which the record must not gain.
     repeat_comment: Option<&'static str>,
     /// The `SubscriptionRequestStatus` the record carries throughout.
     status: &'static str,
@@ -66,12 +70,14 @@ struct Repeat {
     accesses: usize,
 }
 
-/// The decision the request does NOT carry, which is the one with none left to take.
-fn opposite(decision: &str) -> &'static str {
-    if decision == "accept" {
-        "reject"
+/// The `ValidationException` message the decision `asked_for` refuses a request carrying
+/// `status` with: the accept's is fixed text, the reject's names the status the request
+/// carries NOW.
+fn refusal(asked_for: &str, status: &str) -> String {
+    if asked_for == "accept" {
+        SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
     } else {
-        "accept"
+        cannot_reject_message(status)
     }
 }
 
@@ -81,10 +87,10 @@ fn comment_body(comment: Option<&str>) -> Option<Value> {
 }
 
 #[tokio::test]
-async fn a_decision_asked_for_again_answers_the_one_already_taken_and_writes_nothing() {
+async fn a_decision_asked_for_again_is_refused_and_writes_nothing() {
     let rows = [
         Repeat {
-            label: "an accept a decision call took, repeated with another comment",
+            label: "an accept a decision call took, asked for again with another comment",
             resolved_by_the_ask: false,
             decision: "accept",
             first_comment: Some("the access is granted"),
@@ -93,7 +99,7 @@ async fn a_decision_asked_for_again_answers_the_one_already_taken_and_writes_not
             accesses: 1,
         },
         Repeat {
-            label: "an accept taken with no comment, repeated with none either",
+            label: "an accept taken with no comment, asked for again with none either",
             resolved_by_the_ask: false,
             decision: "accept",
             first_comment: None,
@@ -111,7 +117,7 @@ async fn a_decision_asked_for_again_answers_the_one_already_taken_and_writes_not
             accesses: 1,
         },
         Repeat {
-            label: "a reject a decision call took, repeated with no comment",
+            label: "a reject a decision call took, asked for again with no comment",
             resolved_by_the_ask: false,
             decision: "reject",
             first_comment: Some("the access is refused"),
@@ -145,6 +151,10 @@ async fn a_decision_asked_for_again_answers_the_one_already_taken_and_writes_not
         // made against it.
         if !row.resolved_by_the_ask {
             attribute_project_to(&engine, &domain, producer, ANOTHER_OWNER);
+            // The caller still holds a non-owner MEMBERSHIP in it, which is who a decision
+            // over what that project publishes is taken by.
+            dz.add_member(&domain, producer, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+                .await;
         }
 
         let created = dz
@@ -165,8 +175,8 @@ async fn a_decision_asked_for_again_answers_the_one_already_taken_and_writes_not
         );
         let id = created.s("id");
 
-        // The answer the repeat has to reproduce: the one the decision was taken with — the
-        // decision call's, or the create's for an ask the asker's own ownership resolved.
+        // The decision the request carries: taken by a decision call, or by the create
+        // itself for an ask the asker's own ownership resolved.
         let taken = if row.resolved_by_the_ask {
             created.body.clone()
         } else {
@@ -203,82 +213,44 @@ async fn a_decision_asked_for_again_answers_the_one_already_taken_and_writes_not
             row.label
         );
 
-        // The decision ASKED FOR AGAIN: the same effect, so the same answer, and nothing is
-        // written — whatever comment this repeat carries.
-        let repeated = dz
-            .call(
-                "PUT",
-                &format!(
-                    "/v2/domains/{domain}/subscription-requests/{id}/{}",
-                    row.decision
+        // Both decisions asked for on the decided request — the one it already carries and
+        // the opposite one: neither has a decision left to take, so each is refused in its
+        // own wording and writes nothing, whatever comment it carries.
+        for asked_for in ["accept", "reject"] {
+            let expected = refusal(asked_for, row.status);
+            let answered = dz
+                .call(
+                    "PUT",
+                    &format!("/v2/domains/{domain}/subscription-requests/{id}/{asked_for}"),
+                    comment_body(row.repeat_comment),
+                )
+                .await;
+            assert_eq!(
+                (
+                    answered.status,
+                    answered.error_code.as_str(),
+                    answered.body.get("message").and_then(Value::as_str)
                 ),
-                comment_body(row.repeat_comment),
-            )
-            .await;
-        assert_eq!(
-            (repeated.status, &repeated.body),
-            (200, &taken),
-            "case {:?}: a repeated {} answers the record the decision left, got {} {:?}",
-            row.label,
-            row.decision,
-            repeated.status,
-            repeated.body
-        );
-        assert_eq!(
-            record(&dz, &domain, &id).await,
-            stored,
-            "case {:?}: the repeated {} wrote nothing",
-            row.label,
-            row.decision
-        );
-        assert_eq!(
-            accesses(&dz, &domain, &id).await,
-            granted,
-            "case {:?}: the repeated {} granted nothing further",
-            row.label,
-            row.decision
-        );
-
-        // The OPPOSITE decision has none left to take on this request: it is refused in its
-        // own wording, and writes nothing either.
-        let other = opposite(row.decision);
-        let refusal = if other == "accept" {
-            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
-        } else {
-            cannot_reject_message(row.status)
-        };
-        let refused = dz
-            .call(
-                "PUT",
-                &format!("/v2/domains/{domain}/subscription-requests/{id}/{other}"),
-                comment_body(Some("the opposite decision")),
-            )
-            .await;
-        assert_eq!(
-            (
-                refused.status,
-                refused.error_code.as_str(),
-                refused.body.get("message").and_then(Value::as_str)
-            ),
-            (400, "ValidationException", Some(refusal.as_str())),
-            "case {:?}: the {other} after the {}: expected 400 ValidationException \
-             {refusal:?}, got {} {:?}",
-            row.label,
-            row.decision,
-            refused.status,
-            refused.body
-        );
-        assert_eq!(
-            record(&dz, &domain, &id).await,
-            stored,
-            "case {:?}: the refused {other} wrote nothing",
-            row.label
-        );
-        assert_eq!(
-            accesses(&dz, &domain, &id).await,
-            granted,
-            "case {:?}: the refused {other} granted nothing further",
-            row.label
-        );
+                (400, "ValidationException", Some(expected.as_str())),
+                "case {:?}: the {asked_for} on a request carrying {}: expected 400 \
+                 ValidationException {expected:?}, got {} {:?}",
+                row.label,
+                row.status,
+                answered.status,
+                answered.body
+            );
+            assert_eq!(
+                record(&dz, &domain, &id).await,
+                stored,
+                "case {:?}: the refused {asked_for} wrote nothing",
+                row.label
+            );
+            assert_eq!(
+                accesses(&dz, &domain, &id).await,
+                granted,
+                "case {:?}: the refused {asked_for} granted nothing further",
+                row.label
+            );
+        }
     }
 }

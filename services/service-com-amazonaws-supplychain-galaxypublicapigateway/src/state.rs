@@ -1331,6 +1331,81 @@ fn dedupe_strategy_problem(options: Option<&DataIntegrationFlowDatasetOptions>) 
     )
 }
 
+/// The member path of the deduplication field name a flow write names a dataset's field by,
+/// as the request nests it under a dataset end's `options`: the member whose own
+/// documentation states what such a name may be ("Must exist in the dataset and not be a
+/// primary key"), named the same way the sibling configuration refusals name theirs.
+pub const DEDUPE_FIELD_NAME_MEMBER: &str = "dedupeStrategy.fieldPriority.fields.name";
+
+/// How a flow write refuses a deduplication field name the end's dataset declares no field
+/// under (`ValidationException`, HTTP 400).
+///
+/// Its variable parts are the name the request carried and the identifier the end named the
+/// dataset by; the fixed part states the requirement the member documents. No recording fixes
+/// AWS's own wording for this refusal, so a later reader re-verifies the sentence against one.
+pub fn dedupe_field_unknown_message(name: &str, dataset_identifier: &str) -> String {
+    format!("{DEDUPE_FIELD_NAME_MEMBER} {name} does not exist in dataset {dataset_identifier}")
+}
+
+/// How a flow write refuses a deduplication field name that IS a primary key of the end's
+/// dataset — the other half of the same requirement, reported in the same sentence form.
+pub fn dedupe_field_primary_key_message(name: &str, dataset_identifier: &str) -> String {
+    format!("{DEDUPE_FIELD_NAME_MEMBER} {name} is a primary key of dataset {dataset_identifier}")
+}
+
+/// Every primary-key field name a dataset's schema declares, in the order the schema lists
+/// them — empty for a schema that declares none ([`dataset_schema_has_primary_keys`] is the
+/// same question asked as a predicate).
+fn dataset_schema_primary_key_names(schema: &DataLakeDatasetSchema) -> impl Iterator<Item = &str> {
+    schema
+        .primary_keys
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|field| field.name.as_str())
+}
+
+/// The first deduplication field one dataset end of a flow names that the dataset the end
+/// moves does not admit, as the sentence `ValidationException` reports it — `None` for an end
+/// that names no deduplication field, or one whose every field the dataset admits.
+///
+/// SOURCE: the field name's own documentation — "The name of the deduplication field. Must
+/// exist in the dataset and not be a primary key" — read beside the strategy the name belongs
+/// to, which deduplicates "the data records sharing same primary key values of the target
+/// dataset": the strategy picks WHICH of the records sharing one primary key survives, so it
+/// ranks them by a field that varies between them, and a name the dataset's schema declares no
+/// field under ranks them by nothing while a name that IS part of the key is equal across
+/// every record the strategy compares. The model cannot express a constraint that spans two
+/// resources, so it is refused here with the modelled 400 rather than stored as a strategy the
+/// configuration may not carry. Asked of the schema of the dataset the end RESOLVES to
+/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::instance_dataset`]), exactly as the
+/// event send asks [`dataset_load_primary_key_problem`] of it, so an end whose identifier
+/// names no dataset of this instance's lake has no schema to judge against and is left alone.
+fn dedupe_field_problem(
+    options: Option<&DataIntegrationFlowDatasetOptions>,
+    schema: &DataLakeDatasetSchema,
+    dataset_identifier: &str,
+) -> Option<String> {
+    let fields = &options?
+        .dedupe_strategy
+        .as_ref()?
+        .field_priority
+        .as_ref()?
+        .fields;
+    fields.iter().find_map(|field| {
+        if !schema
+            .fields
+            .iter()
+            .any(|declared| declared.name == field.name)
+        {
+            return Some(dedupe_field_unknown_message(&field.name, dataset_identifier));
+        }
+        dataset_schema_primary_key_names(schema)
+            .any(|key| key == field.name)
+            .then(|| dedupe_field_primary_key_message(&field.name, dataset_identifier))
+    })
+}
+
 /// The first part of a flow's pipeline whose declared type and carried configuration do not
 /// describe one source, target, transformation or deduplication strategy, as the sentence
 /// `ValidationException` reports it — `None` when every declared type carries its own
@@ -2598,6 +2673,44 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     pub fn dataset_id(&self, instance_id: &str, dataset_identifier: &str) -> Option<String> {
         self.instance_dataset(instance_id, dataset_identifier)
             .map(|record| record.dataset_id.clone())
+    }
+
+    /// The first deduplication field a submitted pipeline names that the dataset of the end
+    /// naming it does not admit, as the sentence `ValidationException` reports it — `None`
+    /// when every dataset end's strategy names only fields its own dataset admits.
+    ///
+    /// The part of the one flow-write rule that cannot be judged from the request alone: a
+    /// deduplication field belongs to the DATASET the end moves, so the judgement is
+    /// [`dedupe_field_problem`] asked of that dataset's stored schema. Every dataset end of
+    /// the pipeline is asked, sources before the target, in the order
+    /// [`flow_configuration_problem`] asks them — the options carrying the strategy are the
+    /// one shape on both ends — and an end whose identifier resolves to no dataset of this
+    /// instance's data lake has no schema to judge against, which is how the rest of the crate
+    /// already treats such an end ([`Self::flow_source_run_info`], [`Self::dataset_id`]).
+    /// Shared by the flow writes so the create and the update refuse the same request the
+    /// same way.
+    pub fn flow_dedupe_field_problem(
+        &self,
+        instance_id: &str,
+        sources: &[DataIntegrationFlowSource],
+        target: &DataIntegrationFlowTarget,
+    ) -> Option<String> {
+        let source_ends = sources.iter().filter_map(|source| {
+            source
+                .dataset_source
+                .as_ref()
+                .map(|configuration| (&configuration.dataset_identifier, &configuration.options))
+        });
+        let target_end = target
+            .dataset_target
+            .as_ref()
+            .map(|configuration| (&configuration.dataset_identifier, &configuration.options));
+        source_ends
+            .chain(target_end)
+            .find_map(|(dataset_identifier, options)| {
+                let dataset = self.instance_dataset(instance_id, dataset_identifier)?;
+                dedupe_field_problem(options.as_ref(), &dataset.schema, dataset_identifier)
+            })
     }
 
     /// The stored flow `name` of instance `instance_id` for a caller that is going to

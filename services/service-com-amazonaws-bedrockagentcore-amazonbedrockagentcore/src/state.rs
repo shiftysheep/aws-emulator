@@ -205,6 +205,17 @@ pub use resource_payment_tokens::*;
 mod batch_evaluations;
 pub use batch_evaluations::*;
 
+/// The log groups of AGENT TRACES this service reads, shared by the planes that read them:
+/// [`source_log_groups_over`], the groups a source names, and [`for_each_span`], the walk over
+/// the records in them.
+mod agent_trace_groups;
+pub use agent_trace_groups::*;
+
+/// WHAT one span of those traces recorded: [`recorded_span_content`], the prompt, the answer and
+/// the tool call a trace record carries, read whichever form its instrumentation wrote them in.
+mod trace_span_content;
+pub use trace_span_content::*;
+
 /// What a started batch evaluation job DOES: [`run_batch_evaluation`], the run that reads the
 /// agent sessions out of the log groups the job was pointed at and writes one result per
 /// session where its output configuration says the results go.
@@ -251,6 +262,11 @@ pub use dataset_executions::*;
 mod dataset_generations;
 pub use dataset_generations::*;
 
+/// What one of those generations DOES: [`generation_results_of`], the sessions it read out of
+/// the trace source it was started with and the count each stage of it came to.
+mod dataset_generation_run;
+pub use dataset_generation_run::*;
+
 /// The agent-runtime plane: [`resolve_runtime_endpoint`], which says which endpoint of
 /// which runtime a data-plane call addresses, and [`RuntimeSessionRecord`], the sessions
 /// running in one.
@@ -262,6 +278,12 @@ pub use agent_runtimes::*;
 /// long one invocation allows it.
 mod agent_runtime_commands;
 pub use agent_runtime_commands::*;
+
+/// The PROGRAMS the container a command of that plane runs in provides beside the shell's own
+/// utilities: [`runtime_container_programs`], the interpreter the managed runtime the
+/// deployment names is an installation of.
+mod agent_runtime_programs;
+pub use agent_runtime_programs::*;
 
 /// The harness plane: [`resolve_harness`], which says which harness an invocation reached,
 /// and [`harness_turn`], the turn its stream carries.
@@ -454,6 +476,11 @@ pub use code_interpreter_tasks::*;
 mod code_interpreter_python;
 pub use code_interpreter_python::*;
 
+/// WHERE a session of an AgentCore Instances capacity provider runs: the sessions this plane
+/// has provisioned compute for, and the managed EC2 instance each one runs on.
+mod capacity_provider_sessions;
+pub use capacity_provider_sessions::*;
+
 /// WHAT an invocation of an agent runtime endpoint runs: the artifact the version it
 /// addresses was deployed from, read off the component that owns agent runtimes, and the
 /// modules the deployed code is imported from.
@@ -480,6 +507,13 @@ pub use session_metrics::*;
 /// the pages of, and which of them a query selects, in what order and with what extract.
 mod web_search;
 pub use web_search::*;
+
+/// The FILESYSTEMS a tools session mounts: what `filesystemConfigurations` names
+/// ([`configured_mounts`]), and whether the component that owns each one holds it
+/// ([`filesystem_mounts_resolved`]) — the pre-condition every start of a tools session
+/// keeps.
+mod session_filesystem_mounts;
+pub use session_filesystem_mounts::*;
 
 /// Whether the customer managed key a job is started under may be USED for that job, and the
 /// data key its data is sealed under: [`data_key_for`], the one judgement every start that
@@ -805,6 +839,11 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// `runtimeSessionId` the invocation that established it was made under. Bounded by
     /// [`MAX_RUNTIME_SESSIONS`]; see [`agent_runtimes`].
     pub runtime_sessions: RuntimeSessions,
+    /// Every session of a capacity provider this plane has provisioned compute for, keyed by
+    /// the provider running it and the `runtimeSessionId` the invocation that established it
+    /// was made under. Bounded by [`MAX_CAPACITY_PROVIDER_SESSIONS`]; see
+    /// [`capacity_provider_sessions`].
+    pub capacity_provider_sessions: CapacityProviderSessions,
     /// Every workload access token this service issued and has not pruned.
     pub workload_access_tokens: IssuedWorkloadAccessTokens,
     /// Every user authorization session of the OAuth2 resource-token flow this plane handed
@@ -2290,9 +2329,32 @@ impl CodeInterpreterSessionRecord {
             seq,
         }
     }
-    /// The instant this session's time-to-live runs out, or `None` when that instant
-    /// is not representable (so nothing can be past it).
+
+    /// Whether this session is the one a start asking for `asked` would have begun: the
+    /// configuration the request carries, compared with the configuration this session was
+    /// started with.
     ///
+    /// `StartCodeInterpreterSession` is `@idempotent` with an `@idempotencyToken`, and a
+    /// token identifies ONE request: a replay of it answers with the session it already
+    /// started, while the same token carrying a DIFFERENT request is not a replay at all —
+    /// which is the `IdempotentParameterMismatchException` this service's
+    /// `ValidationExceptionReason` names. What a start asks for is the session it would
+    /// create, so every member of the request that the session is created FROM is compared:
+    /// the interpreter it runs on, the name it carries, the time-to-live it was asked for,
+    /// the certificates it installs (by the secret each references,
+    /// [`certificate_secret_arns`]) and the filesystems it mounts ([`configured_mounts`]).
+    #[must_use]
+    pub fn started_as_asked(&self, asked: &StartedCodeInterpreterSession) -> bool {
+        self.code_interpreter_identifier == asked.code_interpreter_identifier
+            && self.name == asked.name
+            && self.session_timeout_seconds == asked.session_timeout_seconds
+            && certificate_secret_arns(self.certificates.as_ref())
+                == certificate_secret_arns(asked.certificates.as_ref())
+            && configured_mounts(self.filesystem_configurations.as_ref())
+                == configured_mounts(asked.filesystem_configurations.as_ref())
+    }
+    /// The instant this session's time-to-live runs out, or `None` when that instant
+    /// is not representable (so nothing can be past it).    ///
     /// `sessionTimeoutSeconds` is modelled as "the duration in seconds
     /// (time-to-live) after which the session automatically terminates, regardless of
     /// ongoing activity", so the session's own requested value is the span — nothing
@@ -2574,15 +2636,17 @@ impl CodeInterpreterSessionRecord {
     /// stores has a ceiling ([`MAX_SESSION_TASKS`]): the tasks nothing can move out of their
     /// status any more give way first, oldest first, and a session whose tasks are ALL still
     /// live has no room — which the submitting tool reports rather than dropping a task a
-    /// caller is still waiting for.
-    pub fn room_for_a_task(&mut self, now: SystemTime) -> bool {
+    /// caller is still waiting for. Which tasks those are is read off their own records: a
+    /// task is terminal once its command has run or a stop has ended it, so no clock reading
+    /// is needed to tell them apart.
+    pub fn room_for_a_task(&mut self) -> bool {
         if self.tasks.len() < MAX_SESSION_TASKS {
             return true;
         }
         let mut terminal: Vec<(u64, String)> = self
             .tasks
             .values()
-            .filter(|task| task.is_terminal() || task.status_as_of(now) == TASK_STATUS_CANCELED)
+            .filter(|task| task.is_terminal())
             .map(|task| (task.seq, task.task_id.clone()))
             .collect();
         terminal.sort_unstable();
@@ -2694,9 +2758,6 @@ pub enum NotFoundResource {
     /// that member, `recommendationId=<id>`, rather than by the identifier alone
     /// ([`NotFoundResource::message`]).
     Recommendation,
-    /// One dataset generation of a dataset, addressed by the `generationId` the start minted
-    /// for it.
-    DatasetGeneration,
     /// A payment session a payment manager owns, addressed by `paymentSessionId`.
     PaymentSession,
     /// A payment intent a payment manager owns, addressed by `paymentIntentId`.
@@ -2721,7 +2782,6 @@ impl NotFoundResource {
             Self::BrowserProfile => "Browser profile",
             Self::BatchEvaluation => "Batch Evaluation",
             Self::Recommendation => "Recommendation",
-            Self::DatasetGeneration => "Dataset generation",
             Self::PaymentSession => "Payment session",
             Self::PaymentIntent => "Payment intent",
             Self::ExtractionJob => "Extraction job",
@@ -2744,8 +2804,11 @@ impl NotFoundResource {
     /// was never written. A BATCH EVALUATION is worded by a sentence with NO variable part
     /// at all ([`BATCH_EVALUATION_NOT_FOUND_MESSAGE`]): the batch-evaluation API names the
     /// resource it could not reach and the retry that would succeed, and spells neither the
-    /// identifier nor the resource type. Every other resource is stated as its label,
-    /// `": "`, then its identifier.
+    /// identifier nor the resource type. A PAYMENT INTENT is worded by its label and the
+    /// words that say it is missing, with NO variable part either: the payments surface
+    /// states that an intent of that id was not found and does not echo the id a caller
+    /// asked about back at it. Every other resource is stated as its label, `": "`, then its
+    /// identifier.
     #[must_use]
     pub fn message(self, identifier: &str) -> String {
         match self {
@@ -2756,6 +2819,7 @@ impl NotFoundResource {
             Self::EventRead => format!("Unable to find event with id {identifier}"),
             Self::EventDelete => format!("{} not found with id: {identifier}", self.label()),
             Self::BatchEvaluation => BATCH_EVALUATION_NOT_FOUND_MESSAGE.to_string(),
+            Self::PaymentIntent => format!("{} not found", self.label()),
             _ => format!("{} not found: {identifier}", self.label()),
         }
     }
@@ -2769,6 +2833,31 @@ impl NotFoundResource {
 #[must_use]
 pub fn resource_not_found_message(resource: NotFoundResource, identifier: &str) -> String {
     resource.message(identifier)
+}
+
+/// `ValidationExceptionReason`'s value for a request that replayed an idempotency token
+/// already used for a request with OTHER parameters (source: smithy_query query="shape"
+/// shape="ValidationExceptionReason", values CannotParse | FieldValidationFailed |
+/// IdempotentParameterMismatchException | EventInOtherSession | ResourceConflict).
+///
+/// The model naming this reason is what says such a replay is reported as this service's
+/// `ValidationException` rather than as a conflict: a token identifies one request, so a
+/// token carrying a different one is input the operation's rules do not admit.
+pub const IDEMPOTENT_PARAMETER_MISMATCH: &str = "IdempotentParameterMismatchException";
+
+/// The wire name of the member an idempotency token arrives in, as a `fieldList` entry names
+/// one.
+pub const CLIENT_TOKEN_MEMBER: &str = "clientToken";
+
+/// How this service words the refusal of a request whose idempotency token was already used
+/// for a request with other parameters: the member that carried the token and the rule it
+/// broke.
+///
+/// Fixed text around the member's own name — the token itself is not echoed, and nothing of
+/// the request the token first carried is disclosed.
+#[must_use]
+pub fn idempotent_parameter_mismatch_message(member: &str) -> String {
+    format!("{member} has already been used for a request with different parameters")
 }
 
 /// The key a `memoryId` is stored under.

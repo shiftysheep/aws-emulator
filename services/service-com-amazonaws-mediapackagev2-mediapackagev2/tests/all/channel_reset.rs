@@ -10,8 +10,8 @@
 //!    exactly that channel and reports it with the channel's own identity (its stored
 //!    ARN and names), so the matching `GetChannel` reports that instant unchanged while
 //!    a channel nobody reset reports none.
-//! 2. The reset instant is the time of the LAST reset: a further reset reports a later
-//!    one and the read follows it.
+//! 2. The reset instant is the time of the LAST reset: a further reset never reports an
+//!    earlier one and the read follows it.
 //! 3. A reset changes no configuration: description, input type, ingest endpoints, tags,
 //!    `CreatedAt`, `ModifiedAt` and the ETag all survive it.
 //! 4. A reset addressing a channel whose parent chain does not resolve answers
@@ -19,8 +19,6 @@
 //!
 //! Which channels have an ingest state to reset at all is covered next door, in
 //! [`crate::channel_reset_multiview`].
-
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -209,16 +207,22 @@ async fn each_reset_replaces_the_instant_with_its_own() {
     emulator.create_channel("g", "c", json!({})).await;
 
     let mut previous = 0.0_f64;
-    // Three resets in a row: each one must report an instant later than the last, and
-    // the read must follow the latest. The waits are longer than the millisecond
-    // resolution the store keeps timestamps at, so "later" is observable.
+    // Three resets in a row: each one reports the instant it refreshed the ingest state
+    // at, and the read must follow the latest. The service reports an instant as a whole
+    // number of epoch seconds, so resets served inside one second report the SAME instant:
+    // what each round asserts is that the reported instant never goes backwards and that
+    // the read reports the instant that reset just reported.
     for round in 1..=3 {
         let case = format!("reset {round} of 3");
         let body = reset(&emulator, &case, "g", "c").await;
         let reset_at = timestamp(&case, &body, "ResetAt");
         assert!(
-            reset_at > previous,
-            "case {case:?}: expected an instant later than {previous}, got {reset_at}"
+            body["ResetAt"].is_u64(),
+            "case {case:?}: a reset instant is reported as whole epoch seconds, got {body}"
+        );
+        assert!(
+            reset_at >= previous,
+            "case {case:?}: expected an instant at or after {previous}, got {reset_at}"
         );
         let (_, read) = emulator.get_channel("g", "c").await;
         assert_eq!(
@@ -227,7 +231,6 @@ async fn each_reset_replaces_the_instant_with_its_own() {
             "case {case:?}: expected the read to report the latest reset {reset_at}, got {read}"
         );
         previous = reset_at;
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 

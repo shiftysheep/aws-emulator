@@ -80,10 +80,12 @@ const INGEST_CONTENT: &str = "INGEST_CONTENT";
 const PAST_THE_BUILD: Duration =
     bedrock::state::BUILD_WORKFLOW_COMPLETE_AFTER.saturating_add(Duration::from_millis(150));
 
-/// Long enough that the test runs a test workflow scheduled are past the completion the
-/// clock owes them: the emulator makes that transition due a fraction of a second after the
-/// run was scheduled, so a caller that waits this long must see the terminal status.
-const PAST_THE_TEST_RUN: Duration = Duration::from_millis(900);
+/// How long the suite waits for a run the clock owes its completion to before giving up: a
+/// generous deadline, since what the wait is for is the CONDITION below rather than a span.
+const TEST_RUN_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long the suite waits between two looks at that condition.
+const TEST_RUN_POLL: Duration = Duration::from_millis(50);
 
 /// A `buildWorkflowId` nothing has started: one `AutomatedReasoningPolicyBuildWorkflowId`
 /// admits (`^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`), so
@@ -740,6 +742,28 @@ async fn get_test_result(
     .await
 }
 
+/// The run `GetAutomatedReasoningPolicyTestResult` reports for `test_case_id`, looked for
+/// again until it reads back or [`TEST_RUN_DEADLINE`] passes.
+///
+/// The completion of a run a test workflow scheduled is owed by the clock, so what the suite
+/// waits for is that CONDITION rather than a span: a fixed wait would pass on one machine and
+/// fail on a loaded one, while looking again until the run is there does not.
+async fn await_test_result(
+    emu: &Emulator,
+    policy_arn: &str,
+    build_workflow_id: &str,
+    test_case_id: &str,
+) -> Reply {
+    let deadline = std::time::Instant::now() + TEST_RUN_DEADLINE;
+    loop {
+        let read = get_test_result(emu, policy_arn, build_workflow_id, test_case_id).await;
+        if read.status == 200 || std::time::Instant::now() >= deadline {
+            return read;
+        }
+        tokio::time::sleep(TEST_RUN_POLL).await;
+    }
+}
+
 #[tokio::test]
 async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
     let emu = emulator();
@@ -775,10 +799,11 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
          got {} {:?}",
         scheduled.status, scheduled.body
     );
-    tokio::time::sleep(PAST_THE_TEST_RUN).await;
-
+    // The run the test workflow scheduled completes on the clock, so the suite looks again
+    // until the run READS BACK rather than waiting a fixed time: a wait for a span passes or
+    // fails on how fast the host runs, while a wait for the condition does not.
     for test_case_id in &test_case_ids {
-        let read = get_test_result(&emu, &policy_arn, &built, test_case_id).await;
+        let read = await_test_result(&emu, &policy_arn, &built, test_case_id).await;
         assert_eq!(
             read.status, 200,
             "case {test_case_id:?}: the run scheduled against the workflow must read back \
@@ -824,8 +849,8 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
         );
     }
 
-    // A workflow that is still building holds the policy, and deleting it frees the policy
-    // for another build: the start refused while it was there is accepted once it is gone.
+    // A policy holds as many build workflows as it may, and deleting one frees it for another
+    // build: the start refused while both were there is accepted once one is gone.
     let working = start(&emu, &policy_arn, INGEST_CONTENT, Some("build-token-1")).await;
     assert_eq!(
         working.status, 200,
@@ -833,12 +858,21 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
         working.status, working.body
     );
     let working_id = working.text("buildWorkflowId");
+    // A second build is admitted; it is the one past the cap that is refused.
+    let alongside = start(&emu, &policy_arn, INGEST_CONTENT, Some("build-token-2")).await;
+    assert_eq!(
+        alongside.status, 200,
+        "case the build alongside it: a policy holding one build workflow admits another, got \
+         {} {:?}",
+        alongside.status, alongside.body
+    );
+    let alongside_id = alongside.text("buildWorkflowId");
     let blocked = start(&emu, &policy_arn, INGEST_CONTENT, None).await;
     assert_eq!(
         (blocked.status, blocked.error.as_deref()),
-        (400, Some("ResourceInUseException")),
-        "case the blocked build: a policy a workflow is still building admits no second \
-         build, got {} {:?}",
+        (400, Some("ServiceQuotaExceededException")),
+        "case the blocked build: a policy holding as many build workflows as it may admits no \
+         further build, got {} {:?}",
         blocked.status,
         blocked.body
     );
@@ -857,9 +891,14 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
     let freed_id = freed.text("buildWorkflowId");
 
     // The `clientRequestToken` of a deleted workflow no longer names it: a replay mints a
-    // NEW workflow rather than answering with the one that is gone. The freed policy's
-    // workflow is aged past its build first, so the replay is not refused on it.
-    age_build_workflow(&emu, &policy_arn, &freed_id, PAST_THE_BUILD);
+    // NEW workflow rather than answering with the one that is gone. The workflow started
+    // alongside it is deleted first, so the replay is not refused for the policy holding as
+    // many as it may.
+    let alongside_token = stored_updated_at(&emu, &policy_arn, &alongside_id).await;
+    assert_accepted(
+        "the workflow alongside it",
+        &delete_workflow(&emu, &policy_arn, &alongside_id, &alongside_token).await,
+    );
     let replay = start(&emu, &policy_arn, INGEST_CONTENT, Some("build-token-1")).await;
     assert_eq!(
         replay.status, 200,

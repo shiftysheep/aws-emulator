@@ -37,6 +37,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 pub mod inventory;
+pub mod reservations;
 pub mod stacks;
 
 pub use inventory::TaggedResource;
@@ -1148,10 +1149,24 @@ pub const DELETION_PROTECTION_UNLESS_EMPTY: &str = "UNLESS_EMPTY";
 /// `GroupConfigurationType` pattern `^AWS::[a-zA-Z0-9]+::[a-zA-Z0-9]+$` admits
 /// one spelling of each.
 pub const STATIC_MEMBERSHIP_CONFIGURATION_TYPES: &[&str] = &[
-    "AWS::EC2::CapacityReservationPool",
+    CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE,
     "AWS::EC2::HostManagement",
     APPLICATION_GROUP_CONFIGURATION_TYPE,
 ];
+
+/// The service-configuration type that makes a group a POOL of Amazon EC2 Capacity
+/// Reservations.
+///
+/// One of the group types `GroupResources` documents itself as usable with
+/// (`smithy_query(query="doc",shape="GroupResources")`); the modelled
+/// `GroupConfigurationType` pattern `^AWS::[a-zA-Z0-9]+::[a-zA-Z0-9]+$` admits one
+/// spelling of it, so a stored item's type is compared to this exactly.
+pub const CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE: &str =
+    "AWS::EC2::CapacityReservationPool";
+
+/// The CloudFormation-style resource type of an Amazon EC2 Capacity Reservation,
+/// as [`RESOURCE_TYPES`] names it — the class a Capacity Reservation pool holds.
+pub const CAPACITY_RESERVATION_TYPE: &str = "AWS::EC2::CapacityReservation";
 
 /// The service-configuration type that makes a group an APPLICATION group.
 ///
@@ -1319,6 +1334,45 @@ pub const UNSUPPORTED_RESOURCE_ARN_ERROR_CODE: &str = "ResourceArnValidationExce
 /// One FIXED sentence for the class, carrying no value of its own: the entry's own
 /// `ResourceArn` already names the resource the report is about.
 pub const UNSUPPORTED_RESOURCE_ARN_MESSAGE: &str = "Unsupported resource ARN";
+
+/// The `FailedResource$ErrorCode` a static-membership call reports for an ARN that
+/// ADDRESSES a resource class but names no resource of it: the per-resource
+/// validation failure, as against [`UNSUPPORTED_RESOURCE_ARN_ERROR_CODE`], which is
+/// about a class the addressed group does not hold at all.
+///
+/// Fixed text for this error class, reported the same per-resource way: the call
+/// itself is answered (HTTP 200) and the resources it could not act on are reported
+/// one by one (`smithy_query(query="shape",shape="FailedResource")`).
+pub const RESOURCE_VALIDATION_ERROR_CODE: &str = "ResourceGroupsValidationException";
+
+/// The `FailedResource$ErrorMessage` reported beside
+/// [`RESOURCE_VALIDATION_ERROR_CODE`] for an ARN that addresses a Capacity
+/// Reservation the account holds none of ([`reservations::held_among`]).
+///
+/// The fixed text names the resource class the report is about and the variable
+/// part is the ARN the request carried, verbatim, since that is the one value the
+/// caller has to correct.
+pub fn invalid_capacity_reservation_message(resource_arn: &str) -> String {
+    format!("Capacity Reservation ARN '{resource_arn}' is not valid")
+}
+
+/// The report a static-membership call makes for one ARN that addresses a Capacity
+/// Reservation but names none: the ARN from the request, under the code and
+/// sentence of the class ([`RESOURCE_VALIDATION_ERROR_CODE`],
+/// [`invalid_capacity_reservation_message`]).
+pub fn invalid_capacity_reservation(resource_arn: &str) -> FailedResource {
+    FailedResource {
+        resource_arn: Some(resource_arn.to_string()),
+        error_message: Some(invalid_capacity_reservation_message(resource_arn)),
+        error_code: Some(RESOURCE_VALIDATION_ERROR_CODE.to_string()),
+    }
+}
+
+/// Whether `resource_arn` ADDRESSES a Capacity Reservation — names that resource
+/// class ([`resource_type_of_arn`]) — whatever reservation, if any, it names.
+fn addresses_a_capacity_reservation(resource_arn: &str) -> bool {
+    resource_type_of_arn(resource_arn) == Some(CAPACITY_RESERVATION_TYPE)
+}
 
 /// One persisted resource group: its identity, its describable attributes, the
 /// query or the service configuration it was created with, its tags, and its
@@ -2822,7 +2876,7 @@ const RESOURCE_TYPES: &[(&str, &str, &str, bool)] = &[
     (
         "ec2",
         "capacity-reservation",
-        "AWS::EC2::CapacityReservation",
+        CAPACITY_RESERVATION_TYPE,
         true,
     ),
     ("ec2", "dedicated-host", "AWS::EC2::Host", true),
@@ -2938,8 +2992,8 @@ pub fn unsupported_resource_arn(resource_arn: &str) -> FailedResource {
 /// that records memberships and the one that drops them judge the same request the
 /// same way and report a refused entry with the same code and sentence:
 ///
-/// * an ARN whose resource type the group's service configuration admits
-///   ([`GroupRecord::admits_member_arn`]) is acted on;
+/// * an ARN the group ADMITS ([`membership_refusal`] reports nothing for it) is
+///   acted on;
 /// * an ARN the group already HOLDS is acted on whatever its configuration now
 ///   says, because a membership already recorded is one a removal must still be
 ///   able to drop — replacing a group's configuration carries its memberships
@@ -2947,23 +3001,67 @@ pub fn unsupported_resource_arn(resource_arn: &str) -> FailedResource {
 /// * every other ARN is reported in `Failed` and acted on in no way, once however
 ///   many times one request repeats it, in the order the request names them.
 ///
+/// `held_reservations` is the request's own ARNs that name a Capacity Reservation
+/// the account holds ([`reservations::held_among`]), read out of the service that
+/// owns reservations before this service's store was locked.
+///
 /// The work is bounded by [`MAX_RESOURCE_ARNS`] request entries, each judged by
 /// BINARY SEARCH over the group's memberships ([`GroupRecord::holds_member`]).
 pub fn supported_membership_arns<'arns>(
     group: &GroupRecord,
     resource_arns: &'arns [String],
+    held_reservations: &std::collections::BTreeSet<String>,
 ) -> (Vec<&'arns str>, Vec<FailedResource>) {
     let mut supported: Vec<&str> = Vec::new();
     let mut failed: Vec<FailedResource> = Vec::new();
     let mut reported: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for resource_arn in resource_arns.iter().map(String::as_str) {
-        if group.holds_member(resource_arn) || group.admits_member_arn(resource_arn) {
+        if group.holds_member(resource_arn) {
             supported.push(resource_arn);
-        } else if reported.insert(resource_arn) {
-            failed.push(unsupported_resource_arn(resource_arn));
+            continue;
+        }
+        match membership_refusal(group, resource_arn, held_reservations) {
+            None => supported.push(resource_arn),
+            Some(report) => {
+                if reported.insert(resource_arn) {
+                    failed.push(report);
+                }
+            }
         }
     }
     (supported, failed)
+}
+
+/// The per-resource report a static-membership call makes for `resource_arn`
+/// against `group`, or `None` when the group admits it as a member.
+///
+/// Two conditions, judged in the order a request is read — the GROUP first, then
+/// the resource:
+///
+/// * a resource whose type the group's service configuration does not admit
+///   ([`GroupRecord::admits_member_arn`]) is of a class the group does not hold at
+///   all, which is what [`unsupported_resource_arn`] reports;
+/// * an ARN that ADDRESSES a resource class but names no resource of it — a
+///   Capacity Reservation ARN the service that owns reservations holds none under
+///   ([`reservations::held_among`]) — names nothing this group could hold, however
+///   well formed it is, and is reported as the validation failure of that class
+///   ([`invalid_capacity_reservation`]). A membership is only ever reported for a
+///   resource that really exists, and the one class whose existence this service
+///   resolves is the one a group of this emulator can be a POOL of
+///   ([`CAPACITY_RESERVATION_POOL_CONFIGURATION_TYPE`]).
+fn membership_refusal(
+    group: &GroupRecord,
+    resource_arn: &str,
+    held_reservations: &std::collections::BTreeSet<String>,
+) -> Option<FailedResource> {
+    if !group.admits_member_arn(resource_arn) {
+        return Some(unsupported_resource_arn(resource_arn));
+    }
+    if addresses_a_capacity_reservation(resource_arn) && !held_reservations.contains(resource_arn)
+    {
+        return Some(invalid_capacity_reservation(resource_arn));
+    }
+    None
 }
 
 /// The service and resource portions of `arn`, or `None` when the string is not

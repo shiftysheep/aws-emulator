@@ -154,6 +154,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::long_term_identity;
 
+        let now = ::std::time::SystemTime::now();
+
         // "When you pass an access key ID to this operation, it returns the ID of the
         // Amazon Web Services account to which the keys belong" (this operation's
         // documentation) — a question only an access key id has an answer to. The
@@ -178,12 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let caller_akid = ::service_common::request_access_key_id(ctx.parts());
-        let long_term = {
-            let iam = crate::state::iam_state(&*self.engine);
-            match iam.as_ref() {
-                Some(iam) => long_term_identity(Some(&iam.lock()), &caller_akid),
-                None => long_term_identity(None, &caller_akid),
-            }
+        let iam = crate::state::iam_state(&*self.engine);
+        let long_term = match iam.as_ref() {
+            Some(iam) => long_term_identity(Some(&iam.lock()), &caller_akid),
+            None => long_term_identity(None, &caller_akid),
         };
 
         // A pure read: the account of the session this key was minted for. An expired
@@ -196,21 +196,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential may not call is documented per class for the operations that VEND
         // one (`crate::state::caller_may_call`, which lists this operation among the
         // reports every class may make), and this operation vends nothing — it reports
-        // the account an access key id belongs to, and declares no error at all.
-        let mut registry = state.lock();
-        crate::state::resolve_request_caller(
-            &mut registry,
-            &caller_akid,
-            ::std::time::SystemTime::now(),
-            ctx.credential_store(),
-            long_term,
-        )
-        .map_err(|expired| {
+        // the account an access key id belongs to.
+        //
+        // The session registry is taken for that RESOLUTION alone and given up again, so the
+        // caller's own identity-based documents can be read from the IAM store below without
+        // this handler holding the two locks at once.
+        let resolved = {
+            let mut registry = state.lock();
+            crate::state::resolve_request_caller(
+                &mut registry,
+                &caller_akid,
+                now,
+                ctx.credential_store(),
+                long_term,
+            )
+        };
+        let caller = resolved.map_err(|expired| {
             GetAccessKeyInfoErrorModeled::ExpiredTokenException(ExpiredTokenException {
                 message: Some(expired.message()),
             })
         })?;
 
+        // `sts:GetAccessKeyInfo` is an action an identity-based policy can name, so a
+        // statement that DENIES it refuses this call: an explicit deny "overrides any allow"
+        // (AWS, *Policy evaluation logic*), and it is the one verdict decided here because the
+        // operation needs no grant of its own — which is the difference from its sibling
+        // `GetCallerIdentity`, for which "no permissions are required to perform this
+        // operation" and which is therefore answered through any deny
+        // (`crate::state::operation_authorization`).
+        let principal_tags = crate::state::caller_principal_tags(iam.as_ref(), &caller);
+        let condition_context =
+            crate::state::caller_condition_context(&caller, &principal_tags.pairs, now);
+        let published =
+            crate::state::published_caller_condition_keys(&caller, principal_tags.known);
+        if let Some(refused) = crate::state::unauthorized_call_message(
+            iam.as_ref(),
+            &caller,
+            &crate::state::sts_action(Self::NAME),
+            // The call reports on an access key id, which is no resource of this account: the
+            // decision is made about every resource and the refusal closes after the action.
+            None,
+            crate::state::RequiredStanding::NotDenied,
+            &condition_context,
+            &published,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refused));
+        }
+
+        let registry = state.lock();
         let recorded = registry
             .session(&input.access_key_id)
             .map(|session| session.identity.account.clone());

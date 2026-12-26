@@ -62,7 +62,10 @@ const METHOD_REQUEST_PARAMETER: &str = "method.request.querystring.breed";
 /// reach, so a row can set, replace or clear the member it is about.
 fn seed_request() -> Value {
     json!({
-        "type": "HTTP",
+        // The HTTP family's PROXY type: the rules its `uri` and integration method are held
+        // to are the family's, and the STREAM `responseTransferMode` a row below patches is
+        // one only a proxy integration supports.
+        "type": "HTTP_PROXY",
         "httpMethod": "GET",
         "uri": "https://example.com/pets",
         "credentials": "arn:aws:iam::123456789012:role/apigateway-pets",

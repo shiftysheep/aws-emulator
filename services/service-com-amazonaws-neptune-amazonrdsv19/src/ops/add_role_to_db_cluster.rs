@@ -248,6 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: st::ROLE_STATUS_PENDING.to_string(),
             active_at: Some(associated_at + st::ROLE_ASSOCIATION_SPAN),
         });
+        // Recorded where the cluster's own DATA plane reads it: an ML call of that plane
+        // reaches SageMaker and Amazon S3 through a role the CLUSTER holds, and this call is
+        // what makes the cluster hold one (`st::graph_db_clusters`). The directory keeps the
+        // rest of the configuration it already holds for this cluster.
+        let roles = st::graph_cluster_roles(cluster);
+        if let Some(directory) = st::graph_db_clusters(&*self.engine) {
+            directory.record_associated_roles(&key, roles);
+        }
         // The modelled output is `Unit`: an empty 200 carrying the query-protocol response
         // wrapper and no members.
         Ok(AddRoleToDBClusterOutput)

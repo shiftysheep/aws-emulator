@@ -232,22 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // Members that select a resource this slice does not own: the multi-region
-        // endpoints and per-request tracking overrides they name are kept by operations
-        // nobody has written yet. A request that names one is answered as unwritten, rather
-        // than accepted as if the member had not been sent.
-        for (present, member) in [
-            (input.endpoint_id.is_some(), "EndpointId"),
-            (
-                input.configuration_overrides.is_some(),
-                "ConfigurationOverrides",
-            ),
-        ] {
-            if present {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "SendBulkEmail with {member}"
-                )));
-            }
+        // Members that select a resource this slice does not own: the multi-region endpoints
+        // they name are kept by operations nobody has written yet. A request that names one is
+        // answered as unwritten, rather than accepted as if the member had not been sent.
+        if input.endpoint_id.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "SendBulkEmail with EndpointId",
+            ));
         }
 
         // "An object that contains the body of the message. You can specify a template
@@ -272,26 +263,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The REQUEST/CONTENT validation stage Amazon SES runs before it weighs the send
-        // against anything the account holds: the addresses the request names, the headers
-        // and the attachments the one template states for every message of this call
+        // against anything the account holds: the addresses the request names and the headers
+        // the one template states for every message of this call
         // ([`crate::state::send_validation`]). What ONE ENTRY states for itself — the headers
         // of its own message — is read the same way, once the call is known to have a message
         // to compose at all ([`validate_entry_members`]); the TAGS the call and its entries
         // state are read once its identities have passed their gate ([`validate_tags`]).
         validate_request(&input, template)?;
 
-        if template
-            .attachments
-            .as_ref()
-            .is_some_and(|attachments| !attachments.is_empty())
-        {
-            // "The List of attachments to include in your email. All recipients will
-            // receive the same attachments": assembling a MIME document that carries them
-            // is a capability this slice does not have, and a request whose attachments SES
-            // itself would carry (checked above) is a valid one.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "SendBulkEmail with template attachments",
-            ));
+        // The ATTACHMENTS the one template states are the files every message of this call
+        // carries — "all recipients will receive the same attachments" — so a file Amazon SES
+        // will not carry under the name the request gave it, or whose stated media type is no
+        // media type, composes no message for ANY destination
+        // ([`crate::state::send_validation::attachments_defect`]). That is a defect of the
+        // content rather than a refusal of the call: `BulkEmailEntryResults` is required, so
+        // the call is settled on its entries, each carrying that defect in its own slot with no
+        // `MessageId` — exactly as a call whose every entry names no mailbox is settled below.
+        // Read off the request alone, so nothing of the account is weighed for a call that
+        // composes nothing: the template the request names is not looked up, the identity it
+        // would have sent from is not checked, and no switch of the account or of the
+        // configuration set applies. (The SINGLE send states the same defect as the refusal of
+        // its one message — `crate::ops::send_email`.)
+        if let Some(defect) = crate::state::send_validation::attachments_defect(
+            template.attachments.as_deref().unwrap_or_default(),
+        )
+        // What this emulator ASSEMBLES from those files is work the request sizes — one document
+        // per destination — so it is bounded here, with the same per-entry settlement
+        // ([`crate::state::send_validation::MAX_ATTACHED_BYTES`]).
+        .or_else(|| {
+            crate::state::send_validation::attachments_beyond_this_emulator(
+                template.attachments.as_deref().unwrap_or_default(),
+            )
+        }) {
+            return Ok(SendBulkEmailOutput {
+                bulk_email_entry_results: input
+                    .bulk_email_entries
+                    .iter()
+                    .map(|_| BulkEmailEntryResult {
+                        status: Some(STATUS_INVALID_PARAMETER.to_string()),
+                        error: Some(defect.clone()),
+                        message_id: None,
+                    })
+                    .collect(),
+            });
         }
 
         // The values the template's message variables take for a destination the request
@@ -428,7 +442,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here is read for one. The one state of the set that is NOT such a gate is its own
         // sending switch: `BulkEmailStatus` reports that per entry, so it travels out of here
         // as a fact about the messages rather than as a refusal of the call.
-        let (content, configuration_set_paused) = {
+        let (content, configuration_set_paused, engagement_tracking) = {
             let mut store = state.lock();
             store.settle(now);
 
@@ -575,9 +589,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the account's template store: a resource of the account, resolved for the
             // messages this call has to render — and this call has at least one, or it
             // would have been settled on its entries above.
+            //
+            // And whether the recipients' opens and clicks of those messages are tracked: what
+            // this request's own `ConfigurationOverrides` states for them, else the setting
+            // that would otherwise apply — the configuration set's, else the account's
+            // ([`crate::state::request_engagement_tracking`]). "The overrides apply to every
+            // message in the request" and to no other, so the decision is read here, once per
+            // call, and recorded on each message the call accepts; nothing of the set or of the
+            // account it was resolved against is written.
             (
                 template_content(&store, template)?,
                 configuration_set_paused,
+                crate::state::request_engagement_tracking(
+                    &store,
+                    input.configuration_set_name.as_deref(),
+                    input.configuration_overrides.as_ref(),
+                ),
             )
         };
 
@@ -687,6 +714,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 feedback_forwarding: input.feedback_forwarding_email_address.clone(),
                 email_tags: message.tags,
                 headers: message.headers,
+                engagement_tracking,
                 sent_at: now,
             };
             let message_id = sent.message_id.clone();
@@ -712,6 +740,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         headers: &sent.headers,
                         text: sent.body.as_deref(),
                         html: sent.body_html.as_deref(),
+                        // "All recipients will receive the same attachments": the files are
+                        // the one template's, so every message of this call carries the same
+                        // ones, each as the MIME part its own members declare.
+                        attachments: template.attachments.as_deref().unwrap_or_default(),
                         composed_at: now,
                     },
                 );
@@ -1215,12 +1247,14 @@ fn entry_tags(entry: &BulkEmailEntry, default_tags: &[MessageTag]) -> Vec<(Strin
 /// at all, checked before anything the account holds is read.
 ///
 /// The same stage a single send runs ([`crate::state::send_validation`]), over what this
-/// request states for EVERY message it sends: the addresses it names, and the headers and the
-/// attachments its one template carries. What ONE ENTRY states for its own message is read by
+/// request states for EVERY message it sends: the addresses it names, and the headers its one
+/// template carries. What ONE ENTRY states for its own message is read by
 /// [`validate_entry_members`], once the call is known to have a message to compose, and the
 /// DESTINATION one addresses is read per entry instead ([`entry_defect`]), because a defect
 /// there is reported in that destination's own result rather than failing the call. The TAGS
-/// are read after the identities of the call have passed their gate ([`validate_tags`]).
+/// are read after the identities of the call have passed their gate ([`validate_tags`]). The
+/// ATTACHMENTS the one template states are read beside them, in the handler, because their
+/// defect settles the call on its entries rather than refusing it.
 fn validate_request(
     input: &SendBulkEmailInput,
     template: &Template,
@@ -1250,11 +1284,6 @@ fn validate_request(
     }
     if let Some(defect) = crate::state::send_validation::headers_defect(
         template.headers.as_deref().unwrap_or_default(),
-    ) {
-        return Err(bad_request(defect));
-    }
-    if let Some(defect) = crate::state::send_validation::attachments_defect(
-        template.attachments.as_deref().unwrap_or_default(),
     ) {
         return Err(bad_request(defect));
     }

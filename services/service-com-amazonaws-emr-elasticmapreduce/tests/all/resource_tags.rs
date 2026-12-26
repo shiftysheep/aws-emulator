@@ -50,6 +50,17 @@ pub(crate) fn pair(key: &str, value: Option<&str>) -> Pair {
     (key.to_string(), value.map(str::to_string))
 }
 
+/// The pairs a resource HOLDS once `submitted` has been added to it: a tag submitted with no
+/// `Value` member is held with the empty one, since the member is optional in the REQUEST
+/// ("a user-defined value, which is optional in a tag", `Tag$Value` doc) and what the
+/// resource carries is a pair all the same.
+pub(crate) fn as_held(submitted: &[Pair]) -> Vec<Pair> {
+    submitted
+        .iter()
+        .map(|(key, value)| (key.clone(), Some(value.clone().unwrap_or_default())))
+        .collect()
+}
+
 /// A `TagList` as the wire carries it: `Value` is left out of an entry that has none.
 pub(crate) fn tag_list(pairs: &[Pair]) -> Value {
     Value::Array(
@@ -202,9 +213,12 @@ fn cases() -> Vec<Case> {
             expected: vec![pair("audited", Some(""))],
         },
         Case {
+            // A tag submitted with NO `Value` member is held with the empty one: the member
+            // is "a user-defined value, which is optional in a tag" (`Tag$Value` doc) in the
+            // REQUEST, and what the resource carries is a pair all the same.
             label: "no value at all",
             calls: vec![vec![pair("placeholder", None)]],
-            expected: vec![pair("placeholder", None)],
+            expected: vec![pair("placeholder", Some(""))],
         },
         Case {
             label: "a key and a value of the documented maximum length",
@@ -247,7 +261,7 @@ fn cases() -> Vec<Case> {
                 vec![pair("stack", Some("Prod"))],
                 vec![pair("stack", None)],
             ],
-            expected: vec![pair("stack", None)],
+            expected: vec![pair("stack", Some(""))],
         },
         Case {
             label: "the same tag submitted twice",

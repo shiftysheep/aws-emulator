@@ -27,7 +27,8 @@
 //! 5. The members Amazon ECS materialises into a service are resolved once, when the record
 //!    is written, so EVERY operation that answers with a `Service` renders that one record:
 //!    `availabilityZoneRebalancing` (`ENABLED` where the create named none, and left standing
-//!    by an update that names none), the
+//!    by an update that names none),
+//!    the
 //!    resolved `platformVersion`, the long-ARN form the task
 //!    set Amazon ECS mints names its service by, and every instant the record carries,
 //!    encoded at no finer than millisecond resolution.
@@ -1118,8 +1119,8 @@ struct ServiceRecordRow {
     /// The `availabilityZoneRebalancing` every answer must report.
     expect_rebalancing: &'static str,
     /// The `availabilityZoneRebalancing` every answer AFTER an update that names none must
-    /// report: the value a REQUEST set on the service, else the off position for a service
-    /// that never had one set.
+    /// report: the value the service already carries, which an update that names none defaults
+    /// to.
     expect_rebalancing_after_update: &'static str,
 }
 
@@ -1150,8 +1151,8 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 ///
 /// * `availabilityZoneRebalancing` — "For create service requests, when no value is
 ///   specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED",
-///   and an update that names none keeps a value a request SET, settling a service that never
-///   had one set at `DISABLED`;
+///   and an update that names none defaults to the existing service's value, so it keeps
+///   whatever the service carries;
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;

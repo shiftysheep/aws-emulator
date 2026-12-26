@@ -215,6 +215,7 @@ mod tests {
             let addressed = Addressed {
                 host: Some(delivered),
                 stated_host: Some(stated),
+                scoped_service: None,
                 path: "/live/items",
                 api_id_header: None,
                 delivered_through: None,
@@ -268,6 +269,7 @@ mod tests {
             let addressed = Addressed {
                 host: Some("abcdef1234.execute-api.us-east-1.amazonaws.com"),
                 stated_host: Some(stated),
+                scoped_service: None,
                 path: "/live/items",
                 api_id_header: None,
                 delivered_through: None,

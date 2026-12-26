@@ -18,14 +18,23 @@
 //! and such a package settles out of `Pending` and serves `Invoke` inside an ordinary bounded
 //! wait.
 //!
+//! Whatever the code in such a package then does, the invocation is ANSWERED out of what the
+//! run produced: a call the service answered is the handler's own answer, a call configured for
+//! an endpoint this emulator publishes nothing at reaches the handler as the transport failure
+//! it is, and a handler that never completes at all is ended by the platform at the function's
+//! own `Timeout` and answered with the platform's error document. No synchronous invocation is
+//! left unanswered.
+//!
 //! The rows differ along what the rule generalises over: WHICH distribution of the shipped
 //! installation is imported and whether it is a package, a submodule of one or a single-module
 //! one; WHICH key a write addresses; the FORM of the condition it carries (an existence check
-//! and a comparison against an attribute value); and whether the stored item satisfies it, so
-//! the write is served or refused. The writes are made across TWO invocations of the same
-//! function, as a client makes them, and the closing assertions read every item back through
-//! DynamoDB's own `GetItem` with `ConsistentRead` — so a refusal that changed the item anyway
-//! fails there.
+//! and a comparison against an attribute value); whether the stored item satisfies it, so the
+//! write is served or refused; and WHICH endpoint the call is configured for (the one the
+//! SDK's own resolution reaches, and two this emulator publishes nothing at). The writes are
+//! made across TWO invocations of the same function, as a client makes them, and the closing
+//! assertions read every item back through DynamoDB's own `GetItem` with `ConsistentRead` — so
+//! a refusal that changed the item anyway, or a call nothing answered that stored one, fails
+//! there.
 //!
 //! The suite RUNS a handler, so it takes this target's one invocation stream
 //! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
@@ -48,6 +57,8 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// The function this suite creates, and a well-formed execution role ARN for it.
 const FUNCTION: &str = "ships-its-own-sdk";
+/// The function of the second test, whose handler never completes ([`SMALLEST_TIMEOUT`]).
+const NEVER_COMPLETES: &str = "ships-its-own-sdk-awaiting-nothing";
 /// See [`FUNCTION`].
 const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 
@@ -74,6 +85,31 @@ const CONDITION_FAILED_STATUS: u64 = 400;
 /// See [`CONDITIONAL_CHECK_FAILED`].
 const CONDITION_FAILED_MESSAGE: &str = "The conditional request failed";
 
+/// Two endpoints this execution environment publishes NOTHING at, which is what a shipped SDK
+/// configured for a dependency that is not there dials: an address of this machine on a port
+/// no plane of this emulator is open on, and an address of ANOTHER host of this network. A
+/// call to either reaches no service, so it is reported to the caller as a transport failure
+/// rather than answered.
+///
+/// The loopback port is one no listener of this emulator is opened on — a plane it opens is
+/// published in the register a connection resolves through, and nothing in these suites
+/// publishes this port — so the address stays one nothing answers at however the register
+/// hands ports out.
+const UNANSWERED_ADDRESS: &str = "http://127.0.0.1:27017";
+/// See [`UNANSWERED_ADDRESS`].
+const UNROUTED_ADDRESS: &str = "https://10.0.7.9";
+
+/// The span the function whose handler never completes is configured for, the smallest the
+/// model allows (`smithy_query(query="shape", shape="Timeout")`: `@range(min: 1, max: 5400)`),
+/// and the class and header Lambda answers a run IT ended at that span under.
+const SMALLEST_TIMEOUT: u64 = 1;
+/// See [`SMALLEST_TIMEOUT`].
+const SANDBOX_TIMEDOUT: &str = "Sandbox.Timedout";
+/// See [`SMALLEST_TIMEOUT`].
+const FUNCTION_ERROR_HEADER: &str = "x-amz-function-error";
+/// See [`SMALLEST_TIMEOUT`].
+const UNHANDLED: &str = "Unhandled";
+
 /// How many filler files the shipped installation carries beside its modules, and how large
 /// each is: the data files such a distribution ships, which is what makes a vendored SDK
 /// package a multi-megabyte one of MANY entries — more of them than one read of the archive
@@ -88,6 +124,7 @@ const FILLER_BYTES: usize = 2 * 1024;
 /// that installation came from beside the outcome of every write the event asks for.
 const HANDLER_SOURCE: &str = r#"
 import os
+import time
 
 import boto3
 import boto3.session
@@ -114,8 +151,20 @@ SHIPPED = {
 }
 
 
+def _client(step):
+    """The client one write is made through: the module-scope one, or the one a step that
+    names an endpoint of its own configures, the way a caller pins a private endpoint."""
+    endpoint = step.get("endpoint")
+    if not endpoint:
+        return CLIENT
+    return boto3.client(
+        "dynamodb", region_name=os.environ["AWS_REGION"], endpoint_url=endpoint
+    )
+
+
 def _written(step):
-    """One conditional write, reporting what the SERVICE answered for it."""
+    """One conditional write, reporting what the SERVICE answered for it, beside the address
+    the shipped client dialled to make it."""
     request = {
         "TableName": step["table"],
         "Item": {"pk": {"S": step["pk"]}, "v": {"S": step["value"]}},
@@ -123,15 +172,33 @@ def _written(step):
     }
     if step.get("values"):
         request["ExpressionAttributeValues"] = step["values"]
+    client = _client(step)
+    dialed = client.dialed_address()
     try:
-        answered = CLIENT.put_item(**request)
+        answered = client.put_item(**request)
     except ClientError as refused:
         return {
+            "outcome": "refused",
+            "dialed": dialed,
             "code": refused.response["Error"]["Code"],
             "message": refused.response["Error"]["Message"],
             "status": refused.response["ResponseMetadata"]["HTTPStatusCode"],
         }
+    except OSError as unreached:
+        # The endpoint the call was configured for publishes no service: the transport failure
+        # is reported to the handler as the standard library's own error, which the handler
+        # catches and returns like any other outcome.
+        return {
+            "outcome": "unreachable",
+            "dialed": dialed,
+            "code": None,
+            "message": None,
+            "status": None,
+            "error": type(unreached).__name__,
+        }
     return {
+        "outcome": "served",
+        "dialed": dialed,
         "code": None,
         "message": None,
         "status": answered["ResponseMetadata"]["HTTPStatusCode"],
@@ -145,6 +212,10 @@ def _held(path):
 
 
 def handler(event, context):
+    if event.get("await_forever"):
+        # A dependency that never answers at all: the handler waits on it and never
+        # completes, so what ends this run is the function's own bound.
+        time.sleep(600)
     return {
         "botocore_file": botocore.__file__,
         "data_bytes": _held(event["data_file"]),
@@ -268,6 +339,7 @@ import http.client
 import json
 import os
 import ssl
+import urllib.parse
 
 from botocore.auth import SigV4Auth
 from botocore.exceptions import ClientError
@@ -294,18 +366,31 @@ class Credentials:
 
 
 class Client:
-    def __init__(self, service_name, region_name):
+    def __init__(self, service_name, region_name, endpoint_url=None):
         if service_name not in TARGET_PREFIXES:
             raise ValueError("this copy ships no client for %r" % (service_name,))
         self.meta = {"service_name": service_name, "region_name": region_name}
         self._service_name = service_name
         self._region_name = region_name
-        # Default endpoint resolution: the service's own regional endpoint host.
-        self._host = "%s.%s.amazonaws.com" % (service_name, region_name)
+        if endpoint_url:
+            # The endpoint the caller CONFIGURED, which stands in for the resolution below.
+            split = urllib.parse.urlsplit(endpoint_url)
+            self._secure = split.scheme != "http"
+            self._host = split.hostname or ""
+            self._port = split.port or (443 if self._secure else 80)
+        else:
+            # Default endpoint resolution: the service's own regional endpoint host.
+            self._secure = True
+            self._host = "%s.%s.amazonaws.com" % (service_name, region_name)
+            self._port = 443
         self._signer = SigV4Auth(Credentials(), service_name, region_name)
 
     def put_item(self, **request):
         return self._call("PutItem", request)
+
+    def dialed_address(self):
+        """The address this client opens its connection to, as `host:port`."""
+        return "%s:%s" % (self._host, self._port)
 
     def get_item(self, **request):
         return self._call("GetItem", request)
@@ -318,12 +403,17 @@ class Client:
             "X-Amz-Target": "%s.%s" % (TARGET_PREFIXES[self._service_name], operation),
         }
         self._signer.add_auth("POST", "/", headers, body)
-        connection = http.client.HTTPSConnection(
-            self._host,
-            443,
-            timeout=CALL_TIMEOUT,
-            context=ssl.create_default_context(),
-        )
+        if self._secure:
+            connection = http.client.HTTPSConnection(
+                self._host,
+                self._port,
+                timeout=CALL_TIMEOUT,
+                context=ssl.create_default_context(),
+            )
+        else:
+            connection = http.client.HTTPConnection(
+                self._host, self._port, timeout=CALL_TIMEOUT
+            )
         try:
             connection.request("POST", "/", body=body, headers=headers)
             answer = connection.getresponse()
@@ -376,8 +466,8 @@ class Session:
     def __init__(self, region_name=None):
         self.region_name = region_name or os.environ.get("AWS_REGION") or ""
 
-    def client(self, service_name, region_name=None):
-        return Client(service_name, region_name or self.region_name)
+    def client(self, service_name, region_name=None, endpoint_url=None):
+        return Client(service_name, region_name or self.region_name, endpoint_url)
 "#;
 
 /// The other distributions the installation requires, which such a package vendors beside the
@@ -455,9 +545,22 @@ const SHIPPED: &[Shipped] = &[
     },
 ];
 
+/// What the run reports for one write: who decided it, and therefore what the handler got
+/// back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Decided {
+    /// The SERVICE stored the item: the write satisfied its own condition.
+    Served,
+    /// The SERVICE refused the write: the stored item does not satisfy the condition.
+    Refused,
+    /// NOTHING answered the address the call was configured for, so the handler was handed
+    /// the transport failure instead of an answer about the write.
+    Unreachable,
+}
+
 /// One conditional write the shipped SDK makes: which invocation makes it, the key it
-/// addresses, the value it writes, the condition it carries, and whether the stored item
-/// satisfies that condition.
+/// addresses, the value it writes, the condition it carries, the endpoint it is configured
+/// for, who decides it, and what the table holds for that key once every write has been made.
 struct Write {
     case: &'static str,
     invocation: usize,
@@ -466,11 +569,22 @@ struct Write {
     condition: &'static str,
     /// The expression attribute values the condition reads, for a condition that compares one.
     values: Option<fn() -> Value>,
-    refused: bool,
+    /// The endpoint the shipped SDK is configured with for this write, or `None` for the one
+    /// its own default resolution reaches.
+    endpoint: Option<&'static str>,
+    /// The `host:port` the shipped client has to open its connection to for this write, for a
+    /// write whose endpoint names one; `None` where the address is the one the SDK's own
+    /// resolution builds out of the Region the environment publishes.
+    dialed: Option<&'static str>,
+    decided: Decided,
+    /// The value the table holds under this write's key at the end, or `None` for a key no
+    /// write ever stored an item under.
+    stored: Option<&'static str>,
 }
 
 /// The writes, spanning what the rule generalises over: the key addressed, the form of the
-/// condition, and whether the stored item satisfies it.
+/// condition, whether the stored item satisfies it, and whether the endpoint the call was
+/// configured for is one this environment answers at all.
 const WRITES: &[Write] = &[
     Write {
         case: "a first write of a key nothing holds",
@@ -479,7 +593,10 @@ const WRITES: &[Write] = &[
         value: "first",
         condition: "attribute_not_exists(pk)",
         values: None,
-        refused: false,
+        endpoint: None,
+        dialed: None,
+        decided: Decided::Served,
+        stored: Some("first"),
     },
     Write {
         case: "a first write of a second key",
@@ -488,7 +605,22 @@ const WRITES: &[Write] = &[
         value: "first",
         condition: "attribute_not_exists(pk)",
         values: None,
-        refused: false,
+        endpoint: None,
+        dialed: None,
+        decided: Decided::Served,
+        stored: Some("first"),
+    },
+    Write {
+        case: "a write configured for an address of this machine nothing is published at",
+        invocation: 1,
+        key: "ledger-nowhere",
+        value: "first",
+        condition: "attribute_not_exists(pk)",
+        values: None,
+        endpoint: Some(UNANSWERED_ADDRESS),
+        dialed: Some("127.0.0.1:27017"),
+        decided: Decided::Unreachable,
+        stored: None,
     },
     Write {
         case: "the same key again, under the same existence condition",
@@ -497,7 +629,10 @@ const WRITES: &[Write] = &[
         value: "second",
         condition: "attribute_not_exists(pk)",
         values: None,
-        refused: true,
+        endpoint: None,
+        dialed: None,
+        decided: Decided::Refused,
+        stored: Some("first"),
     },
     Write {
         case: "a comparison the stored attribute does not satisfy",
@@ -506,7 +641,22 @@ const WRITES: &[Write] = &[
         value: "second",
         condition: "v = :expected",
         values: Some(|| json!({ ":expected": { "S": "other" } })),
-        refused: true,
+        endpoint: None,
+        dialed: None,
+        decided: Decided::Refused,
+        stored: Some("first"),
+    },
+    Write {
+        case: "a write configured for an address of another host of this network",
+        invocation: 2,
+        key: "ledger-nowhere",
+        value: "second",
+        condition: "attribute_not_exists(pk)",
+        values: None,
+        endpoint: Some(UNROUTED_ADDRESS),
+        dialed: Some("10.0.7.9:443"),
+        decided: Decided::Unreachable,
+        stored: None,
     },
     Write {
         case: "a third key nothing holds, written after both refusals",
@@ -515,7 +665,10 @@ const WRITES: &[Write] = &[
         value: "first",
         condition: "attribute_not_exists(pk)",
         values: None,
-        refused: false,
+        endpoint: None,
+        dialed: None,
+        decided: Decided::Served,
+        stored: Some("first"),
     },
 ];
 
@@ -596,6 +749,9 @@ async fn invoked(router: &MultiServiceRouter, invocation: usize) -> Value {
             if let Some(values) = write.values {
                 step["values"] = values();
             }
+            if let Some(endpoint) = write.endpoint {
+                step["endpoint"] = json!(endpoint);
+            }
             step
         })
         .collect();
@@ -614,7 +770,7 @@ async fn invoked(router: &MultiServiceRouter, invocation: usize) -> Value {
         answered.text()
     );
     assert_eq!(
-        answered.header("x-amz-function-error"),
+        answered.header(FUNCTION_ERROR_HEADER),
         None,
         "invocation {invocation}: the handler must run to completion, got {}",
         answered.text()
@@ -718,39 +874,85 @@ async fn a_package_that_ships_its_own_sdk_writes_through_that_copy() {
         );
         for (write, reported) in expected.iter().zip(answered) {
             let case = write.case;
-            if write.refused {
+            // The call was made to the address the shipped SDK was configured for, which is
+            // what decides who could have answered it at all. A GUARD on the shipped client's
+            // own reading of the endpoint it was given — its scheme and the port that scheme
+            // implies — and not the evidence for the outcome below, which the outcome, the
+            // status and the item read back at the end carry.
+            if let Some(dialed) = write.dialed {
                 assert_eq!(
-                    reported["code"],
-                    json!(CONDITIONAL_CHECK_FAILED),
-                    "case {case:?}: expected the service's conditional refusal, got {reported}"
+                    reported["dialed"],
+                    json!(dialed),
+                    "case {case:?}: expected the shipped client to dial {dialed:?}, got \
+                     {reported}"
                 );
-                assert_eq!(
-                    reported["message"],
-                    json!(CONDITION_FAILED_MESSAGE),
-                    "case {case:?}: expected the refusal's own sentence, got {reported}"
-                );
-                assert_eq!(
-                    reported["status"],
-                    json!(CONDITION_FAILED_STATUS),
-                    "case {case:?}: expected the modelled status of that error, got {reported}"
-                );
-            } else {
-                assert_eq!(
-                    reported["code"],
-                    Value::Null,
-                    "case {case:?}: expected the write to be served, got {reported}"
-                );
-                assert_eq!(
-                    reported["status"],
-                    json!(200),
-                    "case {case:?}: expected the served write's own status, got {reported}"
-                );
+            }
+            assert_eq!(
+                reported["outcome"],
+                json!(match write.decided {
+                    Decided::Served => "served",
+                    Decided::Refused => "refused",
+                    Decided::Unreachable => "unreachable",
+                }),
+                "case {case:?}: expected the write to be decided as {:?}, got {reported}",
+                write.decided
+            );
+            match write.decided {
+                Decided::Refused => {
+                    assert_eq!(
+                        reported["code"],
+                        json!(CONDITIONAL_CHECK_FAILED),
+                        "case {case:?}: expected the service's conditional refusal, got \
+                         {reported}"
+                    );
+                    assert_eq!(
+                        reported["message"],
+                        json!(CONDITION_FAILED_MESSAGE),
+                        "case {case:?}: expected the refusal's own sentence, got {reported}"
+                    );
+                    assert_eq!(
+                        reported["status"],
+                        json!(CONDITION_FAILED_STATUS),
+                        "case {case:?}: expected the modelled status of that error, got \
+                         {reported}"
+                    );
+                }
+                Decided::Served => {
+                    assert_eq!(
+                        reported["code"],
+                        Value::Null,
+                        "case {case:?}: expected the write to be served, got {reported}"
+                    );
+                    assert_eq!(
+                        reported["status"],
+                        json!(200),
+                        "case {case:?}: expected the served write's own status, got {reported}"
+                    );
+                }
+                // An endpoint this emulator publishes nothing at is reported to the handler as
+                // the transport failure it is — an error of the standard library's own
+                // `OSError` family, which is what the shipped SDK's call raised — and never as
+                // a decision about the write.
+                Decided::Unreachable => {
+                    assert_eq!(
+                        reported["status"],
+                        Value::Null,
+                        "case {case:?}: no service answered this call, got {reported}"
+                    );
+                    let raised = reported["error"].as_str().unwrap_or_default();
+                    assert!(
+                        !raised.is_empty(),
+                        "case {case:?}: expected the transport failure the call raised, got \
+                         {reported}"
+                    );
+                }
             }
         }
     }
 
     // And what the table HOLDS, read back where a client reads it: the value of the last write
-    // the service served for that key, so a refused write that changed the item fails here.
+    // the service served for that key, so a refused write that changed the item fails here —
+    // and no item at all under the key only the calls nothing answered addressed.
     for write in WRITES {
         let case = write.case;
         let (status, read) = dynamodb(
@@ -767,15 +969,102 @@ async fn a_package_that_ships_its_own_sdk_writes_through_that_copy() {
             status, 200,
             "case {case:?}: GetItem answered {status} {read}"
         );
-        assert_eq!(
-            read["Item"],
-            json!({
-                KEY: { "S": write.key },
-                VALUE_ATTRIBUTE: { "S": "first" },
-            }),
-            "case {case:?}: expected the item {:?} to carry the first value written to it, got \
-             {read}",
-            write.key
-        );
+        match write.stored {
+            Some(value) => assert_eq!(
+                read["Item"],
+                json!({
+                    KEY: { "S": write.key },
+                    VALUE_ATTRIBUTE: { "S": value },
+                }),
+                "case {case:?}: expected the item {:?} to carry {value:?}, got {read}",
+                write.key
+            ),
+            None => assert_eq!(
+                read["Item"],
+                Value::Null,
+                "case {case:?}: expected no item under {:?}, got {read}",
+                write.key
+            ),
+        }
     }
 }
+
+/// RULE: a synchronous invocation is ANSWERED out of what the run produced, whatever the code
+/// in it did — so a handler that never completes, because the dependency its own shipped SDK
+/// waits on never answers, is ended by the platform at the function's own `Timeout` and
+/// answered with the platform's error document under the function-error signal, rather than
+/// leaving the call unanswered.
+///
+/// The function is configured for the SMALLEST span the model allows
+/// ([`SMALLEST_TIMEOUT`]), so what the answer states is the span that really bounded the run.
+#[tokio::test]
+async fn an_invocation_whose_handler_never_completes_is_answered_at_the_functions_bound() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let case = "a shipped SDK whose dependency never answers";
+    let router = emulator();
+
+    let created = call(
+        &router,
+        "POST",
+        FUNCTIONS_URI,
+        &json!({
+            "FunctionName": NEVER_COMPLETES,
+            "Role": ROLE,
+            "Runtime": "python3.13",
+            "Handler": "index.handler",
+            "Timeout": SMALLEST_TIMEOUT,
+            "MemorySize": 512,
+            "Code": {
+                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(
+                    SHIPPED_MODULES
+                )),
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        201,
+        "case {case:?}: expected CreateFunction to answer 201, got {} {}",
+        created.status,
+        created.text()
+    );
+    await_function_active(&router, case, NEVER_COMPLETES).await;
+
+    let answered = call(
+        &router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/{NEVER_COMPLETES}/invocations"),
+        &json!({ "await_forever": true }),
+    )
+    .await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case {case:?}: an invocation the platform ended is still answered, got {} {}",
+        answered.status,
+        answered.text()
+    );
+    assert_eq!(
+        answered.header(FUNCTION_ERROR_HEADER).as_deref(),
+        Some(UNHANDLED),
+        "case {case:?}: expected the function-error signal, got {}",
+        answered.text()
+    );
+    let document = answered.json();
+    assert_eq!(
+        document["errorType"],
+        json!(SANDBOX_TIMEDOUT),
+        "case {case:?}: expected the class of a run ended at its Timeout, got {document}"
+    );
+    let stated = document["errorMessage"].as_str().unwrap_or_default();
+    assert!(
+        stated.contains(&format!(
+            "Task timed out after {:.2} seconds",
+            SMALLEST_TIMEOUT as f64
+        )),
+        "case {case:?}: expected the message to state the span that bounded the run, got \
+         {document}"
+    );
+}
+

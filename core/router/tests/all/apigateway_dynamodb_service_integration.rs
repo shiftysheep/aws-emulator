@@ -24,7 +24,7 @@
 //!
 //! That an `AWS` integration's hop is served by the ASSEMBLED emulator stays read by the
 //! sibling router suites that drive one through the whole router —
-//! `apigateway_s3_service_integration`, `apigateway_sqs_service_integration`,
+//! `apigateway_sqs_service_integration`,
 //! `apigateway_kinesis_backend_verb`, `apigateway_kinesis_read_path_and_void_answers` and
 //! `apigateway_aws_integration_denial_names_the_role_session`. The hop to Amazon DynamoDB in
 //! particular is read from here on in the owning crate's own harness, which mounts DynamoDB and

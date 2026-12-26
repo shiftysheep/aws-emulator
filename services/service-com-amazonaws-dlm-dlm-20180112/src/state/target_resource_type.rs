@@ -43,7 +43,8 @@
 //! * `Schedule$VariableTags` — "[AMI policies and snapshot policies that target
 //!   instances only] ... Variable tags are only valid for EBS Snapshot
 //!   Management – Instance policies", so the policies that take it target
-//!   instances;
+//!   instances (the VALUES each of its tags may carry are the other half of the
+//!   same sentence, judged in [`super::variable_tag_value`]);
 //! * `CreateRule$Scripts` — "[Custom snapshot policies that target instances
 //!   only] Specifies pre and/or post scripts for a snapshot lifecycle policy
 //!   that targets instances", stated inside a schedule's `CreateRule`;

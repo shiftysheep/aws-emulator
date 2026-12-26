@@ -11,10 +11,10 @@
 //!    source is a catalog federation, which reads it. The flag and the environment say one
 //!    thing: a brief publishes `SupportsCatalogFederation` true exactly when its
 //!    `SupportedComputeEnvironments` carry `ATHENA`.
-//! 2. Every documentation address a brief publishes is an ABSOLUTE address on the origin this
-//!    service's documentation is served from: `ConnectionTypeBrief$DocumentationUrl` is a
-//!    `UrlString` a client dereferences, so a bare path — which resolves against whatever
-//!    origin the client happens to hold — is no address at all.
+//! 2. Every documentation address a brief publishes is the PATH of the page on this service's
+//!    own documentation site and carries no host: the catalogue publishes the address as a
+//!    host-relative path, so a client resolves it against the origin it was served from rather
+//!    than against a host this service does not answer on.
 //!
 //! Both rules are asserted over EVERY type the catalogue publishes an entry for, with a table of
 //! named rows spanning the classes the rules distinguish: a connector published for the Spark
@@ -46,10 +46,10 @@ const COMPUTE_ENVIRONMENT_ATHENA: &str = "ATHENA";
 /// The data operation a federated catalog runs against the source it queries.
 const DATA_OPERATION_READ: &str = "READ";
 
-/// The origin this service's documentation is published on, which every published documentation
-/// address is absolute against. Source: `crate::state::DOCUMENTATION_ORIGIN`, the one place the
-/// catalogue states it.
-const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
+/// The page the catalogue documents the configuration of every type it maintains on, as the
+/// path every published documentation address starts with. Source:
+/// `crate::state::connection_properties_section_path`, the one place the catalogue composes it.
+const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
 
 /// One row of the table: a connection type and the class of publication it stands for.
 struct Row {
@@ -248,8 +248,8 @@ async fn a_federated_catalog_connector_is_published_for_that_catalog_and_read_on
 
 /// And the two rules hold for EVERY type the catalogue publishes an entry for: the flag and the
 /// federated-catalog environment say one thing, a type usable from that environment alone is
-/// published read-only, and every documentation address published is absolute on the
-/// documentation origin.
+/// published read-only, and every documentation address published is the host-free path of the
+/// page that documents the type.
 #[tokio::test]
 async fn every_published_brief_follows_the_federation_and_documentation_rules() {
     let router = emulator();
@@ -290,10 +290,14 @@ async fn every_published_brief_follows_the_federation_and_documentation_rules() 
         let Some(documentation) = brief.get("DocumentationUrl").and_then(Value::as_str) else {
             continue;
         };
-        assert!(
-            documentation.starts_with(&format!("{DOCUMENTATION_ORIGIN}/")),
-            "case {case}: the documentation address must be absolute on \
-             {DOCUMENTATION_ORIGIN}, got {documentation:?}"
+        assert_eq!(
+            documentation,
+            format!(
+                "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+                connection_type.to_ascii_lowercase()
+            ),
+            "case {case}: the documentation address must be the host-free path of the section \
+             that documents the type, got {documentation:?}"
         );
     }
 }

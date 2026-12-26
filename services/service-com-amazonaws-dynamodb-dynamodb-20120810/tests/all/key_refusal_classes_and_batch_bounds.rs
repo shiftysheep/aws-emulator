@@ -106,11 +106,23 @@ async fn a_single_item_write_names_the_key_the_item_gave_no_value_for() {
         &[("pk", "HASH", "S"), ("sk", "RANGE", "N")],
     )
     .await;
+    // A composite schema whose two elements are declared the SAME type, so an item carrying
+    // only the sort key pairs that value type-compatibly with the partition key it left out
+    // and is told which key it is missing rather than a type mismatch.
+    create_active_table(
+        &router,
+        "Twins",
+        &[("pk", "HASH", "S"), ("sk", "RANGE", "S")],
+    )
+    .await;
 
     // Each row: the case, the table, the item the write carries, and the key the refusal
     // must name. The rows span the key's role (partition and sort), the schema's shape
     // (simple and composite) and an item that gives no value for either key — where the
-    // key named is the first the schema declares.
+    // key named is the first the schema declares. An item short of a declared key is held to
+    // the schema's TYPES first, by pairing the key values it carries with the schema's
+    // elements in order, so every row's remaining key value is of a type the omitted element
+    // also declares.
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an item with no key attribute at all",
@@ -126,9 +138,9 @@ async fn a_single_item_write_names_the_key_the_item_gave_no_value_for() {
             "sk",
         ),
         (
-            "an item omitting the partition key",
-            "Composite",
-            json!({"sk": {"N": "1"}}),
+            "an item omitting the partition key, with a sort key of its type",
+            "Twins",
+            json!({"sk": {"S": "s"}}),
             "pk",
         ),
         (

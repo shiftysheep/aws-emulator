@@ -6,7 +6,9 @@
 //! `DELETING` and deregistering the peering from that global network's telemetry. An ARN
 //! that names no transit gateway Connect peer is `ValidationException` (400); a global
 //! network the store does not hold, and a pair it holds no association for, are both
-//! `ResourceNotFoundException` (404). This is the ONLY file to touch for this operation.
+//! `ResourceNotFoundException` (404) — the one about the association reporting the PEER's
+//! own ARN as its `ResourceId`, the identifier the request named the association by. This is
+//! the ONLY file to touch for this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -186,10 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The association the request addresses is the global network / Connect peer PAIR,
         // so a pair that holds no association — one never made, one already removed, or one
-        // made in a DIFFERENT global network — is the missing-resource answer, naming the
-        // pair as the resource because an association carries no id of its own. Removing it
+        // made in a DIFFERENT global network — is the missing-resource answer. Removing it
         // is what makes a second disassociate of the same pair a 404, and what frees the
         // peer to be associated with another device.
+        //
+        // The association carries no id of its own, so what the refusal reports as the
+        // missing resource is the Connect PEER's own ARN, the identifier the request
+        // addressed the association by, exactly as the sibling disassociate of a customer
+        // gateway reports that gateway's ARN: the global network scopes the lookup rather
+        // than naming anything, so the store's key is no identifier a caller could use.
         let key = crate::state::transit_gateway_connect_peer_association_key(
             &input.global_network_id,
             &input.transit_gateway_connect_peer_arn,
@@ -201,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DisassociateTransitGatewayConnectPeerErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
                         crate::state::TRANSIT_GATEWAY_CONNECT_PEER_ASSOCIATION_KIND,
-                        &key,
+                        &input.transit_gateway_connect_peer_arn,
                     ),
                 )
             })?;

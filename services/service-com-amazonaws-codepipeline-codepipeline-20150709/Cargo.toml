@@ -75,6 +75,10 @@ tracing = { workspace = true }
 # state accessors rather than from a second copy of them here
 # (`state::identity_authorization`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# Amazon S3 holds the artifact store, so this crate names an artifact OBJECT the way that
+# service names one (`state::artifact_session` scopes a job worker's session to the
+# artifact objects by their ARNs) rather than spelling an S3 ARN of its own.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Parses a webhook filter's `jsonPath` so `PutWebhook` refuses one that is not a
 # JsonPath expression, rather than this crate hand-writing the grammar, and evaluates it
 # against the payload a trigger request carries
@@ -110,8 +114,7 @@ automod = { workspace = true }
 base64 = "0.22"
 # The execution tests mount S3, IAM, CodeCommit and Lambda beside codepipeline on one
 # engine, because the execution engine performs its actions' work through them and
-# CreatePipeline checks the role in IAM.
-service-com-amazonaws-s3-amazons3 = { workspace = true }
+# CreatePipeline checks the role in IAM (S3 itself is a dependency above).
 service-com-amazonaws-codecommit-codecommit-20150413 = { workspace = true }
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # EventBridge and SQS are mounted beside codepipeline in the state-change event suite,

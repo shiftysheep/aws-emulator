@@ -10,11 +10,11 @@ use super::*;
 /// the `QuotaCode` each quota is published under, the name AWS words it with, its limit and
 /// its adjustability.
 ///
-/// Every row is published under the `L-` code AWS mints for it. The rest of that listing's
-/// codes name no quota whose published name and limit are among the data available here, so
-/// they are left to the default-quota-set gap rather than bound to a fact guessed at here;
-/// and no row publishes a `Description`, because the sentence this service words its quotas
-/// with is not among that data either (see the module header of [`super`]).
+/// Every row is published under the `L-` code AWS mints for it, with the sentence that
+/// listing publishes under it. The rest of that listing's codes name no quota whose published
+/// name and limit are among the data available here, so they are left to the
+/// default-quota-set gap rather than bound to a fact guessed at here (see the module header of
+/// [`super`]).
 ///
 /// The CLASSIC plane of the service is a service code of its own (`inspector`) with a
 /// catalog of its own, so no row of that code is published here.
@@ -23,5 +23,6 @@ pub(in crate::state) fn inspector2_quotas() -> Vec<QuotaRow> {
     // adjustable: the allowance is fixed, so no increase can be requested for it.
     vec![quota("Number of Suppression Rules", 500.0)
         .code("L-3CFEE10A")
-        .fixed()]
+        .fixed()
+        .describe("The maximum number of Suppression Rules allowed per account.")]
 }

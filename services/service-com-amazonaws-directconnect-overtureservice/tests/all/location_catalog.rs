@@ -357,6 +357,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "ap-southeast-3",
                     "me-central-1",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -497,6 +498,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "me-central-1",
                     "ap-south-2",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -583,6 +585,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "me-central-1",
                     "ap-south-2",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -657,6 +660,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "ap-southeast-3",
                     "me-central-1",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -705,7 +709,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
 
 #[tokio::test]
 async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
-    // One Region's locations, spanning the ladder: none, three tiers and five, with a
+    // One Region's locations, spanning the ladder: none and five, with a
     // one-tier ladder in a second Region and a port-pair tier in a third — a
     // location's modes are its own, not its Region's.
     let dx = Emulator::in_region("us-west-2");
@@ -741,13 +745,17 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
                 "FlatRateTier5",
             ],
         ),
+        // The recorded Hawaii building: a full five-tier ladder at the location the
+        // Region publishes last.
         (
-            "T5PDX",
+            "ALN91",
             &[
                 "PayAsYouGo",
                 "FlatRateTier1",
                 "FlatRateTier2",
                 "FlatRateTier3",
+                "FlatRateTier4",
+                "FlatRateTier5",
             ],
         ),
         (
@@ -813,7 +821,7 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
     };
     // (case, one location, another, whether the two publish one band)
     let band_rows: &[(&str, &str, &str, bool)] = &[
-        ("two locations of one metro", "ECPO1", "T5PDX", true),
+        ("two locations of one metro", "SNAP", "DBLV1", true),
         (
             "another location of that band set",
             "ECPO1",
@@ -1371,10 +1379,16 @@ async fn a_delivery_partner_is_published_only_where_it_delivers() {
             "SNAP",
         ),
         (
-            "a partner the carrier hotel reaches and the metro site does not",
-            "Megaport",
-            "T5PDX",
+            "a partner only the Hawaii building names",
+            "Hawaii Telecom",
+            "ALN91",
             "TPS19",
+        ),
+        (
+            "a merged brand under its own trade name, beside the other spelling of it",
+            "Lumen",
+            "ALN91",
+            "DBLV1",
         ),
         (
             "a partner only the second Las Vegas building names",
@@ -1708,35 +1722,39 @@ async fn each_region_a_published_fee_covers_is_named_by_one_tier() {
 async fn a_shorter_ladder_publishes_the_nearer_bands_unchanged() {
     // A ladder is the LOCATION's, measured from where it stands, so a location
     // offering fewer tiers publishes the nearer bands of ITS OWN ladder exactly as the
-    // five-tier location it shares that ladder with does, and publishes nothing past
+    // location it shares that ladder with does, and publishes nothing past
     // its own last tier.
     let catalog = built_in_location_catalog();
-    let nearest_band = |code: &str| -> Vec<String> {
-        catalog
-            .iter()
-            .find(|location| location.location_code == code)
-            .and_then(|location| location.flat_rate_modes.first())
+    let nearest_band = |location: &LocationRecord| -> Vec<String> {
+        location
+            .flat_rate_modes
+            .first()
             .map(|mode| mode.included_regions.clone())
             .unwrap_or_default()
     };
-    let short = catalog
+    // The pair the rule is observable on, found in the catalog rather than named: two
+    // locations of ONE Region whose ladders open on the same nearest band — so they are
+    // measured from one metro — one of them publishing fewer tiers than the other.
+    // Another metro's ladder is a different ladder, so the nearest band is what pairs
+    // them.
+    let pair = catalog
         .iter()
-        .find(|location| location.region == "us-west-2" && location.flat_rate_modes.len() == 3)
-        .map(|location| location.location_code.clone())
-        .expect("the catalog publishes a three-tier ladder in this Region");
-    // The five-tier location of the SAME ladder: the one whose nearest band is the
-    // shorter location's. Another metro's five-tier ladder is a different ladder.
-    let full = catalog
-        .iter()
-        .find(|location| {
-            location.region == "us-west-2"
-                && location.flat_rate_modes.len() == 5
-                && nearest_band(&location.location_code) == nearest_band(&short)
-        })
-        .map(|location| location.location_code.clone())
-        .expect("the catalog publishes a five-tier ladder on that same metro's bands");
+        .filter(|short| !short.flat_rate_modes.is_empty())
+        .find_map(|short| {
+            catalog
+                .iter()
+                .find(|full| {
+                    full.region == short.region
+                        && full.flat_rate_modes.len() > short.flat_rate_modes.len()
+                        && nearest_band(full) == nearest_band(short)
+                })
+                .map(|full| (short, full))
+        });
+    let Some((short, full)) = pair else {
+        panic!("the catalog must publish a shorter and a longer ladder on one metro's bands for this rule to be observable");
+    };
 
-    let dx = Emulator::in_region("us-west-2");
+    let dx = Emulator::in_region(&short.region);
     let (status, locations) = describe_locations(&dx).await;
     assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
 
@@ -1748,33 +1766,50 @@ async fn a_shorter_ladder_publishes_the_nearer_bands_unchanged() {
             .unwrap_or(Value::Null)
     };
 
-    for case in ["FlatRateTier1", "FlatRateTier2", "FlatRateTier3"] {
+    let (short_code, full_code) = (&short.location_code, &full.location_code);
+    for mode in &short.flat_rate_modes {
+        let case = &mode.billing_mode;
         assert_ne!(
-            band(&short, case),
+            band(short_code, case),
             Value::Null,
             "case {case:?}: the shorter ladder publishes this tier, got {:?}",
-            band(&short, case)
+            band(short_code, case)
         );
         assert_eq!(
-            band(&short, case),
-            band(&full, case),
+            band(short_code, case),
+            band(full_code, case),
             "case {case:?}: both locations publish one metro's band, got {:?} and {:?}",
-            band(&short, case),
-            band(&full, case)
+            band(short_code, case),
+            band(full_code, case)
         );
     }
-    for case in ["FlatRateTier4", "FlatRateTier5"] {
+    let nearer: BTreeSet<&str> = short
+        .flat_rate_modes
+        .iter()
+        .map(|mode| mode.billing_mode.as_str())
+        .collect();
+    let farther: Vec<&str> = full
+        .flat_rate_modes
+        .iter()
+        .map(|mode| mode.billing_mode.as_str())
+        .filter(|tier| !nearer.contains(tier))
+        .collect();
+    assert!(
+        !farther.is_empty(),
+        "the longer ladder must publish a tier the shorter one does not, got {farther:?}"
+    );
+    for case in farther {
         assert_eq!(
-            band(&short, case),
+            band(short_code, case),
             Value::Null,
             "case {case:?}: the shorter ladder stops at its own last tier, got {:?}",
-            band(&short, case)
+            band(short_code, case)
         );
         assert_ne!(
-            band(&full, case),
+            band(full_code, case),
             Value::Null,
-            "case {case:?}: the five-tier ladder publishes this tier, got {:?}",
-            band(&full, case)
+            "case {case:?}: the longer ladder publishes this tier, got {:?}",
+            band(full_code, case)
         );
     }
 }
@@ -2463,10 +2498,10 @@ async fn a_region_publishes_its_whole_list_of_locations_with_no_gap_and_no_shift
     // expectation here is the WHOLE sequence of codes written out per Region, not a
     // sampled element — a missing or extra row fails it wherever it sits.
     //
-    // Source: the recorded `DescribeLocations` response for `us-west-2` fixes the first
-    // seven codes of that Region and their order (the Denver building seventh, right
-    // after the Portland one) and how long that Region's list is; the codes past them,
-    // and the other Regions' lists, are the catalog's own. The rows span the sizes a
+    // Source: the recorded `DescribeLocations` response for `us-west-2` fixes all ten
+    // codes of that Region and their order (the Denver building seventh, right
+    // after the Portland one, and the Hawaii building last); the other Regions' lists
+    // are the catalog's own. The rows span the sizes a
     // Region's list takes: one location, two, three, the ten of the Region the recording
     // covers, and a Region the catalog publishes none in.
     let rows: &[PublishedListRow<'_>] = &[
@@ -2482,7 +2517,7 @@ async fn a_region_publishes_its_whole_list_of_locations_with_no_gap_and_no_shift
                 "CSDE1",
                 "T5aLA",
                 "DBLV1",
-                "T5PDX",
+                "ALN91",
             ],
         ),
         ("us-east-1", &["EqDC2-EQ", "EqDC2-DRT", "CSDC1"]),
@@ -2817,9 +2852,11 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
     // Source: the recorded `DescribeLocations` response for `us-west-2`. The rows span
     // the class the rule generalises over: a demarcation of a shared building landing
     // 400G and publishing no flat-rate mode, a whole building publishing a full
-    // five-tier ladder on a single delivery partner and no MACsec at all, and a whole
+    // five-tier ladder on a single delivery partner and no MACsec at all, a whole
     // building landing neither 1G nor 400G, publishing MACsec on both ports it does
-    // land and a roster whose partner strings no other row of the catalog prints.
+    // land and a roster whose partner strings no other row of the catalog prints, and
+    // the whole building the Region publishes LAST, whose two delivery partners reach
+    // its island metro and nowhere else in the catalog.
     let rows: &[WholeElementRow<'_>] = &[
         (
             1,
@@ -2934,6 +2971,7 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
                             "ap-southeast-3",
                             "me-central-1",
                             "ap-southeast-5",
+                            "me-west-1",
                             "ap-east-2",
                         ],
                     },
@@ -3013,6 +3051,79 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
                             "ap-southeast-3",
                             "me-central-1",
                             "ap-southeast-5",
+                            "me-west-1",
+                            "ap-east-2",
+                        ],
+                    },
+                ],
+            }),
+        ),
+        (
+            9,
+            json!({
+                "locationCode": "ALN91",
+                "locationName": "AlohaNap, Kapolei, HI",
+                "region": "us-west-2",
+                "availablePortSpeeds": ["100G", "10G"],
+                "availableProviders": ["Hawaii Telecom", "Lumen"],
+                "availableMacSecPortSpeeds": ["100G", "10G"],
+                "availableBillingModes": [
+                    {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["100G", "10G"]},
+                    {
+                        "billingMode": "FlatRateTier1",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": ["us-west-1"],
+                    },
+                    {
+                        "billingMode": "FlatRateTier2",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": ["us-east-2", "eu-west-1", "us-east-1", "us-west-2"],
+                    },
+                    {
+                        "billingMode": "FlatRateTier3",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "eu-north-1",
+                            "eu-west-3",
+                            "eu-central-1",
+                            "sa-east-1",
+                            "ap-northeast-3",
+                            "eu-west-2",
+                            "eu-south-1",
+                            "ap-northeast-1",
+                            "ap-southeast-1",
+                            "ca-central-1",
+                            "ca-west-1",
+                            "eu-south-2",
+                            "eu-central-2",
+                        ],
+                    },
+                    {
+                        "billingMode": "FlatRateTier4",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "ap-south-1",
+                            "af-south-1",
+                            "ap-east-1",
+                            "ap-south-2",
+                            "ap-northeast-2",
+                            "ap-southeast-4",
+                            "mx-central-1",
+                            "ap-southeast-2",
+                            "il-central-1",
+                        ],
+                    },
+                    {
+                        "billingMode": "FlatRateTier5",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "ap-southeast-6",
+                            "me-south-1",
+                            "ap-southeast-7",
+                            "ap-southeast-3",
+                            "me-central-1",
+                            "ap-southeast-5",
+                            "me-west-1",
                             "ap-east-2",
                         ],
                     },
@@ -3076,4 +3187,402 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
         "the ports those two land",
         locations.get(8).map(|location| location["availablePortSpeeds"].clone())
     );
+}
+
+/// One row of the farthest-band table: the case, the `locationCode`, and the Regions
+/// that location's farthest flat-rate band publishes, in published order — empty where
+/// its ladder stops short of that band.
+type FarthestBandRow<'a> = (&'a str, &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn the_farthest_band_names_every_region_its_fee_covers() {
+    // The rule: a flat-rate tier publishes the WHOLE band of Regions that tier's fee
+    // covers, in the order the catalog publishes them, so a Region whose transfer the
+    // fee covers is named by that band rather than left out of it — and because the
+    // band belongs to the metro's band set, every location measured from that set
+    // publishes it unchanged.
+    //
+    // Source: the recorded `DescribeLocations` response for `us-west-2`, which
+    // publishes two five-tier band sets in that Region — the set whose nearest band is
+    // the Region next door and the set whose nearest band is the location's own Region.
+    // The rows span every location of that Region publishing the farthest band (both
+    // band sets; whole buildings, a metro site landing nothing faster than 10G, a
+    // building landing no 1G port and one publishing no MACsec at all) and one
+    // publishing no flat-rate band at all.
+    let us_west_1_nearest: &[&str] = &[
+        "ap-southeast-6",
+        "me-south-1",
+        "ap-southeast-7",
+        "ap-southeast-3",
+        "me-central-1",
+        "ap-southeast-5",
+        "me-west-1",
+        "ap-east-2",
+    ];
+    let pacific_northwest: &[&str] = &[
+        "ap-southeast-6",
+        "me-south-1",
+        "ap-southeast-7",
+        "ap-southeast-3",
+        "me-central-1",
+        "ap-south-2",
+        "ap-southeast-5",
+        "me-west-1",
+        "ap-east-2",
+    ];
+    let rows: &[FarthestBandRow<'_>] = &[
+        ("the Las Vegas building", "SNAP", us_west_1_nearest),
+        ("the Denver building", "CSDE1", us_west_1_nearest),
+        ("the Southern California building", "T5aLA", us_west_1_nearest),
+        ("the second Las Vegas building", "DBLV1", us_west_1_nearest),
+        ("the Hawaii building", "ALN91", us_west_1_nearest),
+        ("the Hillsboro building", "ECPO1", pacific_northwest),
+        ("the Seattle metro site", "TPS19", pacific_northwest),
+        ("the Portland building", "PEH51", pacific_northwest),
+        ("a location publishing no flat-rate band", "EqSe2-EQ", &[]),
+    ];
+
+    let dx = Emulator::in_region("us-west-2");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+
+    for (case, code, band) in rows {
+        let answered = billing_modes_of(&locations, code)
+            .into_iter()
+            .find(|mode| mode["billingMode"] == json!("FlatRateTier5"))
+            .map(|mode| strings_of(&mode["includedRegions"]))
+            .unwrap_or_default();
+        let expected: Vec<String> = band.iter().map(|region| (*region).to_string()).collect();
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: at {code} the farthest band publishes {expected:?}, got {answered:?}"
+        );
+
+        // Each Region of that band is covered by the farthest tier and by no nearer
+        // one, so the band is a fee's own list rather than a tail of another tier's.
+        for region in *band {
+            let tiers = tiers_covering(&locations, code, region);
+            assert_eq!(
+                tiers,
+                vec!["FlatRateTier5".to_string()],
+                "case {case:?}: at {code} the fee covering {region} is the farthest tier alone, got {tiers:?}"
+            );
+        }
+    }
+
+    // A location publishing no flat-rate mode names none of that band's Regions: a band
+    // is published where the catalog publishes it, not wherever a Region could be
+    // appended.
+    for case in ["me-west-1", "ap-east-2"] {
+        let tiers = tiers_covering(&locations, "EqSe2-EQ", case);
+        assert!(
+            tiers.is_empty(),
+            "case {case:?}: a location publishing no flat-rate band covers it at no tier, got {tiers:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_complete_ladder_bands_the_same_regions() {
+    // A complete five-tier ladder is one measurement of ONE fee schedule from one
+    // metro, so two complete ladders band the same Regions — each into the band its own
+    // distance from that metro puts it in — and every Region a published band names
+    // anywhere in the catalog is named by exactly one band of each complete ladder. A
+    // Region dropped from the band it belongs to is caught here even where the metros
+    // band it differently, and the check runs over every Region the catalog holds.
+    let mut complete: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut complete_ladders: BTreeSet<Vec<(u64, Vec<String>)>> = BTreeSet::new();
+    let mut named_anywhere: BTreeSet<String> = BTreeSet::new();
+
+    for region in catalog_regions() {
+        let dx = Emulator::in_region(&region);
+        let (status, locations) = describe_locations(&dx).await;
+        assert_eq!(
+            status, 200,
+            "case {region:?}: expected 200, got {status} with {locations:?}"
+        );
+
+        for location in &locations {
+            let code = location["locationCode"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let case = format!("{region} {code}");
+            // The per-port flat-rate family: the port-pair family is a ladder of its
+            // own, measured on its own fee, so the two are not one ladder.
+            let Some(ladder) = ladders_of(location).remove("flat-rate") else {
+                continue;
+            };
+
+            let mut covered: BTreeSet<String> = BTreeSet::new();
+            for (tier, included) in &ladder {
+                for named in included {
+                    named_anywhere.insert(named.clone());
+                    assert!(
+                        covered.insert(named.clone()),
+                        "case {case:?}: tier {tier} names {named:?}, which a nearer band of this ladder already covers"
+                    );
+                }
+            }
+            if ladder.len() == 5 {
+                complete.insert(code, covered);
+                complete_ladders.insert(ladder);
+            }
+        }
+    }
+
+    let published: Vec<&String> = complete.keys().collect();
+    assert!(
+        complete.len() >= 2,
+        "the catalog must publish at least two complete ladders for this rule to be observable, got {published:?}"
+    );
+    assert!(
+        complete_ladders.len() >= 2,
+        "the complete ladders must differ tier for tier, or one shared band set would satisfy this vacuously, got {complete_ladders:?}"
+    );
+
+    let banded: BTreeSet<&BTreeSet<String>> = complete.values().collect();
+    assert_eq!(
+        banded.len(),
+        1,
+        "expected every complete ladder to band one set of Regions, got {complete:?}"
+    );
+    let one_set = complete
+        .values()
+        .next()
+        .expect("a complete ladder bands Regions");
+    let unbanded: Vec<&String> = named_anywhere.difference(one_set).collect();
+    assert!(
+        unbanded.is_empty(),
+        "expected each Region a published fee covers to be banded by every complete ladder, got {unbanded:?} named by no band of one"
+    );
+}
+
+/// One row of the published-facility table: one colocation facility the Direct Connect
+/// location catalog lists, with the Region that publishes it, the position it stands at
+/// in that Region's list, and the values it publishes there.
+struct PublishedFacility<'a> {
+    /// What this row is a case of.
+    case: &'a str,
+    /// The Region whose `DescribeLocations` answers this facility.
+    region: &'a str,
+    /// The position this facility stands at in that Region's published list.
+    position: usize,
+    /// Its `locationCode`.
+    code: &'a str,
+    /// Its `locationName`.
+    name: &'a str,
+    /// Its `availablePortSpeeds`, in published order.
+    port_speeds: &'a [&'a str],
+    /// Its `availableProviders`, in published order.
+    providers: &'a [&'a str],
+    /// Its `availableMacSecPortSpeeds`, empty where it offers no MAC Security.
+    mac_sec_port_speeds: &'a [&'a str],
+    /// The Regions its nearest flat-rate band covers, empty where it publishes no
+    /// flat-rate mode at all.
+    nearest_band: &'a [&'a str],
+}
+
+#[tokio::test]
+async fn every_facility_the_catalog_publishes_is_answered_by_its_region_at_its_position() {
+    // The rule: `DescribeLocations` answers one `Location` per colocation facility the
+    // published Direct Connect catalog lists in the signed Region — the WHOLE published
+    // membership, each facility at its published position and carrying its own
+    // published values — so a facility the catalog publishes is never absent and no
+    // position carries another facility's element. A catalog short of a facility both
+    // hides it from a client choosing a `location` for `CreateConnection` and shifts
+    // every element after it.
+    //
+    // Source: the `Location` members `smithy_query(query="shape",shape="Location")`
+    // names (`locationCode`, `locationName`, `region`, `availablePortSpeeds`,
+    // `availableProviders`, `availableMacSecPortSpeeds`, `availableBillingModes`); the
+    // model enumerates no facility, so WHICH facilities exist and what each publishes
+    // is the published catalog the service holds in `published_locations`. The rows
+    // span the class the rule generalises over — facilities in four Regions, published
+    // at the head, the middle and the TAIL of a Region's list and as the only element
+    // of one; codes with and without a partner suffix; port-speed sets with 400G, with
+    // neither 1G nor 400G, and with nothing faster than 10G; rosters of two names and
+    // of eleven; facilities with and without MACsec; and ladders of five tiers, one
+    // tier and none.
+    let rows: &[PublishedFacility<'_>] = &[
+        PublishedFacility {
+            case: "the facility published last in the Region with the longest list",
+            region: "us-west-2",
+            position: 9,
+            code: "ALN91",
+            name: "AlohaNap, Kapolei, HI",
+            port_speeds: &["100G", "10G"],
+            providers: &["Hawaii Telecom", "Lumen"],
+            mac_sec_port_speeds: &["100G", "10G"],
+            nearest_band: &["us-west-1"],
+        },
+        PublishedFacility {
+            case: "a facility landing nothing faster than 10G, mid-list",
+            region: "us-west-2",
+            position: 4,
+            code: "TPS19",
+            name: "TierPoint, Seattle, WA",
+            port_speeds: &["1G", "10G"],
+            providers: &[
+                "Verizon",
+                "Zayo Group",
+                "TierPoint",
+                "AT&T",
+                "XO Communications",
+                "Arelion",
+            ],
+            mac_sec_port_speeds: &["10G"],
+            nearest_band: &["us-west-2"],
+        },
+        PublishedFacility {
+            case: "a partner demarcation offering no MACsec and no flat-rate mode",
+            region: "us-east-1",
+            position: 1,
+            code: "EqDC2-DRT",
+            name: "Equinix DC2, Ashburn, VA | Digital Realty, IAD38, Ashburn, VA",
+            port_speeds: &["1G", "10G"],
+            providers: &[
+                "Telstra",
+                "Colt",
+                "Verizon",
+                "Megaport",
+                "GTT",
+                "Zayo Group",
+                "CenturyLink",
+                "AT&T",
+                "Comcast",
+                "PacketFabric",
+                "Arelion",
+            ],
+            mac_sec_port_speeds: &[],
+            nearest_band: &[],
+        },
+        PublishedFacility {
+            case: "the only facility its Region publishes",
+            region: "ap-southeast-1",
+            position: 0,
+            code: "EqSG2",
+            name: "Equinix SG2, Singapore",
+            port_speeds: &["1G", "10G"],
+            providers: &[
+                "ePLDT",
+                "Telstra",
+                "Colt",
+                "Console Connect",
+                "Megaport",
+                "Equinix, Inc.",
+                "IX Reach",
+                "Arelion",
+                "China Mobile International",
+                "Epsilon",
+            ],
+            mac_sec_port_speeds: &[],
+            nearest_band: &["ap-southeast-2"],
+        },
+        PublishedFacility {
+            case: "a facility landing 400G, published last in its Region",
+            region: "ap-northeast-1",
+            position: 1,
+            code: "EqTY2-NTT",
+            name: "Equinix TY2, Tokyo, JP | NTT Communications, Otemachi, Tokyo, JP",
+            port_speeds: &["100G", "1G", "10G", "400G"],
+            providers: &[
+                "Telstra",
+                "Colt",
+                "Console Connect",
+                "Megaport",
+                "IX Reach",
+                "Arelion",
+                "China Mobile International",
+            ],
+            mac_sec_port_speeds: &["100G", "10G", "400G"],
+            nearest_band: &[],
+        },
+    ];
+
+    // Every Region the catalog holds a facility in, answered once, so a row can also be
+    // checked against the Regions that do NOT publish its facility.
+    let mut by_region: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for region in catalog_regions() {
+        let dx = Emulator::in_region(&region);
+        let (status, locations) = describe_locations(&dx).await;
+        assert_eq!(
+            status, 200,
+            "case {region:?}: expected 200, got {status} with {locations:?}"
+        );
+        by_region.insert(region, locations);
+    }
+
+    for row in rows {
+        let case = row.case;
+        let locations = by_region
+            .get(row.region)
+            .unwrap_or_else(|| panic!("case {case:?}: {} publishes a catalog", row.region));
+
+        // The facility stands at its published position: a list short of a facility
+        // published ahead of it carries another element here.
+        let answered = locations
+            .get(row.position)
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            answered["locationCode"],
+            json!(row.code),
+            "case {case:?}: expected {} at index {} of {}, got {:?}",
+            row.code,
+            row.position,
+            row.region,
+            answered["locationCode"]
+        );
+
+        // And it carries its own published values, member for member.
+        for (member, expected) in [
+            ("locationName", json!(row.name)),
+            ("region", json!(row.region)),
+            ("availablePortSpeeds", json!(row.port_speeds)),
+            ("availableProviders", json!(row.providers)),
+            (
+                "availableMacSecPortSpeeds",
+                json!(row.mac_sec_port_speeds),
+            ),
+        ] {
+            assert_eq!(
+                answered[member], expected,
+                "case {case:?}: expected {member} {expected:?}, got {:?}",
+                answered[member]
+            );
+        }
+
+        // The nearest flat-rate band is the facility's own, and a facility publishing
+        // no flat-rate mode publishes the usage-based mode alone.
+        let nearest: Vec<String> = billing_modes_of(locations, row.code)
+            .into_iter()
+            .find(|mode| mode["billingMode"] == json!("FlatRateTier1"))
+            .map(|mode| strings_of(&mode["includedRegions"]))
+            .unwrap_or_default();
+        let expected_band: Vec<String> = row
+            .nearest_band
+            .iter()
+            .map(|region| (*region).to_string())
+            .collect();
+        assert_eq!(
+            nearest, expected_band,
+            "case {case:?}: expected the nearest band {expected_band:?}, got {nearest:?}"
+        );
+
+        // One facility, one Region: no other Region's list publishes this code, so a
+        // facility is answered where the catalog publishes it and nowhere else.
+        for (region, published) in &by_region {
+            let times = published
+                .iter()
+                .filter(|location| location["locationCode"] == json!(row.code))
+                .count();
+            let expected = usize::from(region == row.region);
+            assert_eq!(
+                times, expected,
+                "case {case:?}: expected {} to be published {expected} time(s) in {region}, got {times}",
+                row.code
+            );
+        }
+    }
 }

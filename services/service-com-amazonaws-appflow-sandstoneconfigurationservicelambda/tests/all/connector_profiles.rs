@@ -915,15 +915,23 @@ async fn the_name_and_the_client_token_identify_one_profile() {
         retried.body
     );
 
-    // The same token with a DIFFERENT configuration is an error, not a replay.
+    // The same token with a DIFFERENT configuration is the conflict with the idempotency
+    // record AppFlow kept for it, not a replay.
     let mut diverged = body.clone();
     diverged["connectorProfileConfig"]["connectorProfileProperties"]["Salesforce"]
         ["instanceUrl"] = json!("https://other.my.salesforce.com");
     let refused = call(&router, CREATE, &diverged).await;
     assert_eq!(
         (refused.status, refused.error.as_str()),
-        (400, "ValidationException"),
-        "case diverged retry: expected 400 ValidationException, got {:?}",
+        (409, "ConflictException"),
+        "case diverged retry: expected 409 ConflictException, got {:?}",
+        refused.body
+    );
+    assert_eq!(
+        refused.string("message"),
+        "Conflict executing request: The request body hash values of the idempotency record \
+         and the request do not match or the idempotency record has expired.",
+        "case diverged retry: expected the idempotency-record conflict sentence, got {:?}",
         refused.body
     );
 
@@ -937,9 +945,10 @@ async fn the_name_and_the_client_token_identify_one_profile() {
         "case second create: expected 409 ConflictException, got {:?}",
         conflict.body
     );
-    assert!(
-        conflict.string("message").contains("sales"),
-        "case second create: expected the conflict to name the profile, got {:?}",
+    assert_eq!(
+        conflict.string("message"),
+        "Conflict executing request: Connector profile already exists.",
+        "case second create: expected the duplicate-name conflict sentence, got {:?}",
         conflict.body
     );
 

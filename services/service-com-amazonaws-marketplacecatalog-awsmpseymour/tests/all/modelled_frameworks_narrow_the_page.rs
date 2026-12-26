@@ -431,6 +431,105 @@ async fn a_framework_id_naming_any_modelled_framework_selects_that_framework() {
     );
 }
 
+/// A catalog holding NO assessment at all still SERVES a `FrameworkId` naming any
+/// framework the model names: 200, with an `AssessmentSummaryList` that is present and
+/// empty and no `NextToken` — the empty page the narrowing rule promises, rather than the
+/// 422 reserved for a value naming no framework at all. What the STORE holds decides how
+/// many assessments a page carries; the published set decides only whether the request
+/// names a framework at all.
+///
+/// The rows differ along which modelled framework is named, the page size asked for (both
+/// published bounds of `ListAssessmentsRequest$MaxResults`, `@range(min: 1, max: 100)`,
+/// and the `@default(20)` between them), and whether an `AssessmentTargetFilter` naming
+/// nothing accompanies it — a filter that constrains nothing, so the framework is what the
+/// page answers to.
+#[tokio::test]
+async fn an_empty_catalog_serves_every_modelled_framework_an_empty_page() {
+    let router = emulator();
+
+    // Nothing is seeded: the catalog holds no assessment of ANY framework, which is what
+    // makes every page below empty for one reason only.
+    let every = call(
+        &router,
+        "/ListAssessments",
+        json!({"Catalog": CATALOG, "MaxResults": 100}),
+    )
+    .await;
+    assert_eq!(
+        (every.status, every.error_code()),
+        (200, ""),
+        "listing an empty catalog must answer 200, got {} {:?} with {:?}",
+        every.status,
+        every.error_code(),
+        every.body
+    );
+    assert!(
+        reported_framework_ids(&every).is_empty(),
+        "the fixture must hold no assessment at all, got {:?}",
+        every.body
+    );
+
+    for (framework, _) in MODELLED_FRAMEWORKS {
+        for max_results in [1, 20, 100] {
+            let requests = vec![
+                json!({
+                    "Catalog": CATALOG,
+                    "MaxResults": max_results,
+                    "FrameworkId": framework,
+                }),
+                json!({
+                    "Catalog": CATALOG,
+                    "MaxResults": max_results,
+                    "FrameworkId": framework,
+                    "AssessmentTargetFilter": {},
+                }),
+            ];
+            for request in requests {
+                let case = format!("{framework} on an empty catalog at MaxResults {max_results}");
+                let answer = call(&router, "/ListAssessments", request.clone()).await;
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    (200, ""),
+                    "case {case:?}: a framework the model names must be served for {request}, \
+                     got {} {:?} with {:?}",
+                    answer.status,
+                    answer.error_code(),
+                    answer.body
+                );
+                assert_eq!(
+                    answer.body.pointer("/AssessmentSummaryList"),
+                    Some(&json!([])),
+                    "case {case:?}: the list must be present and empty for {request}, got {:?}",
+                    answer.body
+                );
+                assert!(
+                    answer
+                        .body
+                        .pointer("/NextToken")
+                        .is_none_or(Value::is_null),
+                    "case {case:?}: an empty page is the last page, so it names no next one, \
+                     got {:?}",
+                    answer.body
+                );
+            }
+        }
+    }
+
+    // Narrowing is a read: an empty catalog asked about a framework is still empty, so
+    // nothing about what was asked for was recorded.
+    let after = call(
+        &router,
+        "/ListAssessments",
+        json!({"Catalog": CATALOG, "MaxResults": 100}),
+    )
+    .await;
+    assert!(
+        reported_framework_ids(&after).is_empty(),
+        "selecting by a framework must leave the catalog as it was, got {:?}",
+        after.body
+    );
+}
+
 /// A `FrameworkId` naming no framework the model names is refused with the modelled
 /// `ValidationException` and its 422, quoting the value and every framework the model
 /// names — never a 200 with the empty page it would have matched.

@@ -175,11 +175,38 @@ fn is_invalid_tag_character(violation: &Violation) -> bool {
             .is_some_and(|member| member == TAGS_MEMBER || member == TAG_KEYS_MEMBER)
 }
 
+/// Whether `violation` is a caller-supplied TAG SET carrying more tags than one resource may
+/// hold: the `@length` maximum on the `tags` list ITSELF, as against a bound one of its entries
+/// crossed ([`oversized_tag_key`] is about the latter, for the key list a delete carries).
+///
+/// Every operation of this API that writes tags carries the same list under the same member, so
+/// the member the violation came from is the whole of the key: the path is that member alone,
+/// with no step into an element.
+fn is_over_the_tag_limit(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::MaxLength(_)) && violation.path == TAGS_MEMBER
+}
+
 /// The member a request carries its caller-supplied tag set in.
 const TAGS_MEMBER: &str = "tags";
 
 /// The member a tag DELETE carries the keys to be removed in.
 const TAG_KEYS_MEMBER: &str = "tagKeys";
+
+/// The sentence a managed Amazon EBS volume configured with NO infrastructure role earns, or
+/// `None` when `violation` is about something else.
+///
+/// The role is `@required` on both managed-volume shapes, and Amazon ECS states its absence in
+/// its own terms ([`crate::state::MANAGED_EBS_VOLUME_ROLE_REQUIRED_MESSAGE`]) rather than as the
+/// member path and null value a shape-validation clause names — so the condition is keyed on the
+/// trail the violation came from, the configuration's own member and the role under it, which is
+/// the same pair whichever list a service or a launch carried the configuration in.
+fn absent_volume_role(violation: &Violation) -> Option<&'static str> {
+    (matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        && violation
+            .path
+            .ends_with(crate::state::MANAGED_EBS_VOLUME_ROLE_PATH))
+    .then_some(crate::state::MANAGED_EBS_VOLUME_ROLE_REQUIRED_MESSAGE)
+}
 
 /// The sentence a `tagKeys` entry longer than the key length a tag may have earns, or `None`
 /// when `violation` is about something else.
@@ -267,6 +294,9 @@ fn refusal_message(violations: &[Violation]) -> String {
     if violations.iter().any(is_unknown_cluster_field) {
         return INVALID_CLUSTER_IDENTIFIER.to_string();
     }
+    if let Some(message) = violations.iter().find_map(absent_volume_role) {
+        return message.to_string();
+    }
     if violations.iter().any(is_invalid_tag_character) {
         return crate::state::INVALID_TAG_CHARACTERS_MESSAGE.to_string();
     }
@@ -340,16 +370,36 @@ fn single_gateway_connector(violation: &Violation) -> Option<String> {
 /// declares for a request whose parameters it will not serve is the class every such refusal
 /// carries. The wording comes from [`refusal_message`].
 ///
+/// With ONE exception, and it is about the CLASS rather than the wording: a request asking a
+/// resource to carry more tags than one may hold is a defect of the request against the tag
+/// limit rather than one bad parameter, and Amazon ECS answers it as the client error it is,
+/// with the one fixed sentence this API states that limit in
+/// ([`crate::state::TAGS_PER_RESOURCE_LIMIT_MESSAGE`]) — the same class and the same sentence a
+/// tagging write that would carry a resource past the limit earns
+/// ([`crate::state::merge_tags`]), so a client handling the condition sees one answer whichever
+/// call carried the tags.
+///
 /// A `status` FILTER of the gateway surface is not among them: each listing reads that member
 /// itself and refuses a value outside its own enum as the `ClientException` this surface words it
 /// with ([`crate::state::gateway_status_filter_violation`]), so the answer comes from the
 /// operation rather than from this walk.
 fn refusal_answer(violations: &[Violation]) -> Refused {
+    if violations.iter().any(is_over_the_tag_limit) {
+        return Refused {
+            code: CLIENT_EXCEPTION.to_string(),
+            message: crate::state::TAGS_PER_RESOURCE_LIMIT_MESSAGE.to_string(),
+        };
+    }
     Refused {
         code: INVALID_PARAMETER_EXCEPTION.to_string(),
         message: refusal_message(violations),
     }
 }
+
+/// The error code the model pins on `ClientException`, which is also its shape name — the class
+/// Amazon ECS answers a request it will not serve at all, as against the one bad parameter
+/// `InvalidParameterException` reports.
+const CLIENT_EXCEPTION: &str = "ClientException";
 
 /// The `com-amazonaws-ecs-amazonec2containerservicev20141113` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -366,11 +416,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     pipeline: request_pipeline::RequestPipeline<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             pipeline: request_pipeline::RequestPipeline::new(engine),

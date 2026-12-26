@@ -227,9 +227,12 @@ pub const INVALID_PARAMETER_DEFINITION_SCHEMAS_MESSAGE: &str =
 /// parameter that configuration cannot resolve with, on the wire.
 ///
 /// The member is the one variable part of the text — it is what the caller has to change —
-/// and the value that carried the reference is never echoed back.
+/// and the value that carried the reference is never echoed back: the one sentence this
+/// service refuses a parameter it will not act on with
+/// ([`invalid_parameter_member_message`]), stated for the configuration member that carried
+/// the reference.
 pub fn unresolvable_parameter_member_message(member: &str) -> String {
-    format!("The parameter {member} contains one or more parameters that are not valid.")
+    invalid_parameter_member_message(member)
 }
 
 /// The sentence CloudFront refuses a MULTI-TENANT configuration that references a parameter

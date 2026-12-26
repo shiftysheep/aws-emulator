@@ -762,8 +762,9 @@ async fn a_patch_that_adds_mutual_tls_is_weighed_against_the_certificate_already
 // A routing-rule condition that selects nothing
 // ---------------------------------------------------------------------------
 
-/// Seed one custom domain name and one api with one stage, and answer the api's id: what a
-/// routing rule is created under and what its action invokes.
+/// Seed one custom domain name and one REST api of API Gateway's other control plane with one
+/// stage, and answer the api's id: what a routing rule is created under and what its action
+/// invokes — a matched request is routed to a REST api alone.
 async fn seeded_for_routing_rules(emulator: &MultiServiceRouter, domain: &str) -> String {
     let (status, created) = create_domain_name(
         emulator,
@@ -776,37 +777,17 @@ async fn seeded_for_routing_rules(emulator: &MultiServiceRouter, domain: &str) -
         status, 201,
         "the seed domain name must be created, got {status} {created}"
     );
-    let (status, api) = call(
-        emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": "ruled", "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(status, 201, "the seed api must be created, got {status} {api}");
-    let api_id = as_str(&api, "apiId");
-    let (status, stage) = call(
-        emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/stages"),
-        Some(json!({ "stageName": "$default" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "the seed stage must be created, got {status} {stage}"
-    );
-    api_id
+    crate::api_lifecycle::routing_rule_target_api(emulator, "ruled", &["live"]).await
 }
 
 /// Every writer of a routing rule refuses a condition that does not name exactly one match
 /// clause, with the one fixed sentence, and stores nothing.
 #[tokio::test]
 async fn a_condition_that_does_not_name_exactly_one_match_clause_is_refused_by_every_writer() {
-    let emulator = emulator();
+    let emulator = crate::api_lifecycle::emulator_with_rest_apis();
     let domain = "ruled.example.com";
     let api_id = seeded_for_routing_rules(&emulator, domain).await;
-    let actions = json!([{ "invokeApi": { "apiId": api_id, "stage": "$default" } }]);
+    let actions = json!([{ "invokeApi": { "apiId": api_id, "stage": "live" } }]);
     let base_paths = json!({ "matchBasePaths": { "anyOf": ["orders"] } });
     let headers = json!({
         "matchHeaders": { "anyOf": [{ "header": "x-tenant", "valueGlob": "acme-*" }] }

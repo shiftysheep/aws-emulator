@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op VerifyNodes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `VerifyNodes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`VerifyNodes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Verifies nodes that have come up on an appliance, which is what promotes them onto it:
+//! each node the request names is resolved against the node collection of the appliance it
+//! names ([`crate::state::ApplianceNode`]), and a verified node leaves
+//! `PENDING_VERIFICATION` for `PENDING_NODE_ADDITION`, with the clock owing it `AVAILABLE`
+//! a span later — which is what the answer reports ("Returns the updated management status
+//! of each node").
+//!
+//! Every refusal leaves the appliance and its nodes exactly as they stood: an empty
+//! `NodeArns` names no node to verify (400 `ValidationException`), an `ApplianceArn` this
+//! emulator holds no appliance for and a `NodeArn` that appliance holds no node for name
+//! nothing (404 `ResourceNotFoundException`), and an appliance on its way out, or a node in
+//! a status the operation does not admit, conflicts with the state it stands in (409
+//! `ConflictException`). Nothing is verified unless every node the request names can be.
 //!
 //! ## Shape of an operation
 //!
@@ -80,9 +85,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `VerifyNodesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#VerifyNodes")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#VerifyNodes",
+    extra_errors = [
+        "ResourceNotFoundException",
+        "ConflictException",
+        "ValidationException",
+        "InternalServerException",
+    ]
+)]
 #[derive(Debug)]
 pub enum VerifyNodesErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -136,18 +153,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `VerifyNodes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(VerifyNodesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("VerifyNodes"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            VerifyNodesError::from(VerifyNodesErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+        let now_at = ::std::time::SystemTime::now();
+
+        // `NodeArns` is `@required` and the model constrains the ARNs the list carries, but
+        // not how many it carries: a list with nothing in it satisfies every modelled
+        // constraint and still names no node to verify, so the operation refuses it itself.
+        if input.node_arns.is_empty() {
+            return Err(VerifyNodesErrorModeled::ValidationException(empty_node_arns()).into());
+        }
+
+        let mut store = state.lock();
+        // A node belongs to exactly one appliance, so every node ARN is resolved against
+        // THAT appliance: one this emulator holds no record of holds no node to verify.
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
+            return Err(VerifyNodesErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // The status the clock already owes the appliance and its nodes is materialised
+        // before the request is judged against it, so a deletion whose span has passed is
+        // seen as the deletion it is and a node whose addition has completed as the
+        // available node it is.
+        appliance.settle(now);
+
+        // An appliance that is on its way out, or already gone, takes no node onto itself:
+        // the request conflicts with the state it stands in, as it does for every other
+        // change to one.
+        if appliance.is_leaving() {
+            return Err(VerifyNodesErrorModeled::ConflictException(appliance_state_conflict(
+                VERIFY_ACTION,
+                &appliance.arn,
+                &appliance.management_status,
+                NO_REQUIRED_STATUS,
+            ))
+            .into());
+        }
+
+        // EVERY node the request names is resolved and judged before any of them is
+        // verified, so a refused call leaves the appliance holding exactly the nodes, in
+        // exactly the statuses, it held before it.
+        let mut verifying: Vec<&str> = Vec::new();
+        let mut named: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+        for node_arn in &input.node_arns {
+            let Some(node) = appliance.node(node_arn) else {
+                return Err(VerifyNodesErrorModeled::ResourceNotFoundException(
+                    verify_node_not_found(node_arn),
+                )
+                .into());
+            };
+            // "Verifies the specified nodes, which must have a status of
+            // `PENDING_VERIFICATION`": a node standing in any other status — one already
+            // verified, one on its way out — is not one this call can verify.
+            if !node.awaits_verification() {
+                return Err(VerifyNodesErrorModeled::ConflictException(node_state_conflict(
+                    NODE_VERIFY_ACTION,
+                    &node.arn,
+                    &node.management_status,
+                    STATE_CONFLICT_REQUIRES_PENDING_VERIFICATION,
+                ))
+                .into());
+            }
+            // A node ARN identifies at most one node, so a request naming the same node
+            // twice names one node to verify and is answered with one entry for it. Held in
+            // a set as well as in request order, so the work a list of any length costs
+            // grows with its length rather than with its square.
+            if named.insert(node_arn.as_str()) {
+                verifying.push(node_arn.as_str());
+            }
+        }
+
+        let mut verified_nodes = Vec::with_capacity(verifying.len());
+        for node_arn in verifying {
+            if let Some(node) = appliance.nodes.iter_mut().find(|held| held.arn == node_arn) {
+                node.verify(now, now_at);
+                verified_nodes.push(node.verified_member());
+            }
+        }
+        Ok(VerifyNodesOutput { verified_nodes })
     }
 }
+
+/// The `ValidationException` this operation answers for a `NodeArns` carrying nothing.
+///
+/// Entirely fixed text naming the member at fault and the rule it has to satisfy: the
+/// request named no node at all, so there is nothing of it to interpolate.
+#[must_use]
+fn empty_node_arns() -> ValidationException {
+    ValidationException {
+        message: EMPTY_NODE_ARNS_MESSAGE.to_string(),
+    }
+}
+
+/// See [`empty_node_arns`]: the whole sentence, spelled with the member's own name
+/// (`NodeArns`), and stating the rule as the service states it — a list member that is
+/// absent and one that is empty fail it alike.
+const EMPTY_NODE_ARNS_MESSAGE: &str = "NodeArns must not be null or empty";
+
+/// How the refusal of an appliance that cannot serve this call names the operation: the
+/// words that come before the appliance in the sentence
+/// [`appliance_state_conflict`] words.
+const VERIFY_ACTION: &str = "verify nodes for";
+
+/// How the refusal of a NODE that cannot be verified names the operation, in the sentence
+/// [`node_state_conflict`] words.
+const NODE_VERIFY_ACTION: &str = "verify";

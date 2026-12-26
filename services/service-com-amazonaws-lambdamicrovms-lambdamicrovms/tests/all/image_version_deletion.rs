@@ -36,7 +36,7 @@ use crate::image_version_listing::list_versions;
 use crate::microvm_image_and_instance_paths::delete_image;
 use crate::microvm_lifecycle::{
     as_uri_value, call, call_for_error_type, emulator, expected_image_arn, image_body, poll_until,
-    run_microvm, ACCOUNT, REGION,
+    run_microvm, ACCOUNT, ERROR_TYPE_LOCATOR, REGION,
 };
 
 /// A build role ARN: `RoleArn`, pattern
@@ -722,12 +722,6 @@ async fn deleting_a_version_whose_build_is_in_flight_settles_the_image() {
     );
 }
 
-/// The locator this service's wire qualifies every error shape with — the value a
-/// `restJson1` client resolves the error shape from (`error_type_locator_form` owns that
-/// rule). Written out here so the expectation is the recorded wire value rather than
-/// whatever the crate computes.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
-
 /// The same delete as [`delete_version`], with the `x-amzn-errortype` header of the answer
 /// beside its status and body — how a `restJson1` client resolves the error shape a
 /// refusal names.
@@ -831,7 +825,7 @@ async fn a_version_delete_whose_image_resolves_to_nothing_is_a_bad_request() {
                 Some("ValidationException"),
                 "case {row:?}: expected the body to name ValidationException, got {body}"
             );
-            let qualified = format!("ValidationException{LOCATOR}");
+            let qualified = format!("ValidationException{ERROR_TYPE_LOCATOR}");
             assert_eq!(
                 error_type, qualified,
                 "case {row:?}: expected x-amzn-errortype {qualified:?}, got {error_type:?}"
@@ -889,7 +883,7 @@ async fn the_bad_request_is_the_image_half_of_the_address_alone() {
             "case {case:?}: version {image_version} of the resolved image expected HTTP 404, \
              got {status} {body}"
         );
-        let qualified = format!("ResourceNotFoundException{LOCATOR}");
+        let qualified = format!("ResourceNotFoundException{ERROR_TYPE_LOCATOR}");
         assert_eq!(
             error_type, qualified,
             "case {case:?}: expected x-amzn-errortype {qualified:?}, got {error_type:?}"

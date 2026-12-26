@@ -32,6 +32,11 @@
 //! finished run is recorded, and it is what keeps the `SUBMITTED` -> `IN_PROGRESS`
 //! -> terminal walk observable however long the run itself took.
 //!
+//! A job's output belongs to the processing it carried out, so a job a caller marks for
+//! termination before that processing is over leaves nothing of its run in the location
+//! `OutputDataConfig` names: [`discard_run_output`] is the ONE place every family's
+//! `Stop*DetectionJob` takes that output back out of the job's own output directory.
+//!
 //! ## Bounds
 //!
 //! Every collection here is bounded, so no sequence of requests can grow this store
@@ -147,11 +152,17 @@ use sha2::{Digest, Sha256};
 mod datasets;
 mod flywheel_iterations;
 mod flywheels;
+/// Pins that every analysis-job projection reports its instants through
+/// [`reported_instant`] rather than at the host clock's own tick; tests only.
+#[cfg(test)]
+mod job_instant_projections;
+mod job_output;
 mod reported_timestamps;
 
 pub use datasets::*;
 pub use flywheel_iterations::*;
 pub use flywheels::*;
+pub use job_output::*;
 pub use reported_timestamps::*;
 
 use crate::ops::types::{
@@ -1519,12 +1530,17 @@ pub fn s3_client(
     ::aws_sdk_s3::Client::from_conf(config)
 }
 
-/// The input objects under `input` with their listed sizes, in listing order, or the
-/// reason the listing could not be used.
+/// Every object under `location` with its listed size, in listing order, or the reason
+/// the listing could not be used.
+///
+/// The ONE listing of what an S3 location holds this crate makes: a run's INPUT
+/// documents ([`input_objects_within_bounds`]) and the output directory a stopped job's
+/// run leaves behind ([`discard_run_output`]) are both read through it, so neither can
+/// disagree with the other about which keys a location holds.
 ///
 /// The SIZE is carried so a run can refuse an object, or a whole input, that is past
 /// its byte bounds BEFORE fetching and buffering any of it.
-pub async fn input_objects(
+pub async fn objects_under(
     client: &::aws_sdk_s3::Client,
     input: &S3Location,
 ) -> Result<Vec<(String, usize)>, String> {
@@ -1580,7 +1596,7 @@ pub async fn input_objects_within_bounds(
     input: &S3Location,
     uri: &str,
 ) -> Result<Vec<(String, usize)>, String> {
-    let objects = input_objects(client, input)
+    let objects = objects_under(client, input)
         .await
         .map_err(|reason| format!("Could not list the input documents at {uri}: {reason}"))?;
     if objects.is_empty() {

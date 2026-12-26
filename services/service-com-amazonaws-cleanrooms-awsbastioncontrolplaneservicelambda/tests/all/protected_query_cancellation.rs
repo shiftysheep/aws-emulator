@@ -31,8 +31,8 @@ use service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::state 
 
 use super::cleanrooms_collaboration_lifecycle::{error_code, error_message, Emulator};
 use super::protected_queries::{
-    get_query, minimal_query, simple_membership, start_query, without_settled_members,
-    OTHER_ABSENT_UUID,
+    get_query, minimal_query, simple_membership, start_query, total_duration_in_millis,
+    without_settled_members, OTHER_ABSENT_UUID,
 };
 
 /// How long a poll loop waits for a transition the clock owes before giving up. The owed
@@ -45,7 +45,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const FAR_FUTURE: Duration = Duration::from_secs(3600);
 
 /// Ask for `target_status` on the protected query `query_id` under `membership_id`.
-async fn update_query(
+pub(crate) async fn update_query(
     emulator: &Emulator,
     membership_id: &str,
     query_id: &str,
@@ -93,7 +93,7 @@ fn reschedule_owed_transition(
 }
 
 /// Push an owed transition out of the way of the next call.
-fn defer_owed_transition(emulator: &Emulator, membership_id: &str, query_id: &str) {
+pub(crate) fn defer_owed_transition(emulator: &Emulator, membership_id: &str, query_id: &str) {
     reschedule_owed_transition(
         emulator,
         membership_id,
@@ -103,7 +103,7 @@ fn defer_owed_transition(emulator: &Emulator, membership_id: &str, query_id: &st
 }
 
 /// Make an owed transition due now, so the next read materializes it.
-fn owe_transition_now(emulator: &Emulator, membership_id: &str, query_id: &str) {
+pub(crate) fn owe_transition_now(emulator: &Emulator, membership_id: &str, query_id: &str) {
     reschedule_owed_transition(emulator, membership_id, query_id, SystemTime::now());
 }
 
@@ -276,11 +276,26 @@ async fn update_protected_query_moves_only_a_query_that_is_still_being_processed
                     "case {label:?}: expected status {expected}, got {updated}"
                 );
                 // A cancellation is not a failure and ran nothing, so the query carries
-                // neither an error nor a result nor statistics.
-                for absent in ["error", "result", "statistics"] {
+                // neither an error nor a result. It reports the duration it occupied only
+                // once it has stopped being processed, which a query still CANCELLING has
+                // not.
+                for absent in ["error", "result"] {
                     assert!(
                         updated.get(absent).is_none(),
                         "case {label:?}: a cancelled query reports no {absent}, got {updated}"
+                    );
+                }
+                if expected == cleanrooms_state::PROTECTED_QUERY_STATUS_CANCELLED {
+                    assert!(
+                        total_duration_in_millis(label, &updated) > 0,
+                        "case {label:?}: a settled query reports the duration it occupied, \
+                         got {updated}"
+                    );
+                } else {
+                    assert!(
+                        updated.get("statistics").is_none(),
+                        "case {label:?}: a query that is still being processed reports no \
+                         statistics, got {updated}"
                     );
                 }
                 // Only the status moves: everything the start call recorded is untouched.
@@ -316,6 +331,13 @@ async fn update_protected_query_moves_only_a_query_that_is_still_being_processed
                 assert!(
                     settled.get("error").is_none(),
                     "case {label:?}: a CANCELLED query carries no error, got {settled}"
+                );
+                // It stopped being processed when the cancellation settled, so every read
+                // from then on reports the duration it occupied.
+                assert!(
+                    total_duration_in_millis(label, &settled) > 0,
+                    "case {label:?}: a CANCELLED query reports the duration it occupied, got \
+                     {settled}"
                 );
             }
             None => {

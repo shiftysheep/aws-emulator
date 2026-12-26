@@ -552,6 +552,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> Subscribe<Eng> {
             .into());
         }
 
+        // And the protocol has to be able to carry the messages THIS topic accepts: a topic
+        // whose own message ceiling is raised above the default is subscribed only over the
+        // protocols that can deliver a message that large, which is the same requirement a
+        // write that raises the ceiling is held to
+        // ([`state::topic_attributes::large_payload_protocol_refusal`]). Judged BEFORE any
+        // subscription record or counter is written, so a topic SNS refuses the protocol for
+        // keeps an empty subscriber list.
+        if let Some(message) =
+            state::topic_attributes::large_payload_protocol_refusal(&topic, &protocol)
+        {
+            return Err(SubscribeErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A FIFO queue may be subscribed only to a FIFO topic: it is delivered to in
         // the published order, which only a FIFO topic's messages carry. The pairing is
         // judged BEFORE any subscription record or subscription counter is written, so a

@@ -24,7 +24,11 @@
 //!   generated table's; every modelled operation is served behind the shared
 //!   quoted-refusals wrapper, so a clause that states a value states the one the
 //!   request carried rather than the validating walk's own summary of it (see
-//!   [`submitted_values`]).
+//!   [`submitted_values`]). That wrapper is also the door in FRONT of the framework's
+//!   request walk, where the two decisions a walk-driven refusal cannot express are
+//!   taken: the resource-owner scope a read is addressed at ([`resource_owner_scope`])
+//!   and the declared length of a query-bound collection this endpoint serves rather
+//!   than refuses ([`unapplied_query_collection_bounds`]).
 //! - `override_refusal` — EDITED HERE. How this service words a request the framework
 //!   refused before any handler ran: the modelled `BadRequestException` over the
 //!   framework's own constraint envelope. See the inline note on that method.
@@ -42,7 +46,9 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+pub mod resource_owner_scope;
 pub mod submitted_values;
+pub mod unapplied_query_collection_bounds;
 
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
@@ -76,11 +82,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     submitted_values: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             submitted_values: submitted_values::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),

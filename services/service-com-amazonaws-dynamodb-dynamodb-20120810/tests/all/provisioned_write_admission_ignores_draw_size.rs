@@ -20,8 +20,12 @@
 //! The rows span what the rule generalises over: the SURFACE the refused write arrives on (the
 //! item API's put and its delete, a transaction, a PartiQL transaction, a PartiQL statement) and
 //! the SIZE of the items the run is made of — one well inside what the burst window's worth
-//! could cover, and one past what it could ever cover — because the quota is a property of the
-//! TABLE and not of the surface or of the size that meets it.
+//! covers, and one past what it could ever cover — because the quota is a property of the TABLE
+//! and not of the surface or of the size that meets it. The write each surface then makes is the
+//! SMALLEST there is, the one the credit itself decides: a draw larger than one second of the
+//! rate is served against the lending the table takes ahead of its own refill
+//! ([`super::draws_past_the_rate_in_succession`]), so it would measure that lending instead of
+//! the quota the run has met.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -54,8 +58,13 @@ const WRITE_UNIT_BYTES: usize = 1024;
 /// retains up to 300 seconds (5 minutes) of unused read and write capacity").
 const BURST_SECONDS: usize = 300;
 
-/// A payload well INSIDE what this rate's burst window could hold.
+/// A payload well INSIDE what this rate's burst window holds.
 const INSIDE_THE_WINDOW: usize = 40 * WRITE_UNIT_BYTES;
+
+/// The payload of the write each SURFACE makes once the run has met the quota: the smallest
+/// write there is, which costs the one-unit minimum and is therefore the request the credit
+/// itself decides.
+const ONE_UNIT_PAYLOAD: usize = 16;
 
 /// A payload PAST what it could ever hold, so the draw is one no amount of waiting would cover.
 const PAST_THE_WINDOW: usize = (BURST_SECONDS + 70) * WRITE_UNIT_BYTES;
@@ -78,7 +87,7 @@ fn put(table: &str) -> (&'static str, Value) {
     (
         "PutItem",
         json!({"TableName": table,
-               "Item": {"pk": {"S": "next"}, "payload": {"S": "y".repeat(INSIDE_THE_WINDOW)}}}),
+               "Item": {"pk": {"S": "next"}, "payload": {"S": "y".repeat(ONE_UNIT_PAYLOAD)}}}),
     )
 }
 
@@ -96,7 +105,7 @@ fn transaction(table: &str) -> (&'static str, Value) {
         "TransactWriteItems",
         json!({"TransactItems": [{"Put": {
             "TableName": table,
-            "Item": {"pk": {"S": "next"}, "payload": {"S": "y".repeat(INSIDE_THE_WINDOW)}},
+            "Item": {"pk": {"S": "next"}, "payload": {"S": "y".repeat(ONE_UNIT_PAYLOAD)}},
         }}]}),
     )
 }
@@ -107,7 +116,7 @@ fn statement_transaction(table: &str) -> (&'static str, Value) {
         "ExecuteTransaction",
         json!({"TransactStatements": [{
             "Statement": format!("INSERT INTO \"{table}\" VALUE {{'pk': ?, 'payload': ?}}"),
-            "Parameters": [{"S": "next"}, {"S": "y".repeat(INSIDE_THE_WINDOW)}],
+            "Parameters": [{"S": "next"}, {"S": "y".repeat(ONE_UNIT_PAYLOAD)}],
         }]}),
     )
 }
@@ -117,7 +126,7 @@ fn statement(table: &str) -> (&'static str, Value) {
     (
         "ExecuteStatement",
         json!({"Statement": format!("INSERT INTO \"{table}\" VALUE {{'pk': ?, 'payload': ?}}"),
-               "Parameters": [{"S": "next"}, {"S": "y".repeat(INSIDE_THE_WINDOW)}]}),
+               "Parameters": [{"S": "next"}, {"S": "y".repeat(ONE_UNIT_PAYLOAD)}]}),
     )
 }
 
@@ -130,7 +139,7 @@ const SURFACES: &[(&str, Write)] = &[
     ("a PartiQL statement", statement),
 ];
 
-/// The size of the items a run is made of, on both sides of what the burst window could cover.
+/// The size of the items a run is made of, on both sides of what the burst window covers.
 const RUNS: &[(&str, usize)] = &[
     ("items well inside the burst window's worth", INSIDE_THE_WINDOW),
     ("items past what that window could ever hold", PAST_THE_WINDOW),

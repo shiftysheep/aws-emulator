@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_wafv2_awswaf_20190729::state::MAX_IP_SET_ADDRESSES;
+use service_com_amazonaws_wafv2_awswaf_20190729::state::MAX_REGEX_PATTERN_SETS_PER_SCOPE;
 
 use crate::web_acl_lifecycle::{create_ip_set, create_web_acl, rule, visibility, Waf};
 
@@ -128,10 +128,21 @@ async fn every_waf_exception_carries_its_one_constant_message() {
     )
     .await;
 
-    // One address past the published per-set quota, for the limits row.
-    let oversized: Vec<String> = (0..=MAX_IP_SET_ADDRESSES)
-        .map(|index| format!("10.{}.{}.0/24", index / 256, index % 256))
-        .collect();
+    // The per-namespace regex-pattern-set quota, filled here so the limits row below
+    // reaches it: a quota on the NUMBER of resources a namespace holds, which WAF names
+    // no token for (the per-set ADDRESS quota is one it does name, so it carries a
+    // sentence of its own — see `crate::limits_exceeded_message`).
+    for index in 0..MAX_REGEX_PATTERN_SETS_PER_SCOPE {
+        waf.ok(
+            "CreateRegexPatternSet",
+            json!({
+                "Name": format!("probe-pattern-{index}"),
+                "Scope": "CLOUDFRONT",
+                "RegularExpressionList": [{ "RegexString": "^/quota$" }],
+            }),
+        )
+        .await;
+    }
 
     let refusals = vec![
         Refusal {
@@ -383,16 +394,15 @@ async fn every_waf_exception_carries_its_one_constant_message() {
             ],
         },
         Refusal {
-            case: "CreateIPSet, one address past the per-set quota",
-            operation: "CreateIPSet",
+            case: "CreateRegexPatternSet, one set past the per-namespace quota",
+            operation: "CreateRegexPatternSet",
             exception: "WAFLimitsExceededException",
             request: json!({
-                "Name": "probe-ips-oversized",
-                "Scope": "REGIONAL",
-                "IPAddressVersion": "IPV4",
-                "Addresses": oversized,
+                "Name": "probe-pattern-over",
+                "Scope": "CLOUDFRONT",
+                "RegularExpressionList": [{ "RegexString": "^/over$" }],
             }),
-            request_values: vec!["probe-ips-oversized".to_string()],
+            request_values: vec!["probe-pattern-over".to_string()],
         },
     ];
 

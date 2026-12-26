@@ -36,9 +36,14 @@
 //! configured block too: the members the model documents the service as supplying within
 //! an endpoint's `Segment.Encryption` and its SCTE blocks are materialised with the rest
 //! of the segment ([`materialized_segment`]), and it reaches the members only one manifest
-//! family models — the DASH family's bandwidth reporting mode and its
-//! `availabilityStartTime` block
-//! ([`materialized_dash_availability_start_time_configuration`]).
+//! family models — the DASH family's bandwidth reporting mode, its player timings, its
+//! segment template format, its period triggers, its compactness and its audio timeline
+//! pattern, and its `availabilityStartTime` block
+//! ([`materialized_dash_availability_start_time_configuration`]), and the MSS family's
+//! manifest layout.
+//!
+//! Every instant any of those writes stamps comes from the one clock [`now`] reads, at the
+//! resolution this service reports an instant at: a whole number of epoch seconds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -2379,15 +2384,22 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// `now`, as the modelled timestamp type.
+/// `now`, as the modelled timestamp type: a WHOLE number of epoch seconds.
+///
+/// This is the one clock every write path of this service stamps a record from, so the
+/// resolution it reads at is the resolution of every instant the service reports — a
+/// record's `CreatedAt` / `ModifiedAt` / `ResetAt`, a harvest job's status instants, and
+/// every projection of them a read or a list page replays. The service reports those
+/// instants as a whole number of seconds since the epoch, carrying no sub-second
+/// component, so the clock is read at second resolution and the fraction never enters the
+/// store: a value that was never stamped cannot be reproduced by a later read.
 pub fn now() -> ::aws_smithy_types::DateTime {
     let since_epoch = ::std::time::SystemTime::now()
         .duration_since(::std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    // Millisecond resolution: restJson1 renders a timestamp as epoch seconds with a
-    // fractional part, and keeping it coarser than the f64 it is serialized through
-    // means the value a client reads back is exactly the value that was stored.
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_millis() as f64 / 1000.0)
+    ::aws_smithy_types::DateTime::from_secs(
+        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+    )
 }
 
 // The fixed not-found sentence for each resource type lives with the rest of this
@@ -3214,9 +3226,12 @@ pub fn stored_low_latency_hls_manifest(
 }
 
 /// The stored form of a submitted DASH manifest. The window and the URI path type are
-/// the same server-applied settings the HLS families carry, and the bandwidth reporting
-/// mode ([`DEFAULT_DASH_BANDWIDTH_REPORTING_MODE`]) and the `availabilityStartTime` block
-/// ([`materialized_dash_availability_start_time_configuration`]) are the DASH family's own
+/// the same server-applied settings the HLS families carry; the bandwidth reporting mode
+/// ([`DEFAULT_DASH_BANDWIDTH_REPORTING_MODE`]), the `availabilityStartTime` block
+/// ([`materialized_dash_availability_start_time_configuration`]), the player timings
+/// ([`DEFAULT_DASH_MIN_UPDATE_PERIOD_SECONDS`],
+/// [`DEFAULT_DASH_MIN_BUFFER_TIME_SECONDS`]), the segment template format, the period
+/// triggers, the compactness and the audio timeline pattern are the DASH family's own
 /// ones; everything else is reported only when it was configured.
 pub fn stored_dash_manifest(
     submitted: CreateDashManifestConfiguration,
@@ -3229,11 +3244,17 @@ pub fn stored_dash_manifest(
             submitted.manifest_window_seconds,
         )),
         filter_configuration: submitted.filter_configuration,
-        min_update_period_seconds: submitted.min_update_period_seconds,
-        min_buffer_time_seconds: submitted.min_buffer_time_seconds,
+        min_update_period_seconds: materialized_dash_min_update_period_seconds(
+            submitted.min_update_period_seconds,
+        ),
+        min_buffer_time_seconds: materialized_dash_min_buffer_time_seconds(
+            submitted.min_buffer_time_seconds,
+        ),
         suggested_presentation_delay_seconds: submitted.suggested_presentation_delay_seconds,
-        segment_template_format: submitted.segment_template_format,
-        period_triggers: submitted.period_triggers,
+        segment_template_format: materialized_dash_segment_template_format(
+            submitted.segment_template_format,
+        ),
+        period_triggers: materialized_dash_period_triggers(submitted.period_triggers),
         scte_dash: materialized_scte_dash(submitted.scte_dash),
         drm_signaling: submitted.drm_signaling,
         utc_timing: submitted.utc_timing,
@@ -3241,13 +3262,15 @@ pub fn stored_dash_manifest(
         base_urls: submitted.base_urls,
         program_information: submitted.program_information,
         dvb_settings: submitted.dvb_settings,
-        compactness: submitted.compactness,
+        compactness: materialized_dash_compactness(submitted.compactness),
         bandwidth_reporting_mode: Some(
             submitted
                 .bandwidth_reporting_mode
                 .unwrap_or_else(|| DEFAULT_DASH_BANDWIDTH_REPORTING_MODE.to_string()),
         ),
-        audio_timeline_pattern: submitted.audio_timeline_pattern,
+        audio_timeline_pattern: materialized_dash_audio_timeline_pattern(
+            submitted.audio_timeline_pattern,
+        ),
         subtitle_configuration: submitted.subtitle_configuration,
         uri_path_type: Some(
             submitted
@@ -3263,7 +3286,8 @@ pub fn stored_dash_manifest(
 }
 
 /// The stored form of a submitted Microsoft Smooth Streaming manifest. MSS models no
-/// URI path type, so the window is the only server-applied setting it carries.
+/// URI path type, so the window and the manifest layout
+/// ([`DEFAULT_MSS_MANIFEST_LAYOUT`]) are the server-applied settings it carries.
 pub fn stored_mss_manifest(
     submitted: CreateMssManifestConfiguration,
     at: ManifestLocation<'_>,
@@ -3275,7 +3299,7 @@ pub fn stored_mss_manifest(
         manifest_window_seconds: Some(materialized_manifest_window_seconds(
             submitted.manifest_window_seconds,
         )),
-        manifest_layout: submitted.manifest_layout,
+        manifest_layout: materialized_mss_manifest_layout(submitted.manifest_layout),
     }
 }
 
@@ -4830,6 +4854,10 @@ pub use manifest_start_tag::*;
 /// these rules at `crate::state::…`.
 mod manifest_dash;
 pub use manifest_dash::*;
+/// The setting MediaPackage applies to an MSS manifest configuration that names none.
+/// Re-exported here so every caller keeps reaching it at `crate::state::…`.
+mod manifest_mss;
+pub use manifest_mss::*;
 /// What an origin endpoint's `Segment` is judged against outside the encryption block: the
 /// parent channel's input type and the endpoint's container format. Re-exported here so
 /// every caller keeps reaching these rules at `crate::state::…`.

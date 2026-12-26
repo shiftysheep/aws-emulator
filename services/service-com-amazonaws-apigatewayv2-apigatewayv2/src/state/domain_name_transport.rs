@@ -4,18 +4,22 @@
 //! account is reached at.
 //!
 //! `DomainNameConfiguration$ApiGatewayDomainName` is "the domain name associated with the
-//! regional endpoint for this custom domain name" — the value a CLIENT points its own DNS record
-//! at, so what a record PUBLISHES is a portless DNS name in the zone this emulator may announce a
-//! name of its own in ([`super::published_regional_endpoint_host`]). What that name STANDS FOR is
-//! the address held here: the `host:port` of a socket of this emulator's own, opened through the
+//! regional endpoint for this custom domain name" — the endpoint a CLIENT reaches the custom
+//! domain at, so what a record PUBLISHES is the address held here: the `host:port` of a socket of
+//! this emulator's own, opened through the
 //! core (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the
 //! port range and the connection caps) and read as the workspace's one reading of a listener's
-//! address ([`authority_of`]). A client of this machine reads that port from the control plane,
-//! exactly as DNS carries an address and never a port.
+//! address ([`authority_of`]). A client of this machine reads that address from the control plane
+//! and connects to it.
 //!
-//! A record this emulator could open NO socket for publishes the same name, and is answered at
+//! The NAME API Gateway gives that endpoint is composed beside it — a portless DNS name in the
+//! zone this emulator may announce a name of its own in
+//! ([`super::published_regional_endpoint_host`]) — for a caller that writes a record of its own
+//! pointing at it.
+//!
+//! A record this emulator could open NO socket for publishes that name instead, and is answered at
 //! this emulator's own FRONT DOOR for a client that states the record's name there
-//! (`crate::service::invoke::custom_domain_arrival`). The published name is announced as one this
+//! (`crate::service::invoke::custom_domain_arrival`). The name is announced as one this
 //! emulator answers at either way, beside the socket's own `host:port`
 //! ([`super::listener_registry::ListenerRegistry::announces`]), which is where a resolver of this
 //! emulator reads which address the name stands for.

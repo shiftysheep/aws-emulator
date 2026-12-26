@@ -234,16 +234,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the call it made. The model declares `ConflictException` (HTTP 409) here too,
         // but that one reports a conflict with "the current state of the resource" a
         // caller should "verify ... and retry", which a name already in use is not.
-        // `UpdateDataIntegration` keeps its own name invariant the same way.
+        // `UpdateDataIntegration` keeps its own name invariant the same way. Which pairs
+        // collide is decided by the ONE predicate this service keeps for that invariant
+        // ([`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::application_pair_taken`]),
+        // asked here to exclude the application being renamed, which already holds its own
+        // pair.
         if let Some(name) = input.name.as_deref() {
             let namespace = state
                 .applications
                 .get(&id)
                 .map(|record| record.namespace.clone())
                 .ok_or_else(not_found)?;
-            if state.applications.values().any(|record| {
-                record.id != id && record.namespace == namespace && record.name == name
-            }) {
+            if state.application_pair_taken(&namespace, name, Some(id.as_str())) {
                 return Err(UpdateApplicationErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: Some(crate::state::APPLICATION_NAME_ALREADY_IN_USE.to_string()),

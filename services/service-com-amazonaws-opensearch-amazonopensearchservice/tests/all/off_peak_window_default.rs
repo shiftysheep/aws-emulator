@@ -9,11 +9,12 @@
 //! 24-hour time" (`@range(min: 0, max: 23)`) and `Minutes` "the start minute of the window,
 //! in UTC" (`@range(min: 0, max: 59)`), both required
 //! (`smithy_query(query="shape",shape="com.amazonaws.opensearch#WindowStartTime")`). So the
-//! window a domain that asked for none is given opens at ten at night of the REGION the
-//! domain lives in, read as a time of the UTC day: three in the morning UTC for a Region
-//! five hours behind UTC, half past four in the afternoon for one five and a half hours
-//! ahead, nine in the evening for one an hour ahead — one derivation, not one hour, and the
-//! same one on the single-domain read and on the batch read.
+//! window a domain that asked for none is given opens at ten at night of the place the
+//! REGION the domain lives in is in, read as a time of the UTC day — which is one
+//! derivation, not one hour, and not even one hour per Region: a place that shifts its
+//! clocks twice a year is at a different offset on either side of the shift, so each row
+//! below states BOTH windows its place can give and the case holds the domain to the one
+//! the published time-zone database puts in force at the instant of the case.
 //!
 //! Beside it, the container the same reads report for a domain nobody asked a data-catalog
 //! integration of: `CatalogOptions` declares a required `Enabled` ("whether the domain
@@ -24,8 +25,9 @@
 //! a client that reads `Enabled` back has a value to read.
 //!
 //! The rows span the Regions the rule generalises over: Regions at several offsets behind
-//! UTC, a Region AT UTC, Regions ahead of it, one whose offset has a half hour in it, and
-//! one far enough ahead that the window opens earlier the same UTC day. Each row also drives
+//! UTC, Regions ahead of it, Regions whose places keep a daylight-saving period and Regions
+//! whose places keep none, one whose offset has a half hour in it, and one far enough ahead
+//! that the window opens earlier the same UTC day. Each row also drives
 //! a domain whose create NAMES a window, which no Region's rule may move. The derivation
 //! itself is held in the crate's own unit tests
 //! (`src/service/domain_configuration/off_peak_window.rs`); these cases drive the real wire
@@ -38,73 +40,117 @@
 //! sign for the harness's one Region, so the two requests here are built from the harness's
 //! seam rather than from a second copy of its dispatch.
 
+use ::chrono_tz::Tz;
 use serde_json::{json, Value};
 
-use crate::domain_lifecycle::{Answer, Emulator, PREFIX};
+use crate::domain_lifecycle::{window_start_in, Answer, Emulator, PREFIX};
 
-/// One Region to create a domain in: the name a failure reports the case by, the Region, and
-/// the time of the UTC day ten at night there falls at.
+/// One Region to create a domain in: the name a failure reports the case by, the Region, the
+/// time zone whose clocks the place that Region is in keeps, and the time of the UTC day ten
+/// at night there falls at on either side of that place's clock change — the same time twice
+/// for a place that never changes them.
 struct Row {
     case: &'static str,
     region: &'static str,
-    hours: i64,
-    minutes: i64,
+    zone: Tz,
+    in_january: (i64, i64),
+    in_july: (i64, i64),
 }
 
-/// The table. Each Region's standard time is the one of the place it is in — the Region's
-/// published location — and the expectation is the documented local hour read in UTC, never
-/// a number lifted from one answer.
+/// The table. Each Region's place is its published location, and each pair of windows is the
+/// documented local hour read in UTC at that place's two offsets — never a number lifted
+/// from one answer.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "Oregon, eight hours behind UTC",
+            case: "Oregon, eight hours behind UTC and seven in its daylight-saving period",
             region: "us-west-2",
-            hours: 6,
-            minutes: 0,
+            zone: Tz::America__Los_Angeles,
+            in_january: (6, 0),
+            in_july: (5, 0),
         },
         Row {
-            case: "N. Virginia, five hours behind UTC",
+            case: "N. Virginia, five hours behind UTC and four in its daylight-saving period",
             region: "us-east-1",
-            hours: 3,
-            minutes: 0,
+            zone: Tz::America__New_York,
+            in_january: (3, 0),
+            in_july: (2, 0),
         },
         Row {
-            case: "Sao Paulo, three hours behind UTC",
+            case: "Calgary, seven hours behind UTC and six in its daylight-saving period",
+            region: "ca-west-1",
+            zone: Tz::America__Edmonton,
+            in_january: (5, 0),
+            in_july: (4, 0),
+        },
+        Row {
+            case: "Sao Paulo, three hours behind UTC, which keeps no daylight-saving period",
             region: "sa-east-1",
-            hours: 1,
-            minutes: 0,
+            zone: Tz::America__Sao_Paulo,
+            in_january: (1, 0),
+            in_july: (1, 0),
         },
         Row {
-            case: "Ireland, at UTC",
+            case: "Ireland, at UTC and an hour ahead in its daylight-saving period",
             region: "eu-west-1",
-            hours: 22,
-            minutes: 0,
+            zone: Tz::Europe__Dublin,
+            in_january: (22, 0),
+            in_july: (21, 0),
         },
         Row {
-            case: "Frankfurt, an hour ahead of UTC",
+            case: "Frankfurt, an hour ahead of UTC and two in its daylight-saving period",
             region: "eu-central-1",
-            hours: 21,
-            minutes: 0,
+            zone: Tz::Europe__Berlin,
+            in_january: (21, 0),
+            in_july: (20, 0),
         },
         Row {
-            case: "Mumbai, five and a half hours ahead of UTC",
+            case: "Mumbai, five and a half hours ahead of UTC, which keeps no daylight-saving \
+                   period",
             region: "ap-south-1",
-            hours: 16,
-            minutes: 30,
+            zone: Tz::Asia__Kolkata,
+            in_january: (16, 30),
+            in_july: (16, 30),
         },
         Row {
-            case: "Tokyo, nine hours ahead of UTC",
+            case: "Singapore, eight hours ahead of UTC, which keeps no daylight-saving period",
+            region: "ap-southeast-1",
+            zone: Tz::Asia__Singapore,
+            in_january: (14, 0),
+            in_july: (14, 0),
+        },
+        Row {
+            case: "Tokyo, nine hours ahead of UTC, which keeps no daylight-saving period",
             region: "ap-northeast-1",
-            hours: 13,
-            minutes: 0,
+            zone: Tz::Asia__Tokyo,
+            in_january: (13, 0),
+            in_july: (13, 0),
         },
         Row {
-            case: "Sydney, ten hours ahead of UTC",
+            case: "Sydney, ten hours ahead of UTC and eleven in its daylight-saving period, \
+                   which falls in the other half of the year",
             region: "ap-southeast-2",
-            hours: 12,
-            minutes: 0,
+            zone: Tz::Australia__Sydney,
+            in_january: (11, 0),
+            in_july: (12, 0),
         },
     ]
+}
+
+/// The window `row`'s Region is expected to report for a domain created right now: the one
+/// of the row's two windows that the row's own place is at this half of the year.
+fn expected_now(row: &Row) -> (i64, i64) {
+    let expected = window_start_in(row.zone, ::std::time::SystemTime::now());
+    assert!(
+        expected == row.in_january || expected == row.in_july,
+        "case {:?}: the place {} is in gives {expected:?} right now, which is neither of the \
+         Region's published windows {:?} and {:?}",
+        row.case,
+        row.region,
+        row.in_january,
+        row.in_july
+    );
+    expected
 }
 
 /// The window start a `DomainStatus`'s `OffPeakWindowOptions` reports, as
@@ -167,13 +213,10 @@ async fn an_unspecified_off_peak_window_opens_at_ten_at_night_region_local() {
     let emulator = Emulator::new();
 
     for row in rows() {
-        let Row {
-            case,
-            region,
-            hours,
-            minutes,
-        } = row;
+        let case = row.case;
+        let region = row.region;
         let name = format!("window-{region}");
+        let (hours, minutes) = expected_now(&row);
         let expected = Some((hours, minutes));
 
         let created = created(&emulator, region, &name, json!({})).await;

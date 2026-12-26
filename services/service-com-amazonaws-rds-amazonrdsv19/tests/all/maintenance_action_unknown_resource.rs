@@ -4,13 +4,13 @@
 //! depends on nothing but the value: not on what the store holds, and not on how often it is
 //! asked.
 //!
-//! RULE: a value that addresses no resource of this service at all is refused as a PARAMETER VALUE
+//! RULE: a value that resolves to no resource of this endpoint is answered by whether it
+//! ADDRESSES a resource at all: an Amazon RDS resource ARN naming a resource this endpoint does
+//! not hold is the modelled `ResourceNotFoundFault` (HTTP 404) naming the identifier the ARN
+//! carried, while a value that is no such ARN is refused as a PARAMETER VALUE
 //! — `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by that value, whole — while an ARN of this service naming a
-//! resource this endpoint does not hold is reported as that absent resource (HTTP 404, the modelled
-//! `ResourceNotFoundFault` and `Resource not found: ` followed by the identifier the ARN carries).
-//! Both are answers that create nothing, and the SAME answer whether the account holds no resource
-//! at all
+//! `Invalid resource name: ` followed by that value, whole. Either answer creates nothing, and it
+//! is the SAME answer whether the account holds no resource at all
 //! or several.
 //! (The shapes the rule covers are the sibling suite
 //! `all/maintenance_action_absent_resource.rs`.)
@@ -32,8 +32,8 @@ use crate::db_instances::{
 // The rule's own suite owns the wording and the call; this one reads both from there so the
 // sentence is stated in exactly one place.
 use crate::maintenance_action_absent_resource::{
-    apply, ACCOUNT, INVALID_PARAMETER_VALUE, RESOURCE_NOT_FOUND, RESOURCE_NOT_FOUND_FAULT,
-    UNKNOWN_RESOURCE,
+    apply, ACCOUNT, INVALID_PARAMETER_VALUE, INVALID_RESOURCE_NAME, RESOURCE_NOT_FOUND,
+    RESOURCE_NOT_FOUND_FAULT,
 };
 
 /// The one value every parameter-refusal call below carries: a bare name, which addresses no
@@ -50,7 +50,7 @@ fn absent_instance_arn() -> String {
     format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{ABSENT_INSTANCE}")
 }
 
-/// Assert the one refusal: its status, its code and its whole sentence.
+/// Assert the parameter refusal: its status, its code and its whole sentence.
 async fn expect_unknown(router: &MultiServiceRouter, case: &str, resource: &str) {
     let body = expect_error(
         case,
@@ -61,28 +61,36 @@ async fn expect_unknown(router: &MultiServiceRouter, case: &str, resource: &str)
     let message = text(&body, "Message");
     assert_eq!(
         message,
-        format!("{UNKNOWN_RESOURCE}{resource}"),
+        format!("{INVALID_RESOURCE_NAME}{resource}"),
         "case {case:?}: expected the refusal to echo {resource:?}, got {message:?}"
     );
 }
 
 /// Assert the answer a DB instance ARN of this endpoint that this store does not hold earns: the
-/// absent resource it names, by the identifier the ARN carries and never the value whole.
+/// modelled not-found fault, naming the identifier the ARN carried and never the value whole.
 async fn expect_absent(router: &MultiServiceRouter, case: &str) {
     let arn = absent_instance_arn();
-    let body = expect_error(case, apply(router, &arn).await, 404, RESOURCE_NOT_FOUND_FAULT);
+    let body = expect_error(
+        case,
+        apply(router, &arn).await,
+        404,
+        RESOURCE_NOT_FOUND_FAULT,
+    );
     let message = text(&body, "Message");
     assert_eq!(
         message,
         format!("{RESOURCE_NOT_FOUND}{ABSENT_INSTANCE}"),
-        "case {case:?}: expected the absent resource {ABSENT_INSTANCE:?} to be named, got \
-         {message:?}"
+        "case {case:?}: expected the fault to name {ABSENT_INSTANCE:?}, got {message:?}"
     );
     assert_ne!(
         message,
-        format!("{UNKNOWN_RESOURCE}{arn}"),
-        "case {case:?}: expected the absent-resource sentence and not the parameter one, got \
-         {message:?}"
+        format!("{RESOURCE_NOT_FOUND}{arn}"),
+        "case {case:?}: expected the identifier and not the whole value, got {message:?}"
+    );
+    assert!(
+        !body.contains(INVALID_PARAMETER_VALUE),
+        "case {case:?}: expected the modelled not-found fault and not a parameter refusal, got \
+         {body}"
     );
 }
 

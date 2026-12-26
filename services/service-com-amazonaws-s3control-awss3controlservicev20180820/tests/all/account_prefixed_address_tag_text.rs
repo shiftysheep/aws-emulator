@@ -309,7 +309,12 @@ async fn list_tags(case: &str, port: u16, authority: &str, bucket: &str) -> Answ
 /// `PUT /<bucket>` — Amazon S3's own `CreateBucket`, naming the Region in the create's
 /// `LocationConstraint`, sent to the BARE authority: an Amazon S3 client applies no host
 /// prefix, so the bucket the tagging calls address is created the way a client creates it.
-async fn create_bucket(case: &str, port: u16, bare: &str, bucket: &str) {
+///
+/// `pub(crate)` for the reason [`over_the_socket`] is: the sibling suite that drives the access
+/// point surface at the same kind of address needs the bucket an access point fronts to exist,
+/// and creates it through this one call rather than a second copy of it
+/// ([`crate::account_prefixed_address_resource_members`]).
+pub(crate) async fn create_bucket(case: &str, port: u16, bare: &str, bucket: &str) {
     let answered = over_the_socket(
         case,
         port,

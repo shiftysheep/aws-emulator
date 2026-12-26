@@ -21,9 +21,9 @@
 //!
 //! The rows differ along what the rule generalises over: which factor the
 //! preference names, why this pool and user cannot present it (the pool's policy
-//! omits it, the pool lists it but holds no delivery path for it, or the user is
-//! not set up for it), which factors are left, and — the controls — a preference
-//! the pool does admit and a value the catalog does not hold at all.
+//! omits it, or the user is not set up for it), which factors are left, and — the
+//! controls — a preference the pool does admit and a value the catalog does not
+//! hold at all.
 
 use serde_json::{json, Map, Value};
 
@@ -43,6 +43,11 @@ const EMAIL_ADDRESS: &str = "ada@example.com";
 /// that handshake presents it: the hexadecimal `SRP_A` the `PASSWORD_SRP` factor
 /// is asked for.
 const SRP_A: &str = "9b1dc5f1d3b2b0a7e4cd3f6f7a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+
+/// The IAM role a pool publishes its text messages as
+/// (`SmsConfigurationType.SnsCallerArn`), which a pool allowing the text-message
+/// one-time password as a first factor has to name.
+const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
 
 /// The sentence a selection outside the offered set earns, on the response that
 /// SELECTS it.
@@ -65,15 +70,17 @@ struct Fixture {
 
 /// Build [`Fixture`] in a pool named `name`.
 async fn fixture(emulator: &Emulator, name: &str, factors: &[&str]) -> Fixture {
-    let user_pool_id = pool(
-        emulator,
-        name,
-        json!({
-            "UserPoolTier": "ESSENTIALS",
-            "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": factors } },
-        }),
-    )
-    .await;
+    let mut configuration = json!({
+        "UserPoolTier": "ESSENTIALS",
+        "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": factors } },
+    });
+    // A pool may allow the text-message one-time password as a first factor only
+    // where it names the Amazon SNS caller that would send the code, so a pool
+    // listing that factor is created with one.
+    if factors.contains(&"SMS_OTP") {
+        configuration["SmsConfiguration"] = json!({ "SnsCallerArn": SNS_CALLER_ARN });
+    }
+    let user_pool_id = pool(emulator, name, configuration).await;
     let client_id = app_client(
         emulator,
         &user_pool_id,
@@ -195,7 +202,8 @@ const ROWS: &[Row] = &[
         answers: Answer::Choice(&["PASSWORD_SRP", "PASSWORD"]),
     },
     Row {
-        case: "the SMS one-time password the pool admits with no caller to send it",
+        case: "the SMS one-time password the pool admits, which this user holds no verified \
+               number for",
         factors: &["PASSWORD", "SMS_OTP"],
         preferred: "SMS_OTP",
         answers: Answer::Choice(&["PASSWORD_SRP", "PASSWORD"]),

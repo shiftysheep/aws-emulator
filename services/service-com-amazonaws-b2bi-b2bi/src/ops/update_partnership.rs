@@ -268,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         partnership.modified_at = Some(crate::state::now());
 
-        Ok(UpdatePartnershipOutput {
+        let answered = UpdatePartnershipOutput {
             profile_id: partnership.profile_id.clone(),
             partnership_id: partnership.partnership_id.clone(),
             partnership_arn: partnership.partnership_arn.clone(),
@@ -280,6 +280,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             trading_partner_id: Some(partnership.trading_partner_id.clone()),
             created_at: partnership.created_at,
             modified_at: partnership.modified_at,
-        })
+        };
+        drop(state);
+        // A capability this call bound, or acknowledgment options it changed, is watched
+        // from here on, the same way the create that minted the partnership starts watching
+        // ([`crate::ops::start_transformer_job::ingestion`]).
+        crate::ops::start_transformer_job::ingestion::watch(&self.engine, ctx);
+        Ok(answered)
     }
 }

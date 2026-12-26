@@ -135,9 +135,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let now = ::std::time::SystemTime::now();
-        // The address a client of this emulator can reach the cluster's master node at,
-        // read before the store is taken because it is a fact of the request.
-        let master_host = crate::state::served_master_host(ctx);
+        // The host this emulator answers on for this request, which is the address a client
+        // can reach the master node of a cluster on a public subnet at, read before the store
+        // is taken because it is a fact of the request.
+        let served_host = crate::state::served_master_host(ctx);
 
         // The SHAPE of the cluster id is settled BEFORE any cluster is resolved: a value
         // carrying characters no cluster id is drawn from names no cluster the service
@@ -262,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DescribeClusterOutput {
                 cluster: Some(cluster.to_cluster(&crate::state::ClusterRead {
                     now,
-                    master_host: master_host.as_deref(),
+                    served_host: served_host.as_deref(),
                 })),
             }
         };

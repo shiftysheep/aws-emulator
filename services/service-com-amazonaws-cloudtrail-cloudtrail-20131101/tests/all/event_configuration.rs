@@ -107,9 +107,10 @@ async fn create_trail(emulator: &Emulator, region: &str, name: &str) {
 }
 
 /// Create `name` in `region` over the wire, as a client does, saying whether it applies
-/// to all Regions — which is what decides whether a call made in ANOTHER Region
-/// addresses it at all (a multi-Region trail has a shadow copy there; a single-Region
-/// trail is no part of that Region's CloudTrail).
+/// to all Regions — which is what decides whether a call made in ANOTHER Region can READ
+/// it (a multi-Region trail has a shadow copy there; a single-Region trail is no part of
+/// that Region's CloudTrail), where a WRITE is resolved across the account either way and
+/// refused with the trail's home Region.
 async fn create_trail_of_scope(
     emulator: &Emulator,
     region: &str,
@@ -485,9 +486,9 @@ async fn a_configuration_call_that_breaks_a_rule_is_refused_and_writes_nothing()
     let emulator = Emulator::new();
     seed_stores(&emulator);
     create_trail(&emulator, HOME_REGION, "aggregating-trail").await;
-    // A multi-Region trail homed elsewhere, so a call made here addresses its shadow
-    // copy and the home-Region rule is what refuses the write; a single-Region trail
-    // homed elsewhere is not addressable from here at all.
+    // A trail homed elsewhere, so the home-Region rule is what refuses the write —
+    // whether or not the trail applies to more than its own Region, since this write is
+    // resolved against the whole account and runs in the trail's home Region only.
     create_trail_of_scope(&emulator, OTHER_REGION, "trail-elsewhere", true).await;
     create_trail(&emulator, OTHER_REGION, "single-region-elsewhere").await;
     let before = registries(&emulator);
@@ -651,8 +652,8 @@ async fn a_configuration_call_that_breaks_a_rule_is_refused_and_writes_nothing()
                 "TrailName": "single-region-elsewhere",
                 "AggregationConfigurations": aggregations,
             }),
-            NOT_FOUND_STATUS,
-            "TrailNotFoundException",
+            400,
+            "InvalidHomeRegionException",
         ),
         (
             "a trail name in IP-address format",

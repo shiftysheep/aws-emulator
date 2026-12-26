@@ -56,9 +56,9 @@
 //! declare it: a request stating a value the member cannot carry — outside its `@length` 1..64
 //! or its `@pattern` — is refused here by the member's OWN constraints, in the constraint
 //! envelope every other bad value is stated in, while a request stating the member NOT AT ALL
-//! leaves out a member the input shape does not require and is delegated to the handler that
-//! takes it, where the token a request does state decides replay
-//! ([`super::idempotency_token`], `crate::state::idempotency_token_of`).
+//! leaves out a member the MODEL does not require and is delegated to the handler that takes it,
+//! which is where this service's own requirement of that member is answered
+//! ([`super::idempotency_token`], [`super::stated_client_token`]).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -141,13 +141,17 @@ fn refusal_message(violations: Vec<Violation>) -> Option<String> {
 /// walk collects under (`MAX_VIOLATIONS`), so the clause count of one message stays a
 /// constant of this tree rather than something a request chooses by breaking both classes at
 /// once.
-fn stated<Op: Operation>(walked: Vec<Violation>, unapplied: Vec<Violation>) -> Vec<Violation> {
+fn stated(
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    walked: Vec<Violation>,
+    unapplied: Vec<Violation>,
+) -> Vec<Violation> {
     if unapplied.is_empty() {
         return walked;
     }
     let mut violations = walked;
     violations.extend(unapplied);
-    let mut violations = unapplied_patterns::in_member_order(Op::INPUT_SCHEMA, violations);
+    let mut violations = unapplied_patterns::in_member_order(input_schema, violations);
     violations.truncate(MAX_VIOLATIONS);
     violations
 }
@@ -243,21 +247,85 @@ impl<Op: Operation> ModelledInputRefusal<Op> {
         // union" is not a question the schema can answer. A request with two violations, or
         // with one that is not an absence, is answered without the walk.
         if !worth_walking(&violations) {
-            return refusal_message(stated::<Op>(violations, unapplied)).map(invalid_input);
+            return refused_as(Op::INPUT_SCHEMA, violations, unapplied, None);
         }
         let unstated = unstated_members::<Op>(protocol, req).await;
-        let violations = stated::<Op>(
+        refused_as(
+            Op::INPUT_SCHEMA,
             stating_every_absence(violations, &unstated.omitted),
             unapplied,
-        );
-        if !violations.is_empty() {
-            return refusal_message(violations).map(invalid_input);
+            unstated.unions.first().map(String::as_str),
+        )
+    }
+}
+
+/// The refusal one request's violations state, or `None` for a request the model accepts.
+///
+/// It names no operation TYPE — the input shape arrives as its `Schema` and the union a request
+/// set other than once as its member name — so ONE copy of this deciding serves every operation
+/// of this service instead of one copy per operation, which is what keeps the code this crate
+/// adds to a binary linking every service of the workspace a count of its rules rather than of
+/// its operations.
+fn refused_as(
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    walked: Vec<Violation>,
+    unapplied: Vec<Violation>,
+    unstated_union: Option<&str>,
+) -> Option<InvalidInputException> {
+    let violations = stated(input_schema, walked, unapplied);
+    if !violations.is_empty() {
+        return refusal_message(violations).map(invalid_input);
+    }
+    // Nothing of the model's constraints is broken; a union member set other than exactly once
+    // is the one thing left that no violation can carry.
+    unstated_union.map(|member| invalid_input(one_variant_required(member)))
+}
+
+/// How a request this door judged is answered: the refusal serialized in the modelled shape, or
+/// the request delegated to the generated operation of `name`.
+///
+/// It names no operation TYPE — the operation arrives as its routing key and the refusal as a
+/// built shape — so ONE copy of this answering serves every operation of this service. The
+/// delegation awaits the generated operation through its own erased future, which is what lets
+/// this body be free of the operation's type.
+async fn answered(
+    svc: &dyn Service,
+    req: &WireRequest,
+    ctx: &OperationContext<'_>,
+    name: &'static str,
+    protocol: &dyn ServerHttpProtocol,
+    refusal: Option<InvalidInputException>,
+) -> RtResponse {
+    if let Some(exception) = refusal {
+        // Serialized through the service's own protocol, exactly as a handler-returned
+        // `InvalidInputException` is: the same body member name (`Message`), the same
+        // `__type`, and the status the model declares for it.
+        match protocol.serialize_error(
+            &exception,
+            &SCHEMA_INVALID_INPUT_EXCEPTION,
+            INVALID_INPUT_EXCEPTION,
+            INVALID_INPUT_STATUS,
+        ) {
+            Ok(response) => return response,
+            // A modelled error that will not serialize leaves the request to the framework,
+            // which refuses it in the synthetic envelope — the very divergence this wrapper
+            // removes, so it is logged rather than passed over silently.
+            Err(error) => tracing::warn!(
+                operation = name,
+                %error,
+                "the modelled InvalidInputException would not serialize; this refusal falls \
+                 back to the framework's envelope"
+            ),
         }
-        if let Some(member) = unstated.unions.first() {
-            return Some(invalid_input(one_variant_required(member)));
-        }
-        // Nothing of the model's is broken.
-        None
+    }
+    // Nothing to state: the request is served by the generated operation, which runs the whole
+    // framework sequence (deserialize, validate, handle, serialize) over the same bytes.
+    match svc.definition().routing_table().get(name) {
+        Some(operation) => operation.run(svc, req, ctx).await,
+        // Unreachable in practice: a wrapper is only reachable under the key the generated
+        // table registered. Answer the framework's own no-such-operation response rather than
+        // inventing one.
+        None => svc.definition().routing_error_response(req),
     }
 }
 
@@ -270,40 +338,8 @@ impl<Op: Operation> ErasedOperation for ModelledInputRefusal<Op> {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let protocol = svc.definition().wire_protocol(req).protocol();
-            if let Some(exception) = self.modelled_refusal(protocol, req).await {
-                // Serialized through the service's own protocol, exactly as a
-                // handler-returned `InvalidInputException` is: the same body member
-                // name (`Message`), the same `__type`, and the status the model
-                // declares for it.
-                match protocol.serialize_error(
-                    &exception,
-                    &SCHEMA_INVALID_INPUT_EXCEPTION,
-                    INVALID_INPUT_EXCEPTION,
-                    INVALID_INPUT_STATUS,
-                ) {
-                    Ok(response) => return response,
-                    // A modelled error that will not serialize leaves the request to
-                    // the framework, which refuses it in the synthetic envelope — the
-                    // very divergence this wrapper removes, so it is logged rather than
-                    // passed over silently.
-                    Err(error) => tracing::warn!(
-                        operation = Op::NAME,
-                        %error,
-                        "the modelled InvalidInputException would not serialize; this \
-                         refusal falls back to the framework's envelope"
-                    ),
-                }
-            }
-            // Nothing to state: the request is served by the generated operation, which
-            // runs the whole framework sequence (deserialize, validate, handle,
-            // serialize) over the same bytes.
-            match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key
-                // the generated table registered. Answer the framework's own
-                // no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
+            let refusal = self.modelled_refusal(protocol, req).await;
+            answered(svc, req, ctx, Op::NAME, protocol, refusal).await
         })
     }
 
@@ -358,8 +394,9 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
     }
     // Every operation the model declares, each served through the same front door, which states
     // that operation's modelled rules and nothing besides them — so a request omitting a member
-    // the input shape leaves optional is delegated to the handler (the idempotency token among
-    // them, [`super::idempotency_token`]).
+    // the input shape leaves optional is delegated to the handler, the idempotency token among
+    // them, whose own requirement of that member the handler answers
+    // ([`super::idempotency_token`]).
     register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,

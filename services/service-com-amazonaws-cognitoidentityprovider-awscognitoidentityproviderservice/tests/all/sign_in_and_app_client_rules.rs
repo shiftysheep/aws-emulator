@@ -20,9 +20,9 @@
 //!   secret is refused at the `SOFTWARE_TOKEN_MFA` challenge while the previously
 //!   verified secret stays in force;
 //! * **a first authentication factor whose challenge DELIVERS a message needs a
-//!   delivery path for it**: a pool that names no `SmsConfiguration` — "the user
-//!   pool configuration for delivery of SMS messages" (this service's model) —
-//!   cannot present `SMS_OTP`, so the factor is neither offered in
+//!   delivery path for it**: a pool whose `SmsConfiguration` names no caller —
+//!   "the user pool configuration for delivery of SMS messages" (this service's
+//!   model) — cannot present `SMS_OTP`, so the factor is neither offered in
 //!   `AvailableChallenges` nor accepted as a selection, however the pool's
 //!   `SignInPolicy` lists it;
 //! * **an outstanding choice-based sign-in needs the app client to STILL enable
@@ -386,9 +386,10 @@ fn sign_in_body(client_id: &str, username: &str) -> Value {
 // A delivered first factor needs a delivery path
 // ---------------------------------------------------------------------------
 
-/// RULE: `SMS_OTP` is presented by SENDING a code, so a pool with no SMS delivery
-/// path neither offers it among the available challenges nor accepts it as a
-/// selection — and configuring one puts the factor back on offer.
+/// RULE: `SMS_OTP` is presented by SENDING a code, so a pool whose SMS
+/// configuration names no caller neither offers it among the available challenges
+/// nor accepts it as a selection — and a pool that does name one puts the factor
+/// on offer.
 #[tokio::test]
 async fn sms_otp_is_a_first_factor_only_where_the_pool_can_deliver_it() {
     let emulator = emulator();
@@ -400,6 +401,9 @@ async fn sms_otp_is_a_first_factor_only_where_the_pool_can_deliver_it() {
             "Policies": {
                 "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "SMS_OTP"] },
             },
+            // A pool WRITE may not leave the text-message factor allowed with no
+            // caller to send its codes through, so the pool is created with one.
+            "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN },
         }),
     )
     .await;
@@ -435,23 +439,25 @@ async fn sms_otp_is_a_first_factor_only_where_the_pool_can_deliver_it() {
     )
     .await;
 
-    // The rows differ along the SMS delivery path the pool holds: none at all, and
-    // the Amazon SNS caller `SmsConfiguration` names.
+    // The rows differ along the SMS delivery path the pool holds: the Amazon SNS
+    // caller its `SmsConfiguration` names, and a configuration naming none —
+    // written through `SetUserPoolMfaConfig`, which is where the pool's SMS
+    // settings are settable beside its MFA ones.
     for (case, sms_configuration, offered) in [
-        ("a pool with no SMS configuration", None, false),
+        ("a pool whose SMS configuration names a caller", None, true),
         (
-            "the same pool once an SNS caller is configured",
-            Some(json!({ "SnsCallerArn": SNS_CALLER_ARN })),
-            true,
+            "the same pool once its SMS configuration names none",
+            Some(json!({ "ExternalId": "tenant" })),
+            false,
         ),
     ] {
         if let Some(sms_configuration) = sms_configuration {
             ok(
                 &emulator,
-                "UpdateUserPool",
+                "SetUserPoolMfaConfig",
                 &json!({
                     "UserPoolId": &user_pool_id,
-                    "SmsConfiguration": sms_configuration,
+                    "SmsMfaConfiguration": { "SmsConfiguration": sms_configuration },
                 }),
             )
             .await;

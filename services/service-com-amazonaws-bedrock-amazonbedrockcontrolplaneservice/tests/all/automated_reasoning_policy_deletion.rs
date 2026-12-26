@@ -26,8 +26,8 @@
 //!    active resources. When false, Amazon Bedrock validates if all artifacts have been
 //!    deleted (e.g. policy version, test case, test result) for a policy before deletion",
 //!    so a delete that did not force it is `ValidationException` for each kind of artifact
-//!    the policy can hold — in the one sentence Amazon Bedrock words that validation with,
-//!    naming the kind in the way — leaves everything readable, and the forced delete takes
+//!    the policy can hold — in the sentence Amazon Bedrock words that validation with for THAT
+//!    kind — leaves everything readable, and the forced delete takes
 //!    the policy and that artifact with it.
 //! 4. **An ARN naming no revision this account ever held is refused**: `404
 //!    ResourceNotFoundException` over well-formed ARNs whose policy id, whose region or whose
@@ -36,7 +36,9 @@
 //! 5. **A policy a guardrail checks against is in use by it**: the case
 //!    `ResourceInUseException` itself documents, over the policy's unversioned and versioned
 //!    ARNs and over a reference held by the guardrail's draft and by a published version of
-//!    it; the policy becomes deletable once nothing references it.
+//!    it; the policy becomes deletable once nothing references it — and a FORCED delete takes
+//!    it while the reference stands, since `force` deletes the policy "and all its artifacts
+//!    without validation" and this check is one of those validations.
 //!
 //! Every expectation is derived from the model, cited per rule
 //! (`smithy_query(query="operation",operation="DeleteAutomatedReasoningPolicy")`:
@@ -510,20 +512,33 @@ async fn seed_test_case(emu: &Emulator, case: &str, policy_arn: &str) -> String 
 async fn an_unforced_delete_is_refused_while_the_policy_holds_an_artifact() {
     // One row per kind of artifact a policy can hold — the kinds `force` names (a policy
     // version, a test, a test result) and the build workflow a result is produced by — each
-    // with the artifact kind the refusal must name. A test result only exists under a build
-    // workflow, so the policy of that row holds a workflow too and the refusal names the
-    // workflow: the kind a caller must delete FIRST, because deleting it takes the results it
-    // produced with it.
+    // with the SENTENCE the refusal must carry for it, which Amazon Bedrock words per kind: a
+    // policy still holding versions is refused with a sentence of its own. A test result only
+    // exists under a build workflow, so the policy of that row holds a workflow too and the
+    // refusal names the workflow: the kind a caller must delete FIRST, because deleting it
+    // takes the results it produced with it.
     let rows = [
-        ("policy versions", "policy version"),
-        ("test cases", "test case"),
-        ("build workflows", "build workflow"),
-        ("test results", "build workflow"),
+        (
+            "policy versions",
+            "Cannot delete policy with existing versions.",
+        ),
+        (
+            "test cases",
+            "There are test cases that have not been deleted.",
+        ),
+        (
+            "build workflows",
+            "There are build workflow that have not been deleted.",
+        ),
+        (
+            "test results",
+            "There are build workflow that have not been deleted.",
+        ),
     ];
 
     let emu = emulator();
 
-    for (index, (kind, expected_noun)) in rows.iter().enumerate() {
+    for (index, (kind, expected_sentence)) in rows.iter().enumerate() {
         let case = *kind;
         let (policy_arn, hash) =
             policy(&emu, case, json!({ "name": format!("artifact policy {index}") })).await;
@@ -584,10 +599,9 @@ async fn an_unforced_delete_is_refused_while_the_policy_holds_an_artifact() {
             );
             let message = message_of(&spelled, &refused);
             assert_eq!(
-                message,
-                format!("There are {expected_noun} that have not been deleted."),
-                "case {spelled:?}: the refusal must be the service's sentence naming the \
-                 artifact kind in the way, got {message:?}"
+                &message, expected_sentence,
+                "case {spelled:?}: the refusal must be the service's sentence for the artifact \
+                 kind in the way, got {message:?}"
             );
             let read = get_policy(&emu, &policy_arn).await;
             assert_eq!(
@@ -852,26 +866,21 @@ async fn a_policy_a_guardrail_checks_against_is_in_use() {
         let addressed = revision(row.deleted);
 
         if row.in_use {
-            // Forcing the delete does not override another resource's use of the policy:
-            // `force` governs the policy's OWN artifacts.
-            for force in [Force::Omitted, Force::True] {
-                let spelled = format!("{case}, force {force:?}");
-                let refused = delete_policy(&emu, &addressed, force).await;
-                assert_eq!(
-                    (refused.status, refused.error.as_deref()),
-                    (400, Some("ResourceInUseException")),
-                    "case {spelled:?}: a revision a guardrail checks against must be refused, \
-                     got {} {:?}",
-                    refused.status,
-                    refused.body
-                );
-                let message = message_of(&spelled, &refused);
-                assert!(
-                    message.contains(&guardrail),
-                    "case {spelled:?}: the refusal must name the guardrail using it, got \
-                     {message:?}"
-                );
-            }
+            // Unforced, another resource's use of the revision is in the way.
+            let refused = delete_policy(&emu, &addressed, Force::Omitted).await;
+            assert_eq!(
+                (refused.status, refused.error.as_deref()),
+                (400, Some("ResourceInUseException")),
+                "case {case:?}: a revision a guardrail checks against must be refused, got {} \
+                 {:?}",
+                refused.status,
+                refused.body
+            );
+            let message = message_of(case, &refused);
+            assert!(
+                message.contains(&guardrail),
+                "case {case:?}: the refusal must name the guardrail using it, got {message:?}"
+            );
             let read = get_policy(&emu, &addressed).await;
             assert_eq!(
                 read.status, 200,
@@ -879,14 +888,16 @@ async fn a_policy_a_guardrail_checks_against_is_in_use() {
                 read.status, read.body
             );
 
-            // Once nothing references it, the same delete goes through.
+            // FORCED, the same delete goes through while the guardrail still names the
+            // revision: `force` deletes the policy "and all its artifacts without
+            // validation", and the in-use check is one of those validations.
+            assert_accepted(case, &delete_policy(&emu, &addressed, Force::True).await);
             let dropped = emu.delete(&guardrail, None).await;
             assert_eq!(
                 dropped.status, 202,
                 "case {case:?}: DeleteGuardrail must answer 202, got {} {:?}",
                 dropped.status, dropped.body
             );
-            assert_accepted(case, &delete_policy(&emu, &addressed, Force::True).await);
         } else {
             // The guardrail checks against the draft and this delete takes a version, which
             // nothing names: it goes through while the guardrail stands.
@@ -953,13 +964,20 @@ async fn a_policy_a_published_guardrail_version_checks_against_is_in_use() {
         updated.status, updated.body
     );
 
-    let refused = delete_policy(&emu, &checked, Force::True).await;
+    let refused = delete_policy(&emu, &checked, Force::Omitted).await;
     assert_eq!(
         (refused.status, refused.error.as_deref()),
         (400, Some("ResourceInUseException")),
-        "case \"a published version checks against it\": the delete must be refused, got {} {:?}",
+        "case \"a published version checks against it\": the unforced delete must be refused, \
+         got {} {:?}",
         refused.status,
         refused.body
+    );
+
+    // Forced, it goes through while that published version still names it.
+    assert_accepted(
+        "a published version checks against it, forced",
+        &delete_policy(&emu, &checked, Force::True).await,
     );
 
     // Dropping the guardrail drops the version that froze the reference with it.
@@ -968,9 +986,5 @@ async fn a_policy_a_published_guardrail_version_checks_against_is_in_use() {
         dropped.status, 202,
         "case \"the guardrail\": DeleteGuardrail must answer 202, got {} {:?}",
         dropped.status, dropped.body
-    );
-    assert_accepted(
-        "nothing references it any more",
-        &delete_policy(&emu, &checked, Force::Omitted).await,
     );
 }

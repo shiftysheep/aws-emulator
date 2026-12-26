@@ -280,13 +280,14 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             // The envelope that service states every refusal about a value an input member
             // carried in.
             opens_with: "1 validation error detected: ",
-            // The frame the rest of that sentence is fixed by: the member the constraint is
-            // declared on, the map-value wrapper and both ends of the bound the write-request
-            // list is held to (`smithy_query(query="shape",
+            // The frame the rest of that sentence is fixed by: the MAP member the bound belongs
+            // to — the lowerCamel path the request validator builds for it — and the value
+            // shape's whole declared requirement set, maximum end first
+            // (`smithy_query(query="shape",
             // shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives its value
-            // `WriteRequests`, `@length` 1..25). Only the map the refusal quotes between the
-            // two is taken from the request.
-            carries: "at 'requestItems' failed to satisfy constraint: Map value must satisfy \
+            // `WriteRequests`, `@length` 1..25). The map the call submitted is echoed ahead of
+            // it, which is the one part taken from the request.
+            carries: "' at 'requestItems' failed to satisfy constraint: Map value must satisfy \
                       constraint: [Member must have length less than or equal to 25, Member \
                       must have length greater than or equal to 1]",
             unchanged: (0..BATCH_SIZE)

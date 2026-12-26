@@ -6,8 +6,9 @@
 //!
 //! One concern, in one file, because every mint that can be MFA-gated decides it the same
 //! way: `GetSessionToken` and `AssumeRole` both read the caller's device out of the IAM store
-//! of the same engine ([`held_mfa_device`]) and both ask [`mfa_challenge_failure`] whether the
-//! challenge the request presents is satisfied.
+//! of the same engine ([`held_mfa_device`]), both ask [`mfa_challenge_failure`] whether the
+//! challenge the request presents is satisfied, and both SPEND the code it presented
+//! ([`spend_presented_pass_code`]), because a one-time pass code authenticates once.
 
 use super::*;
 
@@ -203,4 +204,121 @@ pub fn mfa_challenge_failure(
         // satisfied exactly when the device emits the one presented.
         Some(device) => (!device.answers(token_code, now)).then_some(MfaChallengeFailure::InvalidPassCode),
     }
+}
+
+/// The one-time pass codes the devices of this account have already been presented with, so
+/// none of them authenticates a second request.
+///
+/// A one-time pass code is single-use: it is "a one-time password" (RFC 6238, which the
+/// virtual device's codes are computed by), and the device that emitted it emits it once, so a
+/// code a mint has already validated authenticates nothing afterwards. Nothing about the
+/// DEVICE records that — a TOTP code is a function of the seed and the clock, so the same code
+/// verifies for as long as its time step is inside the drift the verification looks over —
+/// which is why the account keeps the codes it has accepted and refuses a second presentation
+/// of one.
+///
+/// Bounded twice over: a record is forgotten once no verification could still accept the code
+/// it names ([`PASS_CODE_REPLAY_WINDOW`]), and the store holds at most
+/// [`MAX_SPENT_PASS_CODES`] records, the oldest giving way first — so a caller cannot grow it
+/// by presenting codes.
+#[derive(Debug, Default)]
+pub struct SpentPassCodes {
+    /// One entry per `(serial number, pass code)` a mint of this service has validated, and
+    /// the instant it was validated at.
+    spent: ::std::collections::HashMap<(String, String), SystemTime>,
+}
+
+/// How long a validated pass code is remembered for: a code authenticates only while the time
+/// step it was emitted in is inside the drift a verification looks over, so a record older than
+/// that window names a code nothing would accept anyway.
+///
+/// Five minutes is wider than that window by enough that no drift allowance a device is given
+/// outlives the record of its code; it is this store's own bound and no duration AWS documents.
+const PASS_CODE_REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// The most validated pass codes this account remembers at once. A device emits one code per
+/// time step, so the window above covers a handful per device: the cap is what keeps the store
+/// bounded however many devices the account holds.
+const MAX_SPENT_PASS_CODES: usize = 1_024;
+
+impl SpentPassCodes {
+    /// Spend the pass code `token_code` of the device `serial_number`: `true` when this
+    /// presentation is the FIRST of that code, and `false` when a mint has already validated
+    /// it — the replay a single-use code must not authenticate.
+    ///
+    /// Records the code, which is the point: the spending is what makes the next presentation
+    /// of it fail.
+    pub fn spend(&mut self, serial_number: &str, token_code: &str, now: SystemTime) -> bool {
+        self.forget_stale(now);
+        let key = (serial_number.to_string(), token_code.to_string());
+        if self.spent.contains_key(&key) {
+            return false;
+        }
+        self.make_room();
+        self.spent.insert(key, now);
+        true
+    }
+
+    /// Whether `token_code` of `serial_number` is one a mint already validated \u2014 a READ, for a
+    /// caller that only needs the answer.
+    #[must_use]
+    pub fn is_spent(&self, serial_number: &str, token_code: &str) -> bool {
+        self.spent
+            .contains_key(&(serial_number.to_string(), token_code.to_string()))
+    }
+
+    /// Forget every record whose code no verification could still accept: an expiry the clock
+    /// has already made due, materialised here.
+    fn forget_stale(&mut self, now: SystemTime) {
+        self.spent
+            .retain(|_, spent_at| now < *spent_at + PASS_CODE_REPLAY_WINDOW);
+    }
+
+    /// Make room for one more record once the cap is reached, oldest first.
+    fn make_room(&mut self) {
+        while self.spent.len() >= MAX_SPENT_PASS_CODES {
+            let oldest = self
+                .spent
+                .iter()
+                .min_by_key(|(_, spent_at)| **spent_at)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    self.spent.remove(&key);
+                }
+                None => return,
+            }
+        }
+    }
+}
+
+/// Spend the pass code a satisfied MFA challenge presented, and answer the refusal a REPLAY of
+/// one earns.
+///
+/// Asked by every mint that has just had an MFA challenge satisfied
+/// ([`mfa_challenge_failure`] answering `None` for a request that presented one): the code is
+/// marked spent against the device the request named, and a code the account has already
+/// accepted is refused — a one-time pass code authenticates once, so a captured code must not
+/// mint a second credential.
+///
+/// The refusal is the sentence AWS words a pass code it will not accept with
+/// ([`MfaChallengeFailure::InvalidPassCode`]): a code the device has already spent is not one
+/// it emits for this request either, and STS does not disclose which of the two a presented
+/// code was.
+///
+/// `None` for a request that presents no challenge at all, and for the first presentation of a
+/// code — the mint goes on in both cases.
+pub fn spend_presented_pass_code(
+    state: &mut StsState,
+    serial_number: Option<&str>,
+    token_code: Option<&str>,
+    now: SystemTime,
+) -> Option<MfaChallengeFailure> {
+    let (Some(serial_number), Some(token_code)) = (serial_number, token_code) else {
+        return None;
+    };
+    (!state
+        .spent_pass_codes
+        .spend(serial_number, token_code, now))
+    .then_some(MfaChallengeFailure::InvalidPassCode)
 }

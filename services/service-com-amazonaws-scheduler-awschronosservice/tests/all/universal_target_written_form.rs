@@ -20,7 +20,7 @@
 //! * `Target.Input` IS that call's request — "the text, or well-formed JSON, passed to
 //!   the target […] the input must be a well-formed JSON" (`Target$Input`) — so text that
 //!   is no JSON document could never be handed over as one, and such a write is refused
-//!   too, in the sentence this service states a payload that is no document in.
+//!   too, in the fixed sentence this service states an invalid request document in.
 //!
 //! Both are asserted on BOTH operations that write a schedule (`CreateSchedule` and
 //! `UpdateSchedule`), because both carry `Target`: an update may not move a stored
@@ -286,16 +286,102 @@ async fn a_universal_targets_input_states_a_json_document() {
         .collect();
     assert_target_form_rule(rows, "utjson").await;
 
-    // A payload that states no document is refused in the sentence this service states a
-    // payload that is no document in: its own statement about the target's input, and the
-    // position in the submitted text at which the reading stopped. The document itself is not
-    // echoed into the clause.
+}
+
+/// The fixed sentence a universal target's unparseable REQUEST DOCUMENT is refused in,
+/// and the templated payload rule it is NOT: a universal target's `Input` is the named
+/// operation's own request, so a payload that is no document is refused in the sentence
+/// this service states an invalid request document in — all fixed text, carrying no
+/// position in, and no fragment of, the submitted payload — while a TEMPLATED target
+/// whose API is handed its payload as a document keeps the parser's own location clause.
+///
+/// The rows span the forms text stops being a document in and the pairs the ARN may
+/// name, on BOTH operations that write a schedule.
+#[tokio::test]
+async fn a_universal_targets_unparseable_request_document_states_the_fixed_sentence() {
+    /// What this service states for a universal target's request document that is no
+    /// document: entirely fixed text.
+    const INVALID_REQUEST_JSON: &str =
+        "Invalid RequestJson provided. Reason The request json provided is invalid.";
+
+    // (case, the Input)
+    let payloads: [(&str, &str); 5] = [
+        (
+            // The recorded form: the request document cut before its final brace.
+            "a request document cut before its closing brace",
+            r#"{"QueueUrl":"https://sqs.eu-west-2.amazonaws.com/000000000000/orders","MessageBody":"hi""#,
+        ),
+        ("text that is no document at all", "send it please"),
+        (
+            "a document whose second line states no value",
+            "{\n  \"QueueUrl\": oops\n}",
+        ),
+        ("a document written with single quotes", "{'MessageBody':'hi'}"),
+        ("a second document after the first", "{} {}"),
+    ];
+    // The pairs the rows are driven against: the ARN names the call, and the sentence is
+    // the same for whichever call it names.
+    let pairs: [&str; 3] = [
+        BASELINE_ARN,
+        "arn:aws:scheduler:::aws-sdk:sns:publish",
+        "arn:aws:scheduler:::aws-sdk:mq:createTags",
+    ];
+
     let router = scheduler_router();
+    let seeded = seeded_schedule(&router, "utrequestjson").await;
+    for (index, arn) in pairs.iter().enumerate() {
+        for (payload_index, (payload_case, payload)) in payloads.iter().enumerate() {
+            let case = format!("{arn} handed {payload_case}");
+            let name = format!("utrequestjson-{index}-{payload_index}");
+            let body = schedule_body(target(arn, payload));
+            let (status, answer) = call(
+                &router,
+                "POST",
+                &format!("/schedules/{name}"),
+                Some(body.clone()),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&answer).as_str(), error_message(&answer).as_str()),
+                (400, "ValidationException", INVALID_REQUEST_JSON),
+                "case {case:?}: expected the fixed request-document sentence from \
+                 CreateSchedule, got {status} {answer}"
+            );
+            let (read_status, read) =
+                call(&router, "GET", &format!("/schedules/{name}"), None).await;
+            assert_eq!(
+                (read_status, error_code(&read).as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}: a refused create writes nothing, got {read_status} {read}"
+            );
+
+            let (status, answer) = call(
+                &router,
+                "PUT",
+                &format!("/schedules/{seeded}"),
+                Some(body),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&answer).as_str(), error_message(&answer).as_str()),
+                (400, "ValidationException", INVALID_REQUEST_JSON),
+                "case {case:?}: expected the same sentence from UpdateSchedule, got \
+                 {status} {answer}"
+            );
+        }
+    }
+
+    // The rule next to it, unchanged: a TEMPLATED target whose API takes the payload as a
+    // JSON document is refused in the sentence about that payload, with the parser's own
+    // location clause — which is a different sentence about a different thing.
     let (status, answer) = call(
         &router,
         "POST",
-        "/schedules/utjson-sentence",
-        Some(schedule_body(target(BASELINE_ARN, "send it please"))),
+        "/schedules/utrequestjson-templated",
+        Some(schedule_body(target(
+            "arn:aws:lambda:eu-west-2:000000000000:function:fn",
+            "send it please",
+        ))),
     )
     .await;
     assert_eq!(
@@ -305,6 +391,6 @@ async fn a_universal_targets_input_states_a_json_document() {
             "JSON syntax error in input for the target: [Source: REDACTED \
              (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 1]"
         ),
-        "expected the service's sentence for an Input that is no document, got {status} {answer}"
+        "expected the templated payload sentence for a function target, got {status} {answer}"
     );
 }

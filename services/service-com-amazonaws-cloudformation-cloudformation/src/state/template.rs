@@ -743,6 +743,32 @@ pub fn missing_capabilities(template: &Template, provided: &[String]) -> Vec<Str
         .collect()
 }
 
+/// [`missing_capabilities`] over a SET of templates — the nested-stack hierarchy a request
+/// covers — which is what a caller has to acknowledge to go ahead with all of them.
+///
+/// The acknowledgement is ONE statement over every template the request covers, and
+/// [`CAPABILITY_NAMED_IAM`] is the stronger of the two ("if you have IAM resources, you can
+/// specify either capability"), so what is reported missing is the STRONGEST capability any of
+/// the templates requires and the request withheld: naming the weaker one beside it would ask
+/// for an acknowledgement the stronger one already makes.
+pub fn missing_capabilities_across<'a>(
+    templates: impl Iterator<Item = &'a Template>,
+    provided: &[String],
+) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for template in templates {
+        for required in missing_capabilities(template, provided) {
+            if !missing.contains(&required) {
+                missing.push(required);
+            }
+        }
+    }
+    if missing.iter().any(|required| required == CAPABILITY_NAMED_IAM) {
+        missing.retain(|required| required != CAPABILITY_IAM);
+    }
+    missing
+}
+
 /// The `InsufficientCapabilitiesException` message naming the capabilities a request did
 /// not acknowledge, as the service words it: `Requires capabilities :
 /// [CAPABILITY_NAMED_IAM]`.
@@ -2684,15 +2710,26 @@ fn physical_name(
         // and a name the owning service refuses is reported as the failure that service
         // answers rather than silently rewritten into a different resource than the one
         // the template asked for.
-        Some(name) => name,
+        //
+        // ...with the one exception a NAMESPACE makes: where the declaration asks for a bucket
+        // of the caller's own account regional namespace, the name it states is the PREFIX of
+        // the bucket's name and the namespace's own suffix completes it
+        // ([`namespaced_bucket_name`]) — the prefix alone names no bucket in that namespace, so
+        // passing it through would ask for a bucket Amazon S3 refuses.
+        Some(name) => namespaced_bucket_name(name, declared, naming, budget),
         // A GENERATED name is held to the naming rules of the service that owns the type,
         // because a name that service would refuse could not be provisioned at all — the
         // suffix the declared VARIANT's name has to carry among them.
-        None => generated_name(
-            &declared.resource_type,
-            &declared.logical_id,
-            naming.stack,
-            required_name_suffix(declared, naming, budget),
+        None => namespaced_bucket_name(
+            generated_name(
+                &declared.resource_type,
+                &declared.logical_id,
+                naming.stack,
+                required_name_suffix(declared, naming, budget),
+            ),
+            declared,
+            naming,
+            budget,
         ),
     }
 }
@@ -2802,11 +2839,17 @@ const RDS_DB_INSTANCE_TYPE: &str = "AWS::RDS::DBInstance";
 ///
 /// Read off [`conditionally_replacing_paths`] — the property is the first member of the path
 /// to that value — so the catalogue of such properties and the catalogue of the conditions
-/// they are subject to cannot disagree about which types have one.
+/// they are subject to cannot disagree about which types have one; and off
+/// [`unclearable_properties`], whose own condition is the declaration dropping the property
+/// rather than a value inside it changing.
 pub fn conditionally_replacing(resource_type: &str, property: &str) -> bool {
     conditionally_replacing_paths(resource_type)
         .iter()
         .any(|path| path.first() == Some(&property))
+        // A property the owning service cannot take back off the resource is in that position
+        // too, under a condition of its own: the recreation follows from the declaration DROPPING
+        // it rather than from any value it states ([`unclearable_properties`]).
+        || unclearable_properties(resource_type).contains(&property)
 }
 
 /// The create-only VALUE inside each property whose change recreates a resource of this type
@@ -3462,6 +3505,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // for it: the connection's status and owning account, and the host's own id and status.
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
+    // ...and the connection of that API's earlier endpoint, whose ARN that endpoint mints the
+    // same way.
+    crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION,
     CODEBUILD_PROJECT,
     CODEBUILD_REPORT_GROUP,
     // The CodePipeline pipeline, publishing the ARN that service keys it by and the version
@@ -3828,6 +3874,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // beside the instants of its clock and the summaries of its deployment.
     SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     STEP_FUNCTIONS_ACTIVITY,
+    // The four Amazon Transcribe CUSTOM-INPUT resources, each publishing the ARN its `Ref`
+    // returns — built around the name its own declaration states — with the processing state
+    // Amazon Transcribe reports the build in beside it for the two vocabulary types.
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY,
     TRANSFER_SERVER,
     // The four AWS Transfer Family resources beside the server, each publishing the
     // identifier that service assigned and the ARN it built around it.
@@ -4807,14 +4860,16 @@ fn transform_names(node: &Value, depth: usize) -> Vec<String> {
 }
 
 /// Whether the transform `name` is one this service applies ITSELF rather than one a client
-/// registered: AWS's language-extensions transform and the SAM macro, whose expansions both
-/// live in this crate.
+/// registered: AWS's language-extensions transform, the SAM macro and the Secrets Manager
+/// transform, whose expansions all live in this crate.
 ///
 /// The one place that decides it, so the expansion below and the module that invokes a
 /// REGISTERED macro ([`super::private_macro`]) cannot disagree about which transform is
 /// whose.
 pub(crate) fn applied_by_this_service(name: &str) -> bool {
-    name == LANGUAGE_EXTENSIONS || name == super::sam::TRANSFORM
+    name == LANGUAGE_EXTENSIONS
+        || name == super::sam::TRANSFORM
+        || super::hosted_rotation::applies(name)
 }
 
 /// The `Processed` stage of a submitted template body.
@@ -4834,6 +4889,11 @@ mod return_values;
 mod conditions;
 mod naming_rules;
 mod resource_attributes;
+/// The NAMESPACE an `AWS::S3::Bucket` declares its bucket in, which decides whether the name
+/// the declaration states is the bucket's name or the PREFIX of one — a concern of its own,
+/// beside the naming rules that read it.
+mod bucket_namespace;
+pub(crate) use bucket_namespace::*;
 mod replacement_properties;
 mod read_only_properties;
 mod write_only_properties;

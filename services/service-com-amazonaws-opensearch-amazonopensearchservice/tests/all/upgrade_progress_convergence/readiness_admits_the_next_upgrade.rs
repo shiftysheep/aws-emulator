@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::config_change_cancellation::cancel;
-use crate::domain_lifecycle::settled_domain;
+use crate::domain_lifecycle::{poll_until, settled_domain};
 use crate::service_software_update::{seed, start as start_service_software, with_update_available};
 
 /// The service software release a case makes available for the deployment it starts: a
@@ -173,9 +173,19 @@ async fn finished_working(
             let answer = start_service_software(emulator, name, json!({})).await;
             assert_eq!(
                 answer.status, 200,
-                "case {case}: expected the deployment to start, got {} with {:?}",
+                "case {case}: expected the deployment to be scheduled, got {} with {:?}",
                 answer.status, answer.body
             );
+            // The call SCHEDULES the update and the clock picks it up, so the state this
+            // case is about — a domain whose deployment has LANDED — is a condition it
+            // waits for rather than the call's own answer.
+            poll_until(case, || async {
+                emulator.describe(name).await.body["DomainStatus"]["ServiceSoftwareOptions"]
+                    ["CurrentVersion"]
+                    .as_str()
+                    == Some(AVAILABLE_RELEASE)
+            })
+            .await;
             (source, target)
         }
         Finished::EngineVersionUpgrade => {

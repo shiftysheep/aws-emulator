@@ -54,10 +54,13 @@ use super::published_domain_address::addresses_the_domains_plane;
 /// don't specify a window start time, it defaults to 10:00 P.M. local time"
 /// (`smithy_query(query="doc", shape="OffPeakWindow")`), reported as a time of the UTC day,
 /// and every reader of the domain reports that one. This harness signs every request for
-/// `crate::domain_lifecycle::REGION`, whose standard time runs five hours behind UTC, so ten
-/// at night there is three in the morning UTC; [`crate::off_peak_window_default`] holds the
-/// rule itself across Regions.
-const SERVICE_OFF_PEAK_START: (i64, i64) = (3, 0);
+/// `crate::domain_lifecycle::REGION`, so the hour is ten at night of the place that Region is
+/// in, read as a UTC time of day at the instant of the case
+/// (`crate::domain_lifecycle::region_window_start`); [`crate::off_peak_window_default`] holds
+/// the rule itself across Regions.
+fn service_off_peak_start() -> (i64, i64) {
+    crate::domain_lifecycle::region_window_start()
+}
 
 /// `PropertyValueType`'s two values, as `ModifyingProperties$ValueType` reports them
 /// (`smithy_query(query="shape",shape="com.amazonaws.opensearch#PropertyValueType")`).
@@ -161,11 +164,11 @@ fn modifying_names(status: &Value, case: &str) -> Vec<String> {
 async fn a_domain_reports_the_off_peak_window_it_was_given_or_the_one_the_service_assigns() {
     let emulator = Emulator::new();
     let rows: Vec<(&str, Value, (i64, i64))> = vec![
-        ("no off-peak options at all", json!({}), SERVICE_OFF_PEAK_START),
+        ("no off-peak options at all", json!({}), service_off_peak_start()),
         (
             "the container with no window in it",
             json!({ "OffPeakWindowOptions": { "Enabled": true } }),
-            SERVICE_OFF_PEAK_START,
+            service_off_peak_start(),
         ),
         (
             "a window at the range's floor, which is also the shape's own default",

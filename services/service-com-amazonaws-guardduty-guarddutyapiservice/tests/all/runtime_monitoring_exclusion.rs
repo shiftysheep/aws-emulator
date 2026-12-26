@@ -473,12 +473,7 @@ async fn a_create_stores_a_default_that_never_carries_both_features() {
         let (status, created) = create_detector(&router, body.clone()).await;
         if row.refused {
             assert_refused(case, status, &created);
-            let (status, listed) = call(&router, "GET", "/detector", None).await;
-            assert_eq!(
-                (status, &listed["detectorIds"]),
-                (200, &json!([])),
-                "case {case:?}: a refused create must store no detector, got {listed:?}"
-            );
+            assert_no_detector(&router, case).await;
             continue;
         }
         assert_eq!(
@@ -682,13 +677,25 @@ fn created_id(case: &str, created: &Value) -> String {
         .to_string()
 }
 
-/// A refused create stores nothing, so the account has no detector in this Region.
+/// A refused create stores nothing of what it asked for.
+///
+/// A Region's endpoint serves a detector only once a `CreateDetector` enabled
+/// GuardDuty there, so a create this service refused leaves the Region holding no
+/// detector at all: neither a detector carrying the feature list it named, nor any
+/// other.
 async fn assert_no_detector(router: &Router, case: &str) {
     let (status, listed) = call(router, "GET", "/detector", None).await;
+    let ids: Vec<String> = listed["detectorIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect();
     assert_eq!(
-        (status, &listed["detectorIds"]),
-        (200, &json!([])),
-        "case {case:?}: a refused create must store no detector, got {listed:?}"
+        (status, ids.len()),
+        (200, 0),
+        "case {case:?}: a refused create must mint no detector, got {listed:?}"
     );
 }
 

@@ -55,6 +55,33 @@
 //! `404 ResourceNotFoundException` naming the kind and the id for one the account does not
 //! hold. Nothing here reads the store: that a scope is NAMED is all this stage decides.
 //!
+//! # Which action is being authorized
+//!
+//! Behind the stage that names the scope stands WHICH action the door would authorize: it
+//! derives that from the request line — the method and the path, matched against the routes the
+//! endpoint binds — and a request it cannot place on one of them names no action at all, so
+//! there is nothing to authorize and the call is refused there, before the operation the model
+//! names for it is dispatched and before any resource is resolved. That refusal is the layer's
+//! own: HTTP 403, the fixed sentence
+//! [`::service_common::front_door::UNAUTHORIZABLE_REQUEST_MESSAGE`] under the same LOWERCASE
+//! `message` member the other front-door refusals carry, and the authorization class in
+//! `x-amzn-errortype` — never the modelled `AccessDeniedException` body, which spells its
+//! sentence under `Message`.
+//!
+//! The route this endpoint binds nothing for is the REMOVAL OF ONE PRINCIPAL from a network
+//! scope — `DELETE /network-scopes/{NetworkScopeId}/principals/{Principal}`, the one route of
+//! this API that addresses a resource beneath a scope by a second path label
+//! ([`names_no_authorizable_operation`]). What the recordings state for it, in the one fixture
+//! pair: that request, on a scope id of the form this service mints, is answered that 403 —
+//! rather than the modelled `404 ResourceNotFoundException` the sibling routes of the surface
+//! answer for a scope the account does not hold — while the SAME request on a value that is no
+//! id of a scope is answered the 401 of the stage above, which is why that stage is read first
+//! and this one answers only for a path that does address a scope. Nothing about the scope,
+//! the principal or the store takes part in either answer, so every call on this route is
+//! refused identically. The sibling routes beneath the same scope (`GET` and
+//! `POST /network-scopes/{NetworkScopeId}/principals`) ARE bound and are served by their
+//! operations, which is what makes this a fact about the route rather than about the surface.
+//!
 //! # Where the rules live
 //!
 //! In [`::service_common::front_door`], as the one statement of each for every service reached
@@ -79,10 +106,57 @@
 /// wires it in by.
 pub(super) type FrontDoorDefinition<D> = ::service_common::front_door::UnauthorizedDefinition<D>;
 
+/// The front door's answer to a request it cannot place on an action to authorize — the shared
+/// wrapper, under the name this crate wires it in by (see the module docs).
+pub(super) type UnauthorizableRequest = ::service_common::front_door::UnauthorizableRequest;
+
 /// The first path segment every route addressed at a network scope is published under:
 /// `/network-scopes`, `/network-scopes/{NetworkScopeId}` and the two principal routes beneath
 /// it (`smithy_query(query="operation",operation="CreateNetworkScope,GetNetworkScope,UpdateNetworkScope,DeleteNetworkScope,ListNetworkScopePrincipals,AssociateNetworkScopePrincipal,DisassociateNetworkScopePrincipal")`).
 const NETWORK_SCOPES_SEGMENT: &str = "network-scopes";
+
+/// The segment the principals of one network scope are published beneath, inside that scope's
+/// own route: `/network-scopes/{NetworkScopeId}/principals` (same query).
+const NETWORK_SCOPE_PRINCIPALS_SEGMENT: &str = "principals";
+
+/// The method the removal of ONE principal is published under:
+/// `DELETE /network-scopes/{NetworkScopeId}/principals/{Principal}` (same query).
+const PRINCIPAL_REMOVAL_METHOD: &str = "DELETE";
+
+/// Whether the front door can place a request carrying `method` and `uri` on NO action to
+/// authorize: it addresses ONE principal of a network scope for removal, the single route of
+/// this API the endpoint binds nothing for ([`PRINCIPAL_REMOVAL_METHOD`],
+/// [`NETWORK_SCOPE_PRINCIPALS_SEGMENT`]) — see the module docs.
+///
+/// Read off the request line alone, so the answer is the same whatever the scope id, the
+/// principal and the store hold: false for every other route of this endpoint, the principal
+/// COLLECTION beneath the same scope included, and for every other method on this one. Which
+/// of the door's stages answers such a request first is decided where the stages are read, not
+/// here: a path that addresses no scope of this kind is refused by [`names_no_network_scope`]
+/// ahead of this one.
+pub(super) fn names_no_authorizable_operation(method: &str, uri: &str) -> bool {
+    if !method.eq_ignore_ascii_case(PRINCIPAL_REMOVAL_METHOD) {
+        return false;
+    }
+    let path = ::service_common::request_path(uri);
+    let mut segments = path.trim_matches('/').split('/');
+    matches!(
+        (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ),
+        (
+            Some(NETWORK_SCOPES_SEGMENT),
+            Some(scope),
+            Some(NETWORK_SCOPE_PRINCIPALS_SEGMENT),
+            Some(principal),
+            None,
+        ) if !scope.is_empty() && !principal.is_empty()
+    )
+}
 
 /// The network scope id a request's path ADDRESSES, or `None` for a path that addresses no
 /// scope — the collection itself (`POST /network-scopes`, `GET /network-scopes`), or any route
@@ -218,12 +292,10 @@ mod tests {
                 format!("/network-scopes/{scope}/principals"),
                 Some(json!({ "Principal": "210987654321" })),
             ),
-            (
-                format!("DisassociateNetworkScopePrincipal({scope})"),
-                "DELETE",
-                format!("/network-scopes/{scope}/principals/210987654321"),
-                None,
-            ),
+            // The removal of ONE principal is NOT here: the door refuses that route itself
+            // for a path that DOES address a scope, so it is not answered about the resource
+            // ([`names_no_authorizable_operation`],
+            // [`a_request_the_door_can_place_on_no_action_is_refused_ahead_of_the_operation`]).
         ]
     }
 
@@ -509,6 +581,189 @@ mod tests {
                 actual, names_none,
                 "case {case:?}: expected the door to have no scope to authorize against = \
                  {names_none}, got {actual} for {uri:?}"
+            );
+        }
+    }
+
+    /// The front door's refusal of a request it can place on no action: the status, the wire
+    /// code in the header a client resolves an error from, and the one fixed sentence it
+    /// states (`::service_common::front_door::UNAUTHORIZABLE_REQUEST_*`).
+    const UNAUTHORIZABLE: (u16, &str, &str) = (
+        403,
+        "AccessDeniedException",
+        "Unable to determine service/operation name to be authorized",
+    );
+
+    /// RULE: the door derives the action it would authorize from the request line, and the one
+    /// route this endpoint binds nothing for names none — so such a request is refused with
+    /// the layer's 403, ahead of the operation the model names for it, whatever the path
+    /// addresses and whether or not anything is stored under it. A path that addresses no
+    /// scope of this kind at all is refused by the stage above instead, with that layer's 401.
+    ///
+    /// The rows differ along the scope id (a stored one, a well-formed one naming nothing, and
+    /// — for the stage above — one that is no id of that kind and the prefix alone) and along
+    /// the principal (an account id, a value no account id can be, a percent-encoded ARN),
+    /// none of which the answer depends on.
+    #[tokio::test]
+    async fn a_request_the_door_can_place_on_no_action_is_refused_ahead_of_the_operation() {
+        let router = router(false);
+        let stored = create_scope(&router).await;
+        let (expected_status, expected_code, expected_message) = UNAUTHORIZABLE;
+        let (unauthorized_status, unauthorized_code, unauthorized_message) = UNAUTHORIZED;
+
+        for (case, scope, principal, expected) in [
+            (
+                "a stored scope",
+                stored.as_str(),
+                "210987654321",
+                (expected_status, expected_code, expected_message),
+            ),
+            (
+                "a scope id naming nothing",
+                "network-scope-0123456789abcdef0",
+                "210987654321",
+                (expected_status, expected_code, expected_message),
+            ),
+            (
+                "a principal no account id can be",
+                stored.as_str(),
+                "not-an-account",
+                (expected_status, expected_code, expected_message),
+            ),
+            (
+                "a percent-encoded ARN where the principal belongs",
+                stored.as_str(),
+                "arn%3Aaws%3Aiam%3A%3A210987654321%3Aroot",
+                (expected_status, expected_code, expected_message),
+            ),
+            (
+                "a scope id that is no id of that kind",
+                "network-scope-0123456789abcdefg",
+                "210987654321",
+                (
+                    unauthorized_status,
+                    unauthorized_code,
+                    unauthorized_message,
+                ),
+            ),
+            (
+                "a scope id of the prefix alone",
+                "network-scope-",
+                "210987654321",
+                (
+                    unauthorized_status,
+                    unauthorized_code,
+                    unauthorized_message,
+                ),
+            ),
+        ] {
+            let (status, code, message) = expected;
+            let uri = format!("/network-scopes/{scope}/principals/{principal}");
+            let (actual_status, actual_code, body) = call(&router, "DELETE", &uri, None).await;
+            assert_eq!(
+                (actual_status, actual_code.as_str()),
+                (status, code),
+                "case {case:?}: expected {status} {code}, got {actual_status} \
+                 {actual_code:?} with {body}"
+            );
+            assert_eq!(
+                body,
+                json!({ "message": message }),
+                "case {case:?}: the refusal states the layer's one sentence and nothing else, \
+                 got {body}"
+            );
+        }
+    }
+
+    /// RULE: which requests the door can place on no action is read off the request line
+    /// alone — the method and the path — so the principal-removal route is refused whatever it
+    /// addresses, and every other route of this endpoint passes to the stages behind it.
+    ///
+    /// The rows differ along the route (the removal, the principal collection beneath the same
+    /// scope, the scope itself, another surface), along the method on the removal route's own
+    /// path, along the form the URI arrived in, and along how many labels the path carries.
+    #[test]
+    fn the_door_places_only_the_principal_removal_route_on_no_action() {
+        let minted = "network-scope-0123456789abcdef0";
+        for (case, method, uri, places_none) in [
+            (
+                "the removal of one principal",
+                "DELETE",
+                format!("/network-scopes/{minted}/principals/210987654321"),
+                true,
+            ),
+            (
+                "the removal, with the method as a client may spell it",
+                "delete",
+                format!("/network-scopes/{minted}/principals/210987654321"),
+                true,
+            ),
+            (
+                "the removal on an absolute-form target",
+                "DELETE",
+                format!(
+                    "https://networkmanager.us-west-2.amazonaws.com/network-scopes/{minted}\
+                     /principals/210987654321"
+                ),
+                true,
+            ),
+            (
+                "the removal of a principal written as an encoded ARN",
+                "DELETE",
+                format!(
+                    "/network-scopes/{minted}/principals/\
+                     arn%3Aaws%3Aiam%3A%3A210987654321%3Aroot"
+                ),
+                true,
+            ),
+            (
+                "the removal addressed at a scope id of no kind",
+                "DELETE",
+                "/network-scopes/not-a-scope-id/principals/210987654321".to_string(),
+                true,
+            ),
+            (
+                "the listing of the principals of one scope",
+                "GET",
+                format!("/network-scopes/{minted}/principals"),
+                false,
+            ),
+            (
+                "the admission of one principal",
+                "POST",
+                format!("/network-scopes/{minted}/principals"),
+                false,
+            ),
+            (
+                "a DELETE of the principal collection itself",
+                "DELETE",
+                format!("/network-scopes/{minted}/principals"),
+                false,
+            ),
+            (
+                "a DELETE one segment past the removal route",
+                "DELETE",
+                format!("/network-scopes/{minted}/principals/210987654321/tags"),
+                false,
+            ),
+            (
+                "the delete of the scope itself",
+                "DELETE",
+                format!("/network-scopes/{minted}"),
+                false,
+            ),
+            (
+                "the delete of another surface's resource",
+                "DELETE",
+                "/global-networks/global-network-0123456789abcdef0".to_string(),
+                false,
+            ),
+        ] {
+            let actual = names_no_authorizable_operation(method, &uri);
+            assert_eq!(
+                actual, places_none,
+                "case {case:?}: expected the door to place this request on no action = \
+                 {places_none}, got {actual} for {method} {uri:?}"
             );
         }
     }

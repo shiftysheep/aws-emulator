@@ -11,9 +11,10 @@
 //! holds (`crate::state::connection_tests`): only a UNIFIED connection can be tested at
 //! all, and an inline configuration has to carry the credentials its `AuthenticationType`
 //! needs. The two refusals are deliberately different sentences, so a caller can tell a
-//! restriction on the kind of connection from a field it left out, and the restriction on the
-//! kind names the `ConnectionType` the call was asked to test — read off the inline
-//! definition or off the stored connection (`crate::state::messages`).
+//! restriction on the kind of connection from a field it left out. The restriction on the
+//! kind is worded once per REQUEST FORM — the inline form's sentence names the operation and
+//! the stored form's names "This operation" — because the message is the only thing that
+//! tells a client which form was refused (`crate::state::messages`).
 //!
 //! Past both, the test is an attempt to reach the data source the definition points at.
 //! Where the connection carries CREDENTIALS, that source is outside this emulator, which
@@ -228,8 +229,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, Some(inline)) => {
                 // The restriction on the KIND is answered first: a connection the operation
                 // does not support is refused whatever its configuration carries. The
-                // sentence names the operation the restriction is on and the kind it does
-                // serve, and the refusal is the request-validation class
+                // sentence is the INLINE form's — its subject is the operation's name — and
+                // the refusal is the request-validation class
                 // ([`crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]).
                 if !crate::state::is_unified_connection_type(&inline.connection_type) {
                     return Err(TestConnectionErrorModeled::ValidationException(
@@ -338,7 +339,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .clone()
                     .unwrap_or_default();
                 // The same restriction on the kind, read off the stored definition: the rule
-                // is the connection's, not the request form's. What is read off the record
+                // is the connection's, not the request form's. The SENTENCE is the one the
+                // service states once a named connection has been found
+                // ([`crate::state::messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`]),
+                // which differs from the inline form's, so a client that branches on the
+                // message can tell the two forms apart. What is read off the record
                 // beside it is the authentication TYPE it was stored with, never a credential:
                 // the record keeps none of them (`ConnectionEntry::from_input`), and the
                 // field-level reading above is of the configuration a REQUEST carries.
@@ -346,7 +351,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(TestConnectionErrorModeled::ValidationException(
                         ValidationException {
                             message: Some(
-                                crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
+                                crate::state::messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS
                                     .to_string(),
                             ),
                         },

@@ -62,6 +62,10 @@ const OAUTH2_OR_API_TOKEN: &[&str] = &[AUTHENTICATION_TYPE_OAUTH2, AUTHENTICATIO
 /// A connector reached either with an account's own credentials or through the vendor's
 /// OAuth2 authorization server.
 const BASIC_OR_OAUTH2: &[&str] = &[AUTHENTICATION_TYPE_BASIC, AUTHENTICATION_TYPE_OAUTH2];
+/// The same pair, as a connector whose catalog publishes the vendor's authorization server
+/// FIRST records it: the order the types are published in is the connector's own, so it is
+/// recorded per row like everything else of that row rather than derived from the pair.
+const OAUTH2_OR_BASIC: &[&str] = &[AUTHENTICATION_TYPE_OAUTH2, AUTHENTICATION_TYPE_BASIC];
 /// A connector reached with an account's user name and password, or with an API key pair
 /// supplied the same way.
 const BASIC_ONLY: &[&str] = &[AUTHENTICATION_TYPE_BASIC];
@@ -146,7 +150,7 @@ pub struct ConnectionTypeEntry {
     /// ([`CONNECTOR_VENDOR_SELF`](super::CONNECTOR_VENDOR_SELF)) where it maintains the
     /// connector, and the id the connector is published under where its own vendor does —
     /// `None` for a connector the catalog publishes by the PROTOCOL it speaks rather than
-    /// under a vendor id of its own ([`rest_connector`]).
+    /// under a vendor id of its own ([`rest_connector`], [`provider_key_application`]).
     pub vendor: Option<&'static str>,
     /// The categories the catalog files this type under, which "help users filter and find
     /// appropriate connection types based on their use cases"
@@ -170,6 +174,13 @@ pub struct ConnectionTypeEntry {
     /// Whether the catalog publishes this type as one the service authorizes itself, which is
     /// what a connection carrying no credentials of its own is reached under.
     pub supports_service_managed_authorization: bool,
+    /// Whether the catalog publishes this type as one whose connector RETRIEVES the resources
+    /// of its source — enumerates the entities reachable through it, rather than reading the
+    /// one entity a job names — which a LISTING's brief publishes for every type it lists
+    /// ([`listed_capabilities`](super::listed_capabilities)). This service holds a route to no
+    /// connector's resources, so the catalog records every connector it ships as retrieving
+    /// none.
+    pub supports_resource_retrieval: bool,
     /// Whether the catalog publishes this type as a REST INTEGRATION — a connector reached by
     /// calling a provider's own API with the key that provider issues
     /// ([`published_rest_connectors`](super::published_rest_connectors)) — which is what
@@ -364,11 +375,13 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the platform publishes the vendor's own authorization server FIRST and the
+        // instance's own user name and password after it.
         "SERVICENOW",
         ConnectionFamily::RestSource,
         "SERVICENOW",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_OR_BASIC,
         READ_ONLY,
         SPARK,
     ),
@@ -525,11 +538,14 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached with the secret API key the vendor issues the account, presented as
+        // a bearer token under the key the connector itself defines, rather than with an
+        // account's user name and password.
         "STRIPE",
         ConnectionFamily::RestSource,
         "STRIPE",
         SAAS,
-        BASIC_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -552,11 +568,14 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached with the consumer key and secret of a REST API key pair of the
+        // store, whose keys the connector itself defines, rather than with an account's user
+        // name and password.
         "WOOCOMMERCE",
         ConnectionFamily::RestSource,
         "WOOCOMMERCE",
         SAAS,
-        BASIC_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -852,14 +871,18 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
     )
     .federated(),
     entry(
+        // Recorded: the service's own observability stores are published as queryable through a
+        // FEDERATED CATALOG beside the Spark runtime, exactly as the other services of this
+        // cloud the catalog ships a federated connector for are (`DYNAMODB`'s row).
         "CLOUDWATCH",
         ConnectionFamily::AwsService,
         CONNECTOR_VENDOR_SELF,
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "CLOUDWATCHMETRICS",
@@ -868,8 +891,9 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "CMDB",
@@ -890,14 +914,18 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the engines of this vendor are published BOTH as a Spark connector and as
+        // ones a federated catalog can query, exactly as the other engines this service ships
+        // both a driver and a federated connector for are (`MYSQL`'s row).
         "DB2",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "DB2AS400",
         ConnectionFamily::Relational,
@@ -905,17 +933,21 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
+        // Recorded: the document store is published as queryable through a federated catalog
+        // beside the Spark runtime that reads it, as `MONGODB`'s row is.
         "DOCUMENTDB",
         ConnectionFamily::DocumentStore,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "DOMO",
         ConnectionFamily::RestSource,
@@ -1099,14 +1131,17 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the time-series store of this cloud is published as queryable through a
+        // federated catalog beside the Spark runtime; see `CLOUDWATCH`'s row.
         "TIMESTREAM",
         ConnectionFamily::AwsService,
         CONNECTOR_VENDOR_SELF,
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "TPCDS",
@@ -1132,59 +1167,19 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
     .federated(),
     // The connectors reaching an application or a model provider over the vendor's own API
     // with a key or a token the vendor issues, rather than through an authorization server:
-    // published like every other SaaS connector — under the vendor's own id, filed as an
-    // application, read and not written, and run by the Spark runtime — and reached with the
-    // credential kind the vendor's API takes, which is a vendor API token for the four whose
-    // key is sent as one and an account's own key pair for the one whose API takes it as a
-    // user name and password ([`CONNECTOR_PROFILES`](super::CONNECTOR_PROFILES) records the
-    // keys each publishes).
-    entry(
-        "ADYEN",
-        ConnectionFamily::RestSource,
-        "ADYEN",
-        SAAS,
-        API_TOKEN,
-        READ_ONLY,
-        SPARK,
-    ),
-    entry(
-        "AIRSHIP",
-        ConnectionFamily::RestSource,
-        "AIRSHIP",
-        SAAS,
-        API_TOKEN,
-        READ_ONLY,
-        SPARK,
-    ),
-    entry(
-        // Reached with the account's own API key and secret key, which that product's API
-        // takes as a user name and a password.
-        "AMPLITUDE",
-        ConnectionFamily::RestSource,
-        "AMPLITUDE",
-        SAAS,
-        BASIC_ONLY,
-        READ_ONLY,
-        SPARK,
-    ),
-    entry(
-        "ANTHROPIC",
-        ConnectionFamily::RestSource,
-        "ANTHROPIC",
-        SAAS,
-        API_TOKEN,
-        READ_ONLY,
-        SPARK,
-    ),
-    entry(
-        "APOLLO",
-        ConnectionFamily::RestSource,
-        "APOLLO",
-        SAAS,
-        API_TOKEN,
-        READ_ONLY,
-        SPARK,
-    ),
+    // the catalog publishes each of them by the PROTOCOL its connector speaks, as it publishes
+    // every other connector reached that way ([`provider_key_application`]) — and each is
+    // reached with the credential kind the vendor's API takes, which is a vendor API token for
+    // the four whose key is sent as one and an account's own key pair for the one whose API
+    // takes it as a user name and password ([`CONNECTOR_PROFILES`](super::CONNECTOR_PROFILES)
+    // records the keys each publishes).
+    provider_key_application("ADYEN", API_TOKEN),
+    provider_key_application("AIRSHIP", API_TOKEN),
+    // Reached with the account's own API key and secret key, which that product's API takes as
+    // a user name and a password.
+    provider_key_application("AMPLITUDE", BASIC_ONLY),
+    provider_key_application("ANTHROPIC", API_TOKEN),
+    provider_key_application("APOLLO", API_TOKEN),
     // The LAKEHOUSE and TABLE-CATALOG connectors, whose names the snapshot's own
     // `ConnectionType` enum was taken before the service published: each is a connector the
     // service offers, so a create may name it and this read describes it, and the overlay
@@ -1245,25 +1240,30 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached through the catalog server's own token exchange alone, which is why
+        // this one of the table catalogs publishes no vendor token beside it.
         "WORKDAYICEBERGRESTCATALOG",
         ConnectionFamily::RestSource,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
-        OAUTH2_OR_API_TOKEN,
+        OAUTH2_ONLY,
         READ_ONLY,
         SPARK,
     ),
     entry(
         // The warehouse is reached either with a database account of its own or through the
-        // vendor's authorization server, whichever the caller holds.
+        // vendor's authorization server, whichever the caller holds, and a FEDERATED CATALOG
+        // queries it too — by exporting a queried result set, which is what the federated
+        // engine's own environment is configured with ([`EXPORTING_WAREHOUSE_SF_ENVIRONMENTS`]).
         "SNOWFLAKE",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_OR_OAUTH2,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         // Amazon Redshift runs a job's SQL either as a database user or as the identity the
         // caller's credentials speak for, which is the pair the view validation of the same
@@ -1372,6 +1372,37 @@ const fn entry(
         supports_catalog_federation: false,
         supports_custom_http_proxy: false,
         supports_service_managed_authorization: false,
+        supports_resource_retrieval: false,
+        rest_integration: false,
+    }
+}
+
+/// The row of an application the catalog publishes by the PROTOCOL its connector speaks while
+/// recording the credential its own provider issues: filed under the protocol token and
+/// published under no vendor id of its own, exactly as every other connector reached that way
+/// is ([`rest_connector`]), read and not written, and run by the Spark runtime that loads its
+/// connector — but reached with the authentication types the provider's own API takes, which
+/// the catalog records per connector.
+///
+/// What a READ of such a type answers is still composed from that connector's own catalog
+/// ([`CONNECTOR_PROFILES`](super::CONNECTOR_PROFILES) records its credential keys), so the row
+/// is not published as a REST INTEGRATION whose credential key is the protocol's own.
+const fn provider_key_application(
+    connection_type: &'static str,
+    authentication_types: &'static [&'static str],
+) -> ConnectionTypeEntry {
+    ConnectionTypeEntry {
+        connection_type,
+        family: ConnectionFamily::RestSource,
+        vendor: None,
+        categories: REST_INTEGRATION,
+        authentication_types,
+        data_operations: READ_ONLY,
+        compute_environments: SPARK,
+        supports_catalog_federation: false,
+        supports_custom_http_proxy: false,
+        supports_service_managed_authorization: false,
+        supports_resource_retrieval: false,
         rest_integration: false,
     }
 }
@@ -1395,6 +1426,7 @@ const fn rest_connector(connection_type: &'static str) -> ConnectionTypeEntry {
         supports_catalog_federation: false,
         supports_custom_http_proxy: false,
         supports_service_managed_authorization: false,
+        supports_resource_retrieval: false,
         rest_integration: true,
     }
 }

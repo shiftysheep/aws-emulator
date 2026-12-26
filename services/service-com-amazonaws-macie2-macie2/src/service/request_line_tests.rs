@@ -12,12 +12,14 @@
 //! below runs against an emulator with no session and against one where Macie is
 //! enabled, and both must answer the same refusal.
 //!
-//! WHICH class the refusal carries follows the LAYER that refused it: a value
-//! the member's documented type admits no reading of never became a value at
-//! all, so it is the reading layer's `SerializationException` with the sentence
-//! in the capitalised `Message`; a value that WAS read and then broke a rule its
-//! documentation states is the modelled `ValidationException` with the
-//! constraint clause in the lowercase `message`.
+//! WHICH class the refusal carries belongs to the OPERATION that answers it: a
+//! value the member's documented type admits no reading of is refused with the
+//! reading layer's `SerializationException`, sentence in the capitalised
+//! `Message`, where the protocol layer converts the member (`ListMembers`), and
+//! with the modelled `ValidationException` this service words a request's syntax
+//! error in, clause in the lowercase `message`, where the operation reads the
+//! member itself (`DeleteAllowList`) and wherever a value WAS read and then
+//! broke a rule its documentation states.
 //!
 //! Its companion rule, which is what makes the ordering observable: the
 //! DOCUMENTED value of each of those members clears validation, so the same call
@@ -123,9 +125,10 @@ fn is_a_form_refusal(message: &str) -> bool {
 
 /// The refusal a case expects: which layer answered, and the sentence it states.
 enum Expected {
-    /// A value that WAS read and then broke a rule its documentation states: the
-    /// modelled `ValidationException`, whose clause travels in the lowercase
-    /// `message`.
+    /// A value the operation reads itself: the modelled `ValidationException`,
+    /// whose sentence travels in the lowercase `message` — a value that WAS read
+    /// and then broke a rule its documentation states, and a value the operation
+    /// could not read as its documented type at all.
     Constraint(String),
     /// A value the type its member documents admits no reading of: the reading
     /// layer's `SerializationException`, whose sentence travels in the
@@ -258,7 +261,9 @@ fn malformed() -> Vec<(Call, Expected)> {
     }
 
     // A value that is neither of a Boolean's two words, at each member
-    // documented as one.
+    // documented as one. The class is the operation's own: `DeleteAllowList`
+    // reads the member itself and refuses it as a syntax error in the request,
+    // `ListMembers` has it converted by the layer that reads a request.
     for asked in ["sometimes", "1", "yes", "0", "maybe"] {
         rows.push((
             Call {
@@ -267,7 +272,7 @@ fn malformed() -> Vec<(Call, Expected)> {
                 uri: format!("/allow-lists/zyxwvutsrq9876543210aa?ignoreJobChecks={asked}"),
                 body: "",
             },
-            Expected::Unreadable(unconvertible_boolean(asked)),
+            Expected::Constraint(unconvertible_boolean(asked)),
         ));
         rows.push((
             Call {

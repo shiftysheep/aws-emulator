@@ -492,7 +492,8 @@ struct RedactionRow {
 }
 
 /// The rows: nothing redacted, each of the four components `RedactedFields` admits on its
-/// own, and all of them at once.
+/// own, a name no header of the request carries, two components at once, and all of them at
+/// once.
 fn redaction_rows() -> Vec<RedactionRow> {
     let path = |stage: &str| format!("/{stage}/{RESOURCE_PATH}");
     vec![
@@ -538,6 +539,25 @@ fn redaction_rows() -> Vec<RedactionRow> {
             redacted: vec![single_header("Authorization")],
             method: "GET",
             uri: path("header"),
+            args: QUERY,
+            secret: REDACTED,
+        },
+        RedactionRow {
+            case: "a header the request does not carry at all: naming it redacts nothing, \
+                   and every component shows what the client sent",
+            name: "absent",
+            redacted: vec![single_header("x-no-such-header")],
+            method: "GET",
+            uri: path("absent"),
+            args: QUERY,
+            secret: SECRET_VALUE,
+        },
+        RedactionRow {
+            case: "two of the components at once, the others shown as sent",
+            name: "pair",
+            redacted: vec![json!({ "Method": {} }), single_header(SECRET_HEADER)],
+            method: REDACTED,
+            uri: path("pair"),
             args: QUERY,
             secret: REDACTED,
         },

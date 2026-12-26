@@ -97,6 +97,10 @@ pub struct ConfigurationOption {
     /// Elastic Beanstalk words a non-boolean value for a boolean option as not
     /// being a boolean rather than as being outside a list of allowed values.
     pub boolean: bool,
+    /// "If specified, values for the configuration option are selected from this
+    /// list" — IN THE ORDER the option reference publishes them, which is the
+    /// order `ConfigurationOptionDescription$ValueOptions` reports and the order
+    /// an entry here states them in (see [`Self::with_values`]).
     pub value_options: &'static [&'static str],
     pub min_value: Option<i32>,
     pub max_value: Option<i32>,
@@ -135,6 +139,10 @@ impl ConfigurationOption {
 
     /// "If specified, values for the configuration option are selected from
     /// this list."
+    ///
+    /// The ORDER is part of the value: a description reports the list as this
+    /// catalog states it, never sorted, so an entry spells the values in the
+    /// order the option reference publishes them for that option.
     pub const fn with_values(mut self, value_options: &'static [&'static str]) -> Self {
         self.value_options = value_options;
         self
@@ -366,6 +374,34 @@ pub(super) const DEFAULT_LISTENER_PORT: &str = "80";
 /// proxy serves, which is also what `LoadBalancerPortProtocol` publishes for the
 /// same port.
 pub(super) const LISTENER_PROTOCOL_HTTP: &str = "HTTP";
+
+/// The option of [`NAMESPACE_ENVIRONMENT`] naming the KIND of load balancer the
+/// environment sits behind, and the values it takes, in the order Elastic
+/// Beanstalk's own refusal lists them: the classic balancer it creates when a
+/// configuration states none, then the two Elastic Load Balancing v2 families.
+pub(super) const OPTION_LOAD_BALANCER_TYPE: &str = "LoadBalancerType";
+/// See [`OPTION_LOAD_BALANCER_TYPE`]: the classic balancer, which is the value's
+/// documented default.
+pub(super) const LOAD_BALANCER_TYPE_CLASSIC: &str = "classic";
+/// See [`OPTION_LOAD_BALANCER_TYPE`]: an Application Load Balancer.
+pub(super) const LOAD_BALANCER_TYPE_APPLICATION: &str = "application";
+/// See [`OPTION_LOAD_BALANCER_TYPE`]: a Network Load Balancer.
+pub(super) const LOAD_BALANCER_TYPE_NETWORK: &str = "network";
+/// See [`OPTION_LOAD_BALANCER_TYPE`]. The ORDER is part of the refusal's fixed
+/// text, so the published restriction and the message a rejected value earns read
+/// the same list.
+pub(super) const LOAD_BALANCER_TYPES: &[&str] = &[
+    LOAD_BALANCER_TYPE_CLASSIC,
+    LOAD_BALANCER_TYPE_APPLICATION,
+    LOAD_BALANCER_TYPE_NETWORK,
+];
+
+/// The option of [`NAMESPACE_ENVIRONMENT`] saying whether the Application Load
+/// Balancer in front of the environment is one it SHARES with other environments
+/// — "specify `true` to create an environment that uses a shared load balancer"
+/// — rather than one of its own. The environment then adds its routing to a
+/// balancer the account already holds instead of being given a dedicated one.
+pub(super) const OPTION_LOAD_BALANCER_IS_SHARED: &str = "LoadBalancerIsShared";
 
 /// The option naming the security groups a resource is reached through, which
 /// the instance-launch namespace and the load balancer's namespace each define
@@ -898,11 +934,18 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .with_values(&[ENVIRONMENT_TYPE_LOAD_BALANCED, ENVIRONMENT_TYPE_SINGLE_INSTANCE]),
     ConfigurationOption::new(
         NAMESPACE_ENVIRONMENT,
-        "LoadBalancerType",
+        OPTION_LOAD_BALANCER_IS_SHARED,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
-        "classic",
+        BOOLEAN_FALSE,
     )
-    .with_values(&["application", "classic", "network"]),
+    .boolean(),
+    ConfigurationOption::new(
+        NAMESPACE_ENVIRONMENT,
+        OPTION_LOAD_BALANCER_TYPE,
+        CHANGE_SEVERITY_RESTART_ENVIRONMENT,
+        LOAD_BALANCER_TYPE_CLASSIC,
+    )
+    .with_values(LOAD_BALANCER_TYPES),
     ConfigurationOption::new(
         NAMESPACE_ENVIRONMENT,
         "ServiceRole",
@@ -972,7 +1015,10 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     )
-    .with_values(&[UPDATE_LEVEL_MINOR, UPDATE_LEVEL_PATCH]),
+    // The value list is reported in the order the option reference publishes it
+    // ("`UpdateLevel`: the highest level of update to apply … `patch | minor`"),
+    // narrowest level first — see [`super::OPTION_UPDATE_LEVEL`].
+    .with_values(&[UPDATE_LEVEL_PATCH, UPDATE_LEVEL_MINOR]),
     // aws:elasticbeanstalk:monitoring — what the service does with an instance
     // enhanced health reports as failing.
     ConfigurationOption::new(

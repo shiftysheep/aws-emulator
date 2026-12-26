@@ -16,6 +16,11 @@
 //! refused whole, with the modelled `ClientException` (HTTP 400): nothing in it is
 //! processed.
 //!
+//! The report is per ELEMENT of `jobs`: "Batch reports the result for each service job
+//! individually in the response", so `successful` carries exactly as many entries as the
+//! request sent and an id the request repeats is reported once per occurrence, while the WORK
+//! stays per job ([`crate::state::distinct_in_order`]).
+//!
 //! Whether the caller may make the call at all is IAM's decision, taken in front of this
 //! handler against the per-item action this operation documents
 //! ([`crate::service::authorization`]): "This operation requires
@@ -201,26 +206,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Materialise what the clock owed BEFORE terminating, so each job is judged on
             // the status it has at `now`, exactly as the singular operation judges it.
             state.materialize_due(now);
-            let mut successful: Vec<String> = Vec::new();
-            for job in &input.jobs {
-                // "Service jobs that can't be found are treated as successfully processed",
-                // so the answer is the same whether or not the store held the job: what
-                // differs is only whether anything changed.
+            // "Service jobs that can't be found are treated as successfully processed",
+            // so the answer is the same whether or not the store held the job: what
+            // differs is only whether anything changed. A repeated id names ONE service
+            // job, so the termination is performed once however often the request names
+            // it.
+            for job in batch::distinct_in_order(input.jobs.iter().map(String::as_str)) {
                 state.terminate_service_job(job, &input.reason, now);
-                // `successful` is "a list of the service job IDs whose termination request
-                // was accepted", so it names the JOBS the call accepted one for: an id the
-                // request happens to repeat names ONE job and is reported once, which is the
-                // rule the job plane's bulk calls hold their own list to as well
-                // (`ops::terminate_jobs`, `ops::cancel_jobs`).
-                if !successful.iter().any(|seen| seen == job) {
-                    successful.push(job.clone());
-                }
             }
             // A terminated job gives back the capacity it was holding, and this call is what
             // freed it: a job RESTING on that capacity is placeable again one dispatch span
             // from here.
             state.rearm_resting_service_jobs(now);
-            successful
+            // "Batch reports the result for each service job individually in the response":
+            // the list mirrors the request ELEMENT BY ELEMENT, so an id the request repeats
+            // is reported once per occurrence and a caller can reconcile the response
+            // against its own request by position or by count — the reading the job plane's
+            // bulk calls give their own lists (`ops::terminate_jobs`, `ops::cancel_jobs`).
+            input.jobs.clone()
         };
         // The work each ended job was dispatched as ends with it: the stop the terminations
         // owe the downstream service is the next step this drives.

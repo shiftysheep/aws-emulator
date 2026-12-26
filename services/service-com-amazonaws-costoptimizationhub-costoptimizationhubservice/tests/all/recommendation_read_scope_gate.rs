@@ -16,9 +16,9 @@
 //!   "The account to which the recommendation applies"), so it is served
 //!   whatever else the filter sets, and it answers the rows that account may be
 //!   read for.
-//! * Every read this service refuses for that missing view is refused with one
-//!   fixed sentence, whichever data the request asked for, beside the 403
-//!   `AccessDeniedException` the operation declares
+//! * Every read this service refuses for that missing view is refused with the
+//!   service's one sentence for it, naming the data the REFUSED operation
+//!   serves, beside the 403 `AccessDeniedException` the operation declares
 //!   (`smithy_query(query="operation",
 //!   operation="ListRecommendations,ListRecommendationSummaries,ListEnrollmentStatuses")`).
 //!
@@ -31,7 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
     call, catalog_rows_for, enrolled_router, error_code, ids, management_account_router_with_store,
-    ok, record_enrollment, ANALYSIS_WAIT, ORGANIZATION_VIEW_DENIAL,
+    ok, organization_view_denial_for, record_enrollment, ANALYSIS_WAIT,
 };
 
 /// Accounts of the organization that are not the caller: twelve digits, which
@@ -188,7 +188,8 @@ fn groups(payload: &Value) -> Vec<String> {
 }
 
 /// Assert one refused read: the modelled 403 `AccessDeniedException`, worded
-/// with this service's one sentence for the view the caller does not have.
+/// with this service's sentence for the view the caller does not have, naming
+/// the data the refused operation itself serves.
 fn assert_refused(case: &str, operation: &str, status: u16, payload: &Value) {
     assert_eq!(
         status, 403,
@@ -199,11 +200,11 @@ fn assert_refused(case: &str, operation: &str, status: u16, payload: &Value) {
         code, "AccessDeniedException",
         "case {case:?} {operation}: expected AccessDeniedException, got {code:?} in {payload}"
     );
+    let expected = organization_view_denial_for(operation);
     assert_eq!(
         payload["message"].as_str(),
-        Some(ORGANIZATION_VIEW_DENIAL),
-        "case {case:?} {operation}: expected the refusal {ORGANIZATION_VIEW_DENIAL:?}, got \
-         {payload}"
+        Some(expected.as_str()),
+        "case {case:?} {operation}: expected the refusal {expected:?}, got {payload}"
     );
 }
 
@@ -350,11 +351,14 @@ async fn the_management_account_is_served_every_recommendation_scope() {
     }
 }
 
-/// One wording for the whole refusal class: every read this service refuses
-/// for the organization view the caller does not have answers the same fixed
-/// sentence, whichever data was asked for and whichever scope asked for it.
+/// One refusal class for every reader: whichever scope asked for the
+/// organization view the caller does not have, the read is refused the same
+/// way — the 403 `AccessDeniedException`, worded with the data that reader
+/// serves (`organization_view_denial_for`). The rows are read on an ENROLLED
+/// account, so the refusal is about the caller's permission and not about data
+/// the store does not hold.
 #[tokio::test]
-async fn every_organization_view_refusal_is_worded_the_same() {
+async fn every_organization_view_refusal_is_the_same_class_of_refusal() {
     let router = enrolled_router().await;
     let caller = engine::emulator_account_id();
 

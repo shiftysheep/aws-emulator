@@ -96,6 +96,51 @@ pub fn relying_party_id_hash(relying_party_id: &str) -> [u8; SHA_256_DIGEST] {
     ::sha2::Sha256::digest(relying_party_id.as_bytes()).into()
 }
 
+/// The sentence a passkey configuration naming a relying party outside the
+/// character set a domain name is written in is refused with.
+///
+/// Entirely fixed text for the class: it names the member that carries the
+/// defect and the kind of defect it is, and nothing of the value that was sent
+/// or the pool it was sent for.
+pub const RELYING_PARTY_ID_CHARACTERS_MESSAGE: &str = "RelyingPartyId contains invalid characters";
+
+/// The refusal a passkey `configuration` owes the form of the relying party it
+/// names, or `None` where that relying party is written as a domain is.
+///
+/// A relying party id "must be a registrable domain suffix of, or be equal to,
+/// the caller's origin's effective domain" (W3C Web Authentication Level 2
+/// §5.1.3) — the "authentication domain, typically your user pool domain, that
+/// passkey providers must use as a relying party (RP) in their configuration"
+/// (`WebAuthnConfigurationType.RelyingPartyId` in this service's model) — so it
+/// is a DOMAIN NAME and nothing else: a value carrying anything outside the
+/// characters a domain name is written with ([`is_relying_party_id_character`]),
+/// such as the `:` and `/` of a scheme, a path, a port or a space, names a
+/// relying party no browser origin could ever be matched against
+/// ([`origin_matches_relying_party`], which compares a domain with an origin's
+/// HOST alone). Such a configuration is refused rather than stored as a passkey
+/// setting that could only fail at ceremony time.
+#[must_use]
+pub fn relying_party_id_refusal(
+    configuration: Option<&WebAuthnConfigurationType>,
+) -> Option<&'static str> {
+    configuration
+        .and_then(|configuration| configuration.relying_party_id.as_deref())
+        .filter(|relying_party_id| {
+            !relying_party_id
+                .chars()
+                .all(is_relying_party_id_character)
+        })
+        .map(|_| RELYING_PARTY_ID_CHARACTERS_MESSAGE)
+}
+
+/// Whether `character` is one a domain name is written with: a letter, a digit,
+/// the hyphen that separates the words of a label and the dot that separates the
+/// labels (RFC 1035 §2.3.1, "the preferred name syntax"). A name is compared
+/// case-insensitively, so either case of a letter is one of its characters.
+fn is_relying_party_id_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '-' || character == '.'
+}
+
 /// Whether a credential collected at `origin` belongs to the relying party
 /// `relying_party_id`: its host is that id or a subdomain of it, as a relying
 /// party id "must be a registrable domain suffix of, or be equal to, the

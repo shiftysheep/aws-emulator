@@ -1403,6 +1403,13 @@ const PERMUTATIONS_OF_THREE: [[usize; 3]; 6] = [
     [2, 1, 0],
 ];
 
+/// One repeat of the first request's `Targets` that names an address twice, which is one
+/// stored target however often or wherever it was named.
+struct RepeatCase<'a> {
+    label: &'a str,
+    targets: Vec<(&'a str, &'a str)>,
+}
+
 /// One replay whose collections changed in CONTENT, which stays a changed parameter.
 struct ChangedCase<'a> {
     label: &'a str,
@@ -1410,18 +1417,22 @@ struct ChangedCase<'a> {
     event_ids: Vec<&'a str>,
 }
 
-/// The collections a `ClientRequestToken` is matched on carry no order in the rule a
-/// create stores, so a replay that differs only in the order it lists one of them reports
-/// the first request's rule — while a replay that changes what a collection CONTAINS is
-/// still the "repeated with a changed parameter" the member refuses.
+/// RULE: a collection a `ClientRequestToken` is matched on enters the match in the form
+/// the rule STORES it. `EventTypeIds` is stored entry for entry, in the order the request
+/// listed it, and `DescribeNotificationRule` reports that sequence back, so a second
+/// request under one token that re-lists it in another order asks for a rule that differs
+/// from the stored one: that is the "repeated with a changed parameter" the member refuses,
+/// exactly as a request that changes what a collection CONTAINS is. A member whose stored
+/// form carries no order the request chose — `Targets`, keyed by address, and `Tags`, a map
+/// kept by key — enters canonically ordered, so re-listing either of them in any order is
+/// still the same request.
 ///
-/// The replaying rows walk every permutation of both three-entry collections (and a
-/// re-listed address, which is one subscription); the refused rows change the content of
-/// each collection in every way one can change: an entry's value, an entry added, an entry
-/// removed. (`Tags` has no wire order to vary: a JSON object's members reach the handler
-/// key-ordered, and the rule stores them key-ordered too.)
+/// The rows walk every permutation of both three-entry collections (so the target order
+/// varies against each event-type order), an address re-listed twice in either place, and a
+/// change of content in every way one can change it: an entry's value, an entry added, an
+/// entry removed.
 #[tokio::test]
-async fn an_idempotent_replay_ignores_the_order_a_collection_was_listed_in() {
+async fn a_replay_is_matched_on_the_order_a_stored_sequence_was_listed_in() {
     let emulator = Emulator::new();
 
     const TARGETS: [(&str, &str); 3] = [
@@ -1439,8 +1450,8 @@ async fn an_idempotent_replay_ignores_the_order_a_collection_was_listed_in() {
         "codecommit-repository-comments-on-commits",
         "codecommit-repository-branches-and-tags-created",
     ];
-    const TOKEN: &str = "order-insensitive-token";
-    const NAME: &str = "order-insensitive";
+    const TOKEN: &str = "order-sensitive-token";
+    const NAME: &str = "order-sensitive";
 
     fn request(targets: &[(&str, &str)], event_ids: &[&str]) -> Value {
         json!({
@@ -1463,6 +1474,31 @@ async fn an_idempotent_replay_ignores_the_order_a_collection_was_listed_in() {
         .await;
     let arn = string(&first, "Arn");
 
+    // What the token bought: the rule reports the event types as the sequence the first
+    // request listed them in, which is what makes that order one of its parameters.
+    let expected_event_ids: Vec<String> = EVENT_IDS.iter().map(|id| id.to_string()).collect();
+    let expected_addresses: Vec<String> = TARGETS
+        .iter()
+        .map(|(_, address)| address.to_string())
+        .collect();
+    let described = emulator
+        .ok(
+            "the first create",
+            "/describeNotificationRule",
+            &json!({ "Arn": arn }),
+        )
+        .await;
+    assert_eq!(
+        event_type_ids_of(&described),
+        expected_event_ids,
+        "case \"the first create\": expected the listed event-type sequence, got {described}"
+    );
+    assert_eq!(
+        target_addresses_of(&described),
+        expected_addresses,
+        "case \"the first create\": expected the listed target sequence, got {described}"
+    );
+
     for targets_order in PERMUTATIONS_OF_THREE {
         for event_order in PERMUTATIONS_OF_THREE {
             let case = format!("targets {targets_order:?}, event ids {event_order:?}");
@@ -1472,34 +1508,81 @@ async fn an_idempotent_replay_ignores_the_order_a_collection_was_listed_in() {
                 .iter()
                 .map(|index| EVENT_IDS[*index])
                 .collect();
-            let replay = emulator
-                .ok(&case, "/createNotificationRule", &request(&targets, &event_ids))
+            let (status, replayed) = emulator
+                .post("/createNotificationRule", &request(&targets, &event_ids))
+                .await;
+            // The target order is not a parameter — the rule keys its targets by address —
+            // so what decides the answer is the event-type order alone.
+            let same_parameters = event_order == [0, 1, 2];
+            if same_parameters {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a replay of equal parameters succeeds, got {status} with \
+                     {replayed}"
+                );
+                assert_eq!(
+                    string(&replayed, "Arn"),
+                    arn,
+                    "case {case:?}: expected the first rule {arn:?}, got {replayed}"
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: a token re-listing the stored event-type sequence in \
+                     another order is refused, got {status} with {replayed}"
+                );
+                assert_eq!(
+                    error_code(&replayed),
+                    "ValidationException",
+                    "case {case:?}: got {replayed}"
+                );
+                assert_eq!(
+                    message(&replayed),
+                    format!("ClientRequestToken {TOKEN} was already used with different parameters"),
+                    "case {case:?}: got {replayed}"
+                );
+            }
+            // Either way the rule the token holds still reports the first request's
+            // sequences: nothing of the second request reached it.
+            let described = emulator
+                .ok(&case, "/describeNotificationRule", &json!({ "Arn": arn }))
                 .await;
             assert_eq!(
-                string(&replay, "Arn"),
-                arn,
-                "case {case:?}: a replay that only reorders a collection must report the \
-                 first rule {arn:?}, got {replay}"
+                event_type_ids_of(&described),
+                expected_event_ids,
+                "case {case:?}: the rule keeps the first event-type sequence, got {described}"
+            );
+            assert_eq!(
+                target_addresses_of(&described),
+                expected_addresses,
+                "case {case:?}: the rule keeps the first target sequence, got {described}"
             );
         }
     }
 
-    // A repeated address is one subscription, with the type last given for it, so naming
-    // an address twice is the same parameter as naming it once.
-    let mut repeated: Vec<(&str, &str)> = TARGETS.to_vec();
-    repeated.insert(0, TARGETS[2]);
-    let replay = emulator
-        .ok(
-            "a repeated target address",
-            "/createNotificationRule",
-            &request(&repeated, &EVENT_IDS),
-        )
-        .await;
-    assert_eq!(
-        string(&replay, "Arn"),
-        arn,
-        "case \"a repeated target address\": expected the first rule {arn:?}, got {replay}"
-    );
+    // An address named twice is ONE stored target, with the type last given for it, so a
+    // repeat that names one twice asks for the targets the rule already holds — wherever in
+    // the list it names it.
+    let repeats = [
+        RepeatCase {
+            label: "the last address named twice in a row",
+            targets: vec![TARGETS[0], TARGETS[1], TARGETS[2], TARGETS[2]],
+        },
+        RepeatCase {
+            label: "the last address named again at the front",
+            targets: vec![TARGETS[2], TARGETS[0], TARGETS[1], TARGETS[2]],
+        },
+    ];
+    for RepeatCase { label, targets } in &repeats {
+        let replayed = emulator
+            .ok(label, "/createNotificationRule", &request(targets, &EVENT_IDS))
+            .await;
+        assert_eq!(
+            string(&replayed, "Arn"),
+            arn,
+            "case {label:?}: expected the first rule {arn:?}, got {replayed}"
+        );
+    }
 
     let changed = [
         ChangedCase {
@@ -1567,7 +1650,49 @@ async fn an_idempotent_replay_ignores_the_order_a_collection_was_listed_in() {
         );
     }
 
-    // Neither the replays nor the refusals created a second rule.
+    // None of this refuses the re-listed request itself: under a token and a name of its
+    // own, the same body with its lists reversed creates a rule that reports the event-type
+    // sequence THAT request listed. The order a create listed its event types in is part of
+    // the rule it wrote, which is why no token may replay one such order for another.
+    const REVERSED_LABEL: &str = "the reversed create, under its own token";
+    let reversed_targets: Vec<(&str, &str)> = TARGETS.iter().rev().copied().collect();
+    let reversed_event_ids: Vec<&str> = EVENT_IDS.iter().rev().copied().collect();
+    let mut reversed_body = request(&reversed_targets, &reversed_event_ids);
+    reversed_body["Name"] = json!(format!("{NAME}-reversed"));
+    reversed_body["ClientRequestToken"] = json!(format!("{TOKEN}-reversed"));
+    let reversed = emulator
+        .ok(REVERSED_LABEL, "/createNotificationRule", &reversed_body)
+        .await;
+    let reversed_arn = string(&reversed, "Arn");
+    assert_ne!(
+        reversed_arn, arn,
+        "case {REVERSED_LABEL:?}: a request of its own token is its own rule, got {reversed}"
+    );
+    let described = emulator
+        .ok(
+            REVERSED_LABEL,
+            "/describeNotificationRule",
+            &json!({ "Arn": reversed_arn }),
+        )
+        .await;
+    assert_eq!(
+        event_type_ids_of(&described),
+        reversed_event_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<String>>(),
+        "case {REVERSED_LABEL:?}: expected the reversed event-type sequence, got {described}"
+    );
+    assert_eq!(
+        target_addresses_of(&described),
+        reversed_targets
+            .iter()
+            .map(|(_, address)| address.to_string())
+            .collect::<Vec<String>>(),
+        "case {REVERSED_LABEL:?}: expected the reversed target sequence, got {described}"
+    );
+
+    // Neither the replay nor the refusals created a second rule under the first token.
     let listed = emulator
         .ok("after the replays", "/listNotificationRules", &json!({}))
         .await;
@@ -4455,8 +4580,8 @@ struct FingerprintPair {
     label: &'static str,
     first: Value,
     second: Value,
-    /// `true` when the pair names equal parameters, however each listed them — the only
-    /// case a token may be replayed in.
+    /// `true` when the pair names equal parameters — equal entries, and equal order
+    /// wherever the rule stores one — which is the only case a token may be replayed in.
     same_parameters: bool,
 }
 
@@ -4541,22 +4666,36 @@ fn fingerprint_pairs() -> Vec<FingerprintPair> {
             same_parameters: true,
         },
         FingerprintPair {
-            label: "the same parameters, every collection listed in the other order",
+            label: "the targets listed in the other order",
             first: json!({
-                "EventTypeIds": [FINGERPRINT_EVENT_TYPES[0], FINGERPRINT_EVENT_TYPES[1]],
+                "EventTypeIds": FINGERPRINT_EVENT_TYPES,
                 "Targets": [
                     { "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET },
                     { "TargetType": "SNS", "TargetAddress": "arn:aws:sns:us-east-1:123456789012:second" },
                 ],
             }),
             second: json!({
-                "EventTypeIds": [FINGERPRINT_EVENT_TYPES[1], FINGERPRINT_EVENT_TYPES[0]],
+                "EventTypeIds": FINGERPRINT_EVENT_TYPES,
                 "Targets": [
                     { "TargetType": "SNS", "TargetAddress": "arn:aws:sns:us-east-1:123456789012:second" },
                     { "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET },
                 ],
             }),
+            // A rule keys its targets by address, so the list carries no order the request
+            // chose: the two rows name the same subscriptions and are one request.
             same_parameters: true,
+        },
+        FingerprintPair {
+            label: "the event types listed in the other order",
+            first: json!({
+                "EventTypeIds": [FINGERPRINT_EVENT_TYPES[0], FINGERPRINT_EVENT_TYPES[1]],
+            }),
+            second: json!({
+                "EventTypeIds": [FINGERPRINT_EVENT_TYPES[1], FINGERPRINT_EVENT_TYPES[0]],
+            }),
+            // The rule stores its event types in the order they were listed and reports
+            // that sequence back, so the second row asks for a rule the first did not.
+            same_parameters: false,
         },
     ]
 }

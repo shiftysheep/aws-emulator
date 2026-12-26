@@ -335,6 +335,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token this endpoint mints is only usable against this endpoint's own
         // region, so the region it was issued by is recorded on the token.
         let region = st::request_region(ctx.parts());
+        // What the application the registration was entitled by restricts it to, read
+        // before this store is locked: the application is IAM Identity Center's own
+        // record, and an unentitled registration — or one entitled by an application no
+        // access scope is configured on — is restricted by nothing.
+        let entitled_scopes =
+            st::registration_entitled_scopes(&*self.engine, &state, &input.client_id, &region, now);
         let mut store = state.lock();
         // Reclaim the tokens whose lifetime has run out. The store's capacity is
         // checked further down, where a new token is actually minted: a refresh
@@ -368,6 +374,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and a request naming none is granted the registration's own scopes.
         let requested_scopes = input.scope.clone().unwrap_or_default();
         if !client.allows_scopes(&requested_scopes) {
+            return Err(invalid_scope());
+        }
+        // "At authorization, the scopes ... available to this client will be restricted by
+        // this application resource" (`RegisterClientRequest$entitledApplicationArn`): the
+        // registration's own scopes are read against the entitled application's, so a
+        // scope that application is not configured with is outside what this client may be
+        // granted whatever its registration named.
+        if !st::scopes_within_grant(&entitled_scopes, &requested_scopes) {
             return Err(invalid_scope());
         }
         // A client may only be handed a refresh token for a grant it registered.
@@ -443,6 +457,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     requested_scopes
                 };
+                // …and the set finally granted is narrowed to that application's scopes,
+                // so a registration that asked for none is granted only what it is
+                // entitled to rather than everything it registered.
+                let scopes = st::scopes_restricted_to(scopes, &entitled_scopes);
                 // This grant adds a token to the store, so refuse here rather than
                 // grow it past its bound.
                 if !store.has_room_for_token() {

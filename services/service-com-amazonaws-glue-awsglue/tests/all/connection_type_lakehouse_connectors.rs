@@ -85,7 +85,7 @@ const CONNECTORS: &[ConnectorRow] = &[
         display_name: "Workday Iceberg REST Catalog",
         vendor: VENDOR_SELF,
         category: "DATABASE",
-        authentication_types: &["OAUTH2", "CUSTOM"],
+        authentication_types: &["OAUTH2"],
     },
     ConnectorRow {
         connection_type: "SNOWFLAKE",
@@ -303,12 +303,13 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
         warehouse["ConnectionProperties"]
     );
     let token_url = &warehouse["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"];
-    assert!(
-        token_url["DefaultValue"]
+    assert_eq!(
+        token_url["Validations"][0]["Patterns"][0]
             .as_str()
-            .is_some_and(|address| address.contains("{HOST}")),
-        "case DATABRICKS: the token endpoint is addressed on the workspace the create names, \
-         got {token_url}"
+            .map(|pattern| pattern.contains("oidc/v1/token")),
+        Some(true),
+        "case DATABRICKS: the token endpoint is the workspace's own, so the create writes it \
+         and the catalog publishes the form a workspace's endpoint takes, got {token_url}"
     );
 
     // The relational engines reached the same way publish their own engines' ports.
@@ -322,7 +323,9 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
         );
     }
 
-    // A table catalog: the warehouse it serves, and the key its own credential map is keyed by.
+    // A table catalog: the warehouse it serves, and — for a catalog reached with a token of the
+    // vendor's as well as through an authorization server — the key its own credential map is
+    // keyed by.
     for case in [
         "ICEBERGRESTCATALOG",
         "DATABRICKSICEBERGRESTCATALOG",
@@ -337,8 +340,31 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
             "case {case}: a table catalog names the warehouse it serves, got {}",
             read["ConnectionProperties"]
         );
-        let credentials =
-            &read["AuthenticationConfiguration"]["CustomAuthenticationProperties"]["token"];
+        if case == "WORKDAYICEBERGRESTCATALOG" {
+            // This one is reached through the catalog server's own token exchange alone, which
+            // is called with the credential and the realm in the headers it posts.
+            let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
+            for (key, property_type) in [
+                ("Authorization", "SECRET"),
+                ("Polaris-Realm", "USER_INPUT"),
+            ] {
+                let descriptor = &oauth2[key];
+                assert_eq!(
+                    descriptor["PropertyType"].as_str(),
+                    Some(property_type),
+                    "case {case}: {key} is published as {property_type}, got {descriptor}"
+                );
+                assert_eq!(
+                    descriptor["PropertyLocation"].as_str(),
+                    Some("HEADER"),
+                    "case {case}: {key} travels in a header of the token exchange, got \
+                     {descriptor}"
+                );
+            }
+            continue;
+        }
+        let credentials = &read["AuthenticationConfiguration"]["CustomAuthenticationProperties"]
+            ["BEARER_TOKEN"];
         assert_eq!(
             credentials["PropertyType"].as_str(),
             Some("SECRET"),
@@ -366,45 +392,59 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
     }
 }
 
-/// The FORM a published endpoint's value takes is answered for every address the catalog
-/// publishes, whoever supplies the value: a client validates the address it is about to send
-/// against it. Where the catalog publishes the address as a template over the connection's own
-/// create properties, the form is the one the COMPLETED address takes.
+/// What a published endpoint answers about the value it takes: an address the catalog records
+/// as the SERVICE's own to supply is answered as the value the property takes when a create
+/// states none and with no form for a caller to match — there is nothing for a caller to
+/// write. An endpoint the catalog publishes no address for is the tenant's own, so the create
+/// writes it and the form its value takes is published instead. WHICH of the two a connector's
+/// endpoint is, is recorded per connector: an address served by the tenant's own instance is
+/// written by the create even where the catalog publishes what it looks like.
 #[tokio::test]
 async fn a_published_endpoint_answers_the_form_its_value_takes() {
     let router = emulator();
 
-    // (the type, the endpoint member, whether the catalog writes the address out in full)
+    // (the type, the endpoint member, whether the catalog records the address as the service's
+    // own to supply, whether it writes that address out in full)
     let rows = [
-        ("ZOOM", "AuthorizationCodeUrl", true),
-        ("ZOOM", "TokenUrl", true),
-        ("HUBSPOT", "AuthorizationCodeUrl", true),
-        ("DATABRICKS", "TokenUrl", false),
-        ("SERVICENOW", "TokenUrl", false),
-        ("MARKETO", "TokenUrl", false),
-        ("SALESFORCEMARKETINGCLOUD", "AuthorizationCodeUrl", false),
+        ("ZOOM", "AuthorizationCodeUrl", true, true),
+        ("ZOOM", "TokenUrl", true, true),
+        ("HUBSPOT", "AuthorizationCodeUrl", true, true),
+        ("SALESFORCEMARKETINGCLOUD", "AuthorizationCodeUrl", true, false),
+        // The endpoints the catalog publishes no address for: the workspace's own and the
+        // subscription's own, each written by the create and matched against the form the
+        // connector's catalog records for it.
+        ("DATABRICKS", "TokenUrl", false, false),
+        ("MARKETO", "TokenUrl", false, false),
     ];
-    for (connection_type, member, written_out) in rows {
+    for (connection_type, member, published, written_out) in rows {
         let case = format!("{connection_type} {member}");
         let read = describe(&router, connection_type).await;
         let descriptor = &read["AuthenticationConfiguration"]["OAuth2Properties"][member];
-        let default_value = descriptor["DefaultValue"].as_str().unwrap_or_else(|| {
-            panic!("case {case}: the connector publishes the address, got {descriptor}")
-        });
-        assert_eq!(
-            !default_value.contains('{'),
-            written_out,
-            "case {case}: expected the address to be written out in full: {written_out}, got \
-             {default_value:?}"
-        );
         let validations = descriptor["Validations"].as_array().unwrap_or_else(|| {
             panic!("case {case}: every descriptor carries its validations, got {descriptor}")
         });
+        if published {
+            let default_value = descriptor["DefaultValue"].as_str().unwrap_or_else(|| {
+                panic!("case {case}: the connector publishes the address, got {descriptor}")
+            });
+            assert_eq!(
+                !default_value.contains('{'),
+                written_out,
+                "case {case}: expected the address to be written out in full: {written_out}, got \
+                 {default_value:?}"
+            );
+            assert!(
+                validations.is_empty(),
+                "case {case}: an address the service supplies states no form for a caller to \
+                 match, got {descriptor}"
+            );
+            continue;
+        }
         assert_eq!(
             validations.len(),
             1,
-            "case {case}: a published address carries the form such an address takes, got \
-             {descriptor}"
+            "case {case}: an address the create writes carries the form such an address takes, \
+             got {descriptor}"
         );
         assert_eq!(
             validations[0]["ValidationType"].as_str(),
@@ -415,19 +455,9 @@ async fn a_published_endpoint_answers_the_form_its_value_takes() {
         let pattern = validations[0]["Patterns"][0].as_str().unwrap_or_else(|| {
             panic!("case {case}: a published form states its pattern, got {descriptor}")
         });
-        let form = regex::Regex::new(pattern).unwrap_or_else(|error| {
+        regex::Regex::new(pattern).unwrap_or_else(|error| {
             panic!("case {case}: the published pattern must compile, got {pattern:?}: {error}")
         });
-        if written_out {
-            // An address the catalog writes out in full is a value a client may send as it
-            // stands, so it matches the form published beside it; a template is matched once
-            // the connection's own properties have completed it.
-            assert!(
-                form.is_match(default_value),
-                "case {case}: the address the catalog publishes matches the form it publishes \
-                 for it, got {default_value:?} against {pattern:?}"
-            );
-        }
     }
 }
 

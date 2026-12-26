@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDesignation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDesignation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDesignation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates one named role in a domain, carrying the Cedar permit policy that says what its
+//! holders may do. What this handler settles, in the order it settles it:
+//!
+//! * the policy is a Cedar PERMIT policy — the Cedar parser decides it
+//!   ([`crate::state::designation_policy_refusal`]), because the language is the
+//!   requirement; a text it rejects, and a `forbid` statement, are refused as bad input;
+//! * the caller holds a permission on the domain at all, and the domain is one a resource
+//!   can be created in;
+//! * the NAME is not already held by another designation of the same domain;
+//! * the store's per-domain ceiling is not reached.
+//!
+//! Only then is the designation minted and stored, so a refused create leaves the domain
+//! exactly as it was, and the record it writes is what `GetDesignation` reports back.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +184,154 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDesignation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDesignationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDesignation"))
+        let _ = ctx;
+        use crate::state::{
+            caller_user_id, designation_name_conflict_message, designation_named,
+            designation_policy_refusal, now_ms, Designation, DESIGNATION_TYPE_USER_CREATED,
+            DOMAIN_STATUS_AVAILABLE, MAX_DESIGNATIONS_PER_DOMAIN,
+        };
+
+        // The policy is the designation: `CedarDesignationPolicy` is "A Cedar permit policy"
+        // and the model constrains only its LENGTH, so whether the text is one is decided
+        // here — before the store is even reached, since it is a property of the request
+        // alone — and a text that is not one is bad input.
+        if let Some(refusal) = designation_policy_refusal(&input.policy) {
+            return Err(
+                CreateDesignationErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
+                })
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDesignationErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a caller
+        // holds none on an identifier this store serves no domain for, and the request is
+        // denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                CreateDesignationErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                })
+                .into(),
+            );
+        }
+
+        // The designation is created IN a domain, and the check above read this same store
+        // under this same lock, so the domain is there; what is read here is the state it is
+        // in, whether another designation already holds the name, and how many the domain
+        // already holds.
+        let (domain_status, name_held_by, designation_count) = store
+            .domains
+            .get(&input.domain_identifier)
+            .map(|domain| {
+                (
+                    domain.status.clone(),
+                    designation_named(domain, &input.name, None).map(|held| held.id.clone()),
+                    domain.designations.len(),
+                )
+            })
+            .ok_or_else(|| {
+                CreateDesignationErrorModeled::InternalServerException(InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                })
+            })?;
+        // A domain already being deleted cannot take a designation: the request conflicts
+        // with the domain's current state.
+        if domain_status != DOMAIN_STATUS_AVAILABLE {
+            return Err(
+                CreateDesignationErrorModeled::ConflictException(ConflictException {
+                    message: format!(
+                        "Domain {} is {domain_status}, so it cannot accept a designation",
+                        input.domain_identifier
+                    ),
+                })
+                .into(),
+            );
+        }
+        // A designation NAME is unique inside its domain, so a create re-using the name of a
+        // designation the domain already holds is refused with the error the operation models
+        // for it, naming the designation that holds it — before anything is minted or stored,
+        // so the refused create leaves exactly one designation under that name.
+        if let Some(held_by) = name_held_by {
+            return Err(
+                CreateDesignationErrorModeled::ConflictException(ConflictException {
+                    message: designation_name_conflict_message(&held_by),
+                })
+                .into(),
+            );
+        }
+        // The store is bounded, so a create loop cannot grow the emulator's heap without
+        // limit; the refusal is the error the operation already models.
+        if designation_count >= MAX_DESIGNATIONS_PER_DOMAIN {
+            return Err(CreateDesignationErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "this emulator stores at most {MAX_DESIGNATIONS_PER_DOMAIN} designations in one domain"
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let id = store.mint_id(now);
+        let designation = Designation {
+            id: id.clone(),
+            domain_id: input.domain_identifier.clone(),
+            name: input.name,
+            description: input.description,
+            // Created by a caller through this very operation, which is what this member of
+            // the enum means.
+            designation_type: DESIGNATION_TYPE_USER_CREATED.to_string(),
+            // Stored exactly as the caller wrote it: the policy text is what a read of the
+            // designation reports back.
+            policy: input.policy,
+            // The model defaults the member to protected and the request walk has already
+            // applied that default, so what arrives here is what the caller asked for.
+            deletion_protection: input.deletion_protection,
+            created_by: caller_user_id(),
+            created_at_ms: now,
+            // Nothing has updated the designation yet, so its last update IS its creation.
+            last_updated_at_ms: now,
+        };
+
+        let output = CreateDesignationOutput {
+            domain_id: designation.domain_id.clone(),
+            id: designation.id.clone(),
+            name: designation.name.clone(),
+            description: designation.description.clone(),
+            designation_type: designation.designation_type.clone(),
+            policy: designation.policy.clone(),
+            deletion_protection: designation.deletion_protection,
+            created_by: designation.created_by.clone(),
+            created_at: Some(designation.created_at()),
+            last_updated_at: Some(designation.last_updated_at()),
+        };
+
+        // The domain was read under this same lock a few lines up, so it is still there; if
+        // it somehow were not, the designation would be dropped while the response said it
+        // was created, so that impossible case is answered as a server fault rather than
+        // silently.
+        let Some(stored) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(
+                CreateDesignationErrorModeled::InternalServerException(InternalServerException {
+                    message: format!(
+                        "Domain {} disappeared while the designation was being stored",
+                        input.domain_identifier
+                    ),
+                })
+                .into(),
+            );
+        };
+        stored.designations.insert(id, designation);
+        Ok(output)
     }
 }

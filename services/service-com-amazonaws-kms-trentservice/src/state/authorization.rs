@@ -16,6 +16,15 @@
 //!    alternative to key policies" and they are withdrawn by `RetireGrant` /
 //!    `RevokeGrant`, so the authority disappears from the very next request.
 //!
+//! What those three GRANT is then capped by what the CREDENTIAL itself was scoped to: the
+//! session policies its mint passed, which the token service holds on the session the access
+//! key id names ([`Caller::scope`]). They grant nothing of their own — "the resulting
+//! session's permissions are the intersection of the role's identity-based policies and the
+//! session policies" (`AssumeRoleRequest$Policy`) — so a use of a key the scope does not
+//! allow is refused even where an authority above allows it, and the refusal names the scope
+//! as the document that withheld the grant ([`no_session_policy_message`]). A long-term
+//! access key, and a session no mint scoped, is capped by nothing.
+//!
 //! A grant token a request PRESENTS is an ADDITIONAL source of permission and never a
 //! restriction of the ones already in force: "use a grant token when your permission to
 //! call this operation comes from a new grant that has not yet achieved eventual
@@ -41,7 +50,15 @@
 //!   principal's inline and attached policies out of IAM's own store, read through IAM's
 //!   OWN `principal_policies` accessor — where the collection rule lives — so this service
 //!   sees exactly what those handlers put in force, including the default version of an
-//!   attached policy whether AWS or this account owns it.
+//!   attached policy whether AWS or this account owns it. WHICH identity carries them is the
+//!   token service's own answer for the credential
+//!   (`sts_store::Caller::identity_policies_arn`): the ROLE behind an assumed-role session,
+//!   and the IAM USER whose long-term credentials minted a federated-user session, since a
+//!   federated user is no IAM identity and carries no document of its own.
+//! * **the scope** — the session policies the mint of the credential passed, read through
+//!   the one resolution of them every service shares
+//!   (`sts_store::session_scoping_documents`), which cap those documents without granting
+//!   anything ([`Caller::scope`]).
 //! * **the decision** — [`::service_common::iam_authorization`], the tree's ONE
 //!   evaluation of policy documents against `(action, resource, principal)`, so this
 //!   service and every other one handed the same document decide alike.
@@ -63,7 +80,12 @@
 //!
 //! * **The account's own published credential.** A request whose access key id neither
 //!   STS nor IAM holds a record for speaks for the account itself, which holds no
-//!   identity policies — the position AWS account root credentials are in.
+//!   identity policies — the position AWS account root credentials are in. It is the
+//!   standing of the identity whose DOCUMENTS are in force
+//!   (`sts_store::identity_is_account_credential`), so a session that credential minted
+//!   stands in the same position: nothing identity-based withholds its actions, and what it
+//!   may do is what the scope its mint passed allows — which is what a refusal of a request
+//!   outside that scope names.
 //! * **A principal holding an attachment this emulator cannot read.** An AWS-MANAGED
 //!   policy AWS publishes but this emulator's catalog does not carry has no document in
 //!   the store, so refusing on evidence this emulator does not have would deny access AWS
@@ -193,6 +215,18 @@ pub struct Caller {
     pub account: Vec<String>,
     /// The identity-based policy documents in force on the principal.
     pub documents: Vec<String>,
+    /// What the CREDENTIAL ITSELF was scoped to: the session policies its mint passed, as
+    /// they read at the instant of this request ([`sts_store::session_scoping_documents`]).
+    ///
+    /// They SCOPE the permissions of the identity down and grant nothing of their own: "the
+    /// resulting session's permissions are the intersection of the role's identity-based
+    /// policies and the session policies" (`AssumeRoleRequest$Policy`, the token service's
+    /// model), so a use of a key the scope does not allow is refused even where the key's
+    /// policy and the identity's own documents allow it — and the refusal names the scope as
+    /// what withheld the grant, because that is the document a caller would have to change.
+    /// A long-term access key, and a session no mint scoped, is capped by nothing
+    /// ([`sts_store::ScopingPolicies::caps_nothing`]).
+    pub scope: sts_store::ScopingPolicies,
     /// Set when this request presents the account's own published credential.
     pub account_credential: bool,
     /// Set when the principal has a policy attached whose document the IAM store does
@@ -255,6 +289,10 @@ impl Caller {
             principals: vec![principal.to_string()],
             account: Vec::new(),
             documents: Vec::new(),
+            // The credential a service signs such a call with is one the emulator minted for
+            // that one call and no mint scoped it, so nothing caps it beyond the key's own
+            // policy.
+            scope: sts_store::ScopingPolicies::default(),
             account_credential: false,
             unreadable_attachment: false,
             on_behalf_of: Some(CallingResource {
@@ -576,6 +614,24 @@ fn decide(
             "an identity-based policy",
         ));
     }
+    // What the SCOPE the credential was minted with leaves of whatever the authorities below
+    // grant ([`Caller::scope`]): a `Deny` in it refuses the request outright, exactly as one
+    // in either policy does, and a scope that does not ALLOW the request withholds it however
+    // wide those authorities are — which is what [`within_scope`] answers once one of them
+    // has granted it.
+    let scoped = caller.scope.decision(&granting);
+    if scoped == Decision::Denied {
+        return Err(explicit_deny_message(
+            &caller.arn,
+            &action,
+            &key.arn,
+            "a session policy",
+        ));
+    }
+    let within_scope = || match scoped {
+        Decision::Allowed => Ok(()),
+        _ => Err(no_session_policy_message(&caller.arn, &action, &key.arn)),
+    };
 
     // WHICH document has to change is what AWS's two implicit-deny sentences say, and the
     // key policy decides which one applies: a policy that does not allow the action for
@@ -628,7 +684,7 @@ fn decide(
                 grant.permits(&key.key_id, operation, context) && grant.covers_resource(made_for)
             });
             if by_presented_grant {
-                return Ok(());
+                return within_scope();
             }
             let by_grant = state
                 .grants_for_key(region, &key.key_id)
@@ -639,7 +695,7 @@ fn decide(
                         && grant.covers_resource(made_for)
                 });
             if by_grant {
-                return Ok(());
+                return within_scope();
             }
         }
         // The asker judged the one grant its operation is about, so no grant is consulted
@@ -648,13 +704,14 @@ fn decide(
     }
 
     // A key-policy statement naming the principal itself grants outright; one naming the
-    // account delegates to that account's identity policies (see the module docs).
+    // account delegates to that account's identity policies (see the module docs). Either way
+    // the grant stands only as far as the credential's own scope leaves it.
     if iam::resource_decision(&key.policy, &granting) == Decision::Allowed {
-        return Ok(());
+        return within_scope();
     }
     let delegates = delegates_to_account();
     if delegates && (caller.identity_is_unbounded() || identity_said == Decision::Allowed) {
-        return Ok(());
+        return within_scope();
     }
     Err(no_allow_message(delegates))
 }
@@ -737,12 +794,40 @@ pub fn authorize_account_action(
             &resource,
             "an identity-based policy",
         )),
-        Decision::Allowed => Ok(()),
+        Decision::Allowed => within_account_scope(caller, &request, &action, &resource),
         // A caller whose identity-based half cannot refuse (see the module docs) is
         // served: refusing on evidence this emulator does not hold would deny access AWS
         // permits.
-        _ if caller.identity_is_unbounded() => Ok(()),
+        _ if caller.identity_is_unbounded() => {
+            within_account_scope(caller, &request, &action, &resource)
+        }
         _ => Err(no_identity_policy_message(&caller.arn, &action, &resource)),
+    }
+}
+
+/// What the SCOPE the credential was minted with leaves of an account-level grant
+/// ([`Caller::scope`]): the same cap [`decide`] applies to a use of a key, asked of an
+/// operation that names none.
+///
+/// A session policy grants nothing of its own, so a request it does not allow is refused even
+/// where the identity's documents allow it, and the refusal names the scope as the document
+/// that withheld the grant — while a credential no mint scoped is capped by nothing and
+/// passes.
+fn within_account_scope(
+    caller: &Caller,
+    request: &iam::Request<'_>,
+    action: &str,
+    resource: &str,
+) -> Result<(), String> {
+    match caller.scope.decision(request) {
+        Decision::Allowed => Ok(()),
+        Decision::Denied => Err(explicit_deny_message(
+            &caller.arn,
+            action,
+            resource,
+            "a session policy",
+        )),
+        Decision::NotStated => Err(no_session_policy_message(&caller.arn, action, resource)),
     }
 }
 
@@ -953,6 +1038,24 @@ pub fn no_identity_policy_message(principal: &str, action: &str, resource: &str)
     )
 }
 
+/// How AWS words an authorization failure the SCOPE the caller's temporary credential was
+/// minted with withheld: who was refused, which action, on which resource, and that no
+/// session policy allows the action — the sentence for a request the key's own policy and the
+/// identity's documents leave to the caller while the session policies its mint passed do not
+/// ([`Caller::scope`]).
+///
+/// Both halves are the tree's own spellings ([`iam::not_authorized_to_perform`] and
+/// [`iam::no_session_policy_allows`]), so this service cannot drift from the other services
+/// that answer the same refusal class for the same credential.
+#[must_use]
+pub fn no_session_policy_message(principal: &str, action: &str, resource: &str) -> String {
+    format!(
+        "{} {}",
+        iam::not_authorized_to_perform(principal, action, resource),
+        iam::no_session_policy_allows(action)
+    )
+}
+
 /// How AWS words an authorization failure the RESOURCE's own policy withheld: who was
 /// refused, which action, on which resource, and that no resource-based policy allows the
 /// action — the sentence for a key whose policy does not allow the action for this caller
@@ -1014,19 +1117,24 @@ pub fn caller<Eng: Send + Sync + 'static>(
     // forwarded call is the one its own request was signed with rather than the one the
     // relaying service signed this call with.
     let access_key_id = forwarded.map_or(presented, |session| session.caller_access_key_id);
-    let identity = match sts_store::service_state(engine) {
-        Some(sts) => sts_store::resolve_caller(
+    let resolved = match sts_store::service_state(engine) {
+        Some(sts) => sts_store::resolve_request_caller(
             &mut sts.lock(),
             &access_key_id,
             SystemTime::now(),
             ctx.credential_store(),
-        ),
+            // The identity a key this registry never minted speaks for: the account's own
+            // published credential, which the IAM lookup below replaces with the user that
+            // holds the key when the account holds one for it.
+            sts_store::ambient_identity(),
+        )
+        .map(Some),
         // No STS store on this engine: the only identity a request can present is the
         // account's own published credential.
-        None => Ok(sts_store::ambient_identity()),
+        None => Ok(None),
     };
-    let identity = match identity {
-        Ok(identity) => identity,
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
         // The session credential has expired, so it speaks for nobody.
         Err(expired) => {
             return Caller {
@@ -1034,6 +1142,9 @@ pub fn caller<Eng: Send + Sync + 'static>(
                 principals: Vec::new(),
                 account: Vec::new(),
                 documents: Vec::new(),
+                // It carries no principal spelling and no document, so every action it asks
+                // for falls to the implicit deny before any scope could cap one.
+                scope: sts_store::ScopingPolicies::default(),
                 account_credential: false,
                 unreadable_attachment: false,
                 on_behalf_of: None,
@@ -1043,12 +1154,44 @@ pub fn caller<Eng: Send + Sync + 'static>(
         }
     };
 
+    // WHOSE identity-based documents are in force for this credential, which is not always
+    // the principal it speaks for: the ROLE behind an assumed-role session, and the IAM USER
+    // whose long-term credentials minted a federated-user session — "the session permissions
+    // are the intersection of the IAM user policies and the session policies that you pass"
+    // (`GetFederationToken`) — read through the token service's one answer for it
+    // (`sts_store::Caller::identity_policies_arn`). So a session the account's own published
+    // credential is bounded by no identity-based document exactly as that credential
+    // itself is, while the principal a refusal names stays the session's own — and what the
+    // MINT scoped that credential to caps the whole of it ([`Caller::scope`]), which is the
+    // other half of the same reading and is resolved below, once per request, through the
+    // token service's own answer for it. With no registry on this engine the credential names
+    // no session, speaks for that same account credential and is scoped by nothing.
+    let (identity, account_credential, long_term_key, session_policies) = match &resolved {
+        Some(resolved) => (
+            resolved.identity.clone(),
+            resolved.identity_is_account_credential(),
+            // A credential that belongs to no session at all is the one case the IAM lookup
+            // below resolves to a user.
+            resolved.kind.is_none(),
+            resolved.session_policies.clone(),
+        ),
+        None => (
+            sts_store::ambient_identity(),
+            true,
+            true,
+            sts_store::SessionPolicies::default(),
+        ),
+    };
     let mut caller = Caller {
-        account_credential: identity.arn == sts_store::ambient_identity().arn,
+        account_credential,
         principals: vec![identity.arn.clone()],
         account: iam::account_principals(&identity.arn),
         arn: identity.arn,
         documents: Vec::new(),
+        // Resolved against no IAM store for now: the inline document a mint passed scopes the
+        // credential whether or not a store is there, and a managed session policy's document
+        // is read from the store below where there is one.
+        scope: sts_store::session_scoping_documents(None, &session_policies),
         unreadable_attachment: false,
         on_behalf_of: None,
         via_service,
@@ -1058,11 +1201,14 @@ pub fn caller<Eng: Send + Sync + 'static>(
         return caller;
     };
     let store = iam_state.lock();
+    // The scope as the account's own records read it NOW, so a managed session policy edited
+    // since the mint caps by what it says at the instant of this request.
+    caller.scope = sts_store::session_scoping_documents(Some(&store), &session_policies);
     // A LONG-TERM access key: STS's store holds SESSIONS, so its answer for a key it
     // never minted is the account's ambient identity — but IAM's store maps an access key
     // id to the user that owns it, so a request signed with one speaks for THAT user and
     // is judged on the user's policies rather than served as the account.
-    if caller.account_credential {
+    if long_term_key && caller.account_credential {
         if let Some(user) = store
             .access_keys
             .get(&access_key_id)
@@ -1137,6 +1283,9 @@ fn undocumented_role_caller(role_arn: &str) -> Caller {
         principals: vec![role_arn.to_string()],
         account: iam::account_principals(role_arn),
         documents: Vec::new(),
+        // A role another service uses a key as presents no session credential, so no mint's
+        // scope caps what it may do.
+        scope: sts_store::ScopingPolicies::default(),
         account_credential: false,
         unreadable_attachment: false,
         on_behalf_of: None,

@@ -37,7 +37,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::application_provider_published_icons::{at_icon_addresses, icon_address};
 use crate::ssoadmin_permission_sets::{call, error_code, router, seeded_instance_arn};
 
 /// The model's `MaxResults` bounds for this operation: `range(min: 1, max: 100)`
@@ -338,13 +337,11 @@ async fn every_listed_entry_matches_the_catalogue_and_its_describe() {
             "DisplayData",
             "ResourceServerConfig",
         ] {
-            // Compared at the icon ADDRESS each read reported: the entry's members and the
-            // asset its icon is addressed at are the catalog's, while the signing window on
-            // that address is each read's own
+            // Compared value for value: the entry's members and the plain address of its icon
+            // are the catalog's own, so the two reads agree exactly
             // (`application_provider_published_icons.rs`).
             assert_eq!(
-                at_icon_addresses(&entry[member]),
-                at_icon_addresses(&described[member]),
+                entry[member], described[member],
                 "case {:?}: member {member} must agree with DescribeApplicationProvider, \
                  got {:?} vs {:?}",
                 provider.id,
@@ -539,7 +536,7 @@ async fn every_published_scope_carries_the_published_consent_text() {
 }
 
 /// RULE — a provider's icon address is the catalogue record's own: reported for EVERY entry,
-/// addressing the SAME icon across reads and a DISTINCT one per provider, so no two entries of
+/// the IDENTICAL address across reads and a DISTINCT one per provider, so no two entries of
 /// the catalogue share one.
 #[tokio::test]
 async fn every_published_icon_url_is_stable_and_its_own() {
@@ -547,15 +544,15 @@ async fn every_published_icon_url_is_stable_and_its_own() {
     let (first, _) = enumerate(&router, None, "first read").await;
     let (second, _) = enumerate(&router, None, "second read").await;
     assert_eq!(
-        at_icon_addresses(&json!(first)),
-        at_icon_addresses(&json!(second)),
-        "two reads of the catalogue must address the identical icons"
+        json!(first),
+        json!(second),
+        "two reads of the catalogue must report the identical icon addresses"
     );
 
     let mut addresses: Vec<String> = first
         .iter()
         .filter_map(|entry| entry["DisplayData"]["IconUrl"].as_str())
-        .map(icon_address)
+        .map(str::to_string)
         .collect();
     let total = addresses.len();
     let published = state::BUILT_IN_APPLICATION_PROVIDERS.len();
@@ -691,8 +688,7 @@ async fn listing_providers_changes_nothing() {
         "ListApplicationProviders expected 200, got {status} {second}"
     );
     assert_eq!(
-        at_icon_addresses(&first),
-        at_icon_addresses(&second),
+        first, second,
         "two reads of the catalogue must report the identical records"
     );
 
@@ -735,8 +731,7 @@ async fn listing_providers_changes_nothing() {
         "ListApplicationProviders expected 200, got {status} {after}"
     );
     assert_eq!(
-        at_icon_addresses(&first),
-        at_icon_addresses(&after),
+        first, after,
         "a read must not change what a later caller sees"
     );
 }

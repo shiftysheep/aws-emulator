@@ -271,6 +271,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A share carries the resources of the account that owns it, so a resource
+        // another account owns is refused rather than put into this account's share.
+        if let Some(why) = crate::state::unowned_resource_rejection(&resource_arns) {
+            return Err(
+                CreateResourceShareErrorModeled::OperationNotPermittedException(
+                    OperationNotPermittedException { message: why },
+                )
+                .into(),
+            );
+        }
         if let Some(why) = crate::state::entity_count_rejection("resourceArns", resource_arns.len())
             .or_else(|| crate::state::entity_count_rejection("principals", principals.len()))
             .or_else(|| crate::state::entity_count_rejection("sources", sources.len()))

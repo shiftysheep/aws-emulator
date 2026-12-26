@@ -1392,7 +1392,7 @@ impl ComAmazonawsS3Amazons3State {
                 bytes: upload.key.len(),
             });
         }
-        let metadata_bytes = upload.metadata_bytes();
+        let metadata_bytes = upload.metadata_header_bytes();
         if metadata_is_too_large(metadata_bytes) {
             return Some(MultipartUploadCreation::MetadataTooLarge {
                 bytes: metadata_bytes,

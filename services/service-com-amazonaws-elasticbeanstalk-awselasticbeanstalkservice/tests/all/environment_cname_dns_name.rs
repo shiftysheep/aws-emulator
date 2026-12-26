@@ -46,12 +46,13 @@ const DNS_CNAME_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
 /// The shortest `CNAMEPrefix` the model admits (`DNSCnamePrefix` @length 4..63).
 const SHORTEST_PREFIX: &str = "abcd";
 
-/// The status this emulator answers a request it serves an environment at whose
-/// environment runs no application: the status a proxy answers for a request it
-/// has no upstream for (`src/service/environment_plane.rs`,
-/// `NO_APPLICATION_STATUS`) — an answer for that environment, as opposed to the
+/// The status this emulator answers a request it serves an environment at: the
+/// launch named no application version, so the environment runs the SAMPLE
+/// APPLICATION (`CreateEnvironmentMessage$VersionLabel`: "Default: If not
+/// specified, Elastic Beanstalk attempts to deploy the sample application") and
+/// that application answers — an answer for that environment, as opposed to the
 /// 404 a name no environment of this store holds is answered with.
-const NO_APPLICATION_STATUS: u16 = 502;
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// And the status a name no environment of this store holds is answered with
 /// (same module, `NOT_SERVED_STATUS`).
@@ -260,15 +261,15 @@ async fn the_published_cname_names_the_prefix_the_environment_holds() {
 
         // And the DNS name that prefix forms in this Region is one this emulator
         // SERVES the environment at: a request naming it is answered for this
-        // environment, which runs no application here. The name is the one the
-        // environment's record carries that prefix under — a name a client may
+        // environment, which runs the sample application here. The name is the one
+        // the environment's record carries that prefix under — a name a client may
         // point here itself, carrying no port and no path, which is what makes its
         // leading labels the identity.
         let label = service_common::data_plane_addressing::dns_label(named_prefix);
         let formed = format!("{label}.{}.{CNAME_ZONE}", row.region);
         let answered = answered_at(&emulator, &formed).await;
         assert_eq!(
-            answered.status, NO_APPLICATION_STATUS,
+            answered.status, SAMPLE_APPLICATION_STATUS,
             "case {case:?}: a request naming {formed:?} must be answered for the environment \
              holding that prefix, got {} and body {}",
             answered.status, answered.body
@@ -402,7 +403,7 @@ async fn a_generated_prefix_another_environment_holds_is_not_taken_twice() {
         );
         let answered = answered_at(&emulator, &format!("{label}.{TEST_REGION}.{CNAME_ZONE}")).await;
         assert_eq!(
-            answered.status, NO_APPLICATION_STATUS,
+            answered.status, SAMPLE_APPLICATION_STATUS,
             "case {case:?}: the name {which}'s prefix forms must be answered for its own \
              environment, got {} and body {}",
             answered.status, answered.body

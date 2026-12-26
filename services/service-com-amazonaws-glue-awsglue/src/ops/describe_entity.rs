@@ -247,10 +247,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CatalogId` names ("the catalog ID of the catalog that contains the connection"), so
         // an id addressing a CUSTOM catalog — one held inside that Data Catalog — addresses no
         // catalog this operation is served for, whatever the store holds: the refusal is the
-        // modelled invalid input naming the id the request submitted
-        // (`crate::state::custom_catalog_refusal`). Decided from the id's form alone, so it
-        // comes before the id's grammar is measured and before the catalog is resolved.
-        if let Some(message) = crate::state::custom_catalog_refusal(&catalog_id) {
+        // modelled invalid input naming the id the request submitted. Ahead of it stands the
+        // SIZE the catalog admits for the member, whose sentence names that limit — the catalog
+        // reads no id past it at all, so which catalog the id would address is not a question
+        // that can be reached for one (`crate::state::account_catalog_id_refusal` states both,
+        // in that order). Both are decided from the id alone, so they come before the id's
+        // grammar is measured and before the catalog is resolved.
+        if let Some(message) = crate::state::account_catalog_id_refusal(&catalog_id) {
             return Err(invalid_input(message));
         }
         // Whether the caller may read this catalog at all is decided BEFORE the connection

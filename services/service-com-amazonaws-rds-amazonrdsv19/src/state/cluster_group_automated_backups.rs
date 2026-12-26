@@ -102,19 +102,15 @@ pub fn cluster_group_automated_backup_arn(region: &str, resource_id: &str) -> St
 
 /// The message a `DBClusterGroupAutomatedBackupNotFoundFault` carries.
 ///
-/// The fault IS the sentence: "the specified automated backup of the DB cluster group wasn't
-/// found. Verify that the DB cluster group identifier or resource ID is correct" — the
-/// model's own statement of this error class, which names what was not found and what a caller
-/// has to check.
-///
-/// It has no variable part: neither the identifier nor the resource id the request named
-/// appears in it, so this is a constant rather than a `format!` over the request, the way this
-/// service holds every refusal whose text interpolates nothing
-/// ([`CLUSTER_STILL_HAS_MEMBERS_MESSAGE`]). One wording for both calls that answer the fault,
-/// the report and the delete, so the two cannot drift.
+/// Aurora words the fault as what it could not find and what to check — the automated backup of
+/// a cluster group, and the account it is looked for in — and the sentence has no variable part:
+/// neither the identifier nor the resource id the request named appears in it, so this is a
+/// constant rather than a `format!` over the request, the way this service holds every refusal
+/// whose text interpolates nothing ([`CLUSTER_STILL_HAS_MEMBERS_MESSAGE`]). One wording for
+/// both calls that answer the fault, the report and the delete, so the two cannot drift.
 pub const DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE: &str =
-    "The specified automated backup of the DB cluster group wasn't found. Verify that the DB \
-     cluster group identifier or resource ID is correct.";
+    "Aurora can't find the specified auto backup for cluster group. Verify that the resource \
+     exists and is available in your account.";
 
 /// What a delete of the automated backups of a LIVE DB cluster group is refused with.
 ///
@@ -216,15 +212,16 @@ impl RetainedClusterGroupBackupRecord {
     ///
     /// The status is the one a delete puts them in
     /// ([`DB_CLUSTER_GROUP_AUTOMATED_BACKUP_STATUS_DELETING`]) rather than the `retained` they
-    /// stood in a moment ago, so a client confirming the removal by reading the status sees
-    /// it, and what the delete RELEASED goes with the record: backups being deleted hold no
-    /// window a restore can target, so `RestoreWindow` is reported EMPTY — the member is the
-    /// backups' own structure and is reported either way, exactly as the DB cluster side
-    /// reports it ([`RetainedClusterBackupRecord::to_wire_deleted`]).
+    /// stood in a moment ago, so a client confirming the removal by reading the status sees it.
+    /// Every other member is the backups as they stand, the restore window included: they are
+    /// `deleting` — "Amazon RDS is deleting the automated backups" — and still cover the window
+    /// they were retained with, so a client reading `RestoreWindow.LatestTime` off this envelope
+    /// reads the same bounds the report gave. A DB CLUSTER's own backup answers its delete in
+    /// the terminal `deleted` ([`RetainedClusterBackupRecord::to_wire_deleted`]) and holds no
+    /// window by then, which is why only that one reports the member empty.
     pub fn to_wire_deleting(&self) -> DBClusterGroupAutomatedBackup {
         DBClusterGroupAutomatedBackup {
             status: Some(DB_CLUSTER_GROUP_AUTOMATED_BACKUP_STATUS_DELETING.to_string()),
-            restore_window: Some(RestoreWindow::default()),
             ..self.to_wire()
         }
     }

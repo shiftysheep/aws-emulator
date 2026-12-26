@@ -433,23 +433,38 @@ async fn a_report_group_name_outside_its_declared_constraints_is_refused() {
 /// to; the model leaves `s3Destination` optional because the same structure also
 /// describes a `NO_EXPORT` config, so an `S3` config without a bucket is refused with
 /// HTTP 400 `InvalidInputException` and persists nothing.
+///
+/// Each row states WHICH refusal answers it: a configuration that names no bucket at all is
+/// the rule CodeBuild words itself ([`state::s3_export_config_required_message`]), while a
+/// bucket named as the EMPTY string breaks that member's own `@length` and is refused by the
+/// boundary walk, which words the constraint it failed.
 #[tokio::test]
 async fn an_s3_export_config_without_a_bucket_is_refused() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(Arc::clone(&engine));
 
-    let refused: Vec<(&str, Value)> = vec![
-        ("no s3Destination at all", json!({"exportConfigType": "S3"})),
+    let required = state::s3_export_config_required_message();
+    // (case, the export config, the message the refusal must carry — `None` where it is the
+    // boundary walk's own constraint clause, which this crate's `constraint_report_rendering`
+    // suite is about)
+    let refused: Vec<(&str, Value, Option<&str>)> = vec![
+        (
+            "no s3Destination at all",
+            json!({"exportConfigType": "S3"}),
+            Some(required.as_str()),
+        ),
         (
             "an s3Destination naming no bucket",
             json!({"exportConfigType": "S3", "s3Destination": {"path": "junit/"}}),
+            Some(required.as_str()),
         ),
         (
             "an empty bucket name",
             json!({"exportConfigType": "S3", "s3Destination": {"bucket": ""}}),
+            None,
         ),
     ];
-    for (index, (case, export_config)) in refused.into_iter().enumerate() {
+    for (index, (case, export_config, expected_message)) in refused.into_iter().enumerate() {
         let (status, body) = call(
             &router,
             "CreateReportGroup",
@@ -465,6 +480,13 @@ async fn an_s3_export_config_without_a_bucket_is_refused() {
             "InvalidInputException",
             "{case}: expected InvalidInputException, got {body}"
         );
+        if let Some(expected) = expected_message {
+            assert_eq!(
+                body["message"].as_str(),
+                Some(expected),
+                "{case}: expected CodeBuild's own sentence {expected:?}, got {body}"
+            );
+        }
     }
     assert!(
         engine

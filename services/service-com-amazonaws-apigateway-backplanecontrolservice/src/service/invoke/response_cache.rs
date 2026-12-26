@@ -301,6 +301,12 @@ pub(super) fn cache_key(
 /// value is the segment the REQUEST carried in that position; a greedy `{name+}` takes
 /// every remaining segment, which is what makes it greedy.
 ///
+/// The bound value is the segment URL-DECODED: a path parameter is bound from the request
+/// line, where a character that is a delimiter of that line travels percent-escaped, so the
+/// value the parameter carries is the text those escapes STAND FOR — which is what makes a
+/// client able to address a resource whose name carries one. The decoding is the tree's one
+/// reading of a path label ([`decoded_path_segment`]).
+///
 /// `pub` because a mapping template reads the same binding through `$input.params(x)`, and
 /// `TestInvokeMethod` binds the path a caller simulates against the resource's own template
 /// the same way: one binding, so no two readers of a path parameter can disagree.
@@ -318,15 +324,28 @@ pub fn matched_path_parameters(matched_path: &str, request_path: &str) -> BTreeM
         let greedy = name.ends_with('+');
         let name = name.trim_end_matches('+');
         let carried = if greedy {
-            sent.get(position..).map(|rest| rest.join("/"))
+            sent.get(position..).map(|rest| {
+                rest.iter()
+                    .map(|segment| decoded_path_segment(segment))
+                    .collect::<Vec<String>>()
+                    .join("/")
+            })
         } else {
-            sent.get(position).map(|segment| (*segment).to_string())
+            sent.get(position).map(|segment| decoded_path_segment(segment))
         };
         if let Some(carried) = carried {
             parameters.insert(name.to_string(), carried);
         }
     }
     parameters
+}
+
+/// One path segment as the value a parameter bound to it carries: the text its percent-escapes
+/// stand for, through the tree's one reading of a path label
+/// ([`::service_common::percent_decode_path_label`]) — which resolves the escapes and keeps a `+`
+/// verbatim, as PATH semantics do.
+fn decoded_path_segment(segment: &str) -> String {
+    ::service_common::percent_decode_path_label(segment)
 }
 
 /// Whether this request asks for the stage's held entry to be reloaded from the

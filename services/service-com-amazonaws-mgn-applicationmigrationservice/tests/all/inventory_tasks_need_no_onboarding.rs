@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The BULK migration-planning surface served on a store nothing has called, end to end over
+//! The BULK migration-planning surface and the onboarding call it needs, end to end over
 //! HTTP.
 //!
-//! THE RULE UNDER TEST: the account an emulated service presents credentials for is already
-//! initialized for that service, so every operation whose model declares
-//! `UninitializedAccountException` answers a request acting on that account by the operation's
-//! OWN contract with NO `InitializeService` call ahead of it — a client's very first call may be
-//! the bulk one: `CreateWave` mints its wave, `StartImport` starts the import of the object it
+//! THE RULE UNDER TEST: an account is initialized for this service only once an
+//! `InitializeService` call has concluded for it, so every operation of the bulk surface whose
+//! model declares `UninitializedAccountException` refuses a store nothing has called and answers
+//! a request acting on an onboarded account by the operation's
+//! OWN contract — `CreateWave` mints its wave, `StartImport` starts the import of the object it
 //! was pointed at, `StartExport` starts the export of the account's records, and the listings
-//! answer their items list. The account precondition is still read, and is the answer for an
-//! account this store holds no onboarding of, which is the last row of the first test here.
+//! answer their items list.
 //!
 //! The rows differ along what the rule generalises over: WHICH gated entry point of the bulk
 //! surface is called (a create, the two task starters, three listings), the FORM of the request
 //! (members present or absent, a `clientToken`, tags, the destination key), WHICH answer the
 //! operation owes it (a 201, the modelled 202 with a task, a 200 items list) and HOW MANY records
-//! the sheet a first-call import places.
+//! the sheet an import places.
 //!
-//! What this suite adds to its siblings is the PRECONDITION: `import_runs_without_onboarding.rs`
-//! and `export_runs_without_onboarding.rs` drive the same flows from the client's own
-//! `InitializeService` call, and `served_account_is_onboarded_without_a_call.rs` drives the
-//! per-resource creates and listings with nothing called; the BULK task starters with nothing
-//! called are here. Every assertion goes through the router's `dispatch`, so it exercises the
+//! What this suite adds to its siblings is the BULK surface read as one table:
+//! `import_runs_without_onboarding.rs`
+//! and `export_runs_without_onboarding.rs` drive one flow each in depth, and
+//! `served_account_is_onboarded_without_a_call.rs` drives the
+//! per-resource creates and listings. Every assertion goes through the router's `dispatch`, so
+//! it exercises the
 //! same restJson1 deserialize → handle → serialize path a client drives, and every record a task
 //! placed or delivered is read back through this service's own listings and out of the object
 //! store itself. The harness (`Imports`) is the one `inventory_import.rs` defines.
@@ -137,28 +137,32 @@ fn bulk_calls() -> Vec<BulkCall> {
     ]
 }
 
-/// RULE: on an emulator NOTHING has been called on, every gated entry point of the bulk surface
-/// answers the account this emulator presents credentials for by the operation's own contract,
-/// never with the account precondition — and that precondition is still what decides it, so the
-/// same requests are refused once the account's record is taken back out.
+/// RULE: every gated entry point of the bulk surface answers the account refusal while this
+/// store holds no onboarding of the account the request acts on, and the operation's own
+/// contract once the client's own `InitializeService` call has recorded one — the record being
+/// what decides it, so the same requests are refused again once it is taken back out.
 #[tokio::test]
-async fn the_bulk_surface_is_served_with_no_onboarding_call() {
-    // (how the store stands, whether the served account's record is taken back out)
-    for (precondition, withdrawn) in [
+async fn the_bulk_surface_needs_the_onboarding_call() {
+    // (how the store stands, whether it holds the account's onboarding)
+    for (precondition, onboarded) in [
         ("a store nothing has been called on", false),
-        ("the served account's record taken out", true),
+        ("the client's own onboarding call made", true),
+        ("the account's record taken back out", false),
     ] {
         for call in bulk_calls() {
-            // A fresh emulator per row, with no `InitializeService` on it: what answers the
-            // request is the store as it comes up.
+            // A fresh emulator per row: what answers the request is the onboarding record this
+            // row's precondition left in the store.
             let emulator = Imports::fresh().await;
             emulator.stage(SHEET_KEY, SHEET).await;
-            if withdrawn {
+            if onboarded {
+                emulator.initialize().await;
+            } else if precondition == "the account's record taken back out" {
+                emulator.initialize().await;
                 emulator.withdraw_initialization();
             }
 
             let (status, answer) = emulator.call(call.operation, &call.body).await;
-            if withdrawn {
+            if !onboarded {
                 assert_eq!(
                     (status, error_code(&answer)),
                     (UNINITIALIZED_STATUS, UNINITIALIZED),
@@ -177,14 +181,14 @@ async fn the_bulk_surface_is_served_with_no_onboarding_call() {
             }
             assert_eq!(
                 status, call.served_status,
-                "case {:?} ({precondition}): the served account must be answered {}, got {status} \
+                "case {:?} ({precondition}): an onboarded account must be answered {}, got {status} \
                  with {answer:?}",
                 call.case, call.served_status
             );
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} ({precondition}): the served account must never be told it is \
+                "case {:?} ({precondition}): an onboarded account must never be told it is \
                  uninitialized, got {answer:?}",
                 call.case
             );
@@ -192,7 +196,7 @@ async fn the_bulk_surface_is_served_with_no_onboarding_call() {
     }
 }
 
-/// What one first-call sheet places: the summary counts per part, the waves it must leave in the
+/// What one sheet places: the summary counts per part, the waves it must leave in the
 /// account, and each application with its description and the name of the wave it sits in.
 struct Placed {
     case: &'static str,
@@ -204,7 +208,7 @@ struct Placed {
     applications_placed: Vec<(&'static str, Option<&'static str>, Option<&'static str>)>,
 }
 
-/// The sheets a first-call import is driven with: they differ in which columns the sheet carries
+/// The sheets the import is driven with: they differ in which columns the sheet carries
 /// and how many records each column places, so what is asserted is the contract rather than one
 /// sheet's answer.
 fn first_call_sheets() -> Vec<Placed> {
@@ -247,13 +251,13 @@ fn first_call_sheets() -> Vec<Placed> {
     ]
 }
 
-/// RULE: a bulk task served with nothing called ahead of it is BACKED BY STATE — the import a
-/// client's FIRST call starts places its sheet's rows in the account, settles `SUCCEEDED` with the
+/// RULE: a bulk task an onboarded account is served is BACKED BY STATE — the import a
+/// client starts places its sheet's rows in the account, settles `SUCCEEDED` with the
 /// counts of what it placed, and the records it placed are the ones this service's own listings
 /// report; the export that follows carries those same records out, settling `SUCCEEDED` with a
 /// sheet in the object store that opens with the import template's header.
 #[tokio::test]
-async fn a_first_call_import_and_export_are_backed_by_state() {
+async fn an_import_and_export_are_backed_by_state() {
     for Placed {
         case,
         sheet,
@@ -263,16 +267,16 @@ async fn a_first_call_import_and_export_are_backed_by_state() {
         applications_placed,
     } in first_call_sheets()
     {
-        // Nothing but the staging of the object: the import below is this client's first call to
-        // this service.
-        let emulator = Imports::fresh().await;
+        // The client's own onboarding call, and the staging of the object: the import below is
+        // the next call this client makes.
+        let emulator = Imports::new().await;
         emulator.stage(SHEET_KEY, sheet).await;
 
         let (status, answer) = emulator.start(SHEET_KEY, json!({})).await;
         assert_eq!(
             status, 202,
-            "case {case:?}: a client's first call may be the import itself, got {status} with \
-             {answer:?}"
+            "case {case:?}: the import an onboarded account asked for must be started, got \
+             {status} with {answer:?}"
         );
         let task = answer["importTask"].clone();
         let import_id = task["importID"].as_str().unwrap_or_default().to_string();
@@ -338,12 +342,12 @@ async fn a_first_call_import_and_export_are_backed_by_state() {
             );
         }
 
-        // And the export carries those same records back out, still with no onboarding call.
+        // And the export carries those same records back out, on the same onboarded account.
         let export_key = "exports/first-call.csv";
         let (status, answer) = start_export(&emulator, export_key, json!({})).await;
         assert_eq!(
             status, 202,
-            "case {case:?}: the export needs no onboarding call either, got {status} with \
+            "case {case:?}: the export must be started too, got {status} with \
              {answer:?}"
         );
         let export_task = answer["exportTask"].clone();

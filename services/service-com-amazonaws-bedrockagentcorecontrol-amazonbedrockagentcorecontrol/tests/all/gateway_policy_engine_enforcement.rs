@@ -25,19 +25,28 @@
 //! carries, and `smithy_query(query="operation", operation="CreatePolicy")` for the
 //! definition a policy is created with and the `enforcementMode` it runs under.
 //!
+//! A statement's PRINCIPAL position is the other half of its scope: it names the IAM identity
+//! whose calls the statement decides, and the identity a call presents is the one its SigV4
+//! credential resolves to — for a call signed by an assumed-role session, the ROLE it was
+//! assumed from. [`a_permit_decides_the_calls_of_the_identity_its_principal_names`] drives that
+//! over real session credentials recorded in the token service's store, spanning the form the
+//! statement names the role by, the session name the caller signs under, the role the session
+//! was assumed from, and a credential that is no session at all.
+//!
 //! Lambda is mounted beside this service here, because a decision over the OUTPUT is only
 //! observable if the target really runs: the function below is created through Lambda's own
 //! API and invoked through the gateway's in-process callback into this same router.
 
 use std::io::Write;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
+use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 
 /// The Region every request here is signed for.
 const REGION: &str = "us-east-1";
@@ -79,30 +88,64 @@ const TOOLS: &[&str] = &[
     "forbiddenCall",
     "hiddenCall",
     "unmentionedCall",
+    "roleCall",
+    "iamRoleCall",
+    "sessionCall",
 ];
+
+/// The account's own published credential, which the setup calls sign with and which the
+/// principal rows use for a caller that is no assumed-role session.
+const AMBIENT_KEY_ID: &str = "AKIDEXAMPLE";
+
+/// The roles the principal rows sign as sessions of, and the access key id of each session.
+/// Neither role name appears in a key's text, so a principal read out of the key rather than
+/// out of the recorded session cannot pass a row.
+const CALLER_ROLE: &str = "policy-ledger-caller";
+/// See [`CALLER_ROLE`].
+const OTHER_ROLE: &str = "policy-ledger-bystander";
+/// See [`CALLER_ROLE`].
+const FIRST_SESSION_KEY: &str = "ASIAEXAMPLEPOLICY001";
+/// See [`CALLER_ROLE`].
+const SECOND_SESSION_KEY: &str = "ASIAEXAMPLEPOLICY002";
+/// See [`CALLER_ROLE`].
+const OTHER_ROLE_KEY: &str = "ASIAEXAMPLEPOLICY003";
+
+/// How long a recorded session lasts: an hour, the token service's own default.
+const SESSION_SECONDS: i32 = 3_600;
 
 type Lambda =
     service_com_amazonaws_lambda_awsgirapiservice::EmulatedService<engine::InMemoryEngine>;
 
 /// This service and Lambda over ONE shared engine, as the router mounts them, so the
 /// gateway's in-process callback reaches this very Lambda.
-fn router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+fn router_on(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     // The suite exercises the services, not SigV4: each call carries a credential scope so
     // the router can name the service, without a computed signature.
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    router.register_service(Lambda::new(engine));
+    router.register_service(EmulatedService::new(Arc::clone(engine)));
+    router.register_service(Lambda::new(Arc::clone(engine)));
     router
 }
 
-/// A SigV4 `Authorization` header whose credential scope names `signing_name`.
-fn authorization(signing_name: &str) -> String {
+/// See [`router_on`], for a test that needs nothing of the engine the services share.
+fn router() -> MultiServiceRouter {
+    router_on(&Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// A SigV4 `Authorization` header whose credential scope names `signing_name`, signed with
+/// `access_key_id` — the credential the identity the request speaks for is resolved from.
+fn authorization_as(access_key_id: &str, signing_name: &str) -> String {
     format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
-         SignedHeaders=host, Signature=abc"
+        "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/{signing_name}/\
+         aws4_request, SignedHeaders=host, Signature=abc"
     )
+}
+
+/// See [`authorization_as`]: the account's own published credential, which every setup call
+/// of this suite signs with.
+fn authorization(signing_name: &str) -> String {
+    authorization_as(AMBIENT_KEY_ID, signing_name)
 }
 
 /// One call to the service whose signing name is `signing_name`.
@@ -136,9 +179,20 @@ async fn call(
     (status, parsed)
 }
 
-/// One JSON-RPC call to the endpoint a gateway publishes, driven the way an MCP client
-/// holding that URL does.
+/// One JSON-RPC call to the endpoint a gateway publishes, signed with the account's own
+/// published credential.
 async fn mcp(router: &MultiServiceRouter, url: &str, message: &Value) -> (u16, Value) {
+    mcp_as(router, AMBIENT_KEY_ID, url, message).await
+}
+
+/// One JSON-RPC call to the endpoint a gateway publishes, driven the way an MCP client
+/// holding that URL and signing with `access_key_id` does.
+async fn mcp_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    url: &str,
+    message: &Value,
+) -> (u16, Value) {
     let rest = url
         .strip_prefix("https://")
         .expect("the published gateway URL is an https URL");
@@ -153,7 +207,10 @@ async fn mcp(router: &MultiServiceRouter, url: &str, message: &Value) -> (u16, V
         .header("content-type", "application/json")
         .header("accept", "application/json")
         .header("mcp-protocol-version", "2025-03-26")
-        .header("authorization", authorization("bedrock-agentcore"))
+        .header(
+            "authorization",
+            authorization_as(access_key_id, "bedrock-agentcore"),
+        )
         .body(Bytes::from(message.to_string()))
         .expect("the test request is well formed");
     let response = router.dispatch(request).await;
@@ -391,6 +448,48 @@ fn scope(tool: &str, gateway_arn: &str) -> String {
     )
 }
 
+/// A statement's scope naming the IAM identity `named` in its principal position, beside the
+/// tool and gateway [`scope`] names.
+fn principal_scope(named: &str, tool: &str, gateway_arn: &str) -> String {
+    format!(
+        "(principal == AgentCore::IamEntity::\"{named}\", action == \
+         AgentCore::Action::\"{TARGET}{SEPARATOR}{tool}\", resource == \
+         AgentCore::Gateway::\"{gateway_arn}\")"
+    )
+}
+
+/// Record the assumed-role session `access_key_id` speaks for, as `sts:AssumeRole` records one
+/// in the token service's own store, and answer its principal ARN — the ARN
+/// `sts:GetCallerIdentity` reports for that credential.
+fn given_session(
+    engine: &Arc<engine::InMemoryEngine>,
+    role: &str,
+    session: &str,
+    access_key_id: &str,
+) -> String {
+    let account = ::engine::emulator_account_id();
+    let role_arn = format!("arn:aws:iam::{account}:role/{role}");
+    let principal = format!("arn:aws:sts::{account}:assumed-role/{role}/{session}");
+    let vend = sts::NewSession {
+        role_arn: Some(role_arn.clone()),
+        ..sts::NewSession::new(
+            sts::Identity {
+                user_id: sts::role_id(&role_arn),
+                account: account.to_string(),
+                arn: principal.clone(),
+            },
+            sts::SessionKind::AssumedRole,
+            SESSION_SECONDS,
+        )
+    };
+    let store = sts::service_state(&**engine).expect("the shared engine carries the STS store");
+    store
+        .lock()
+        .insert(vend.into_session(access_key_id, SystemTime::now()))
+        .expect("the session is recorded");
+    principal
+}
+
 /// A `when guardrails` block calling the built-in provider's content filter on `screened`
 /// and requiring `comparison` of the violence confidence it answers.
 fn guardrails(screened: &str, comparison: &str) -> String {
@@ -413,6 +512,15 @@ fn tools_call(id: u64, tool: &str, arguments: Value) -> Value {
 /// The message a denied call is answered with, around the reason the decision was taken for.
 fn denied(reason: &str) -> String {
     format!("Tool Execution Denied: Tool call not allowed due to policy enforcement [{reason}]")
+}
+
+/// What a call no statement applies to is answered with: the engine's default deny, under the
+/// status a JSON-RPC answer carries.
+fn default_deny() -> Expected {
+    Expected::Refused {
+        status: 200,
+        message: denied("No policy applies to the request (denied by default)."),
+    }
 }
 
 /// What one row expects of the answer: the result it is served, or the error it is refused
@@ -658,4 +766,202 @@ async fn an_engine_that_does_not_enforce_serves_the_call_anyway() {
             .contains("received"),
         "case \"LOG_ONLY\": the decision is not enforced, so the tool runs, got {answer}"
     );
+}
+
+/// A statement's PRINCIPAL position names the IAM identity whose calls it decides, and the
+/// identity a call presents is the one its credential resolves to: a call signed by an
+/// assumed-role session speaks for the ROLE it was assumed from, not for the session, which is
+/// the credential it was made with. So a permit naming that role — as IAM holds it, or as the
+/// assumed-role ARN its sessions extend — serves EVERY session of it whatever session name it
+/// was opened under; a permit naming one full session ARN names an identity no call presents
+/// and serves none; and a caller no permit names falls to the engine's default deny.
+///
+/// The rows span what that generalises over: the form the statement names the role by, the
+/// session name the caller signs under, the role the session was assumed from, and a
+/// credential that is no assumed-role session at all.
+///
+/// The MCP data plane is not a modelled operation, so the source for the row where a permit
+/// names one FULL session ARN is the recorded exchange this suite's issue report was filed
+/// from (`issues/things-that-now-work/\
+/// 20261221T024113Z-bedrock-agentcore-sts-a-gateway-iam-permit-naming.md`, whose recorded
+/// units are named for that very case): the session-named permit is REJECTED there, the call
+/// falling to the default deny, which is also what this service's own reading of the two
+/// positions states (`src/service/mcp/policy_engine.rs`, `principal_covers`). The prose of
+/// that report claims the opposite in passing; the recording is what the behaviour follows.
+#[tokio::test(flavor = "current_thread")]
+async fn a_permit_decides_the_calls_of_the_identity_its_principal_names() {
+    let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&shared);
+    let account = ::engine::emulator_account_id();
+    let first_session = given_session(&shared, CALLER_ROLE, "first", FIRST_SESSION_KEY);
+    given_session(&shared, CALLER_ROLE, "second", SECOND_SESSION_KEY);
+    given_session(&shared, OTHER_ROLE, "first", OTHER_ROLE_KEY);
+
+    let lambda_arn = create_function(&router, "principalprobe").await;
+    let (engine_id, engine_arn) = create_policy_engine(&router, "PrincipalProbe").await;
+    let (gateway_id, url) = create_gateway(&router, "principalgw", &engine_arn, "ENFORCE").await;
+    let gateway_arn =
+        format!("arn:aws:bedrock-agentcore:{REGION}:000000000000:gateway/{gateway_id}");
+    // One permit per form a statement can name the calling identity by: the role in the
+    // namespace its sessions are named in, the same role as IAM holds it, and one single
+    // session of it.
+    let statements: [(&str, String); 3] = [
+        (
+            "AllowAssumedRole",
+            format!(
+                "permit {};",
+                principal_scope(
+                    &format!("arn:aws:sts::{account}:assumed-role/{CALLER_ROLE}"),
+                    "roleCall",
+                    &gateway_arn,
+                )
+            ),
+        ),
+        (
+            "AllowIamRole",
+            format!(
+                "permit {};",
+                principal_scope(
+                    &format!("arn:aws:iam::{account}:role/{CALLER_ROLE}"),
+                    "iamRoleCall",
+                    &gateway_arn,
+                )
+            ),
+        ),
+        (
+            "AllowOneSession",
+            format!(
+                "permit {};",
+                principal_scope(&first_session, "sessionCall", &gateway_arn)
+            ),
+        ),
+    ];
+    let mut policy_ids = Vec::new();
+    for (name, statement) in &statements {
+        policy_ids.push(create_policy(&router, &engine_id, name, statement).await);
+    }
+    create_target(&router, &gateway_id, &lambda_arn).await;
+    for policy_id in &policy_ids {
+        settled(
+            &router,
+            &format!("the policy {policy_id:?}"),
+            (
+                "bedrock-agentcore",
+                format!("/policy-engines/{engine_id}/policies/{policy_id}"),
+            ),
+            |read| text(read, "status") == "ACTIVE",
+        )
+        .await;
+    }
+
+    // (case, the credential the call is signed with, the tool it names, what the answer must be)
+    let rows: [(&str, &str, &str, Expected); 8] = [
+        (
+            "the session of the role the permit names",
+            FIRST_SESSION_KEY,
+            "roleCall",
+            Expected::Served,
+        ),
+        (
+            "another session of that same role",
+            SECOND_SESSION_KEY,
+            "roleCall",
+            Expected::Served,
+        ),
+        (
+            "a session of a role the permit does not name",
+            OTHER_ROLE_KEY,
+            "roleCall",
+            default_deny(),
+        ),
+        (
+            "the same role named as IAM holds it",
+            FIRST_SESSION_KEY,
+            "iamRoleCall",
+            Expected::Served,
+        ),
+        (
+            "another session of the role named as IAM holds it",
+            SECOND_SESSION_KEY,
+            "iamRoleCall",
+            Expected::Served,
+        ),
+        (
+            "a session of another role under the permit naming the role as IAM holds it",
+            OTHER_ROLE_KEY,
+            "iamRoleCall",
+            default_deny(),
+        ),
+        (
+            "the very session a permit names, which is the credential and not the identity \
+             behind it",
+            FIRST_SESSION_KEY,
+            "sessionCall",
+            default_deny(),
+        ),
+        (
+            "a credential that is no assumed-role session at all",
+            AMBIENT_KEY_ID,
+            "roleCall",
+            default_deny(),
+        ),
+    ];
+
+    for (index, (case, access_key_id, tool, expected)) in rows.into_iter().enumerate() {
+        let id = 300 + index as u64;
+        let (status, answer) = mcp_as(
+            &router,
+            access_key_id,
+            &url,
+            &tools_call(id, tool, json!({"text": CALM})),
+        )
+        .await;
+        match expected {
+            Expected::Served => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the call must be served, got {status} with {answer}"
+                );
+                assert!(
+                    answer["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("received"),
+                    "case {case:?}: the permit covers this caller, so the tool must have run, \
+                     got {answer}"
+                );
+                assert_eq!(
+                    answer["result"]["isError"].as_bool(),
+                    Some(false),
+                    "case {case:?}: a served call carries no tool error, got {answer}"
+                );
+                assert!(
+                    answer.get("error").is_none(),
+                    "case {case:?}: a served call carries no JSON-RPC error, got {answer}"
+                );
+            }
+            Expected::Refused {
+                status: want,
+                message,
+            } => {
+                assert_eq!(
+                    status, want,
+                    "case {case:?}: expected HTTP {want}, got {status} with {answer}"
+                );
+                assert_eq!(
+                    (answer["error"]["code"].as_i64(), text(&answer["error"], "message")),
+                    (Some(-32002), message.clone()),
+                    "case {case:?}: expected the -32002 refusal {message:?}, got {answer}"
+                );
+                assert!(
+                    answer.get("result").is_none(),
+                    "case {case:?}: a denied call carries no result, got {answer}"
+                );
+                assert!(
+                    !answer.to_string().contains("received"),
+                    "case {case:?}: the denied call must not have reached the tool, got {answer}"
+                );
+            }
+        }
+    }
 }

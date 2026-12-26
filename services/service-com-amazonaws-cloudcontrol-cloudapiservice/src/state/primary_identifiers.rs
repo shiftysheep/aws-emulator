@@ -15,8 +15,14 @@
 //! handler is recorded naming the resource as the map, with the property their schema's
 //! `primaryIdentifier` points at, and the types whose handler names only the resource's OWN
 //! identity — the leading pointer of a `primaryIdentifier` made of several, the rest of which
-//! name the context the resource hangs in. Every other type is named by the identifier the
-//! request carried.
+//! name the context the resource hangs in. Every other type identified by ONE property is named
+//! by the identifier the request carried, which is that property's own value.
+//!
+//! A type identified by a COMBINATION of properties has no such value: the delimited reference
+//! this API carries one as ([`COMPOUND_IDENTIFIER_DELIMITER`]) is this API's own wire spelling
+//! of the combination, and a handler is invoked with the resource MODEL rather than with it. So
+//! the resource is named as the schema's identifier map there too, which is one JSON document
+//! whichever way the request spelled the reference.
 //!
 //! The same schema member decides WHAT the primary identifier of a resource IS. A schema
 //! may point `primaryIdentifier` at more than one property — the resource of such a type is
@@ -59,6 +65,11 @@ pub const COMPOUND_IDENTIFIER_DELIMITER: char = '|';
 /// make the two disagree: one type identified two ways is one resource under two handles.
 const PRIMARY_IDENTIFIER_PROPERTIES: &[(&str, &str)] = &[
     ("AWS::SecurityAgent::AgentSpace", "AgentSpaceId"),
+    // A stack set is identified by `/properties/StackSetId`, the id CloudFormation assigns it:
+    // the convention's answer — a property named after the type's own resource segment — is the
+    // NAME the stack set answers to in its Region, which its schema declares create-only beside
+    // that id rather than as its identifier.
+    ("AWS::CloudFormation::StackSet", "StackSetId"),
     // A job template is identified by `/properties/JobTemplateId`, the id the create supplies,
     // and the type carries no name of its own at all — so the convention's answer, a property
     // named after the type's own resource segment, names no property the type has.
@@ -183,6 +194,16 @@ const COMPOUND_PRIMARY_IDENTIFIERS: &[(&str, &[&str])] = &[
         &["IdentityPoolId", "IdentityProviderName"],
     ),
     ("AWS::EKS::AccessEntry", &["ClusterName", "PrincipalArn"]),
+    // One cell-level filter on a Data Catalog table: a filter is a resource OF a table, which
+    // AWS Lake Formation's own `CreateDataCellsFilter`, `GetDataCellsFilter` and
+    // `DeleteDataCellsFilter` each address by the catalog, the database, the table and the
+    // filter's own name together, and that service mints no identifier for one — so the four
+    // values ARE the resource's identity, which is what the type's schema points
+    // `primaryIdentifier` at.
+    (
+        "AWS::LakeFormation::DataCellsFilter",
+        &["TableCatalogId", "DatabaseName", "TableName", "Name"],
+    ),
     ("AWS::Logs::LogStream", &["LogGroupName", "LogStreamName"]),
     (
         "AWS::Logs::SubscriptionFilter",
@@ -337,18 +358,20 @@ fn generated_name() -> String {
 }
 
 /// The resource types whose handler names the resource as the PRIMARY-IDENTIFIER OBJECT
-/// the type's registry schema declares.
+/// the type's registry schema declares, BESIDE the types identified by a COMBINATION of
+/// properties, which are named that way by the rule below.
 ///
 /// Catalog source: the refusal each type's handler is RECORDED answering through this API.
-/// A type absent from here is named by the identifier the request carried, which is what
-/// the handlers recorded for the other types of this emulator do.
+/// A type identified by ONE property and absent from here is named by the identifier the
+/// request carried, which is that one property's value and is what the handlers recorded for
+/// the other such types of this emulator name.
 ///
 /// WHICH properties the object is keyed by is not stated here: they are the pointers the type's
 /// schema points `primaryIdentifier` at, read from the one place this crate answers that from
 /// ([`compound_identifier_properties`] for a type identified by a COMBINATION of properties,
 /// [`super::identifier_property_candidates`] for one identified by a single property) — so a
 /// row cannot come to name a property the rest of the service does not address the resource by.
-const RENDERED_AS_SCHEMA_MAP: &[&str] = &["AWS::Logs::LogGroup", "AWS::Logs::LogStream"];
+const RENDERED_AS_SCHEMA_MAP: &[&str] = &["AWS::Logs::LogGroup"];
 
 /// The resource types whose handler names the resource by its OWN IDENTITY — the LEADING
 /// pointer of the type's compound primary identifier — rather than by the whole reference the
@@ -362,10 +385,19 @@ const RENDERED_AS_SCHEMA_MAP: &[&str] = &["AWS::Logs::LogGroup", "AWS::Logs::Log
 /// identifier the request carried, as every other handler recorded for this emulator does.
 const NAMED_BY_OWN_IDENTITY: &[&str] = &["AWS::ACMPCA::Certificate"];
 
-/// The resource as the handler that owns `type_name` names it: the identifier the request
-/// carried, the type's primary-identifier object where that handler renders one
-/// ([`RENDERED_AS_SCHEMA_MAP`]), or the resource's own identity where that handler names only
-/// that ([`NAMED_BY_OWN_IDENTITY`]).
+/// The resource as the handler that owns `type_name` names it: the type's primary-identifier
+/// object wherever that handler renders one, or the resource's own identity where that handler
+/// names only that ([`NAMED_BY_OWN_IDENTITY`]).
+///
+/// A handler is invoked with the resource MODEL, never with the delimited reference this API
+/// carries a compound identifier as: that delimited form is this API's own wire spelling, so no
+/// handler diagnostic names a resource by it. A type identified by a COMBINATION of properties
+/// is therefore named as the identifier object its schema declares — the rendering a handler
+/// that names the resource by the model's primary identifier states — unless the handler
+/// recorded for the type names only the resource's own identity. A type identified by ONE
+/// property is named by that property's value, which IS the identifier the request carried,
+/// except for the types whose handler is recorded rendering the object for it as well
+/// ([`RENDERED_AS_SCHEMA_MAP`]).
 ///
 /// The object is keyed by the POINTER the schema spells each property with
 /// (`/properties/<property>`), and its values are the identifier's own segments: for a type
@@ -377,10 +409,11 @@ pub fn handler_rendered_identifier(type_name: &str, identifier: &str) -> String 
     if NAMED_BY_OWN_IDENTITY.contains(&type_name) {
         return own_identity_segment(type_name, identifier);
     }
-    if !RENDERED_AS_SCHEMA_MAP.contains(&type_name) {
+    let compound = compound_identifier_properties(type_name);
+    if compound.is_none() && !RENDERED_AS_SCHEMA_MAP.contains(&type_name) {
         return identifier.to_string();
     }
-    let properties: Vec<String> = match compound_identifier_properties(type_name) {
+    let properties: Vec<String> = match compound {
         Some(pointers) => pointers.iter().map(|p| (*p).to_string()).collect(),
         None => super::identifier_property_candidates(type_name)
             .into_iter()
@@ -1016,46 +1049,121 @@ mod tests {
         }
     }
 
-    /// A type whose handler names the resource as the schema's identifier map is rendered
-    /// as that map, built from the identifier the request carried; every other type is
-    /// named by that identifier itself.
+    /// RULE: the resource a handler diagnostic names is one JSON value — the schema's
+    /// identifier map for a type whose handler renders one and for every type identified by a
+    /// COMBINATION of properties, whose delimited reference is this API's own spelling and no
+    /// handler's — the resource's own identity segment where the handler is recorded naming
+    /// only that, and the identifier itself for a type identified by one property.
     #[test]
     fn the_identifier_is_rendered_as_the_owning_handler_names_it() {
+        // The rows differ along how many properties the identifier is made of (one, two,
+        // three, four), what the segments are (names, a pointer-spelled path, an ARN, an
+        // account id), and which rendering the type's handler is recorded with.
         let rows = [
             (
+                "a single-property type whose handler renders the map",
                 "AWS::Logs::LogGroup",
                 "app-logs",
                 "{\"/properties/LogGroupName\":\"app-logs\"}",
             ),
             (
+                "the same type with a path-shaped name",
                 "AWS::Logs::LogGroup",
                 "/aws/lambda/fn",
                 "{\"/properties/LogGroupName\":\"/aws/lambda/fn\"}",
             ),
-            ("AWS::SQS::Queue", "https://queue/url", "https://queue/url"),
-            ("AWS::Kinesis::Stream", "events", "events"),
+            (
+                "a compound type whose handler names only the resource's own identity",
+                "AWS::ACMPCA::Certificate",
+                "arn:aws:acm-pca:us-east-1:000000000000:certificate-authority/ca/certificate/01\
+                 |arn:aws:acm-pca:us-east-1:000000000000:certificate-authority/ca",
+                "arn:aws:acm-pca:us-east-1:000000000000:certificate-authority/ca/certificate/01",
+            ),
+            (
+                "a compound identifier that does not carry one value per pointer",
+                "AWS::Logs::LogStream",
+                "app-logs",
+                "app-logs",
+            ),
+            (
+                "a single-property type named by the identifier itself",
+                "AWS::SQS::Queue",
+                "https://queue/url",
+                "https://queue/url",
+            ),
+            (
+                "another such type",
+                "AWS::Kinesis::Stream",
+                "events",
+                "events",
+            ),
         ];
-        for (type_name, identifier, expected) in rows {
+        for (case, type_name, identifier, expected) in rows {
             let rendered = handler_rendered_identifier(type_name, identifier);
             assert_eq!(
                 rendered, expected,
-                "type {type_name:?} with {identifier:?}: expected {expected:?}, got \
-                 {rendered:?}"
+                "case {case:?} ({type_name:?} with {identifier:?}): expected {expected:?}, \
+                 got {rendered:?}"
             );
         }
     }
 
-    /// The map is the JSON form a request may carry an identifier in, so it reads back as
-    /// one object of the schema's pointer and the value.
+    /// The map is the JSON form a request may carry an identifier in, so every rendering of
+    /// one reads back as a single JSON object of the schema's pointers and the values the
+    /// reference carried — whatever those values look like on their own.
     #[test]
     fn the_rendered_map_is_the_schemas_pointer_and_the_value() {
-        let rendered = handler_rendered_identifier("AWS::Logs::LogGroup", "app-logs");
-        let parsed: Value = ::serde_json::from_str(&rendered)
-            .expect("the rendered identifier must be the JSON the reader takes");
-        assert_eq!(
-            parsed,
-            ::serde_json::json!({ "/properties/LogGroupName": "app-logs" }),
-            "unexpected identifier map, got {rendered:?}"
-        );
+        // The rows differ along how many pointers the schema declares and what the segments
+        // are: one name, two names, a cluster name beside an ARN, and the four values a
+        // resource of a catalog table is addressed by.
+        let rows = [
+            (
+                "one pointer",
+                "AWS::Logs::LogGroup",
+                "app-logs",
+                ::serde_json::json!({ "/properties/LogGroupName": "app-logs" }),
+            ),
+            (
+                "two pointers",
+                "AWS::Logs::LogStream",
+                "app-logs|host-1",
+                ::serde_json::json!({
+                    "/properties/LogGroupName": "app-logs",
+                    "/properties/LogStreamName": "host-1",
+                }),
+            ),
+            (
+                "two pointers, the second an ARN",
+                "AWS::EKS::AccessEntry",
+                "fleet|arn:aws:iam::000000000000:role/operator",
+                ::serde_json::json!({
+                    "/properties/ClusterName": "fleet",
+                    "/properties/PrincipalArn": "arn:aws:iam::000000000000:role/operator",
+                }),
+            ),
+            (
+                // Every segment is read as text: an account id of leading zeros is no JSON
+                // number, and a reference joining several is no JSON document at all.
+                "four pointers, the first an account id of leading zeros",
+                "AWS::LakeFormation::DataCellsFilter",
+                "000000000000|sales|orders|pii",
+                ::serde_json::json!({
+                    "/properties/TableCatalogId": "000000000000",
+                    "/properties/DatabaseName": "sales",
+                    "/properties/TableName": "orders",
+                    "/properties/Name": "pii",
+                }),
+            ),
+        ];
+        for (case, type_name, identifier, expected) in rows {
+            let rendered = handler_rendered_identifier(type_name, identifier);
+            let parsed: Value = ::serde_json::from_str(&rendered).unwrap_or_else(|error| {
+                panic!("case {case:?}: expected one JSON value, got {rendered:?} ({error})")
+            });
+            assert_eq!(
+                parsed, expected,
+                "case {case:?}: expected the identifier map {expected:?}, got {rendered:?}"
+            );
+        }
     }
 }

@@ -39,7 +39,8 @@
 //! assertion reads the XML the emulator answered with.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    encode_marker, PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM,
+    encode_marker, DOCDB_PARAMETER_GROUP_FAMILIES, DOCDB_PUBLISHED_PARAMETER_SOURCE,
+    PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -344,8 +345,18 @@ pub(crate) const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
     "aurora_fwd_writer_max_connections_pct",
 ];
 
-/// The `Source` a cluster-level report carries for the published parameter `name`.
-pub(crate) fn cluster_source(name: &str) -> &'static str {
+/// The `Source` a cluster-level report carries for the published parameter `name` of the
+/// family `family`.
+///
+/// Which values the managed service supplies is a fact about that service around the engine a
+/// family names: the relational engines publish the forwarding pair above beside entries the
+/// engine's own build settles, while every cluster parameter the DOCUMENT engine publishes
+/// bounds a facility the service runs around that engine and is reported under the one source
+/// its catalog states (`DOCDB_PUBLISHED_PARAMETER_SOURCE`).
+pub(crate) fn cluster_source(family: &str, name: &str) -> &'static str {
+    if DOCDB_PARAMETER_GROUP_FAMILIES.contains(&family) {
+        return DOCDB_PUBLISHED_PARAMETER_SOURCE;
+    }
     if SERVICE_SUPPLIED_CLUSTER_PARAMETERS.contains(&name) {
         PARAMETER_SOURCE_SYSTEM
     } else {
@@ -414,7 +425,7 @@ async fn every_cluster_level_entry_is_sourced_where_its_value_comes_from() {
         let mut supplied = 0usize;
         let mut engine = 0usize;
         for row in &rows {
-            let expected = cluster_source(&row.name);
+            let expected = cluster_source(family, &row.name);
             assert_eq!(
                 row.source.as_deref(),
                 Some(expected),

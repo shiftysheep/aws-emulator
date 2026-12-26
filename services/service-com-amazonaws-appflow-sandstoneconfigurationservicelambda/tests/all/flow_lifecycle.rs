@@ -1192,13 +1192,14 @@ async fn creating_a_flow_twice_conflicts_unless_the_idempotency_token_repeats() 
         conflicting.body
     );
 
-    // The same token naming a DIFFERENT flow is an error, not a replay of the first.
+    // The same token naming a DIFFERENT flow is a conflict with the idempotency record AppFlow
+    // kept for that token, not a replay of the first.
     let mut reused_token = request.clone();
     reused_token["flowName"] = json!("another-name-same-token");
     let refused = call(&router, "/create-flow", &reused_token).await;
     assert_eq!(
         (refused.status, refused.error.as_str()),
-        (400, "ValidationException"),
+        (409, "ConflictException"),
         "expected a token reused for another flow to be refused, got {} {:?}",
         refused.status,
         refused.body
@@ -1234,7 +1235,7 @@ async fn creating_a_flow_twice_conflicts_unless_the_idempotency_token_repeats() 
         let answer = call(&router, "/create-flow", &altered).await;
         assert_eq!(
             (answer.status, answer.error.as_str()),
-            (400, "ValidationException"),
+            (409, "ConflictException"),
             "case {case:?}: expected a retry with a changed definition to be refused, got {} {:?}",
             answer.status,
             answer.body
@@ -1314,7 +1315,7 @@ async fn an_identical_retry_replays_when_the_definition_carries_maps() {
     let refused = call(&router, "/create-flow", &altered).await;
     assert_eq!(
         (refused.status, refused.error.as_str()),
-        (400, "ValidationException"),
+        (409, "ConflictException"),
         "case {:?}: expected a changed taskProperties entry to be refused, got {} {:?}",
         "one changed map entry",
         refused.status,
@@ -1334,7 +1335,7 @@ async fn an_identical_retry_replays_when_the_definition_carries_maps() {
     let refused = call(&router, "/create-flow", &smaller).await;
     assert_eq!(
         (refused.status, refused.error.as_str()),
-        (400, "ValidationException"),
+        (409, "ConflictException"),
         "case {:?}: expected a dropped taskProperties entry to be refused, got {} {:?}",
         "one dropped map entry",
         refused.status,

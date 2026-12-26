@@ -10,13 +10,19 @@
 //! The length is taken from the samples that WERE rendered, so this format too follows
 //! the utterance in duration.
 
-/// The silent Ogg Opus stream lasting as long as `samples` do at `sample_rate`.
+/// The silent Ogg Opus stream lasting as long as `samples` do at `sample_rate`, declaring
+/// `declared` in its comment header.
 ///
 /// `None` only if the in-memory writer fails, which the caller answers with the modelled
 /// server error.
-pub fn ogg_opus_silence_for(samples: &[f32], sample_rate: u32) -> Option<Vec<u8>> {
+pub fn ogg_opus_silence_for(
+    samples: &[f32],
+    sample_rate: u32,
+    declared: Option<&str>,
+) -> Option<Vec<u8>> {
     super::super::legacy_audio::ogg_opus_silence(
         sample_rate,
         super::legacy_audio::duration_ms(samples, sample_rate),
+        declared,
     )
 }

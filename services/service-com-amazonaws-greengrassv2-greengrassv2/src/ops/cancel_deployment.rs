@@ -200,21 +200,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deployment whose job is no longer there (deleted through the jobs plane), and
         // one that never had a job because it was deployed to a single core device, are
         // each cancelled on their own.
-        if let (Some(iot_jobs), Some(iot_job_id)) =
-            (st::iot_job_store(&*self.engine), iot_job_id.as_deref())
-        {
-            let now = ::service_common::iot_job_executions::now_epoch_seconds();
-            if let Some(job) = iot_jobs.lock().job_mut(iot_job_id) {
-                job.set_status(::service_common::iot_jobs::JOB_STATUS_CANCELED, now);
-            }
+        if let Some(iot_job_id) = iot_job_id.as_deref() {
             // A device that has already STARTED its execution keeps it: the cancel
             // reaches the devices that "haven't yet received it", which is the set an
             // unforced cancel of the job reaches
-            // (`st::deployment_delivery::cancel_group_member_executions`).
-            st::deployment_delivery::cancel_group_member_executions(
+            // (`st::deployment_delivery::cancel_deployment_job`).
+            st::deployment_delivery::cancel_deployment_job(
                 &*self.engine,
                 iot_job_id,
-                now,
+                ::service_common::iot_job_executions::now_epoch_seconds(),
             );
         }
 

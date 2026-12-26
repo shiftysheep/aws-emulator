@@ -11,7 +11,10 @@
 //! it reports no such resource for, and one addressed in another Region than the one WAF
 //! resolves this web ACL's destinations in, are `WAFNonexistentItemException` too — the
 //! configuration exists to deliver there, so the destination is resolved before anything
-//! is stored (`crate::service::logs::destinations`). The configuration's own members
+//! is stored (`crate::service::logs::destinations`). A destination WAF accepted is then
+//! AUTHORIZED for delivery where the service that owns it holds that authority: an Amazon S3
+//! bucket is left carrying the log delivery's grants in its own bucket policy
+//! (`crate::service::logs::delivery_grants`). The configuration's own members
 //! are judged BEFORE the web ACL is resolved — the ARN's syntax first, then the
 //! destinations — so a request that is wrong in two ways reports the parameter it
 //! carries rather than the resource it addresses. This is the ONLY file to touch
@@ -451,6 +454,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &id,
             "logging configuration put",
         );
+
+        // "When you successfully enable logging using a PutLoggingConfiguration request, WAF
+        // creates an additional role or policy that is required to write logs to the logging
+        // destination … For an Amazon S3 bucket, WAF creates a bucket policy": the put that
+        // ACCEPTS an Amazon S3 destination grants the log delivery its writes on that bucket
+        // where Amazon S3 owns them (`crate::service::logs::delivery_grants`), so the
+        // destination a web ACL now logs into is one a delivery into it is authorised on.
+        // Written with no state guard held, the grant being an in-process hop, and after the
+        // configuration is stored: it is the side effect of a put WAF accepted, and a
+        // destination whose policy could not be amended is traced rather than failing a
+        // configuration already in force.
+        crate::service::logs::delivery_grants::granted_on_destinations(
+            ctx,
+            &configuration.log_destination_configs,
+            &web_acl_region,
+            crate::state::arn_account(&configuration.resource_arn)
+                .unwrap_or_else(|| ::engine::emulator_account_id()),
+        )
+        .await;
 
         Ok(PutLoggingConfigurationOutput {
             logging_configuration: Some(configuration),

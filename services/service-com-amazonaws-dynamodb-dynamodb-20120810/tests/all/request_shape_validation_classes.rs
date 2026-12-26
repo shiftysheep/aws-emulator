@@ -1525,7 +1525,7 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
         (
             400,
             "1 validation error detected: Failed to satisfy constraint: Member must satisfy \
-             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]"
+             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"
                 .to_string()
         ),
         "case \"one self-checked member alone\": expected that check's own sentence, got \

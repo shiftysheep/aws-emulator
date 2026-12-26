@@ -209,11 +209,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Every operation of the service is served through the audited table, each one
         // behind this service's authorization gate and its structured-refusal envelope
         // (see [`management_events::audited_table`]) — so the decision IAM takes, the
@@ -404,18 +404,25 @@ pub(crate) fn unspecified_dimension(
 }
 
 /// How this service words the refusal of a request for Cost Optimization Hub
-/// data about accounts other than the caller's: one fixed sentence naming the
-/// member accounts of the organization and the reason the caller cannot have
-/// their data — it is not the organization's management account.
+/// data about accounts other than the caller's: one sentence naming the data the
+/// refused read asks for, the member accounts of the organization it asks for it
+/// about, and the reason the caller cannot have it — its account is not the
+/// organization's management account.
 ///
-/// The sentence is the same for every read that refuses, whichever data was
-/// asked for, so it takes no parameter: the refusal class is one class, and the
-/// message of the modelled `AccessDeniedException` every organization-scoped
+/// Only the clause naming the data varies, and it names what the REFUSED
+/// operation serves, not what any other operation of this service serves:
+/// `data` is that operation's own data as the model names it — the enrollment
+/// statuses of `ListEnrollmentStatuses`, the recommendations of
+/// `ListRecommendations`, the recommendation summaries of
+/// `ListRecommendationSummaries`. The reason clause is the same for every read
+/// that refuses, because the missing permission is one permission, and the
+/// `message` of the modelled `AccessDeniedException` every organization-scoped
 /// reader answers with is built here once.
-pub(crate) fn organization_view_denied() -> String {
-    "Cannot get enrollment statuses for member accounts of the organization. This is because \
-     your account is not the management account of the organization."
-        .to_string()
+pub(crate) fn organization_view_denied(data: &str) -> String {
+    format!(
+        "Cannot get {data} for member accounts of the organization. This is because your account \
+         is not the management account of the organization."
+    )
 }
 
 /// How this service words the refusal of a read whose figures come from AWS

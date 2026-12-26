@@ -1006,7 +1006,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         // The tasks one session holds have a ceiling, and a caller chooses how many it
         // submits: a submission the session has no room for is refused in band, exactly as a
         // write a full workspace has no room for is.
-        if !session.room_for_a_task(now) {
+        if !session.room_for_a_task() {
             return Ok(tool_failed(
                 "startCommandExecution",
                 format!(
@@ -1065,12 +1065,12 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
             |session| match session.tasks.get_mut(&task_id) {
                 Some(task) => {
                     // A task that has already reached a terminal status has nothing left to
-                    // cancel: the call asked for work to be stopped that is already over,
+                    // stop: the call asked for work to be stopped that is already over,
                     // so it is reported as a tool-level FAILURE rather than answered with
                     // the task's own report, which would read as a stop that happened.
                     let status = task.status_as_of(now);
-                    if task.cancel(now) {
-                        canceled_outcome(task, now)
+                    if task.stop(now) {
+                        stopped_outcome(task, now)
                     } else {
                         tool_failed(STOP_TASK_TOOL, task_cannot_be_canceled(status))
                     }
@@ -1163,9 +1163,10 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                     continue;
                 };
                 task.performing = false;
-                // A task cancelled while its command was being performed keeps the
-                // cancelled status it was given.
-                if task.canceled_at.is_none() {
+                // A task STOPPED while its command was being performed keeps what the stop
+                // left it with: the command was killed, so what it would have produced is
+                // not the task's answer.
+                if task.stopped_at.is_none() {
                     task.outcome = Some(crate::state::CommandTaskOutcome {
                         stdout: run.stdout,
                         stderr: run.stderr,
@@ -1336,34 +1337,12 @@ fn task_report(task: &crate::state::CommandTaskRecord, now: SystemTime) -> TaskR
         status,
         crate::state::TASK_STATUS_COMPLETED | crate::state::TASK_STATUS_FAILED
     );
-    // A task a stop CANCELLED is reported with its two streams and NO exit status: the
-    // command it carried was never performed, so there is nothing it wrote and nothing
-    // exited, which is a different report from a command that ran and ended with a status.
-    let run = if status == crate::state::TASK_STATUS_CANCELED {
-        Some(TaskRun {
-            // Whatever the command had written before it was cancelled, which for a task
-            // cancelled before it was ever performed is nothing at all.
-            stdout: task
-                .outcome
-                .as_ref()
-                .map(|outcome| outcome.stdout.clone())
-                .unwrap_or_default(),
-            stderr: task
-                .outcome
-                .as_ref()
-                .map(|outcome| outcome.stderr.clone())
-                .unwrap_or_default(),
-            exit_code: None,
-            elapsed: None,
-        })
-    } else {
-        task.outcome.as_ref().filter(|_| finished).map(|outcome| TaskRun {
-            stdout: outcome.stdout.clone(),
-            stderr: outcome.stderr.clone(),
-            exit_code: Some(outcome.exit_code),
-            elapsed: Some(task.reported_duration().unwrap_or(outcome.elapsed)),
-        })
-    };
+    let run = task.outcome.as_ref().filter(|_| finished).map(|outcome| TaskRun {
+        stdout: outcome.stdout.clone(),
+        stderr: outcome.stderr.clone(),
+        exit_code: Some(outcome.exit_code),
+        elapsed: Some(task.reported_duration().unwrap_or(outcome.elapsed)),
+    });
     let text = match &run {
         Some(run) if !run.stdout.is_empty() => run.stdout.clone(),
         Some(run) if !run.stderr.is_empty() => run.stderr.clone(),
@@ -1390,6 +1369,8 @@ fn task_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> Tool
         task_id: None,
         task_status,
         run,
+        // A report of the task reads as the task's own run does.
+        errored: None,
     }
 }
 
@@ -1407,6 +1388,7 @@ fn submitted_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) ->
         task_id: Some(task.task_id.clone()),
         task_status,
         run,
+        errored: None,
     }
 }
 
@@ -1425,11 +1407,11 @@ fn task_cannot_be_canceled(status: &str) -> String {
     format!("Task cannot be canceled (current status: TaskStatus.{})", status.to_ascii_uppercase())
 }
 
-/// What a `stopTask` that cancelled a task answers: the tool plane's fixed sentence for a
+/// What a `stopTask` that stopped a task answers: the tool plane's fixed sentence for a
 /// cancelled command execution, which carries no variable part at all, beside the task's own
 /// report ([`task_report`]), so the stop and a later read of the same task agree about the
-/// status it stands in, the streams it wrote and the exit status it has none of.
-fn canceled_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
+/// status it stands in, the streams it wrote and the status it ended with.
+fn stopped_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
     let TaskReport {
         task_status, run, ..
     } = task_report(task, now);
@@ -1438,10 +1420,13 @@ fn canceled_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> 
         task_id: None,
         task_status,
         run,
+        // The stop did what was asked: the task is over because the caller asked for it to
+        // be, so the status it ended with is not a failure of this call.
+        errored: Some(false),
     }
 }
 
-/// See [`canceled_outcome`].
+/// See [`stopped_outcome`].
 const STOP_TASK_CANCELED_TEXT: &str = "Successfully canceled a command execution task";
 
 /// The name the TASK tools' in-band failures state them by.
@@ -1509,7 +1494,7 @@ enum ToolOutcome {
         elapsed: Duration,
     },
     /// A TASK of the asynchronous command plane, as the tool that submitted, read or
-    /// cancelled it reports it: its status, plus the run once its command has been
+    /// stopped it reports it: its status, plus the run once its command has been
     /// performed, and its id on the answer of the call that MINTED it.
     Task {
         content: Vec<ContentBlock>,
@@ -1519,6 +1504,12 @@ enum ToolOutcome {
         task_id: Option<String>,
         task_status: &'static str,
         run: Option<TaskRun>,
+        /// Whether this result "represents an error": `None` leaves it to the task's own
+        /// run, which is how a REPORT of the task reads it — a command that ended non-zero
+        /// is an error result. A STOP sets it to `false`: the caller asked for the task to
+        /// end, so the status it was ended with is what it asked for rather than a failure
+        /// of the call.
+        errored: Option<bool>,
     },
     /// Work this emulator embeds no engine for, so nothing performed it.
     NothingRan(String),
@@ -1528,10 +1519,9 @@ enum ToolOutcome {
 struct TaskRun {
     stdout: String,
     stderr: String,
-    /// `None` for a task nothing exited for: one a stop cancelled, whose command was never
-    /// performed.
+    /// `None` for a task nothing exited for: one whose command has not been performed.
     exit_code: Option<i32>,
-    /// `None` for the same reason: no time was spent on a command that never ran.
+    /// `None` for the same reason: no time has been spent on a command that has not run.
     elapsed: Option<Duration>,
 }
 
@@ -1599,6 +1589,7 @@ impl ToolOutcome {
                 task_id,
                 task_status,
                 run,
+                errored,
             } => CodeInterpreterResult {
                 content,
                 structured_content: Some(ToolResultStructuredContent {
@@ -1612,11 +1603,11 @@ impl ToolOutcome {
                         .and_then(|run| run.elapsed)
                         .map(|elapsed| elapsed.as_secs_f64() * MILLISECONDS_PER_SECOND),
                 }),
-                is_error: Some(
+                is_error: Some(errored.unwrap_or_else(|| {
                     run.as_ref()
                         .and_then(|run| run.exit_code)
-                        .is_some_and(|exit_code| exit_code != 0),
-                ),
+                        .is_some_and(|exit_code| exit_code != 0)
+                })),
             },
             // Nothing performed this work, so there is no run to report: no output, no
             // exit status, no duration — and no structured report at all, which would

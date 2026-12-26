@@ -53,6 +53,26 @@ pub const MAX_MITIGATION_ACTIONS: usize = 100;
 /// [`super::MAX_POLICY_TAGS`] records, for the same reason.
 pub const MAX_MITIGATION_ACTION_TAGS: usize = super::MAX_POLICY_TAGS;
 
+/// How many bytes of randomness a mitigation action's `actionId` carries.
+///
+/// Hex-encoded, so the id is [`MITIGATION_ACTION_ID_LENGTH`] characters wide — the same
+/// width this plane's audit task id carries ([`super::AUDIT_TASK_ID_BYTES`]), because both
+/// are identifiers the DEVICE DEFENDER plane mints.
+pub const MITIGATION_ACTION_ID_BYTES: usize = super::AUDIT_TASK_ID_BYTES;
+
+/// How many characters a mitigation action's `actionId` has: twice
+/// [`MITIGATION_ACTION_ID_BYTES`], the width of its hex encoding.
+///
+/// A mitigation action is identified by a hyphen-free, single-cased hexadecimal token of
+/// this width — the form the Device Defender plane's generated identifiers take, the audit
+/// `taskId` of [`super::AUDIT_TASK_ID_LENGTH`] among them — and NOT by the canonical
+/// hyphenated UUID the thing registry publishes a thing's, a thing group's, a thing type's
+/// or a billing group's id in. `MitigationActionId` carries no `@length` and no `@pattern`
+/// (`smithy_query(query="shape",shape="MitigationActionId")`), so nothing in the model
+/// narrows it further; a client that sizes, parses or regex-validates the action ids it
+/// observes reads one of them here too.
+pub const MITIGATION_ACTION_ID_LENGTH: usize = 2 * MITIGATION_ACTION_ID_BYTES;
+
 /// The `MitigationActionType` of an action that changes a DEVICE certificate's status.
 pub const ACTION_TYPE_UPDATE_DEVICE_CERTIFICATE: &str = "UPDATE_DEVICE_CERTIFICATE";
 /// The `MitigationActionType` of an action that changes a CA certificate's status.
@@ -375,23 +395,31 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// `MitigationActionId` is a plain string in the model — no `@length` and no
     /// `@pattern` (`smithy_query(query="shape",shape="MitigationActionId")`) — and
     /// `CreateMitigationAction$actionId` is "A unique identifier for the new mitigation
-    /// action", so the form is this control plane's: the canonical lowercase hyphenated
-    /// version-4 UUID every other identifier it mints carries
+    /// action", so the FORM is the one the Device Defender plane mints its identifiers in:
+    /// a hyphen-free lowercase hexadecimal token of [`MITIGATION_ACTION_ID_LENGTH`]
+    /// characters ([`super::audit_tasks::fresh_device_defender_id`]), the same form that
+    /// plane's audit `taskId` takes ([`super::AUDIT_TASK_ID_LENGTH`]) and NOT the canonical
+    /// hyphenated UUID the thing registry publishes a resource's id in
     /// ([`super::ComAmazonawsIotAwsiotserviceState::mint_thing_id`],
     /// [`super::ComAmazonawsIotAwsiotserviceState::mint_thing_group_id`],
-    /// [`super::ComAmazonawsIotAwsiotserviceState::mint_billing_group_id`]). UNIQUENESS is
-    /// what the member promises, so it is established the way those mints establish it
-    /// rather than left to the draw: the loop re-mints on the (astronomically unlikely)
-    /// collision, so no two records of this plane can ever be handed the same id.
-    pub fn mint_mitigation_action_id(&self) -> String {
+    /// [`super::ComAmazonawsIotAwsiotserviceState::mint_billing_group_id`]).
+    ///
+    /// UNIQUENESS is what the member promises, so it is established rather than left to the
+    /// draw: the loop re-mints on the (astronomically unlikely) collision, so no two records
+    /// of this plane can ever be handed the same id.
+    ///
+    /// `None` when the random source cannot be read at all: an identifier is never completed
+    /// from anything less, so no action is written under one.
+    pub fn mint_mitigation_action_id(&self) -> Option<String> {
         loop {
-            let candidate = super::fresh_uuid();
+            let candidate =
+                super::audit_tasks::fresh_device_defender_id(MITIGATION_ACTION_ID_BYTES)?;
             if !self
                 .mitigation_actions
                 .values()
                 .any(|action| action.action_id == candidate)
             {
-                return candidate;
+                return Some(candidate);
             }
         }
     }

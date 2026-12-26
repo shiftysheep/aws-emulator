@@ -241,34 +241,52 @@ const PLANE_KIND: &str = ::service_common::published_data_planes::LAMBDA_WEB_END
 /// One endpoint's data-plane listener: the address it answers on, and the handle that keeps
 /// it open.
 pub struct EndpointPlane {
-    /// The `host:port` a client dials, which is what the endpoint reports as its
-    /// `domainName`.
+    /// The `host:port` a client on this machine dials, which the endpoint keeps beside its
+    /// published name ([`super::Endpoint::published_authority`]): the modelled `domainName`
+    /// is a dotted DNS name and carries no port.
     authority: String,
-    /// The engine-wide record of WHAT answers at [`EndpointPlane::authority`], held for as
-    /// long as this plane is: a `host:port` is an address nobody can read a service off, so an
-    /// in-process client handed this endpoint's `domainName` resolves it through that record.
-    /// Never read: it is held because dropping it withdraws the address, exactly as dropping
-    /// the listener closes the port. `None` on an engine that vends no such records.
-    _announced: Option<::service_common::published_data_planes::AnnouncedPlane>,
+    /// The DNS name this endpoint is PUBLISHED under, which is what it reports as its
+    /// `domainName` ([`super::endpoint_domain`]).
+    domain_name: String,
+    /// The engine-wide records of WHAT answers at [`EndpointPlane::authority`] and at
+    /// [`EndpointPlane::domain_name`], held for as long as this plane is: neither a
+    /// `host:port` nor a name in a zone of this emulator's own says which service answers
+    /// there, so an in-process client handed this endpoint's `domainName` resolves it
+    /// through those records. Never read: they are held because dropping them withdraws the
+    /// addresses, exactly as dropping the listener closes the port. Empty on an engine that
+    /// vends no such records.
+    _announced: Vec<::service_common::published_data_planes::AnnouncedPlane>,
+    /// The engine-wide record of the plane an IN-PROCESS client reaches when it dials the
+    /// published NAME: a connection opened there is served by this endpoint's own handler,
+    /// so a client inside this emulator that followed `domainName` is answered by the very
+    /// endpoint that published it. `None` on an engine that vends no such records.
+    _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
     /// The listener itself. Never read: it is held because dropping it closes the port.
     _listener: ResourceListener,
 }
 
 impl EndpointPlane {
-    /// The `host:port` a client reaches this endpoint at — its `domainName`.
+    /// The `host:port` a client on this machine reaches this endpoint at.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
+    }
+
+    /// The DNS name this endpoint is published under — its `domainName`.
+    #[must_use]
+    pub fn domain_name(&self) -> &str {
+        &self.domain_name
     }
 }
 
 /// Written by hand rather than derived: an [`EndpointPlane`] holds a core
 /// `ResourceListener`, which is a live socket and carries no `Debug`. What is diagnosable
-/// is the address it announced.
+/// is the name and the address it announced.
 impl std::fmt::Debug for EndpointPlane {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("EndpointPlane")
+            .field("domain_name", &self.domain_name)
             .field("authority", &self.authority)
             .finish()
     }
@@ -292,6 +310,7 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     state: &::engine::ServiceState<ServiceState>,
     function: &super::FunctionKey,
     endpoint_name: &str,
+    domain_name: &str,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
 ) -> Option<EndpointPlane> {
     let listeners = super::shared_engine(engine)?.listeners();
@@ -306,7 +325,7 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
         store.key_leg.establish(engine);
         store.log_transport.establish(callback);
     }
-    let handler = EndpointFrontDoor {
+    let handler = ::std::sync::Arc::new(EndpointFrontDoor {
         state: state.clone(),
         function: function.clone(),
         endpoint_name: endpoint_name.to_string(),
@@ -314,7 +333,7 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
         // half of the address is terminated by the core rather than here. A listener this
         // emulator could prepare none for serves the `http://` half alone.
         upgrader: listeners.tls_upgrader().ok(),
-    };
+    });
     // Opened on a task of its OWN, so a runtime that cannot bind a socket at all — one
     // built with no IO driver, which is what a host driving this emulator in process may
     // hand a request — leaves the create without an address instead of taking the request
@@ -322,13 +341,11 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     // Opened through the tree's ONE native-handler type
     // (`service_common::native_plane::open_tcp_plaintext`), so the connection-serving stack
     // the core builds around a handler is compiled once for the whole workspace.
+    let served = ::std::sync::Arc::clone(&handler);
     let opened = ::tokio::spawn(async move {
-        ::service_common::native_plane::open_tcp_plaintext(
-            &listeners,
-            ::std::sync::Arc::new(handler),
-        )
-        .await
-        .ok()
+        ::service_common::native_plane::open_tcp_plaintext(&listeners, served)
+            .await
+            .ok()
     })
     .await;
     let listener = opened.ok().flatten()?;
@@ -336,16 +353,44 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     // interface for a wildcard bind — where `host()` would report `0.0.0.0`, an
     // address no client dials.
     let authority = listener.authority();
-    // An address nobody can read the service off — it is a `host:port`, not an endpoint
-    // hostname — so the one record of WHAT answers there is the engine-wide one, written here
-    // and withdrawn when the port closes. The KIND is recorded with it ([`PLANE_KIND`]),
-    // because this service's signing name alone does not say which kind of `lambda` plane an
-    // address serves.
+    // Neither of the two addresses this endpoint answers at says which service answers
+    // there — the `host:port` is no endpoint hostname, and the published name sits in a zone
+    // of this emulator's own — so the one record of WHAT answers is the engine-wide one,
+    // written here for both and withdrawn when the port closes. The KIND is recorded with
+    // them ([`PLANE_KIND`]), because this service's signing name alone does not say which
+    // kind of `lambda` plane an address serves.
     let announced = ::service_common::published_data_planes::PublishedPlanes::of(engine)
-        .map(|planes| planes.announcing_plane_kind(&authority, SIGNING_NAME, PLANE_KIND));
+        .map(|planes| {
+            [authority.as_str(), domain_name]
+                .into_iter()
+                .map(|address| planes.announcing_plane_kind(address, SIGNING_NAME, PLANE_KIND))
+                .collect()
+        })
+        .unwrap_or_default();
+    // What an IN-PROCESS client reaches when it dials the published NAME: the modelled
+    // `domainName` carries no port, so such a client dials it over the scheme's own
+    // ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]), and a connection
+    // opened there is served by THIS endpoint's handler — the same handler, and therefore
+    // the same decision, the socket above serves.
+    let dialable = ::service_common::dialable_data_planes::DialablePlanes::of(engine).map(|planes| {
+        let plane = ::service_common::dialable_data_planes::served_in_process(
+            ::std::sync::Arc::clone(&handler),
+            None,
+        );
+        planes.opening(
+            [::service_common::data_plane_addressing::host_port_authority(
+                domain_name,
+                ::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT,
+            )],
+            SIGNING_NAME,
+            &plane,
+        )
+    });
     Some(EndpointPlane {
         authority,
+        domain_name: domain_name.to_string(),
         _announced: announced,
+        _dialable: dialable,
         _listener: listener,
     })
 }
@@ -532,8 +577,14 @@ fn refused_before_the_endpoint(
 /// what guards a browser against DNS rebinding), the operator's own address when they
 /// bound a routable one, and any `Host` on a wildcard bind — there the operator exposed the
 /// port deliberately and no single address names it.
+///
+/// A loopback `Host` is read through this tree's one reading of that question
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`), which is the
+/// reading the published `domainName` is composed against: RFC 6761 reserves `localhost`
+/// AND every name under it for the loopback interface, so a client that followed the
+/// published name and wrote it as its `Host` is served at the very address it resolved.
 fn host_allowed(host: &str) -> bool {
-    if ::emulator_server::is_loopback_host(host) {
+    if ::service_common::data_plane_addressing::names_the_loopback_interface(host) {
         return true;
     }
     let Ok(bound) = ::emulator_server::bind_address_from_env() else {

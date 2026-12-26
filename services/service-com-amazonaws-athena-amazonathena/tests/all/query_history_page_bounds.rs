@@ -121,8 +121,12 @@ async fn a_page_size_inside_the_published_range_is_served_and_reports_the_ids_me
         ("a created workgroup in which nothing ran", Some(silent), 0),
         ("a workgroup holding a history", Some(busy), ran.len()),
     ];
-    // Each published bound of the range, and page sizes inside it — one, and one between.
-    let page_sizes = [MIN_PAGE_SIZE, 1, 7, MAX_PAGE_SIZE];
+    // Page sizes inside the range that ask for at least one id — the smallest page the listing
+    // returns, one between, and the published maximum. The published MINIMUM of the range asks
+    // for no ids at all, which is below the smallest page this listing returns and is refused
+    // with this service's own page-size sentence
+    // (`tests/all/unmeasured_input_requirements.rs`).
+    let page_sizes = [1, 7, MAX_PAGE_SIZE];
 
     for (history_case, work_group, held) in histories {
         for page_size in page_sizes {

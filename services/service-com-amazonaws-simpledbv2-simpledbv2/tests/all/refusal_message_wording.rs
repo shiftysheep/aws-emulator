@@ -36,8 +36,8 @@ use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::{
     MAX_DOMAIN_NAME_LEN, MIN_DOMAIN_NAME_LEN,
 };
 use service_com_amazonaws_simpledbv2_simpledbv2::state::{
-    ComAmazonawsSimpledbv2Simpledbv2State, StoredExport, IN_PROGRESS_SPAN, MAX_EXPORTS,
-    STATUS_PENDING, SUCCEEDED_SPAN,
+    ComAmazonawsSimpledbv2Simpledbv2State, ExportRunOutcome, StoredExport, IN_PROGRESS_SPAN,
+    MAX_EXPORTS, STATUS_PENDING, SUCCEEDED_SPAN,
 };
 
 use crate::domain_export_lifecycle::{
@@ -591,8 +591,9 @@ async fn a_start_past_the_ceiling_states_the_published_sentence() {
                 export_manifest: None,
                 export_data_cutoff_time: None,
                 data_snapshot_at: now,
-                failure_code: None,
-                failure_message: None,
+                // Nothing here asks what the clock owes these exports, so each record
+                // carries what a just-minted one carries: a run that has not answered yet.
+                run_outcome: ExportRunOutcome::Running,
                 in_progress_due_at: now + IN_PROGRESS_SPAN,
                 succeeded_due_at: now + SUCCEEDED_SPAN,
             });

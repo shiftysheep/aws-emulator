@@ -1203,6 +1203,12 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
             .alarms
             .get(&name)
             .and_then(|stored| stored.action_invocation);
+        // And so does what the alarm has already DECIDED its state over, for the same reason
+        // ([`cloudwatch::state::StoredAlarm::decided_over_measurement_secs`]).
+        let decided_over_measurement_secs = store
+            .alarms
+            .get(&name)
+            .and_then(|stored| stored.decided_over_measurement_secs);
         let (
             state_value,
             state_reason,
@@ -1291,6 +1297,7 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
                 // the one its own evaluation raises
                 // ([`cloudwatch::state::alarm_actions::ActionInvocation`]).
                 action_invocation,
+                decided_over_measurement_secs,
             },
         );
         minted.push(Alarm {

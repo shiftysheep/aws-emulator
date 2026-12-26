@@ -144,6 +144,12 @@ pub(super) struct Call {
     /// Whether the integration names a ROLE for this call to be made under, which is what
     /// decides WHICH records admit the invocation (see the module docs).
     assumes_role: bool,
+    /// Whether the integration asks for the CALLER's own identity to be passed through, which
+    /// is the other way the invocation is made as somebody other than this service: the
+    /// principal the request speaks for is what admits it
+    /// ([`super::super::passed_through_caller`]), so this service's own grant on the function
+    /// decides nothing.
+    made_as_the_caller: bool,
     /// How long the invocation waits for the function's answer: the integration's own
     /// `timeoutInMillis`.
     within: Duration,
@@ -287,6 +293,9 @@ fn resolved(
         region: region.to_string(),
         function: function.to_string(),
         assumes_role: stated_role(integration.credentials.as_deref()).is_some(),
+        made_as_the_caller: super::super::passed_through_caller::passes_the_caller_through(
+            integration.credentials.as_deref(),
+        ),
         within: waited_for(integration),
         invocation: invocation_type::asked_for(integration, &call.inputs),
         body,
@@ -307,9 +316,12 @@ pub(super) async fn answered(
 ) -> Result<Backend, UnservedIntegration> {
     let client = lambda_client(ctx, &call.region);
     // Made as API Gateway's own principal, so the FUNCTION's resource-based policy is what
-    // admits it. A call that names no method at all leaves a grant's `aws:SourceArn` nothing
-    // to be judged against, so there is no decision to take about it.
-    if !call.assumes_role {
+    // admits it. A call this plane makes as somebody else — under a role the record names, or
+    // as the caller the record passes through — is admitted by THAT identity's own permissions
+    // instead, which the parent module decided before this call was placed. A call that names
+    // no method at all leaves a grant's `aws:SourceArn` nothing to be judged against, so there
+    // is no decision to take about it.
+    if !call.assumes_role && !call.made_as_the_caller {
         if let Some(source_arn) = request.proxy.source_arn.as_deref() {
             if !invocation_admitted(&client, &call.function, source_arn).await {
                 return Err(unanswered(INVALID_PERMISSIONS_REASON));
@@ -456,6 +468,7 @@ mod tests {
             region: region.to_string(),
             function: function.to_string(),
             assumes_role: true,
+            made_as_the_caller: false,
             within: Duration::from_millis(29_000),
             invocation: ::aws_sdk_lambda::types::InvocationType::RequestResponse,
             body: Vec::new(),

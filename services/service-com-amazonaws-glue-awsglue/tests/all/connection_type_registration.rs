@@ -223,7 +223,6 @@ fn request_for(row: &Row) -> Value {
         "ValidationEndpointConfiguration": {
             "RequestMethod": "GET",
             "RequestPath": "/v1/ping",
-            "ResponseConfiguration": { "ResultPath": "$.status" },
         },
     });
     if !entity_configurations.is_empty() {

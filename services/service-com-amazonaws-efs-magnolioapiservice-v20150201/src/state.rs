@@ -44,9 +44,18 @@ pub use mount_sessions::*;
 /// the rest of this module.
 mod ec2_subnets;
 pub use ec2_subnets::{
-    assignable_ipv4, assignable_ipv6, ipv4_assignable, ipv6_assignable,
-    resolve_availability_zones, resolve_subnet, unknown_security_group, AvailabilityZonePlacement,
-    SubnetPlacement,
+    ipv4_assignable, ipv6_assignable, resolve_availability_zones, resolve_subnet,
+    unknown_security_group, AvailabilityZonePlacement, SubnetPlacement,
+};
+
+/// The NETWORK INTERFACE a mount target is reached through, created in and removed from the
+/// service that owns network interfaces. Re-exported by name for the same reason as the
+/// modules above: a handler reaches it beside the rest of this module.
+mod ec2_interfaces;
+pub use ec2_interfaces::{
+    apply_mount_target_interface_groups, create_mount_target_interface,
+    mount_target_interface_description, release_mount_target_interface, InterfaceNotCreated,
+    MountTargetInterface, RequestedIpv6,
 };
 
 /// The security groups on a mount target's network interface: how many of them one interface
@@ -271,6 +280,20 @@ pub const MAX_FILE_SYSTEMS_PER_REGION: usize = 1000;
 /// than left implicit, and `NetworkInterfaceLimitExceeded` is the modelled answer past
 /// it: each mount target holds one elastic network interface.
 pub const MAX_MOUNT_TARGETS: usize = MAX_FILE_SYSTEMS_PER_REGION * AZ_SUFFIXES.len();
+
+/// `NetworkInterfaceLimitExceeded`'s message, the sentence the model states for that error:
+/// "The calling account has reached the limit for elastic network interfaces for the
+/// specific Amazon Web Services Region. Either delete some network interfaces or request
+/// that the account quota be raised."
+///
+/// FIXED text with no variable part — it names neither the Region nor the limit in force —
+/// so the one error class carries one sentence whether the ceiling reached is the one this
+/// store holds ([`MAX_MOUNT_TARGETS`]) or the one the service that owns network interfaces
+/// reports when it is asked to create the interface a mount target needs.
+pub const NETWORK_INTERFACE_LIMIT_MESSAGE: &str =
+    "The calling account has reached the limit for elastic network interfaces for the \
+     specific Amazon Web Services Region. Either delete some network interfaces or request \
+     that the account quota be raised.";
 
 /// `DescribeFileSystems$MaxItems`: "This number is automatically set to 100."
 pub const DEFAULT_FILE_SYSTEM_PAGE_SIZE: usize = 100;
@@ -941,60 +964,11 @@ impl ComAmazonawsEfsMagnolioapiserviceV20150201State {
         replications
     }
 
-    /// Whether any mount target in `subnet_id` already holds `address`.
-    pub fn ipv4_in_use(&self, subnet_id: &str, address: &str) -> bool {
-        self.mount_targets.values().any(|mount_target| {
-            mount_target.subnet_id == subnet_id
-                && mount_target.ip_address.as_deref() == Some(address)
-        })
-    }
-
-    /// Whether any mount target in `subnet_id` already holds `address`.
-    pub fn ipv6_in_use(&self, subnet_id: &str, address: &str) -> bool {
-        self.mount_targets.values().any(|mount_target| {
-            mount_target.subnet_id == subnet_id
-                && mount_target.ipv6_address.as_deref() == Some(address)
-        })
-    }
-
-    /// How many mount targets this store holds in `subnet_id` — the count alone, which is
-    /// what bounds the search [`Self::free_ipv4`] runs.
-    fn mount_target_count_in(&self, subnet_id: &str) -> u32 {
-        u32::try_from(
-            self.mount_targets
-                .values()
-                .filter(|mount_target| mount_target.subnet_id == subnet_id)
-                .count(),
-        )
-        .unwrap_or(u32::MAX)
-    }
-
-    /// The lowest address of `subnet`'s own IPv4 block that no mount target holds, as EFS
-    /// "assigns a free address in the subnet (in the same way that the Amazon EC2
-    /// CreateNetworkInterface call does when a request does not specify a primary private
-    /// IP address)". The block is the one EC2 reports for that subnet
-    /// ([`resolve_subnet`]), so the address is one the instances in the subnet can reach.
-    ///
-    /// `None` when the subnet reports no IPv4 block, or when it has no free address left.
-    ///
-    /// Bounded by what this store holds: with `n` mount targets in the subnet, one of the
-    /// first `n + 1` assignable addresses is free, so the search is never longer than that.
-    pub fn free_ipv4(&self, subnet: &SubnetPlacement) -> Option<String> {
-        let cidr_block = subnet.cidr_block.as_deref()?;
-        (0..=self.mount_target_count_in(&subnet.subnet_id)).find_map(|ordinal| {
-            assignable_ipv4(cidr_block, ordinal)
-                .filter(|address| !self.ipv4_in_use(&subnet.subnet_id, address))
-        })
-    }
-
-    /// See [`Self::free_ipv4`], over the subnet's own IPv6 block.
-    pub fn free_ipv6(&self, subnet: &SubnetPlacement) -> Option<String> {
-        let cidr_block = subnet.ipv6_cidr_block.as_deref()?;
-        (0..=self.mount_target_count_in(&subnet.subnet_id)).find_map(|ordinal| {
-            assignable_ipv6(cidr_block, ordinal)
-                .filter(|address| !self.ipv6_in_use(&subnet.subnet_id, address))
-        })
-    }
+    // Which addresses of a subnet are free is NOT asked of this store: every address of a
+    // subnet is held by the service that owns the subnet, and a mount target's own address is
+    // the one that service assigned to the network interface it created for it
+    // ([`create_mount_target_interface`]) — so the owner is asked for the address, and an
+    // address something already holds is its refusal to give.
 
     /// How many access points one file system holds — the count alone, without building
     /// the records [`Self::access_points_of`] returns, for the quota check a create runs.
@@ -1467,6 +1441,17 @@ pub fn subnet_not_found_message(subnet_id: &str) -> String {
 /// whether the retried subnet is the one the existing mount target sits in or another
 /// subnet of that same zone, because the restriction is keyed on the zone.
 pub const MOUNT_TARGET_ZONE_CONFLICT_MESSAGE: &str = "mount target already exists in this AZ";
+
+/// `BadRequest`'s message for an `IpAddressType` the subnet cannot serve — "The
+/// `IPAddressType` must match the IP type of the subnet" (`CreateMountTarget$IpAddressType`).
+///
+/// FIXED text with no variable part: the refusal names neither the requested subnet, nor the
+/// address type, nor the block the subnet does have, so a caller that branches on it reads
+/// one sentence whichever subnet of the account it named. A subnet with no IPv6 CIDR block
+/// associated is the one case it states: there is no IPv6 range for an address of a type that
+/// carries one to come out of.
+pub const SUBNET_WITHOUT_DUAL_STACK_MESSAGE: &str =
+    "The provided subnet does not have dual stack support";
 
 /// `FileSystemInUse`'s message on `DeleteFileSystem` — "Returned if a file system has
 /// mount targets": "The file system '" then the `FileSystemId` the REQUEST named

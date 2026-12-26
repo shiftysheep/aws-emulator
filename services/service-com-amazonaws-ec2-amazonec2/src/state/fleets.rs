@@ -1894,36 +1894,75 @@ pub fn require_known_mac_modification_task<E>(
     Ok(())
 }
 
-/// The stored instance a Mac modification task may be given to, or the refusal the request
-/// gets instead.
+/// The stored instance the DELEGATION task may be given to, or the refusal the request gets
+/// instead.
 ///
-/// Both tasks act on "an Amazon EC2 Mac instance" (`MacModificationTask$InstanceId`), so an
-/// instance of a family that does not run macOS ([`is_mac_instance_family`]) is no instance
-/// either task can be created for — a refusal about the instance's TYPE
-/// ([`instance_type_is_ineligible`]) rather than about the id the request carried — and an
-/// instance on its way to `terminated` has no macOS left to configure. The ONE reading of
-/// those three refusals, so the two creates cannot disagree about which instance a task may
-/// name, and the resolved record is handed back so a handler reads the instance once.
+/// What it requires OF the instance is what both Mac modification task creates require
+/// ([`mac_task_instance`]), and the resolved record is handed back so a handler reads the
+/// instance once.
 ///
 /// An id that names NO instance of the signed Region is refused
 /// [`crate::scaffolded::Scaffolded::instance_id_is_malformed`] whatever its form, through
-/// [`require_resolved_instance_record`]: these creates discriminate on whether the id names
-/// an instance they can act on, not on whether the value reads as an id, so they never reach
-/// the not-found half — what a caller branches on here is "no such instance" against "this
-/// instance cannot do it" ([`instance_type_is_ineligible`], reached only for an id that did
-/// resolve).
+/// [`require_resolved_instance_record`]: `CreateDelegateMacVolumeOwnershipTask` discriminates
+/// on whether the id names an instance it can act on, not on whether the value reads as an id,
+/// so it never reaches the not-found half — what a caller branches on there is "no such
+/// instance" against "this instance cannot do it" ([`instance_type_is_ineligible`], reached
+/// only for an id that did resolve). The SIP create was recorded taking the other reading and
+/// resolves its id through [`require_looked_up_mac_instance`].
 pub fn require_mac_instance<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     region: &str,
     instance_id: &str,
 ) -> Result<&'store InstanceRecord, Scaffolded<E>> {
-    // The Mac task validators answer ONE refusal for every instance id that names no
-    // instance they can act on — `InvalidInstanceID.Malformed`, "The instance ID '<id>' is
-    // malformed", which is what their recorded refusals carry for the all-zero placeholder
+    // This create's validator answers ONE refusal for every instance id that names no
+    // instance it can act on — `InvalidInstanceID.Malformed`, "The instance ID '<id>' is
+    // malformed", which is what its recorded refusals carry for the all-zero placeholder
     // AND for an unallocated id of the issued form alike — so the id is resolved through the
     // crate's one reading of that class ([`require_resolved_instance_record`]) rather than
     // through a reading that tells an unreadable id from an absent instance.
     let instance = require_resolved_instance_record(store, region, instance_id)?;
+    mac_task_instance(instance, instance_id)
+}
+
+/// The stored instance a Mac modification task may be given to, for the create whose validator
+/// TELLS an unreadable id from an absent instance.
+///
+/// The same prerequisites about the instance as [`require_mac_instance`]
+/// ([`mac_task_instance`] holds both), with the id resolved through the reading that answers
+/// `InvalidInstanceID.Malformed` for a value outside the form EC2 ISSUES and
+/// `InvalidInstanceID.NotFound` for an id inside that form the account holds no instance under
+/// ([`require_instance_record`]).
+///
+/// WHICH of the two readings a create takes is a fact of that create, recorded by its caller:
+/// `CreateMacSystemIntegrityProtectionModificationTask` is recorded answering
+/// `InvalidInstanceID.NotFound`, "The instance ID '<id>' does not exist", for a long-form id of
+/// the issued shape the account holds no instance under, while it is recorded answering
+/// `InvalidInstanceID.Malformed` for a value in the gap between the form EC2 READS and the form
+/// it ISSUES ([`instance_id_reads_as_one`] states that gap) — which is exactly the split this
+/// reading makes. So the sibling create keeps the reading it was recorded taking and neither is
+/// generalised to the other.
+pub fn require_looked_up_mac_instance<'store, E>(
+    store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_id: &str,
+) -> Result<&'store InstanceRecord, Scaffolded<E>> {
+    let instance = require_instance_record(store, region, instance_id)?;
+    mac_task_instance(instance, instance_id)
+}
+
+/// What both Mac modification task creates require of the instance an id RESOLVED to: the
+/// prerequisites that are facts of the instance rather than of the id, asked once for both so
+/// the two creates cannot disagree about which instance a task may name.
+///
+/// Both tasks act on "an Amazon EC2 Mac instance" (`MacModificationTask$InstanceId`), so an
+/// instance of a family that does not run macOS ([`is_mac_instance_family`]) is no instance
+/// either task can be created for — a refusal about the instance's TYPE
+/// ([`instance_type_is_ineligible`]) rather than about the id the request carried — and an
+/// instance on its way to `terminated` has no macOS left to configure.
+fn mac_task_instance<'store, E>(
+    instance: &'store InstanceRecord,
+    instance_id: &str,
+) -> Result<&'store InstanceRecord, Scaffolded<E>> {
     let instance_family = instance_family_of(&instance.instance_type);
     if !is_mac_instance_family(instance_family) {
         return Err(instance_type_is_ineligible());

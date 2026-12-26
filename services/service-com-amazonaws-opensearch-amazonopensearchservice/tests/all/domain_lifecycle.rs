@@ -20,7 +20,7 @@
 //! `super::domain_lifecycle::…` rather than growing a second copy.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -34,6 +34,46 @@ pub(crate) const PREFIX: &str = "/2021-01-01";
 
 /// The Region every request below is signed for — what a domain's ARN names.
 pub(crate) const REGION: &str = "us-east-1";
+
+/// The place [`REGION`] is in, as the time zone whose clocks that place keeps: `us-east-1`
+/// is in N. Virginia, which keeps Eastern time.
+pub(crate) const REGION_TIME_ZONE: ::chrono_tz::Tz = ::chrono_tz::Tz::America__New_York;
+
+/// The off-peak window start the service assigns a domain in a Region whose place keeps
+/// `zone` and whose create named no start time, as the `(Hours, Minutes)` of the UTC day
+/// `WindowStartTime` reports it at.
+///
+/// `OffPeakWindow` states "if you don't specify a window start time, it defaults to 10:00
+/// P.M. local time", and `WindowStartTime` carries that start "in Coordinated Universal Time
+/// (UTC)", so the expectation is ten at night of the place the Region is in, read as a UTC
+/// time of day. It is read AT `at` because a place that shifts its clocks is at a different
+/// offset on either side of the shift, which is why the published time-zone database answers
+/// it rather than a number written here.
+pub(crate) fn window_start_in(zone: ::chrono_tz::Tz, at: SystemTime) -> (i64, i64) {
+    use ::chrono::{Offset, TimeZone};
+
+    /// The local hour the documentation states, on the 24-hour clock the member is read in.
+    const LOCAL_START_HOUR: i64 = 22;
+    const MINUTES_PER_HOUR: i64 = 60;
+    const MINUTES_PER_DAY: i64 = 24 * MINUTES_PER_HOUR;
+
+    let instant = ::chrono::DateTime::<::chrono::Utc>::from(at);
+    let offset_minutes = i64::from(
+        zone.offset_from_utc_datetime(&instant.naive_utc())
+            .fix()
+            .local_minus_utc()
+            / 60,
+    );
+    let into_utc_day = (LOCAL_START_HOUR * MINUTES_PER_HOUR - offset_minutes)
+        .rem_euclid(MINUTES_PER_DAY);
+    (into_utc_day / MINUTES_PER_HOUR, into_utc_day % MINUTES_PER_HOUR)
+}
+
+/// The off-peak window start a domain created in [`REGION`] right now and naming none is
+/// given ([`window_start_in`]) — what every suite signing for that one Region expects of it.
+pub(crate) fn region_window_start() -> (i64, i64) {
+    window_start_in(REGION_TIME_ZONE, SystemTime::now())
+}
 
 /// The access key id a request carries unless a suite names another: the long-term key
 /// this emulator publishes, which names no session and so speaks for the account's own

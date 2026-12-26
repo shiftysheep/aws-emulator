@@ -11,6 +11,10 @@
 //! stated of the results returned, so a larger limit is served with the page capped at
 //! it (see [`page_size`]).
 //!
+//! A `LookupAttributes[].AttributeValue` is likewise not bounded by the maximum its member
+//! publishes: a lookup carrying a longer value is served the page that filter selects (see
+//! [`readable_attribute`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -376,56 +380,6 @@ pub(crate) const ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE: &str =
 /// is.
 pub(crate) const INVALID_LOOKUP_ATTRIBUTE_MESSAGE: &str = "Lookup attribute key is invalid.";
 
-/// The longest `AttributeValue` a lookup filters on: the limit the member publishes
-/// (`LookupAttributeValue` is `@length` 1..2000, which the member's own doc repeats as "the
-/// maximum length for the `AttributeValue` is 2000 characters").
-const MAX_ATTRIBUTE_VALUE_MEASURE: usize = 2_000;
-
-/// The characters the member documents as weighing TWO towards that limit: "The following
-/// characters ('_', ' ', ',', '\n') count as two characters towards the 2000 character
-/// limit".
-const DOUBLE_WEIGHT_CHARACTERS: [char; 4] = ['_', ' ', ',', '\n'];
-
-/// What one `AttributeValue` MEASURES against [`MAX_ATTRIBUTE_VALUE_MEASURE`]: its
-/// characters, each of [`DOUBLE_WEIGHT_CHARACTERS`] counted twice.
-///
-/// The weighing is the member's own documented accounting, so it is what the limit is
-/// applied to wherever that limit is read — a value inside the bound in plain characters can
-/// still be past it once weighed. Characters, not bytes: the doc states the limit of the
-/// value's characters, so one multi-byte character weighs one.
-fn attribute_value_measure(value: &str) -> usize {
-    value
-        .chars()
-        .map(
-            |character| match DOUBLE_WEIGHT_CHARACTERS.contains(&character) {
-                true => 2,
-                false => 1,
-            },
-        )
-        .sum()
-}
-
-/// How CloudTrail words an `AttributeValue` whose measure is past the published limit: the
-/// fixed sentence naming that limit, followed — for a value past it ONLY because of the
-/// weighing — by the fixed sentence stating the weighing.
-///
-/// Neither half carries any part of the request: the value is not quoted back and neither is
-/// its length, so every refusal of this class reads the same. The second sentence is
-/// appended exactly when the value's PLAIN characters are inside the limit and its weighed
-/// measure is not, which is the one case where a caller counting characters cannot otherwise
-/// see why the value was refused.
-fn attribute_value_too_long_message(weighed_past_the_limit_alone: bool) -> String {
-    let stated =
-        format!("The maximum attribute value length is {MAX_ATTRIBUTE_VALUE_MEASURE} characters.");
-    match weighed_past_the_limit_alone {
-        false => stated,
-        true => format!(
-            "{stated} The following characters ('_', ' ', ',', '\\n') count as two \
-             characters towards this limit."
-        ),
-    }
-}
-
 /// How CloudTrail words a `NextToken` it cannot read AT ALL: the fixed sentence for that
 /// error class, carrying no part of the request.
 ///
@@ -630,20 +584,20 @@ fn invalid_lookup_attributes(message: String) -> LookupEventsError {
 /// Whether one lookup attribute is one this service can filter on: a key lookup supports,
 /// carrying a value it can read that is inside the domain that key filters on.
 ///
-/// All four refusals are `InvalidLookupAttributesException` ones, each worded with the
+/// All three refusals are `InvalidLookupAttributesException` ones, each worded with the
 /// fixed sentence CloudTrail states that class with — the absent-key sentence for a key it
-/// cannot read, the absent-value sentence for a value it cannot read, the length sentence
-/// for a value whose measure is past the published limit, the attribute-not-valid sentence
-/// for a value outside its key's domain.
+/// cannot read, the absent-value sentence for a value it cannot read, the
+/// attribute-not-valid sentence for a value outside its key's domain.
 ///
-/// The LENGTH rule is the member's own: `LookupAttributeValue` declares `@length 1..2000`
-/// and the member's doc states the accounting the service applies to it ("the maximum length
-/// for the `AttributeValue` is 2000 characters. The following characters ('_', ' ', ',',
-/// '\n') count as two characters towards the 2000 character limit"), so the value is held to
-/// that limit under the WEIGHING ([`attribute_value_measure`]) rather than to its plain
-/// character count. The member carries `skip_validation`
-/// (`crate::ops::types::lookup_events_types`) because a weighed measure is not a bound a
-/// `@length` trait can state, so this is the only reader of that limit.
+/// A value's LENGTH is not among them. `LookupAttributeValue` publishes a maximum
+/// (`@length` 1..2000, which the member's own doc repeats and qualifies with a weighing for
+/// four characters) that the service does not hold the REQUEST to: CloudTrail answers a
+/// lookup whose value is longer than that maximum with the page the filter selects, so the
+/// published bound describes the value the service reads and is not a condition on the call
+/// — which is why the member carries `skip_validation`
+/// (`crate::ops::types::lookup_events_types`) and why nothing here measures a value against
+/// it. The only length that decides a call is the FLOOR: a value of no characters names
+/// nothing to filter on.
 fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsError> {
     if !LOOKUP_ATTRIBUTE_KEY_VALUES.contains(&attribute.attribute_key.as_str()) {
         return Err(invalid_lookup_attributes(
@@ -655,15 +609,8 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
             ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string(),
         ));
     }
-    if attribute_value_measure(&attribute.attribute_value) > MAX_ATTRIBUTE_VALUE_MEASURE {
-        // A value whose PLAIN characters are inside the limit is past it only because of the
-        // weighing, which is the case the second sentence states.
-        let weighed_past_the_limit_alone =
-            attribute.attribute_value.chars().count() <= MAX_ATTRIBUTE_VALUE_MEASURE;
-        return Err(invalid_lookup_attributes(attribute_value_too_long_message(
-            weighed_past_the_limit_alone,
-        )));
-    }
+    // No length branch above the floor: however long the value is, it is a filter the
+    // lookup reads and the page it selects is the answer.
     if attribute.attribute_key == READ_ONLY_ATTRIBUTE_KEY
         && !READ_ONLY_VALUES.contains(&attribute.attribute_value.as_str())
     {

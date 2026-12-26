@@ -15,9 +15,9 @@
 //! operation="PutItem")`) carrying the fixed sentence of that quota and the
 //! `ThrottlingReason` of the ceiling that bound, and it stores nothing.
 //!
-//! The halves of the rule the suites beside this one hold: that the credit accrues with the
-//! table rather than standing behind its first request in full
-//! ([`super::burst_credit_accrues_with_the_table`]), and that it refills again afterwards
+//! The halves of the rule the suites beside this one hold: that a table which has consumed
+//! nothing holds the whole window's worth of its rate from its first request
+//! ([`super::idle_table_banks_a_window_of_burst_credit`]), and that it refills again afterwards
 //! ([`super::provisioned_burst_allowance`]). What is pinned HERE is the one thing neither
 //! shows: that one run DEBITS the reservoir the next run draws on. What the reservoir decides
 //! is a request the rate itself serves, so every request of every wave costs at most one second
@@ -56,12 +56,12 @@ const THROUGHPUT_EXCEEDED: &str = "The level of configured provisioned throughpu
 /// follows a specific format: ResourceType + OperationType + LimitType".
 const WRITE_CEILING: &str = "TableWriteProvisionedThroughputExceeded";
 
-/// How many seconds of a row's rate ONE wave asks for. A table accrues its rate over the time
-/// it has existed, so a wave has to ask for more than the seconds between the create and the
-/// run to reach the end of the reservoir; this is generous slack over that span, and it is
-/// still a small fraction of the 300 seconds the reservoir can ever hold, so a wave is a run
-/// the credit of an older table would have served whole.
-const WAVE_SECONDS: usize = 64;
+/// How many seconds of its rate ONE wave asks for. A table that has consumed nothing holds the
+/// documented 300 seconds of its rate, so a wave has to ask for more than that to reach the end
+/// of the reservoir; the margin over the window is the slack the refill while the wave is in
+/// flight is covered by, which at every row's rate is far more seconds than a wave takes to
+/// make.
+const WAVE_SECONDS: usize = 360;
 
 /// One row: the rate behind the table's write capacity, what one request of the wave costs,
 /// and the verb it is made with.
@@ -76,8 +76,8 @@ struct Row {
 }
 
 impl Row {
-    /// How many requests ONE wave makes: enough that the reservoir a table of this rate could
-    /// have accrued by the time the wave arrives is reached inside it.
+    /// How many requests ONE wave makes: enough that the reservoir a table of this rate holds is
+    /// reached inside it.
     fn requests(&self) -> usize {
         WAVE_SECONDS * self.units / self.cost + 8
     }
@@ -229,7 +229,7 @@ async fn the_first_wave_spends_the_credit_the_second_wave_would_have_drawn_on() 
         assert!(
             first.turned_down > 0,
             "case {case:?}: a wave asking for {} seconds of this rate must reach the end of the \
-             credit the table accrued, all {} of its requests were served",
+             reservoir the table holds, all {} of its requests were served",
             WAVE_SECONDS,
             first.served
         );

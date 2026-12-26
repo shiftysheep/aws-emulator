@@ -325,9 +325,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The refusal names the identity the request supplied and nothing else: IAM's
         // fixed text is `Provider with name ` and ` already exists.` around the `Name`
         // the caller sent. The provider's TYPE is not part of it — the identity is what
-        // collided — which is the same wording `CreateOpenIDConnectProvider` uses for
-        // the attribute that identifies one of those (`Provider with url <Url> already
-        // exists.`).
+        // collided. `CreateOpenIDConnectProvider` words ITS duplicate refusal its own way
+        // (`crate::state::open_id_connect_provider_already_exists`), so the two templates
+        // stay separate rather than one bent to cover both.
         if store.saml_providers.contains_key(&arn) {
             return Err(CreateSAMLProviderErrorModeled::EntityAlreadyExistsException(
                 EntityAlreadyExistsException {

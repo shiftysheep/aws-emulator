@@ -89,6 +89,22 @@ pub(crate) fn label(value: &str) -> String {
     utf8_percent_encode(value, UNRESERVED).to_string()
 }
 
+/// The text of the first `<name>…</name>` element of an XML answer, or `None` when the answer
+/// carries no such element.
+///
+/// A reader, not an XML parser, and only for documents this emulator itself produced:
+/// machine-generated element trees with no comments, no CDATA and no same-name nesting. Here,
+/// once, for the reason the encoder above is here: a suite that calls a service over its
+/// awsQuery wire — the one this crate's harness suites reach IAM over — has to read an element
+/// out of the answer, and a reader written again in each suite drifts from the one beside it.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = body.find(&open)? + open.len();
+    let end = body[start..].find(&close)? + start;
+    Some(body[start..end].to_string())
+}
+
 /// The memory strategy every container this harness stands up holds, unless a suite asks for
 /// its own: a container created through `CreateMemory` with one strategy, which is what gives
 /// it somewhere for long-term content to go.
@@ -237,6 +253,45 @@ pub(crate) fn delete_code_interpreter(engine: &engine::InMemoryEngine, code_inte
         .state::<AgentCoreResourceInventory>()
         .lock()
         .forget_code_interpreter(code_interpreter_id);
+}
+
+/// Create an Amazon EFS access point the way that service's `CreateAccessPoint` does, in the
+/// store that OWNS access points: a tools session mounts a filesystem THROUGH an access
+/// point, and the AgentCore data plane resolves the one a `filesystemConfigurations` entry
+/// names against that store, so a session that mounts one needs the access point to exist.
+/// Answers the ARN the access point is addressed by.
+pub(crate) fn create_efs_access_point(
+    engine: &engine::InMemoryEngine,
+    region: &str,
+    access_point_id: &str,
+) -> String {
+    use service_com_amazonaws_efs_magnolioapiservice_v20150201 as efs;
+
+    let state = efs::state::service_state(engine).expect("the Amazon EFS state");
+    let access_point_arn =
+        ::engine::emulator_arn("elasticfilesystem", region, &format!("access-point/{access_point_id}"));
+    let now = std::time::SystemTime::now();
+    let mut store = state.lock();
+    let ordinal = store.next_ordinal();
+    store.access_points.insert(
+        access_point_id.to_string(),
+        efs::state::AccessPoint {
+            ordinal,
+            access_point_id: access_point_id.to_string(),
+            access_point_arn: access_point_arn.clone(),
+            file_system_id: "fs-0123456789abcdef0".to_string(),
+            owner_id: ::engine::emulator_account_id().to_string(),
+            client_token: format!("{access_point_id}-token"),
+            name: None,
+            life_cycle_state: efs::state::LIFE_CYCLE_AVAILABLE.to_string(),
+            available_at: now,
+            deleted_at: None,
+            posix_user: None,
+            root_directory: Default::default(),
+            tags: Vec::new(),
+        },
+    );
+    access_point_arn
 }
 
 /// Create a workload identity the way the CONTROL plane's `CreateWorkloadIdentity` does: by

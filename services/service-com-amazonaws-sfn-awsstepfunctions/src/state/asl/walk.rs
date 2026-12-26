@@ -22,6 +22,8 @@ use serde_json::{Map, Value};
 use super::*;
 mod map_state;
 mod activity_task;
+/// A state's own `Retry` and `Catch`, as the walk applies them.
+mod retry_and_catch;
 
 /// What an `Assign` block would leave behind: the scope it would install, and what the
 /// state carrying it reports as having assigned.
@@ -1130,7 +1132,6 @@ impl Interpreter<'_> {
                             ),
                         )
                     })?;
-                    budget.charge_path()?;
                     (variable, template_expression(member, text, read, context)?)
                 }
                 None => (
@@ -2130,15 +2131,11 @@ impl Interpreter<'_> {
     ) -> Option<super::ParkedWait> {
         // "A `Wait` state delays the state machine from continuing for a specified time":
         // the span runs from the instant the state is REACHED, so it is measured from the
-        // later of the walk's own offset and the span this execution has really been
-        // running — a walk whose earlier states did real work (a `Task` state's call) gets
-        // here after its offset says, and a wait that ran out before the state was even
+        // later of the walk's own offset and the span this walk has really been running —
+        // a walk whose earlier states did real work (a `Task` state's call) gets here
+        // after its offset says, and a wait that ran out before the state was even
         // reached would delay the execution by less than the span it asks for.
-        let reached = super::super::now()
-            .duration_since(self.start)
-            .unwrap_or_default()
-            .max(at);
-        let ends_at = reached.saturating_add(waited);
+        let ends_at = self.reached_offset(at).saturating_add(waited);
         let parks = waited > Duration::ZERO
             && self.parks_at_waits
             && self.map_depth == 0
@@ -2152,7 +2149,88 @@ impl Interpreter<'_> {
             // Contributed by the `Parallel` states that enclose this one, as the walk
             // leaves each of them ([`Interpreter::run_branches`]).
             frames: Vec::new(),
+            // A `Wait` state's span spends no retrier ([`super::ParkedWait::retries_taken`]).
+            retries_taken: Vec::new(),
         })
+    }
+
+    /// The offset this walk has REALLY reached by the time it is at `at`: the later of its
+    /// own offset and the span it has really been running.
+    ///
+    /// The offsets a walk reports are its own clock, which a state's work does not advance —
+    /// a `Task` state's call takes as long as the service it calls takes, and the walk
+    /// stamps the events of it at the offset the state was reached at. A span this walk
+    /// SUSPENDS for runs from the instant the suspension falls due, so it is measured from
+    /// here: what the walk has really spent, where that is more than its own clock says.
+    ///
+    /// It is measured from the instant THIS walk's offsets count from — the execution's
+    /// start plus what the execution had already spent when the walk began
+    /// ([`Interpreter::clock_base`]) — so a walk that continues an execution suspends for
+    /// the span it declares rather than for that span plus everything the execution had
+    /// already spent.
+    fn reached_offset(&self, at: Duration) -> Duration {
+        let began = self
+            .start
+            .checked_add(self.clock_base)
+            .unwrap_or(self.start);
+        super::super::now()
+            .duration_since(began)
+            .unwrap_or_default()
+            .max(at)
+    }
+
+    /// The suspension the INTERVAL of `waited` a retrier declared makes of this walk, with
+    /// `taken` the budget the state's retriers have spent once this attempt is counted,
+    /// and `None` for an interval this walk waits out on its own clock.
+    ///
+    /// "IntervalSeconds — the number of seconds before the first retry attempt": the next
+    /// attempt of a state whose work failed is due at the END of that interval, so a walk
+    /// that may suspend stops at the state exactly as it stops at a `Wait` and the clock
+    /// makes the attempt ([`super::ParkedWait`]) — which is what makes the work of a
+    /// retried state act on the world as the interval left it, rather than on the world as
+    /// the failed attempt found it. The conditions are a `Wait` state's own
+    /// ([`Interpreter::park_at_wait`]), for the same reasons: an interval of NO time
+    /// delays nothing, a synchronous run answers the whole outcome in its own call, a
+    /// `Map` iteration reports its items as it runs them, an execution waits at one unit
+    /// of work at a time, and a definition-level `TimeoutSeconds` that runs out first ENDS
+    /// the execution at that instant — there is then no further attempt to make.
+    fn park_at_retry(
+        &mut self,
+        name: &str,
+        raw: &Value,
+        at: Duration,
+        waited: Duration,
+        taken: &[u64],
+    ) -> Option<super::ParkedWait> {
+        let ends_at = self.reached_offset(at).saturating_add(waited);
+        let parks = waited > Duration::ZERO
+            && self.parks_at_waits
+            && self.map_depth == 0
+            && self.unheld.is_none()
+            && self.parked_wait.is_none()
+            && self.timeout_left.is_none_or(|left| ends_at <= left);
+        parks.then(|| super::ParkedWait {
+            state_name: name.to_string(),
+            raw_input: raw.clone(),
+            at: ends_at,
+            // Contributed by the concurrent states that enclose this one, as the walk
+            // leaves each of them ([`Interpreter::run_branches`]).
+            frames: Vec::new(),
+            retries_taken: taken.to_vec(),
+        })
+    }
+
+    /// The retrier budget the entry the CLOCK made for the state `name` carried, for the
+    /// walk that is that state's next ATTEMPT ([`super::ParkedWait::retries_taken`]).
+    ///
+    /// TAKEN, so it seeds the retry loop of that one state and no state the walk reaches
+    /// after it; `None` for every other walk and for every other state of this one.
+    fn resumed_retry_budget(&mut self, name: &str) -> Option<Vec<u64>> {
+        let (state_name, _) = self.resumed_retries.as_ref()?;
+        if state_name != name {
+            return None;
+        }
+        self.resumed_retries.take().map(|(_, taken)| taken)
     }
 
     /// How long a `Wait` state waits.
@@ -2705,7 +2783,7 @@ impl Interpreter<'_> {
         // state suspended is what it added ([`Interpreter::suspended_since`]): a sibling
         // branch of an enclosing `Parallel` can already be waiting at work of its own.
         let handed_over = self.handed_over();
-        let (outcome, end) = self.with_retries(state, at, &mut |me, at| {
+        let (outcome, end) = self.with_retries_parking(name, &raw, state, at, &mut |me, at| {
             // A `SendTask*` has ANSWERED the callback this state's call carried: that
             // answer is this attempt's outcome, so the call is not made a second time
             // and the events up to here are the ones that call already recorded
@@ -3035,11 +3113,7 @@ impl Interpreter<'_> {
                     // and one that ended without doing it makes the task fail with the
                     // same cause a polled job's failure carries.
                     let read = match call.job.filter(|_| ran_to_completion) {
-                        Some(job) => match job.outcome_of(
-                            &answer,
-                            call.parsed_output,
-                            me.tasks.logs_execution_data(me.state_machine_arn()),
-                        ) {
+                        Some(job) => match job.outcome_of(&answer, call.parsed_output) {
                             Some(Ok(report)) => Ok(
                                 super::super::integration::task_result_of(
                                     Some(job.starts),
@@ -4044,231 +4118,6 @@ impl Interpreter<'_> {
     // -----------------------------------------------------------------------
     // Retry and Catch
     // -----------------------------------------------------------------------
-
-    /// Run `work`, re-running it while one of the state's `Retry` retriers matches
-    /// what it failed with and has attempts left.
-    ///
-    /// The retriers are scanned in the order the array declares them and the first one
-    /// that names the failure decides, by the name the failure is reported under or by any
-    /// other name it answers to ([`Failure::also_answers`]) — the one matching every
-    /// `Catch` catcher is asked ([`Interpreter::catch_or_fail`]), so neither half of a
-    /// state's error handling answers for a failure the other would not.
-    ///
-    /// The work is really RE-RUN, and the interval each retrier declares really
-    /// lengthens the run, so a definition that retries reports an outcome that came
-    /// due later than one that does not. The attempt the work is on is what the
-    /// retried state reads through `$$.State.RetryCount`.
-    pub(super) fn with_retries(
-        &mut self,
-        state: &Map<String, Value>,
-        at: Duration,
-        work: &mut dyn FnMut(&mut Self, Duration) -> Attempt,
-    ) -> Attempt {
-        let enclosing = self.retry_count;
-        let answer = self.retry_loop(state, at, work);
-        self.retry_count = enclosing;
-        answer
-    }
-
-    /// [`Interpreter::with_retries`]' loop, which leaves the attempt count for its
-    /// caller to restore.
-    fn retry_loop(
-        &mut self,
-        state: &Map<String, Value>,
-        at: Duration,
-        work: &mut dyn FnMut(&mut Self, Duration) -> Attempt,
-    ) -> Attempt {
-        let mut at = at;
-        let mut attempts: Vec<u64> = state
-            .get("Retry")
-            .and_then(Value::as_array)
-            .map(|retriers| vec![0; retriers.len()])
-            .unwrap_or_default();
-        // A walk CONTINUING from an answer to a task this state SUSPENDED at takes up
-        // the retrier budget that task carried: the budget a `Retry` gives is the
-        // STATE's, so `MaxAttempts` counts every attempt the execution has made at it
-        // rather than restarting at each answer — which is what makes such a state
-        // fail once its retriers are spent instead of retrying for ever. Set by
-        // [`Interpreter::task_state`] for exactly the state the answer resumes.
-        if let Some(spent) = self.resumed_attempts.take() {
-            for (slot, taken) in attempts.iter_mut().zip(spent) {
-                *slot = taken;
-            }
-        }
-        // `$$.State.RetryCount` is how many attempts this state has already made,
-        // which for a resumed one is what those retriers have spent between them.
-        self.retry_count = attempts.iter().copied().fold(0, u64::saturating_add);
-        loop {
-            // What the state has spent so far, for a task this attempt may SUSPEND at:
-            // the record it leaves carries it, so the answer's own walk can seed this
-            // loop from it.
-            self.attempts_spent = attempts.clone();
-            let (outcome, end) = work(self, at);
-            at = end;
-            let Err(failure) = outcome else {
-                return (outcome, at);
-            };
-            let Some(retriers) = state.get("Retry").and_then(Value::as_array) else {
-                return (Err(failure), at);
-            };
-            // A failure that is the RUN's own condition rather than this state's work is
-            // not re-attempted: the identity the work would be performed as was decided
-            // once for the whole walk, so every further attempt is refused by that same
-            // decision — the retrier's waits would be spent on an outcome nothing can
-            // change ([`super::super::integration::Tasks::unassumable_identity`]).
-            if self.refused_the_runs_identity(&failure) {
-                return (Err(failure), at);
-            }
-            let mut retried = false;
-            for (index, retrier) in retriers.iter().enumerate() {
-                let Some(retrier) = retrier.as_object() else {
-                    continue;
-                };
-                if !failure.matched_by(retrier) {
-                    continue;
-                }
-                let max_attempts = retrier
-                    .get("MaxAttempts")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(DEFAULT_RETRY_MAX_ATTEMPTS);
-                let taken = attempts.get(index).copied().unwrap_or(0);
-                if taken >= max_attempts {
-                    break;
-                }
-                // The delay is already clamped finite and inside
-                // [`MAX_WAIT_SECONDS`] by [`retry_delay_seconds`], whatever a
-                // definition writes in `IntervalSeconds`, `BackoffRate`,
-                // `MaxDelaySeconds` and `JitterStrategy`. The conversion and the
-                // accumulation are
-                // nevertheless written so NEITHER can panic: a caller-sized figure
-                // must not be able to take the process down, so a delay that somehow
-                // left that range waits no time at all and the offset saturates
-                // rather than overflowing.
-                let delay = Duration::try_from_secs_f64(retry_delay_seconds(retrier, taken))
-                    .unwrap_or(Duration::ZERO);
-                at = at.saturating_add(delay);
-                if let Some(slot) = attempts.get_mut(index) {
-                    *slot = taken + 1;
-                }
-                retried = true;
-                break;
-            }
-            if !retried {
-                return (Err(failure), at);
-            }
-            // A retry re-runs the work, and the attempt it re-runs records the events
-            // of that attempt: a definition cannot ask for more attempts than the
-            // execution's history carries, and a state whose retriers reach that quota
-            // ends on the quota's own failure — the same one the next transition would
-            // report — rather than on the attempt's. The attempt is charged HERE, and
-            // not only where it records something, because an attempt may fail before
-            // it reaches an event of its own — a `Map` state whose item source could not
-            // be read reaches none — and this loop makes progress towards its end on
-            // every iteration whatever the attempt did, however many attempts the
-            // retrier declares.
-            if self.events_left == 0 {
-                return (Err(history_limit_exceeded()), at);
-            }
-            self.events_left -= 1;
-            self.retry_count += 1;
-        }
-    }
-
-    /// Whether `failure` is this walk's own IDENTITY being refused rather than an outcome
-    /// of the state's work ([`super::super::integration::Tasks::unassumable_identity`]).
-    ///
-    /// Compared against the refusal the walk was handed, which is the one object that
-    /// condition is worded in: a task's work that failed with the same error name says
-    /// something else, and is retried exactly as before.
-    fn refused_the_runs_identity(&self, failure: &Failure) -> bool {
-        let Some(refused) = self.tasks.unassumable_identity() else {
-            return false;
-        };
-        failure.error.as_deref() == Some(refused.error.as_str())
-            && failure.cause.as_deref() == Some(refused.cause.as_str())
-    }
-
-    /// The state the first matching `Catch` catcher names, or the failure itself when
-    /// none does.
-    ///
-    /// `left` is the event the state records when a catcher takes over, so a caught
-    /// state's history pairs the event it was entered with.
-    ///
-    /// The catchers are scanned in the order the array declares them and the FIRST one
-    /// that names the failure takes it over — by the name the failure is reported under
-    /// or by any other name it answers to ([`Failure::also_answers`], which is how a
-    /// closure the language gives two names reaches a catcher naming either), never by
-    /// how specifically a catcher names it.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn catch_or_fail(
-        &mut self,
-        caught: (&str, &'static str),
-        state: &Map<String, Value>,
-        language: &'static str,
-        raw: &Value,
-        effective: &Value,
-        failure: Failure,
-        context: &Value,
-        at: Duration,
-    ) -> Result<StateStep, Fault> {
-        let (name, left) = caught;
-        // The failure as THIS state reports it: the quota sentence raised with no
-        // producer named is the document this state produced, and a diagnosis this
-        // service worded about one of the state's own expressions names that state and
-        // the event it was entered at, so the error output a catcher is handed carries
-        // the same cause the execution's own would ([`produced_by_state`],
-        // [`names_its_state`]).
-        let failure = reported_by_state(name, self.entered_at, failure);
-        let catchers = state
-            .get("Catch")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        for catcher in catchers {
-            let Some(catcher) = catcher.as_object() else {
-                continue;
-            };
-            if !failure.matched_by(catcher) {
-                continue;
-            }
-            let Some(next) = catcher.get("Next").and_then(Value::as_str) else {
-                return Err(
-                    runtime("a 'Catch' catcher must carry a string 'Next'".to_string()).at(at),
-                );
-            };
-            // "When a state reports an error and it matches a catcher, the state's
-            // output is the error output", placed through the catcher's own
-            // `ResultPath` — or, in JSONata, through the catcher's own `Output` and
-            // `Assign`, which are the two places `$states.errorOutput` is in scope.
-            // The catcher's `Assign` is evaluated the same way in the other language:
-            // over the ERROR OUTPUT the catcher was handed, since that is the document
-            // its own members read.
-            let error_output = failure.payload();
-            // The failure this state's own expressions raised is recorded where it
-            // happened, whether or not this catcher answers for it: the state's own turn
-            // is what knows where that event belongs among its events, so the fault is
-            // left for it ([`Interpreter::caught_fault`]).
-            self.caught_fault = Some(Box::new(failure.clone().at(at)));
-            let value = match language {
-                JSONATA => self
-                    .jsonata_output(catcher, effective, None, Some(&error_output), context)
-                    .map_err(|failure| failure.at(at))?,
-                _ => {
-                    self.jsonpath_assign(catcher, &error_output, context)
-                        .map_err(|failure| failure.at(at))?;
-                    self.place_result(catcher, raw, error_output, context, true)
-                        .map_err(|failure| failure.at(at))?
-                }
-            };
-            self.push_exited(left, name, at, &value);
-            return Ok(StateStep {
-                value,
-                at,
-                next: Next::Named(next.to_string()),
-            });
-        }
-        Err(failure.at(at))
-    }
 
     /// How many of a `Map` state's items run AT ONCE: the bound the state's
     /// `MaxConcurrency` states, or the one its `MaxConcurrencyPath` resolves to, as the

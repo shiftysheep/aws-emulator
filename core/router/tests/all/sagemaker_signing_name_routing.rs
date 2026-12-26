@@ -29,9 +29,13 @@
 //! both sides, so every path in the space they share has exactly one claimant too. The
 //! claim table below has a row for each side of it.
 //!
-//! The last test is the metrics data plane the SageMaker Metrics checks exercise, driven
-//! with the whole family mounted: what `BatchPutMetrics` stores is what `BatchGetMetrics`
-//! aggregates, so a routing fix that reached the wrong member could not produce it.
+//! What ONE of those services then answers on its own data plane is read in that service's
+//! own crate, whose test target links that crate alone: the SageMaker Metrics round trip —
+//! what `BatchPutMetrics` stores is what `BatchGetMetrics` aggregates — is
+//! `services/service-com-amazonaws-sagemakermetrics-sagemakermetricsservice/tests/all/metrics_roundtrip.rs`
+//! and the per-index codes beside it are `.../tests/all/per_index_code_classes.rs`. It was
+//! read here as well until the compiled code of this target, which links every service crate
+//! of this workspace, had to stay inside the link budget.
 
 use std::sync::Arc;
 
@@ -748,101 +752,4 @@ async fn control_plane_call(router: &MultiServiceRouter, target: &str, body: &st
     }
 }
 
-/// RULE: with the whole family mounted, the metrics endpoint's own data plane works end
-/// to end — what `BatchPutMetrics` stores is what `BatchGetMetrics` aggregates — so the
-/// claim resolution above reaches SageMaker Metrics and nothing else does.
-///
-/// The aggregates are computed from the three stored points, not echoed: the three
-/// timestamps share one `OneMinute` bucket, so each `MetricStatistic` the model declares
-/// is a different function of the same series, and the x value is that bucket's start.
-#[tokio::test]
-async fn the_metrics_endpoint_round_trips_its_own_data_plane_through_the_whole_router() {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let router = build_router(&engine);
-
-    let trial_component = "routing-roundtrip-tc";
-    let resource_arn = format!(
-        "arn:aws:sagemaker:us-east-1:000000000000:experiment-trial-component/{trial_component}"
-    );
-    let put_body = serde_json::json!({
-        "TrialComponentName": trial_component,
-        "MetricData": [
-            {"MetricName": "loss", "Timestamp": 1_700_000_000, "Step": 0, "Value": 1.0},
-            {"MetricName": "loss", "Timestamp": 1_700_000_001, "Step": 1, "Value": 0.5},
-            {"MetricName": "loss", "Timestamp": 1_700_000_002, "Step": 2, "Value": 0.25},
-        ],
-    })
-    .to_string();
-
-    let answer = dispatch_with_method(&router, "PUT", "/BatchPutMetrics", &[], &put_body).await;
-    assert_eq!(
-        (answer.status, answer.error_code().as_str()),
-        (200, ""),
-        "case \"BatchPutMetrics\": expected HTTP 200 from SageMaker Metrics, got {} {:?} / {}",
-        answer.status,
-        answer.error_type,
-        answer.body
-    );
-    assert!(
-        answer.body.contains("\"Errors\":[]"),
-        "case \"BatchPutMetrics\": a wholly accepted batch reports Errors as the empty list, \
-         got {}",
-        answer.body
-    );
-
-    // `floor(1_700_000_000 / 60) * 60`: the start of the minute all three points fall in.
-    const MINUTE_BUCKET: i64 = 1_699_999_980;
-    // Five of the six `MetricStatistic` members, each a different function of the same
-    // three values (`smithy_query(query="shape", shape="MetricStatistic")`).
-    let expected: [(&str, f64); 5] = [
-        ("Last", 0.25),
-        ("Min", 0.25),
-        ("Max", 1.0),
-        ("Count", 3.0),
-        ("Avg", (1.0 + 0.5 + 0.25) / 3.0),
-    ];
-
-    for (stat, want) in expected {
-        let get_body = serde_json::json!({"MetricQueries": [{
-            "MetricName": "loss",
-            "ResourceArn": resource_arn,
-            "MetricStat": stat,
-            "Period": "OneMinute",
-            "XAxisType": "Timestamp",
-        }]})
-        .to_string();
-        let answer = dispatch(&router, "/BatchGetMetrics", &[], &get_body).await;
-        assert_eq!(
-            (answer.status, answer.error_code().as_str()),
-            (200, ""),
-            "case {stat:?}: expected HTTP 200 from SageMaker Metrics, got {} {:?} / {}",
-            answer.status,
-            answer.error_type,
-            answer.body
-        );
-        let parsed: serde_json::Value =
-            serde_json::from_str(&answer.body).unwrap_or(serde_json::Value::Null);
-        let result = &parsed["MetricQueryResults"][0];
-        assert_eq!(
-            result["Status"].as_str(),
-            Some("Complete"),
-            "case {stat:?}: expected a Complete query result, got {result}"
-        );
-        let values = result["MetricValues"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let actual = values.first().and_then(serde_json::Value::as_f64);
-        assert!(
-            values.len() == 1 && actual.is_some_and(|value| (value - want).abs() < 1e-9),
-            "case {stat:?}: expected MetricValues [{want}] for the points written, got {result}"
-        );
-        assert_eq!(
-            result["XAxisValues"],
-            serde_json::json!([MINUTE_BUCKET]),
-            "case {stat:?}: expected the one minute bucket [{MINUTE_BUCKET}] the three points \
-             share, got {result}"
-        );
-    }
-}
 

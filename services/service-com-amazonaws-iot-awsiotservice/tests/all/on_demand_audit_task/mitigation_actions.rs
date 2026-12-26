@@ -628,22 +628,14 @@ async fn an_update_replaces_the_members_it_names_and_a_delete_is_idempotent() {
     );
 }
 
-/// Whether `value` has the canonical lowercase hyphenated identifier form: five groups of
-/// 8-4-4-4-12 lowercase hex digits.
+/// Whether `value` has the form this plane mints a mitigation action's identity in: a
+/// hyphen-free lowercase hexadecimal token of 32 characters.
 ///
 /// `MitigationActionId` is a plain string shape — no `@length` and no `@pattern`
-/// (`smithy_query(query="shape",shape="MitigationActionId")`) — so the form is this
-/// plane's, and this is the one every identifier it mints carries.
+/// (`smithy_query(query="shape",shape="MitigationActionId")`) — so the form is the Device
+/// Defender plane's, the one its audit `taskId` carries too.
 fn is_canonical_identifier(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .zip([8usize, 4, 4, 4, 12])
-            .all(|(group, width)| {
-                group.len() == width
-                    && group.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-            })
+    value.chars().count() == 32 && value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
 /// RULE: the unique identifier this plane mints for a record is drawn FRESH for that
@@ -662,7 +654,7 @@ async fn a_minted_action_id_is_fresh_per_record_and_immutable_for_its_life() {
     {
         assert!(
             is_canonical_identifier(action_id),
-            "case {action_name}: expected the canonical lowercase hyphenated identifier \
+            "case {action_name}: expected the hyphen-free lowercase hexadecimal identifier \
              form, got {action_id:?}"
         );
 
@@ -766,8 +758,8 @@ async fn a_minted_action_id_is_fresh_per_record_and_immutable_for_its_life() {
         .to_string();
     assert!(
         is_canonical_identifier(&recreated_id),
-        "case recreating {reused_name}: expected the canonical identifier form, got \
-         {recreated_id:?}"
+        "case recreating {reused_name}: expected the hyphen-free lowercase hexadecimal \
+         identifier form, got {recreated_id:?}"
     );
     assert_ne!(
         recreated_id, twin_ids[0],

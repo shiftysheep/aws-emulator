@@ -58,16 +58,25 @@ const SCHEDULE_KEY_DELETION_SENTENCE: &str =
 const ROWS: &[PublishedRow] = &[
     // codecatalyst — three space planes no code answered a row for at all, one of them
     // MEASURED in megabits, beside the two codes the recording states a different
-    // adjustability and a different limit for than this catalog had carried. No source states
-    // the sentence of any of them, so every one publishes none and this suite pins no text for
-    // them.
-    published_row("codecatalyst", "L-109E3AB2", "Projects per space", 100.0),
-    published_row("codecatalyst", "L-45B15694", "Slack channels per space", 500.0).fixed(),
+    // adjustability and a different limit for than this catalog had carried. The recording
+    // states the sentence published under each, so each is pinned verbatim: the counted
+    // planes in this service's `The maximum number of …` form (one of them with no closing
+    // stop, which is a fact of the row) and the measured one in its `The maximum size (in …)
+    // of …` form.
+    published_row("codecatalyst", "L-109E3AB2", "Projects per space", 100.0)
+        .describe("The maximum number of projects per space."),
+    published_row("codecatalyst", "L-45B15694", "Slack channels per space", 500.0)
+        .fixed()
+        .describe("The maximum number of Slack channels per space"),
     published_row("codecatalyst", "L-66F8F842", "Metadata per commit", 6.0)
         .unit("Megabits")
-        .fixed(),
-    published_row("codecatalyst", "L-54710612", "Secrets per space", 500_000.0),
-    published_row("codecatalyst", "L-D7D81B65", "Workflows per space", 800.0).fixed(),
+        .fixed()
+        .describe("The maximum size (in MiB) of the combined metadata per commit."),
+    published_row("codecatalyst", "L-54710612", "Secrets per space", 500_000.0)
+        .describe("The maximum number of secrets per space."),
+    published_row("codecatalyst", "L-D7D81B65", "Workflows per space", 800.0)
+        .fixed()
+        .describe("The maximum number of workflows per space."),
     // fms — two codes whose quota this catalog already published, with the sentence the
     // recording states under each: one worded by the admin accounts an organization may
     // ONBOARD and closed with no stop, one that states the capacity as the COMBINED usage of
@@ -138,12 +147,12 @@ const ROWS: &[PublishedRow] = &[
         1000.0,
     )
     .period(1, "SECOND")
-    .metered(call_count(KMS_USAGE_SERVICE, "CryptographicOperationsEccSm2")),
+    .metered(call_count(KMS_USAGE_SERVICE, "CryptographicOperationsEcc")),
     published_row(
         "kms",
         "L-FCE4492D",
         "GenerateDataKeyPair (RSA_4096) request rate",
-        4.0,
+        1.0,
     )
     .period(1, "SECOND")
     .metered(call_count(

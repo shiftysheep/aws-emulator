@@ -19,10 +19,15 @@
 //! `keyName` ("The name of the SSH key that is used to access the host") name nothing a
 //! host is placed on or reached with, because no host is added at all.
 //!
-//! What still judges such an entry is the SHAPE's own rule: "You cannot use
-//! `dedicatedHostId` and `placementGroupId` together in the same `HostInfoForCreate`
-//! object. This results in a `ValidationException` response." (`HostInfoForCreate` doc),
-//! which holds whenever the object carries both members, in any mode.
+//! What still judges such an entry is the prohibition the model states over the members
+//! themselves, at both the scopes it states it: "You cannot use `dedicatedHostId` and
+//! `placementGroupId` together in the same `HostInfoForCreate` object" (`HostInfoForCreate`
+//! doc) and "You cannot use the `dedicatedHostId` and `placementGroupId` parameters
+//! together in the same `CreateEnvironment` action" (`CreateEnvironment` doc). Neither
+//! derives a fact out of an entry — each only compares the two members the request wrote —
+//! so both hold in any mode, which is why every request below names at most one of the two
+//! mechanisms across its whole `hosts` list
+//! (`tests/all/create_environment_placement_mechanism_scope.rs` owns that rule).
 //!
 //! The controls keep the resolution itself honest: in a mode that DOES install VCF the
 //! hosts are added, so a reference the account does not hold is refused with the member
@@ -589,9 +594,10 @@ async fn every_member_the_self_deployed_mode_does_not_support_is_inert_in_one_re
     let connectivity_info = json!({
         "privateRouteServerPeerings": ["rsp-00000000", "rsp-00000001"],
     });
-    // Four entries: every one naming an SSH key pair the account holds none of, one also
-    // naming a placement group nothing holds, one also naming a Dedicated Host nothing
-    // holds, and one repeating the DNS hostname of the first.
+    // Four entries: every one naming an SSH key pair the account holds none of, two also
+    // naming a placement group nothing holds — the one mechanism this action uses, since
+    // naming both of them together is refused in every mode — and one repeating the DNS
+    // hostname of the first.
     let hosts = json!([
         { "hostName": "esx-1", "keyName": UNHELD_KEY_NAME, "instanceType": INSTANCE_TYPE },
         {
@@ -601,7 +607,7 @@ async fn every_member_the_self_deployed_mode_does_not_support_is_inert_in_one_re
         { "hostName": "esx-1", "keyName": UNHELD_KEY_NAME, "instanceType": INSTANCE_TYPE },
         {
             "hostName": "esx-4", "keyName": UNHELD_KEY_NAME, "instanceType": INSTANCE_TYPE,
-            "dedicatedHostId": UNHELD_HOST_LONG,
+            "placementGroupId": UNHELD_GROUP_LONG,
         },
     ]);
 
@@ -621,7 +627,7 @@ async fn every_member_the_self_deployed_mode_does_not_support_is_inert_in_one_re
                 "hosts[3].keyName",
                 "hosts[1].placementGroupId",
                 "hosts[2].hostName",
-                "hosts[3].dedicatedHostId",
+                "hosts[3].placementGroupId",
                 "vcfHostnames.nsx",
                 "connectivityInfo.privateRouteServerPeerings[0]",
                 "connectivityInfo.privateRouteServerPeerings[1]",

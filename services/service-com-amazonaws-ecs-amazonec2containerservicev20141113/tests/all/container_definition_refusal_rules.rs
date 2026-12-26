@@ -134,7 +134,7 @@ async fn a_system_control_outside_the_published_namespaces_is_refused() {
             "The 'systemControls' namespace {namespace} must start with ipc prefix \
              'fs.mqueue.' or network prefix 'net.' or be one of: [kernel.msgmax, \
              kernel.msgmnb, kernel.msgmni, kernel.sem, kernel.shmall, kernel.shmmax, \
-             kernel.shmmni, kernel.shm_rmid_forced]"
+             kernel.shmmni, kernel.shm_rmid_forced]'. Change the value and try again."
         );
         assert_eq!(
             message, expected,
@@ -276,7 +276,13 @@ async fn a_restart_policy_is_held_to_its_published_bounds() {
             continue;
         };
         let message = refused_with(&router, request, case).await;
-        let expected = format!("Invalid '{member}' setting for container 'app'.");
+        // A value outside a published RANGE is refused with both of that range's bounds; a
+        // list longer than a published CAP names that cap, counted in entries.
+        let expected = if *member == "restartAttemptPeriod" {
+            format!("The '{member}' setting for container 'app' must be between 60 and 1800.")
+        } else {
+            format!("'{member}' for container 'app' exceeds the maximum limit of 50 values")
+        };
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
@@ -381,8 +387,9 @@ async fn a_registration_states_at_most_ten_placement_constraints() {
         if *refused {
             let message = refused_with(&router, request, &case).await;
             assert_eq!(
-                message, "Too many constraints.",
-                "case {case:?}: expected the fixed sentence, got {message:?}"
+                message, "maximum number of constraints is 10.",
+                "case {case:?}: expected the sentence stating the published maximum, got \
+                 {message:?}"
             );
             let held = revisions(&router, &family, &case).await;
             assert!(

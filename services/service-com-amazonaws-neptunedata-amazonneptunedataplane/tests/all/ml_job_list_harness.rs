@@ -20,7 +20,8 @@ use std::time::SystemTime;
 use bytes::Bytes;
 use serde_json::Value;
 use service_com_amazonaws_neptunedata_amazonneptunedataplane::state::{
-    ComAmazonawsNeptunedataAmazonneptunedataplaneState, MlJobRecord,
+    ComAmazonawsNeptunedataAmazonneptunedataplaneState, GraphClusterConfiguration,
+    GraphClusterRole, GraphDbClusters, MlJobRecord,
 };
 use service_com_amazonaws_neptunedata_amazonneptunedataplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -44,6 +45,40 @@ pub const MAX_ITEMS_BOUNDS: (i32, i32) = (1, 1024);
 /// An IAM role ARN a request may name, which a list of ids this engine already holds reads
 /// nothing of SageMaker or Amazon S3 for.
 pub const NEPTUNE_ROLE_ARN: &str = "arn:aws:iam::000000000001:role/NeptuneMLRole";
+
+/// The identifier of the cluster this plane answers for in the tests below, as a control
+/// plane keys it in the shared directory.
+pub const CLUSTER_IDENTIFIER: &str = "graph-under-test";
+
+/// Record the cluster this plane answers for, with `role_arns` associated with it — the way
+/// the Neptune control plane records a cluster it created and the IAM roles a caller
+/// associated with it.
+///
+/// Each association is already IN FORCE (its due instant has passed), so nothing waits for
+/// one. A cluster recorded with no role at all is a cluster no ML role was associated with,
+/// which is what the ML calls that need credentials are refused for.
+pub fn provision_cluster_holding(engine: &engine::InMemoryEngine, role_arns: &[&str]) {
+    let directory = GraphDbClusters::of(engine).expect("the shared engine vends the directory");
+    let in_force_at = SystemTime::now() - std::time::Duration::from_secs(60);
+    directory.provision(
+        CLUSTER_IDENTIFIER,
+        GraphClusterConfiguration {
+            engine_version: "1.4.8.0".to_string(),
+            iam_database_authentication_enabled: true,
+            audit_log_enabled: false,
+            slow_query_log_enabled: false,
+            provisioned_at: SystemTime::now(),
+            writer_instance_class: None,
+            associated_roles: role_arns
+                .iter()
+                .map(|role_arn| GraphClusterRole {
+                    role_arn: (*role_arn).to_string(),
+                    in_force_at,
+                })
+                .collect(),
+        },
+    );
+}
 
 /// One emulator: a router carrying only this service, over one shared engine. The engine is
 /// handed back so a test can seed the registry the handler reports from.

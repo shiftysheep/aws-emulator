@@ -52,6 +52,9 @@ pub mod execution;
 pub mod driver;
 /// The job-worker lifecycle a `Custom`-owned action's work is performed through.
 pub mod jobs;
+/// WHAT the artifact-store credentials a job worker is handed may touch: the session those
+/// credentials belong to, and the scope it is minted with.
+pub mod artifact_session;
 /// The stage-condition plane: evaluating a stage's conditions, and the rule
 /// executions that evaluation records.
 pub mod rules;
@@ -149,8 +152,8 @@ pub use execution::{
     STATUS_SUCCEEDED, STATUS_SUPERSEDED, TRANSITION_INBOUND, TRANSITION_OUTBOUND,
 };
 pub use jobs::{
-    executions_awaiting_artifact_credentials, invalid_state_message, mint_artifact_credentials,
-    vend_artifact_credentials, JobProblem, MAX_OUTPUT_VARIABLES_BYTES,
+    executions_awaiting_artifact_credentials, invalid_state_message, vend_artifact_credentials,
+    JobProblem, MAX_OUTPUT_VARIABLES_BYTES,
     MAX_OUTPUT_VARIABLE_VALUE_BYTES,
 };
 pub use rules::{
@@ -3044,7 +3047,8 @@ pub struct PipelineExecutionRecord {
     /// job a `Custom` action's worker polls for, and the one a function-backed action's
     /// handler is invoked with — carries it, which is why it is held on the execution
     /// rather than minted per job. Minted once, by the first call that can mint it
-    /// ([`jobs::vend_artifact_credentials`]), and released when its life ends
+    /// ([`jobs::vend_artifact_credentials`]) and SCOPED there to the artifacts of this
+    /// execution's worker jobs ([`artifact_session`]), and released when its life ends
     /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::due_artifact_credentials`]).
     pub artifact_credentials: Option<AWSSessionCredentials>,
     /// True while the execution has not entered the pipeline at all — the state a start

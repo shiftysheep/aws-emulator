@@ -295,6 +295,121 @@ pub fn volume_configuration_violation(
         .map(|configuration| unmatched_volume_configuration_message(&configuration.name))
 }
 
+/// The refusal a SERVICE's `volumeConfigurations` earn against the revision the service runs,
+/// or `None` when the two agree.
+///
+/// The same rule the launches are held to ([`volume_configuration_violation`]), read off the
+/// SERVICE's own shapes: `Volume$configuredAtLaunch` names "the `CreateService`,
+/// `UpdateService`, `RunTask` or `StartTask` APIs" alike, and `Volume$name` says such a name
+/// "must also be specified as the volume name in the `ServiceVolumeConfiguration` or
+/// `TaskVolumeConfiguration` parameter" — one sentence covering both shapes. So a service
+/// configuring a volume its revision never declared `configuredAtLaunch` describes a volume its
+/// tasks have no mount for ([`unmatched_volume_configuration_message`]), and a service whose
+/// revision declares one and that configures nothing for it asks for a volume nothing could
+/// create ([`MISSING_VOLUME_CONFIGURATION_MESSAGE`]); the volume each configuration describes
+/// also has to be one Amazon EBS could create ([`VOLUME_SIZE_REQUIRED_MESSAGE`]).
+///
+/// Judged whenever a create or an update CARRIES the member, against the revision that call
+/// leaves the service running, and before anything is written: AWS starts no deployment when it
+/// refuses. The length of the caller's own list is gated first and the matching then runs off
+/// one index, exactly as the launch's is, so what one call costs is the SUM of the two lists.
+pub fn service_volume_configuration_violation(
+    volumes: &[Volume],
+    configurations: &[ServiceVolumeConfiguration],
+) -> Option<String> {
+    if configurations.len() > MAX_VOLUME_CONFIGURATIONS {
+        return Some(at_most_items_message(
+            VOLUME_CONFIGURATIONS_SUBJECT,
+            MAX_VOLUME_CONFIGURATIONS,
+        ));
+    }
+    let configured: HashMap<&str, &ServiceVolumeConfiguration> = {
+        let mut indexed = HashMap::with_capacity(configurations.len());
+        for configuration in configurations {
+            indexed.entry(configuration.name.as_str()).or_insert(configuration);
+        }
+        indexed
+    };
+    let at_launch = names_configured_at_launch(volumes);
+    // The entry that names NO such volume first: it is the one value the caller has to change,
+    // and a request that both names one and leaves a declared volume unconfigured is refused
+    // for the name it sent rather than for the volume it did not mention.
+    if let Some(configuration) = configurations
+        .iter()
+        .find(|configuration| !at_launch.contains(configuration.name.as_str()))
+    {
+        return Some(unmatched_volume_configuration_message(&configuration.name));
+    }
+    for volume in volumes
+        .iter()
+        .filter(|volume| volume.is_configured_at_launch())
+    {
+        let name = volume.name.as_deref().unwrap_or_default();
+        let Some(managed) = configured
+            .get(name)
+            .and_then(|configuration| configuration.managed_ebs_volume.as_ref())
+        else {
+            return Some(MISSING_VOLUME_CONFIGURATION_MESSAGE.to_string());
+        };
+        if managed.size_in_gi_b.is_none() && managed.snapshot_id.is_none() {
+            return Some(VOLUME_SIZE_REQUIRED_MESSAGE.to_string());
+        }
+    }
+    None
+}
+
+/// `InvalidParameterException$message` for a managed Amazon EBS volume configured with no
+/// infrastructure role at all.
+///
+/// Both managed-volume shapes make the role REQUIRED (`@required` on
+/// `ServiceManagedEBSVolumeConfiguration$roleArn` and on its task counterpart) because Amazon
+/// ECS has to act as it to create the volume, and Amazon ECS states the condition in its own
+/// terms — the role by the name this API gives it, the member the caller has to supply it in,
+/// and what to do about it — rather than as the member path and null value a shape-validation
+/// clause would name. RECORDED wording; the whole of it is fixed text.
+pub const MANAGED_EBS_VOLUME_ROLE_REQUIRED_MESSAGE: &str =
+    "An ECS Infrastructure Role is required for ECS managed EBS volumes. Specify a roleArn in \
+     the managedEBSVolume configuration and try again.";
+
+/// The trail a request that configures a managed Amazon EBS volume and states no role leaves a
+/// required-member violation under, whichever list it carried the configuration in — the
+/// configuration's own member and the role under it.
+pub const MANAGED_EBS_VOLUME_ROLE_PATH: &str = "managedEBSVolume.roleArn";
+
+/// The refusal a SERVICE's own `volumeConfigurations` earns for a `roleArn` this account's IAM
+/// holds no role under, or `None` when every configuration it carries names a role the account
+/// holds (and when there is no IAM store to ask).
+///
+/// THE RULE: `ServiceManagedEBSVolumeConfiguration$roleArn` is "the ARN of the IAM role that
+/// Amazon ECS assumes to create and manage the Amazon EBS volume" — Amazon ECS has to ACT AS
+/// that role to create one volume per task of the service, so the reference is resolved against
+/// the account's own IAM records while the call that configures it is answered: an ARN naming no
+/// role of the account names nothing Amazon ECS could create the volume as, and the call is
+/// refused with [`unable_to_assume_infrastructure_role_message`] naming that role rather than
+/// accepted and failed later, at a volume attachment no caller is there to be told about. The
+/// same question, against the same records and through the same one reading of a role reference
+/// ([`super::requested_role_arn`]), as the launch takes for the roles a task runs under
+/// ([`super::execution_role_trust`]).
+///
+/// Read out of the IAM store under THAT store's own lock, with no guard of this service's store
+/// held — the lock order every cross-store step of this crate keeps — and bounded by
+/// [`MAX_VOLUME_CONFIGURATIONS`], the one volume a service configures at launch, so a longer
+/// list costs no more lookups.
+pub fn unheld_volume_role<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    configurations: &[ServiceVolumeConfiguration],
+) -> Option<String> {
+    configurations
+        .iter()
+        .take(MAX_VOLUME_CONFIGURATIONS)
+        .filter_map(|configuration| configuration.managed_ebs_volume.as_ref())
+        .find_map(|managed| {
+            let role_arn = super::requested_role_arn(Some(&managed.role_arn))?;
+            super::unheld_provided_role(engine, Some(&role_arn))
+        })
+        .map(|role_arn| super::unable_to_assume_infrastructure_role_message(&role_arn))
+}
+
 /// The tags one managed-volume configuration asks for: the entries of every tag
 /// specification that names the volume resource type, which is the only resource one of
 /// these configurations tags.

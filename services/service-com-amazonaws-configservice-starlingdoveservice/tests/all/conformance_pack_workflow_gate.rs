@@ -29,8 +29,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
     conformance_pack_rule_name, CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
-    CONFORMANCE_PACK_STATE_CREATE_FAILED, CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
-    CONFORMANCE_PACK_STATE_UPDATE_FAILED, GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
+    CONFORMANCE_PACK_STATE_CREATE_FAILED, GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
 };
 
 use crate::config_connectors::refusal;
@@ -85,17 +84,13 @@ enum Settles {
 }
 
 impl Settles {
-    /// The terminal `ConformancePackState` the workflow of such a deployment settles in:
-    /// the CREATION's states for the deployment that created the pack, and the UPDATE's for
-    /// a deployment requested for a pack that was already there
-    /// (`ConformancePackState`: "UPDATE_COMPLETE when a conformance pack has been
-    /// successfully updated in your account").
-    fn terminal_state(self, workflow: Workflow) -> &'static str {
-        match (workflow, self) {
-            (Workflow::Create, Self::Deployed) => CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
-            (Workflow::Create, Self::Unperformable) => CONFORMANCE_PACK_STATE_CREATE_FAILED,
-            (Workflow::Update, Self::Deployed) => CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
-            (Workflow::Update, Self::Unperformable) => CONFORMANCE_PACK_STATE_UPDATE_FAILED,
+    /// The terminal `ConformancePackState` the workflow of such a deployment settles in,
+    /// which is the pack's own creation states whichever workflow it is: a pack Config has
+    /// already created keeps reporting them when a redeploy re-requests the deployment.
+    fn terminal_state(self) -> &'static str {
+        match self {
+            Self::Deployed => CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
+            Self::Unperformable => CONFORMANCE_PACK_STATE_CREATE_FAILED,
         }
     }
 }
@@ -235,7 +230,7 @@ async fn a_call_that_would_start_another_workflow_is_refused_while_one_is_in_fli
         // not change what the deployment in flight was going to do.
         let settled_detail = settled(case, &emulator, PACK).await;
         let settled_state = reported_state(case, &settled_detail);
-        let expected_terminal = settles.terminal_state(workflow);
+        let expected_terminal = settles.terminal_state();
         assert_eq!(
             settled_state, expected_terminal,
             "case {case:?}: expected the workflow to settle in {expected_terminal:?} (it was \

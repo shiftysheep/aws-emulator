@@ -237,10 +237,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // No id rule is checked here: an id outside the published 64-character/charset
-        // rule is an id no put could have recorded, so the lookup below reports it as the
-        // configuration that is not there — the same reading `GetBucketMetricsConfiguration`
-        // gives an id it was never asked to store.
+        // A value outside the rule every bucket configuration id shares
+        // ([`crate::state::configuration_id_fault`]) is not an id at all, so it addresses no
+        // configuration this bucket could ever have carried: refused against the id itself,
+        // ahead of the per-id lookup below, by the one reading every delete of an id-addressed
+        // configuration shares ([`crate::service::configuration_id::removal_refusal`]).
+        if let Some(refusal) = crate::service::configuration_id::removal_refusal(&input.id) {
+            return Err(refusal);
+        }
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
             // Unreachable: the lookup above ran under this same guard.
             return Err(

@@ -413,6 +413,44 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "CodeConnections",
         SdkDiagnostic::Operation,
     ),
+    // The EARLIER endpoint of that same API has an SDK client of its own, which names it
+    // `CodeStarConnections` — that model's own `sdkId` (`CodeStar connections`,
+    // `smithy_query(query="service_info")` on that service's model) written as one word. The
+    // shape is the ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::CodeStarConnections::Connection` whose declared `ProviderType` is outside that
+    // endpoint's value set carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__codestar-connections.deploy-cfn-codestarconnections-connection-\
+    // invalid-provider-type-rejected`, whose reason reads `Resource handler returned message:
+    // "<the service's sentence> (Service: CodeStarConnections, Status Code: 400, Request ID: …)
+    // (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: GeneralServiceException)`) — so
+    // the two endpoints of one API are reported in DIFFERENT shapes, each its own SDK's. The one
+    // resource type this emulator provisions over this signing name is that endpoint's
+    // ([`crate::state::provisioner::codestarconnections_resources`]).
+    (
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_SIGNING_NAME,
+        "CodeStarConnections",
+        SdkDiagnostic::Attempts,
+    ),
+    // AWS CodeBuild's SDK names it by that model's own `sdkId` (`CodeBuild`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry, so the name is its signing
+    // name (`codebuild`) only by coincidence of spelling. The shape is the bare ENVELOPE, with
+    // no attempt count after it, as the recorded `ResourceStatusReason` of an
+    // `AWS::CodeBuild::Project` whose declared `Environment.ComputeType` is outside the set
+    // that member admits carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__codebuild.deploy-cfn-codebuild-project-invalid-compute-type-\
+    // rejected`, whose reason reads `Resource handler returned message: "<the service's
+    // sentence> (Service: CodeBuild, Status Code: 400, Request ID: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)` — where AWS CodeDeploy's below carries `(SDK Attempt
+    // Count: …)` past the closing parenthesis). The three resource types this emulator
+    // provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::create_codebuild_report_group`] and the project and fleet
+    // arms beside it).
+    (
+        crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+        "CodeBuild",
+        SdkDiagnostic::Envelope,
+    ),
     // AWS CodeDeploy's SDK names it by that model's own `sdkId` (`CodeDeploy`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry, so the name is its signing
@@ -2136,6 +2174,31 @@ fn uri_is_under(uri: &str, prefix: &str) -> bool {
 /// the rows below say which reason that was, so a later recording of another of those calls can
 /// correct them.
 const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
+    // The `AWS::CodeBuild::ReportGroup` provider words the ATTEMPT-counting shape, where that
+    // service's entry above carries the bare envelope its PROJECT provider words. Read from the
+    // recorded `ResourceStatusReason` of a report group whose declared `ExportConfig` asks for
+    // an S3 export and names no destination (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__codebuild.deploy-cfn-codebuild-\
+    // reportgroup-s3-export-without-destination-rejected`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: CodeBuild, Status Code: 400, Request
+    // ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`,
+    // against the project provider's own recorded reason, which closes on the envelope's
+    // parenthesis). The other calls that provider makes word the shape it words.
+    (
+        crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+        "CreateReportGroup",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+        "DeleteReportGroup",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+        "BatchGetReportGroups",
+        SdkDiagnostic::Attempts,
+    ),
     // The `AWS::AppConfig::HostedConfigurationVersion` and `AWS::AppConfig::ExperimentRun`
     // providers word the ATTEMPT-counting shape, where that service's entry above carries the
     // bare envelope its APPLICATION provider words. Read from the recorded
@@ -2160,6 +2223,26 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("appconfig", "UpdateExperimentRun", SdkDiagnostic::Attempts),
     ("appconfig", "StopExperimentRun", SdkDiagnostic::Attempts),
     ("appconfig", "GetExperimentRun", SdkDiagnostic::Attempts),
+    // The `AWS::AppFlow::Connector` provider — the custom connector an account REGISTERS
+    // ([`crate::state::provisioner::appflow_connectors`]) — words the bare ENVELOPE, with no
+    // attempt count after it, where that service's entry above carries the ATTEMPT-counting
+    // shape its CONNECTOR PROFILE provider words. Read from the recorded
+    // `ResourceStatusReason` of an `AWS::AppFlow::Connector` whose provisioning Lambda declines
+    // the registration in its configuration answer (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `appflow__cloudformation.deploy-appflow-custom-\
+    // connector-lambda-reporting-failure-rejected`, whose reason reads `<the service's
+    // sentence> (Service: Appflow, Status Code: 400, Request ID: …)` and closes there, where
+    // the connector profile's recorded reason carries `(SDK Attempt Count: …)` past the closing
+    // parenthesis). The rows are the calls that provider makes, each named by that service's
+    // own model; a call of its that names none takes its service's own shape.
+    ("appflow", "RegisterConnector", SdkDiagnostic::Envelope),
+    (
+        "appflow",
+        "UpdateConnectorRegistration",
+        SdkDiagnostic::Envelope,
+    ),
+    ("appflow", "UnregisterConnector", SdkDiagnostic::Envelope),
+    ("appflow", "DescribeConnector", SdkDiagnostic::Envelope),
     // The `AWS::ApiGateway::RestApi` type's provider — the api ITSELF
     // ([`provisioning::apigateway_rest_api`]) — words the ATTEMPT-counting shape, where that
     // service's entry above carries the bare envelope its DEPLOYMENT provider words. Read from
@@ -3951,6 +4034,68 @@ mod tests {
                 !request_id.is_empty(),
                 "case {signing_name:?}/{code:?}: expected the diagnostic to carry a request \
                  id, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a service whose SDK words the bare ENVELOPE reports a refused call as its own
+    /// sentence followed by that envelope alone — the service as its SDK names it, the HTTP
+    /// status it answered and the call's own request id — and nothing past the closing
+    /// parenthesis, where the attempt-counting shape above states how many attempts it made.
+    ///
+    /// The rows differ along what the rule generalises over: which service of that shape is
+    /// called, and the status and the class of the refusal — a class the SDK RETRIES included,
+    /// since no attempt count is worded whatever the class.
+    #[test]
+    fn a_refused_call_of_an_envelope_worded_service_carries_no_attempt_count() {
+        // (the signing name, the name its SDK reports the service under, the status, the
+        // error code).
+        let cases: &[(&str, &str, u16, &str)] = &[
+            (
+                crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+                "CodeBuild",
+                400,
+                "InvalidInputException",
+            ),
+            (
+                crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+                "CodeBuild",
+                400,
+                "ResourceAlreadyExistsException",
+            ),
+            (
+                crate::state::provisioner::CODEBUILD_SIGNING_NAME,
+                "CodeBuild",
+                402,
+                "AccountLimitExceededException",
+            ),
+            // One more service of the same shape, so the rule is read over more than one entry
+            // of the table.
+            ("appconfig", "AppConfig", 400, "BadRequestException"),
+        ];
+        for (signing_name, sdk_service, status, code) in cases {
+            let sentence = "the service's own sentence.";
+            let reported = sdk_message(signing_name, *status, code, sentence);
+            let opening =
+                format!("{sentence} (Service: {sdk_service}, Status Code: {status}, Request ID: ");
+            let request_id = reported
+                .strip_prefix(opening.as_str())
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {signing_name:?}/{code:?}: expected the report to open {opening:?} \
+                         and close on the call's id, got {reported:?}"
+                    )
+                });
+            assert!(
+                !request_id.is_empty() && !request_id.contains(' '),
+                "case {signing_name:?}/{code:?}: expected the diagnostic to carry this call's \
+                 own request id, got {reported:?}"
+            );
+            assert!(
+                !reported.contains("SDK Attempt Count"),
+                "case {signing_name:?}/{code:?}: expected no attempt count on this shape, got \
+                 {reported:?}"
             );
         }
     }

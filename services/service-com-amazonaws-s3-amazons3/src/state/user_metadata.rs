@@ -131,7 +131,15 @@ pub(super) fn field_text(value: &[u8]) -> String {
 /// header FIELD the request carried, summed over the pair's name (the part below the prefix,
 /// which is the name the pair is stored under) and its value — "the sum of the number of bytes in
 /// the UTF-8 encoding of each key and value" (Amazon S3 User Guide, *Working with object
-/// metadata*).
+/// metadata*) — TOGETHER WITH every other header the write carries whose value S3 holds in that
+/// same metadata.
+///
+/// There is one such header, and the model says so: "Amazon S3 stores the value of this header in
+/// the object metadata" (`PutObjectRequest$WebsiteRedirectLocation`, bound to
+/// [`super::WEBSITE_REDIRECT_LOCATION_HEADER`]). Its key is that header's own name, the name the
+/// value is held under, and it is measured with its value exactly as a pair is — so a write whose
+/// redirect alone fills the budget is past the ceiling even though it carries no `x-amz-meta-`
+/// pair at all, which is what a client trimming an over-large write has to be told.
 ///
 /// What [`super::MAX_OBJECT_METADATA_BYTES`] bounds. The refusal S3 answers a write past it with
 /// is about the metadata HEADERS the request carried ("Your metadata headers exceed the maximum
@@ -141,10 +149,15 @@ pub(super) fn field_text(value: &[u8]) -> String {
 /// Measured off the request rather than off the object, so the total a refusal reports is the
 /// request's own — which is what a caller trims its headers by.
 ///
+/// The transport headers a framed upload carries (`content-encoding: aws-chunked`,
+/// `transfer-encoding`, the trailer the body's checksum arrives in) are NOT metadata of the
+/// object: they describe how the request's bytes travelled, and none of them is a value S3 is
+/// documented to store in the object metadata, so none counts here.
+///
 /// A field whose value no text copy can hold is measured by the text its bytes spell
 /// ([`field_text`]), the same text the object would store for it.
 pub fn submitted_metadata_bytes(parts: &::http::request::Parts) -> usize {
-    parts
+    let pairs: usize = parts
         .headers
         .iter()
         .filter_map(|(name, value)| {
@@ -152,7 +165,14 @@ pub fn submitted_metadata_bytes(parts: &::http::request::Parts) -> usize {
                 .strip_prefix(METADATA_HEADER_PREFIX)
                 .map(|pair| pair.len() + field_text(value.as_bytes()).len())
         })
-        .sum()
+        .sum();
+    let redirect = parts
+        .headers
+        .get(super::WEBSITE_REDIRECT_LOCATION_HEADER)
+        .map_or(0, |value| {
+            super::WEBSITE_REDIRECT_LOCATION_HEADER.len() + field_text(value.as_bytes()).len()
+        });
+    pairs + redirect
 }
 
 /// The user-defined metadata a READ of the object REPORTS, given the pairs it stores: every

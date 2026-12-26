@@ -660,6 +660,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
             return Err(invalid(message));
         }
 
+        // "A filter expression that specifies which log events should be processed by this
+        // subscription filter": the criteria is READ at configuration time, like the filter
+        // pattern above it, so one the service cannot read in the selection criteria syntax is
+        // refused here rather than stored as a selection that never selects — the same reading
+        // `PutMetricFilter` gives the criteria it carries
+        // ([`crate::state::check_field_selection_criteria`]).
+        if let Some(criteria) = input.field_selection_criteria.as_deref() {
+            if let Err(message) = crate::state::check_field_selection_criteria(criteria) {
+                return Err(invalid(message));
+            }
+        }
+
         // "Creates or updates a subscription filter and associates it with the specified
         // log group": there is nothing to associate it with until that group exists.
         let Some(group) = store.log_groups.get_mut(&input.log_group_name) else {

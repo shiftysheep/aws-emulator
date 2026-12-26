@@ -131,11 +131,11 @@ pub(crate) async fn control(
 
 /// Create the custom domain name and answer the ADDRESS this emulator serves it at.
 ///
-/// The record publishes the NAME of that endpoint
-/// (`DomainNameConfiguration$ApiGatewayDomainName`), and the address that name stands for is the
-/// `host:port` of the socket the create opened for it, which is what the store holds
+/// The record publishes that very address
+/// (`DomainNameConfiguration$ApiGatewayDomainName`): the `host:port` of the socket the create
+/// opened for it, which is what the store holds
 /// (`crate::api_lifecycle::served_domain_name_authority`) — both are read back here, so a case
-/// dials exactly what a client of the member was handed resolves to.
+/// dials exactly what a client of the member was handed.
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -186,17 +186,18 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member is what a caller points DNS or an origin at: the NAME of the endpoint serving
-    // the record, which stands for the `host:port` this emulator serves it at.
-    assert!(
-        crate::api_lifecycle::names_an_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own DNS host name, got {published:?}"
-    );
+    // The member is the endpoint a caller reaches the record at: the `host:port` of the socket
+    // this emulator serves it on, which is the address the store holds for the record.
     let served_at = crate::api_lifecycle::served_domain_name_authority(engine, domain);
     assert!(
-        crate::api_lifecycle::publishes_an_endpoint_address(&served_at),
-        "case {case:?}: expected the published name to stand for the address this emulator serves \
-         the record at, got {served_at:?}"
+        crate::api_lifecycle::publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the address this emulator serves the record at, got \
+         {published:?}"
+    );
+    assert_eq!(
+        published, served_at,
+        "case {case:?}: expected the record to publish the address it is served at \
+         ({served_at:?}), got {published:?}"
     );
     served_at
 }

@@ -368,6 +368,14 @@ impl Environment {
     ///
     /// An environment with no deployment in flight runs one release on every
     /// instance: the version it reports, in the process its instances are running.
+    ///
+    /// `version_label` is `None` for an environment running NO release — on the
+    /// instances a deployment has REACHED, never merely because the deployment
+    /// carries none of its own, which is the shape a configuration-only
+    /// `UpdateEnvironment` starts: such a deployment redeploys the release the
+    /// environment already runs. An instance no batch has reached goes on running
+    /// the release the deployment recorded as the previous one, so an environment
+    /// that ran none before it still runs none there.
     pub fn served_release(&self, ordinal: u64, at: Instant) -> ServedRelease {
         let deployed = ServedRelease {
             version_label: self.version_label.clone(),
@@ -389,11 +397,21 @@ impl Environment {
             // An instance the deployment has reached runs the release it
             // carries, as the process that deployment put on it — the process
             // the whole environment is running once the deployment has landed.
+            // A deployment carrying NO release of its own — the one a
+            // configuration-only `UpdateEnvironment` starts — redeploys the
+            // release the environment is already running, so that is what the
+            // instance it reached answers with.
             return ServedRelease {
-                version_label: deployment.version_label.clone(),
+                version_label: deployment
+                    .version_label
+                    .clone()
+                    .or_else(|| self.version_label.clone()),
                 generation: self.app_process_generation.saturating_add(1),
             };
         }
+        // And an instance no batch has reached goes on running the release it
+        // was running, which is the one the deployment recorded as the previous
+        // release.
         ServedRelease {
             version_label: deployment.previous_version_label.clone(),
             generation: self.app_process_generation,
@@ -433,6 +451,185 @@ mod tests {
             namespace: Some(namespace.to_string()),
             option_name: Some(name.to_string()),
             value: Some(value.to_string()),
+        }
+    }
+
+    /// An environment running `release` over `instances` instances, with the deployment
+    /// `deploying` in flight over it and its first batch already reached — the state a request
+    /// arriving during an update is served in.
+    ///
+    /// `deploying` is `None` for the deployment a configuration-only `UpdateEnvironment`
+    /// starts, which carries no release of its own.
+    fn under_deployment(
+        release: Option<&str>,
+        instances: usize,
+        deploying: Option<&str>,
+        settings: &[ConfigurationOptionSetting],
+    ) -> Environment {
+        let mut environment = Environment::launching(EnvironmentLaunch {
+            environment_id: "e-abcdef1234".to_string(),
+            environment_name: "served-release".to_string(),
+            sequence: 1,
+            region: "us-west-2",
+            cname_prefix: "served-release".to_string(),
+            cname_prefix_stated: false,
+            application_name: "served-release-app",
+            version_label: release.map(str::to_string),
+            solution_stack_name: None,
+            platform_arn: None,
+            template_name: None,
+            description: None,
+            tier: None,
+            option_settings: settings.to_vec(),
+            operations_role: None,
+            tags: Vec::new(),
+            environment_links: Vec::new(),
+            request_id: "served-release-request",
+        });
+        let deployment = InFlightDeployment::of(
+            settings,
+            instances,
+            deploying,
+            release,
+            DeploymentOutcome::Lands,
+        );
+        environment.begin_update("served-release-request", None, deployment);
+        // The release the deployment carries is RUNNING on its first batch, which is the state
+        // the first read after the update leaves ([`Environment::materialize_due`]).
+        if let Some(in_flight) = environment.in_flight_deployment.as_mut() {
+            in_flight.reached_at = Some(Instant::now());
+        }
+        environment
+    }
+
+    /// RULE: WHICH release answers a request is the release the instance it is routed to is
+    /// RUNNING — so a deployment that carries no release of its own (the one a
+    /// configuration-only `UpdateEnvironment` starts, "an update that deploys only a
+    /// configuration change") redeploys the release the environment already runs, and every
+    /// instance of it goes on answering with that release rather than with none.
+    #[test]
+    fn a_deployment_carrying_no_release_serves_the_one_the_environment_runs() {
+        let rolling = [
+            setting(
+                NAMESPACE_COMMAND,
+                OPTION_DEPLOYMENT_POLICY,
+                DEPLOYMENT_POLICY_ROLLING,
+            ),
+            setting(NAMESPACE_COMMAND, OPTION_BATCH_SIZE, "1"),
+            setting(NAMESPACE_COMMAND, OPTION_BATCH_SIZE_TYPE, "Fixed"),
+        ];
+        // The rows span what the rule generalises over: whether the deployment carries a
+        // release of its own, whether the instance the request is routed to has been reached,
+        // how the deployment is batched, and an environment running no release at all.
+        struct ServedRow<'a> {
+            case: &'a str,
+            /// The release the environment itself reports.
+            release: Option<&'a str>,
+            instances: usize,
+            /// The release the deployment in flight carries, `None` for a configuration-only
+            /// update.
+            deploying: Option<&'a str>,
+            settings: &'a [ConfigurationOptionSetting],
+            /// The release the environment REPORTS once the update has written it, where that
+            /// differs from the one its instances were running.
+            reports: Option<&'a str>,
+            /// WHICH instance the request is routed to, as its place in the round.
+            ordinal: u64,
+            /// The release that instance must be serving.
+            expected: Option<&'a str>,
+        }
+        let rows: &[ServedRow<'_>] = &[
+            ServedRow {
+                case: "a configuration-only deployment, on the instance it reached",
+                release: Some("v1"),
+                instances: 1,
+                deploying: None,
+                settings: &[],
+                reports: None,
+                ordinal: 0,
+                expected: Some("v1"),
+            },
+            ServedRow {
+                case: "a configuration-only deployment, on an instance it has not reached",
+                release: Some("v1"),
+                instances: 2,
+                deploying: None,
+                settings: &rolling,
+                reports: None,
+                ordinal: 1,
+                expected: Some("v1"),
+            },
+            ServedRow {
+                case: "a deployment landing a release, on the instance it reached",
+                release: Some("v1"),
+                instances: 1,
+                deploying: Some("v2"),
+                settings: &[],
+                reports: None,
+                ordinal: 0,
+                expected: Some("v2"),
+            },
+            ServedRow {
+                case: "a deployment landing a release, on an instance it has not reached",
+                release: Some("v1"),
+                instances: 2,
+                deploying: Some("v2"),
+                settings: &rolling,
+                reports: None,
+                ordinal: 1,
+                expected: Some("v1"),
+            },
+            ServedRow {
+                case: "an environment that ran no release, updated to one, on an unreached \
+                       instance",
+                release: None,
+                instances: 2,
+                deploying: Some("v2"),
+                settings: &rolling,
+                reports: Some("v2"),
+                ordinal: 1,
+                expected: None,
+            },
+            ServedRow {
+                case: "an environment that ran no release, updated to one, on the instance it \
+                       reached",
+                release: None,
+                instances: 2,
+                deploying: Some("v2"),
+                settings: &rolling,
+                reports: Some("v2"),
+                ordinal: 0,
+                expected: Some("v2"),
+            },
+            ServedRow {
+                case: "an environment running no release at all",
+                release: None,
+                instances: 1,
+                deploying: None,
+                settings: &[],
+                reports: None,
+                ordinal: 0,
+                expected: None,
+            },
+        ];
+        for row in rows {
+            let mut environment =
+                under_deployment(row.release, row.instances, row.deploying, row.settings);
+            // What the update WROTE onto the environment, which is the release it reports from
+            // the moment the call answered — while its instances go on running what they were
+            // running until the deployment reaches them.
+            if let Some(reports) = row.reports {
+                environment.version_label = Some(reports.to_string());
+            }
+            let served = environment.served_release(row.ordinal, Instant::now());
+            assert_eq!(
+                served.version_label.as_deref(),
+                row.expected,
+                "case {:?}: expected the request to be served by {:?}, got {:?}",
+                row.case,
+                row.expected,
+                served.version_label
+            );
         }
     }
 

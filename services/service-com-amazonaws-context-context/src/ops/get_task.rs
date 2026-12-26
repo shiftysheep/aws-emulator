@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         Err(GetTaskErrorModeled::ResourceNotFoundException(
-            crate::state::task_not_found(&region, &input.agent_context_id, &input.task_id),
+            crate::state::task_not_found(&input.agent_context_id, &input.task_id),
         )
         .into())
     }

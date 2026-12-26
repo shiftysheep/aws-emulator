@@ -302,16 +302,19 @@ pub fn state_severity(state: &str) -> &'static str {
 /// The publication itself is the pump's ([`drive_clock`]), which is what lets a door
 /// answer its caller without waiting on another service: the event leaves one pump tick
 /// later, and each run the clock still owes a terminal state is published as it falls due.
+/// `inventory` is the account's EC2 inventory the pump gives an ended run's network interfaces
+/// back to ([`super::vpc_interfaces`]), and `None` for an engine carrying none.
 pub fn record_and_publish_job_run_state_changes(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     state: &::engine::ServiceState<ComAmazonawsGlueAwsglueState>,
     region: &str,
     job_names: &[String],
+    inventory: Option<&Ec2Inventory>,
 ) {
     state
         .lock()
         .record_job_run_state_changes(region, job_names);
-    drive_clock(callback, state);
+    drive_clock(callback, state, inventory);
 }
 
 /// Publish every queued job-run state change onto the default EventBridge bus of the Region

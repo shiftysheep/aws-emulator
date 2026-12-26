@@ -21,10 +21,12 @@ use super::*;
 /// of the UNIFIED connection surface (`SALESFORCE`, `SERVICENOW`, `BIGQUERY`, `POSTGRESQL`,
 /// one per source). RECORDED behaviour: a test of a connection of a legacy kind is refused
 /// with the service's modelled `ValidationException`, which is a restriction on the KIND
-/// and so is read off this one list wherever the definition under test came from — and the
-/// SENTENCE it is reported with names the kind the operation DOES serve
-/// ([`messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]), whichever form the request
-/// named the connection in.
+/// and so is read off this one list wherever the definition under test came from. The
+/// SENTENCE it is reported with names the kind the operation DOES serve, worded once per
+/// request form — [`messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`] for an
+/// inline definition and
+/// [`messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`] for the stored
+/// connection a name addresses.
 pub const LEGACY_CONNECTION_TYPES: [&str; 9] = [
     "JDBC",
     "SFTP",

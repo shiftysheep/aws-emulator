@@ -155,6 +155,14 @@ impl Emulator {
         serializer
             .write_struct(schema, input)
             .expect("a serializable request body");
+        self.post(operation, serializer.finish()).await
+    }
+
+    /// Dispatch one `rpcv2Cbor` request for `operation` carrying `body` as it stands, for a
+    /// suite whose request body is not a value of the operation's input shape — a body that
+    /// names none of the members the shape requires, which no `SerializableStruct` can
+    /// build.
+    pub(crate) async fn post(&self, operation: &str, body: Vec<u8>) -> Answer {
         let request = http::Request::builder()
             .method("POST")
             .uri(format!("/service/{SERVICE_SHAPE}/operation/{operation}"))
@@ -167,7 +175,7 @@ impl Emulator {
                      {SIGNING_NAME}/aws4_request, SignedHeaders=host, Signature=0f0f"
                 ),
             )
-            .body(bytes::Bytes::from(serializer.finish()))
+            .body(bytes::Bytes::from(body))
             .expect("a well-formed test request");
         let response = self.router.dispatch(request).await;
         Self::answered(&response)

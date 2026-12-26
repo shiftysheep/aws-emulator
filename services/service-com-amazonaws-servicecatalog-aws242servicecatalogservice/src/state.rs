@@ -1290,6 +1290,18 @@ pub struct PlanExecution {
     /// The instant the plan was executed, which is the instant the plan record was last
     /// written.
     pub executed_at: SystemTime,
+    /// Whether this execution carried out the PROVISIONING of the product the plan asked
+    /// for: it was executed against the provisioned product the plan itself registered,
+    /// one nothing had provisioned, rather than against a provisioned product the account
+    /// already held.
+    ///
+    /// That is the operation the CALLER asked the plan for, which is what the request that
+    /// executes it — and a repeat of that request — is ANSWERED with
+    /// ([`RECORD_TYPE_PROVISION_PRODUCT`]), while the record Service Catalog keeps for the
+    /// provisioned product is the change the execution applies to it. Remembered here
+    /// because the provisioned product has been provisioned by the time a repeat is
+    /// answered, so nothing about it says any longer what the plan asked for.
+    pub provisioned_the_product: bool,
 }
 
 /// What CloudFormation answered when it was asked to compute the change set a plan is.
@@ -1651,17 +1663,22 @@ impl Record {
         PROVISIONING_RECORD_TYPES.contains(&self.record_type.as_str())
     }
 
-    /// Whether the operation this record describes is what PROVISIONED the product: the
-    /// one whose outputs are "information about the product created as the result of a
-    /// request", as opposed to a change or a termination of one already provisioned.
+    /// Whether the operation this record describes LEFT THE DEPLOYMENT STANDING, so that
+    /// "information about the product created as the result of a request" is what that
+    /// deployment holds: the operation provisioned the product (a launch, or an IMPORT,
+    /// through which the provisioned product came into existence around a deployment that
+    /// was already standing) or it CHANGED what was provisioned, which leaves the
+    /// deployment it changed standing and its outputs the product's.
     ///
-    /// Read from this record's one stored type, which is the operation it is the record
-    /// OF ([`Record::record_type`]). An IMPORT is one of them: the provisioned product came
-    /// into existence through it, and what stands behind it is what that import adopted.
-    pub fn provisions_the_product(&self) -> bool {
+    /// Read from this record's stored type, which is the operation it is the record OF
+    /// ([`Record::record_type`]). The record of a TERMINATION is the one that is not: it
+    /// tore the deployment down, so there is nothing left for it to report.
+    pub fn leaves_the_deployment_standing(&self) -> bool {
         matches!(
             self.record_type.as_str(),
-            RECORD_TYPE_PROVISION_PRODUCT | RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT
+            RECORD_TYPE_PROVISION_PRODUCT
+                | RECORD_TYPE_IMPORT_PROVISIONED_PRODUCT
+                | RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT
         )
     }
 

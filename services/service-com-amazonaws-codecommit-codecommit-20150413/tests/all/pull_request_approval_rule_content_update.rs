@@ -630,6 +630,59 @@ async fn a_name_the_pull_request_holds_no_rule_under_is_refused_naming_that_name
 }
 
 #[tokio::test]
+async fn the_absent_rule_refusal_carries_the_requested_name_exactly_as_sent() {
+    let fixture = fixture(&document(1, &[])).await;
+    let before = fixture.reported_rule(OWN_RULE).await;
+
+    // Rows differ along the FORM of the name the request carries, which `ApprovalRuleName`
+    // constrains only by length 1..100 and by no pattern at all
+    // (`smithy_query(query="shape",shape="ApprovalRuleName")` gives `len 1..100`): the
+    // one-character minimum, a name the held rule's name is a prefix of, that name in
+    // another letter case, that name with a trailing space, a name of non-ASCII
+    // characters, and a name of punctuation a formatter might quote or escape. None of
+    // them addresses a rule the pull request holds, so each is refused the same way, and
+    // the only variable part of the sentence is the name the request sent — verbatim,
+    // neither trimmed, case-folded nor escaped.
+    for name in [
+        "a".to_string(),
+        format!("{OWN_RULE}-2"),
+        OWN_RULE.to_uppercase(),
+        format!("{OWN_RULE} "),
+        "révision-obligatoire-☑".to_string(),
+        "rule \"quoted\" {braced} 100%".to_string(),
+    ] {
+        let (code, message) = error_with_message(
+            &fixture.router,
+            "UpdatePullRequestApprovalRuleContent",
+            &fixture.update_body(&name, &document(2, &[])),
+            CLIENT_ERROR_STATUS,
+        )
+        .await;
+        assert_eq!(
+            code, "ApprovalRuleDoesNotExistException",
+            "case {name:?}: expected ApprovalRuleDoesNotExistException, got {code} saying \
+             {message:?}"
+        );
+        assert_eq!(
+            message,
+            format!(
+                "No approval rule exists with the following name: {name}. Verify that you have \
+                 provided the correct name, and that you have provided the ID of the pull request \
+                 where this rule has been applied."
+            ),
+            "case {name:?}: expected the sentence that cause is worded with, carrying the name \
+             the request sent, got {message:?}"
+        );
+    }
+
+    assert_eq!(
+        fixture.reported_rule(OWN_RULE).await,
+        before,
+        "a refused update must leave the rule the pull request does hold as it was"
+    );
+}
+
+#[tokio::test]
 async fn a_pull_request_that_is_no_longer_open_takes_no_change_to_its_rules() {
     let fixture = fixture(&document(1, &[])).await;
     let before = fixture.reported_rule(OWN_RULE).await;

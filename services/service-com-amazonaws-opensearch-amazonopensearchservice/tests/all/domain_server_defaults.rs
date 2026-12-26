@@ -48,6 +48,7 @@ use super::domain_lifecycle::{
 /// `I_P_ADDRESS_TYPE_VALUES`, `PAUSE_STATE_VALUES`, `AUTO_TUNE_STATE_VALUES` and
 /// `NATURAL_LANGUAGE_QUERY_GENERATION_CURRENT_STATE_VALUES` publish.
 fn server_defaults() -> Vec<(&'static str, Value)> {
+    let window_start = crate::domain_lifecycle::region_window_start();
     vec![
         (
             "AIMLOptions",
@@ -114,10 +115,16 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
                 "Enabled": true,
                 // "If you don't specify a window start time, it defaults to 10:00 P.M.
                 // local time", reported as a time of the UTC day: this harness signs every
-                // request for `REGION`, whose standard time runs five hours behind UTC, so
-                // ten at night there is three in the morning UTC.
+                // request for `REGION`, so the window opens at ten at night of the place
+                // that Region is in, read at the instant of the case
+                // ([`crate::domain_lifecycle::region_window_start`]).
                 // [`crate::off_peak_window_default`] holds that rule across Regions.
-                "OffPeakWindow": { "WindowStartTime": { "Hours": 3, "Minutes": 0 } },
+                "OffPeakWindow": {
+                    "WindowStartTime": {
+                        "Hours": window_start.0,
+                        "Minutes": window_start.1,
+                    },
+                },
             }),
         ),
         ("SnapshotOptions", json!({ "AutomatedSnapshotStartHour": 0 })),

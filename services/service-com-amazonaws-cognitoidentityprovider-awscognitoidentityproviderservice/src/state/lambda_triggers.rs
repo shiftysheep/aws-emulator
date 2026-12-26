@@ -166,6 +166,14 @@ const POST_AUTHENTICATION_SOURCE: &str = "PostAuthentication_Authentication";
 /// every plan are the same value.
 pub const PRE_TOKEN_GENERATION_V1: &str = "V1_0";
 
+/// The trigger version from which a MACHINE-TO-MACHINE token generation is evaluated at all:
+/// the major number of the version whose members customise the access token of a
+/// client-credentials grant. "Higher-numbered versions add fields that support new features"
+/// (`PreTokenGenerationVersionConfigType.LambdaVersion`), and customising that token is the
+/// feature the third version added, so a pool configured for an earlier version delivers no
+/// such event ([`pre_token_generation_for_app_client`]).
+const CLIENT_CREDENTIALS_EVENT_VERSION: u32 = 3;
+
 /// Amazon Cognito's budget for ONE trigger invocation: the service's documented Lambda
 /// invocation timeout for user pool triggers is five seconds, after which the invocation is
 /// given up on rather than waited out, whatever the function's own configured timeout is.
@@ -277,6 +285,11 @@ pub enum TokenGeneration {
     /// is the end of the exchange a remembered device runs over the credentials its
     /// confirmation registered ([`crate::state::device_auth`]).
     AuthenticateDevice,
+    /// The machine-to-machine access token of an app client itself: the token a
+    /// client-credentials grant is "issue[d] ... directly to a non-person user"
+    /// (`CreateUserPoolClient.AllowedOAuthFlows` in this service's model), which belongs to
+    /// the app client and to no user of the pool.
+    ClientCredentials,
 }
 
 impl TokenGeneration {
@@ -288,6 +301,7 @@ impl TokenGeneration {
             Self::RefreshTokens => "TokenGeneration_RefreshTokens",
             Self::NewPasswordChallenge => "TokenGeneration_NewPasswordChallenge",
             Self::AuthenticateDevice => "TokenGeneration_AuthenticateDevice",
+            Self::ClientCredentials => "TokenGeneration_ClientCredentials",
         }
     }
 }
@@ -613,6 +627,83 @@ fn event_version(trigger_version: &str) -> String {
         .to_string()
 }
 
+/// The pre-token-generation invocation the MACHINE-TO-MACHINE token of the app client
+/// `client_id` in `user_pool_id` owes, or `None` when the pool configures no such function —
+/// or configures one under a trigger version whose event does not customise that token at all
+/// ([`CLIENT_CREDENTIALS_EVENT_VERSION`]), in which case nothing is invoked for this grant.
+///
+/// The token is issued to the APP CLIENT and to no user of the pool, so the event names that
+/// client as the account it is about ([`Subject::AppClient`]) and reports no stored
+/// attributes and no group membership: there is no user whose profile or groups could
+/// contribute any. What it does report is `request.scopes`, the scopes this grant authorizes —
+/// the claim the access token carries them in is what the function customises here.
+///
+/// Built while the caller still holds the state lock, and invoked once that lock is released;
+/// the token it precedes has not been minted yet, so the operation that fires it is GATED on
+/// what the function answers ([`invoke_gating`]).
+#[must_use]
+pub fn pre_token_generation_for_app_client(
+    state: &State,
+    user_pool_id: &str,
+    client_id: &str,
+    scopes: &[String],
+    caller: Caller<'_>,
+    client_metadata: Option<&HashMap<String, String>>,
+) -> Option<(Dispatch, token_overrides::TriggerContract)> {
+    let pool = state.pool(user_pool_id)?;
+    // The LEGACY `PreTokenGeneration` member alone asks for the base trigger version
+    // ([`PRE_TOKEN_GENERATION_V1`]), which this generation's event is not part of, so a pool
+    // carrying only that member is not configured for this stage either.
+    let versioned = pool.lambda_config.pre_token_generation_config.as_ref()?;
+    let trigger_version = versioned.lambda_version.clone();
+    if !customises_the_client_credentials_token(&trigger_version) {
+        return None;
+    }
+
+    let mut members = Map::new();
+    // The scopes the grant authorized, read where the access token's own claim reads them,
+    // in the order it authorized them.
+    members.insert("scopes".to_string(), text_list(scopes.to_vec()));
+    // The group configuration the event reports is the account's membership, and an app
+    // client belongs to no group of the pool: there is none to report.
+    let mut group_configuration = Map::new();
+    group_configuration.insert("groupsToOverride".to_string(), text_list(Vec::new()));
+    group_configuration.insert("iamRolesToOverride".to_string(), text_list(Vec::new()));
+    members.insert(
+        "groupConfiguration".to_string(),
+        Value::Object(group_configuration),
+    );
+
+    let event = event(
+        pool,
+        Subject::AppClient(client_id),
+        TokenGeneration::ClientCredentials.trigger_source(),
+        &event_version(&trigger_version),
+        caller,
+        client_metadata,
+        members,
+    );
+    Some((
+        dispatch(
+            pool,
+            versioned.lambda_arn.clone(),
+            PRE_TOKEN_GENERATION_TRIGGER,
+            event,
+        ),
+        token_overrides::TriggerContract::of_version(&trigger_version),
+    ))
+}
+
+/// Whether the trigger version `trigger_version` is one whose event customises an app
+/// client's own machine-to-machine access token ([`CLIENT_CREDENTIALS_EVENT_VERSION`]): that
+/// version and every higher one, read off the major number the version asks for
+/// ([`event_version`]).
+fn customises_the_client_credentials_token(trigger_version: &str) -> bool {
+    event_version(trigger_version)
+        .parse::<u32>()
+        .is_ok_and(|major| major >= CLIENT_CREDENTIALS_EVENT_VERSION)
+}
+
 /// One invocation of `function_arn` for `trigger`, delivering `event`.
 ///
 /// The Region is the one the configured function's own ARN names, so a trigger function in
@@ -650,6 +741,10 @@ enum Subject<'state> {
     /// A name the pool holds no user under, so the event reports that name and no
     /// attributes: there is no stored account to read any from.
     NotFound(&'state str),
+    /// An APP CLIENT of the pool, which is the account a machine-to-machine token belongs to
+    /// ([`pre_token_generation_for_app_client`]): the event reports that client's own id and
+    /// no attributes, there being no user whose profile could contribute any.
+    AppClient(&'state str),
 }
 
 impl Subject<'_> {
@@ -657,7 +752,7 @@ impl Subject<'_> {
     fn username(&self) -> &str {
         match self {
             Self::Stored(user) => user.username.as_str(),
-            Self::NotFound(username) => username,
+            Self::NotFound(username) | Self::AppClient(username) => username,
         }
     }
 
@@ -666,7 +761,7 @@ impl Subject<'_> {
     fn attributes(&self) -> Map<String, Value> {
         match self {
             Self::Stored(user) => user_attributes(user),
-            Self::NotFound(_) => Map::new(),
+            Self::NotFound(_) | Self::AppClient(_) => Map::new(),
         }
     }
 
@@ -940,6 +1035,51 @@ pub async fn fire_pre_token_generation(
             // another form is no answer to read, so the generation is refused rather than
             // served with whatever could be salvaged
             // ([`token_overrides::answer_is_unreadable`]).
+            if token_overrides::answer_is_unreadable(&answered, contract) {
+                return Err(Failure::Unrecognized(
+                    UNRECOGNIZABLE_OUTPUT_MESSAGE.to_string(),
+                ));
+            }
+            Ok(TokenOverrides::read(&answered, contract))
+        }
+        None => Ok(TokenOverrides::none()),
+    }
+}
+
+/// Fire the pre-token-generation trigger of the MACHINE-TO-MACHINE token of the app client
+/// `client_id` in `user_pool_id`, carrying `scopes`, and report what it leaves the granting
+/// operation to answer.
+///
+/// The same reading [`fire_pre_token_generation`] applies to a user's tokens, for the token
+/// that belongs to the app client itself: what a RETURNING function answered is what that
+/// token carries ([`TokenOverrides`]), and a grant that invoked nothing — a pool configuring
+/// no such function, or configuring one under a trigger version whose event does not reach
+/// this generation ([`pre_token_generation_for_app_client`]) — overrides nothing.
+///
+/// Locks exactly as [`fire_pre_authentication`] does, and for the same reason.
+pub async fn fire_pre_token_generation_for_app_client(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    store: &::engine::ServiceState<State>,
+    user_pool_id: &str,
+    client_id: &str,
+    scopes: &[String],
+    caller: Caller<'_>,
+    client_metadata: Option<&HashMap<String, String>>,
+) -> Result<TokenOverrides, Failure> {
+    let dispatch = pre_token_generation_for_app_client(
+        &store.lock(),
+        user_pool_id,
+        client_id,
+        scopes,
+        caller,
+        client_metadata,
+    );
+    match dispatch {
+        Some((dispatch, contract)) => {
+            let answered = invoke_gating(ctx, &dispatch).await?;
+            // Read from the member of the contract the POOL configured, in the one form that
+            // member has ([`token_overrides::answer_is_unreadable`]), exactly as a user's own
+            // generation reads it.
             if token_overrides::answer_is_unreadable(&answered, contract) {
                 return Err(Failure::Unrecognized(
                     UNRECOGNIZABLE_OUTPUT_MESSAGE.to_string(),

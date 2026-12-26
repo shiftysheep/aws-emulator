@@ -35,6 +35,7 @@ use service_com_amazonaws_athena_amazonathena::state::{
     QUERY_STATE_FAILED, QUERY_STATE_SUCCEEDED,
 };
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request here is signed for.
@@ -70,6 +71,11 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How long one poll sleeps before looking again.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long the assumed-role sessions of the role table last: the shortest session
+/// `AssumeRole` mints (`AssumeRole$DurationSeconds` is `range 900..43200`), which is
+/// far longer than the table takes and so never expires under it.
+const ROLE_SESSION_SECONDS: i32 = 900;
 
 /// A SigV4 `Authorization` header naming `service` in its credential scope, signed with
 /// `access_key_id` — which is what names the principal the request speaks for. Nothing is
@@ -726,6 +732,343 @@ async fn a_destination_denying_the_write_states_the_access_denied_url_sentence()
             "case {case:?}: the result object s3://{}/{sealed_object} must be served, got \
              {served} with {body}",
             row.bucket
+        );
+    }
+}
+
+/// The bucket every row of the ROLE table may write: the destination each row's role is
+/// granted the object write on, which is the positive control of that table.
+const ROLE_ALLOWED_BUCKET: &str = "athena-role-allowed";
+
+/// The session name every row's assumed-role session is minted under.
+const ROLE_SESSION_NAME: &str = "athena-results";
+
+/// One ROLE under test: the session credential that signs for it, the destination its own
+/// policy does not let it write, and how its policy refuses that destination.
+struct RoleWriter {
+    /// What the row is.
+    case: &'static str,
+    /// The role's name, which is also the name its session ARN carries.
+    role: &'static str,
+    /// The access key id the row's assumed-role session signs with.
+    key: &'static str,
+    /// The bucket the row's role may NOT write its results into.
+    denied_bucket: &'static str,
+    /// The prefix under that bucket the refused submission's results would have gone to.
+    denied_prefix: &'static str,
+    /// The statements the role's inline policy carries ABOUT that destination, beside the
+    /// `athena:*` grant every row needs to submit at all and the grant of the object write
+    /// on [`ROLE_ALLOWED_BUCKET`] every row's positive control needs.
+    statements: Vec<Value>,
+}
+
+/// Athena's own sentence for a result write the CALLER's own permissions do not cover: the
+/// lead-in and the url the write addressed, and nothing after it — no destination answered,
+/// so there is nothing to advise the caller to check.
+fn caller_denied_reason(uri: &str) -> String {
+    format!("Access denied when writing to location: {uri}")
+}
+
+/// RULE: a result write the CALLER's own identity-based documents do not cover settles the
+/// execution FAILED with Athena's location sentence for the result object the submission
+/// resolved — whether those documents refuse it by an explicit `Deny` or by granting no
+/// `Allow` that covers the destination, and whichever principal they are in force on, an
+/// assumed-role session's included. The destination's own wording, which names what the
+/// caller has to check about the bucket, belongs to the other half and is not stated here.
+///
+/// The rows differ along how the role's policy refuses the destination (an explicit deny of
+/// the object write on the bucket's objects, one of every object action, one scoped to the
+/// very prefix the results go under, and no grant covering the bucket at all) and along how
+/// deep the prefix under it is. Every row signs as an ASSUMED-ROLE session, so the documents
+/// in force are the role's, and every row carries its own positive control: the same session
+/// writing into the bucket its policy does grant, which succeeds and leaves its result object
+/// there.
+#[tokio::test]
+async fn a_result_write_an_assumed_roles_policy_refuses_states_the_location_sentence() {
+    let (engine, router) = emulator();
+    let rows: Vec<RoleWriter> = vec![
+        RoleWriter {
+            case: "an explicit deny of the object write on the destination's objects",
+            role: "athena-results-denied-put",
+            key: "AKIAEXAMPLEROLEDENYPUT",
+            denied_bucket: "athena-role-deny-put",
+            denied_prefix: "results",
+            statements: vec![
+                json!({ "Effect": "Allow", "Action": "s3:*", "Resource": "*" }),
+                json!({
+                    "Effect": "Deny",
+                    "Action": "s3:PutObject",
+                    "Resource": "arn:aws:s3:::athena-role-deny-put/*",
+                }),
+            ],
+        },
+        RoleWriter {
+            case: "an explicit deny of every object action on the destination",
+            role: "athena-results-denied-all",
+            key: "AKIAEXAMPLEROLEDENYALL",
+            denied_bucket: "athena-role-deny-all",
+            denied_prefix: "a/b/c",
+            statements: vec![
+                json!({ "Effect": "Allow", "Action": "s3:*", "Resource": "*" }),
+                json!({
+                    "Effect": "Deny",
+                    "Action": "s3:*",
+                    "Resource": "arn:aws:s3:::athena-role-deny-all/*",
+                }),
+            ],
+        },
+        RoleWriter {
+            case: "a deny scoped to the very prefix the results go under",
+            role: "athena-results-denied-prefix",
+            key: "AKIAEXAMPLEROLEDENYPREFIX",
+            denied_bucket: "athena-role-deny-prefix",
+            denied_prefix: "ledger/day",
+            statements: vec![
+                json!({ "Effect": "Allow", "Action": "s3:*", "Resource": "*" }),
+                json!({
+                    "Effect": "Deny",
+                    "Action": "s3:PutObject",
+                    "Resource": "arn:aws:s3:::athena-role-deny-prefix/ledger/day/*",
+                }),
+            ],
+        },
+        RoleWriter {
+            case: "no grant covering the destination at all",
+            role: "athena-results-unqranted",
+            key: "AKIAEXAMPLEROLENOGRANT",
+            denied_bucket: "athena-role-no-grant",
+            denied_prefix: "out",
+            // Only the grant on the allowed bucket below, so the write to this destination
+            // falls to IAM's default deny rather than to a statement about it.
+            statements: Vec::new(),
+        },
+    ];
+
+    for bucket in ::std::iter::once(ROLE_ALLOWED_BUCKET)
+        .chain(rows.iter().map(|row| row.denied_bucket))
+    {
+        let (status, body) = s3(&router, "PUT", &format!("/{bucket}"), b"").await;
+        assert!(
+            (200..300).contains(&status),
+            "setup: creating s3://{bucket} must succeed, got {status} with {body}"
+        );
+    }
+
+    // Each row's role is a role of the account, and each row's credential is an assumed-role
+    // SESSION of it — the credential a caller holds after assuming the role — so the
+    // documents a submission it signs is judged on are the role's own.
+    {
+        let minted = ::aws_smithy_types::DateTime::from_secs(0);
+        let now = ::std::time::SystemTime::now();
+        let iam_store = iam::service_state(&*engine).expect("the IAM store");
+        let sts_store = sts::service_state(&*engine).expect("the STS store");
+        for row in &rows {
+            let role_arn = format!(
+                "arn:aws:iam::{}:role/{}",
+                engine::emulator_account_id(),
+                row.role
+            );
+            let role_id = format!(
+                "AROAEXAMPLE{}",
+                row.role.to_ascii_uppercase().replace('-', "")
+            );
+            let mut statements = vec![
+                json!({ "Effect": "Allow", "Action": "athena:*", "Resource": "*" }),
+                json!({
+                    "Effect": "Allow",
+                    "Action": "s3:PutObject",
+                    "Resource": format!("arn:aws:s3:::{ROLE_ALLOWED_BUCKET}/*"),
+                }),
+            ];
+            statements.extend(row.statements.iter().cloned());
+            {
+                let mut store = iam_store.lock();
+                store.roles.insert(
+                    iam::name_key(row.role),
+                    ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role {
+                        path: "/".to_string(),
+                        role_name: row.role.to_string(),
+                        role_id: role_id.clone(),
+                        arn: role_arn.clone(),
+                        create_date: minted,
+                        assume_role_policy_document: Some(
+                            json!({
+                                "Version": "2012-10-17",
+                                "Statement": [{
+                                    "Effect": "Allow",
+                                    "Principal": {
+                                        "AWS": format!(
+                                            "arn:aws:iam::{}:root",
+                                            engine::emulator_account_id()
+                                        ),
+                                    },
+                                    "Action": "sts:AssumeRole",
+                                }],
+                            })
+                            .to_string(),
+                        ),
+                        description: None,
+                        max_session_duration: None,
+                        max_signin_session_duration: None,
+                        permissions_boundary: None,
+                        tags: None,
+                        role_last_used: None,
+                        source_role_template: None,
+                    },
+                );
+                store.role_inline_policies.insert(
+                    iam::name_key(row.role),
+                    BTreeMap::from([(
+                        iam::name_key("inline"),
+                        iam::InlinePolicy {
+                            policy_name: "inline".to_string(),
+                            policy_document: json!({
+                                "Version": "2012-10-17",
+                                "Statement": statements,
+                            })
+                            .to_string(),
+                        },
+                    )]),
+                );
+            }
+            let session_arn =
+                service_common::iam_role::assumed_role_session_arn(&role_arn, ROLE_SESSION_NAME);
+            let session = sts::NewSession {
+                role_arn: Some(role_arn),
+                role_id: Some(role_id.clone()),
+                ..sts::NewSession::new(
+                    sts::Identity {
+                        user_id: format!("{role_id}:{ROLE_SESSION_NAME}"),
+                        account: engine::emulator_account_id().to_string(),
+                        arn: session_arn,
+                    },
+                    sts::SessionKind::AssumedRole,
+                    ROLE_SESSION_SECONDS,
+                )
+            }
+            .into_session(row.key, now);
+            sts_store
+                .lock()
+                .sessions
+                .insert(row.key.to_string(), session);
+        }
+    }
+
+    // Both submissions of every row are started before any of them is read back, so the span
+    // a completion is owed after elapses once for the whole table.
+    let mut started: Vec<(&RoleWriter, String, String)> = Vec::new();
+    for row in &rows {
+        let mut ids = Vec::new();
+        for (label, location) in [
+            (
+                "refused",
+                format!("s3://{}/{}/", row.denied_bucket, row.denied_prefix),
+            ),
+            ("allowed", format!("s3://{ROLE_ALLOWED_BUCKET}/{PREFIX}/")),
+        ] {
+            let (status, answer) = athena_as(
+                &router,
+                row.key,
+                "StartQueryExecution",
+                &json!({
+                    "QueryString": SQL,
+                    "ResultConfiguration": { "OutputLocation": location },
+                }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: the {label} submission must be accepted, got {status} with {answer}",
+                row.case
+            );
+            ids.push(
+                answer["QueryExecutionId"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {:?}: the {label} submission must mint an id, got {answer}",
+                            row.case
+                        )
+                    })
+                    .to_string(),
+            );
+        }
+        let allowed_id = ids.pop().expect("the allowed submission's id");
+        let refused_id = ids.pop().expect("the refused submission's id");
+        started.push((row, refused_id, allowed_id));
+    }
+
+    for (row, refused_id, allowed_id) in &started {
+        let case = row.case;
+        let object = format!("{}/{refused_id}.csv", row.denied_prefix);
+        let uri = format!("s3://{}/{object}", row.denied_bucket);
+        let status = settled_status(&router, case, refused_id).await;
+        assert_eq!(
+            status["State"].as_str(),
+            Some(QUERY_STATE_FAILED),
+            "case {case:?}: a write the role's own policy refuses must fail the query, got \
+             {status}"
+        );
+        let expected = caller_denied_reason(&uri);
+        assert_eq!(
+            status["StateChangeReason"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the reason {expected:?}, got {status}"
+        );
+        assert_eq!(
+            status["AthenaError"]["ErrorMessage"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: the error carries that same reason, got {status}"
+        );
+        // The DESTINATION's wording belongs to the other half: no bucket answered this
+        // write, so none of what that sentence advises the caller to check is stated.
+        let stated = status["StateChangeReason"].as_str().unwrap_or_default();
+        assert!(
+            !stated.contains("Please ensure you are allowed to access the S3 bucket"),
+            "case {case:?}: the caller's half states none of the destination's remediation \
+             sentences, got {stated:?}"
+        );
+        assert_eq!(
+            (
+                status["AthenaError"]["ErrorCategory"].as_i64(),
+                status["AthenaError"]["ErrorType"].as_i64(),
+            ),
+            (Some(2), Some(ERROR_TYPE_RESULT_WRITE_DENIED)),
+            "case {case:?}: expected the refused-write error class, got {status}"
+        );
+        let (served, body) = s3(
+            &router,
+            "GET",
+            &format!("/{}/{object}", row.denied_bucket),
+            b"",
+        )
+        .await;
+        assert_eq!(
+            served, 404,
+            "case {case:?}: a refused write leaves no object at {uri}, got {served} with {body}"
+        );
+
+        // The positive control: the SAME session writing into the bucket its role is granted
+        // the object write on, which succeeds and leaves its results there — so what decided
+        // the row above is the destination the policy spoke about, not the principal.
+        let allowed = settled_status(&router, case, allowed_id).await;
+        assert_eq!(
+            allowed["State"].as_str(),
+            Some(QUERY_STATE_SUCCEEDED),
+            "case {case:?}: the granted write must leave the query successful, got {allowed}"
+        );
+        let allowed_object = format!("{PREFIX}/{allowed_id}.csv");
+        let (served, body) = s3(
+            &router,
+            "GET",
+            &format!("/{ROLE_ALLOWED_BUCKET}/{allowed_object}"),
+            b"",
+        )
+        .await;
+        assert_eq!(
+            served, 200,
+            "case {case:?}: the result object s3://{ROLE_ALLOWED_BUCKET}/{allowed_object} must \
+             be served, got {served} with {body}"
         );
     }
 }

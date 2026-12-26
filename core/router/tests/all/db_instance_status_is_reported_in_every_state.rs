@@ -41,7 +41,7 @@ use std::time::Instant;
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::pi_source_instance_converges_through_any_report::instance_block;
+use crate::pi_source_db_instance_reaches_available::instance_block;
 use crate::query_wire::{element, opt_element};
 use crate::rds_cluster_lifecycle_calls::{
     await_available_instance, build_router, served, DEADLINE, LOOK, STATUS_AVAILABLE,

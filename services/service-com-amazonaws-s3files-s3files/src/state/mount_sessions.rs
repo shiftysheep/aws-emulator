@@ -1,43 +1,47 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The mount-session slice of this service's state: which endpoints a file system can be
-//! mounted at right now, and how one of them is reported.
+//! The mount-session slice of this service's state: the endpoints the SERVICE provisioned for
+//! a file system, and how one of them is reported.
 //!
 //! # The rule this module implements
 //!
-//! `CreateMountSession` "returns a set of endpoints that you can use to mount the file
-//! system", each with "the network address, port, and mount token for the connection". An
-//! endpoint is therefore not a value this operation invents: it is one of the places the file
-//! system IS reachable, and the place a file system is reachable at is its mount target —
-//! "an endpoint for mounting the S3 File System from compute resources in a specific
-//! Availability Zone and VPC", whose private address the control plane reports. So a mount
-//! session reports one endpoint per mount target that SERVES, by exactly the rule the data
-//! plane serves by ([`super::nfs_data_plane`]): an `available` mount target of an
-//! `available` file system, at the address that mount target's network interface holds.
+//! `CreateMountSession` "creates a mount session for an S3 File System and returns a set of
+//! endpoints that you can use to mount the file system", each with "the network address,
+//! port, and mount token for the connection". Those endpoints are the SERVICE's own: a file
+//! system is provisioned with them as it is brought to [`super::STATUS_AVAILABLE`], which is
+//! the state the model documents as "the file system is available for use", so a caller that
+//! followed the documented flow — create the file system, wait for it to be available, create
+//! a mount session — is handed endpoints without creating anything else first.
 //!
-//! That is what makes `preferredAvailabilityZoneId` a preference rather than a filter: a
-//! mount target is per Availability Zone ([`super::ComAmazonawsS3filesS3filesState::mount_target_in_zone`]),
-//! so the zones a session can be issued in are the zones the file system has mount targets
-//! in. The preference is "best effort: if an endpoint in the preferred Availability Zone
-//! isn't available, endpoints in another Availability Zone are returned instead of failing
-//! the request", and "the Availability Zone of an individual endpoint can differ from this
-//! value" — so the preference ORDERS the endpoints the file system has and never removes one
-//! and never refuses the request.
+//! `CreateMountSessionResponse$preferredAvailabilityZoneId` states where they stand: one
+//! endpoint per Availability Zone of the file system's Region, since the preference is "best
+//! effort: if an endpoint in the preferred Availability Zone isn't available, endpoints in
+//! another Availability Zone are returned instead of failing the request", and "the
+//! Availability Zone of an individual endpoint can differ from this value". So the preference
+//! ORDERS the endpoints the file system has, never removes one and never refuses the request.
 //!
-//! Nothing here mints a secret: the `mountToken` an endpoint carries is "an opaque token
-//! that the client presents when it connects to this endpoint", which is a credential handed
-//! to the caller, so it comes from the one component that generates secrets
-//! ([`mint_mount_token`]).
+//! A MOUNT TARGET is a different thing and no precondition of a session: it is the endpoint
+//! "for mounting the S3 File System from compute resources in a specific Availability Zone and
+//! VPC", i.e. the attachment that gives a client's own VPC a network path to the file system
+//! ([`super::nfs_data_plane`]). A file system that has none is still mountable as far as the
+//! control plane is concerned, so the modelled 409 is reserved for the one state the service
+//! cannot issue a session in: a file system it is still configuring
+//! ([`file_system_still_configuring`]).
+//!
+//! Nothing here mints a secret: the `mountToken` an endpoint carries is "an opaque token that
+//! the client presents when it connects to this endpoint", which is a credential handed to the
+//! caller, so it comes from the one component that generates secrets ([`mint_mount_token`]).
 
+use std::net::Ipv4Addr;
 use std::time::SystemTime;
 
-use super::{ComAmazonawsS3filesS3filesState, MountTarget, STATUS_AVAILABLE};
+use super::{ComAmazonawsS3filesS3filesState, STATUS_AVAILABLE};
 use crate::ops::types::{ConflictException, InternalServerException, MountSessionEndpoint};
 
 /// The `NetworkOrigin` value a client inside the Amazon Web Services Cloud connects with,
 /// from the enum's own value list (`NetworkOrigin`: `AWS_NETWORK | EXTERNAL_NETWORK`). It is
 /// the origin this service serves, and the one a request that named none is answered for:
-/// every endpoint reported below is a private address inside the mount target's VPC.
+/// every endpoint reported below is a private address of the service's own network.
 pub const NETWORK_ORIGIN_AWS_NETWORK: &str = "AWS_NETWORK";
 
 /// The `NetworkOrigin` value for a client outside it.
@@ -70,93 +74,138 @@ pub fn undeclared_network_origin(value: &str) -> String {
 
 /// The port a mount-session endpoint answers on.
 ///
-/// The endpoint is the file system's own mount target, which a client mounts over NFS version
-/// 4.1 ([`super::MOUNTED_FILE_SYSTEM_TYPE`]), and an NFS version 4 server answers on TCP port
+/// A client mounts an S3 File System over NFS version 4.1
+/// ([`super::MOUNTED_FILE_SYSTEM_TYPE`]), and an NFS version 4 server answers on TCP port
 /// 2049 — the port IANA registers for `nfs` and the one RFC 8881 (NFSv4.1) requires a server
 /// to listen on. So this is the protocol's port, not a number chosen here.
 pub const MOUNT_SESSION_PORT: i32 = 2049;
 
-/// ONE place a file system can be mounted at: the addresses of one serving mount target and
-/// the Availability Zone it stands in.
+/// The network the addresses of this service's own mount endpoints are taken out of.
 ///
-/// Every value is the mount target record's own, which is the address the service that owns
-/// network interfaces assigned — nothing here derives an address or a zone.
+/// An endpoint of a mount session is not a resource of the caller's network: it stands in the
+/// service's own, which is why a mount session is issued for a file system that has no mount
+/// target in any subnet of the account. `198.18.0.0/15` is reserved for device benchmarking
+/// (RFC 2544), so it is routed nowhere on the public internet and is not a range a VPC is
+/// built out of: an address taken from it can never collide with one of the caller's own
+/// subnets. Which `/16` of it this emulator uses is its own choice, the same way the hex
+/// suffix of a minted id is.
+const MOUNT_ENDPOINT_NETWORK: Ipv4Addr = Ipv4Addr::new(198, 19, 0, 0);
+
+/// How many addresses [`MOUNT_ENDPOINT_NETWORK`] holds: a `/16`, so every allocation below
+/// stays inside that network.
+const MOUNT_ENDPOINT_NETWORK_HOSTS: u32 = 1 << 16;
+
+/// ONE endpoint the service provisioned for a file system: where it stands, and the address
+/// it answers at.
+///
+/// Both values are stored on the file system's own record, so every session issued over it
+/// reports the same endpoints and no two endpoints of this store share an address.
 #[derive(Debug, Clone)]
-pub struct MountSessionPlacement {
-    /// The Availability Zone ID of the mount target's subnet, empty when the owner of the
-    /// subnet reported none for it.
+pub struct MountEndpoint {
+    /// The Availability Zone ID the endpoint is located in — one of the file system's own
+    /// Region's zones.
     pub availability_zone_id: String,
-    /// The mount target's IPv4 address, when it has one.
-    pub ipv4_address: Option<String>,
-    /// The mount target's IPv6 address, when it has one.
-    pub ipv6_address: Option<String>,
+    /// The endpoint's IPv4 address, out of [`MOUNT_ENDPOINT_NETWORK`].
+    pub ipv4_address: String,
 }
 
-/// The placement a mount target offers a mount session, and `None` for one that offers none:
-/// a mount target the service that owns its network interface reported no address for cannot
-/// be connected to, so there is no endpoint to report for it.
-fn serving_placement(mount_target: &MountTarget) -> Option<MountSessionPlacement> {
-    let placement = MountSessionPlacement {
-        availability_zone_id: mount_target.availability_zone_id.clone(),
-        ipv4_address: mount_target.ipv4_address.clone(),
-        ipv6_address: mount_target.ipv6_address.clone(),
-    };
-    let reachable = placement.ipv4_address.is_some() || placement.ipv6_address.is_some();
-    reachable.then_some(placement)
+/// The Availability Zone IDs of `region` — the zones an endpoint of a file system in that
+/// Region can stand in.
+///
+/// A zone id is "the ID of the Availability Zone (for example, use1-az1)": the Region's
+/// zone-id prefix and the zone's own number. A Region publishes one zone per published zone
+/// letter, and both the prefix and that count are read off the ONE table this workspace keeps
+/// a Region's zones in (`service_common::aws_availability_zones`) — the same table the service
+/// that owns the account's zone inventory answers `DescribeAvailabilityZones` from — so no
+/// endpoint can stand in a zone that Region does not have.
+fn region_availability_zone_ids(region: &str) -> Vec<String> {
+    let prefix = ::service_common::aws_availability_zones::zone_id_prefix(region);
+    let zones = ::service_common::aws_availability_zones::zone_letters(region).len();
+    (1..=zones)
+        .map(|number| format!("{prefix}-az{number}"))
+        .collect()
 }
 
 impl ComAmazonawsS3filesS3filesState {
-    /// The endpoints a mount session of `file_system_id` is issued over, in the order they
-    /// are reported — empty when the file system is reachable at none.
+    /// The next free address of [`MOUNT_ENDPOINT_NETWORK`].
     ///
-    /// The set is what SERVES, by the data plane's own rule: an `available` mount target of
-    /// an `available` file system, which is the whole promise `available` carries. The
+    /// The counter only ever advances, so an address is handed to at most one endpoint: this
+    /// store holds at most [`super::MAX_FILE_SYSTEMS`] file systems with one endpoint per
+    /// zone of a Region, far fewer than the network's own addresses.
+    fn mint_mount_endpoint_address(&mut self) -> String {
+        let ordinal = self.provisioned_mount_endpoints;
+        self.provisioned_mount_endpoints = ordinal.wrapping_add(1);
+        // Host 0 is the network itself, so the first allocation is its first host address.
+        let host = 1 + ordinal % (MOUNT_ENDPOINT_NETWORK_HOSTS - 1);
+        Ipv4Addr::from(u32::from(MOUNT_ENDPOINT_NETWORK) + host).to_string()
+    }
+
+    /// The endpoints a file system of `region` is provisioned with: one per Availability Zone
+    /// of that Region, each at an address of this service's own network.
+    ///
+    /// Called where the lifecycle brings a file system to [`STATUS_AVAILABLE`]
+    /// ([`Self::settle`]) — the endpoints are provisioned as part of making the file system
+    /// usable, which is what lets a mount session be issued for it without the caller
+    /// creating anything else.
+    pub fn provision_mount_endpoints(&mut self, region: &str) -> Vec<MountEndpoint> {
+        region_availability_zone_ids(region)
+            .into_iter()
+            .map(|availability_zone_id| MountEndpoint {
+                availability_zone_id,
+                ipv4_address: self.mint_mount_endpoint_address(),
+            })
+            .collect()
+    }
+
+    /// The endpoints a mount session of `file_system_id` is issued over, in the order they
+    /// are reported — empty when this store holds no such file system, or holds one it has
+    /// not finished configuring.
+    ///
+    /// The set is the file system's OWN provisioned endpoints, so a session reports where the
+    /// service made the file system reachable rather than anything this read composes. The
     /// preference, when the request named one, orders that set so the preferred zone's
     /// endpoints come first and leaves every other endpoint reported after them; the sort is
-    /// stable, so endpoints within one group stay in the mount targets' creation order.
+    /// stable, so the endpoints within one group keep the order they were provisioned in.
     ///
-    /// Call [`Self::settle`] first: whether a mount target is `available` is a transition the
-    /// clock owes, not something this read decides.
-    pub fn mount_session_placements(
+    /// Call [`Self::settle`] first: whether a file system is `available` — and therefore
+    /// whether it holds endpoints at all — is a transition the clock owes, not something this
+    /// read decides.
+    pub fn mount_session_endpoints(
         &self,
         file_system_id: &str,
         preferred_availability_zone_id: Option<&str>,
-    ) -> Vec<MountSessionPlacement> {
-        let serving_file_system = self
-            .file_systems
-            .get(file_system_id)
-            .is_some_and(|file_system| file_system.status == STATUS_AVAILABLE);
-        if !serving_file_system {
+    ) -> Vec<MountEndpoint> {
+        let Some(file_system) = self.file_systems.get(file_system_id) else {
+            return Vec::new();
+        };
+        if file_system.status != STATUS_AVAILABLE {
             return Vec::new();
         }
-        let mut placements: Vec<MountSessionPlacement> = self
-            .mount_targets_in_order(Some(file_system_id))
-            .into_iter()
-            .filter(|mount_target| mount_target.status == STATUS_AVAILABLE)
-            .filter_map(serving_placement)
-            .collect();
+        let mut endpoints = file_system.mount_endpoints.clone();
         if let Some(preferred) = preferred_availability_zone_id {
-            placements.sort_by_key(|placement| placement.availability_zone_id != preferred);
+            endpoints.sort_by_key(|endpoint| endpoint.availability_zone_id != preferred);
         }
-        placements
+        endpoints
     }
 }
 
-/// One endpoint of a mount session's response, built from the placement it is issued over.
+/// One endpoint of a mount session's response, built from the endpoint it is issued over.
 ///
 /// `issuedAt` is "the time at which this endpoint was issued", reported by the same rule as
 /// every other timestamp of this service ([`super::reported_creation_time`]): the whole epoch
 /// second it falls in, which is what this service's protocol round-trips.
 pub fn mount_session_endpoint(
-    placement: &MountSessionPlacement,
+    endpoint: &MountEndpoint,
     mount_token: String,
     issued_at: SystemTime,
 ) -> MountSessionEndpoint {
     MountSessionEndpoint {
-        availability_zone_id: (!placement.availability_zone_id.is_empty())
-            .then(|| placement.availability_zone_id.clone()),
-        ipv4_address: placement.ipv4_address.clone(),
-        ipv6_address: placement.ipv6_address.clone(),
+        availability_zone_id: (!endpoint.availability_zone_id.is_empty())
+            .then(|| endpoint.availability_zone_id.clone()),
+        ipv4_address: Some(endpoint.ipv4_address.clone()),
+        // The service provisions each endpoint with one address, so no IPv6 address is
+        // reported for it; `ipv6Address` is an optional member describing the endpoint.
+        ipv6_address: None,
         port: Some(MOUNT_SESSION_PORT),
         mount_token: Some(mount_token),
         issued_at: Some(super::reported_creation_time(issued_at)),
@@ -184,22 +233,19 @@ pub fn mint_mount_token(credentials: &::emulator_server::CredentialStore) -> Opt
     (!token.is_empty()).then_some(token)
 }
 
-/// The modelled 409 for a mount session on a file system that is reachable at no endpoint.
+/// The modelled 409 for a mount session on a file system the service has not finished
+/// configuring.
 ///
-/// A mount session hands the caller the endpoints it mounts the file system at, so a file
-/// system with no mount target serving yet has none to hand back: that is the request
-/// conflicting with the current state of the resource, and the sentence states the condition
-/// and what the caller does about it — the same shape as
-/// [`super::file_system_has_mount_targets`], the other conflict a file system's mount targets
-/// decide.
-pub fn file_system_not_mountable(file_system_id: &str) -> ConflictException {
+/// A file system's endpoints are provisioned as it is brought to [`STATUS_AVAILABLE`], so
+/// while it is still being configured there is no session to issue yet: that is the request
+/// conflicting with the current state of the resource, and it clears on its own, which is why
+/// the sentence tells the caller to try again rather than to do something first. This is the
+/// sentence S3 Files answers with.
+pub fn file_system_still_configuring(file_system_id: &str) -> ConflictException {
     super::conflict(
         file_system_id,
         super::RESOURCE_TYPE_FILE_SYSTEM,
-        format!(
-            "The file system '{file_system_id}' cannot be mounted because it has no available \
-             mount target. You must create a mount target, and then try again."
-        ),
+        "The file system is still being configured. Please try again later.",
     )
 }
 
@@ -223,86 +269,104 @@ pub fn mount_token_not_issued() -> InternalServerException {
 mod tests {
     use super::*;
 
-    /// A placement is offered only by a mount target something can connect to: the rows span
-    /// the address families a mount target may hold (`ipAddressType` `IPV4_ONLY`,
-    /// `IPV6_ONLY`, `DUAL_STACK`) and the one that holds none.
+    /// A Region's endpoints stand in that Region's own zones: one zone id per published zone,
+    /// written with the Region's zone-id prefix.
+    ///
+    /// The rows differ along what the rule generalises over: a Region with the default three
+    /// zones, one with more, one whose published letters skip a letter, and a Region in
+    /// another partition — the zone counts and prefixes are the shared table's
+    /// (`service_common::aws_availability_zones`), not a list written out here.
     #[test]
-    fn only_a_mount_target_with_an_address_offers_an_endpoint() {
-        // (case, ipv4, ipv6, whether an endpoint is offered)
-        let rows = [
-            ("an IPv4-only mount target", Some("10.0.0.7"), None, true),
-            ("an IPv6-only mount target", None, Some("2001:db8::7"), true),
-            (
-                "a dual-stack mount target",
-                Some("10.0.0.8"),
-                Some("2001:db8::8"),
-                true,
-            ),
-            ("a mount target with no address", None, None, false),
-        ];
-        for (case, ipv4, ipv6, expected) in rows {
-            let mount_target = MountTarget {
-                mount_target_id: "fsmt-0123456789abcdef0".to_string(),
-                file_system_id: "fs-0123456789abcdef0".to_string(),
-                subnet_id: "subnet-0123456789abcdef0".to_string(),
-                vpc_id: "vpc-0123456789abcdef0".to_string(),
-                availability_zone_id: "use1-az1".to_string(),
-                availability_zone_name: "us-east-1a".to_string(),
-                ipv4_address: ipv4.map(str::to_string),
-                ipv6_address: ipv6.map(str::to_string),
-                network_interface_id: "eni-0123456789abcdef0".to_string(),
-                security_groups: Vec::new(),
-                owner_id: "000000000000".to_string(),
-                status: STATUS_AVAILABLE.to_string(),
-                status_message: None,
-                available_due_at: SystemTime::UNIX_EPOCH,
-                sequence: 1,
-            };
-            let offered = serving_placement(&mount_target).is_some();
+    fn an_endpoint_stands_in_a_zone_of_its_own_region() {
+        for region in ["eu-west-1", "us-east-1", "ap-northeast-1", "us-gov-west-1"] {
+            let published = ::service_common::aws_availability_zones::zone_letters(region).len();
+            let prefix = ::service_common::aws_availability_zones::zone_id_prefix(region);
+            let zones = region_availability_zone_ids(region);
             assert_eq!(
-                offered, expected,
-                "case {case:?}: expected an endpoint to be offered = {expected}, got {offered}"
+                zones.len(),
+                published,
+                "case {region:?}: expected one zone id per published zone ({published}), got \
+                 {zones:?}"
             );
+            for (index, zone) in zones.iter().enumerate() {
+                let expected = format!("{prefix}-az{}", index + 1);
+                assert_eq!(
+                    *zone, expected,
+                    "case {region:?}: expected the zone id {expected:?}, got {zone:?}"
+                );
+            }
         }
     }
 
-    /// Every endpoint reports the protocol's port and the placement's own addresses, and
-    /// reports an Availability Zone only where the owner of the subnet named one.
+    /// Every provisioned address is one of the service's own network, and no two endpoints of
+    /// one store are given the same address.
+    #[test]
+    fn provisioned_addresses_are_distinct_addresses_of_the_services_network() {
+        let network: ::ipnet::Ipv4Net = "198.19.0.0/16".parse().expect("the network must parse");
+        let mut store = ComAmazonawsS3filesS3filesState::default();
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // The rows differ along the Region a file system is provisioned in — a Region with
+        // three zones and one with six — so the addresses are allocated across several file
+        // systems of different sizes.
+        for region in ["eu-west-2", "us-east-1", "eu-west-2"] {
+            let provisioned = store.provision_mount_endpoints(region);
+            assert_eq!(
+                provisioned.len(),
+                region_availability_zone_ids(region).len(),
+                "case {region:?}: expected one endpoint per zone of the Region, got \
+                 {provisioned:?}"
+            );
+            for endpoint in provisioned {
+                let address: Ipv4Addr = endpoint
+                    .ipv4_address
+                    .parse()
+                    .unwrap_or_else(|error| panic!("case {region:?}: {endpoint:?} must carry an address: {error}"));
+                assert!(
+                    network.contains(&address),
+                    "case {region:?}: expected {endpoint:?} inside {network}, got {address}"
+                );
+                assert!(
+                    seen.insert(endpoint.ipv4_address.clone()),
+                    "case {region:?}: {endpoint:?} was given an address another endpoint \
+                     already holds"
+                );
+            }
+        }
+    }
+
+    /// Every endpoint reports the protocol's port and its own address, and reports an
+    /// Availability Zone only where the file system was provisioned in one.
     #[test]
     fn an_endpoint_reports_the_placement_it_was_issued_over() {
-        // (case, the zone the subnet's owner reported, what the response reports)
+        // (case, the zone the endpoint stands in, what the response reports)
         let rows = [
-            ("a zone the owner named", "use1-az4", Some("use1-az4")),
+            ("a zone of the Region", "use1-az4", Some("use1-az4")),
             ("no zone at all", "", None),
         ];
         for (case, zone, expected) in rows {
-            let placement = MountSessionPlacement {
+            let endpoint = MountEndpoint {
                 availability_zone_id: zone.to_string(),
-                ipv4_address: Some("10.0.0.9".to_string()),
-                ipv6_address: None,
+                ipv4_address: "198.19.0.9".to_string(),
             };
-            let endpoint = mount_session_endpoint(
-                &placement,
-                "a-token".to_string(),
-                SystemTime::UNIX_EPOCH,
-            );
+            let reported =
+                mount_session_endpoint(&endpoint, "a-token".to_string(), SystemTime::UNIX_EPOCH);
             assert_eq!(
-                endpoint.availability_zone_id.as_deref(),
+                reported.availability_zone_id.as_deref(),
                 expected,
                 "case {case:?}: expected availabilityZoneId {expected:?}, got {:?}",
-                endpoint.availability_zone_id
+                reported.availability_zone_id
             );
             assert_eq!(
-                endpoint.port,
+                reported.port,
                 Some(MOUNT_SESSION_PORT),
                 "case {case:?}: expected the NFS port, got {:?}",
-                endpoint.port
+                reported.port
             );
             assert_eq!(
-                endpoint.ipv4_address.as_deref(),
-                Some("10.0.0.9"),
-                "case {case:?}: expected the placement's own address, got {:?}",
-                endpoint.ipv4_address
+                reported.ipv4_address.as_deref(),
+                Some("198.19.0.9"),
+                "case {case:?}: expected the endpoint's own address, got {:?}",
+                reported.ipv4_address
             );
         }
     }

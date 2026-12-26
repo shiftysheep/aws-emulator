@@ -148,8 +148,9 @@ impl From<AssociateAliasErrorModeled> for AssociateAliasError {
 }
 
 /// The model's name for the member this request carries the alternate domain name in —
-/// `AssociateAlias$Alias` — which is the one variable part of the sentence a target that may
-/// carry no alternate domain name at all is refused with.
+/// `AssociateAlias$Alias` — which is the one variable part of both sentences this operation
+/// names a member in: the one a target that may carry no alternate domain name at all is
+/// refused with, and the one a parameter this operation will not act on is refused with.
 const ALIAS_MEMBER: &str = "Alias";
 
 /// `IllegalUpdate`'s message, as the model documents the shape
@@ -304,12 +305,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot do for a name that is not under `*.cloudfront.net`: a target that names no
         // custom certificate can carry no alternate domain name at all — the invariant every
         // path that stores a distribution configuration holds to
-        // (`crate::state::alias_certificate_mismatch`) — so the association is refused as the
-        // argument error this operation models, carrying the one sentence this service states
-        // that requirement in.
+        // (`crate::state::alias_certificate_mismatch`) — so the alias this call carries is
+        // one the association will not act on. What the caller submitted is a PARAMETER, so
+        // the argument error names the member it travelled in, under the one sentence this
+        // service refuses a parameter it will not act on with
+        // (`crate::state::invalid_parameter_member_message`); the alternate-domain-name
+        // requirements prose states a property of a stored CONFIGURATION and belongs to the
+        // paths that store one, not here.
         if !names_certificate {
             return Err(AssociateAliasErrorModeled::InvalidArgument(InvalidArgument {
-                message: Some(crate::state::INVALID_VIEWER_CERTIFICATE_MESSAGE.to_string()),
+                message: Some(crate::state::invalid_parameter_member_message(ALIAS_MEMBER)),
             })
             .into());
         }

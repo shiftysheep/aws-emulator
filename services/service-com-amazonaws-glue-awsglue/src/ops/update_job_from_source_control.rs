@@ -220,6 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_commit_id: input.commit_id.clone(),
             auth_strategy: input.auth_strategy.clone(),
             auth_token: input.auth_token.clone(),
+            // The instant the synchronization RAN is the service's own record of this call, so
+            // it is stamped where the synchronization is applied
+            // ([`crate::state::JobEntry::synchronize_source_control`]) rather than taken from
+            // the request, which names no instant.
+            last_sync_timestamp: None,
         };
 
         let region = crate::state::request_region(ctx.parts());

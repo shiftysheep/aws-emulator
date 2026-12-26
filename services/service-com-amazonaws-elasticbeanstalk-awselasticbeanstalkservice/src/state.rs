@@ -75,6 +75,10 @@ pub mod environment_health;
 /// that own those resources.
 pub mod environment_capacity;
 pub mod environment_launch;
+/// The ELASTIC LOAD BALANCING v2 resources an environment configured with one of
+/// that service's load balancer families is served by, in the service that owns
+/// them.
+pub mod environment_load_balancer;
 /// Why a launch this service ACCEPTED can still fail, and what the environment
 /// then reports.
 pub mod environment_launch_failure;
@@ -106,6 +110,8 @@ pub mod python_program;
 /// store (an inherent `impl`), which every caller already reaches through the
 /// store itself, so there is no name to re-export.
 pub mod running_environment;
+pub mod sample_application;
+pub mod scaling_trigger_timing;
 /// The limit the NAME a configuration option setting is set on is held to.
 pub mod scheduled_action_name;
 pub mod served_requests;
@@ -143,6 +149,7 @@ pub use ec2_resource_options::*;
 pub use environment_health::*;
 pub use environment_capacity::*;
 pub use environment_launch::*;
+pub use environment_load_balancer::*;
 pub use environment_launch_failure::*;
 pub use environment_plane_endpoint::*;
 pub use event_notifications::*;
@@ -157,7 +164,9 @@ pub use platform_build::*;
 pub use platform_catalog::*;
 pub use procfile::*;
 pub use published_addresses::*;
+pub use sample_application::*;
 pub use scheduled_action_name::*;
+pub use scaling_trigger_timing::*;
 pub use served_requests::*;
 pub use stated_cname_prefix::*;
 pub use python_application::*;
@@ -901,6 +910,19 @@ pub fn platform_version_arn(region: &str, platform_name: &str, platform_version:
         region,
         &format!("platform/{platform_name}/{platform_version}"),
     )
+}
+
+/// Every platform version of `region`, as the resource an operation that addresses no
+/// single version is decided against: `arn:aws:elasticbeanstalk:<region>::platform/*`.
+///
+/// `ListPlatformVersions` asks for the WHOLE collection — the versions this service
+/// publishes there and the account's own custom ones — rather than for one version, so
+/// that collection is what IAM decides the action against, and a policy covering only
+/// some platform ARNs does not allow it. The ARN names no account for the same reason a
+/// PUBLISHED version's does not ([`platform_arn_of`]): the collection spans the versions
+/// Elastic Beanstalk owns as well as the account's.
+pub fn every_platform_version_resource(region: &str) -> String {
+    format!("arn:aws:{ARN_NAMESPACE}:{region}::platform/*")
 }
 
 /// The reserved path segment that names THIS service's data plane behind the
@@ -2134,7 +2156,7 @@ fn due_date_in(span: Duration) -> ::aws_smithy_types::DateTime {
 /// option in it that says whether the environment is load balanced
 /// ("`EnvironmentType`: Set to `SingleInstance` to launch one EC2 instance with
 /// no load balancer"; the documented default is `LoadBalanced`).
-const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
+pub(crate) const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 
@@ -2609,6 +2631,17 @@ pub struct Environment {
     /// instance answers, and so which release a request is served by while a
     /// batched deployment is in flight ([`version_deployment`]).
     pub served_instance_cursor: u64,
+    /// The Amazon SQS queues this environment's TERMINATION deleted, still to be
+    /// deleted in that service.
+    ///
+    /// "Terminates the specified environment": the resources Elastic Beanstalk
+    /// created for an environment go with it, and the queues it created for a
+    /// worker tier live in Amazon SQS rather than in this store — so the clock's
+    /// own completion of the termination records them here and the delete is made
+    /// where the queues are ([`worker_queues::release_environment_queues`]), with
+    /// no guard held. A queue the environment's configuration NAMED is the
+    /// caller's and is never recorded here.
+    pub released_queues: Vec<EnvironmentQueue>,
 }
 
 impl Environment {
@@ -2887,6 +2920,16 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// by the launch that took the prefix and closed with the entry when no live
     /// environment holds it any more.
     pub cname_addresses: BTreeMap<(String, String), EnvironmentPlaneEndpoint>,
+    /// What Elastic Load Balancing v2 holds for each environment this service has
+    /// provisioned ingress for, by `EnvironmentId` — the load balancer serving
+    /// it, the listeners or rules carrying its traffic and the target groups its
+    /// processes receive it through. See [`environment_load_balancer`], which is
+    /// what writes it, and [`EnvironmentLoadBalancerResources`].
+    ///
+    /// An entry stands for the creates having been ASKED FOR, so the reconcile
+    /// asks once; it is removed, and what it names given back, once the
+    /// environment is no longer served by a balancer of that service.
+    pub environment_load_balancers: BTreeMap<String, EnvironmentLoadBalancerResources>,
     /// The `host:port` every environment's published address starts with where
     /// this plane has no socket of its OWN: the address this emulator's own
     /// endpoint is reached at, recorded by the launch that needed an address
@@ -2896,8 +2939,7 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     pub served_plane_authority: String,
     /// What tells THIS store's environments from another store's, in the
     /// registers the application PROCESSES are held in
-    /// ([`application_process`]).
-    ///
+    /// ([`application_process`]).    ///
     /// Those registers — the standing interpreters, the log each process has
     /// written and the request in flight in each — are this PROCESS's, while a
     /// store is one ENGINE's: two engines in one process hold two accounts' worth
@@ -2945,6 +2987,9 @@ impl Default for ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             environment_addresses: BTreeMap::new(),
             // Nor is any name answered anywhere yet.
             cname_addresses: BTreeMap::new(),
+            // And no environment has been given ingress in Elastic Load Balancing:
+            // the reconcile that provisions it has nothing to provision for.
+            environment_load_balancers: BTreeMap::new(),
             // And nothing has had to fall back to the address this emulator's own
             // endpoint is reached at either.
             served_plane_authority: String::new(),
@@ -4090,7 +4135,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         let environment = self.environments.get(environment_id)?;
         let version_label = environment.version_label.clone()?;
         let generation = environment.app_process_generation;
-        self.application_of(environment_id, &version_label, generation)
+        self.application_of(environment_id, Some(version_label.as_str()), generation)
     }
 
     /// The application ONE request to the environment's address is served by: the
@@ -4103,6 +4148,14 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// answers both while the rollout runs, which is what a batched deployment
     /// looks like from outside. With no deployment in flight it is the one
     /// release the environment reports ([`Self::deployed_application`]).
+    ///
+    /// An environment whose launch named NO version serves the SAMPLE
+    /// APPLICATION: `CreateEnvironment$VersionLabel` documents "Default: If not
+    /// specified, Elastic Beanstalk attempts to deploy the sample application",
+    /// so the address such an environment publishes is answered by that
+    /// application ([`sample_application`]) — the instance starts it with the
+    /// first request it serves, exactly as it starts any application whose
+    /// process is not already standing.
     ///
     /// The one value this moves is the load balancer's own cursor over the
     /// instances ([`Environment::next_served_instance`]): no status, no quota and
@@ -4117,7 +4170,11 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             .environments
             .get(environment_id)?
             .served_release(ordinal, at);
-        self.application_of(environment_id, &release.version_label?, release.generation)
+        self.application_of(
+            environment_id,
+            release.version_label.as_deref(),
+            release.generation,
+        )
     }
 
     /// The application a deployment IN FLIGHT over the environment
@@ -4145,7 +4202,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             .clone()
             .or_else(|| environment.version_label.clone())?;
         let generation = environment.app_process_generation.saturating_add(1);
-        self.application_of(environment_id, &version_label, generation)
+        self.application_of(environment_id, Some(version_label.as_str()), generation)
     }
 
     /// The application the environment `environment_id` runs the version
@@ -4159,23 +4216,51 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// the process environment it is given — follows from the environment and
     /// that version.
     ///
+    /// A deployment that names no source of the CLIENT's own deploys the sample
+    /// application — `CreateEnvironment$VersionLabel` "Default: If not specified,
+    /// Elastic Beanstalk attempts to deploy the sample application", and
+    /// `CreateApplicationVersion$SourceBundle` "If neither `SourceBundle` nor
+    /// `SourceBuildInformation` are provided, Elastic Beanstalk uses a sample
+    /// application" — so such an environment runs that application
+    /// ([`sample_application`]) rather than nothing.
+    ///
     /// `None` for a version this service holds no readable bundle for, and for an
     /// environment that is not running at all — "Terminated: Environment is not
     /// running", so it runs no application either.
     fn application_of(
         &self,
         environment_id: &str,
-        version_label: &str,
+        version_label: Option<&str>,
         generation: u64,
     ) -> Option<DeployedApplication> {
         let environment = self.environments.get(environment_id)?;
         if environment.is_terminated() {
             return None;
         }
-        let version = self
-            .application_versions
-            .get(&(environment.application_name.clone(), version_label.to_string()))?;
-        let bundle = version.bundle.clone()?;
+        // The RELEASE this deployment carries, and the files it deploys: a version
+        // the client named carries its own archive, and a deployment that named
+        // none carries the sample application's, under the label this service
+        // gives it.
+        let (version_label, bundle) = match version_label {
+            Some(version_label) => {
+                let version = self
+                    .application_versions
+                    .get(&(environment.application_name.clone(), version_label.to_string()))?;
+                let bundle = match version.bundle.clone() {
+                    Some(bundle) => bundle,
+                    None if version.deploys_the_sample_application() => {
+                        sample_application_bundle()
+                    }
+                    None => return None,
+                };
+                (version_label.to_string(), bundle)
+            }
+            None => (
+                SAMPLE_APPLICATION_VERSION_LABEL.to_string(),
+                sample_application_bundle(),
+            ),
+        };
+        let version_label = version_label.as_str();
         // What the environment's platform starts that bundle from: the platform
         // version it runs decides, where this emulator embeds an engine for that
         // platform's own language ([`application_entry`]).

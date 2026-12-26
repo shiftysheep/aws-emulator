@@ -9,10 +9,13 @@
 //! The resource types this service's store holds are `ec2:Instance` — an instance whose
 //! `ImageId` is one of the named images, narrowed by the `state-name` option — and
 //! `ec2:LaunchTemplate` — a template one of whose `version-depth` most recent versions
-//! names one of them. The other three types `ImageReferenceResourceType` models
-//! (`ssm:Parameter`, `imagebuilder:ImageRecipe`, `imagebuilder:ContainerRecipe`) belong to
-//! other services' stores, which this service cannot enumerate, so a request that checks
-//! them is answered rather than refused and contributes no reference of its own.
+//! names one of them. `ssm:Parameter` is ASKED of the service that owns parameters
+//! ([`crate::state::parameter_image_references`]): a parameter declared to hold an image
+//! references the one its value names, and each is reported under the ARN that service
+//! answers for it. The other two types `ImageReferenceResourceType` models
+//! (`imagebuilder:ImageRecipe`, `imagebuilder:ContainerRecipe`) belong to stores no service
+//! of this emulator enumerates, so a request that checks them is answered rather than refused
+//! and contributes no reference of its own.
 //!
 //! A reporting operation: the only state it writes is
 //! [`crate::state::ComAmazonawsEc2Amazonec2State::materialize_due_transitions`], the move
@@ -208,86 +211,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state = require_service_state(&*self.engine)?;
-        let mut store = state.lock();
+        let mut references: Vec<ImageReference> = {
+            let mut store = state.lock();
 
-        // An id EC2 could not have ISSUED as an AMI id is no image id at all, so the whole
-        // list is refused before anything is scanned — `InvalidAMIID.Malformed`, in the one
-        // sentence this operation answers for an `ImageIds` entry it cannot read. The reading
-        // is the DECODE a service that hands out obfuscated ids makes
-        // ([`crate::state::ComAmazonawsEc2Amazonec2State::image_id_was_issued`]): the form
-        // EC2 issues AMI ids in, carrying an identifier this service's mint has actually
-        // reached. An id it HAS issued is answered whether or not an image still stands under
-        // it: this operation asks which resources reference an image, which is exactly the
-        // question asked about an image that is being deprecated or has already been
-        // deregistered — so such an id is reported as having the references the store holds,
-        // which may be none.
-        if !input
-            .image_ids
-            .iter()
-            .all(|image_id| store.image_id_was_issued(image_id))
-        {
-            return Err(invalid_image_ids_malformed());
-        }
-        // The one write this reporting operation makes: the transitions the clock already
-        // owed at this instant, which no caller had to ask for. An instance's state is
-        // what the `state-name` option selects on, so it is materialised before the scan.
-        store.materialize_due_transitions();
-
-        let wanted: ::std::collections::HashSet<&str> =
-            input.image_ids.iter().map(String::as_str).collect();
-        let mut references: Vec<ImageReference> = Vec::new();
-
-        // "ec2:Instance": an instance references the image it was launched from. "Default:
-        // All states" (`ResourceTypeOption$OptionValues`), so an empty state set reports
-        // an instance whatever state it is in.
-        if let Some(states) = &scope.instance_states {
-            for instance in store.instances.values() {
-                let Some(image_id) = instance.image_id.as_deref() else {
-                    continue;
-                };
-                if !wanted.contains(image_id) {
-                    continue;
-                }
-                if !states.is_empty() && !states.contains(&instance.state) {
-                    continue;
-                }
-                references.push(ImageReference {
-                    image_id: Some(image_id.to_string()),
-                    resource_type: Some(RESOURCE_TYPE_INSTANCE.to_string()),
-                    arn: Some(::engine::emulator_arn(
-                        "ec2",
-                        &region,
-                        &format!("instance/{}", instance.instance_id),
-                    )),
-                });
+            // An id EC2 could not have ISSUED as an AMI id is no image id at all, so the whole
+            // list is refused before anything is scanned — `InvalidAMIID.Malformed`, in the one
+            // sentence this operation answers for an `ImageIds` entry it cannot read. The reading
+            // is the DECODE a service that hands out obfuscated ids makes
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::image_id_was_issued`]): the form
+            // EC2 issues AMI ids in, carrying an identifier this service's mint has actually
+            // reached. An id it HAS issued is answered whether or not an image still stands under
+            // it: this operation asks which resources reference an image, which is exactly the
+            // question asked about an image that is being deprecated or has already been
+            // deregistered — so such an id is reported as having the references the store holds,
+            // which may be none.
+            if !input
+                .image_ids
+                .iter()
+                .all(|image_id| store.image_id_was_issued(image_id))
+            {
+                return Err(invalid_image_ids_malformed());
             }
-        }
+            // The one write this reporting operation makes: the transitions the clock already
+            // owed at this instant, which no caller had to ask for. An instance's state is
+            // what the `state-name` option selects on, so it is materialised before the scan.
+            store.materialize_due_transitions();
 
-        // "ec2:LaunchTemplate": a template references the image any of its versions names,
-        // over "the number of launch template versions to check, starting from the most
-        // recent version" (`ResourceTypeOption$OptionName`). How far back each image a
-        // template names first appears is the crate's one reading of that question
-        // ([`crate::state::launch_template_image_distances`]), shared with the entries of an
-        // AMI usage report, so the two cannot drift on what a depth means: two versions
-        // within that depth naming the same image are one reference of that template.
-        if let Some(depth) = scope.launch_template_depth {
-            for record in store.launch_templates.values() {
-                let arn = ::engine::emulator_arn(
-                    "ec2",
-                    &region,
-                    &format!("launch-template/{}", record.launch_template_id()),
-                );
-                for (image_id, distance) in crate::state::launch_template_image_distances(record) {
-                    if distance >= depth || !wanted.contains(image_id) {
+            let wanted: ::std::collections::HashSet<&str> =
+                input.image_ids.iter().map(String::as_str).collect();
+            let mut references: Vec<ImageReference> = Vec::new();
+
+            // "ec2:Instance": an instance references the image it was launched from. "Default:
+            // All states" (`ResourceTypeOption$OptionValues`), so an empty state set reports
+            // an instance whatever state it is in.
+            if let Some(states) = &scope.instance_states {
+                for instance in store.instances.values() {
+                    let Some(image_id) = instance.image_id.as_deref() else {
+                        continue;
+                    };
+                    if !wanted.contains(image_id) {
+                        continue;
+                    }
+                    if !states.is_empty() && !states.contains(&instance.state) {
                         continue;
                     }
                     references.push(ImageReference {
                         image_id: Some(image_id.to_string()),
-                        resource_type: Some(RESOURCE_TYPE_LAUNCH_TEMPLATE.to_string()),
-                        arn: Some(arn.clone()),
+                        resource_type: Some(RESOURCE_TYPE_INSTANCE.to_string()),
+                        arn: Some(::engine::emulator_arn(
+                            "ec2",
+                            &region,
+                            &format!("instance/{}", instance.instance_id),
+                        )),
                     });
                 }
             }
+
+            // "ec2:LaunchTemplate": a template references the image any of its versions names,
+            // over "the number of launch template versions to check, starting from the most
+            // recent version" (`ResourceTypeOption$OptionName`). How far back each image a
+            // template names first appears is the crate's one reading of that question
+            // ([`crate::state::launch_template_image_distances`]), shared with the entries of an
+            // AMI usage report, so the two cannot drift on what a depth means: two versions
+            // within that depth naming the same image are one reference of that template.
+            if let Some(depth) = scope.launch_template_depth {
+                for record in store.launch_templates.values() {
+                    let arn = ::engine::emulator_arn(
+                        "ec2",
+                        &region,
+                        &format!("launch-template/{}", record.launch_template_id()),
+                    );
+                    for (image_id, distance) in crate::state::launch_template_image_distances(record)
+                    {
+                        if distance >= depth || !wanted.contains(image_id) {
+                            continue;
+                        }
+                        references.push(ImageReference {
+                            image_id: Some(image_id.to_string()),
+                            resource_type: Some(RESOURCE_TYPE_LAUNCH_TEMPLATE.to_string()),
+                            arn: Some(arn.clone()),
+                        });
+                    }
+                }
+            }
+            references
+        };
+
+        // "ssm:Parameter": a parameter references the image its value names, where it DECLARES
+        // that it holds one. Those records belong to the service that owns parameters, so they
+        // are asked of it ([`crate::state::parameter_image_references`]) — with no lock of this
+        // store held, because the ask is a call into another service — and each reference is
+        // reported under the ARN that service answers for the parameter.
+        if scope.parameters {
+            let image_ids: Vec<&str> = input.image_ids.iter().map(String::as_str).collect();
+            references.extend(
+                crate::state::parameter_image_references(ctx, &region, &image_ids)
+                    .await
+                    .into_iter()
+                    .map(|reference| ImageReference {
+                        image_id: Some(reference.image_id),
+                        resource_type: Some(RESOURCE_TYPE_PARAMETER.to_string()),
+                        arn: Some(reference.arn),
+                    }),
+            );
         }
 
         // Page in (image id, ARN) order, which [`page_cursor`] names a position in: the
@@ -329,12 +355,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `ImageReferenceResourceType`'s `ec2:Instance`
 /// (`smithy_query(query="shape",shape="ImageReferenceResourceType")`), one of the five
 /// values [`IMAGE_REFERENCE_RESOURCE_TYPE_VALUES`] — the list the crate generates from
-/// that enum — holds. The other three name resources of OTHER services, which this
-/// service's store does not hold, so only these two have a scan below.
+/// that enum — holds. The two `imagebuilder:` members name resources no service of this
+/// emulator holds, so only these three have a scan above.
 const RESOURCE_TYPE_INSTANCE: &str = "ec2:Instance";
 
 /// `ImageReferenceResourceType`'s `ec2:LaunchTemplate`.
 const RESOURCE_TYPE_LAUNCH_TEMPLATE: &str = "ec2:LaunchTemplate";
+
+/// `ImageReferenceResourceType`'s `ssm:Parameter` — the resources of ANOTHER service's store
+/// this report lists ([`crate::state::parameter_image_references`]).
+const RESOURCE_TYPE_PARAMETER: &str = "ssm:Parameter";
 
 /// `ImageReferenceOptionName`'s `state-name`, the one option `ec2:Instance` documents:
 /// "The current state of the EC2 instance" (`ResourceTypeOption$OptionName`). The two
@@ -368,6 +398,9 @@ struct Scope {
     instance_states: Option<Vec<InstanceStateName>>,
     /// How many of a launch template's most recent versions to check.
     launch_template_depth: Option<usize>,
+    /// Whether the Systems Manager parameters that reference an image are checked. The type
+    /// documents no option, so there is nothing to carry but whether it is in scope.
+    parameters: bool,
 }
 
 /// The resource types and options this call checks.
@@ -394,6 +427,7 @@ fn resolve_scope(
     if include_all {
         scope.instance_states = Some(Vec::new());
         scope.launch_template_depth = Some(DEFAULT_VERSION_DEPTH);
+        scope.parameters = true;
     }
 
     let mut named: Vec<&str> = Vec::new();
@@ -430,21 +464,36 @@ fn resolve_scope(
             RESOURCE_TYPE_LAUNCH_TEMPLATE => {
                 scope.launch_template_depth = Some(version_depth(options)?);
             }
+            RESOURCE_TYPE_PARAMETER => {
+                reject_options_of_a_type_that_documents_none(resource_type, options)?;
+                scope.parameters = true;
+            }
             // The model documents an option for the two EC2 types only, so an option on
             // any other type names no option of that type.
-            other => {
-                if let Some(option) = options.first() {
-                    return Err(invalid_parameter_value(format!(
-                        "Value ({}) for parameter OptionName is invalid. \
-                         {other} documents no option",
-                        option.option_name.as_deref().unwrap_or_default()
-                    )));
-                }
-            }
+            other => reject_options_of_a_type_that_documents_none(other, options)?,
         }
     }
 
     Ok(scope)
+}
+
+/// Refuse a `ResourceTypes` entry that carries an option for a resource type documenting NONE.
+///
+/// "ResourceTypeOptions: the resource type options" are the options OF the type they are given
+/// for (`ResourceTypeRequest$ResourceTypeOptions`), and the model documents options for the two
+/// EC2 types alone — so an option given for any other type names no option at all and the whole
+/// request is refused. The sentence names the TYPE whose options are not valid and nothing of
+/// the option itself, so no caller-supplied text reaches it.
+fn reject_options_of_a_type_that_documents_none(
+    resource_type: &str,
+    options: &[ResourceTypeOption],
+) -> Result<(), DescribeImageReferencesError> {
+    if options.is_empty() {
+        return Ok(());
+    }
+    Err(invalid_parameter_value(format!(
+        "Invalid ResourceType options for '{resource_type}'."
+    )))
 }
 
 /// The instance states an `ec2:Instance` entry's options select.

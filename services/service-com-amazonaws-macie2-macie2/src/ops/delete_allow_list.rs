@@ -178,16 +178,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as the default. An absent member leaves the checks in place, which is
         // what the doc states the default is.
         //
-        // Such a value never became a value, so the refusal is the one the layer
-        // that READS a request states, not the modelled `ValidationException` a
-        // value that WAS read and then broke a rule earns.
+        // The class this refusal travels in is THIS operation's: the value is
+        // read by the operation itself, so it is refused with the modelled
+        // exception this service words a request's syntax error in
+        // (`ValidationException` — "an error that occurred due to a syntax error
+        // in a request") rather than with the reading layer's own class, which
+        // belongs to the operations whose request line the protocol layer
+        // converts (`ListMembers`).
         let skip_job_checks = match input.ignore_job_checks.as_deref() {
             Some(asked) => match crate::state::boolean_query_value(asked) {
                 Ok(flag) => flag,
                 Err(refusal) => {
-                    return Err(crate::scaffolded::Scaffolded::unreadable_request_value(
-                        refusal,
-                    ))
+                    return Err(DeleteAllowListErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(refusal),
+                        },
+                    )
+                    .into())
                 }
             },
             None => false,

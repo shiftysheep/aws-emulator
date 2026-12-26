@@ -471,9 +471,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // on the snapshots it retains (a `FastRestoreRule`, a `ShareRule`, a
         // `CrossRegionCopyRule`) retains at least one of them, a cron-driven
         // creation rule states a schedule interval within the domain its own
-        // member publishes, and a schedule
+        // member publishes, a schedule
         // that archives the snapshots it creates creates them at least as
-        // rarely as the `ArchiveRule` requires. Refused before anything is
+        // rarely as the `ArchiveRule` requires, and each variable tag it
+        // collects carries one of the two values `VariableTags` enumerates.
+        // Refused before anything is
         // stored, so a request AWS would never have accepted leaves no policy
         // behind.
         if let Some(refusal) =

@@ -75,11 +75,13 @@ struct BurstableRow {
 /// Every size of the two burstable families, with the figures AWS publishes for each.
 ///
 /// Two hardware designs, so nothing but the published row separates the two halves of the
-/// table: the Graviton2 family's volumes come out of the pool it shares with its interfaces
-/// and its baseline bursts to one of two ceilings depending on the size, where the Intel Xeon 6
+/// table: the Graviton2 family's volumes come out of the pool it shares with its interfaces,
+/// its baseline bursts to one of two ceilings depending on the size and that baseline STOPS
+/// growing at the `large`, where the Intel Xeon 6
 /// family's volumes have a limit of their OWN — the same 32 at every size — its ceiling is one
-/// figure for the whole family, its IOPS ladder is half again as high at the same bandwidth,
-/// and its connection tracking holds an established connection for a fraction as long. The
+/// figure for the whole family, its IOPS ladder is half again as high at the same bandwidth from
+/// the `micro` up, and its connection tracking holds an established connection for a fraction as
+/// long. The
 /// `large` size of a T ladder takes twelve private addresses per interface where the generic
 /// ladder's `large` step takes ten, and the sizes below `small` take two.
 const BURSTABLE_ROWS: [BurstableRow; 11] = [
@@ -125,7 +127,7 @@ const BURSTABLE_ROWS: [BurstableRow; 11] = [
     },
     BurstableRow {
         instance_type: "t4g.xlarge",
-        ebs: (1_390.0, 6_000.0, 2_780.0, 15_700.0),
+        ebs: (695.0, 4_000.0, 2_780.0, 15_700.0),
         ebs_attachments: (27.0, "shared"),
         network_performance: "Up to 5 Gigabit",
         ipv4_addresses_per_interface: 15.0,
@@ -133,7 +135,7 @@ const BURSTABLE_ROWS: [BurstableRow; 11] = [
     },
     BurstableRow {
         instance_type: "t4g.2xlarge",
-        ebs: (2_780.0, 11_800.0, 2_780.0, 15_700.0),
+        ebs: (695.0, 4_000.0, 2_780.0, 15_700.0),
         ebs_attachments: (27.0, "shared"),
         network_performance: "Up to 5 Gigabit",
         ipv4_addresses_per_interface: 15.0,
@@ -141,9 +143,9 @@ const BURSTABLE_ROWS: [BurstableRow; 11] = [
     },
     BurstableRow {
         instance_type: "t8i.nano",
-        ebs: (43.0, 375.0, 5_000.0, 20_000.0),
+        ebs: (43.0, 250.0, 5_000.0, 20_000.0),
         ebs_attachments: (32.0, "dedicated"),
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 6.25 Gigabit",
         ipv4_addresses_per_interface: 2.0,
         tcp_established_timeout: 350.0,
     },
@@ -151,7 +153,7 @@ const BURSTABLE_ROWS: [BurstableRow; 11] = [
         instance_type: "t8i.micro",
         ebs: (87.0, 750.0, 5_000.0, 20_000.0),
         ebs_attachments: (32.0, "dedicated"),
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 6.25 Gigabit",
         ipv4_addresses_per_interface: 2.0,
         tcp_established_timeout: 350.0,
     },
@@ -159,7 +161,7 @@ const BURSTABLE_ROWS: [BurstableRow; 11] = [
         instance_type: "t8i.small",
         ebs: (174.0, 1_500.0, 5_000.0, 20_000.0),
         ebs_attachments: (32.0, "dedicated"),
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 6.25 Gigabit",
         ipv4_addresses_per_interface: 4.0,
         tcp_established_timeout: 350.0,
     },
@@ -167,7 +169,7 @@ const BURSTABLE_ROWS: [BurstableRow; 11] = [
         instance_type: "t8i.medium",
         ebs: (347.0, 3_000.0, 5_000.0, 20_000.0),
         ebs_attachments: (32.0, "dedicated"),
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 6.25 Gigabit",
         ipv4_addresses_per_interface: 6.0,
         tcp_established_timeout: 350.0,
     },
@@ -259,7 +261,7 @@ const NVME_COMPUTE_ROWS: [NvmeComputeRow; 9] = [
     NvmeComputeRow {
         instance_type: "c8id.metal-96xl",
         ebs: (80_000.0, 480_000.0, 80_000.0, 480_000.0),
-        ebs_attachments: (79.0, "shared"),
+        ebs_attachments: (79.0, "dedicated"),
         instance_store: (6.0, 3_800.0),
         network_performance: "100 Gigabit",
     },

@@ -494,11 +494,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     converse: RequestIdReportingOperation<RestatedRefusalOperation>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The ONE report every layer below is handed, so no response of this service can
         // name the request it answers differently from the invocation-logging record of
         // that same call (see the module docs).

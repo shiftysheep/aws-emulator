@@ -79,6 +79,12 @@ pub fn names_a_version_number(configuration_version: &str) -> bool {
 /// profile's newest version is answered with THAT version and creates none: a label the
 /// reused version itself carries is not a duplicate of anything, so re-posting a version
 /// exactly as it stands stays the idempotent answer it is.
+///
+/// The sentence is AppConfig's own for this rule: fixed text around the label the request
+/// sent — single-quoted — and the number of the version in this profile already holding it,
+/// then the remediation clause telling the caller to choose another label. Nothing else of
+/// the request appears, and the refusal is a BAD REQUEST: the call stays invalid until a
+/// different label is chosen, so it is not the contention a conflict reports.
 pub fn duplicate_version_label(
     profile: &ConfigurationProfile,
     label: &str,
@@ -96,7 +102,9 @@ pub fn duplicate_version_label(
         })
         .map(|version| {
             format!(
-                "Version label {label} is already used by hosted configuration version {}",
+                "The version label '{label}' has already been assigned to hosted configuration \
+                 version {}. Please provide a different version label to create your hosted \
+                 configuration version.",
                 version.version_number
             )
         })

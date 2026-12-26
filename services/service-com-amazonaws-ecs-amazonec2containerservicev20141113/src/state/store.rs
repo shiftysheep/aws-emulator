@@ -2514,7 +2514,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Two conditions, one per [`TaskDefinitionRefusal`]. A reference that resolves to no
     /// stored revision is [`TaskDefinitionRefusal::NotFound`]; one that resolves to a
     /// revision whose status is not [`TASK_DEFINITION_ACTIVE`] is
-    /// [`TaskDefinitionRefusal::Inactive`], because "you can't use an `INACTIVE` task
+    /// [`TaskDefinitionRefusal::Unusable`] carrying that status, because "you can't use an
+    /// `INACTIVE` task
     /// definition to run new tasks or create new services, and you can't update an
     /// existing service to reference an `INACTIVE` task definition" — a deregistered
     /// revision stays readable (`DescribeTaskDefinition` keeps describing it) but is no
@@ -2537,9 +2538,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .ok_or(TaskDefinitionRefusal::NotFound),
             Some(revision) => match self.revision(region, family, revision) {
                 None => Err(TaskDefinitionRefusal::NotFound),
-                Some(record) if record.status != TASK_DEFINITION_ACTIVE => {
-                    Err(TaskDefinitionRefusal::Inactive)
-                }
+                Some(record) if record.status != TASK_DEFINITION_ACTIVE => Err(
+                    TaskDefinitionRefusal::Unusable(unusable_task_definition_status(&record.status)),
+                ),
                 Some(record) => Ok(record),
             },
         }

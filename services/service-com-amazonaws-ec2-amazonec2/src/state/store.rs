@@ -8,6 +8,10 @@
 //! other primitive there.
 
 use super::*;
+// The modelled shape each endpoint service permission is held as. Named here because this
+// module reaches the service's shapes through `super::*`, which re-exports only the ones the
+// state module root already names.
+use crate::ops::types::AllowedPrincipal;
 mod defaults;
 
 /// The account-id segment the ARN of a resource Amazon Web Services itself owns carries.
@@ -1468,6 +1472,13 @@ pub const DEFAULT_SUBNET_PREFIX_LENGTH: u32 = 20;
 /// member and the default for an IPv4 subnet
 /// (`PrivateDnsNameOptionsOnLaunch$HostnameType`).
 pub const HOSTNAME_TYPE_IP_NAME: &str = "ip-name";
+
+/// The other hostname type an instance can be launched with: "an instance DNS name that is
+/// based on the instance ID", the `HostnameType` enum's `resource-name` member
+/// (`PrivateDnsNameOptionsOnLaunch$HostnameType`), which is what makes an instance's private
+/// DNS name its own id under the Region's private DNS domain
+/// ([`private_dns_name_of_hostname_type`]).
+pub const HOSTNAME_TYPE_RESOURCE_NAME: &str = "resource-name";
 
 /// The smallest device position a subnet's local network interfaces may sit at.
 ///
@@ -3668,6 +3679,28 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// clock owes it `available` [`TRANSITION_DELAY`] later whether or not anybody calls
     /// again; an endpoint nothing owes a move has no entry here.
     pub vpc_endpoint_moves: BTreeMap<String, PendingStateMove>,
+    /// The PRIVATE HOSTED ZONE each private DNS name an interface VPC endpoint intercepts is
+    /// answered by, keyed by `VpcEndpointId` and then by that name.
+    ///
+    /// "(Interface endpoint) Indicates whether to associate a private hosted zone with the
+    /// specified VPC. The private hosted zone contains a record set for the default public DNS
+    /// name for the service for the Region" (`CreateVpcEndpointRequest$PrivateDnsEnabled`): the
+    /// zone belongs to the Amazon Web Services SERVICE the endpoint reaches and is associated
+    /// with the endpoint's VPC, so it is a resource of the endpoint rather than of the names it
+    /// announces — an endpoint serving no interface announces no name at all
+    /// (`crate::ops::create_vpc_endpoint::dns_entries`) and still has the zones its
+    /// `PrivateDnsEnabled` setting asked for.
+    ///
+    /// The ONE home of those zone ids: the entry an endpoint reports for a private DNS name
+    /// (`DnsEntry$HostedZoneId`) carries the id recorded here, and Route 53 lists the zones of a
+    /// VPC out of the same record
+    /// ([`endpoint_private_hosted_zones`]). They are published when the endpoint comes into
+    /// service, the instant its names are answered at all
+    /// ([`Self::publish_endpoint_private_hosted_zones`]), and released when private DNS is turned
+    /// off and when the endpoint is deleted
+    /// ([`Self::forget_endpoint_private_hosted_zones`]) — an endpoint with private DNS off has no
+    /// entry here.
+    pub vpc_endpoint_private_dns_zones: BTreeMap<String, BTreeMap<String, String>>,
     /// A `CreateVpcEndpoint` `ClientToken` and the `VpcEndpointId` it minted, so a repeat
     /// of the same request answers with that endpoint instead of creating a second one:
     /// "Unique, case-sensitive identifier that you provide to ensure the idempotency of the
@@ -3691,6 +3724,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`TRANSITION_DELAY`] later whether or not anybody calls again; a service nothing has
     /// started a verification for has no entry here.
     pub vpc_endpoint_service_private_dns_verified_at: BTreeMap<String, Instant>,
+    /// Which consumers may connect to each endpoint service the account offers, by `ServiceId`
+    /// and then by the principal and the permission type the permission was granted under, as
+    /// the modelled [`AllowedPrincipal`] shape itself. A permission carries an id of its own
+    /// ("the ID of the service permission", `AllowedPrincipal$ServicePermissionId`), so it is a
+    /// record beside [`Self::vpc_endpoint_services`] rather than a member inside it; a service
+    /// nobody has been granted a permission on has no entry here. See the
+    /// `vpc_endpoint_service_permissions` module of [`crate::state`].
+    pub vpc_endpoint_service_permissions:
+        BTreeMap<String, BTreeMap<(String, String), AllowedPrincipal>>,
     /// Every connection notification the account holds, by `ConnectionNotificationId`, as
     /// the modelled [`ConnectionNotification`] shape itself — see the module docs. Ordered
     /// by that id, which is the order `DescribeVpcEndpointConnectionNotifications` reports

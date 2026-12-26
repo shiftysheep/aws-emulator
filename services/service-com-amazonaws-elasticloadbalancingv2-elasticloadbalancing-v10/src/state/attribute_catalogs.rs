@@ -481,13 +481,13 @@ pub static TARGET_GROUP_ATTRIBUTES: &[AttributeSpec] = &[
     },
     // Supported only by Gateway Load Balancers.
     AttributeSpec {
-        key: "target_failover.on_deregistration",
+        key: TARGET_FAILOVER_ON_DEREGISTRATION,
         domain: AttributeDomain::OneOf(&["rebalance", "no_rebalance"]),
         applies: |group| group.family() == LoadBalancerFamily::Gateway,
         default: |_| Some("no_rebalance".to_string()),
     },
     AttributeSpec {
-        key: "target_failover.on_unhealthy",
+        key: TARGET_FAILOVER_ON_UNHEALTHY,
         domain: AttributeDomain::OneOf(&["rebalance", "no_rebalance"]),
         applies: |group| group.family() == LoadBalancerFamily::Gateway,
         default: |_| Some("no_rebalance".to_string()),
@@ -693,6 +693,14 @@ pub const STICKINESS_ENABLED: &str = "stickiness.enabled";
 /// The target group attribute naming the KIND of sticky session.
 pub const STICKINESS_TYPE: &str = "stickiness.type";
 
+/// The target group attribute naming what a Gateway Load Balancer does with the flows of a
+/// target that is DEREGISTERED.
+pub const TARGET_FAILOVER_ON_DEREGISTRATION: &str = "target_failover.on_deregistration";
+
+/// The target group attribute naming what a Gateway Load Balancer does with the flows of a
+/// target that turns UNHEALTHY.
+pub const TARGET_FAILOVER_ON_UNHEALTHY: &str = "target_failover.on_unhealthy";
+
 /// How a REFUSAL spells the target group attribute `key`.
 ///
 /// For almost every attribute that is the key a caller writes. The Lambda multi-value
@@ -771,32 +779,71 @@ pub fn enumerated_attribute_refusal(key: &str) -> Option<String> {
     ))
 }
 
-/// Refuse a `stickiness.type` no target group of this PROTOCOL can carry.
+/// The sticky-session kinds a target group of `family` admits, in the ORDER a refusal that
+/// lists them states them in.
 ///
 /// The attribute's own documentation brackets each of its values to one family of load
 /// balancer — "`lb_cookie` and `app_cookie` for Application Load Balancers. `source_ip` for
 /// Network Load Balancers. `source_ip_dest_ip` and `source_ip_dest_ip_proto` for Gateway Load
-/// Balancers" — and a target group belongs to a family through the PROTOCOL it carries, which
-/// is what the refusal names (recorded behaviour). The value set alone cannot express the
-/// bracket, so the pairing is judged here: every value is a good `stickiness.type` on its own,
-/// and it is the combination with this group's protocol that no target group can hold.
+/// Balancers" — so the set an attribute WRITE is judged against is the family's rather than the
+/// union of all three ([`check_stickiness_type`]).
+fn admitted_stickiness_types(family: LoadBalancerFamily) -> &'static [&'static str] {
+    match family {
+        LoadBalancerFamily::Application => &["lb_cookie", "app_cookie"],
+        LoadBalancerFamily::Network => &["source_ip"],
+        // The Gateway Load Balancer refusal lists its two kinds in this order (recorded
+        // behaviour), and a list the service states is stated in the service's own order.
+        LoadBalancerFamily::Gateway => &["source_ip_dest_ip_proto", "source_ip_dest_ip"],
+    }
+}
+
+/// Refuse a `stickiness.type` a target group of this FAMILY cannot carry — the whole reading of
+/// that attribute's value, in place of the value set the catalog states for it.
+///
+/// The attribute's documented values are bracketed per family of load balancer
+/// ([`admitted_stickiness_types`]), and a target group belongs to a family through the PROTOCOL
+/// it carries; a write is therefore judged against the family's own set, and WHICH refusal it
+/// earns is how Elastic Load Balancing words that family's (recorded behaviour):
+///
+/// * a Gateway Load Balancer's target group states the kinds it admits and the value sent —
+///   the request has to be fixed against that list, so it is [`Refusal::Validation`];
+/// * an Application or Network Load Balancer's target group answers a value that belongs to
+///   ANOTHER family's bracket — a good `stickiness.type` on its own — with the modelled
+///   [`Refusal::Configuration`] naming the protocol no target group of it can carry the value,
+///   and a value no family brackets at all with the sentence that attribute's own
+///   value-outside-the-set refusal is worded in ([`enumerated_attribute_refusal`]).
 pub fn check_stickiness_type(
     family: LoadBalancerFamily,
     protocol: Option<&str>,
     value: &str,
-) -> Result<(), String> {
-    let admitted: &[&str] = match family {
-        LoadBalancerFamily::Application => &["lb_cookie", "app_cookie"],
-        LoadBalancerFamily::Network => &["source_ip"],
-        LoadBalancerFamily::Gateway => &["source_ip_dest_ip", "source_ip_dest_ip_proto"],
-    };
+) -> Result<(), Refusal> {
+    let admitted = admitted_stickiness_types(family);
     if admitted.contains(&value) {
         return Ok(());
     }
-    Err(format!(
+    if family == LoadBalancerFamily::Gateway {
+        return Err(Refusal::Validation(format!(
+            "'{value}' must be one of [{}]",
+            admitted.join(", ")
+        )));
+    }
+    let brackets_the_value = [
+        LoadBalancerFamily::Application,
+        LoadBalancerFamily::Network,
+        LoadBalancerFamily::Gateway,
+    ]
+    .into_iter()
+    .any(|family| admitted_stickiness_types(family).contains(&value));
+    if !brackets_the_value {
+        return Err(Refusal::Validation(
+            enumerated_attribute_refusal(STICKINESS_TYPE)
+                .unwrap_or_else(|| format!("'{value}' must be one of [{}]", admitted.join(", "))),
+        ));
+    }
+    Err(Refusal::Configuration(format!(
         "Stickiness type '{value}' is not supported for target groups with the {} protocol",
         protocol.unwrap_or_default()
-    ))
+    )))
 }
 
 /// The value [`STICKINESS_ENABLED`] carries when sticky sessions are on.
@@ -805,10 +852,13 @@ const STICKINESS_ON: &str = "true";
 /// Refuse a target group attribute collection whose values are each admitted on their own
 /// but cannot hold TOGETHER.
 ///
-/// Three of the attributes a target group carries are bracketed to the ALGORITHM beside them,
-/// and the model declares them separately and states no dependency, so the pairing is judged
-/// here — once, for the collection a write would leave behind, so a request that sets one of
-/// a pair is judged against the value the group already carries for the other:
+/// Some of the attributes a target group carries are bracketed to ANOTHER attribute beside
+/// them, and the model declares each separately and states no dependency, so the pairings are
+/// judged here — once, for the collection a write would leave behind, so a request that sets one
+/// of a pair is judged against the value the group already carries for the other. `effective`
+/// answers that collection: the value a caller wrote for a key, else the value the group carries
+/// it at, and `None` for a key no attribute of this group names at all
+/// ([`super::TargetGroupRecord::effective_attribute`]).
 ///
 /// * slow start is a warm-up of the share a target receives in a fixed rotation, so it works
 ///   with that rotation alone — "you can't use slow start mode with the least outstanding
@@ -818,43 +868,63 @@ const STICKINESS_ON: &str = "true";
 ///   sessions" (`load_balancing.algorithm.type`, of `weighted_random`);
 /// * anomaly mitigation is a correction applied to that draw, so it is "only available when
 ///   `load_balancing.algorithm.type` is `weighted_random`"
-///   (`load_balancing.algorithm.anomaly_mitigation`).
+///   (`load_balancing.algorithm.anomaly_mitigation`);
+/// * a Gateway Load Balancer's two target-failover attributes are ONE policy stated twice —
+///   "`target_failover.on_deregistration`" and "`target_failover.on_unhealthy`" name what
+///   happens to existing flows, and the two keys are set together — so a collection that would
+///   leave them apart is refused.
 ///
-/// Each value is the EFFECTIVE one — what a caller wrote, else the value the catalog carries
-/// the attribute at — so a collection is judged by what it performs rather than by which
-/// keys the request happened to name. The refusals are Elastic Load Balancing's own words for
-/// the pairing (recorded behaviour): the fixed text states what cannot be enabled together
-/// and the one variable part is the algorithm in force.
+/// The refusals are Elastic Load Balancing's own words for each pairing (recorded behaviour),
+/// under the code it answers that CLASS of rule with: a collection no target group of this shape
+/// can hold is the modelled [`Refusal::Configuration`], while the failover pair is a value the
+/// request has to fix and is [`Refusal::Validation`].
 pub fn check_target_group_attribute_combination(
-    algorithm: Option<&str>,
-    slow_start: Option<&str>,
-    anomaly_mitigation: Option<&str>,
-    stickiness: Option<&str>,
-) -> Result<(), String> {
-    let algorithm = algorithm.unwrap_or(ROUND_ROBIN_ALGORITHM);
+    effective: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Refusal> {
+    let carried = |key: &str| effective(key);
+    let algorithm = carried(LOAD_BALANCING_ALGORITHM);
+    let algorithm = algorithm.as_deref().unwrap_or(ROUND_ROBIN_ALGORITHM);
+    let slow_start = carried(SLOW_START_DURATION);
     let slow_start_enabled = slow_start
+        .as_deref()
         .map(str::trim)
         .is_some_and(|duration| !duration.is_empty() && duration != SLOW_START_DISABLED);
     if slow_start_enabled && algorithm != ROUND_ROBIN_ALGORITHM {
-        return Err(format!(
+        return Err(Refusal::Configuration(format!(
             "You cannot enable both slow start and {} algorithm on a target group",
             spoken_algorithm(algorithm)
-        ));
+        )));
     }
-    if stickiness == Some(STICKINESS_ON) && algorithm == WEIGHTED_RANDOM_ALGORITHM {
-        return Err(format!(
+    if carried(STICKINESS_ENABLED).as_deref() == Some(STICKINESS_ON)
+        && algorithm == WEIGHTED_RANDOM_ALGORITHM
+    {
+        return Err(Refusal::Configuration(format!(
             "You cannot have both stickiness and {} algorithm enabled on the same target \
              group.",
             spoken_algorithm(algorithm)
-        ));
+        )));
     }
-    if anomaly_mitigation == Some(ANOMALY_MITIGATION_ON)
+    if carried(ANOMALY_MITIGATION).as_deref() == Some(ANOMALY_MITIGATION_ON)
         && algorithm != WEIGHTED_RANDOM_ALGORITHM
     {
-        return Err(format!(
+        return Err(Refusal::Configuration(format!(
             "You cannot enable both anomaly mitigation and {} algorithm on a target group",
             spoken_algorithm(algorithm)
-        ));
+        )));
+    }
+    // The pair is one policy, so it holds only while both keys carry the SAME value; a group
+    // that carries neither (every family but Gateway) has no pair to judge.
+    if let (Some(on_unhealthy), Some(on_deregistration)) = (
+        carried(TARGET_FAILOVER_ON_UNHEALTHY),
+        carried(TARGET_FAILOVER_ON_DEREGISTRATION),
+    ) {
+        if on_unhealthy != on_deregistration {
+            return Err(Refusal::Validation(format!(
+                "Target group attribute keys '{TARGET_FAILOVER_ON_UNHEALTHY}' and \
+                 '{TARGET_FAILOVER_ON_DEREGISTRATION}' must both be set to the same value for \
+                 this target group"
+            )));
+        }
     }
     Ok(())
 }

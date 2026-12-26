@@ -277,6 +277,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // A table created as a RESOURCE LINK carries no definition of its own: the storage
+        // of the rows is the TARGET's, so an input stating both a `TargetTable` and a
+        // `StorageDescriptor` describes two objects at once and nothing is created
+        // ([`crate::state::resource_link_with_a_storage_descriptor`]).
+        if let Some(message) = crate::state::resource_link_with_a_storage_descriptor(&definition) {
+            return Err(CreateTableErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // The Iceberg metadata this create mints for the table, recorded on the definition
         // about to be stored: an Iceberg table's metadata lives under the table's own
         // location, so a create that names no location has nowhere to mint it.
@@ -496,7 +510,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // borrowed, but used AFTER it is resolved, so a request naming a database that
             // does not exist still gets the precise `EntityNotFoundException`.
             let store_can_hold_another_table = store.can_store_table();
-            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
+            // A database addressed by a RESOURCE LINK holds no tables of its own, so the
+            // create lands in the database the link points at, followed exactly one hop
+            // ([`crate::state::resource_links`]) — and a link whose target this catalog does
+            // not hold creates nothing, naming that target in the miss.
+            let landed = match store.database_address_through_link(
+                &region,
+                &catalog_id,
+                &input.database_name,
+            ) {
+                Ok(address) => address,
+                Err(fault) => {
+                    return Err(CreateTableErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
+            };
+            let landed_catalog_id = landed.catalog_id.clone();
+            let Some(database) =
+                store.database_mut(&landed.region, &landed.catalog_id, &landed.database_name)
+            else {
                 return Err(CreateTableErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::database_not_found(
@@ -548,7 +585,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut entry = crate::state::TableEntry::from_input(
                 table_input,
                 &database_name,
-                &catalog_id,
+                &landed_catalog_id,
                 Some(created_by),
                 created_at,
             );

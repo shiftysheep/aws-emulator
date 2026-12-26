@@ -6,10 +6,12 @@
 //! empty response the model declares.
 //!
 //! Each action is admitted while the execution is still running, which is what this
-//! operation updates: `pause` stops it, `resume` puts a paused one back where it stood,
-//! and a mode switch re-points the rest of its workflow — the execution and every step
-//! the clock has not reached. What an action asks for and the execution has already
-//! reached throughout changes nothing. Once the execution has reached a state
+//! operation updates: `pause` stops it, `resume` puts a paused one back where it stood, and
+//! a mode switch re-points the rest of its workflow — the execution and every step the clock
+//! has not reached. Where a paused execution stood is the step a failure of its own stopped
+//! it on, when one did: that step is performed again rather than stepped over, which is what
+//! `UpdatePlanExecutionStep`'s `skip` is for. What an action asks for and the execution has
+//! already reached throughout changes nothing. Once the execution has reached a state
 //! it never leaves there is no in-progress execution to update, so every action is the
 //! modelled `IllegalStateException` (HTTP 400), naming the state it was refused from, and
 //! a plan or an execution this emulator does not hold is the modelled

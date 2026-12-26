@@ -13,9 +13,13 @@
 //!
 //! The weight of one instance is its instance type's normalization factor
 //! ([`NORMALIZATION_FACTORS`]), and the hours are counted from the instant the cluster was
-//! created to the instant it ended (or to now, for one that is still up), rounded UP to a
-//! whole hour: the unit is an instance-hour, and an instance that has run for part of one
-//! has that hour counted.
+//! created to the instant it ended, or to now for one that is still up. The count is of the
+//! hours an instance of the cluster HAS RUN: "this value is incremented one time for every
+//! hour an m1.small instance runs", so an hour is counted once it has been run — a cluster
+//! still inside its first hour has incremented nothing yet — and the part-hour an instance
+//! was still running for when it STOPPED is counted as the hour it ran in, which is what an
+//! instance-hour is. So the count is the whole hours elapsed while the cluster is up, and
+//! the elapsed span rounded UP to a whole hour once it has ended.
 
 use super::*;
 
@@ -125,32 +129,42 @@ fn fleet_normalized_units(fleet: &InstanceFleetRecord) -> i64 {
 
 /// The `NormalizedInstanceHours` this cluster has accrued by `now`.
 ///
-/// The hours are the ones the cluster has been up for — from its creation to its end, or to
-/// `now` while it is still up — rounded UP to a whole hour, because the unit counts an hour
-/// an instance ran and an instance that has run for part of one has run in it. They are
-/// multiplied by what one hour of the cluster's instances weighs
+/// The hours are the ones the cluster's instances have RUN — from its creation to its end, or
+/// to `now` while it is still up — multiplied by what one hour of those instances weighs
 /// ([`hourly_normalized_units`]).
+///
+/// WHICH hours are counted follows from the unit: "this value is incremented one time for
+/// every hour an m1.small instance runs" (`Cluster$NormalizedInstanceHours` doc), so an hour
+/// is counted once it has been RUN. A cluster that is still up has accrued the whole hours it
+/// has been up for and nothing for the hour it is in, which is why one that has just become
+/// ready reports nothing; a cluster that has ENDED ran a part-hour at the end, and a
+/// part-hour an instance ran in is the instance-hour it ran in, so the span is rounded up to
+/// a whole hour there.
 ///
 /// Both halves are read off the record, so the value is stable across reads of a cluster
 /// that has stopped and grows only as the clock does for one that is still running.
 #[must_use]
 pub fn normalized_instance_hours(cluster: &ClusterRecord, now: SystemTime) -> i32 {
-    let until = cluster.status.end_date_time.unwrap_or(now);
-    let elapsed = until
+    let ended = cluster.status.end_date_time;
+    let elapsed = ended
+        .unwrap_or(now)
         .duration_since(cluster.status.creation_date_time)
         .unwrap_or_default();
     if elapsed.is_zero() {
         return 0;
     }
-    let hours = i64::try_from(
-        elapsed
-            .as_secs()
-            // A part of a second is part of the hour it falls in, so it counts: the cluster
-            // has had its instances since the instant it was created.
-            .saturating_add(u64::from(elapsed.subsec_nanos() > 0))
-            .div_ceil(ONE_HOUR.as_secs()),
-    )
-    .unwrap_or(i64::MAX);
-    let accrued = hourly_normalized_units(cluster).saturating_mul(hours);
+    let seconds = elapsed
+        .as_secs()
+        // A part of a second is part of the hour it falls in, so it counts towards the hour
+        // the cluster is in.
+        .saturating_add(u64::from(elapsed.subsec_nanos() > 0));
+    let hours = match ended {
+        // The cluster's instances have stopped: the hour they stopped inside is the last
+        // instance-hour they ran.
+        Some(_) => seconds.div_ceil(ONE_HOUR.as_secs()),
+        // They are still running: only the hours they have already run are counted.
+        None => seconds / ONE_HOUR.as_secs(),
+    };
+    let accrued = hourly_normalized_units(cluster).saturating_mul(i64::try_from(hours).unwrap_or(i64::MAX));
     i32::try_from(accrued).unwrap_or(i32::MAX)
 }

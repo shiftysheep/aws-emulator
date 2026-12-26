@@ -67,7 +67,8 @@
 //! * a body-bearing request that carries NO body cannot have a payload at all, so the
 //!   null member the boundary reports is one nested inside that payload and the member
 //!   that is really absent is the payload itself: the answer is `MalformedXML` (400)
-//!   naming that payload member;
+//!   naming that payload member, with the `null` the boundary wrote kept — the value the
+//!   request gave that member IS the absent document;
 //! * every CONSTRAINT the boundary reports — a member that is absent, too short or long,
 //!   outside its range or outside its pattern — makes the request one this API cannot read
 //!   just as surely, so it too is `MalformedXML` (400) under the sentence the boundary wrote,
@@ -916,17 +917,20 @@ fn stated_pattern(pattern: &str) -> String {
         .replace(MODELLED_ARN_PARTITION, STATED_ARN_PARTITION)
 }
 
-/// `refusal` with the VALUE token dropped from every clause about a member that is ABSENT.
+/// `refusal` with the VALUE token dropped from every clause about a member that is ABSENT
+/// from a document the request DID carry.
 ///
 /// A constraint clause states the value it is about before the member it is about (`Value
-/// '<value>' at '<member>' failed to satisfy constraint: …`), and a member that is absent
-/// carried no value to state: CloudFront words such a clause `Value at '<member>' failed to
-/// satisfy constraint: Member must not be null`, with no token between "Value" and "at". The
-/// layer that wrote the refusal writes the word `null` there ([`NULL_MEMBER_MARKERS`]), which
-/// reads as a value the request supplied — so the token is dropped here, for every clause of
-/// every refusal this service answers, whichever member is absent and whatever binding it
-/// would have travelled in. A clause about a value that WAS supplied carries that value and is
-/// handed back exactly as it stands.
+/// '<value>' at '<member>' failed to satisfy constraint: …`), and a member missing from a
+/// document that WAS submitted carried no value to state: CloudFront words such a clause
+/// `Value at '<member>' failed to satisfy constraint: Member must not be null`, with no
+/// token between "Value" and "at". The layer that wrote the refusal writes the word `null`
+/// there ([`NULL_MEMBER_MARKERS`]), which reads as a value the request supplied — so the
+/// token is dropped here, for every clause of every refusal this service answers over a
+/// request document, whichever member is absent and whatever binding it would have travelled
+/// in. A clause about a value that WAS supplied carries that value and is handed back
+/// exactly as it stands, and so does the clause about the PAYLOAD of a request that carried
+/// no document at all, whose value really is the null document.
 fn with_absent_member_stated(refusal: &str) -> String {
     NULL_MEMBER_MARKERS
         .iter()
@@ -1312,13 +1316,18 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
     // payload, the ROOT of that path. A refusal naming a member that is nested in
     // nothing is about a member bound somewhere other than the body (a header, a query
     // parameter), so it keeps the wording the boundary gave it.
+    //
+    // The clause keeps the `null` the boundary wrote: the value the request gave for that
+    // payload member is the null document itself, which is what the caller sent, unlike a
+    // member missing from a document the request DID carry
+    // ([`with_absent_member_stated`]).
     if matches!(req.method(), "POST" | "PUT") && body_is_blank(req) {
         if let Some((payload, _)) = null_member_path(refusal).and_then(|path| path.split_once('.'))
         {
             return Some(error_response(
                 REFUSED,
                 MALFORMED_XML,
-                &with_absent_member_stated(&missing_member_message(payload)),
+                &missing_member_message(payload),
             ));
         }
     }

@@ -380,6 +380,13 @@ pub const PYTHON_JOB_LANGUAGE: &str = "python";
 /// one of the run's own `Arguments`, which are what the caller and the job definition stated.
 pub const JOB_NAME_ARGUMENT: &str = "JOB_NAME";
 
+/// The job argument naming the RUN itself, which the SERVICE supplies on the script's command
+/// line beside [`JOB_NAME_ARGUMENT`] and for the same reason: it is internal to Glue, so a
+/// script resolves it rather than setting it. A script that resolves it reads the id of the run
+/// it is executing, which is what lets work the script performs for this service — a data
+/// quality result it publishes ([`crate::state::glue_etl`]) — name the run it came out of.
+pub const JOB_RUN_ID_ARGUMENT: &str = "JOB_RUN_ID";
+
 /// `JobRun$ErrorMessage` of a run whose job names no script to run.
 ///
 /// Whole fixed text: `JobCommand$ScriptLocation` is the Amazon S3 path of the script a run
@@ -640,6 +647,12 @@ pub struct JobScriptPlan {
     /// before a line of the script is read ([`SCRIPT_ENTRY_SOURCE`]) — the same statement of a
     /// runtime's identity the Spark release beside it is.
     pub python_release: Option<String>,
+    /// WHERE in the account's network this run has to sit: one placement per distinct subnet
+    /// the job's `Connections` name ([`super::vpc_interfaces`]), resolved out of the store under
+    /// the same guard the rest of this plan was copied out under.
+    ///
+    /// Empty for a job whose connections name no subnet at all, which is a run placed in no VPC.
+    pub placements: Vec<ConnectionPlacement>,
 }
 
 /// Which PYTHON release the runtime of a run of a job whose command is `command`, on
@@ -684,7 +697,21 @@ impl JobScriptPlan {
                 .as_ref()
                 .and_then(|bookmark| bookmark.job_bookmark.clone()),
             python_release: job_run_python_release(&job.command, &run.glue_version),
+            // Resolved against the catalog rather than off the job, so it is filled in by the
+            // caller that holds the store ([`Self::placed_on`]).
+            placements: Vec::new(),
         })
+    }
+
+    /// The same plan, placed in the subnets `placements` name.
+    ///
+    /// Separate from [`Self::of`] because a placement is read off the CONNECTIONS the job names,
+    /// which live in the catalog rather than on the job: the caller resolves them under the same
+    /// guard and hands them over here.
+    #[must_use]
+    pub fn placed_on(mut self, placements: Vec<ConnectionPlacement>) -> Self {
+        self.placements = placements;
+        self
     }
 
     /// The `--job-language` the job's arguments name, else the documented default
@@ -705,20 +732,25 @@ impl JobScriptPlan {
     /// one run's line does not depend on a map's iteration order. A stored name that does
     /// not already carry the marker is given it, because that is the form a script resolves.
     ///
-    /// The line also carries [`JOB_NAME_ARGUMENT`], which the SERVICE supplies rather than
-    /// the caller — so a script that resolves it reads the name of the job being run — and
-    /// never twice: an argument the run itself carries under that name is the one on the
-    /// line.
+    /// The line also carries [`JOB_NAME_ARGUMENT`] and [`JOB_RUN_ID_ARGUMENT`], which the
+    /// SERVICE supplies rather than the caller — so a script that resolves them reads the name
+    /// of the job being run and the id of this run — and never twice: an argument the run
+    /// itself carries under either name is the one on the line.
     #[must_use]
     pub fn command_line_arguments(&self) -> Vec<String> {
-        let mut line = Vec::with_capacity(self.arguments.len() * 2 + 2);
-        if !self
-            .arguments
-            .keys()
-            .any(|name| name.trim_start_matches('-') == JOB_NAME_ARGUMENT)
-        {
-            line.push(format!("--{JOB_NAME_ARGUMENT}"));
-            line.push(self.job_name.clone());
+        let mut line = Vec::with_capacity(self.arguments.len() * 2 + 4);
+        for (supplied, value) in [
+            (JOB_NAME_ARGUMENT, &self.job_name),
+            (JOB_RUN_ID_ARGUMENT, &self.run_id),
+        ] {
+            if !self
+                .arguments
+                .keys()
+                .any(|name| name.trim_start_matches('-') == supplied)
+            {
+                line.push(format!("--{supplied}"));
+                line.push(value.clone());
+            }
         }
         for (name, value) in &self.arguments {
             let flagged = if name.starts_with("--") {
@@ -801,6 +833,14 @@ pub async fn perform_owed_job_runs<Eng: ::std::marker::Send + ::std::marker::Syn
     let Some(state) = service_state(engine) else {
         return;
     };
+    // The account's EC2 inventory a run's network interfaces are placed in and given back to
+    // ([`super::vpc_interfaces`]), resolved once per call: the engine is reachable here and not
+    // inside the task a run's script is performed on.
+    // The two shared stores a run's VPC placement is made in — the account's EC2 inventory the
+    // interfaces live in and the directory the run's credential is attributed through — resolved
+    // once per call, because the engine is reachable here and not inside the task a run's script
+    // is performed on ([`super::vpc_interfaces`]).
+    let placement = VpcPlacementStores::of(engine);
     let began = ::std::time::Instant::now();
     let mut handed_off = 0usize;
     for job_name in job_names.iter().take(MAX_JOBS_PER_SCRIPT_CALL) {
@@ -817,6 +857,16 @@ pub async fn perform_owed_job_runs<Eng: ::std::marker::Send + ::std::marker::Syn
                 // it. The RETRY policy is the definition's, so only a job whose definition
                 // is still there owes a further attempt.
                 let definition_held = store.job(region, job_name).is_some();
+                // WHERE this run sits in the account's network, read off the connections the
+                // job names ([`super::vpc_interfaces`]): resolved here, under the same guard
+                // the plan is copied out under, because the placement lives on the CONNECTION
+                // rather than on the job.
+                let placements = store.connection_placements(
+                    store
+                        .job(region, job_name)
+                        .and_then(|job| job.connections.clone())
+                        .as_ref(),
+                );
                 let Some(job) = store.job_runs_mut(region, job_name) else {
                     break;
                 };
@@ -834,7 +884,7 @@ pub async fn perform_owed_job_runs<Eng: ::std::marker::Send + ::std::marker::Syn
                     break;
                 };
                 match JobScriptPlan::of(job, &run_id) {
-                    Some(plan) => plan,
+                    Some(plan) => plan.placed_on(placements),
                     // Nothing can be run without a plan, so the claim goes straight back:
                     // a run left claimed by an execution nobody performs would report the
                     // state it is in while its script runs for ever.
@@ -871,7 +921,17 @@ pub async fn perform_owed_job_runs<Eng: ::std::marker::Send + ::std::marker::Syn
             // ([`crate::state::bundled_sdk_of`]) — so a call of it travels the wire that
             // SDK's client of the called service speaks.
             .map(|access| access.bundling(bundled_sdk_of(&plan.glue_version)));
-            if !hand_off_job_script(&state, ctx.callback(), region, plan, identity, access) {
+            if !hand_off_job_script(
+                &state,
+                ctx.callback(),
+                region,
+                plan,
+                HandedOffExecution {
+                    identity,
+                    access,
+                    placement: placement.clone(),
+                },
+            ) {
                 break;
             }
             handed_off += 1;
@@ -888,7 +948,23 @@ pub async fn perform_owed_job_runs<Eng: ::std::marker::Send + ::std::marker::Syn
         region,
         // The jobs this call handed owed work off for, bounded the same way that work is.
         &job_names[..job_names.len().min(MAX_JOBS_PER_SCRIPT_CALL)],
+        placement.inventory.as_ref(),
     );
+}
+
+/// Everything ONE handed-off execution is given beside the plan it performs: the credential its
+/// own AWS calls are signed with, the seam those calls travel this emulator over, and the shared
+/// stores its VPC placement is made in ([`super::vpc_interfaces`]).
+///
+/// All of it is OWNED and resolved by the call that CLAIMED the execution, where the request's
+/// own context and the engine are, so the task that performs it holds nothing of the request.
+struct HandedOffExecution {
+    /// The session of the job's execution role, which the run is fetched and run as.
+    identity: Option<CallerIdentity>,
+    /// The AWS SDK seam the run's own calls are made over.
+    access: Option<AwsAccess>,
+    /// Where the run's network interfaces are placed and its credential attributed.
+    placement: VpcPlacementStores,
 }
 
 /// Hand ONE claimed execution to a task of this process, and answer whether it was taken on.
@@ -922,8 +998,7 @@ fn hand_off_job_script(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     plan: JobScriptPlan,
-    identity: Option<CallerIdentity>,
-    access: Option<AwsAccess>,
+    handed: HandedOffExecution,
 ) -> bool {
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         release_script_claim(state, region, &plan);
@@ -954,7 +1029,7 @@ fn hand_off_job_script(
             return;
         };
         perform_handed_off_job_script(
-            &performed, &callback, &region, &plan, identity, access, permit,
+            &performed, &callback, &region, &plan, handed, permit,
         )
         .await;
     });
@@ -974,13 +1049,50 @@ async fn perform_handed_off_job_script(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     plan: &JobScriptPlan,
-    identity: Option<CallerIdentity>,
-    access: Option<AwsAccess>,
+    handed: HandedOffExecution,
     permit: ::tokio::sync::OwnedSemaphorePermit,
 ) {
-    let Some(execution) =
-        perform_job_script(callback, region, plan, identity, access, permit).await
-    else {
+    let HandedOffExecution {
+        identity,
+        access,
+        placement,
+    } = handed;
+    // The run is PLACED in its connections' subnets before anything of the job is fetched or
+    // executed: a run backed by a connection that states physical connection requirements holds
+    // an elastic network interface in that subnet, behind that connection's security groups, for
+    // as long as it lives ([`super::vpc_interfaces`]). The interface is written into the
+    // account's own EC2 inventory and is given back once this run has come to REST, which the
+    // clock pump performs.
+    hold_connection_interfaces(state, region, plan, placement.inventory.as_ref());
+    // Every AWS call the run's own code makes is then a call made from INSIDE that VPC, which
+    // is what the service serving one answers `aws:SourceVpc`/`aws:VpcSourceIp` for
+    // ([`super::vpc_interfaces::remember_vpc_attribution`]). It is recorded against the
+    // credential those calls are signed with and given up the moment the execution answers, so
+    // the record never outlives the run it describes.
+    let attributed = identity
+        .as_ref()
+        .map(|identity| identity.access_key_id.clone())
+        .filter(|access_key_id| {
+            remember_vpc_attribution(
+                placement.attribution.as_ref(),
+                access_key_id,
+                &state
+                    .lock()
+                    .network_interfaces_of(&InterfaceHolder::JobRun {
+                        region: region.to_string(),
+                        job_name: plan.job_name.clone(),
+                        run_id: plan.run_id.clone(),
+                    }),
+                SystemTime::now()
+                    .checked_add(job_script_budget(plan.timeout_minutes).wall_clock)
+                    .unwrap_or_else(SystemTime::now),
+            )
+        });
+    let execution = perform_job_script(callback, region, plan, identity, access, permit).await;
+    if let Some(access_key_id) = attributed {
+        forget_vpc_attribution(placement.attribution.as_ref(), &access_key_id);
+    }
+    let Some(execution) = execution else {
         // Nothing ran: the claim goes back, so a later call performs the run rather than
         // anything reporting an outcome no execution produced.
         release_script_claim(state, region, plan);
@@ -1019,7 +1131,48 @@ async fn perform_handed_off_job_script(
         state,
         region,
         ::std::slice::from_ref(&plan.job_name),
+        placement.inventory.as_ref(),
     );
+}
+
+/// Place `plan`'s run on one interface per subnet its connections name, and record them against
+/// the run ([`super::vpc_interfaces`]).
+///
+/// A run whose connections name no subnet asks for nothing and nothing is recorded; interfaces
+/// this store has no room to record are given straight back, so the inventory never holds one
+/// nothing will release. `inventory` is `None` for an engine carrying no EC2 inventory, where
+/// there is nothing to place a run in.
+fn hold_connection_interfaces(
+    state: &::engine::ServiceState<ComAmazonawsGlueAwsglueState>,
+    region: &str,
+    plan: &JobScriptPlan,
+    inventory: Option<&Ec2Inventory>,
+) {
+    if plan.placements.is_empty() {
+        return;
+    }
+    let Some(inventory) = inventory else {
+        return;
+    };
+    let holder = InterfaceHolder::JobRun {
+        region: region.to_string(),
+        job_name: plan.job_name.clone(),
+        run_id: plan.run_id.clone(),
+    };
+    let held = place_connection_interfaces(inventory, region, &holder, &plan.placements);
+    if held.is_empty() {
+        return;
+    }
+    let recorded = state
+        .lock()
+        .hold_network_interfaces(holder, held.clone());
+    if !recorded {
+        let interface_ids: Vec<String> = held
+            .into_iter()
+            .map(|interface| interface.interface_id)
+            .collect();
+        release_network_interfaces(inventory, &interface_ids);
+    }
 }
 
 /// Give the claim on `plan`'s execution back, for an execution nothing performed.

@@ -15,10 +15,12 @@
 //! identifier a route reports it cannot READ is the answer to a value written in a form a public
 //! key is issued none of: a namespace of this service's letter mint a public key does not own —
 //! another kind's namespace letter, at any width, or the public key's own letter over a body of a
-//! width no identifier is issued at. Every other value is carried through to the store, under a
-//! letter no kind
+//! width no identifier is issued at — and to a value this account really HOLDS another kind's
+//! record under, whichever mint that kind's identifiers are drawn from. Every other value is
+//! carried through to the store, under a letter no kind
 //! of this service issues an identifier under at any width and the UUID the kinds keyed outside
-//! that letter mint carry their identifier in included, and the key the account holds
+//! that letter mint carry their identifier in while this account holds no record under it
+//! included, and the key the account holds
 //! none under is the key reported ABSENT. WHICH identifier of a form this kind IS issued in was
 //! ever issued is a property of the STORE.
 //!
@@ -27,12 +29,12 @@
 //! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over ONE value whose
 //! characters never change while the records this account holds of another kind do: the id of a
 //! key group is drawn as a UUID, which claims no namespace of the letter mint a key is issued
-//! from — so the VALUE alone leaves it to the key store. While this
-//! account really holds that group and once the group is deleted, the identical value earns the
-//! very same sentence, the key that is ABSENT: a read of the public key namespace
-//! does not change its answer because a resource of another mint came or went. A value written as
+//! from — so what settles the sentence is the RECORD. While this
+//! account really holds that group the value names it and earns the identifier the route cannot
+//! read; once the group is deleted the identical value earns the key that is ABSENT. A value
+//! written as
 //! another kind of the letter mint issues its identifiers earns the identifier the route cannot
-//! read in both states too, because its own characters settle it just as surely.
+//! read in both states, because its own characters settle it just as surely.
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that could have
 //! been issued as a public key's and names no record can be written: the public key's own
@@ -301,11 +303,13 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
 
 /// RULE, read over values whose characters never change while the records this account holds of
 /// another kind do: WHICH sentence the one not-found code carries is settled by the submitted
-/// VALUE and by the records of the LETTER mint it names, never by whether a record of the OTHER
-/// mint this service keys by a UUID stands. A key group's id is drawn as that UUID, which claims
-/// no namespace of the letter mint, so it is the key reported ABSENT while this account
-/// HOLDS that group and once the group is deleted alike. The identifier AWS PUBLISHES for a
-/// managed cache policy is of that same form and earns that same sentence in both states too;
+/// VALUE and by the record this account really HOLDS under it. A key group's id is drawn as the
+/// UUID this service's other mint keys its records by, which claims no namespace of the letter
+/// mint, so while this account HOLDS that group the value names that group and the route reports
+/// the identifier it cannot read; once the group is deleted the identical value names no record of
+/// any kind and is the key reported ABSENT. The identifier AWS PUBLISHES for a managed cache
+/// policy is of that same form and is a record this account holds none of, so it is the absent key
+/// in both states;
 /// a value written exactly as another kind of this service's letter mint issues its
 /// identifiers is the identifier the route cannot read in both states, its own characters settling
 /// it.
@@ -366,7 +370,7 @@ async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
         (
             "the id of a key group of this account",
             crossed.as_str(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
             NO_SUCH_PUBLIC_KEY,
         ),
         (
@@ -407,8 +411,8 @@ async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
     );
 
     // The identical values, now naming no record of any kind: each earns the sentence its own
-    // characters left it with before, the key group's id among them — the record's coming and going
-    // changed no answer of this route.
+    // characters and the records this account holds leave it with — the key group's id among them,
+    // which names nothing once the group is gone and is the key store's to answer for.
     for (case, id, _, expected) in &rows {
         for (operation, answer) in address(&router, id, &held).await {
             assert_refusal(

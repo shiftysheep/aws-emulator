@@ -9,10 +9,10 @@
 //! reads land here. The two rules these tables pin:
 //!
 //! 1. an engine-version entry's `ValidUpgradeTarget` names the releases that version can be
-//!    upgraded to IN PLACE, which for this engine is its own line's later releases (a minor
-//!    upgrade) and the releases of the line published NEXT (a major upgrade) — a line two
-//!    steps on is reached by taking the step between them first, so it is named by no
-//!    target;
+//!    upgraded to IN PLACE, which for this engine is every release the catalog publishes
+//!    AFTER it — its own line's later releases (a minor upgrade) and the releases of every
+//!    line published after its own (a major upgrade), each target saying whether reaching it
+//!    crosses a line;
 //! 2. the classes an option is offered in are the ones that engine's own control plane
 //!    publishes, each line in its own published sizes — so a class of a published line is
 //!    reported as orderable and a size that line does not publish is reported in no option.
@@ -91,7 +91,7 @@ fn published_lines(releases: &[Release]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_upgrade_target_of_the_graph_engine_steps_one_published_line_at_a_time() {
+async fn an_upgrade_target_of_the_graph_engine_is_a_release_published_after_it() {
     let router = emulator();
     let releases = published_releases(&router).await;
     let lines = published_lines(&releases);
@@ -116,6 +116,25 @@ async fn an_upgrade_target_of_the_graph_engine_steps_one_published_line_at_a_tim
 
         for release in &of_line {
             let case = format!("{ENGINE} {}", release.version);
+            // The chain is every release the catalog publishes after this one: a caller names
+            // the version it wants to run, and the control plane takes it there.
+            let expected: Vec<String> = releases
+                .iter()
+                .skip_while(|published| published.version != release.version)
+                .skip(1)
+                .map(|published| published.version.clone())
+                .collect();
+            let named: Vec<String> = release
+                .targets
+                .iter()
+                .map(|(target, _)| target.clone())
+                .collect();
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected every release published after it {expected:?}, got \
+                 {named:?}"
+            );
+
             for (target, is_major) in &release.targets {
                 let target_line = releases
                     .iter()
@@ -127,13 +146,6 @@ async fn an_upgrade_target_of_the_graph_engine_steps_one_published_line_at_a_tim
                              publishes, got {target:?}"
                         )
                     });
-                let reachable = &target_line == line || Some(&target_line) == next;
-                assert!(
-                    reachable,
-                    "case {case:?}: an upgrade moves within this line or onto the line \
-                     published next ({next:?}), so {target} of line {target_line} must not \
-                     be offered"
-                );
                 let expected_major = (&target_line != line).to_string();
                 assert_eq!(
                     is_major, &expected_major,

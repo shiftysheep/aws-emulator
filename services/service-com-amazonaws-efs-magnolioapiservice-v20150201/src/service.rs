@@ -112,11 +112,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     quoting_submitted_values: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             quoting_submitted_values: Self::quoting_submitted_values(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(engine),
@@ -130,7 +130,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// here keeps the generated table's own refusal wording rather than silently losing its
     /// handler: [`Service::override_operation`] falls back to that table for a key this one
     /// does not hold.
-    fn quoting_submitted_values(engine: Arc<Eng>) -> OperationRoutingTable {
+    fn quoting_submitted_values(engine: Arc<::engine::InMemoryEngine>) -> OperationRoutingTable {
         let mut table = OperationRoutingTable::new();
         quoting_submitted_values!(
             table,

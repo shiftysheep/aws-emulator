@@ -403,7 +403,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             architecture_for, availability_zones_in_region,
             iam_instance_profile_association_payload_bytes, invalid_ami_id_malformed_expecting_ami,
             issued_image_id_is_well_formed,
-            maximum_instance_count_below_minimum, private_dns_name,
+            hostname_type_in_force,
+            maximum_instance_count_below_minimum, private_dns_name_of_hostname_type,
             request_region, require_service_state, resolve_iam_instance_profile,
             resolved_image_alias,
             ssm_image_alias_parameter, validate_kernel_or_ramdisk_id,
@@ -2185,6 +2186,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let subnet_cidr_block = store
             .launch_subnet(input.subnet_id.as_deref(), &availability_zone)
             .and_then(|subnet| subnet.cidr_block.clone());
+        // WHICH private DNS name each instance of this launch answers to: the hostname type in
+        // force for it, which is the one this launch asked for and otherwise the on-launch type
+        // of the subnet it runs in, through the one reading of that precedence
+        // ([`crate::state::hostname_type_in_force`]) — the same one the instance report answers
+        // `PrivateDnsNameOptions.HostnameType` from, so the name an instance is given and the
+        // options reported for it name the same type.
+        let subnet_hostname_type = store
+            .launch_subnet(input.subnet_id.as_deref(), &availability_zone)
+            .and_then(|subnet| subnet.private_dns_name_options_on_launch.as_ref())
+            .and_then(|options| options.hostname_type.clone());
+        let launch_hostname_type = hostname_type_in_force(
+            detail.private_dns_hostname_type,
+            subnet_hostname_type.as_deref(),
+        )
+        .to_string();
         // The interfaces of each instance the launch mints, with their addresses taken — for
         // a launch that named its interfaces. The primary interface of each set carries that
         // instance's own primary private address, so the two lists below are one resolution
@@ -2355,7 +2371,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 key_name: input.key_name.clone(),
                 subnet_id: input.subnet_id.clone(),
                 security_groups: security_groups.clone(),
-                private_dns_name: private_dns_name(&private_ip, &region),
+                private_dns_name: private_dns_name_of_hostname_type(
+                    &launch_hostname_type,
+                    &instance_id,
+                    &private_ip,
+                    &region,
+                ),
                 private_ip,
                 // A public address comes from an Elastic IP, or from the Amazon pool when the
                 // launch asked its primary interface for one — assigned with that interface,

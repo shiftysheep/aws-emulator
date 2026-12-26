@@ -178,37 +178,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the id together are the whole address this delete resolves.
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        if let Some(entry) = store.session_mut(&region, &input.id) {
-            // The only write made before the delete is judged is the one the clock had
-            // already made due: a session whose provisioning was due to finish has finished
-            // it whether or not anybody called, and that is the status this delete is
-            // allowed or refused on.
-            entry.settle_if_due(now);
-            let status = entry.status.clone();
+        let inventory = crate::state::ec2_inventory(&*self.engine);
+        let removed = {
+            let mut store = state.lock();
+            if let Some(entry) = store.session_mut(&region, &input.id) {
+                // The only write made before the delete is judged is the one the clock had
+                // already made due: a session whose provisioning was due to finish has finished
+                // it whether or not anybody called, and that is the status this delete is
+                // allowed or refused on.
+                entry.settle_if_due(now);
+                let status = entry.status.clone();
 
-            // A session the service is itself still moving between statuses has no settled
-            // environment to tear down, so the delete is refused and the record left as it
-            // is.
-            if crate::state::session_status_is_transitional(&status) {
-                return Err(DeleteSessionErrorModeled::IllegalSessionStateException(
-                    IllegalSessionStateException {
-                        message: Some(crate::state::messages::session_in_illegal_state(&status)),
-                    },
-                )
-                .into());
+                // A session the service is itself still moving between statuses has no settled
+                // environment to tear down, so the delete is refused and the record left as it
+                // is.
+                if crate::state::session_status_is_transitional(&status) {
+                    return Err(DeleteSessionErrorModeled::IllegalSessionStateException(
+                        IllegalSessionStateException {
+                            message: Some(crate::state::messages::session_in_illegal_state(
+                                &status,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+
+                // The whole record goes, statements and all, so the id is a miss for every later
+                // read and free for another create.
+                store.remove_session(&region, &input.id);
+                // The record is gone, so the network interfaces it held in its connections'
+                // subnets place nothing any more: they go back to the account's EC2 inventory
+                // here ([`crate::state::vpc_interfaces`]).
+                store.release_ended_network_interfaces(inventory.as_ref());
+                ::tracing::info!(
+                    operation = "DeleteSession",
+                    region = %region,
+                    session = %input.id,
+                    status = %status,
+                    "deleted a Glue interactive session"
+                );
+                true
+            } else {
+                false
             }
-
-            // The whole record goes, statements and all, so the id is a miss for every later
-            // read and free for another create.
-            store.remove_session(&region, &input.id);
-            ::tracing::info!(
-                operation = "DeleteSession",
-                region = %region,
-                session = %input.id,
-                status = %status,
-                "deleted a Glue interactive session"
-            );
+        };
+        if removed {
+            crate::state::drive_clock(ctx.callback(), &state, inventory.as_ref());
         }
 
         // "Returns the ID of the deleted session": the id the delete was addressed by, which

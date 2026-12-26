@@ -497,7 +497,7 @@ async fn a_version_the_image_does_not_hold_is_not_found() {
     // pattern `^[^\s]+$` (`smithy_query(query="operation",
     // operation="GetMicrovmImageVersion")`) and a version is NAMED `major.minor`, so each
     // row is a label this read addresses and the lookup must answer for; a label in no such
-    // form is this read's own bad request instead, which `version_label_form` owns.
+    // form is an address as well, answered the same way, which `version_label_form` owns.
     let rows: Vec<(&str, &str)> = vec![
         ("a generation never built", "2.0"),
         ("the held generation written another way", "1.00"),

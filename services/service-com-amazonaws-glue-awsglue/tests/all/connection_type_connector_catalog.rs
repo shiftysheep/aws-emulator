@@ -232,6 +232,10 @@ async fn an_oauth2_connector_publishes_its_own_providers_endpoints() {
                 panic!("case {case:?}: {key} must publish a default address, got {descriptor}")
             });
             assert!(
+                default_value.starts_with("https://"),
+                "case {case:?}: the published {key} is reached over HTTPS, got {descriptor}"
+            );
+            assert!(
                 values.iter().any(|value| value == default_value),
                 "case {case:?}: the default {key} must be one of the published addresses, got \
                  {descriptor}"
@@ -247,8 +251,8 @@ async fn an_oauth2_connector_publishes_its_own_providers_endpoints() {
     let salesforce = describe(&router, "SALESFORCE").await;
     let hubspot = describe(&router, "HUBSPOT").await;
     assert_ne!(
-        admitted(&salesforce["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]),
-        admitted(&hubspot["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]),
+        salesforce["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]["DefaultValue"],
+        hubspot["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]["DefaultValue"],
         "case two OAuth2 connectors: each is authorized through its own provider, got \
          {salesforce} and {hubspot}"
     );
@@ -721,8 +725,8 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let secret = &read["AuthenticationConfiguration"]["SecretArn"];
     assert_eq!(
         secret.get("DisplayName").and_then(Value::as_str),
-        Some("AWS Secret Manager ARN"),
-        "case the stored secret: the label names what the value is, got {secret}"
+        Some("AWS Secret"),
+        "case the stored secret: the label names what the caller picks, got {secret}"
     );
     assert_eq!(
         secret.get("Order").and_then(Value::as_i64),
@@ -753,11 +757,12 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     );
 }
 
-/// A read of a CATALOGUED connector publishes no resource-retrieval flag: the catalog publishes
-/// that capability for a connector a REST configuration drives — a type an account registered,
-/// or one published as a REST integration — and for none of the connectors it catalogues
-/// itself, so a read of one reports no flag rather than one under a value of this emulator's
-/// own.
+/// A read of a CATALOGUED connector publishes no resource-retrieval flag: a READ of one type
+/// reports that capability for a connector a REST configuration drives — a type an account
+/// registered, or one published as a REST integration — and for none of the connectors the
+/// catalog catalogues itself, so a read of one reports no flag rather than one under a value of
+/// this emulator's own. (A LISTING's brief publishes the catalog's record of it for every type,
+/// which `connection_type_publication_addresses.rs` pins.)
 ///
 /// The rows span the families a catalogued connector is reached by: a SaaS source read with a
 /// vendor token, two engines reached over JDBC, an Amazon Web Services service and a source the
@@ -771,8 +776,8 @@ async fn a_catalogued_connector_publishes_no_resource_retrieval_flag() {
         assert_eq!(
             read["Capabilities"].get("SupportsResourceRetrieval"),
             None,
-            "case {connection_type}: the catalog publishes no resource-retrieval flag for a \
-             connector of its own, got {}",
+            "case {connection_type}: a read of a connector the catalog catalogues itself \
+             publishes no resource-retrieval flag, got {}",
             read["Capabilities"]
         );
     }

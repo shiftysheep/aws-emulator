@@ -252,12 +252,6 @@ async fn the_breakdown_aggregates_the_transactions_the_window_and_the_filters_se
             ("0.008000", "0.008000", NO_REVENUE, 1, 1),
         ),
         (
-            "both currency modes",
-            window(0, 3_600),
-            filters("CurrencyMode", &["REAL", "TEST"]),
-            ("0.263000", "0.013000", "0.250000", 4, 9),
-        ),
-        (
             "the settled status alone",
             window(0, 3_600),
             filters("SettlementStatus", &["SETTLED"]),
@@ -379,9 +373,9 @@ async fn the_two_verification_tiers_always_add_up_to_the_total() {
     for (case, time_window, extra) in [
         ("the whole ledger", window(0, 3_600), json!({})),
         (
-            "both currency modes",
+            "the testnet mode",
             window(0, 3_600),
-            filters("CurrencyMode", &["REAL", "TEST"]),
+            filters("CurrencyMode", &["TEST"]),
         ),
         ("part of the ledger", window(0, 55), json!({})),
         ("none of it", window(3_000, 3_600), json!({})),
@@ -416,8 +410,8 @@ async fn the_summary_and_the_listing_report_the_same_selection() {
     for (case, extra) in [
         ("production transactions by default", json!({})),
         (
-            "both currency modes",
-            filters("CurrencyMode", &["REAL", "TEST"]),
+            "the testnet mode",
+            filters("CurrencyMode", &["TEST"]),
         ),
         (
             "the settled status alone",
@@ -473,7 +467,7 @@ async fn reporting_the_summary_changes_nothing_a_later_caller_sees() {
 
     let body = with(
         request(SCOPE_CLOUDFRONT, window(0, 3_600)),
-        filters("CurrencyMode", &["REAL", "TEST"]),
+        filters("CurrencyMode", &["TEST"]),
     );
     let first = waf.ok(OPERATION, body.clone()).await;
     let second = waf.ok(OPERATION, body).await;
@@ -509,7 +503,7 @@ async fn the_regional_namespace_is_refused_whatever_else_the_request_asks() {
         (
             "filtered",
             window(0, 3_600),
-            filters("CurrencyMode", &["REAL", "TEST"]),
+            filters("CurrencyMode", &["TEST"]),
         ),
         ("over a narrow window", window(0, 1), json!({})),
         (

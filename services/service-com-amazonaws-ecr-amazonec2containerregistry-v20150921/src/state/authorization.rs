@@ -173,6 +173,11 @@ pub struct Caller {
     /// Set when the principal has a policy attached whose document the IAM store does not
     /// hold — an entry of AWS's own catalog (see the module docs).
     pub unreadable_attachment: bool,
+    /// The IAM ENTITY whose identity-based documents are in force on this principal: the
+    /// ROLE behind an assumed-role session, and the principal itself otherwise. It is what a
+    /// resource-based policy naming a role grants a session of it by, and what a list keyed
+    /// by principal (`RegisterPullTimeUpdateExclusion`) names the caller as.
+    pub entity_arn: Option<String>,
 }
 
 impl Caller {
@@ -401,6 +406,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
                 documents: Vec::new(),
                 account_credential: false,
                 unreadable_attachment: false,
+                entity_arn: None,
             }
         }
     };
@@ -411,6 +417,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
         arn: identity.arn,
         documents: Vec::new(),
         unreadable_attachment: false,
+        entity_arn: None,
     };
     let Some(iam) = iam_store::service_state(engine) else {
         return caller;
@@ -453,6 +460,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
             caller.documents = policies.documents;
         }
     }
+    caller.entity_arn = entity_arn;
     // The account the principal belongs to, in the spellings a resource-based policy may
     // name it by — the shared reading of them, so this service matches a `Principal`
     // element the way every other one does.

@@ -638,6 +638,12 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             // Except on a member whose requirements Amazon EMR applies to no value at all,
             // which this expression is one of ([`unenforced_constraints`]).
             .filter(|violation| !unenforced_constraints::is_unenforced(operation, violation))
+            // And except on a member whose SURFACE reads the whole shape of the ids it
+            // resolves itself: that reading is the one this service states the refusal from,
+            // and stating the expression's envelope here would answer the same class of value
+            // in the counted envelope instead, before the surface ever read it
+            // ([`identifier_class::read_by_the_surface_that_resolves_it`]).
+            .filter(|violation| !identifier_class::read_by_the_surface_that_resolves_it(violation))
             .collect();
             if !outside_a_declared_pattern.is_empty() {
                 let answered = self
@@ -1277,11 +1283,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     refusal_scope: OperationScopedRefusal<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             refusal_scope: OperationScopedRefusal { engine },

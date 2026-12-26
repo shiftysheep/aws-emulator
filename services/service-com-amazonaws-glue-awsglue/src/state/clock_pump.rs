@@ -29,8 +29,10 @@
 //! the door that performs a script records what it came to.
 //!
 //! Each wake-up settles every family this store owes transitions to — the firings a schedule
-//! owes first, then the runs and crawls — and then drains both
-//! event queues ([`publish_pending_job_run_events`], [`publish_pending_crawler_events`]), with
+//! owes first, then the runs, the crawls and the sessions — and then drains both
+//! event queues ([`publish_pending_job_run_events`], [`publish_pending_crawler_events`]), and
+//! gives back the network interfaces the runs and sessions that have ENDED held
+//! ([`ComAmazonawsGlueAwsglueState::release_ended_network_interfaces`]), with
 //! NO store guard held across either publication: EventBridge is reached through the
 //! framework's in-process callback, and a target the event sets off may call back into this
 //! service, so holding the store across it would deadlock the very call the event set off.
@@ -112,6 +114,7 @@ impl ComAmazonawsGlueAwsglueState {
             self.next_job_run_due_at(),
             self.next_crawl_due_at(),
             self.next_scheduled_trigger_firing_due_at(),
+            self.next_session_due_at(),
         ]
         .into_iter()
         .flatten()
@@ -198,11 +201,16 @@ pub struct ClockPumpLife;
 /// Start this store's clock pump, unless one is already running.
 ///
 /// Called by the doors that leave the store owing a transition — a job run's start or stop, a
-/// crawl's start — with no store guard held. It returns at once: the waiting, the settling and
-/// the publication are the spawned task's, so no request waits on the clock.
+/// crawl's start, a session's create or stop — with no store guard held. It returns at once: the
+/// waiting, the settling and the publication are the spawned task's, so no request waits on the
+/// clock.
+///
+/// `inventory` is the account's EC2 inventory a run or session that has ENDED gives its network
+/// interfaces back to ([`super::vpc_interfaces`]), and `None` for an engine carrying none.
 pub fn drive_clock(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     state: &::engine::ServiceState<ComAmazonawsGlueAwsglueState>,
+    inventory: Option<&Ec2Inventory>,
 ) {
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
@@ -211,6 +219,7 @@ pub fn drive_clock(
         return;
     };
     let callback = callback.clone();
+    let inventory = inventory.cloned();
     let pumped = ::engine::ServiceState::clone(state);
     let state = ::engine::ServiceState::clone(state);
     let handle = runtime.spawn(async move {
@@ -243,6 +252,11 @@ pub fn drive_clock(
                 store.settle_every_due_scheduled_trigger_firing(settled_at);
                 store.settle_due_job_runs(settled_at);
                 store.settle_due_crawls(settled_at);
+                store.settle_due_sessions(settled_at);
+                // A run or session that has now ENDED holds its connection's network interface
+                // no longer, so the interface goes back to the account's EC2 inventory in the
+                // same pass that observed the end ([`super::vpc_interfaces`]).
+                store.release_ended_network_interfaces(inventory.as_ref());
             }
             publish_pending_job_run_events(&callback, &state).await;
             publish_pending_crawler_events(&callback, &state).await;

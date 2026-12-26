@@ -54,8 +54,8 @@
 //! ## What one job leaves behind
 //!
 //! The `OutputConfiguration` names a PLACE, so a job's results are objects of that place,
-//! under a folder named by the job's own identifier: its [`STANDARD_OUTPUT_OBJECT`], its
-//! [`CUSTOM_OUTPUT_OBJECT`] where blueprints were in play, and the
+//! under a folder named by the job's own identifier: its [`STANDARD_OUTPUT_OBJECT`], the
+//! per-segment [`custom_output_object`] where blueprints were in play, and the
 //! [`JOB_METADATA_OBJECT`] that names them — which is the location `GetDocumentInsights`
 //! reports, so a caller holding only the `JobArn` fetches an object that is really there.
 //!
@@ -333,9 +333,29 @@ pub const STANDARD_OUTPUT_OBJECT: &str = "standard_output/0/result.json";
 /// `AdditionalFileFormat` asks for it.
 pub const STANDARD_TEXT_OBJECT: &str = "standard_output/0/result.txt";
 
-/// The name of the object carrying the CUSTOM extraction of the job's one segment: the
-/// fields the blueprints in play asked for.
-pub const CUSTOM_OUTPUT_OBJECT: &str = "custom_output/0/result.json";
+/// The path element that names a segment's CUSTOM extraction, between the segment's own
+/// index and the index of the blueprint that extracted it.
+pub const CUSTOM_OUTPUT_ELEMENT: &str = "custom";
+
+/// The index of the one segment a job's asset is read as.
+///
+/// Splitting a multi-document packet into several segments is a capability this emulator
+/// does not have ([`unapplied_configurations`]), so an asset is the one segment `0` — and
+/// the segment is still addressed BY its index, so a caller that parses the index out of a
+/// key reads the segment the object belongs to.
+pub const ONLY_SEGMENT_INDEX: usize = 0;
+
+/// The name of the object carrying the CUSTOM extraction of one segment — the fields the
+/// blueprint that extracted it asked for — under the folder the job's identifier names.
+///
+/// A job's custom results are addressed per SEGMENT first and then per BLUEPRINT:
+/// `<segment>/custom/<blueprint>/result.json`. Every segment of an asset therefore has its
+/// own key, so a multi-segment job never maps two segments onto one object, and a caller
+/// that constructs or parses the key reaches the result of the segment it meant.
+#[must_use]
+pub fn custom_output_object(segment_index: usize, blueprint_index: usize) -> String {
+    format!("{segment_index}/{CUSTOM_OUTPUT_ELEMENT}/{blueprint_index}/result.json")
+}
 
 /// The `job_status` a job's own metadata document records.
 ///
@@ -534,21 +554,27 @@ pub async fn run_job(
     // standard extraction the project's configuration asked for, the custom extraction the
     // blueprints asked for, and the additional plain-text rendering when one was asked for.
     let custom = custom_output_document(&identity, &content, plan);
-    let mut written: Vec<(&'static str, Vec<u8>)> = vec![(
-        STANDARD_OUTPUT_OBJECT,
+    let mut written: Vec<(String, Vec<u8>)> = vec![(
+        STANDARD_OUTPUT_OBJECT.to_string(),
         ::serde_json::to_vec_pretty(&standard_output_document(&identity, &content, plan))
             .unwrap_or_default(),
     )];
-    if let Some(custom) = &custom {
+    // The custom extraction is written at the key the metadata below names it by: the one
+    // template, so the path a caller follows out of the metadata is the path the object was
+    // stored at.
+    if let Some((blueprint_index, document)) = &custom {
         written.push((
-            CUSTOM_OUTPUT_OBJECT,
-            ::serde_json::to_vec_pretty(custom).unwrap_or_default(),
+            custom_output_object(ONLY_SEGMENT_INDEX, *blueprint_index),
+            ::serde_json::to_vec_pretty(document).unwrap_or_default(),
         ));
     }
     // `AdditionalFileFormat` "[c]ontrols whether an additional file format is produced
     // alongside the primary output": the additional file is the document's text, as text.
     if plan.extraction.output_format.additional_file_format.state == STATE_ENABLED {
-        written.push((STANDARD_TEXT_OBJECT, plain_text(&content).into_bytes()));
+        written.push((
+            STANDARD_TEXT_OBJECT.to_string(),
+            plain_text(&content).into_bytes(),
+        ));
     }
     // The extraction this emulator CAN derive is written either way; what part of the
     // project it could not carry out is reported as the job's own reason.
@@ -563,17 +589,18 @@ pub async fn run_job(
     // The metadata is written LAST: it is the record that the outputs it points at are all
     // there, and it names where each of them was written.
     written.push((
-        JOB_METADATA_OBJECT,
+        JOB_METADATA_OBJECT.to_string(),
         ::serde_json::to_vec_pretty(&job_metadata_document(
             job_id,
             input,
             output,
-            custom.is_some(),
+            custom.as_ref().map(|(blueprint_index, _)| *blueprint_index),
         ))
         .unwrap_or_default(),
     ));
     for (object, body) in written {
-        if let Err(reason) = put_object(ctx, output, &output_key(output, job_id, object), body).await
+        if let Err(reason) =
+            put_object(ctx, output, &output_key(output, job_id, &object), body).await
         {
             ::tracing::warn!(
                 object = object,
@@ -665,16 +692,21 @@ async fn put_object(
 /// `output_metadata` carries one entry per ASSET the job analyzed — a submit names one
 /// input object, so one asset, reported with the location that object was READ from
 /// (`asset_input_path`) — and each asset's `segment_metadata` one entry per segment of it,
-/// which is the one segment `0` here (see [`STANDARD_OUTPUT_OBJECT`]). Each segment names
-/// where its standard extraction was written and whether a blueprint extracted it
-/// (`custom_status`), naming the custom extraction's own location where one did, so every
-/// path in this document is an object that really exists.
+/// which is the one segment [`ONLY_SEGMENT_INDEX`] here. Each segment names where its
+/// standard extraction was written and whether a blueprint extracted it (`custom_status`),
+/// naming the custom extraction's own location where one did, so every path in this
+/// document is an object that really exists.
+///
+/// `custom_blueprint` is the index, among the blueprints the job runs under, of the one
+/// that extracted the segment — nothing, where none did. It is what the segment's own
+/// result key is addressed by ([`custom_output_object`]), so the path named here is the
+/// path the object was written at.
 #[must_use]
 pub fn job_metadata_document(
     job_id: &str,
     input: &S3Location,
     output: &S3Location,
-    has_custom_output: bool,
+    custom_blueprint: Option<usize>,
 ) -> Value {
     let mut segment = ::serde_json::Map::new();
     segment.insert(
@@ -685,10 +717,14 @@ pub fn job_metadata_document(
     // only where one did, because only then is there a custom output object to point at.
     // Whether a blueprint that extracted NO field of its schema should report no match
     // instead is the blueprint-inference path's own question, not this index's.
-    if has_custom_output {
+    if let Some(blueprint_index) = custom_blueprint {
         segment.insert(
             "custom_path".to_string(),
-            json!(output_s3_uri(output, job_id, CUSTOM_OUTPUT_OBJECT)),
+            json!(output_s3_uri(
+                output,
+                job_id,
+                &custom_output_object(ONLY_SEGMENT_INDEX, blueprint_index)
+            )),
         );
         segment.insert("custom_status".to_string(), json!(CUSTOM_STATUS_MATCH));
     } else {
@@ -733,6 +769,10 @@ pub fn standard_output_document(key: &str, content: &DocumentContent, plan: &Job
 /// blueprint describes, and the fields its schema asked for with the values the document
 /// carries for them.
 ///
+/// The index the match carries is its blueprint's own position among the blueprints the job
+/// runs under, which is what the result object is addressed by
+/// ([`custom_output_object`]).
+///
 /// `None` for a job that ran under no blueprint: nothing asked for a custom extraction, so
 /// there is none to write and the job's metadata names none.
 ///
@@ -745,16 +785,19 @@ pub fn custom_output_document(
     key: &str,
     content: &DocumentContent,
     plan: &JobPlan,
-) -> Option<Value> {
+) -> Option<(usize, Value)> {
     let extractions = custom_extractions(key, content, &plan.blueprints);
-    let matched = extractions.into_iter().reduce(|best, candidate| {
-        if candidate.confidence > best.confidence {
-            candidate
-        } else {
-            best
-        }
-    })?;
-    Some(matched.document(content.page_count()))
+    let (index, matched) = extractions
+        .into_iter()
+        .enumerate()
+        .reduce(|best, candidate| {
+            if candidate.1.confidence > best.1.confidence {
+                candidate
+            } else {
+                best
+            }
+        })?;
+    Some((index, matched.document(content.page_count())))
 }
 
 /// The granularity levels a job extracts at.

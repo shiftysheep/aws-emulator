@@ -832,6 +832,57 @@ pub fn object_dependents_block_delete(
     })
 }
 
+/// How AWS names the SUBJECT of a refusal about one of the resources this service permits a
+/// single association of: the kind as the prose spells it at the head of a sentence, with
+/// the product name `Connect` capitalised the way the model's own documentation writes it
+/// ("transit gateway Connect peer", `smithy_query query="doc"
+/// shape="AssociateTransitGatewayConnectPeer"`).
+///
+/// [`CUSTOMER_GATEWAY_SUBJECT`] is RECORDED: a second associate of one customer gateway
+/// answers this spelling exactly. The two below it are EXTRAPOLATED from the model's own
+/// prose for their kinds, no recording of either refusal being held, so a later recording of
+/// one of them corrects that constant alone. The subject travels as a constant rather than
+/// being derived from the ARN resource type for the same reason: a kind whose prose AWS
+/// capitalises its own way cannot be spelled by a rule over the type.
+pub const CUSTOMER_GATEWAY_SUBJECT: &str = "Customer gateway";
+/// See [`CUSTOMER_GATEWAY_SUBJECT`]: extrapolated from the model's prose, not recorded.
+pub const TRANSIT_GATEWAY_CONNECT_PEER_SUBJECT: &str = "Transit gateway Connect peer";
+/// See [`CUSTOMER_GATEWAY_SUBJECT`]: extrapolated from the model's prose, not recorded.
+pub const CONNECT_PEER_SUBJECT: &str = "Connect peer";
+
+/// The modelled `ValidationException` (HTTP 400) an associate answers when the resource it
+/// names ALREADY holds an association and this service permits it only one.
+///
+/// "You cannot associate a customer gateway with more than one device and link."
+/// (`smithy_query query="doc" shape="AssociateCustomerGateway"`, and the same sentence on
+/// `AssociateTransitGatewayConnectPeer`; one Connect peer likewise reaches its appliance
+/// over one device): a request that would move an already-associated resource to another
+/// device or link is refused. The refusal is a failure of the REQUEST against stored state
+/// rather than of one member's value — every member satisfies its own constraints — so it
+/// carries [`VALIDATION_REASON_OTHER`] and no `Fields` entry, the envelope every
+/// request-against-state refusal of this service carries ([`dependents_block_delete`]).
+///
+/// It is NOT the 409 concurrent-state conflict: the refusal stands until the caller
+/// disassociates the resource, so no retry can clear it, and a client branching on the
+/// modelled `ValidationException` (or on HTTP 400 plus `Reason`) is what makes it
+/// disassociate first. Recorded behaviour confirms it for the customer gateway: a second
+/// associate of one that is already tied answers HTTP 400 `ValidationException` with
+/// `Reason` `Other`.
+///
+/// `subject` is how AWS names the kind ([`CUSTOMER_GATEWAY_SUBJECT`]) and `id` the
+/// identifier the request carried for it. The device and link the stored association
+/// already holds stay OUT of the prose: the sentence names only the resource the caller
+/// asked about, and which object of the global network holds it is not this refusal's
+/// subject.
+pub fn already_associated(subject: &str, id: &str) -> ValidationException {
+    ValidationException {
+        message: format!("{subject} {id} has already been associated."),
+        reason: Some(VALIDATION_REASON_OTHER.to_string()),
+        fields: None,
+        reason_code: None,
+    }
+}
+
 /// Every value a `ResourceType` member of this service's network-resource operations
 /// accepts, in lexicographic order so a paginated listing of them is stable.
 ///

@@ -230,9 +230,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS
         .efa(1),
     PublishedInstanceTypeFacts::of("m9g.metal-48xl")
         .ebs(72_000, 288_000, 72_000, 288_000)
-        // The attachment pool of a whole host of this generation, shared between the instance's
-        // EBS volumes and its interfaces.
-        .shared_ebs_attachments(79)
+        // The volumes a whole host of this generation holds attached, which are attached to EBS
+        // hardware of the type's own rather than out of a pool shared with its interfaces.
+        .dedicated_ebs_attachments(79)
         .network_bandwidth(
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,

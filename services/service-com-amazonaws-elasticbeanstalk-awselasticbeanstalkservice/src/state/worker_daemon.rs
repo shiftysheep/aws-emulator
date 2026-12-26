@@ -49,9 +49,10 @@
 //! one whose daemon is polling all the same, rather than one left in `Launching`
 //! until some caller happens to look.
 //!
-//! At most one pass of a store runs at a time ([`claim_pass`]), and a pass is
-//! bounded in what it takes on ([`MAX_ENVIRONMENTS_PER_PASS`],
-//! [`MAX_TASKS_PER_PASS`]).
+//! At most one delivery of one ENVIRONMENT runs at a time ([`claim_delivery`]) —
+//! an environment runs one daemon — while the deliveries of two environments run
+//! beside each other, as two environments' instances do; and a pass is bounded in
+//! what it takes on ([`MAX_ENVIRONMENTS_PER_PASS`], [`MAX_TASKS_PER_PASS`]).
 
 use super::*;
 
@@ -232,14 +233,17 @@ pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
         // the store's absence with its own modelled server fault.
         return;
     };
-    // At most one pass of a store at a time: a pass READS a queue, and that read
-    // asks this service for what it owes again ([the module docs](self)).
-    let Some(_pass) = claim_pass(engine) else {
-        return;
-    };
     state.lock().materialize_due_transitions();
     let daemons = state.lock().worker_daemons(MAX_ENVIRONMENTS_PER_PASS);
     for daemon in daemons {
+        // ONE delivery in flight per ENVIRONMENT: an environment runs one daemon,
+        // and that daemon is the environment's own — so a pass that finds this
+        // environment's daemon still handing a task over leaves it to finish and
+        // goes on to the next environment, rather than reading its queue twice or
+        // waiting for it.
+        let Some(claim) = claim_delivery(engine, &daemon.environment_id) else {
+            continue;
+        };
         let application = state.lock().deployed_application(&daemon.environment_id);
         let Some(application) = application else {
             // The environment runs no application this emulator can start, so
@@ -259,8 +263,42 @@ pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
             &daemon.region,
             &daemon.environment_id,
         ));
-        deliver_one_queue(callback, &daemon, &application).await;
+        deliver_beside_the_pass(callback, daemon, application, claim).await;
     }
+}
+
+/// Hand ONE environment's tasks over, on a task of its OWN.
+///
+/// A worker environment's daemon runs on THAT environment's instances, so the
+/// deliveries of one environment are not work another environment's daemon waits
+/// for: handing a task over runs the deployed application, which may take as long
+/// as that application takes, and an environment whose application is slow to
+/// answer — or does not answer at all — must not keep every other environment's
+/// queue from being read. So each environment's delivery is spawned beside the
+/// pass and the pass goes straight on to the next environment; the environment's
+/// own claim is held until its delivery is over, which is what keeps one daemon
+/// per environment.
+///
+/// With no async runtime to spawn onto there is no task, and the delivery is made
+/// by the caller in turn.
+async fn deliver_beside_the_pass(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    daemon: WorkerDaemon,
+    application: DeployedApplication,
+    claim: DeliveryClaim,
+) {
+    if ::tokio::runtime::Handle::try_current().is_ok() {
+        let callback = callback.clone();
+        ::tokio::spawn(async move {
+            // Given up when this delivery is over, however it ends, so the next
+            // pass finds this environment's daemon free again.
+            let _claim = claim;
+            deliver_one_queue(&callback, &daemon, &application).await;
+        });
+        return;
+    }
+    let _claim = claim;
+    deliver_one_queue(callback, &daemon, &application).await;
 }
 
 /// Take what one environment's work queue holds and hand each task to its
@@ -402,39 +440,58 @@ fn received_at(millis: i64) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a pass of this store's daemons is already running, and the claim on it
-/// while it is not.
+/// Which of this store's daemons are handing a task over right now, and whether
+/// the task that polls the store has been claimed.
 #[derive(Debug, Default)]
 pub struct WorkerDaemonPasses {
-    /// Whether a pass is in flight.
-    running: bool,
+    /// The environments whose daemon has a delivery in flight: ONE per
+    /// environment, since an environment runs one daemon on its own instances
+    /// ([`claim_delivery`]).
+    delivering: ::std::collections::BTreeSet<String>,
     /// Whether the TASK that polls this store's queues has been claimed
     /// ([`drive_worker_daemons`]), so one store is polled by one task however
     /// many calls it serves.
     polled: bool,
 }
 
-/// The claim one pass holds, which is given up when that pass is over.
-struct PassClaim(::engine::ServiceState<WorkerDaemonPasses>);
+/// The claim ONE environment's daemon holds while it is handing a task over, given
+/// up when that delivery is over however it ends.
+struct DeliveryClaim {
+    held: ::engine::ServiceState<WorkerDaemonPasses>,
+    environment_id: String,
+}
 
-impl Drop for PassClaim {
+impl Drop for DeliveryClaim {
     fn drop(&mut self) {
-        self.0.lock().running = false;
+        self.held.lock().delivering.remove(&self.environment_id);
     }
 }
 
-/// Claim the one pass of this store's daemons, or `None` when one is already
-/// running.
-fn claim_pass<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<PassClaim> {
+/// Claim the delivery of the environment `environment_id`, or `None` when that
+/// environment's daemon already has one in flight.
+fn claim_delivery<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    environment_id: &str,
+) -> Option<DeliveryClaim> {
     let held = passes(engine)?;
-    {
-        let mut passes = held.lock();
-        if passes.running {
-            return None;
-        }
-        passes.running = true;
+    if !held.lock().delivering.insert(environment_id.to_string()) {
+        return None;
     }
-    Some(PassClaim(held))
+    Some(DeliveryClaim {
+        held,
+        environment_id: environment_id.to_string(),
+    })
+}
+
+/// The claim the POLLING task holds, given up when that task ends however it ends
+/// — so the next answered call of this service starts the polling again rather
+/// than leaving a store nothing polls.
+struct PollClaim(::engine::ServiceState<WorkerDaemonPasses>);
+
+impl Drop for PollClaim {
+    fn drop(&mut self) {
+        self.0.lock().polled = false;
+    }
 }
 
 /// This store's record of the passes its daemons are making, in the SAME shared
@@ -455,6 +512,11 @@ fn passes<Eng: Send + Sync + 'static>(
 /// claimed ONCE per store: a second call finds the claim taken and starts no
 /// second poller. It returns at once — no call waits for a pass.
 ///
+/// The claim is the TASK's, held until the task ends ([`PollClaim`]): a store
+/// whose poller has stood down — because the engine it polls is gone, or because
+/// the task ended some other way — is polled again from the next answered call, so
+/// no environment is left with a daemon that never looks at its queue again.
+///
 /// With no async runtime to spawn onto there is no task, and the same pass can be
 /// awaited directly instead ([`deliver_worker_tasks`]).
 pub fn drive_worker_daemons<Eng: Send + Sync + 'static>(
@@ -471,14 +533,16 @@ pub fn drive_worker_daemons<Eng: Send + Sync + 'static>(
         }
         passes.polled = true;
     }
-    let engine = Arc::downgrade(engine);
-    let callback = callback.clone();
+    let claim = PollClaim(held);
     if ::tokio::runtime::Handle::try_current().is_err() {
-        // Nothing to spawn onto: the passes are the calls' own.
-        held.lock().polled = false;
+        // Nothing to spawn onto: the passes are the calls' own, and the claim is
+        // given up here so a later call on a runtime starts the task.
         return;
     }
+    let engine = Arc::downgrade(engine);
+    let callback = callback.clone();
     ::tokio::spawn(async move {
+        let _claim = claim;
         // The engine is held WEAKLY, so the task stands down with the store it
         // polls rather than keeping it alive for the life of the process: an
         // engine that is gone has no environment to serve a daemon for.
@@ -493,6 +557,47 @@ pub fn drive_worker_daemons<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a delivery is claimed PER ENVIRONMENT — one environment runs one
+    /// daemon, so that environment has at most one delivery in flight, while the
+    /// deliveries of two environments are claimed beside each other; and a claim
+    /// given up leaves the environment's daemon free to deliver again.
+    #[test]
+    fn one_delivery_in_flight_per_environment_and_one_per_environment_only() {
+        let engine = ::engine::InMemoryEngine::new();
+        // The environments, named as the store mints their ids. Three of them, so
+        // a claim held on one says nothing about the next two.
+        let environments = ["e-first0000", "e-second000", "e-third0000"];
+        let claims: Vec<DeliveryClaim> = environments
+            .iter()
+            .map(|environment| {
+                claim_delivery(&engine, environment).unwrap_or_else(|| {
+                    panic!("case {environment:?}: an idle daemon must be claimable")
+                })
+            })
+            .collect();
+        for environment in environments {
+            assert!(
+                claim_delivery(&engine, environment).is_none(),
+                "case {environment:?}: a daemon already handing a task over must not be \
+                 claimed a second time"
+            );
+        }
+        // The claim of ONE environment is given up; only that environment's
+        // daemon becomes free again.
+        let mut claims = claims;
+        let released = claims.remove(1);
+        drop(released);
+        for (environment, free) in environments.iter().zip([false, true, false]) {
+            let claimed = claim_delivery(&engine, environment);
+            assert_eq!(
+                claimed.is_some(),
+                free,
+                "case {environment:?}: expected claimable {free}, got {:?}",
+                claimed.is_some()
+            );
+        }
+    }
 
     /// One sqsd option setting.
     fn sqsd(option_name: &str, value: &str) -> ConfigurationOptionSetting {

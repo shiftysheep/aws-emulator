@@ -42,8 +42,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    error_code, hold_work, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
-    SETTLE_WAIT,
+    error_code, hold_work, settled_domain as poll_settled, string_member, Answer, Emulator, PREFIX,
+    RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 use super::service_software_update::{seed, with_update_available};
 
@@ -503,17 +503,23 @@ async fn a_domain_with_work_in_flight_refuses_every_call_that_needs_a_quiet_one(
 #[tokio::test]
 async fn the_same_calls_are_served_once_the_work_has_landed() {
     let emulator = Emulator::new();
-    for name in [
+    let names = [
         "landed-nodes",
         "landed-maintenance",
         "landed-dry-run",
         "landed-upgrade",
         "landed-update",
         "landed-rollback",
-    ] {
+    ];
+    for name in names {
         create(&emulator, name).await;
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // What the case waits for is the CONDITION each domain publishes — created, with
+    // nothing in flight — rather than the provisioning span, so it holds on a fast host
+    // and on a loaded one.
+    for name in names {
+        poll_settled(&emulator, name).await;
+    }
 
     // The node census is published, and every node of it is one the maintenance calls
     // can name.
@@ -606,9 +612,9 @@ async fn the_same_calls_are_served_once_the_work_has_landed() {
             answer.status,
             answer.body["ServiceSoftwareOptions"]["UpdateStatus"].as_str()
         ),
-        (200, Some("IN_PROGRESS")),
-        "case StartServiceSoftwareUpdate(settled): expected the deployment to start, got {} with \
-         {:?}",
+        (200, Some("PENDING_UPDATE")),
+        "case StartServiceSoftwareUpdate(settled): expected the update to be scheduled, got {} \
+         with {:?}",
         answer.status,
         answer.body
     );

@@ -482,8 +482,7 @@ mod tests {
             export_manifest: None,
             export_data_cutoff_time: None,
             data_snapshot_at: now,
-            failure_code: None,
-            failure_message: None,
+            run_outcome: super::super::ExportRunOutcome::Running,
             in_progress_due_at: now + Duration::from_millis(1),
             succeeded_due_at: now + Duration::from_millis(2),
         }

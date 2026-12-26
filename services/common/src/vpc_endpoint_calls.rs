@@ -312,6 +312,18 @@ pub trait CallEgress: ::std::fmt::Debug + Send + Sync {
         region: &str,
         body: &str,
     ) -> Option<RefusedCall>;
+
+    /// Whether the network carries a call to `signing_name` TO THAT SERVICE AT ALL, which is a
+    /// question about the network rather than about what the call asks for: a service a caller
+    /// reaches no path to is one no request of its gets to, so nothing is signed, sent or refused
+    /// — the client reports the endpoint it could not connect to.
+    ///
+    /// `true` by default, which is a gate that decides what a call may DO rather than whether the
+    /// caller reaches the service at all.
+    fn carries(&self, signing_name: &str) -> bool {
+        let _ = signing_name;
+        true
+    }
 }
 
 /// The VPC ENDPOINTS a machine's traffic leaves through, as the gate a call is decided by.
@@ -328,18 +340,29 @@ pub struct VpcEndpointEgress {
     /// The account the machine's resources are in, which the ARN of a regional resource
     /// carries.
     account: String,
+    /// Whether the machine's own network carries its traffic BEYOND its VPC at all — a route out
+    /// of the subnet it stands in ([`Self::carries`] states what follows from it).
+    beyond_the_vpc: bool,
 }
 
 impl VpcEndpointEgress {
     /// The gate the endpoints `policies` describe make for a machine whose calls are signed as
-    /// `principal`, in `account` — `None` where there is nothing to decide, which is a machine
-    /// whose VPC holds no endpoint at all.
+    /// `principal`, in `account`, whose own network carries its traffic beyond its VPC where
+    /// `beyond_the_vpc` — `None` where there is nothing to decide, which is a machine whose VPC
+    /// holds no endpoint at all and whose network does carry its traffic out.
     #[must_use]
-    pub fn of(policies: Vec<ServiceEndpointPolicy>, principal: &str, account: &str) -> Option<Self> {
-        (!policies.is_empty() && !principal.is_empty()).then(|| Self {
+    pub fn of(
+        policies: Vec<ServiceEndpointPolicy>,
+        principal: &str,
+        account: &str,
+        beyond_the_vpc: bool,
+    ) -> Option<Self> {
+        let decides = !policies.is_empty() || !beyond_the_vpc;
+        (decides && !principal.is_empty()).then(|| Self {
             policies,
             principal: principal.to_string(),
             account: account.to_string(),
+            beyond_the_vpc,
         })
     }
 }
@@ -361,6 +384,21 @@ impl CallEgress for VpcEndpointEgress {
             &document,
         )?;
         refusal_through_endpoints(&self.policies, &self.principal, &addressed)
+    }
+
+    /// A service's endpoint is on the PUBLIC internet, so a machine reaches it through a route of
+    /// the network it stands in: "traffic destined for an Amazon Web Services service that is not
+    /// routed through a VPC endpoint must leave the VPC" — the route table of its subnet carries
+    /// it to an internet gateway or a NAT device — while a VPC ENDPOINT for that service keeps the
+    /// traffic inside the network and needs no such route ("gateway endpoints … you can use them
+    /// to connect to Amazon S3 and DynamoDB", Amazon VPC User Guide). A machine whose network has
+    /// neither reaches that service's endpoint not at all.
+    fn carries(&self, signing_name: &str) -> bool {
+        self.beyond_the_vpc
+            || self
+                .policies
+                .iter()
+                .any(|policy| policy.service_token == signing_name)
     }
 }
 

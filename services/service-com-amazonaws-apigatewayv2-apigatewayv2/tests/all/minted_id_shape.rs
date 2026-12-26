@@ -429,8 +429,10 @@ async fn no_character_position_of_a_minted_id_is_stuck_on_one_character() {
 /// is checked against the other scope's as well as against its own siblings'.
 const DOMAINS: [&str; 2] = ["first.mapped.example.com", "second.mapped.example.com"];
 
-/// The stages every seeded api holds; a mapping and a rule action each name one.
-const STAGE: &str = "$default";
+/// The stages every seeded api holds; a mapping and a rule action each name one. Both are
+/// names the control plane that owns REST APIs admits for a stage of its own (`a-zA-Z0-9_`),
+/// since the api these children reference is one of those.
+const STAGE: &str = "live";
 const OTHER_STAGE: &str = "prod";
 
 /// The character window the short opaque id family API Gateway v2 answers for a child
@@ -470,32 +472,19 @@ async fn seed_domain_name(emulator: &MultiServiceRouter, domain: &str) {
     );
 }
 
-/// Create one HTTP api holding [`STAGE`] and [`OTHER_STAGE`] and answer its `ApiId`.
+/// Create one REST api of API Gateway's other control plane holding [`STAGE`] and
+/// [`OTHER_STAGE`] and answer its `RestApiId`.
+///
+/// A custom domain name's two kinds of child both reference an api, and a routing rule routes a
+/// matched request to a REST api alone, so the one api these rows reference is such an api.
 async fn seed_mapped_api(emulator: &MultiServiceRouter, name: &str) -> String {
-    let api = created(
-        emulator,
-        name,
-        "/v2/apis",
-        json!({ "name": name, "protocolType": "HTTP" }),
-    )
-    .await;
-    let api_id = as_str(&api, "apiId");
-    for stage_name in [STAGE, OTHER_STAGE] {
-        created(
-            emulator,
-            name,
-            &format!("/v2/apis/{api_id}/stages"),
-            json!({ "stageName": stage_name }),
-        )
-        .await;
-    }
-    api_id
+    crate::api_lifecycle::routing_rule_target_api(emulator, name, &[STAGE, OTHER_STAGE]).await
 }
 
 /// A fresh emulator holding both [`DOMAINS`] and one api with both stages. Answers
 /// `(emulator, api_id)`.
 async fn seeded_domain_names() -> (MultiServiceRouter, String) {
-    let emulator = emulator();
+    let emulator = crate::api_lifecycle::emulator_with_rest_apis();
     for domain in DOMAINS {
         seed_domain_name(&emulator, domain).await;
     }

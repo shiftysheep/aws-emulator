@@ -224,10 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(TagResourceErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
-            TagResourceErrorModeled::InternalServerException(InternalServerException {
-                message: "the email contact store is unavailable".to_string(),
-            })
+            TagResourceErrorModeled::InternalServerException(
+                audited.store_unavailable("the email contact store is unavailable"),
+            )
         })?;
 
         let mut store = state.lock();

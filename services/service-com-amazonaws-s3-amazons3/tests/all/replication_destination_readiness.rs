@@ -16,9 +16,9 @@
 //!    (HTTP 400) with the sentence stating the requirement the destination broke, and the bucket
 //!    keeps whatever configuration it had.
 //! 2. A destination whose MEMBERS do not pair is refused the same way: each documented pairing a
-//!    container can state one half of, and the storage class no replica may be stored in, earn
-//!    `InvalidRequest` with the sentence naming the pairing — while the halves stated together,
-//!    or the half that stands alone, are stored.
+//!    container can state one half of, and every storage class outside the ones a replica is
+//!    stored in, earn `InvalidRequest` with the sentence stating what the container broke —
+//!    while the halves stated together, and a class a replica may be stored in, are stored.
 //!
 //! Every assertion drives a real HTTP request through the router (the harness the
 //! bucket-lifecycle suite owns), so what is pinned is the wire document: the status, the
@@ -54,6 +54,17 @@ const REPLICATION_TIME: &str =
 const METRICS: &str =
     "<Metrics><Status>Enabled</Status><EventThreshold><Minutes>15</Minutes></EventThreshold>\
      </Metrics>";
+
+/// See [`REPLICATION_TIME`] — the same metrics with no threshold inside them, which is the
+/// replication metrics a destination may enable with no time control at all.
+const METRICS_WITHOUT_THRESHOLD: &str = "<Metrics><Status>Enabled</Status></Metrics>";
+
+/// The code S3 answers a document the published schema does not admit with, and the fixed
+/// sentence that code publishes.
+const MALFORMED_XML: &str = "MalformedXML";
+/// See [`MALFORMED_XML`].
+const MALFORMED_XML_MESSAGE: &str = "The XML you provided was not well-formed or did not \
+                                     validate against our published schema";
 
 /// The `ReplicationConfiguration` payload replicating the whole bucket into `destination`,
 /// whose `Destination` carries the `extra` elements the row names and whose rule carries
@@ -216,16 +227,19 @@ async fn a_replication_destination_that_can_take_no_replica_is_refused() {
 }
 
 /// RULE 2, the other half of the destination's validation: a `Destination` whose MEMBERS do not
-/// describe a destination S3 can write is refused `InvalidRequest` (400) with the requirement
-/// the container broke, and nothing is stored.
+/// describe a destination S3 can write is refused HTTP 400 with what the container broke, and
+/// nothing is stored — the pairing requirements under the code of the class each belongs to, and
+/// a storage class outside the ones a replica is stored in under `MalformedXML`, the published
+/// schema enumerating those classes.
 ///
 /// The rows span what the rule generalises over: each documented pairing a container can state
-/// one half of (`ReplicationTime` without the `Metrics` that measure it, an
-/// `AccessControlTranslation` without the `Account` whose the replicas become, a rule that OPTS
-/// IN to the objects stored under SSE-KMS without the `EncryptionConfiguration` naming the key
-/// its replicas are sealed under), the one storage class no replica may be stored in, and — the
-/// rows that show the rule is the PAIRING and not the member — a destination naming `Metrics` on
-/// its own and one naming both halves, both of which are stored.
+/// one half of (`ReplicationTime` without the `Metrics` that measure it, an `EventThreshold`
+/// without the control it is measured against, an `AccessControlTranslation` without the
+/// `Account` whose the replicas become, a rule that OPTS IN to the objects stored under SSE-KMS
+/// without the `EncryptionConfiguration` naming the key its replicas are sealed under), storage
+/// classes outside and inside the set a replica may be stored in, and — the rows that show what
+/// each requirement really pairs — a destination naming both containers together and one
+/// enabling the metrics alone, both of which are stored.
 #[tokio::test]
 async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
     let router = router();
@@ -235,20 +249,32 @@ async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
         versioned_bucket(&router, name).await;
     }
     let both_halves = format!("{REPLICATION_TIME}{METRICS}");
+    // A class a replica MAY be stored in, named beside both halves of the time control so the
+    // row that is stored reports the members the put named.
+    let replica_class = format!("{both_halves}<StorageClass>GLACIER_IR</StorageClass>");
 
     // (case, the elements the Destination carries beyond its bucket, the elements the rule
-    // carries, the sentence the refusal states — empty for a row that is stored)
-    let rows: [(&str, &str, &str, &str); 6] = [
+    // carries, the code and sentence the refusal states — both empty for a row that is stored)
+    let rows: [(&str, &str, &str, &str, &str); 10] = [
         (
             "ReplicationTime with no Metrics beside it",
             REPLICATION_TIME,
             "",
+            INVALID_REQUEST,
+            "Replication destination must contain both ReplicationTime and Metrics or neither.",
+        ),
+        (
+            "an event threshold with no ReplicationTime beside it",
+            METRICS,
+            "",
+            INVALID_REQUEST,
             "Replication destination must contain both ReplicationTime and Metrics or neither.",
         ),
         (
             "AccessControlTranslation with no Account beside it",
             "<AccessControlTranslation><Owner>Destination</Owner></AccessControlTranslation>",
             "",
+            INVALID_REQUEST,
             "Account must be specified if the Owner in AccessControlTranslation has a value",
         ),
         (
@@ -256,20 +282,55 @@ async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
             "",
             "<SourceSelectionCriteria><SseKmsEncryptedObjects><Status>Enabled</Status>\
              </SseKmsEncryptedObjects></SourceSelectionCriteria>",
+            INVALID_REQUEST,
             "ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in \
              EncryptionConfiguration when SseKmsEncryptedObjects is enabled.",
         ),
         (
-            "the storage class no replica may be stored in",
+            "the file-system class the member names outright",
             "<StorageClass>FSX_OPENZFS</StorageClass>",
             "",
-            "FSX_OPENZFS is not an accepted value when replicating objects.",
+            MALFORMED_XML,
+            MALFORMED_XML_MESSAGE,
         ),
-        ("Metrics on its own", METRICS, "", ""),
-        ("both halves of the time control", both_halves.as_str(), "", ""),
+        (
+            "the class of another storage system",
+            "<StorageClass>SNOW</StorageClass>",
+            "",
+            MALFORMED_XML,
+            MALFORMED_XML_MESSAGE,
+        ),
+        (
+            "the class of a directory bucket",
+            "<StorageClass>EXPRESS_ONEZONE</StorageClass>",
+            "",
+            MALFORMED_XML,
+            MALFORMED_XML_MESSAGE,
+        ),
+        (
+            "both halves of the time control",
+            both_halves.as_str(),
+            "",
+            "",
+            "",
+        ),
+        (
+            "the metrics alone, with no threshold and no time control",
+            METRICS_WITHOUT_THRESHOLD,
+            "",
+            "",
+            "",
+        ),
+        (
+            "a class a replica may be stored in",
+            replica_class.as_str(),
+            "",
+            "",
+            "",
+        ),
     ];
 
-    for (case, extra, rule_extra, refusal) in rows {
+    for (case, extra, rule_extra, code, refusal) in rows {
         let answered = put_replication(
             &router,
             source,
@@ -279,8 +340,8 @@ async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
         if !refusal.is_empty() {
             assert_eq!(
                 (answered.status, answered.error_code().as_str()),
-                (BAD_REQUEST, INVALID_REQUEST),
-                "case {case:?}: expected {BAD_REQUEST} {INVALID_REQUEST:?}, got {} {:?} with \
+                (BAD_REQUEST, code),
+                "case {case:?}: expected {BAD_REQUEST} {code:?}, got {} {:?} with \
                  body {:?}",
                 answered.status,
                 answered.error_code(),

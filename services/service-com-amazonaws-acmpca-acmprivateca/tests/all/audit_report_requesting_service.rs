@@ -4,11 +4,11 @@
 //! states it.
 //!
 //! The RULE under test: an audit report row carries `requestedByServicePrincipal` only for a
-//! certificate another Amazon Web Services service asked the CA for on a client's behalf —
-//! through the managed issuance a certificate manager and the SCEP connector use — naming that
-//! service's own principal. A certificate a client asked this service's own API for was
-//! requested by no service principal, so its row states none, and the CSV column it leaves
-//! empty is read by position.
+//! certificate an Amazon Web Services service asked the CA for ON ITS OWN ACCOUNT — through
+//! the managed issuance a certificate manager's renewal and the SCEP connector's enrolment
+//! use — naming that service's own principal. A certificate the ACCOUNT asked for states
+//! none, whether it asked this service's own API for it or a service passed the account's own
+//! request for it along, and the CSV column such a row leaves empty is read by position.
 //!
 //! The suite drives the two-service harness in [`super::crl_bucket_resolution`]: the report is
 //! read out of the object storage the CA deposited it in.
@@ -32,13 +32,15 @@ const REQUESTED_BY: &str = "requestedByServicePrincipal";
 /// the CA's own certificate, so the CA takes the issuance on.
 const MANAGED_VALIDITY: std::time::Duration = std::time::Duration::from_secs(300 * 24 * 60 * 60);
 
-/// THE RULE: the report states the asking service for a certificate a service asked for, and
-/// nothing for one a client asked the API for itself.
+/// THE RULE: the report states the asking service for a certificate a service asked for on
+/// its own account, and nothing for one the account asked for itself — through the API, or
+/// through a service that passed the account's own request along.
 ///
-/// The rows differ along what the rule generalises over: the two kinds of requester — this
-/// service's own API, and another service asking through the managed entry point — and, for
-/// the managed one, the principal the asking service asks as (a certificate manager and the
-/// SCEP connector ask as different principals).
+/// The rows differ along what the rule generalises over: the three kinds of requester — this
+/// service's own API, another service asking for itself through the managed entry point, and
+/// that same entry point carrying the account's own request — and, for the first of those,
+/// the principal the asking service asks as (a certificate manager and the SCEP connector ask
+/// as different principals).
 #[tokio::test]
 async fn a_report_row_names_the_service_that_asked_the_ca_for_the_certificate() {
     let emulator = Emulator::new();
@@ -65,11 +67,18 @@ async fn a_report_row_names_the_service_that_asked_the_ca_for_the_certificate() 
         )
         .await;
 
-    // And one per service that asks the CA through the managed entry point those services
-    // call, which is how a certificate manager and the SCEP connector have a private CA sign.
+    // And one per service that asks the CA FOR ITSELF through the managed entry point those
+    // services call, which is how a certificate manager's renewal and the SCEP connector's
+    // enrolment have a private CA sign — plus one the same entry point carries the ACCOUNT's
+    // own request through, which names no service at all.
     let principals = ["acm.amazonaws.com", "pca-connector-scep.amazonaws.com"];
-    for principal in principals {
-        let request = csr_pem(principal);
+    let asked: Vec<Option<&str>> = principals
+        .iter()
+        .map(|principal| Some(*principal))
+        .chain(::std::iter::once(None))
+        .collect();
+    for principal in asked {
+        let request = csr_pem(principal.unwrap_or("the account's own managed request"));
         let issued = issue_through_certificate_authority(
             emulator.engine(),
             &arn,
@@ -112,7 +121,8 @@ async fn a_report_row_names_the_service_that_asked_the_ca_for_the_certificate() 
         .unwrap_or_else(|| panic!("case {case:?}: a JSON report is an array: {report:?}"));
 
     // The CA's own certificate is the first use of its key, and it was asked for by nobody,
-    // so the rows naming a principal are exactly the two managed issuances.
+    // so the rows naming a principal are exactly the two issuances a service asked for
+    // itself — never the one the account's own request was carried through on.
     let named: Vec<String> = rows
         .iter()
         .filter_map(|row| row.get(REQUESTED_BY))
@@ -133,6 +143,6 @@ async fn a_report_row_names_the_service_that_asked_the_ca_for_the_certificate() 
             .filter(|row| row.get(REQUESTED_BY).is_none())
             .count(),
         rows.len() - expected.len(),
-        "case {case:?}: a certificate the API was asked for names no service, got {rows:?}"
+        "case {case:?}: a certificate the account asked for names no service, got {rows:?}"
     );
 }

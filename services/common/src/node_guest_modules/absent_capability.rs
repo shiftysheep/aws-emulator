@@ -145,6 +145,188 @@ Http2Session.prototype.close = function (callback) {
     }
 };
 
+// The two sides of a session node names apart, each adding the calls that side makes. Neither
+// adds a capability: the session they extend is held over a socket this runtime has none of.
+function ServerHttp2Session() {
+    Http2Session.call(this);
+}
+
+inherit(ServerHttp2Session, Http2Session);
+
+ServerHttp2Session.prototype.altsvc = function () { throw absent('http2_altsvc'); };
+ServerHttp2Session.prototype.origin = function () { throw absent('http2_origin'); };
+
+function ClientHttp2Session() {
+    Http2Session.call(this);
+}
+
+inherit(ClientHttp2Session, Http2Session);
+
+// A stream is one exchange of a session, so a runtime holding no session opens none: the class
+// is here and every call that would need the stream itself is refused.
+function Http2Stream() {
+    EventEmitter.call(this);
+    this.closed = false;
+    this.destroyed = true;
+    this.pending = false;
+    this.aborted = false;
+    this.endAfterHeaders = false;
+    this.rstCode = undefined;
+    this.session = undefined;
+    this.sentHeaders = undefined;
+    this.state = {};
+}
+
+inherit(Http2Stream, EventEmitter);
+
+Http2Stream.prototype.close = function (code, callback) {
+    this.closed = true;
+    this.rstCode = code;
+    if (typeof callback === 'function') {
+        Promise.resolve().then(callback);
+    }
+};
+
+Http2Stream.prototype.priority = function () { throw absent('http2_priority'); };
+Http2Stream.prototype.write = function () { throw absent('http2_write'); };
+Http2Stream.prototype.end = function () { throw absent('http2_write'); };
+Http2Stream.prototype.read = function () { throw absent('http2_read'); };
+Http2Stream.prototype.setTimeout = function () { return this; };
+Http2Stream.prototype.destroy = function () { this.destroyed = true; };
+
+function ServerHttp2Stream() {
+    Http2Stream.call(this);
+}
+
+inherit(ServerHttp2Stream, Http2Stream);
+
+ServerHttp2Stream.prototype.respond = function () { throw absent('http2_respond'); };
+ServerHttp2Stream.prototype.respondWithFD = function () { throw absent('http2_respond'); };
+ServerHttp2Stream.prototype.respondWithFile = function () { throw absent('http2_respond'); };
+ServerHttp2Stream.prototype.pushStream = function () { throw absent('http2_push_stream'); };
+ServerHttp2Stream.prototype.additionalHeaders = function () { throw absent('http2_respond'); };
+
+function ClientHttp2Stream() {
+    Http2Stream.call(this);
+}
+
+inherit(ClientHttp2Stream, Http2Stream);
+
+// The COMPATIBILITY API: the request and the response object a server hands its `request`
+// listener. No server of this runtime creates one, because no session is held, so what a
+// program reaches is the class itself and whatever an instance it builds was constructed
+// with — the headers of the exchange are computation over the object's own argument, and the
+// calls that would need the stream behind it are refused.
+function Http2ServerRequest(stream, headers, options, rawHeaders) {
+    EventEmitter.call(this);
+    this.stream = stream;
+    this.headers = headers === null || headers === undefined ? {} : headers;
+    this.rawHeaders = Array.isArray(rawHeaders) ? rawHeaders.slice() : [];
+    this.trailers = {};
+    this.rawTrailers = [];
+    this.aborted = false;
+    this.complete = false;
+    this.httpVersion = '2.0';
+    this.httpVersionMajor = 2;
+    this.httpVersionMinor = 0;
+    this.socket = null;
+    this.method = this.headers[constants.HTTP2_HEADER_METHOD] || constants.HTTP2_METHOD_GET;
+    this.url = this.headers[constants.HTTP2_HEADER_PATH] || '/';
+    this.authority = this.headers[constants.HTTP2_HEADER_AUTHORITY];
+    this.scheme = this.headers[constants.HTTP2_HEADER_SCHEME] || 'https';
+}
+
+inherit(Http2ServerRequest, EventEmitter);
+
+Http2ServerRequest.prototype.read = function () { throw absent('http2_read'); };
+Http2ServerRequest.prototype.setTimeout = function () { return this; };
+
+Http2ServerRequest.prototype.destroy = function () {
+    this.aborted = true;
+};
+
+function lowerCased(name) {
+    return String(name).toLowerCase();
+}
+
+function Http2ServerResponse(stream) {
+    EventEmitter.call(this);
+    this.stream = stream;
+    this.socket = null;
+    this.statusCode = 200;
+    this.statusMessage = '';
+    this.sendDate = true;
+    this.finished = false;
+    this.headersSent = false;
+    this.writableEnded = false;
+    this.stated = {};
+}
+
+inherit(Http2ServerResponse, EventEmitter);
+
+// The headers a response STATES are held on the object, which needs nothing of the host: a
+// program sets, reads and removes them before anything is sent.
+Http2ServerResponse.prototype.setHeader = function (name, value) {
+    this.stated[lowerCased(name)] = value;
+    return this;
+};
+
+Http2ServerResponse.prototype.getHeader = function (name) {
+    return this.stated[lowerCased(name)];
+};
+
+Http2ServerResponse.prototype.getHeaderNames = function () {
+    return Object.keys(this.stated);
+};
+
+Http2ServerResponse.prototype.getHeaders = function () {
+    var copied = {};
+    var names = Object.keys(this.stated);
+    for (var at = 0; at < names.length; at += 1) {
+        copied[names[at]] = this.stated[names[at]];
+    }
+    return copied;
+};
+
+Http2ServerResponse.prototype.hasHeader = function (name) {
+    return Object.prototype.hasOwnProperty.call(this.stated, lowerCased(name));
+};
+
+Http2ServerResponse.prototype.removeHeader = function (name) {
+    delete this.stated[lowerCased(name)];
+    return this;
+};
+
+Http2ServerResponse.prototype.appendHeader = function (name, value) {
+    var held = this.stated[lowerCased(name)];
+    if (held === undefined) {
+        return this.setHeader(name, value);
+    }
+    this.stated[lowerCased(name)] = (Array.isArray(held) ? held : [held]).concat([value]);
+    return this;
+};
+
+Http2ServerResponse.prototype.writeHead = function (status, headers) {
+    this.statusCode = status;
+    if (headers !== null && typeof headers === 'object') {
+        var names = Object.keys(headers);
+        for (var at = 0; at < names.length; at += 1) {
+            this.setHeader(names[at], headers[names[at]]);
+        }
+    }
+    return this;
+};
+
+Http2ServerResponse.prototype.setTimeout = function () { return this; };
+Http2ServerResponse.prototype.write = function () { throw absent('http2_write'); };
+Http2ServerResponse.prototype.end = function () { throw absent('http2_write'); };
+Http2ServerResponse.prototype.writeContinue = function () { throw absent('http2_write'); };
+Http2ServerResponse.prototype.writeEarlyHints = function () { throw absent('http2_write'); };
+
+Http2ServerResponse.prototype.createPushResponse = function (headers, callback) {
+    return reported(this, absent('http2_push_stream'), callback);
+};
+
 function Http2Server() {
     EventEmitter.call(this);
     this.listening = false;
@@ -166,7 +348,7 @@ Http2Server.prototype.close = function (callback) {
 };
 
 function connect(authority, options, listener) {
-    var session = new Http2Session();
+    var session = new ClientHttp2Session();
     session.authority = String(authority);
     return reported(
         session,
@@ -179,6 +361,18 @@ function createServer() {
     return new Http2Server();
 }
 
+// The secure server is the class a program reaches `createSecureServer` through, which node
+// names apart from the plain one.
+function Http2SecureServer() {
+    Http2Server.call(this);
+}
+
+inherit(Http2SecureServer, Http2Server);
+
+function createSecureServer() {
+    return new Http2SecureServer();
+}
+
 module.exports = {
     constants: constants,
     getDefaultSettings: getDefaultSettings,
@@ -186,9 +380,17 @@ module.exports = {
     getUnpackedSettings: function () { throw absent('http2_unpack_settings'); },
     connect: connect,
     createServer: createServer,
-    createSecureServer: createServer,
+    createSecureServer: createSecureServer,
     Http2Session: Http2Session,
+    ServerHttp2Session: ServerHttp2Session,
+    ClientHttp2Session: ClientHttp2Session,
+    Http2Stream: Http2Stream,
+    ServerHttp2Stream: ServerHttp2Stream,
+    ClientHttp2Stream: ClientHttp2Stream,
     Http2Server: Http2Server,
+    Http2SecureServer: Http2SecureServer,
+    Http2ServerRequest: Http2ServerRequest,
+    Http2ServerResponse: Http2ServerResponse,
     sensitiveHeaders: Symbol('nodejs.http2.sensitiveHeaders')
 };
 "##

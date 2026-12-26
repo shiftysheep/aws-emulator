@@ -21,10 +21,10 @@
 //!    carries no operation that turns it on.
 //! 4. The `Config` carries the TIER the zone is in beside those two: every hosted zone is
 //!    in a tier and "Route 53 always returns this value"
-//!    (`HostedZoneConfig$HostedZoneTier`), so every single-zone projection of a zone —
-//!    private as well as public — carries it. The tier table below spans the zones and
-//!    asserts every row on all three single-zone projections, and the account-wide
-//!    listing's summary rows beside them.
+//!    (`HostedZoneConfig$HostedZoneTier`), so every projection of a zone — private as well
+//!    as public — carries it. The tier table below spans the zones and asserts every row on
+//!    all three single-zone projections, and on the account-wide listing's rows beside
+//!    them, which project the same shape.
 //!
 //! Every test drives the service through the real router, using the SAME
 //! harness `hosted_zone_records` uses, so what is asserted is the HTTP/restXml
@@ -621,8 +621,9 @@ async fn every_single_zone_projection_reports_the_tier_the_zone_is_in() {
         }
     }
 
-    // The account-wide listing projects each zone as a summary ROW rather than as the zone
-    // its own read answers with: it reports every row's private flag and no row's tier.
+    // The account-wide listing projects each zone as the SAME `HostedZone` its own read
+    // answers with — the model declares one shape and no listed variant of it — so every
+    // row reports the private flag and the tier the zone is in.
     let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
     assert_eq!(
         listed.status, 200,
@@ -636,9 +637,11 @@ async fn every_single_zone_projection_reports_the_tier_the_zone_is_in() {
         listed.body
     );
     let listed_tiers = listed.all("HostedZone/Config/HostedZoneTier");
-    assert!(
-        listed_tiers.is_empty(),
-        "the account-wide listing's rows carry no tier, got {listed_tiers:?}; body {}",
+    assert_eq!(
+        listed_tiers.len(),
+        tier_rows().len(),
+        "every row of the account-wide listing carries the tier its zone is in, got \
+         {listed_tiers:?}; body {}",
         listed.body
     );
 }

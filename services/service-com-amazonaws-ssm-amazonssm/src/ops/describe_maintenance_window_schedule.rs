@@ -20,8 +20,12 @@
 //! report narrowed by nothing.
 //!
 //! A page holds at most `MaxResults` executions and the `NextToken` this read hands out names
-//! the execution the next page starts at, so a walk over the pages reports each execution
-//! once. This is a REPORTING operation: it writes nothing.
+//! where the next page resumes, so a walk over the pages reports each execution once. The
+//! series is projected FORWARD from the clock rather than selected out of a stored list, so a
+//! page is the LAST one only where this report walked every series it was asked about to its
+//! end — or where a page resumed at the position another handed out finds the projection
+//! empty; otherwise it carries the token the next page resumes at. This is a REPORTING
+//! operation: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -301,6 +305,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for and never by how far ahead a schedule runs.
         let per_window = page_size.saturating_add(2);
         let mut upcoming: Vec<(ScheduleCursor, ScheduledWindowExecution)> = Vec::new();
+        // Whether a window asked about still has a series RUNNING ON past what this walk read
+        // out of it: a window that named fewer occurrences than the walk asked it for named its
+        // last one inside the range this request bounds, while one that filled the walk may have
+        // more ([`ScheduleCursor::beyond`] is what that decides).
+        let mut a_series_runs_on = false;
         for window in &asked_about {
             // An occurrence a run of this window has already been opened for is not an
             // upcoming execution of it, so this window's own series starts past it.
@@ -309,7 +318,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &window.window_id,
                 now,
             ));
-            for at in window.scheduled_executions(window_from, not_after, per_window) {
+            let named = window.scheduled_executions(window_from, not_after, per_window);
+            a_series_runs_on |= named.len() == per_window;
+            for at in named {
                 let Some(execution_time) = window.execution_time(at) else {
                     continue;
                 };
@@ -338,11 +349,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(|(_, execution)| execution.clone())
             .collect();
-        // An execution is still waiting past this page: hand the caller the token it resumes
-        // at, so the next request continues where this one stopped.
+        // "The token for the next set of items to return. (You use this token in the next
+        // call.)": the series this report projects is computed FORWARD from the clock rather
+        // than selected out of a stored list, so a page is followed by the position the next one
+        // resumes at unless this report has walked every series it was asked about to its END —
+        // which is the one thing that makes a page the last one. A page is therefore terminal
+        // when a window WAS asked about and none of them has an occurrence past what this walk
+        // read; a request whose narrowing selected no window at all has proven nothing about any
+        // series, so its page is followed by a token like any other — and a page RESUMED at such
+        // a token that then finds nothing has looked and found the projection empty, which ends
+        // the walk.
+        let walked_every_series_out = (!asked_about.is_empty() && !a_series_runs_on)
+            || (resume_at.is_some() && upcoming.is_empty());
         let next_token = upcoming
             .get(page_size)
-            .map(|(cursor, _)| cursor.page_token());
+            .map(|(cursor, _)| cursor.page_token())
+            .or_else(|| {
+                (!walked_every_series_out).then(|| {
+                    // Nothing is known to be waiting, so the next page resumes where this one
+                    // stopped: past the last execution it served — every execution this walk
+                    // read stands in `upcoming`, and this arm is only reached where the page
+                    // served all of them, so the last of them is the last one served — or, for a
+                    // page that served none, at the instant this walk searched from.
+                    upcoming
+                        .last()
+                        .map_or(ScheduleCursor::beyond(search_from), |(cursor, _)| {
+                            cursor.beyond_entry()
+                        })
+                        .page_token()
+                })
+            });
 
         Ok(DescribeMaintenanceWindowScheduleOutput {
             scheduled_window_executions: Some(scheduled_window_executions),

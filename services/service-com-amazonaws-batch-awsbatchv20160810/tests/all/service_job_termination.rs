@@ -667,12 +667,12 @@ async fn terminating_service_jobs_in_bulk_ends_each_listed_job_as_the_singular_c
     let mut listed: Vec<String> = live.iter().map(|job| job.job_id.clone()).collect();
     listed.extend(already_ended.iter().map(|job| job.job_id.clone()));
     listed.extend(unknown.iter().cloned());
-    // Every id named so far is a distinct job, and `successful` names the JOBS whose
-    // termination the call accepted — so this is the answer expected, whatever the request
-    // repeats after it.
-    let expected: Vec<String> = listed.clone();
     // The same id once more: one request naming one job twice.
     listed.push(live[0].job_id.clone());
+    // The result is reported "for each service job individually": the list mirrors the
+    // request element by element, so the repeated id is reported once per occurrence and the
+    // caller can reconcile the answer against its own request by position or by count.
+    let expected: Vec<String> = listed.clone();
 
     let (status, body) = terminate_many(&batch, &listed, REASON).await;
     assert_eq!(
@@ -682,8 +682,8 @@ async fn terminating_service_jobs_in_bulk_ends_each_listed_job_as_the_singular_c
     assert_eq!(
         body["successful"],
         json!(expected),
-        "case the bulk termination: every job the request named is successful, and the job it \
-         named twice once, got {body}"
+        "case the bulk termination: one entry per request element, so every job the request \
+         named is successful and the job it named twice is reported twice, got {body}"
     );
     assert_eq!(
         body["errors"],

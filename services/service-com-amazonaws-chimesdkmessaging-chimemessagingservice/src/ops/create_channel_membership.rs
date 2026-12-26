@@ -22,7 +22,9 @@
 //!
 //! On an ELASTIC channel the membership is placed in one of the channel's SUB-CHANNELS —
 //! the emptiest one still under the configured target, a new sub-channel once every one of
-//! them is full — and the `SubChannelId` it was placed in is what this response, and every
+//! them is full, balanced up out of the fuller sub-channels to the floor the channel's
+//! `MinimumMembershipPercentage` sets ([`crate::state::minimum_memberships_per_sub_channel`])
+//! — and the `SubChannelId` it was placed in is what this response, and every
 //! later reader of the membership, reports. A member that MODERATES the channel is placed
 //! in none, because the model makes a moderator's sub-channel the one the request names. A
 //! `SubChannelId` in the REQUEST addresses one sub-channel itself, which is not served
@@ -297,8 +299,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(membership_refused(refusal));
         }
-        // Membership is a SET: adding a member the channel already holds answers with
-        // the membership it already has rather than recording a second one. That rule, the
+        // Membership is a SET: adding a member the channel already holds re-states the ONE
+        // membership it has — the `Type` and the inviter this call names — rather than
+        // recording a second one. That rule, the
         // ban that keeps a member out and the sub-channel a new membership is placed in are
         // the ONE membership write this service has
         // ([`crate::state::ChannelRecord::add_membership`]), which a batch add reaches too

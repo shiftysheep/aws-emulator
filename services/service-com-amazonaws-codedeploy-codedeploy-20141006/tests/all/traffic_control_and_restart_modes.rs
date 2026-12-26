@@ -75,6 +75,12 @@ const RESTART_TAKES_NO_REVISION: &str =
     "Revision should not be specified for a restart deployment, the target revision of the \
      deployment group will be considered for deployment";
 
+/// `RevisionDoesNotExistException` (HTTP 400): the sentence a restart of a deployment
+/// group that holds no target revision is refused with. Fixed text in full.
+const RESTART_WITHOUT_TARGET_REVISION: &str =
+    "No target revision associated with the deployment group, so there is no revision to \
+     restart. A restart requires a previous successful deployment.";
+
 /// Create an application on `platform`.
 async fn given_application(emulator: &Emulator, application: &str, platform: &str) {
     emulator
@@ -861,10 +867,18 @@ async fn a_restart_deployment_runs_the_revision_the_group_last_deployed() {
         )
         .await;
     assert_eq!(
-        (status, error_code(&body).as_str()),
-        (400, "RevisionRequiredException"),
-        "case \"a group with nothing to restart\": expected 400 RevisionRequiredException, got \
-         {status} with {body:?}"
+        (
+            status,
+            error_code(&body).as_str(),
+            body["message"].as_str(),
+        ),
+        (
+            400,
+            "RevisionDoesNotExistException",
+            Some(RESTART_WITHOUT_TARGET_REVISION),
+        ),
+        "case \"a group with nothing to restart\": expected 400 RevisionDoesNotExistException with \
+         {RESTART_WITHOUT_TARGET_REVISION:?}, got {status} with {body:?}"
     );
 
     // The revision the group's own deployment deployed, which a restart is then
@@ -956,7 +970,7 @@ async fn a_restart_is_refused_for_the_compute_platform_before_the_revision() {
             "a restart of an EC2/On-Premises application with nothing to restart",
             "Server",
             false,
-            "RevisionRequiredException",
+            "RevisionDoesNotExistException",
             None,
         ),
     ];

@@ -14,8 +14,8 @@
 //! (`legacy_conditional_operator_refusals.rs` reads the forms back).
 //!
 //! That is NOT the shape of the service's other self-checked enumerated member — a single-item
-//! write's report member, whose clause names `UPDATE_NEW` where the model declares
-//! `UPDATED_NEW` — so the two are pinned apart rather than derived from one another: what a
+//! write's report member, whose clause names the values the model declares in an order of its
+//! own — so the two are pinned apart rather than derived from one another: what a
 //! clause publishes is read off that member's own recorded refusal.
 //!
 //! Everything is driven over the wire, so nothing is asserted that a client could not

@@ -214,6 +214,14 @@ fn apply_detachment(
     if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str()) {
         return Err(invalid_argument(stated));
     }
+    // And an ARN of another Region addresses no resource this request could reach: a Kinesis
+    // resource "is also scoped by Amazon Web Services Region", so the ARN's own region segment
+    // is compared to the endpoint's ahead of the lookup
+    // ([`crate::state::arn_region_refusal`]) rather than resolved inside this endpoint's own
+    // Region and reported missing.
+    if let Some(stated) = crate::state::arn_region_refusal(region, input.resource_arn.as_str()) {
+        return Err(invalid_argument(stated));
+    }
 
     // The resource has to be AVAILABLE for the removal before anything is written: a
     // resource held in a state this operation is not available in keeps the policy it

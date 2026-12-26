@@ -23,7 +23,12 @@
 //! * so an execution parked on such an action holds one of its pipeline's
 //!   concurrent-execution slots, which is what makes the documented ceiling of 50 active
 //!   executions per pipeline reachable in `PARALLEL` mode: the start past it is refused
-//!   `ConcurrentPipelineExecutionsLimitExceededException` and records no execution.
+//!   `ConcurrentPipelineExecutionsLimitExceededException` and records no execution;
+//! * and every action of ONE run order is handed a job of its own and settles from the
+//!   result reported for THAT job, so a stage of sibling invoke actions reaches a terminal
+//!   status once each of them has been reported on — whatever the siblings reported and
+//!   however many of them there are — with each action carrying its own reported outcome
+//!   and the settled jobs admitting no further result.
 
 use std::io::Write as _;
 use std::time::{Duration, Instant};
@@ -122,6 +127,32 @@ def lambda_handler(event, context):
             },
         )
         return {"reported": "failure"}
+"#;
+
+/// The handler of the function the SIBLING rows invoke: one function serving several
+/// actions of one stage, each deciding from its own `UserParameters` whether to report its
+/// job failed or succeeded — the shape of a launcher a pipeline fans a stage out over.
+const SIBLING_HANDLER: &str = r#"
+import boto3
+
+PIPELINE = boto3.client("codepipeline")
+
+FAIL = "fail:"
+
+
+def lambda_handler(event, context):
+    job = event["CodePipeline.job"]
+    declared = job["data"]["actionConfiguration"]["configuration"]["UserParameters"]
+    if declared.startswith(FAIL):
+        PIPELINE.put_job_failure_result(
+            jobId=job["id"],
+            failureDetails={"type": "JobFailed", "message": declared[len(FAIL):]},
+        )
+        return {"reported": "failure"}
+    PIPELINE.put_job_success_result(
+        jobId=job["id"], outputVariables={"Reported": declared}
+    )
+    return {"reported": "success"}
 "#;
 
 /// The handler of the function the ceiling rows invoke: it reports NOTHING, which is the
@@ -242,6 +273,88 @@ impl Emulator {
             ),
         );
         Self { router, engine }
+    }
+
+    /// The same emulator with IAM and the token service mounted beside the three above,
+    /// the way `core/router` assembles them: the roles a declaration and a function name
+    /// are then roles the account really holds, and the session the function's run is
+    /// handed resolves to that role's own identity policies — so what the function may do
+    /// is decided by the grant it was given rather than by nothing at all.
+    fn with_identity() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                std::sync::Arc::clone(&emulator.engine),
+            ),
+        );
+        emulator.router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                std::sync::Arc::clone(&emulator.engine),
+            ),
+        );
+        emulator
+    }
+
+    /// One awsQuery call against the IAM service mounted beside this one.
+    async fn iam(&self, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+        let mut body = format!("Action={action}&Version=2010-05-08");
+        for (name, value) in params {
+            body.push('&');
+            body.push_str(&crate::pipeline_lifecycle::form_encode(name));
+            body.push('=');
+            body.push_str(&crate::pipeline_lifecycle::form_encode(value));
+        }
+        let authorization = "AWS4-HMAC-SHA256 \
+             Credential=AKIDEXAMPLE/20260101/us-east-1/iam/aws4_request, \
+             SignedHeaders=host;x-amz-date, Signature=0123456789abcdef";
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("https://iam.amazonaws.com/")
+            .header("host", "iam.amazonaws.com")
+            .header("authorization", authorization)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(bytes::Bytes::from(body))
+            .expect("a valid request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let payload = String::from_utf8(response.into_body().to_vec()).expect("a UTF-8 body");
+        (status, payload)
+    }
+
+    /// Create the role `name`, trusted by `principal` and carrying `document` as its
+    /// inline permissions policy, and answer the ARN IAM holds it under.
+    async fn role(&self, name: &str, principal: &str, document: &Value) -> String {
+        let trust = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"Service": principal},
+                "Action": "sts:AssumeRole",
+            }],
+        })
+        .to_string();
+        let (status, body) = self
+            .iam(
+                "CreateRole",
+                &[("RoleName", name), ("AssumeRolePolicyDocument", &trust)],
+            )
+            .await;
+        assert_eq!(status, 200, "CreateRole {name} must succeed, got {body}");
+        let (status, body) = self
+            .iam(
+                "PutRolePolicy",
+                &[
+                    ("RoleName", name),
+                    ("PolicyName", "granted"),
+                    ("PolicyDocument", &document.to_string()),
+                ],
+            )
+            .await;
+        assert_eq!(status, 200, "PutRolePolicy {name} must succeed, got {body}");
+        format!(
+            "arn:aws:iam::{}:role/{name}",
+            ::engine::emulator_account_id()
+        )
     }
 
     /// Wait until an invocation of `function` has been DELIVERED — the function has run
@@ -389,13 +502,19 @@ impl Emulator {
     /// Create a `python3.12` function whose code is `source`, and wait for it to reach
     /// `Active` — the state an invocation needs.
     async fn function(&self, name: &str, source: &str) {
+        self.function_as(name, source, ROLE_ARN).await
+    }
+
+    /// [`Emulator::function`] for a function whose execution role is `role` — the role its
+    /// run happens as, and the one the credentials its own SDK signs with are vended from.
+    async fn function_as(&self, name: &str, source: &str, role: &str) {
         let (status, created) = self
             .lambda(
                 "POST",
                 "/2015-03-31/functions",
                 &json!({
                     "FunctionName": name,
-                    "Role": ROLE_ARN,
+                    "Role": role,
                     "Runtime": "python3.12",
                     "Handler": HANDLER,
                     "Timeout": 30,
@@ -1266,4 +1385,306 @@ async fn a_reported_failure_is_not_reversed_by_a_later_result() {
         json!("Failed"),
         "case {case:?}: the refused report left the execution failed"
     );
+}
+
+/// A pipeline whose source stage reads `bucket`/`feed/input.zip` into the artifact `Feed`,
+/// and whose second stage holds ONE invoke action per entry of `actions` — every one of
+/// them at the default run order, so the stage runs them all at once — each invoking
+/// `function` with its own `UserParameters` and reading that same input artifact.
+fn sibling_declaration(
+    name: &str,
+    bucket: &str,
+    role: &str,
+    function: &str,
+    actions: &[(&str, &str)],
+) -> Value {
+    let invokes: Vec<Value> = actions
+        .iter()
+        .map(|(action, parameters)| {
+            json!({
+                "name": action,
+                "actionTypeId": {
+                    "category": "Invoke", "owner": "AWS", "provider": "Lambda", "version": "1"
+                },
+                "configuration": {"FunctionName": function, "UserParameters": parameters},
+                "inputArtifacts": [{"name": "Feed"}],
+            })
+        })
+        .collect();
+    json!({
+        "pipeline": {
+            "name": name,
+            "roleArn": role,
+            "artifactStore": {"type": "S3", "location": bucket},
+            "stages": [
+                {
+                    "name": "Ingest",
+                    "actions": [{
+                        "name": "Feed",
+                        "actionTypeId": {
+                            "category": "Source", "owner": "AWS", "provider": "S3", "version": "1"
+                        },
+                        "configuration": {
+                            "S3Bucket": bucket,
+                            "S3ObjectKey": "feed/input.zip",
+                            "PollForSourceChanges": "false",
+                        },
+                        "outputArtifacts": [{"name": "Feed"}],
+                    }],
+                },
+                {"name": "Work", "actions": invokes},
+            ],
+        }
+    })
+}
+
+/// The `(pipelineExecutionId, status)` of the newest summary `ListPipelineExecutions`
+/// reports for `pipeline`, waited for until that status is terminal.
+async fn settled_execution(emulator: &Emulator, case: &str, pipeline: &str) -> (String, String) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let listed = summaries(emulator, pipeline).await;
+        let newest = listed.first().cloned().unwrap_or_default();
+        let status = newest["status"].as_str().unwrap_or_default().to_string();
+        // PipelineExecutionStatus (`smithy_query query="shape" shape="PipelineExecutionStatus"`):
+        // Cancelled, InProgress, Stopped, Stopping, Succeeded, Superseded, Failed — of which
+        // these are the ones an execution stops at.
+        if matches!(
+            status.as_str(),
+            "Cancelled" | "Stopped" | "Succeeded" | "Superseded" | "Failed"
+        ) {
+            let id = newest["pipelineExecutionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            return (id, status);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: no finished execution of {pipeline:?}, last {listed:?}"
+        );
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
+/// The action states `GetPipelineState` reports for the stage `Work` of `pipeline`.
+async fn work_action_states(emulator: &Emulator, pipeline: &str) -> Vec<Value> {
+    let state = emulator
+        .cp_ok("GetPipelineState", &json!({"name": pipeline}))
+        .await;
+    state["stageStates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|stage| stage["stageName"] == json!("Work"))
+        .and_then(|stage| stage["actionStates"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// One row of [`sibling_invoke_actions_each_settle_from_their_own_reported_result`]: the
+/// case, the stage's actions as `(name, UserParameters)` pairs, and the terminal status
+/// its execution reaches.
+type SiblingRow<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+
+/// RULE: every action of one run order is handed its own job and settles from the result
+/// reported for THAT job, so a stage of sibling `Invoke`/`Lambda` actions reaches a
+/// terminal status once each of them has been reported on — the execution then leaves
+/// `InProgress` for `Failed` when any sibling's job was reported failed and for
+/// `Succeeded` when none was; each failed action's state carries the reported failure type
+/// as `errorDetails.code` with the reported message, each succeeded action's history
+/// carries the reported `outputVariables`, and the settled job admits no further result.
+///
+/// The rows differ along what the rule generalises over: how MANY actions the stage runs
+/// at once, WHICH of them report failure, and so which terminal status the execution
+/// reaches.
+#[tokio::test]
+async fn sibling_invoke_actions_each_settle_from_their_own_reported_result() {
+    // (case, the stage's actions as (name, UserParameters), the status the execution
+    // reaches) — `UserParameters` beginning with `fail:` is what makes the function report
+    // that job failed, and the rest of it is the message it reports.
+    let rows: Vec<SiblingRow<'_>> = vec![
+        (
+            "one failing sibling beside one succeeding one",
+            vec![("Echo", "pass-1"), ("Trip", "fail:halted-1")],
+            "Failed",
+        ),
+        (
+            "two siblings, both reporting success",
+            vec![("Echo", "pass-a"), ("Chime", "pass-b")],
+            "Succeeded",
+        ),
+        (
+            "three siblings, the first of them failing",
+            vec![
+                ("Trip", "fail:halted-2"),
+                ("Echo", "pass-2"),
+                ("Chime", "pass-3"),
+            ],
+            "Failed",
+        ),
+    ];
+
+    let emulator = Emulator::with_identity();
+    let bucket = "sibling-invokes";
+    emulator.bucket(bucket).await;
+    emulator
+        .put_object(bucket, "feed/input.zip", b"the application bytes")
+        .await;
+    // The function's run may report its job's outcome and nothing else, and the pipeline's
+    // own role may read and write the artifact store and invoke that function — the
+    // least-privilege pair a client gives this topology.
+    let function_role = emulator
+        .role(
+            "sibling-function-role",
+            "lambda.amazonaws.com",
+            &json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": [
+                        "codepipeline:PutJobSuccessResult",
+                        "codepipeline:PutJobFailureResult",
+                    ],
+                    "Resource": "*",
+                }],
+            }),
+        )
+        .await;
+    let pipeline_role = emulator
+        .role(
+            "sibling-pipeline-role",
+            "codepipeline.amazonaws.com",
+            &json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"],
+                        "Resource": format!("arn:aws:s3:::{bucket}/*"),
+                    },
+                    {
+                        "Effect": "Allow",
+                        "Action": "lambda:InvokeFunction",
+                        "Resource": "*",
+                    },
+                ],
+            }),
+        )
+        .await;
+    emulator
+        .function_as("sibling", SIBLING_HANDLER, &function_role)
+        .await;
+
+    for (index, (case, actions, settles)) in rows.into_iter().enumerate() {
+        let pipeline = format!("sibling-{index}");
+        emulator
+            .cp_ok(
+                "CreatePipeline",
+                &sibling_declaration(&pipeline, bucket, &pipeline_role, "sibling", &actions),
+            )
+            .await;
+
+        let (execution, status) = settled_execution(&emulator, case, &pipeline).await;
+        assert_eq!(
+            status, settles,
+            "case {case:?}: expected the execution to reach {settles}, got {status}"
+        );
+
+        // Each action's own state: the ones whose job was reported failed carry the
+        // reported failure type and message, the ones reported successful are succeeded.
+        let states = work_action_states(&emulator, &pipeline).await;
+        for (action, parameters) in &actions {
+            let reported = states
+                .iter()
+                .find(|state| state["actionName"] == json!(action))
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the action {action:?} is reported, got {states:?}")
+                });
+            let latest = &reported["latestExecution"];
+            match parameters.strip_prefix("fail:") {
+                Some(message) => assert_eq!(
+                    (
+                        latest["status"].clone(),
+                        latest["errorDetails"]["code"].clone(),
+                        latest["errorDetails"]["message"].clone(),
+                    ),
+                    (json!("Failed"), json!("JobFailed"), json!(message)),
+                    "case {case:?}: {action:?} carries the failure its job was reported \
+                     with, got {reported}"
+                ),
+                None => assert_eq!(
+                    latest["status"],
+                    json!("Succeeded"),
+                    "case {case:?}: {action:?} takes the success its job was reported with, \
+                     got {reported}"
+                ),
+            }
+        }
+
+        // And the history of each succeeded sibling carries exactly the variables its own
+        // job's result reported — one function served them all, so each one's output is
+        // its own.
+        let listed = action_executions(&emulator, &pipeline, &execution).await;
+        for (action, parameters) in &actions {
+            if parameters.starts_with("fail:") {
+                continue;
+            }
+            let detail = listed
+                .iter()
+                .find(|detail| detail["actionName"] == json!(action))
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the action {action:?} is listed, got {listed:?}")
+                });
+            assert_eq!(
+                detail["output"]["outputVariables"],
+                json!({"Reported": parameters}),
+                "case {case:?}: {action:?} published what its job reported, got {detail}"
+            );
+        }
+
+        // A job its function already settled takes no second, different outcome: the
+        // report is refused as the state error naming that job, and moves nothing.
+        let Some((failed_action, _)) = actions
+            .iter()
+            .find(|(_, parameters)| parameters.starts_with("fail:"))
+        else {
+            continue;
+        };
+        let job_id = {
+            let state = emulator
+                .engine
+                .state::<service_com_amazonaws_codepipeline_codepipeline_20150709::state::ComAmazonawsCodepipelineCodepipeline20150709State>();
+            let store = state.lock();
+            store
+                .jobs
+                .values()
+                .flatten()
+                .find(|job| {
+                    job.pipeline_execution_id == execution && job.action_name == *failed_action
+                })
+                .map(|job| job.job_id.clone())
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the job handed to {failed_action:?} is retained")
+                })
+        };
+        let (refused_status, refused) = emulator
+            .cp("PutJobSuccessResult", &json!({"jobId": job_id}))
+            .await;
+        assert_eq!(
+            (
+                refused_status,
+                refused["__type"].as_str(),
+                refused["message"].as_str(),
+            ),
+            (
+                400,
+                Some("InvalidJobStateException"),
+                Some(format!("Job with id {job_id} has already terminated").as_str()),
+            ),
+            "case {case:?}: a success for the settled job is refused, got {refused_status} \
+             with {refused}"
+        );
+    }
 }

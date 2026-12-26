@@ -97,6 +97,12 @@ pub enum ConfigurationSource<'a> {
     /// `secretsmanager`://<secret name>". The version a deployment of such a profile names is
     /// that secret's `VersionId`.
     SecretsManagerSecret(&'a str),
+    /// A Systems Manager document, carrying the identifier the location named it by: a bare
+    /// document name for the `ssm-document://` form, and the whole ARN for the ARN form,
+    /// which is how Systems Manager itself takes "the name of the … document. The name can
+    /// be an Amazon Resource Name (ARN)". The version a deployment of such a profile names
+    /// is that document's version number.
+    SsmDocument(&'a str),
     /// One of the other documented external stores, carrying the whole location: the
     /// deployment names a version of it, and this emulator holds no reader that resolves
     /// that store's versions, so nothing is served for it.
@@ -121,12 +127,12 @@ pub struct S3ObjectLocation {
 /// What `location_uri` names ([`ConfigurationSource`]).
 ///
 /// The ARN form is recognised by the resource an `ssm` ARN addresses, so a parameter ARN
-/// resolves as a parameter and an ARN naming any other Systems Manager resource — a
-/// document, say — does not. An `s3://` location is read by the shared reader of that URI,
-/// so one naming no object — a bucket alone, or an authority Amazon S3 holds no bucket under
-/// — addresses nothing a read could resolve and is no S3 object location. What follows the
-/// `secretsmanager://` prefix is handed on whole: Secrets Manager resolves "the ARN or name
-/// of the secret" itself, so both spellings reach the same secret.
+/// resolves as a parameter and a document ARN as a document. An `s3://` location is read by
+/// the shared reader of that URI, so one naming no object — a bucket alone, or an authority
+/// Amazon S3 holds no bucket under — addresses nothing a read could resolve and is no S3
+/// object location. What follows the `secretsmanager://` prefix is handed on whole: Secrets
+/// Manager resolves "the ARN or name of the secret" itself, so both spellings reach the same
+/// secret.
 pub fn source_of(location_uri: &str) -> ConfigurationSource<'_> {
     if location_uri == HOSTED_LOCATION_URI {
         return ConfigurationSource::Hosted;
@@ -134,16 +140,22 @@ pub fn source_of(location_uri: &str) -> ConfigurationSource<'_> {
     if let Some(name) = location_uri.strip_prefix(SSM_PARAMETER_LOCATION_PREFIX) {
         return ConfigurationSource::SsmParameter(name);
     }
+    if let Some(name) = location_uri.strip_prefix(SSM_DOCUMENT_LOCATION_PREFIX) {
+        return ConfigurationSource::SsmDocument(name);
+    }
     if let Some(secret) = location_uri.strip_prefix(SECRETS_MANAGER_LOCATION_PREFIX) {
         return ConfigurationSource::SecretsManagerSecret(secret);
     }
     if let Some((bucket, key)) = ::service_common::s3_uri::object_address(location_uri) {
         return ConfigurationSource::S3Object(S3ObjectLocation { bucket, key });
     }
-    if ::service_common::arn::parse_of(location_uri, SSM_VENDOR)
-        .is_some_and(|arn| arn.resource_type() == PARAMETER_ARN_RESOURCE_TYPE)
-    {
-        return ConfigurationSource::SsmParameter(location_uri);
+    if let Some(arn) = ::service_common::arn::parse_of(location_uri, SSM_VENDOR) {
+        if arn.resource_type() == PARAMETER_ARN_RESOURCE_TYPE {
+            return ConfigurationSource::SsmParameter(location_uri);
+        }
+        if arn.resource_type() == DOCUMENT_ARN_RESOURCE_TYPE {
+            return ConfigurationSource::SsmDocument(location_uri);
+        }
     }
     ConfigurationSource::Elsewhere(location_uri)
 }
@@ -154,6 +166,38 @@ const SSM_VENDOR: &str = "ssm";
 /// The resource type a Parameter Store parameter's ARN carries
 /// (`arn:aws:ssm:<region>:<account>:parameter/<name>`).
 const PARAMETER_ARN_RESOURCE_TYPE: &str = "parameter";
+
+/// The resource type an SSM document's ARN carries
+/// (`arn:aws:ssm:<region>:<account>:document/<name>`).
+const DOCUMENT_ARN_RESOURCE_TYPE: &str = "document";
+
+/// The media type an SSM document version's content is described by, per the format that
+/// version is written in.
+///
+/// A document's content is "a valid JSON or YAML string" or free text, and which of the three
+/// a version is written in is that version's own `DocumentFormat` (`JSON`, `YAML` or `TEXT`,
+/// `smithy_query(query="shape",shape="DocumentFormat")`, Systems Manager's model) — so the
+/// standard MIME type describing the bytes of a deployed document version follows that
+/// format, the way a hosted version's content type describes its own bytes.
+fn document_content_type(document_format: &str) -> &'static str {
+    use ::service_com_amazonaws_ssm_amazonssm::state as document_store;
+
+    match document_format {
+        document_store::DOCUMENT_FORMAT_YAML => DOCUMENT_YAML_CONTENT_TYPE,
+        document_store::DOCUMENT_FORMAT_TEXT => DOCUMENT_TEXT_CONTENT_TYPE,
+        _ => DOCUMENT_JSON_CONTENT_TYPE,
+    }
+}
+
+/// The media type a `JSON` document version's content is described by.
+pub const DOCUMENT_JSON_CONTENT_TYPE: &str = "application/json";
+
+/// The media type a `YAML` document version's content is described by.
+pub const DOCUMENT_YAML_CONTENT_TYPE: &str = "application/x-yaml";
+
+/// The media type a `TEXT` document version's content is described by: free text, which the
+/// standard MIME type for text describes.
+pub const DOCUMENT_TEXT_CONTENT_TYPE: &str = "text/plain";
 
 /// The content one version of an external configuration source holds.
 #[derive(Debug, Clone)]
@@ -260,6 +304,9 @@ pub fn source_configuration<Eng: Send + Sync + 'static>(
         ConfigurationSource::SsmParameter(identifier) => {
             parameter_version(engine, region, identifier, configuration_version)
         }
+        ConfigurationSource::SsmDocument(identifier) => {
+            document_version(engine, region, identifier, configuration_version)
+        }
         ConfigurationSource::SecretsManagerSecret(secret_id) => {
             secret_version(engine, region, secret_id, configuration_version)
         }
@@ -335,6 +382,77 @@ fn parameter_version<Eng: Send + Sync + 'static>(
         // WHICH version of the parameter answered: the number Parameter Store holds it
         // under, which is the version the selector resolved to and not the selector — a
         // label selector names whichever version carries the label now.
+        version: version.version.to_string(),
+    })
+}
+
+/// The content of the Systems Manager document version `configuration_version` names of the
+/// document `identifier` names.
+///
+/// What a deployment of a document-backed profile names is the document's own selector of a
+/// version — "for all other configurations, you must specify the version number"
+/// (`smithy_query(query="doc",shape="StartDeploymentRequest",member="ConfigurationVersion")`),
+/// and the version number of an SSM document is the number that document minted the version
+/// under — so the bytes served are the ones that version holds: a later `UpdateDocument`
+/// appends a NEW version and leaves this one where it was. The identifier is read exactly as
+/// Systems Manager reads "the name of the … document. The name can be an Amazon Resource Name
+/// (ARN)", through that service's own parse of it, and the version is its own selector, so one
+/// spelling cannot resolve two ways between the two services.
+///
+/// A document this endpoint holds NO version of under that selector is reported with Systems
+/// Manager's own sentence about the selector — the one a read of that document answers an
+/// out-of-range version with — the way a parameter source reports Parameter Store's own
+/// sentence: AppConfig retrieves the configuration by reading the source, so what it relays is
+/// the answer that read got. A name no document of this endpoint answers for is reported with
+/// the reader's OWN sentence and nothing further ([`SourceUnavailable::unexplained`]), the way
+/// an Amazon S3 object version the store does not hold is.
+fn document_version<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    identifier: &str,
+    configuration_version: &str,
+) -> Result<SourceConfiguration, SourceUnavailable> {
+    use ::service_com_amazonaws_ssm_amazonssm::state as document_store;
+
+    // A document is reached through the endpoint it is asked for, so an identifier that names
+    // no document at all, or one naming another account or another Region than this read was
+    // signed for, names nothing reachable here — the same rule Systems Manager itself resolves
+    // a name or ARN by.
+    let Some(query) =
+        document_store::parse_document_query(identifier).filter(|query| {
+            query.names_this_endpoint(region)
+        })
+    else {
+        return Err(SourceUnavailable::unexplained());
+    };
+    let Some(state) = document_store::service_state(engine) else {
+        return Err(SourceUnavailable::because(
+            "no Systems Manager service is mounted beside AppConfig, so a document-backed \
+             configuration cannot be retrieved"
+                .to_string(),
+        ));
+    };
+    let store = state.lock();
+    let Some(record) = store.resolve_document(region, query.name) else {
+        return Err(SourceUnavailable::unexplained());
+    };
+    let Some(version) = record.select(configuration_version) else {
+        return Err(SourceUnavailable::because(
+            document_store::invalid_document_version_message(
+                configuration_version,
+                record.latest_version(),
+            ),
+        ));
+    };
+    Ok(SourceConfiguration {
+        content: version.content.clone().into_bytes(),
+        // The media type describing the bytes of THIS version, which is the format the
+        // version was written in ([`document_content_type`]): a document's format is per
+        // version.
+        content_type: document_content_type(&version.document_format).to_string(),
+        // WHICH version of the document answered: the number Systems Manager holds it under,
+        // which is the version the selector resolved to and not the selector — `$LATEST` and
+        // `$DEFAULT` each name whichever version the document holds in that role.
         version: version.version.to_string(),
     })
 }
@@ -675,7 +793,7 @@ mod tests {
             ),
             (
                 "ssm-document://my-document",
-                ConfigurationSource::Elsewhere("ssm-document://my-document"),
+                ConfigurationSource::SsmDocument("my-document"),
             ),
             (
                 "codepipeline://my-pipeline",
@@ -683,7 +801,7 @@ mod tests {
             ),
             (
                 "arn:aws:ssm:eu-west-2:123456789012:document/my-document",
-                ConfigurationSource::Elsewhere(
+                ConfigurationSource::SsmDocument(
                     "arn:aws:ssm:eu-west-2:123456789012:document/my-document",
                 ),
             ),

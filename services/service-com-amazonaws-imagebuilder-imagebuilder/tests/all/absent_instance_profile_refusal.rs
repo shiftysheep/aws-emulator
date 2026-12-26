@@ -12,17 +12,16 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `Invalid parameter value for <member>: The
+//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
 //! provided instance profile does not exist. Please specify a different instance profile and
 //! try again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. The opening names the member and the requirement behind it is what tells
+//! the store changed. The sentence names the member and the requirement behind it is what tells
 //! this class from another.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, in the SENTENCE rendering this service states a requirement of the REQUEST in,
-//! with its own requirement; the two are read side by side in
+//! refuses too, in the SAME sentence with its own requirement; the two are read side by side in
 //! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
@@ -31,6 +30,12 @@
 //! `@pattern` admits, a name at IAM's own length maximum, and a name this account holds a
 //! ROLE but no instance profile under). The accepted control is in the same table, so the
 //! refusal is not what every row would answer.
+//!
+//! The second test reads the same rule against the STORE it is grounded in: one request,
+//! unchanged, is refused while this account holds no profile of the name it carries and
+//! accepted once IAM holds one — the order a caller provisioning the configuration before the
+//! instance profile goes in — so the refusal and its words report what IAM answers at the time
+//! of the call rather than a constant the handler carries.
 
 use std::sync::Arc;
 
@@ -75,7 +80,7 @@ const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 /// The words the refusal of `member` has to state: the parameter the lookup refused, named as
 /// the API addresses it, then the requirement that value had to satisfy.
 fn expected_message(member: &str) -> String {
-    format!("Invalid parameter value for {member}: {REQUIREMENT}")
+    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production
@@ -172,34 +177,24 @@ async fn iam(router: &MultiServiceRouter, action: &str, parameters: &[(&str, &st
     router.dispatch(request).await.status().as_u16()
 }
 
-/// Stage IAM: the one instance profile this account holds, built the way AWS builds one, and
-/// a role that is never added to any profile.
-async fn stage_iam(router: &MultiServiceRouter) {
+/// Build the instance profile `name` in IAM the way AWS builds one: a role Amazon EC2 may
+/// assume, the profile, and the role added to it.
+async fn create_instance_profile(router: &MultiServiceRouter, name: &str) {
     for (action, parameters) in [
         (
             "CreateRole",
             vec![
-                ("RoleName", HELD_PROFILE),
+                ("RoleName", name),
                 ("AssumeRolePolicyDocument", EC2_TRUST_POLICY),
             ],
         ),
         (
             "CreateInstanceProfile",
-            vec![("InstanceProfileName", HELD_PROFILE), ("Path", "/")],
+            vec![("InstanceProfileName", name), ("Path", "/")],
         ),
         (
             "AddRoleToInstanceProfile",
-            vec![
-                ("InstanceProfileName", HELD_PROFILE),
-                ("RoleName", HELD_PROFILE),
-            ],
-        ),
-        (
-            "CreateRole",
-            vec![
-                ("RoleName", ROLE_ONLY),
-                ("AssumeRolePolicyDocument", EC2_TRUST_POLICY),
-            ],
+            vec![("InstanceProfileName", name), ("RoleName", name)],
         ),
     ] {
         let status = iam(router, action, &parameters).await;
@@ -208,6 +203,25 @@ async fn stage_iam(router: &MultiServiceRouter) {
             "setup: IAM {action} must answer 200, got {status}"
         );
     }
+}
+
+/// Stage IAM: the one instance profile this account holds, built the way AWS builds one, and
+/// a role that is never added to any profile.
+async fn stage_iam(router: &MultiServiceRouter) {
+    create_instance_profile(router, HELD_PROFILE).await;
+    let status = iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", ROLE_ONLY),
+            ("AssumeRolePolicyDocument", EC2_TRUST_POLICY),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: IAM CreateRole must answer 200 for the role held without a profile, got {status}"
+    );
 }
 
 /// The ARN a configuration named `name` carries in [`REGION`].
@@ -448,4 +462,89 @@ async fn an_instance_profile_the_account_holds_none_of_is_refused_in_aws_s_own_w
             }
         }
     }
+}
+
+/// RULE, read against the store the refusal is grounded in: whether a well-formed
+/// `instanceProfileName` is refused — and so whether the parameter-value sentence is stated at
+/// all — follows what IAM answers about that name at the time of the call, so ONE request,
+/// unchanged, is refused before this account holds a profile of that name and accepted after
+/// it does.
+///
+/// This is the order a caller that provisions the infrastructure configuration BEFORE the
+/// instance profile goes in, and it is what tells a refusal computed from IAM's answer from a
+/// constant the handler carries: a handler that always refused, or never did, fails one half of
+/// this test whatever words it states.
+#[tokio::test]
+async fn the_refusal_follows_what_iam_holds_when_the_call_arrives() {
+    let router = emulator();
+
+    // No IAM staging: nothing has created an instance profile of this name yet.
+    const ORDERED_PROFILE: &str = "ImageBuilderProfileCreatedAfterTheConfiguration";
+    const CONFIGURATION: &str = "absent-profile-then-held";
+    let request = json!({
+        "name": CONFIGURATION,
+        "instanceProfileName": ORDERED_PROFILE,
+        "clientToken": "aiptok-ordering",
+    });
+    let arn = configuration_arn(CONFIGURATION);
+
+    let (status, refused, error_type) = call(
+        &router,
+        "PUT",
+        "/CreateInfrastructureConfiguration",
+        Some(&request),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "before the profile exists: expected HTTP 400, got {status} with {refused}"
+    );
+    assert_eq!(
+        error_type, INVALID_PARAMETER_VALUE,
+        "before the profile exists: expected x-amzn-errortype {INVALID_PARAMETER_VALUE:?}, got \
+         {error_type:?}"
+    );
+    let message = refused
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let expected = expected_message(MEMBER);
+    assert_eq!(
+        message, expected,
+        "before the profile exists: expected the message {expected:?}, got {message:?}"
+    );
+    let (status, missing) = read(&router, &arn).await;
+    assert_eq!(
+        status, 404,
+        "a refused create must store nothing, got {status} with {missing}"
+    );
+
+    // Now the caller creates the profile it should have created first, and re-sends the SAME
+    // request: the only thing that changed is IAM's answer about the name it carries.
+    create_instance_profile(&router, ORDERED_PROFILE).await;
+    let (status, created, _) = call(
+        &router,
+        "PUT",
+        "/CreateInfrastructureConfiguration",
+        Some(&request),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "once IAM holds the profile: the same request must be accepted, got {status} with \
+         {created}"
+    );
+    let (status, read_back) = read(&router, &arn).await;
+    assert_eq!(
+        status, 200,
+        "once IAM holds the profile: the configuration must read back, got {status} with \
+         {read_back}"
+    );
+    let reported = read_back["infrastructureConfiguration"]["instanceProfileName"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        reported, ORDERED_PROFILE,
+        "expected the stored profile {ORDERED_PROFILE:?}, got {reported:?}"
+    );
 }

@@ -507,20 +507,21 @@ fn idempotent_replay(
 /// The modelled refusal for a name this account already holds a DataIntegration under:
 /// `DuplicateResourceException` (HTTP 409), documented as "a resource with the specified
 /// name already exists". `None` when the name is free.
+///
+/// Which names collide is decided by
+/// [`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::data_integration_name_taken`],
+/// the one predicate this service keeps for that invariant, so the create and
+/// `UpdateDataIntegration`'s rename cannot come to disagree about it; only the error
+/// variant and the status are this operation's own. A create competes with every stored
+/// integration, so it excludes none.
 fn duplicate_name(
     state: &crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState,
     name: &str,
 ) -> Option<CreateDataIntegrationError> {
-    state
-        .data_integrations
-        .values()
-        .any(|record| record.name == name)
-        .then(|| {
-            CreateDataIntegrationErrorModeled::DuplicateResourceException(
-                DuplicateResourceException {
-                    message: Some(crate::state::data_integration_name_already_exists(name)),
-                },
-            )
-            .into()
+    state.data_integration_name_taken(name, None).then(|| {
+        CreateDataIntegrationErrorModeled::DuplicateResourceException(DuplicateResourceException {
+            message: Some(crate::state::data_integration_name_already_exists(name)),
         })
+        .into()
+    })
 }

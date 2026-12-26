@@ -50,6 +50,11 @@ const MAX_VARIANTS_CROSSED: usize = 8;
 /// reads two ways is already ambiguous, so nothing past the second decides anything.
 const MAX_READINGS: usize = 4;
 
+/// The trait a member the model REQUIRES declares, which is what tells the reading of an
+/// absent member's path apart from the readings of a member that may be left out
+/// ([`ModelledPaths::modelled_required`]).
+const REQUIRED_TRAIT: &str = "smithy.api#required";
+
 /// One reading of a reported member path: the traversal the model admits for it, and the
 /// MEMBER NODE that traversal ends at (`None` only for a reading that ends where it started,
 /// which no reported path does).
@@ -112,6 +117,34 @@ impl ModelledPaths {
         match self.readings(reported).as_slice() {
             [only] => only.path.clone(),
             _ => reported.to_string(),
+        }
+    }
+
+    /// `reported` as the model traverses it to a member it REQUIRES: the reading whose
+    /// terminal member declares `@required` where exactly one does, and [`Self::modelled`]
+    /// otherwise.
+    ///
+    /// What a refusal about an ABSENT member states is a traversal to a member the model
+    /// requires — a member the request may leave out is never reported missing — so where the
+    /// graph reads one reported path several ways, the requirement itself says which reading it
+    /// was: a union variant whose target REQUIRES the member the path ends at is the variant the
+    /// read descended through, and one that merely declares a member of that name is not. Keyed
+    /// to nothing but the model: no submitted value is consulted, and a path with one reading,
+    /// or none whose member is required, is answered exactly as [`Self::modelled`] answers it.
+    #[must_use]
+    pub fn modelled_required(&self, reported: &str) -> String {
+        let readings = self.readings(reported);
+        let mut required = readings.iter().filter(|reading| {
+            reading
+                .member
+                .and_then(|member| self.at(member, REQUIRED_TRAIT))
+                .is_some()
+        });
+        match (required.next(), required.next()) {
+            // One reading ends at a member the model requires: that is the traversal the
+            // absence was found on.
+            (Some(only), None) => only.path.clone(),
+            _ => self.modelled(reported),
         }
     }
 
@@ -428,6 +461,92 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// A model whose union variants declare a member of the SAME name, one of them
+    /// `@required`: a reported path that drops the variant then reads several ways, and the
+    /// requirement is what tells which reading the absence was found on.
+    const AMBIGUOUS: &str = r#"{
+        "smithy": "2.0",
+        "shapes": {
+            "example#Start": {
+                "type": "operation",
+                "input": { "target": "example#StartRequest" }
+            },
+            "example#StartRequest": {
+                "type": "structure",
+                "members": { "content": { "target": "example#Content" } }
+            },
+            "example#Content": {
+                "type": "union",
+                "members": {
+                    "documents": { "target": "example#Documents" },
+                    "refinement": { "target": "example#Refinement" },
+                    "report": { "target": "example#Report" }
+                }
+            },
+            "example#Refinement": {
+                "type": "structure",
+                "members": {
+                    "documents": {
+                        "target": "example#Documents",
+                        "traits": { "smithy.api#required": {} }
+                    },
+                    "feedback": { "target": "smithy.api#String" }
+                }
+            },
+            "example#Report": {
+                "type": "structure",
+                "members": { "documents": { "target": "example#Documents" } }
+            },
+            "example#Documents": {
+                "type": "list",
+                "member": { "target": "smithy.api#String" }
+            }
+        }
+    }"#;
+
+    /// RULE: where the graph reads one reported path several ways, the reading whose terminal
+    /// member the model REQUIRES is the one an absence was found on — and a path the graph
+    /// reads one way, or none of whose readings ends at a required member, is answered exactly
+    /// as the traversal answers it.
+    #[test]
+    fn an_absent_members_path_is_read_to_the_member_the_model_requires() {
+        let paths = ModelledPaths::from_model(AMBIGUOUS);
+        // (case, the path the read reports, the path the model traverses to the required
+        // member)
+        let rows: [(&str, &str, &str); 3] = [
+            (
+                "a name three variants declare, required under one of them",
+                "content.documents",
+                "content.refinement.documents",
+            ),
+            (
+                "a path that already names the variant",
+                "content.refinement.documents",
+                "content.refinement.documents",
+            ),
+            (
+                "a name no reading of which ends at a required member",
+                "content.feedback",
+                "content.refinement.feedback",
+            ),
+        ];
+        for (case, reported, expected) in rows {
+            let actual = paths.modelled_required(reported);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // The plain reading of the ambiguous path is unchanged, so the requirement is what
+        // decided it above rather than the traversal.
+        let plain = paths.modelled("content.documents");
+        assert_eq!(
+            plain, "content.documents",
+            "case \"the plain reading\": a path the graph reads several ways is left alone, got \
+             {plain:?}"
+        );
     }
 
     /// RULE: a map entry's key is a step of the traversal too, and the key a client chose is

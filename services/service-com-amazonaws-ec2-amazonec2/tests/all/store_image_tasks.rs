@@ -540,19 +540,24 @@ async fn ids_filters_and_page_sizes_narrow_the_report() {
         );
     }
 
-    // One page size BELOW and one ABOVE the modelled `1..200` range are refused before the
-    // handler runs, by the boundary validator the model's `@range` drives — so these assert
-    // the status, the code being the query protocols' own for a boundary refusal.
-    for (case, max_results) in [
-        ("one below the published page size", "0"),
-        ("one above the published page size", "201"),
-    ] {
+    // One page size ABOVE the modelled `1..200` range is refused before the handler runs, by
+    // the boundary validator the model's `@range` drives — so this asserts the status, the code
+    // being the query protocols' own for a boundary refusal. A page size BELOW the published
+    // floor is one this read SERVES, answered with the smallest page it pages with
+    // ([`super::served_page_sizes`]).
+    for (case, max_results) in [("one above the published page size", "201")] {
         let (status, body) = describe(&router, &[p("MaxResults", max_results)]).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with body {body}"
         );
     }
+    let (status, body) = describe(&router, &[p("MaxResults", "0")]).await;
+    assert_eq!(
+        status, 200,
+        "case \"a page of none\": this read serves a page below its published floor, got \
+         {status} with body {body}"
+    );
 
     // A page of one walks every task newest first, and the last page carries no token:
     // "this value is null when there are no more items to return".

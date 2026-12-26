@@ -114,6 +114,20 @@ impl MultipartUpload {
             .sum()
     }
 
+    /// All the metadata the object this upload completes into would hold, as the published
+    /// ceiling measures it — the way [`Object::stored_metadata_bytes`] measures a stored
+    /// object's, so an initiation is judged by exactly what a single write of the same
+    /// metadata is judged by.
+    pub fn metadata_header_bytes(&self) -> usize {
+        self.metadata_bytes()
+            + self
+                .website_redirect_location
+                .as_ref()
+                .map_or(0, |location| {
+                    WEBSITE_REDIRECT_LOCATION_HEADER.len() + location.len()
+                })
+    }
+
     /// The part `part_number` names, or `None` when this upload holds no such part — which
     /// is what makes a read of an upload report only the parts something really uploaded.
     pub fn part(&self, part_number: i32) -> Option<&UploadedPart> {
@@ -2055,6 +2069,17 @@ pub enum IntegrityRejection {
     /// operation that judges that value, which is where the condition is read
     /// (`crate::service::request_checksum::hint_is_judged_by_its_value`).
     UnpublishedChecksumAlgorithm,
+    /// A request whose `x-amz-sdk-checksum-algorithm` names a PUBLISHED algorithm while the
+    /// checksum it carried is a different algorithm's, and it carried none under the one it
+    /// named.
+    ///
+    /// "When you send this header, there must be a CORRESPONDING `x-amz-checksum` or
+    /// `x-amz-trailer` header sent" (`PutObjectRequest$ChecksumAlgorithm`): the value that
+    /// corresponds to the header is the one for the algorithm it names, so a request carrying
+    /// `x-amz-checksum-<other>` alone names an algorithm no value of the request was computed
+    /// under — which is a value of that header S3 cannot act on, exactly as a value outside the
+    /// published set is ([`Self::UnpublishedChecksumAlgorithm`] carries the same sentence).
+    ChecksumAlgorithmUnmatchedByValue,
     /// A write that asks for a RETENTION PERIOD under S3 Object Lock and declares no
     /// integrity value at all.
     ///
@@ -2083,6 +2108,7 @@ impl IntegrityRejection {
             | Self::MultipleChecksumTypes
             | Self::DeclaredAlgorithmWithoutChecksum
             | Self::UnpublishedChecksumAlgorithm
+            | Self::ChecksumAlgorithmUnmatchedByValue
             | Self::ObjectLockWithoutIntegrityCheck => INVALID_REQUEST_CODE,
             Self::MalformedContentMd5 { .. } => INVALID_DIGEST_CODE,
             Self::ChecksumMismatch { .. } | Self::ContentMd5Mismatch { .. } => BAD_DIGEST_CODE,
@@ -2120,6 +2146,9 @@ impl std::fmt::Display for IntegrityRejection {
             Self::UnpublishedChecksumAlgorithm => {
                 write!(f, "{UNPUBLISHED_CHECKSUM_ALGORITHM_MESSAGE}")
             }
+            Self::ChecksumAlgorithmUnmatchedByValue => {
+                write!(f, "{UNPUBLISHED_CHECKSUM_ALGORITHM_MESSAGE}")
+            }
             Self::ObjectLockWithoutIntegrityCheck => {
                 write!(f, "{OBJECT_LOCK_WITHOUT_INTEGRITY_CHECK_MESSAGE}")
             }
@@ -2148,8 +2177,10 @@ pub const DECLARED_ALGORITHM_WITHOUT_CHECKSUM_MESSAGE: &str =
      x-amz-trailer headers were found.";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a request whose
-/// `x-amz-sdk-checksum-algorithm` names a value the model's `ChecksumAlgorithm` does not
-/// publish ([`IntegrityRejection::UnpublishedChecksumAlgorithm`]).
+/// `x-amz-sdk-checksum-algorithm` names a value this service cannot act on — one the model's
+/// `ChecksumAlgorithm` does not publish ([`IntegrityRejection::UnpublishedChecksumAlgorithm`]),
+/// and one naming a published algorithm the request carried no checksum under while carrying
+/// another's ([`IntegrityRejection::ChecksumAlgorithmUnmatchedByValue`]).
 ///
 /// Fixed text naming the header whose value could not be read: it carries no variable part at
 /// all, neither the offending value nor the set that would have been accepted — which is why
@@ -2568,6 +2599,27 @@ pub fn canonical_user_id() -> String {
     // 32 digest bytes render as the 64 lowercase hex digits a canonical user id carries.
     ::hex::encode(digest.finalize())
 }
+
+/// The canonical user id of the Amazon EC2 service — the grantee the `aws-exec-read` canned
+/// ACL gives `READ` to ("Amazon EC2 gets READ access to GET an Amazon Machine Image (AMI)
+/// bundle from Amazon S3", Amazon S3 User Guide, *Canned ACL*), so that an AMI or bundle
+/// written under that ACL is readable by the service the ACL exists for.
+///
+/// AWS publishes no id for it, so this DERIVES one the way the account's own is derived
+/// ([`canonical_user_id`]): SHA-256 over the service's principal, which makes it
+/// deterministic (every read of such an ACL reports the same grantee), of the documented
+/// 64-hexadecimal-digit shape, distinct from the account's own id because the input is, and a
+/// disclosure of nothing — it is a hash of a published service principal.
+pub fn ec2_canonical_user_id() -> String {
+    use ::sha2::Digest;
+    let mut digest = ::sha2::Sha256::new();
+    digest.update(EC2_SERVICE_PRINCIPAL.as_bytes());
+    ::hex::encode(digest.finalize())
+}
+
+/// The service principal the id above is derived from: the name AWS publishes Amazon EC2
+/// under in a policy's `Service` principal (AWS General Reference, *AWS service endpoints*).
+const EC2_SERVICE_PRINCIPAL: &str = "ec2.amazonaws.com";
 
 /// WHO initiated one multipart upload — the principal every reader of the upload reports
 /// as its `Initiator`.

@@ -412,7 +412,7 @@ async fn a_request_naming_no_stream_of_this_account_and_region_is_refused() {
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, name, name).await;
 
     // (case, the ARN the request names, the error code, the sentence it carries)
     let rows: Vec<(&str, Option<String>, &str, String)> = vec![
@@ -429,10 +429,16 @@ async fn a_request_naming_no_stream_of_this_account_and_region_is_refused() {
             stream_not_found_message(&stream_arn(REGION, "max-record-size-never-created")),
         ),
         (
+            // An endpoint serves ONE Region, so an ARN of another one is refused for its
+            // Region rather than looked up here
+            // ([`crate::resource_policy_region_targeting`] walks that rule).
             "a stream of another region",
             Some(stream_arn("eu-west-1", name)),
-            "ResourceNotFoundException",
-            stream_not_found_message(&stream_arn("eu-west-1", name)),
+            "InvalidArgumentException",
+            format!(
+                "The region specified in the ARN '{}' does not match the endpoint region",
+                stream_arn("eu-west-1", name)
+            ),
         ),
         (
             // `StreamARN` is modelled `^arn:aws.*:kinesis:.*:\d{12}:stream/\S+$`, so an ARN

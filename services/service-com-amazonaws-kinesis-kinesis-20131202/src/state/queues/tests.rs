@@ -3,9 +3,11 @@
 //! The rules this module derives rather than stores, each over a SET of inputs: which
 //! of a queue's records each receive path serves, where in the stream delivery begins, and which
 //! receipt handles a queue can act on — a value it holds no record under resolves on NO path,
-//! whatever it is written like, and the entry carrying it is reported in the sentence the whole
-//! record surface words that fault with, which quotes the value only where that value is written
-//! as one of this surface's tokens ([`receipt_handle_not_valid_message`]). The same
+//! whatever it is written like, and the entry carrying it is reported in the one FIXED sentence
+//! the whole record surface words that fault with
+//! ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]), while a handle this queue DID issue whose record has
+//! left flight earns the other sentence a visibility update states
+//! ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]). The same
 //! wording is pinned on the wire — through real requests, over every batch operation and every
 //! shape of value — in the queue suites.
 
@@ -36,6 +38,7 @@ fn queue(position: &str, at: Option<SystemTime>, max_receive_count: Option<i32>)
         tags: HashMap::new(),
         cursor: ::std::collections::BTreeMap::new(),
         tracked: Vec::new(),
+        issued_handles: ::std::collections::VecDeque::new(),
     }
 }
 
@@ -173,7 +176,7 @@ fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
             "case {case:?}: expected the other path to report the entry, got {refused:?}"
         );
         assert_eq!(
-            record_entry_failure_message(refused, "handle"),
+            record_entry_failure_message(refused, "handle", other),
             format!(
                 "The receipt handle was returned by {}.",
                 expected.receive_operation()
@@ -396,23 +399,24 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
 }
 
 /// RULE: a receipt handle a queue holds no record under resolves on NEITHER record path, however
-/// the value is written — so the entry carrying it fails, and the sentence it is reported in is
-/// the one the whole record surface words that fault with: the class alone for a value that is
-/// not written as one of this surface's tokens, and the quoting sentence for one that is.
+/// the value is written — so the entry carrying it fails — and the sentence it is reported in is
+/// selected by how that value is WRITTEN and by the record path the operation addresses: a value
+/// written as one of the opaque tokens a receive hands a handle out as is quoted back, every
+/// other value is the invalid input handle on the queue's own record path, and the handle that is
+/// not valid on the dead-letter path.
 #[test]
 fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_sentence() {
-    // The two sentences themselves, spelled out rather than rebuilt: the fixed text is what a
-    // client matches on, so the case states it literally.
+    // The three sentences, spelled out rather than rebuilt: the fixed text is what a client
+    // matches on, so the case states each literally.
     assert_eq!(
-        RECEIPT_HANDLE_IS_INVALID_MESSAGE, "The input receipt handle is invalid.",
-        "case \"the sentence for a value that is no token\": got \
-         {RECEIPT_HANDLE_IS_INVALID_MESSAGE:?}"
+        RECEIPT_HANDLE_NOT_VALID_MESSAGE, "The receipt handle is not valid.",
+        "case \"the dead-letter sentence for a handle this queue never issued\": got \
+         {RECEIPT_HANDLE_NOT_VALID_MESSAGE:?}"
     );
     assert_eq!(
-        unissued_receipt_handle_message("AQEBtoken"),
-        "The input receipt handle \"AQEBtoken\" is not a valid receipt handle.",
-        "case \"the sentence for a token\": got {:?}",
-        unissued_receipt_handle_message("AQEBtoken")
+        INPUT_RECEIPT_HANDLE_INVALID_MESSAGE, "The input receipt handle is invalid.",
+        "case \"the live-path sentence for a handle this queue never issued\": got \
+         {INPUT_RECEIPT_HANDLE_INVALID_MESSAGE:?}"
     );
 
     let now = anchor() + Duration::from_secs(10);
@@ -494,6 +498,28 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_se
                     "case {case:?}: expected nothing to restore, got a record restored"
                 );
             }
+            // ...and the sentence that miss is reported in, built here from the rule rather than
+            // borrowed from the producer: a value written entirely in the alphabet the encoding a
+            // handle is handed out under draws on is quoted back, and every other value earns the
+            // sentence the addressed path words this fault with.
+            let written_as_a_token = !value.is_empty()
+                && value
+                    .chars()
+                    .all(|at| at.is_ascii_alphanumeric() || matches!(at, '+' | '/' | '='));
+            let expected = match (written_as_a_token, path) {
+                (true, _) => {
+                    format!("The input receipt handle \"{value}\" is not a valid receipt handle.")
+                }
+                (false, QueueRecordPath::Queue) => "The input receipt handle is invalid.".to_string(),
+                (false, QueueRecordPath::DeadLetter) => {
+                    "The receipt handle is not valid.".to_string()
+                }
+            };
+            let stated = record_entry_failure_message(RecordEntry::HandleNotValid, &value, path);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"
+            );
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.
             assert_eq!(

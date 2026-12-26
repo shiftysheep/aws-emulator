@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AdminRevokeUserSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AdminRevokeUserSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! One session of the user a request NAMES, ended: the `SessionId` names a session of that
+//! user ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::revoke_user_session`]),
+//! and ending a TOKEN session revokes every token of the sign-in that opened it — the
+//! refresh credential included — while ending an SSO session removes the browser session,
+//! so the session is gone from both listings and the tokens that were it authorize nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AdminRevokeUserSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! These sessions are what SERVER-SIDE session tracking holds, so a pool that does not
+//! track them revokes nothing and is refused with the `OperationNotEnabledException` that
+//! reports the missing configuration ([`crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE`]),
+//! exactly as its listing is. An id that resolves to no active session of THAT user — one
+//! already revoked, one the clock ended, one nothing opened, or one belonging to another
+//! user — reports the session that cannot be found
+//! ([`crate::state::SESSION_NOT_FOUND_MESSAGE`]).
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +172,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AdminRevokeUserSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AdminRevokeUserSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AdminRevokeUserSession"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        // A token's lifetime, and a session's, are read against the clock, so a session
+        // the clock has already ended is one this call cannot revoke.
+        let now = ::std::time::SystemTime::now();
+
+        let mut guard = state.lock();
+        let pool = guard
+            .pool(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+
+        // Server-side session tracking is what the POOL holds these sessions under, so a
+        // pool with it off has no session to revoke — whatever its users hold. It is a
+        // property of the pool, answered before the user it was asked about is resolved,
+        // exactly as the listings answer it.
+        if !pool.tracks_user_sessions() {
+            return Err(session_tracking_not_enabled());
+        }
+
+        // The user is identified by its immutable id, so a session of a user that was
+        // deleted and created again under the same name is no session of this one.
+        let sub = pool
+            .user(&input.username)
+            .ok_or_else(user_not_found)?
+            .sub
+            .clone();
+
+        if !guard.revoke_user_session(&input.user_pool_id, &sub, &input.session_id, now) {
+            return Err(session_not_found());
+        }
+
+        // "You can optionally cascade the revocation to linked sessions" (this operation
+        // in this service's model), interpreted over the links the stored state holds: a
+        // token session records no SSO session it came through — which is why a listing
+        // reports no `OriginSessionId` for one — so nothing is linked to the session this
+        // call ended and `LINKED` reaches exactly what `NONE` reaches.
+        let _ = &input.revoke_associated_sessions;
+
+        // The revocation is the whole answer: the response models no member.
+        Ok(AdminRevokeUserSessionOutput {})
     }
+}
+
+/// This operation's `ResourceNotFoundException` for an absent user pool, worded as every
+/// administrative lookup of this service words it.
+fn user_pool_not_found(user_pool_id: &str) -> AdminRevokeUserSessionError {
+    AdminRevokeUserSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(format!("User pool {user_pool_id} does not exist.")),
+    })
+    .into()
+}
+
+/// This operation's `UserNotFoundException` for a `Username` that names no user of the
+/// pool ([`crate::state::USER_NOT_FOUND_MESSAGE`]).
+fn user_not_found() -> AdminRevokeUserSessionError {
+    AdminRevokeUserSessionErrorModeled::UserNotFoundException(UserNotFoundException {
+        message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a pool that does not track its
+/// users' sessions ([`crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE`]).
+fn session_tracking_not_enabled() -> AdminRevokeUserSessionError {
+    AdminRevokeUserSessionErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `ResourceNotFoundException` for a `SessionId` that names no active
+/// session of the user ([`crate::state::SESSION_NOT_FOUND_MESSAGE`]).
+fn session_not_found() -> AdminRevokeUserSessionError {
+    AdminRevokeUserSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::SESSION_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> AdminRevokeUserSessionError {
+    AdminRevokeUserSessionErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }

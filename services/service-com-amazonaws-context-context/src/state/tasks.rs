@@ -50,6 +50,9 @@ pub const TASK_STATUS_FAILED: &str = "FAILED";
 /// `TaskStatus`: "The task was canceled. This status is final."
 pub const TASK_STATUS_CANCELLED: &str = "CANCELLED";
 
+/// `TaskStatus`: "You called `CancelTask`, and the task hasn't stopped yet."
+pub const TASK_STATUS_CANCELLING: &str = "CANCELLING";
+
 /// `TaskStatusReasonCode`: "The agent context was deleted, or was not yet available,
 /// while the task ran."
 pub const TASK_REASON_GRAPH_NOT_ACTIVE: &str = "GRAPH_NOT_ACTIVE";
@@ -129,6 +132,10 @@ pub struct StoredTask {
     /// When a running task is due to finish — the instant its change sets are
     /// applied — or `None` while it is not running.
     pub finishes_at: Option<SystemTime>,
+    /// When a CANCELLING task's work is due to have stopped — the instant it
+    /// becomes CANCELLED — or `None` while no cancel is in flight. Recorded by the
+    /// cancel rather than waited for, like every other transition here.
+    pub cancels_at: Option<SystemTime>,
     /// Position in this store's insertion order, so a listing pages deterministically.
     pub seq: u64,
 }
@@ -226,8 +233,46 @@ impl StoredTask {
         self.status_message = Some(message);
         self.starts_at = None;
         self.finishes_at = None;
+        self.cancels_at = None;
         self.updated_at = at;
     }
+
+    /// Begin stopping: "The task moves to CANCELLING, and then to CANCELLED when it
+    /// stops."
+    ///
+    /// The work the task has not done yet is dropped — it neither starts nor
+    /// finishes on its own any more — while "AWS Context keeps the change sets that
+    /// the task already created", so `change_set_ids` is left as it stands and goes
+    /// on being applied.
+    pub fn begin_cancelling(&mut self, at: SystemTime) {
+        self.status = TASK_STATUS_CANCELLING.to_string();
+        self.starts_at = None;
+        self.finishes_at = None;
+        self.cancels_at = Some(at + STATUS_SETTLE_AFTER);
+        self.updated_at = at;
+    }
+
+    /// The work has stopped: the status `TaskStatus` describes as "The task was
+    /// canceled. This status is final."
+    pub fn cancel(&mut self, at: SystemTime) {
+        self.status = TASK_STATUS_CANCELLED.to_string();
+        self.cancels_at = None;
+        self.updated_at = at;
+    }
+}
+
+/// Why a task cannot be cancelled, as the two modelled errors `CancelTask` declares
+/// for it.
+///
+/// The calling operation lifts each into its own error channel, so the transition
+/// table itself stays beside the record it is about.
+#[derive(Debug)]
+pub enum TaskCancelRejection {
+    /// The request names an agent context or a task this account does not hold
+    /// (HTTP 404).
+    NotFound(ResourceNotFoundException),
+    /// The task has already stopped in a status a cancel cannot move (HTTP 409).
+    Terminal(ConflictException),
 }
 
 /// One task as a read reports it.
@@ -292,6 +337,20 @@ impl ComAmazonawsContextContextState {
             .collect();
         for id in finishing {
             self.finish_task(&id);
+        }
+        // "The task moves to CANCELLING, and then to CANCELLED when it stops": the
+        // instant its work stops was recorded when the cancel was served.
+        let stopping: Vec<String> = self
+            .tasks
+            .values()
+            .filter(|task| task.cancels_at.is_some_and(|due| now >= due))
+            .map(|task| task.id.clone())
+            .collect();
+        for id in stopping {
+            if let Some(task) = self.tasks.get_mut(&id) {
+                let due = task.cancels_at.unwrap_or(now);
+                task.cancel(due);
+            }
         }
     }
 
@@ -384,6 +443,64 @@ impl ComAmazonawsContextContextState {
             .get(task_id)
             .filter(|task| task.agent_context_id == agent_context_id)?;
         Some(self.reported_task(task))
+    }
+
+    /// The stored task `task_id` names under the agent context `identifier`
+    /// addresses, after a cancel has been applied to it, as the cancel reports it.
+    ///
+    /// The transition table is the operation's own documentation: a task that is
+    /// PENDING or IN_PROGRESS moves to CANCELLING and then to CANCELLED when it
+    /// stops, a CANCELLED or CANCELLING task is returned unchanged — "unless the
+    /// task's work has already stopped", which the settle below has already
+    /// materialised — and a task that has already stopped COMPLETED or FAILED
+    /// refuses the cancel with the modelled 409, leaving the record untouched.
+    pub fn cancelled_task(
+        &mut self,
+        identifier: &str,
+        task_id: &str,
+        region: &str,
+        now: SystemTime,
+    ) -> Result<ReportedTask, TaskCancelRejection> {
+        self.settle_tasks(now);
+        let Some(agent_context) = self.settled_agent_context(identifier, now) else {
+            return Err(TaskCancelRejection::NotFound(agent_context_not_found(
+                region, identifier,
+            )));
+        };
+        let agent_context_id = agent_context.id.clone();
+        // A task is held under the agent context it imports into, so one addressed
+        // under any other agent context is a task this request names nothing of.
+        let stopping = match self.tasks.get_mut(task_id) {
+            Some(task) if task.agent_context_id == agent_context_id => {
+                match task.status.as_str() {
+                    // "Cancels a task that is PENDING or IN_PROGRESS. The task moves
+                    // to CANCELLING, and then to CANCELLED when it stops."
+                    TASK_STATUS_PENDING | TASK_STATUS_IN_PROGRESS => task.begin_cancelling(now),
+                    // "Canceling a COMPLETED or FAILED task fails with
+                    // ConflictException."
+                    TASK_STATUS_COMPLETED | TASK_STATUS_FAILED => {
+                        return Err(TaskCancelRejection::Terminal(task_not_cancellable(
+                            &task.id,
+                            &task.status,
+                        )))
+                    }
+                    // "Canceling a CANCELLED task returns it unchanged. Canceling a
+                    // CANCELLING task returns it unchanged, unless the task's work
+                    // has already stopped, in which case the cancel completes and the
+                    // task is returned as CANCELLED" — the stop the clock already
+                    // owed was materialised by the settle above, so there is nothing
+                    // left to do.
+                    _ => {}
+                }
+                task.clone()
+            }
+            _ => {
+                return Err(TaskCancelRejection::NotFound(task_not_found(
+                    identifier, task_id,
+                )))
+            }
+        };
+        Ok(self.reported_task(&stopping))
     }
 
     /// One stored task as a read reports it: the record, plus the counts and outputs
@@ -561,15 +678,29 @@ pub fn task_access_control_rejection(
 ///
 /// `ResourceType` carries no value for a task, so the member every refusal of this
 /// service fills with the kind it addressed is absent here; the sentence names the
-/// task by the ARN the reference resolves to, as this service's refusals name an
-/// agent context, so a caller reads back the account and Region the id was resolved
-/// against.
-pub fn task_not_found(region: &str, identifier: &str, task_id: &str) -> ResourceNotFoundException {
+/// task the request asked for and the agent context it asked for it under, which is
+/// the pair that addresses a task — the id the identifier carries, whichever of the
+/// two forms `AgentContextIdentifier` accepts the request sent it in.
+pub fn task_not_found(identifier: &str, task_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: format!(
-            "Task not found: {}",
-            task_arn(region, agent_context_id_of(identifier), task_id)
+            "No task {task_id} in agent context {}.",
+            agent_context_id_of(identifier)
         ),
+        resource_id: Some(task_id.to_string()),
+        resource_type: None,
+    }
+}
+
+/// The modelled 409 for a cancel the task's own status refuses: "Canceling a
+/// COMPLETED or FAILED task fails with ConflictException."
+///
+/// `ResourceType` carries no value for a task, as [`task_not_found`] says, so the
+/// member is absent here too and the sentence names the task by the id the request
+/// addressed it with, beside the status that refused the request.
+pub fn task_not_cancellable(task_id: &str, status: &str) -> ConflictException {
+    ConflictException {
+        message: format!("Task {task_id} is {status} and cannot be cancelled."),
         resource_id: Some(task_id.to_string()),
         resource_type: None,
     }

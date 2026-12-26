@@ -275,17 +275,17 @@ async fn every_deletable_resource_is_accepted_and_reported_in_the_state_it_reach
             );
         }
 
-        // Deleting it again follows that resource's own single-resource delete:
-        // `DeleteInput` and the group's delete are idempotent once the state the
-        // caller asks for is reached or on its way; `DeleteChannel` answers an
-        // id whose delete it has already accepted as NOT FOUND, because that id
-        // names no channel left to delete; and a multiplex delete refuses a
-        // multiplex that is not IDLE with its state conflict.
+        // Deleting it again follows that resource's own single-resource delete,
+        // and every one of them but a multiplex's is IDEMPOTENT: `DeleteChannel`,
+        // `DeleteInput` and the group's delete answer a resource whose delete has
+        // already been accepted with the record itself, because the state the
+        // caller asks for is the one it is already in or on its way into; a
+        // multiplex delete refuses a multiplex that is not IDLE with its state
+        // conflict.
         let (successful, failed) =
             batch_delete(&router, case, json!({ member: [id.clone()] })).await;
         let repeated_code = match member {
-            "inputSecurityGroupIds" | "inputIds" => None,
-            "channelIds" => Some("NotFoundException"),
+            "inputSecurityGroupIds" | "inputIds" | "channelIds" => None,
             _ => Some("ConflictException"),
         };
         match repeated_code {

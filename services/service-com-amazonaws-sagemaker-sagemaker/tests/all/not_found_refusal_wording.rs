@@ -736,10 +736,11 @@ fn cluster_readers(cluster: &str) -> Vec<(&'static str, Value)> {
 
 /// RULE: every operation that cannot resolve the HyperPod cluster its `ClusterName` names
 /// refuses it with the modelled `ResourceNotFound`, worded by the lookup the identifier's
-/// FORM selects: a NAME is answered `Cluster with name <ClusterName> not found` — the
-/// identifier the request carried, unquoted, with no trailing period and no class — and an
-/// ARN is answered by the ARN lookup, which names no identifier and states its own class in
-/// front of the condition's fixed sentence.
+/// FORM and the operation's own SUBJECT select: a NAME is answered `Cluster with name
+/// <ClusterName> not found` — the identifier the request carried, unquoted, with no trailing
+/// period and no class — and an ARN is answered the condition's fixed sentence, with the
+/// lookup for the cluster RESOURCE stating its own class in front of it and an operation whose
+/// subject is something inside the cluster stating the condition alone.
 #[tokio::test]
 async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
     let region = "us-east-1";
@@ -763,8 +764,9 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
         ),
         (
             // The ARN form echoes no identifier back — a cluster's ARN carries the minted
-            // cluster id rather than a name anyone chose — so the ARN lookup answers with
-            // its own class in front of the condition's fixed sentence.
+            // cluster id rather than a name anyone chose — so the condition's fixed sentence
+            // answers it, with the lookup for the cluster RESOURCE stating its own class in
+            // front of it.
             "an ARN whose id nothing holds",
             sagemaker_arn(region, "cluster", "0123456789ab"),
         ),
@@ -776,9 +778,12 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
             let (status, refused) = emulator.call_in(region, operation, &body).await;
             let expected = if !identifier.starts_with("arn:") {
                 format!("Cluster with name {identifier} not found")
-            } else if operation == "ListClusterNodes" {
-                // The listing's subject is the node inventory, so its refusal states the
-                // condition alone.
+            } else if matches!(
+                operation,
+                "ListClusterNodes" | "BatchAddClusterNodes" | "BatchReplaceClusterNodes"
+            ) {
+                // These resolve the cluster only to reach its NODES, so their refusal states
+                // the condition alone.
                 "Specified cluster not found".to_string()
             } else {
                 "ClusterNotExistsException: Specified cluster not found".to_string()

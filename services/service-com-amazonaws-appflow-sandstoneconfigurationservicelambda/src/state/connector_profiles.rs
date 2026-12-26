@@ -284,12 +284,11 @@ pub fn connector_test_failed(connector: &str, role_arn: &str) -> String {
 /// account already holds a profile of that name — "the name is unique for each
 /// `ConnectorProfile` in the Amazon Web Services account".
 ///
-/// Worded like the conflict a second flow of one name is refused with
-/// ([`super::flow_name_already_exists`]), so one service words one class of refusal one way.
-pub fn connector_profile_name_already_exists(connector_profile_name: &str) -> String {
-    super::conflict(&format!(
-        "Connector Profile with name {connector_profile_name} already exists."
-    ))
+/// FIXED text in full: AppFlow states the class of the conflict and nothing about the
+/// request that ran into it, so the name the caller sent is not part of the sentence. It
+/// opens like every other conflict this service states ([`super::conflict`]).
+pub fn connector_profile_name_already_exists() -> String {
+    super::conflict("Connector profile already exists.")
 }
 
 /// A fresh opaque id for the secret one profile's credentials are held under, from the same
@@ -300,17 +299,24 @@ pub fn new_credentials_secret_id() -> String {
 }
 
 /// The message of the `ConflictException` an unforced `DeleteConnectorProfile` is refused with
-/// while a flow of this account still names the profile, naming the flow that uses it.
+/// while a flow of this account still names the profile, naming the flows that use it.
 ///
 /// "Indicates whether Amazon AppFlow should delete the profile, even if it is currently in use
 /// in one or more flows" (`smithy_query(query="doc",
 /// shape="DeleteConnectorProfileRequest", member="forceDelete")`), so an unforced delete of a
-/// profile in use is the conflict — worded like the one an unforced `DeleteFlow` of an active
-/// flow is refused with ([`super::flow_is_active`]).
-pub fn connector_profile_is_in_use(connector_profile_name: &str, flow_name: &str) -> String {
+/// profile in use is the conflict, and the sentence tells the caller how to proceed: force the
+/// delete, or deal with the flows it names first.
+///
+/// Everything outside the two values is fixed text. `connector_profile_name` is the name the
+/// request addressed, and `flow_names` are the flows the store holds that name it — listed
+/// bracketed and comma-separated, in the order the store holds them, so a caller reads back
+/// which flows to look at.
+pub fn connector_profile_is_in_use(connector_profile_name: &str, flow_names: &[&str]) -> String {
     super::conflict(&format!(
-        "Connector Profile {connector_profile_name} is in use by the flow {flow_name}, please \
-         set forceDelete to true or delete the flow first."
+        "Connector profile: {connector_profile_name} is associated with one or more flows. If \
+         you still want to delete it, then make delete request with forceDelete flag as true. \
+         Some of the associated flows are: [{flows}]",
+        flows = flow_names.join(", ")
     ))
 }
 

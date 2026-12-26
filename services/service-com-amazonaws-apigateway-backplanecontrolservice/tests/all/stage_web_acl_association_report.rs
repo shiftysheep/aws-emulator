@@ -11,7 +11,7 @@
 //! after a second association, and is absent again after a disassociation — and it is
 //! keyed by the stage's ARN, so two apis carrying a stage of the same name each report
 //! their own. A stage's ARN can only be bound once the stage EXISTS: WAF puts a web ACL
-//! in front of a resource it can retrieve.
+//! in front of a resource the service that owns it holds.
 //!
 //! Each test asserts that rule over a TABLE of cases rather than one recorded call: the
 //! rows differ along what the rule generalises over — whether a web ACL is associated,
@@ -465,7 +465,9 @@ async fn every_reader_of_a_stage_reports_the_web_acl_waf_has_in_front_of_it() {
     );
 
     // Row 6: a stage's ARN names nothing until the stage exists, so the resource the
-    // association names cannot be RETRIEVED and WAF refuses to put a web ACL in front of it;
+    // association names is one this account does not hold and WAF refuses to put a web ACL
+    // in front of it — the terminal "your resource doesn't exist" refusal, since API Gateway
+    // answers for the stage itself, rather than the transient retry-while-it-propagates one;
     // once the stage IS created, the same binding is made and every reader reports it —
     // the report is read from WAF's record, not written onto the stage when one is stored.
     let case = "bound before the stage exists";
@@ -483,8 +485,8 @@ async fn every_reader_of_a_stage_reports_the_web_acl_waf_has_in_front_of_it() {
         refusal["__type"]
             .as_str()
             .unwrap_or_default()
-            .ends_with("WAFUnavailableEntityException"),
-        "case {case}: expected the resource WAF could not retrieve, got {refusal}"
+            .ends_with("WAFNonexistentItemException"),
+        "case {case}: expected the resource that does not exist, got {refusal}"
     );
     let created = edge
         .api_ok(

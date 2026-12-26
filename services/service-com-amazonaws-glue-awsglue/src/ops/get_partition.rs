@@ -256,28 +256,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is asked anything: the key material travels out with the answer.
         let (partition, encryption) = {
             let store = state.lock();
-            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
-                return Err(GetPartitionErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::database_not_found(
-                            &input.database_name,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
-            };
-            let Some(table) = database
-                .tables
-                .get(&crate::state::fold_name(&input.table_name))
-            else {
-                return Err(GetPartitionErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::table_not_found(&input.table_name)),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A call addressed to a RESOURCE LINK acts on the TARGET it points at, followed
+            // exactly one hop ([`crate::state::resource_links`]): the partitions of a table
+            // link are the target table's, and a link whose target this catalog does not hold
+            // addresses no table at all.
+            let table = match store.table_through_links(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            ) {
+                Ok(table) => table,
+                Err(fault) => {
+                    return Err(GetPartitionErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
             // A partition is addressed by its values WITHIN its table, matched exactly as
             // sent: a partition value is table data, which the catalog's Hive case fold

@@ -98,6 +98,15 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # emulator supplies the transport. (The Amazon EC2 launch template the group launches from
 # goes in through that service's own store writer, which is why no EC2 client is needed.)
 aws-sdk-autoscaling = { version = "1", default-features = false }
+# The account's own Elastic Load Balancing v2 resources. An environment whose
+# `aws:elasticbeanstalk:environment` / `LoadBalancerType` names one of that service's
+# families (an Application or a Network Load Balancer) is served by a load balancer THAT
+# service holds, with the target groups, listeners and host rules its processes receive
+# traffic through — all of them written through the writer seams that service publishes
+# for the services managing ingress on an account's behalf
+# (`state::environment_load_balancer`), so the ARNs this service reports are resources its
+# own reads answer for.
+service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { workspace = true }
 # A configuration option's published `Regex` restriction is "the regular expression pattern
 # that a string configuration option value with this restriction must match", so
 # `ValidateConfigurationSettings` matches a desired value against it with a

@@ -10,8 +10,11 @@
 //!
 //! Enumerating the endpoints is the ML read that reaches SageMaker for its answer rather
 //! than resolving one id, so it needs the IAM role that provides Neptune access to
-//! SageMaker and Amazon S3: a request naming none in `neptuneIamRoleArn` is refused as a
-//! missing parameter (see [`crate::state::required_ml_iam_role`]).
+//! SageMaker and Amazon S3 — a role the CLUSTER holds, because it "must be listed in your DB
+//! cluster parameter group". A cluster with no such role associated with it can load no
+//! credentials for this read, so it is refused (see
+//! [`crate::state::ml_credential_role`]), as is a request naming a well-formed role ARN the
+//! cluster is not associated with.
 //!
 //! ## Shape of an operation
 //!
@@ -189,10 +192,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(ListMLEndpointsErrorModeled::InvalidParameterException)?;
 
-        // The role Neptune reaches SageMaker through, which this read enumerates the
-        // endpoints from: a request that names none is missing the parameter that names it.
-        let _role_arn = crate::state::required_ml_iam_role(input.neptune_iam_role_arn.as_deref())
-            .map_err(ListMLEndpointsErrorModeled::MissingParameterException)?;
+        // The role Neptune reaches SageMaker through for this read: the one the CLUSTER this
+        // plane answers for holds, which is the only place credentials for it can come from.
+        // A cluster with none, and a role ARN the cluster is not associated with, leave
+        // nothing to load them from.
+        let _role_arn = crate::state::ml_credential_role(
+            input.neptune_iam_role_arn.as_deref(),
+            crate::state::provisioned_cluster(&*self.engine).as_ref(),
+            ::std::time::SystemTime::now(),
+        )
+        .map_err(ListMLEndpointsErrorModeled::MissingParameterException)?;
 
         // A @readonly operation: the registry is read and never written, so listing the
         // endpoints changes nothing a later caller sees — an endpoint still being

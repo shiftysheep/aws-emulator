@@ -269,10 +269,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let id = store.mint_uuid();
             // The store the object-storage plane serves this bucket from is
-            // held under an identifier of the service's own, minted here once
-            // and kept for the bucket's lifetime: the support code names that
-            // store, and so does the detail of every entry that plane writes
-            // about this bucket, so neither republishes the bucket name the
+            // held under a handle of the service's own, minted here once and
+            // kept for the bucket's lifetime: the support code names that
+            // store, and the detail of every entry that plane writes about this
+            // bucket is that handle, so neither republishes the bucket name the
             // caller already named in the request.
             let store_id = crate::state::backing_bucket_store_id(&id);
             let bucket = crate::state::StoredBucket {

@@ -27,7 +27,8 @@ use service_com_amazonaws_lambdaweb_lambdaweb::ops::types::{
 };
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    service_state, FunctionKey, MAX_ENDPOINTS_PER_FUNCTION, MAX_MAX_RESULTS, PROVISIONING_DELAY,
+    is_a_modelled_domain_name, service_state, FunctionKey, MAX_ENDPOINTS_PER_FUNCTION,
+    MAX_MAX_RESULTS, PROVISIONING_DELAY,
 };
 
 use super::absent_function_message::absent_function_message;
@@ -56,25 +57,17 @@ fn endpoint_settle_delay() -> Duration {
     PROVISIONING_DELAY + PROVISIONING_DELAY + Duration::from_millis(250)
 }
 
-/// Whether `value` is an ADDRESS this emulator answers on, which is what a published
-/// `domainName` has to be: the `host:port` of one of the emulator's own listeners, within
-/// the model's own length bound for the member (4..256, source:
-/// `smithy_query(query="shape", shape="DomainName")`).
+/// Whether `value` is a `domainName` the model admits — "the domain name assigned to the
+/// endpoint", a DNS name of the form `DomainName` declares
+/// (`@length(4..256)`, `@pattern("^([a-z0-9-]+\.)+[a-z]+$")`; source:
+/// `smithy_query(query="shape", shape="DomainName")`), with no port and no colon in it.
 ///
-/// The model's `DomainName` PATTERN (`^([a-z0-9-]+\.)+[a-z]+$`) is deliberately not
-/// asserted, and the published value does not satisfy it: that shape is a property of
-/// AWS's own environment — where the endpoint is served at port 443 under a zone AWS runs
-/// — and what a client DOES with the value is dial it. A name under a zone this emulator
-/// does not serve resolves to nothing on the machine it runs on, so the address the
-/// emulator answers on is the one value that keeps the member's documented meaning. The
-/// deviation is stated where the value is minted (`src/state/endpoints.rs`).
-fn is_an_address_the_emulator_answers_on(value: &str) -> bool {
-    let host = service_common::data_plane_addressing::host_only(value);
-    let port = service_common::data_plane_addressing::addressed_port(Some(value));
-    (4..=256).contains(&value.chars().count())
-        && port.is_some_and(|port| port > 0)
-        && !host.is_empty()
-        && !host.contains(':')
+/// Read through the service's own predicate for that member
+/// ([`is_a_modelled_domain_name`]), which is what composes the published name: the `host:port`
+/// this emulator answers the endpoint at is carried BESIDE the name rather than in it
+/// (`src/state/endpoint_domain.rs`).
+fn is_a_published_domain_name(value: &str) -> bool {
+    is_a_modelled_domain_name(value) && !value.contains(':')
 }
 
 /// A `revisionConfig` good enough to create the initial revision an endpoint
@@ -332,8 +325,8 @@ async fn an_initial_endpoint_is_created_with_the_function_and_read_back() {
             .unwrap_or_default()
             .to_string();
         assert!(
-            is_an_address_the_emulator_answers_on(&domain_name),
-            "case {case:?}: expected a domainName the emulator answers on, got \
+            is_a_published_domain_name(&domain_name),
+            "case {case:?}: expected a domainName of the modelled form, got \
              {domain_name:?}"
         );
 
@@ -1086,8 +1079,8 @@ async fn an_endpoint_created_on_a_stored_function_is_persisted_and_read_back() {
         );
         let domain_name = created.string("domainName").unwrap_or_default();
         assert!(
-            is_an_address_the_emulator_answers_on(&domain_name),
-            "case {case:?}: expected a domainName the emulator answers on, got {domain_name:?}"
+            is_a_published_domain_name(&domain_name),
+            "case {case:?}: expected a domainName of the modelled form, got {domain_name:?}"
         );
 
         // The read-back: the endpoint readers of this service report the record the
@@ -1860,8 +1853,8 @@ async fn one_refusal_sequence_decides_a_create_on_both_of_its_guards() {
     );
     let domain_name = admitted.string("domainName").unwrap_or_default();
     assert!(
-        is_an_address_the_emulator_answers_on(&domain_name),
-        "case admitted: expected an address this emulator answers on, got {domain_name:?}"
+        is_a_published_domain_name(&domain_name),
+        "case admitted: expected a domainName of the modelled form, got {domain_name:?}"
     );
     let fetched = get_endpoint(&emulator, below_quota, "admitted").await;
     assert_eq!(
@@ -1927,8 +1920,8 @@ async fn an_endpoint_created_on_a_stored_function_serves_its_own_address() {
         );
         let domain_name = created.string("domainName").unwrap_or_default();
         assert!(
-            is_an_address_the_emulator_answers_on(&domain_name),
-            "case {case:?}: expected a domainName the emulator answers on, got {domain_name:?}"
+            is_a_published_domain_name(&domain_name),
+            "case {case:?}: expected a domainName of the modelled form, got {domain_name:?}"
         );
 
         // Nothing is published at the address until the endpoint is serving traffic.
@@ -2564,9 +2557,9 @@ async fn an_update_that_names_what_the_store_does_not_hold_is_refused_and_change
         created.status, created.body
     );
 
-    // A `revisionId` in the shape this service mints them in that nothing was ever
-    // minted under (`^[0-9a-f-]{36}$`).
-    let absent_revision = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+    // A `revisionId` in the FAMILY this service mints them in (`rev-` and a short
+    // alphanumeric suffix) that nothing was ever minted under.
+    let absent_revision = "rev-zzzzz";
     // One row of the refusal table: what the request addressed and sent, and the
     // refusal it earns. `message` is set where THIS service words the refusal; a
     // modelled constraint is worded by the boundary validator, so those rows assert the

@@ -28,7 +28,7 @@
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     parameter_formula, published_cluster_parameters, published_db_parameter,
     published_spec_for_family, ClusterParameterSpec, APPLY_METHOD_PENDING_REBOOT,
-    PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_USER,
+    PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -160,15 +160,22 @@ pub(crate) fn published(level: Level, family: &str, name: &str) -> Option<Cluste
     spec.map(|spec| published_spec_for_family(family, spec))
 }
 
-/// The `Source` a report carries for the published parameter `name` at `level`: the source the
-/// value that level's catalogue publishes comes from. A cluster catalogue names no value the
-/// managed service supplies, so every entry of one is the engine's own.
+/// The `Source` a report carries for the published parameter `name` of `family` at `level`:
+/// the source the value that level's catalogue publishes comes from — the managed service for
+/// an entry bounding a facility that service runs around the engine, the engine's own build
+/// for a setting the build settles
+/// (`crate::static_catalog_member_presence::cluster_source`, which owns that answer at the
+/// cluster level).
 ///
 /// `pub(crate)`; see [`published`].
-pub(crate) fn source_of_the_published_value(level: Level, name: &str) -> &'static str {
+pub(crate) fn source_of_the_published_value(
+    level: Level,
+    family: &str,
+    name: &str,
+) -> &'static str {
     match level {
         Level::Instance => published_source(name),
-        Level::Cluster => PARAMETER_SOURCE_ENGINE_DEFAULT,
+        Level::Cluster => crate::static_catalog_member_presence::cluster_source(family, name),
     }
 }
 
@@ -313,7 +320,7 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
             family,
         )
         .await;
-        let published_source = source_of_the_published_value(level, name);
+        let published_source = source_of_the_published_value(level, family, name);
 
         // 1. Before any write the group carries no setting for the parameter, so it reports
         //    under the source its published value comes from — at that value and at the method

@@ -47,7 +47,7 @@ async fn a_referenced_connection_this_account_cannot_map_reports_its_arn() {
                 connection_mappings: vec![mapping(&held.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
 

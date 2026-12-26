@@ -84,6 +84,27 @@ pub fn unable_to_assume_provided_role_message(role_arn: &str) -> String {
     )
 }
 
+/// The refusal of a call that configures a resource with an Amazon ECS INFRASTRUCTURE ROLE
+/// Amazon ECS cannot act as: the sentence Amazon ECS words that refusal with, carrying the role
+/// the request named.
+///
+/// The infrastructure role is the one Amazon ECS manages a resource of the account AS — the
+/// Amazon EBS volume a service's configuration creates per task, say — and Amazon ECS reaches
+/// it by assuming it, so a role the account holds no record of and one whose trust policy
+/// withholds the assume are the same failure to the caller: Amazon ECS cannot act as the role
+/// that was configured. Amazon ECS names that role in its own words, which are the role's KIND
+/// rather than the task's, because the role was configured on the resource rather than passed
+/// for one placement ([`unable_to_assume_provided_role_message`] is the latter).
+///
+/// The sentence carries exactly what is ESTABLISHED about this refusal class: the fixed text
+/// Amazon ECS opens it with and the role the request named, quoted as that text quotes it. It
+/// states no remedy clause, because no remedy clause is established for this class — the one
+/// the task-role refusal states belongs to that refusal, and writing it here would be this
+/// emulator's wording presented as Amazon ECS's.
+pub fn unable_to_assume_infrastructure_role_message(role_arn: &str) -> String {
+    format!("ECS was unable to assume the configured ECS Infrastructure Role '{role_arn}'.")
+}
+
 /// Whether a trust document is a policy that does not let [`ECS_TASKS_SERVICE_PRINCIPAL`]
 /// perform the assume: the ONE reading of a document this module makes, so the launch step
 /// and the pre-placement refusal below cannot judge one role two ways.

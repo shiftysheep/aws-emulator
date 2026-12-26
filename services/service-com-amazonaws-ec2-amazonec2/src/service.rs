@@ -137,10 +137,17 @@ pub mod unsigned_request;
 /// definition below leave to the API it states.
 pub mod shared_wire_form;
 
+/// The page sizes a paginated read SERVES beyond the `@range` its `MaxResults` member
+/// publishes: the one parameter [`FinishedEnvelope::served`] holds to the window the read
+/// really pages with in front of dispatch, because the member's own `@range` is enforced by the
+/// framework's constraint walk while it builds the input.
+pub mod page_size_window;
+
 /// The ORDER an operation resolves the resource its call is OF in, where EC2 resolves it ahead
-/// of reporting a `@required` member the request left out: the one refusal
-/// [`FinishedEnvelope::served`] answers in front of dispatch, because the framework's own reader
-/// refuses such a member while it builds the input and leaves a handler nothing to resolve
+/// of refusing the request for a rule the MODEL declares: the resource
+/// [`FinishedEnvelope::served`] reads the request's id members for in front of dispatch and
+/// [`Service::override_refusal`] answers the resolution of, because the framework's own reader
+/// refuses such a value while it builds the input and leaves a handler nothing to resolve
 /// first.
 pub mod resolution_order;
 
@@ -250,7 +257,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     envelope: FinishedEnvelope<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -271,7 +278,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// component that carries a query asked inside a VPC belongs to another crate, so it reads
     /// which names an endpoint answers on and which interface addresses they stand for out of
     /// that register rather than holding a copy of them.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::register_as_a_due_metric_publisher(&*engine);
         crate::state::record_endpoint_packet_filters_of(&*engine);
         crate::state::register_as_the_vpc_endpoint_names(&*engine);
@@ -392,10 +399,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // refusals this service's HANDLERS give for the rules the model cannot express
             // are a different path and already carry EC2's own codes (`crate::state`).
             Refusal::Invalid(violations) => {
+                // The RESOURCE the request names first: EC2 resolves the resource a request is
+                // OF — the form of its id, then whether the account holds anything under it —
+                // before it answers for the request's own parameter values, so a request that
+                // both names an absent resource and breaks one of the model's own rules is
+                // refused with that resource's `Invalid<Kind>ID.NotFound`
+                // ([`resolution_order`]). The sentence is the one the operation's own handler
+                // answers, so the two cannot drift apart.
+                //
                 // EC2 reports ONE parameter at a time, so a request that also failed other
                 // constraints is still refused with this parameter's own sentence
                 // ([`parameter_refusals::ec2_refusal`]).
-                parameter_refusals::ec2_refusal(violations)
+                resolution_order::unresolved_resource_refusal(&*self.envelope.engine)
+                    .or_else(|| parameter_refusals::ec2_refusal(violations))
             }
             // Authentication is the framework's answer to give, not this service's, and a
             // refusal carrying no violation has nothing for this service to name.
@@ -1204,6 +1220,10 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // ([`unrecognized_parameters`]): cleared before the walk that fills it, so one
         // call can never be refused for another call's parameter.
         unrecognized_parameters::forget_unrecognized_parameter();
+        // Same for the resource a request names its operation's id member
+        // ([`resolution_order`]): cleared before the read that fills it, so one call's
+        // refusal can never resolve another call's resource.
+        resolution_order::forget_addressed_resource();
         // Same for the subnet option sets a projection hands the response renderer
         // ([`recorded_response_members`]): cleared before the call that fills the slot,
         // so one call's reported subnets can never carry another call's answer.
@@ -1275,6 +1295,15 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // program runs when the clock brings a machine up, with no request of its own to read
         // an endpoint off.
         crate::state::guest_api_endpoint::record_emulator_endpoint_of(&*self.engine, ctx);
+        // The page size this read really serves, ahead of every gate below: a page size the
+        // member's published `@range` refuses and the read answers with a page is held to the
+        // nearest size the read pages with, so the framework's own constraint walk — which runs
+        // while it builds the input, before any handler — serves the call rather than refusing
+        // it ([`page_size_window`]). Everything else about the request reaches the operation
+        // exactly as the caller sent it, so every gate below reads the request it served.
+        let served_window = modeled_operation_key(svc, req)
+            .and_then(|operation| page_size_window::held_to_the_served_window(operation, req));
+        let req = served_window.as_ref().unwrap_or(req);
         // The Region gate, ahead of every operation: EC2 is reached through a REGIONAL
         // endpoint, and a Region the account has not enabled serves it nothing at all —
         // every request to that endpoint is refused `AuthFailure` rather than answered
@@ -1304,15 +1333,16 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
             stamp_envelope(&mut response);
             return response;
         }
-        // The ORDER gate, last of the four and the only one that reads the request's own
-        // parameters: an operation whose recorded refusal resolves the resource its call is OF
-        // ahead of reporting a `@required` member the request left out answers that resolution
-        // here, because the framework's reader refuses such a member while it builds the input
-        // and leaves the handler nothing to resolve first ([`resolution_order`]). Every other
-        // request answers `None` after one comparison of the routing key.
-        if let Some(mut response) = resolution_order_refusal(&*self.engine, svc, req) {
-            stamp_envelope(&mut response);
-            return response;
+        // The RESOURCE an operation whose refusal resolves it ahead of the request's own
+        // parameter values is named by, read here — where the request and the Region it was
+        // signed for are both at hand — and answered at the seam the framework asks this
+        // service to word a refusal against the model's own rules at, because that reader
+        // refuses such a value while it BUILDS the input and leaves the handler nothing to
+        // resolve first ([`resolution_order`]). A request the framework accepts is served by
+        // its operation, which resolves the resource itself; nothing is read out of the store
+        // here.
+        if let Some(operation) = modeled_operation_key(svc, req) {
+            resolution_order::reading_addressed_resource(operation, req, ctx);
         }
         let mut response = match modeled_operation(svc, req) {
             Some(operation) => operation.run(svc, req, ctx).await,
@@ -1536,43 +1566,4 @@ fn injected_fault_response<Eng: Send + Sync + 'static>(
         status,
         ::aws_smithy_types::body::SdkBody::from(body),
     ))
-}
-
-/// The refusal the resolution this request's operation makes FIRST answers, or `None` when
-/// nothing about the request needs resolving ahead of the framework's own reader
-/// ([`resolution_order::order_refusal`]).
-///
-/// The code and the sentence are the ones `crate::state` words for that resolution — the very
-/// constructors the operation's own handler answers with — and the status and the envelope are
-/// the protocol's, taken from the framework's ec2Query error renderer the way the Region and
-/// authorization gates above take theirs, so this refusal is rendered exactly like every other
-/// pre-dispatch one.
-///
-/// The operation asked about is the operation's own name, taken from the request's routing key
-/// and only when the routing table SERVES that key: so a request naming no operation of this
-/// service still reaches the routing failure rather than a resolution about a name nothing
-/// serves.
-fn resolution_order_refusal<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    svc: &dyn Service,
-    req: &RtRequest,
-) -> Option<RtResponse> {
-    let operation = modeled_operation_key(svc, req)?;
-    let refused = resolution_order::order_refusal(engine, operation, req)?;
-    let response = smithy_server_runtime::protocol_error_response_with(
-        smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
-        ProtocolError::Invalid(Vec::new()),
-        Some(refused.clone()),
-    );
-    // The AUDIT leg of this refusal ([`management_events`]): a call refused here was still a
-    // call this account's API served, so the code and the sentence the caller is answered with
-    // are what the management event records for it. The status is read off the response rather
-    // than restated.
-    management_events::hold_refusal(
-        &refused.code,
-        &refused.message,
-        response.status().as_u16(),
-        false,
-    );
-    Some(response)
 }

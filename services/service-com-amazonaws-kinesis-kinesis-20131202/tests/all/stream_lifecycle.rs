@@ -252,13 +252,15 @@ fn create_cases() -> Vec<CreateCase> {
             expected_shards: ON_DEMAND_INITIAL_SHARDS as usize,
         },
         CreateCase {
-            label: "provisioned-seven-shards-warm-throughput",
+            label: "provisioned-seven-shards",
             stream_name: "sim2real-stream-b".to_string(),
             shard_count: Some(7),
             stream_mode: Some(STREAM_MODE_PROVISIONED),
             tags: None,
             max_record_size_in_ki_b: None,
-            warm_throughput_mi_bps: Some(12),
+            // A create sizes its stream once: a `ShardCount` beside a `WarmThroughputMiBps` is
+            // refused rather than served, which `crate::stream_capacity_sizing` pins.
+            warm_throughput_mi_bps: None,
             record_distribution_strategy: None,
             expected_mode: STREAM_MODE_PROVISIONED,
             expected_shards: 7,
@@ -695,12 +697,15 @@ async fn the_same_stream_name_in_two_regions_is_two_streams() {
         );
     }
 
-    // Another region's ARN does not resolve through this region's endpoint.
+    // Another region's ARN does not resolve through this region's endpoint: the endpoint serves
+    // ONE Region, so the identifier and the endpoint disagree
+    // ([`crate::resource_policy_region_targeting`] walks that rule).
+    let foreign = expected_arn("us-west-2", name);
     let (status, response) = emulator
         .call_in(
             "us-east-1",
             "DescribeStream",
-            &json!({ "StreamARN": expected_arn("us-west-2", name) }),
+            &json!({ "StreamARN": foreign }),
         )
         .await;
     assert_eq!(
@@ -710,8 +715,13 @@ async fn the_same_stream_name_in_two_regions_is_two_streams() {
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "case cross-region-arn: expected the modelled not-found, got {response}"
+        "InvalidArgumentException",
+        "case cross-region-arn: expected the modelled invalid argument, got {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        format!("The region specified in the ARN '{foreign}' does not match the endpoint region"),
+        "case cross-region-arn: expected the Region sentence, got {response}"
     );
 }
 

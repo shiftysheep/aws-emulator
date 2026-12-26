@@ -307,13 +307,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .ok_or_else(unrenderable)?;
                 if held != requested {
-                    return Err(CreateConnectorProfileErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(format!(
-                                "clientToken was already used to create the connector profile \
-                                 {} with a different configuration",
-                                stored.connector_profile_name
-                            )),
+                    return Err(CreateConnectorProfileErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::idempotency_record_does_not_match_request(),
+                            ),
                         },
                     )
                     .into());
@@ -434,9 +432,7 @@ fn already_held(
     if store.connector_profiles.contains_key(connector_profile_name) {
         return Err(CreateConnectorProfileErrorModeled::ConflictException(
             ConflictException {
-                message: Some(crate::state::connector_profile_name_already_exists(
-                    connector_profile_name,
-                )),
+                message: Some(crate::state::connector_profile_name_already_exists()),
             },
         )
         .into());

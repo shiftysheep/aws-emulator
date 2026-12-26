@@ -100,6 +100,11 @@ const OCI_IMAGE_CONFIG_MEDIA_TYPE: &str = "application/vnd.oci.image.config.v1+j
 /// the same OCI spelling as [`OCI_IMAGE_CONFIG_MEDIA_TYPE`].
 const OCI_IMAGE_LAYER_MEDIA_TYPE: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
+/// The media type of an OCI image INDEX, the artifact a multi-platform release is published
+/// as: a document listing one image manifest per platform, in the same OCI spelling as
+/// [`OCI_IMAGE_MANIFEST_MEDIA_TYPE`].
+const OCI_IMAGE_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
+
 /// How many blobs a repository may hold before an IMPORT adds none.
 ///
 /// See [`MAX_IMAGES_PER_REPOSITORY`]: the same reasoning for the blob map, which an import
@@ -693,6 +698,77 @@ pub fn withheld_registry_authorization<Eng: Send + Sync + 'static>(
     PullPlane::of(engine).withheld_registry_authorization(principal)
 }
 
+/// The refusal the repository's own policy answers the MANIFEST read of a pull with — the
+/// `ecr:BatchGetImage` a `docker pull` begins with — in AWS's own words, and `None` when that
+/// policy refuses it nothing.
+///
+/// A repository policy is what a repository SHARES itself with, and what it decides for a
+/// pull is above all whether it REFUSES one: "even if multiple statements allow the operation
+/// on the resource, if only one statement denies that operation, then the explicit deny
+/// overrides any allow". So a repository carrying no policy, and one whose policy says
+/// nothing about this principal, refuse nothing — and an explicit deny refuses the pull
+/// whatever else is in force, which is what makes the registry endpoint no way around the
+/// policy the API is held to.
+///
+/// What the principal's own identity documents permit is decided where the credential a pull
+/// presents is MINTED (`GetAuthorizationToken` is itself an authorized call), so it is not
+/// asked again per request here.
+///
+/// A READ: the stores are only consulted, so deciding a pull changes nothing a later caller
+/// sees. Called with no guard of this store held: it takes the lock itself.
+#[must_use]
+pub fn denied_manifest_pull<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    repository_name: &str,
+    principal: &PullPrincipal<'_>,
+) -> Option<String> {
+    let state = service_state(engine)?;
+    // The document, read and released again: nothing else of this store is needed, and the
+    // decision itself holds no lock.
+    let shared = {
+        let store = state.lock();
+        store
+            .repository(region, repository_name)
+            .ok()
+            .and_then(|repository| repository.policy_text.clone())
+    }?;
+    let repository = repository_arn(region, repository_name);
+    let action = super::authorization::action_for(BATCH_GET_IMAGE_ACTION);
+    // Every spelling the policy may name this pull's principal by: the session it is made
+    // in, the entity whose permissions it holds, and the account each belongs to — read the
+    // way every other service in this tree reads them.
+    let mut principals = vec![principal.role_arn.to_string()];
+    if let Some(session_arn) = principal.session_arn {
+        principals.push(session_arn.to_string());
+    }
+    principals.extend(iam::account_principals(principal.role_arn));
+    let request = iam::Request::new(&action, &repository, &principals);
+    if iam::resource_decision(&shared, &request) != Decision::Denied {
+        return None;
+    }
+    // The refusal is the security-relevant event of this pull, so it is attributable in the
+    // emulator's audit log the way every other refusal of this gate is. The policy document
+    // itself is not logged.
+    ::tracing::info!(
+        target: "emulator::audit",
+        audit = true,
+        operation = "ServeImagePull",
+        outcome = "refused_access_denied",
+        principal = %principal.reported_arn(),
+        action = %action,
+        resource = %repository,
+        explicit_deny = true,
+        "this repository's policy denies this principal the pull"
+    );
+    Some(iam::not_authorized_by_identity_policy(
+        principal.reported_arn(),
+        &action,
+        &repository,
+        &super::authorization::withheld_because(Decision::NotStated, Decision::Denied, &action),
+    ))
+}
+
 /// The principal a pull is made as.
 ///
 /// A compute service pulls as a ROLE it ASSUMED for the workload — "the task execution role
@@ -1010,10 +1086,8 @@ pub fn import_covered_image(
         }
         _ => {}
     }
-    let imported = imported_image(&upstream);
+    let imported = imported_artifact(&upstream);
     let digest = manifest_digest(&imported.manifest);
-    let config_digest = content_digest(imported.config.as_bytes());
-    let layer_digest = content_digest(&imported.layer);
     // The settings a cache repository is created with, resolved before the entry is taken:
     // "repositories created through pull through cache actions" are exactly what a
     // repository creation template whose `appliedFor` names `PULL_THROUGH_CACHE` defines the
@@ -1040,39 +1114,61 @@ pub fn import_covered_image(
                 templated.as_ref(),
             )
         });
-    // The configuration document the imported manifest describes is held as the blob it
-    // describes, under the digest of its own bytes, so the manifest references nothing the
-    // repository does not have.
-    repository.layer_blobs.insert(
-        config_digest.clone(),
-        LayerBlob {
-            digest: config_digest,
-            size: i64::try_from(imported.config.len()).ok(),
-            media_type: Some(OCI_IMAGE_CONFIG_MEDIA_TYPE.to_string()),
-            filesystem: LayerFilesystem::default(),
-            content: imported.config.into_bytes(),
-        },
-    );
-    // The FILESYSTEM LAYER the imported manifest declares is held the same way, under the
-    // digest of its own bytes and with what READING those bytes identified — the record
-    // `CompleteLayerUpload` writes for a layer a client pushed ([`scan_layer_filesystem`]) —
-    // so a reader of the cached image, a basic scan included, sees the filesystem this
-    // repository really holds rather than a claim about one.
-    repository.layer_blobs.insert(
-        layer_digest.clone(),
-        LayerBlob {
-            digest: layer_digest,
-            size: i64::try_from(imported.layer.len()).ok(),
-            media_type: Some(OCI_IMAGE_LAYER_MEDIA_TYPE.to_string()),
-            filesystem: scan_layer_filesystem(&imported.layer),
-            content: imported.layer,
-        },
-    );
+    // Every PLATFORM image of the cached artifact: its own manifest, and the configuration
+    // and filesystem layer that manifest describes. A single-platform release is one of
+    // them, and the artifact the tag addresses is that image itself; a multi-platform
+    // release is one per platform, each stored as an image of this repository so a client
+    // that selects a platform from the index pulls a manifest the registry really holds.
+    for platform in imported.images {
+        let config_digest = content_digest(platform.config.as_bytes());
+        let layer_digest = content_digest(&platform.layer);
+        // The configuration document the imported manifest describes is held as the blob it
+        // describes, under the digest of its own bytes, so the manifest references nothing
+        // the repository does not have.
+        repository.layer_blobs.insert(
+            config_digest.clone(),
+            LayerBlob {
+                digest: config_digest,
+                size: i64::try_from(platform.config.len()).ok(),
+                media_type: Some(OCI_IMAGE_CONFIG_MEDIA_TYPE.to_string()),
+                filesystem: LayerFilesystem::default(),
+                content: platform.config.into_bytes(),
+            },
+        );
+        // The FILESYSTEM LAYER the imported manifest declares is held the same way, under
+        // the digest of its own bytes and with what READING those bytes identified — the
+        // record `CompleteLayerUpload` writes for a layer a client pushed
+        // ([`scan_layer_filesystem`]) — so a reader of the cached image, a basic scan
+        // included, sees the filesystem this repository really holds rather than a claim
+        // about one.
+        repository.layer_blobs.insert(
+            layer_digest.clone(),
+            LayerBlob {
+                digest: layer_digest,
+                size: i64::try_from(platform.layer.len()).ok(),
+                media_type: Some(OCI_IMAGE_LAYER_MEDIA_TYPE.to_string()),
+                filesystem: scan_layer_filesystem(&platform.layer),
+                content: platform.layer,
+            },
+        );
+        let child = manifest_digest(&platform.manifest);
+        repository.images.entry(child.clone()).or_insert_with(|| {
+            ImageRecord::pushed(
+                child,
+                platform.manifest,
+                Some(OCI_IMAGE_MANIFEST_MEDIA_TYPE.to_string()),
+                now,
+            )
+        });
+    }
+    // The artifact the TAG addresses, which for a multi-platform release is the index over
+    // the images above and for a single-platform one is that one image (already stored, so
+    // this entry is the same record).
     repository.images.entry(digest.clone()).or_insert_with(|| {
         ImageRecord::pushed(
             digest.clone(),
             imported.manifest,
-            Some(OCI_IMAGE_MANIFEST_MEDIA_TYPE.to_string()),
+            Some(imported.media_type.to_string()),
             now,
         )
     });
@@ -1235,10 +1331,23 @@ pub fn cached_upstream_reference<Eng: Send + Sync + 'static>(
     Some(upstream_reference(&rule, &reference.repository_name, tag))
 }
 
-/// What an import stores for the cached image: the manifest this registry writes for it and
-/// the bytes of each blob that manifest references.
-struct ImportedImage {
-    /// The image manifest, which the cached image is stored under the digest of.
+/// What an import stores for the cached artifact: the document the TAG addresses, the media
+/// type it is served under, and every platform image it is made of.
+struct ImportedArtifact {
+    /// The document the tag addresses: the image index of a multi-platform release, or the
+    /// one image manifest of a single-platform one.
+    manifest: String,
+    /// The media type that document is.
+    media_type: &'static str,
+    /// The platform images the artifact is made of — one per platform of a multi-platform
+    /// release, and the single image of a single-platform one.
+    images: Vec<ImportedPlatformImage>,
+}
+
+/// One PLATFORM image of a cached artifact: its own manifest and the blobs that manifest
+/// references.
+struct ImportedPlatformImage {
+    /// The image manifest, which the image is stored under the digest of.
     manifest: String,
     /// The configuration document the manifest's `config` descriptor addresses.
     config: String,
@@ -1246,22 +1355,109 @@ struct ImportedImage {
     layer: Vec<u8>,
 }
 
-/// The image an import stores for the upstream reference `upstream`.
+/// One platform an upstream release is published for, as an image index names one.
+struct Platform {
+    /// The `platform.os` of the descriptor.
+    os: &'static str,
+    /// Its `platform.architecture`.
+    architecture: &'static str,
+}
+
+/// The platforms a MULTI-PLATFORM upstream release is published for.
 ///
-/// An OCI image manifest over ONE configuration document and ONE filesystem layer, each
-/// descriptor's digest and size computed over the bytes beside it, so the cached image
-/// references nothing the repository does not hold. The upstream image's own bytes are not
-/// reachable from this process — this emulator makes no outbound connection — so what is
-/// cached is this registry's own copy: the layer is the root filesystem it writes for a
-/// cached image ([`cached_image_filesystem_layer`]), and the configuration document records
-/// WHICH upstream reference was cached, in the annotation an OCI image carries its reference
-/// name in.
-fn imported_image(upstream: &str) -> ImportedImage {
-    let config = serde_json::json!({
+/// SOURCE: the gallery listing of the images this emulator holds the publication of states
+/// both of them for each — `RepositoryCatalogData$operatingSystems` carries `Linux` and
+/// `architectures` carries `x86-64` and `ARM 64`
+/// (`::service_com_amazonaws_ecrpublic_spencerfrontendservice`'s own catalog data) — written
+/// here in the `os`/`architecture` vocabulary an image index's `platform` descriptor uses.
+const PUBLISHED_PLATFORMS: [Platform; 2] = [
+    Platform {
+        os: "linux",
+        architecture: "amd64",
+    },
+    Platform {
+        os: "linux",
+        architecture: "arm64",
+    },
+];
+
+/// The artifact an import stores for the upstream reference `upstream`.
+///
+/// A pull through cache rule caches "images from an upstream registry source"
+/// (`CreatePullThroughCacheRule`) as that source publishes them, so WHAT is cached follows
+/// what the upstream publishes for the reference: a release this emulator holds the
+/// publication of is published for every platform its gallery listing names
+/// ([`PUBLISHED_PLATFORMS`]), which is an image INDEX over one image manifest per platform —
+/// and a client on any of those platforms selects its own child from it. An upstream whose
+/// publication nothing here states is cached as the one image manifest this registry writes
+/// for it, since nothing says it is published for more than the platform it is pulled on.
+///
+/// Each platform image is an OCI image manifest over ONE configuration document and ONE
+/// filesystem layer, each descriptor's digest and size computed over the bytes beside it, so
+/// the cached artifact references nothing the repository does not hold. The upstream image's
+/// own bytes are not reachable from this process — this emulator makes no outbound
+/// connection — so what is cached is this registry's own copy: the layer is the root
+/// filesystem it writes for a cached image ([`cached_image_filesystem_layer`]), and the
+/// configuration document records WHICH upstream reference was cached, in the annotation an
+/// OCI image carries its reference name in, and which platform it is for.
+fn imported_artifact(upstream: &str) -> ImportedArtifact {
+    // Only a release this emulator holds the publication of is known to be published for
+    // more than one platform ([`upstream_publishes`], the one reading of what an upstream
+    // publishes).
+    if upstream_publishes(upstream) != Some(true) {
+        let image = imported_platform_image(upstream, None);
+        return ImportedArtifact {
+            manifest: image.manifest.clone(),
+            media_type: OCI_IMAGE_MANIFEST_MEDIA_TYPE,
+            images: vec![image],
+        };
+    }
+    let images: Vec<ImportedPlatformImage> = PUBLISHED_PLATFORMS
+        .iter()
+        .map(|platform| imported_platform_image(upstream, Some(platform)))
+        .collect();
+    let manifests: Vec<serde_json::Value> = PUBLISHED_PLATFORMS
+        .iter()
+        .zip(&images)
+        .map(|(platform, image)| {
+            serde_json::json!({
+                "mediaType": OCI_IMAGE_MANIFEST_MEDIA_TYPE,
+                "digest": manifest_digest(&image.manifest),
+                "size": image.manifest.len(),
+                "platform": {
+                    "architecture": platform.architecture,
+                    "os": platform.os,
+                },
+            })
+        })
+        .collect();
+    ImportedArtifact {
+        manifest: serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": OCI_IMAGE_INDEX_MEDIA_TYPE,
+            "manifests": manifests,
+        })
+        .to_string(),
+        media_type: OCI_IMAGE_INDEX_MEDIA_TYPE,
+        images,
+    }
+}
+
+/// The one platform image of a cached artifact, for `platform` — and for the single image of
+/// a release published for no stated platform, which declares none of its own.
+fn imported_platform_image(upstream: &str, platform: Option<&Platform>) -> ImportedPlatformImage {
+    let mut config = serde_json::json!({
         "mediaType": OCI_IMAGE_CONFIG_MEDIA_TYPE,
         "annotations": { "org.opencontainers.image.ref.name": upstream },
-    })
-    .to_string();
+    });
+    // The platform an image is FOR is a statement of its own configuration (the OCI image
+    // configuration's `os` and `architecture`), which is what makes two platform images of
+    // one release two images rather than the same content twice.
+    if let Some(platform) = platform {
+        config["os"] = serde_json::json!(platform.os);
+        config["architecture"] = serde_json::json!(platform.architecture);
+    }
+    let config = config.to_string();
     let layer = cached_image_filesystem_layer();
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -1278,7 +1474,7 @@ fn imported_image(upstream: &str) -> ImportedImage {
         }],
     })
     .to_string();
-    ImportedImage {
+    ImportedPlatformImage {
         manifest,
         config,
         layer,
@@ -1446,7 +1642,11 @@ mod tests {
 
     #[test]
     fn an_imported_image_states_the_digest_and_size_of_every_blob_it_holds() {
-        let imported = imported_image("registry-1.docker.io/library/busybox:latest");
+        let artifact = imported_artifact("registry-1.docker.io/library/busybox:latest");
+        let imported = artifact
+            .images
+            .first()
+            .expect("an imported artifact is made of at least one platform image");
         let document: serde_json::Value =
             serde_json::from_str(&imported.manifest).expect("the imported manifest is JSON");
         assert_eq!(
@@ -1487,7 +1687,11 @@ mod tests {
 
     #[test]
     fn the_layer_an_import_stores_is_a_filesystem_a_basic_scan_reads() {
-        let imported = imported_image("public.ecr.aws/amazonlinux/amazonlinux:latest");
+        let artifact = imported_artifact("public.ecr.aws/amazonlinux/amazonlinux:latest");
+        let imported = artifact
+            .images
+            .first()
+            .expect("an imported artifact is made of at least one platform image");
         let case = "the cached image's layer";
         assert!(
             is_scannable_image_manifest(&imported.manifest),

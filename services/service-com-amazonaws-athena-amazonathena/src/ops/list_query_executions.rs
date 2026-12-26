@@ -167,8 +167,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::authorization::work_group_arn(ctx, &work_group),
         )
         .map_err(ListQueryExecutionsError::AccessDenied)?;
-        // "The maximum number of query executions to return in this request", bounded by
-        // the modelled maximum, which is also what a request naming none gets.
+        // "The maximum number of query executions to return in this request": a request
+        // asking for FEWER results than a listing pages at asks for a page this service does
+        // not have, which Athena states as a rule of its own naming the member and the
+        // minimum this member's shape declares (`crate::state::page_size_below_the_minimum`).
+        // Measured here rather than at the boundary because the shape ADMITS that page size,
+        // so the framework's own walk hands such a request to this handler.
+        if let Some(stated) =
+            crate::state::page_size_below_the_minimum(input.max_results, MIN_PAGE_IDS)
+        {
+            return Err(ListQueryExecutionsError::invalid_request(
+                crate::state::ERROR_CODE_INVALID_INPUT,
+                stated,
+            ));
+        }
+        // Bounded by the modelled maximum, which is also what a request naming none gets.
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_IDS))
             .unwrap_or(0)
             .min(usize::try_from(MAX_PAGE_IDS).unwrap_or(0));
@@ -248,3 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `MaxQueryExecutionsCount` (range 0..50) and also the page size a request that names
 /// none gets.
 const MAX_PAGE_IDS: i32 = 50;
+
+/// The `@range` MINIMUM of that same shape, which a refusal of a page size below the smallest
+/// page this listing returns names (`crate::state::max_results_below_the_minimum`).
+const MIN_PAGE_IDS: i32 = 0;

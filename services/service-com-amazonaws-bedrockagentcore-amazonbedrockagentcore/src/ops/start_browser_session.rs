@@ -305,6 +305,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The session is also about to be created around filesystems the caller keeps
+        // ELSEWHERE: an access point a `filesystemConfigurations` entry names is Amazon EFS's
+        // resource, so each one is resolved against the component that owns it before
+        // anything is allocated — a session cannot mount a filesystem whose access point does
+        // not exist. The resolution and both sentences live in `crate::state`; this operation
+        // only says which of its own modelled errors carries each.
+        if let Err(unmountable) = crate::state::filesystem_mounts_resolved(
+            &*self.engine,
+            input.filesystem_configurations.as_ref(),
+        ) {
+            return Err(StartBrowserSessionErrorModeled::ValidationException(
+                ValidationException {
+                    message: unmountable.message.clone(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: unmountable.member,
+                        message: unmountable.message,
+                    }]),
+                },
+            )
+            .into());
+        }
+
         // The session is about to be created around material the caller keeps ELSEWHERE: the
         // certificates it asks to have installed, and the credentials its proxies are reached
         // with, live in Secrets Manager secrets. The material each one holds is therefore read

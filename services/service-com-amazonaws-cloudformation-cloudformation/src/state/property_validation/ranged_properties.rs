@@ -347,6 +347,33 @@ pub const SECURITYHUB_MIN_RULE_ORDER: i64 = 1;
 /// See [`SECURITYHUB_MIN_RULE_ORDER`].
 pub const SECURITYHUB_MAX_RULE_ORDER: i64 = 1_000;
 
+/// The bounds the `AWS::Lambda::Function` schema admits the two numeric members of its
+/// `DurableConfig` in: the span one durable execution may run for, and how long its history is
+/// kept after it ends.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for each member of `DurableConfig`, which the type's registry schema
+/// carries as their `minimum`/`maximum`, and which are the bounds AWS Lambda states on the
+/// members they are passed to — `DurableConfig$ExecutionTimeout`, "the maximum time (in seconds)
+/// that a durable execution can run before timing out", `@range(min: 1, max: 31622400)`, and
+/// `DurableConfig$RetentionPeriodInDays`, "the number of days to retain execution history after a
+/// durable execution completes", `@range(min: 1, max: 90)`, from
+/// `smithy_query(query="shape", shape="DurableConfig",
+/// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/\
+/// com-amazonaws-lambda-awsgirapiservice.json")`.
+///
+/// The type's own `MemorySize` and `Timeout` are deliberately NOT rows of this catalogue: this
+/// emulator knows no schema-stated bound for either, so a declaration outside their published
+/// range is left to AWS Lambda, which refuses it against its own `@range` on the create that
+/// carries it (`tests/all/lambda_declared_numeric_properties.rs` pins that reading).
+pub const LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS: i64 = 1;
+/// See [`LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS`].
+pub const LAMBDA_FUNCTION_MAX_EXECUTION_TIMEOUT_SECONDS: i64 = 31_622_400;
+/// See [`LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS`].
+pub const LAMBDA_FUNCTION_MIN_RETENTION_PERIOD_IN_DAYS: i64 = 1;
+/// See [`LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS`].
+pub const LAMBDA_FUNCTION_MAX_RETENTION_PERIOD_IN_DAYS: i64 = 90;
+
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
 /// Source for each row: the bound the resource type's REGISTRY SCHEMA states for the property,
@@ -629,6 +656,24 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["GlobalSecondaryIndexes", "ProvisionedThroughput", "WriteCapacityUnits"],
         minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
+    },
+    // The two numeric members of an `AWS::Lambda::Function`'s `DurableConfig`, each nested one
+    // level down inside that structured property and each bounded at both ends: how long one
+    // durable execution may run, and how long its history is kept afterwards
+    // ([`LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS`]).
+    RangedProperty {
+        resource_type: "AWS::Lambda::Function",
+        property: &["DurableConfig", "ExecutionTimeout"],
+        minimum: Some(LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS),
+        maximum: Some(LAMBDA_FUNCTION_MAX_EXECUTION_TIMEOUT_SECONDS),
+        spelling: BoundSpelling::Whole,
+    },
+    RangedProperty {
+        resource_type: "AWS::Lambda::Function",
+        property: &["DurableConfig", "RetentionPeriodInDays"],
+        minimum: Some(LAMBDA_FUNCTION_MIN_RETENTION_PERIOD_IN_DAYS),
+        maximum: Some(LAMBDA_FUNCTION_MAX_RETENTION_PERIOD_IN_DAYS),
         spelling: BoundSpelling::Whole,
     },
 ];

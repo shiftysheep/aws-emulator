@@ -139,6 +139,8 @@ pub fn provision_service_managed_certificate<
         certificate_body: None,
         certificate_chain: None,
         private_key: None,
+        // No client handed this certificate key material: ACM minted the pair itself.
+        encrypted_private_key: None,
         issuance_key_pair,
         tags: ::std::collections::BTreeMap::new(),
         root_hierarchy_type: None,

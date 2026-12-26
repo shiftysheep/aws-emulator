@@ -1154,33 +1154,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the endpoint straight after this call still sees it `pending`.
         let interfaces_changed = !add_subnets.is_empty() || !remove_subnets.is_empty();
 
-        // A private DNS name the endpoint is the FIRST to intercept is answered by a private
-        // hosted zone from the moment the endpoint is in service, so a call that leaves it in
-        // service publishes that zone now; one that moves the endpoint back to `pending`, and
-        // one that finds a move already owed, leaves it to the clock — the same instant the
-        // create leaves it to ([`crate::state::HOSTED_ZONE_ID_PENDING`]).
-        if !interfaces_changed && !store.vpc_endpoint_moves.contains_key(endpoint_id) {
-            if let Some(entries) = rebuilt_entries.as_mut() {
-                for entry in entries.iter_mut() {
-                    if entry.hosted_zone_id.as_deref() == Some(state::HOSTED_ZONE_ID_PENDING) {
-                        entry.hosted_zone_id = Some(store.mint_hosted_zone_id());
-                    }
-                }
-            }
-        }
-
         // The record itself, written through the one map `DescribeVpcEndpoints` reports from,
         // so the modification this call made and the endpoint that describe shows cannot
         // drift apart. Only the members the endpoint's own TYPE has are touched.
         let released = refund;
-        let charged = replacement_policy
-            .as_deref()
-            .map_or(0, str::len)
-            .saturating_add(
-                rebuilt_entries
-                    .as_deref()
-                    .map_or(0, state::dns_entry_list_bytes),
-            );
+        // Counted BEFORE the write takes the policy and the entries: what the charge below is
+        // over is the policy this call attaches and, for an endpoint whose entries were rebuilt,
+        // the entry list the record ends up holding.
+        let replacement_policy_bytes = replacement_policy.as_deref().map_or(0, str::len);
+        let rebuilt_dns_entries = interface && rebuilt_entries.is_some();
         if let Some(stored) = store.vpc_endpoints.get_mut(endpoint_id) {
             if let Some(policy) = replacement_policy {
                 stored.policy_document = Some(policy);
@@ -1207,14 +1189,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stored.state = Some(state::VPC_ENDPOINT_STATE_PENDING.to_string());
             }
         }
-        store.release_stored_bytes(released);
-        store.add_stored_bytes(charged);
         if interfaces_changed {
             store.vpc_endpoint_moves.insert(
                 endpoint_id.to_string(),
                 state::PendingStateMove::starting_now(state::VPC_ENDPOINT_STATE_AVAILABLE),
             );
         }
+        // The private hosted zones the endpoint HAS, which follow the setting this call left on
+        // it: turning private DNS off releases them, so the VPC is no longer associated with the
+        // service's zone at all, and turning it on gives each name the service publishes one —
+        // from the moment the endpoint is in service, so a call that leaves it in service
+        // publishes them now and one that moves it back to `pending`, or that finds a move
+        // already owed, leaves them to the clock. Either way the entries the endpoint announces
+        // for those names carry the zone that answers each of them, through the one home of
+        // those ids ([`crate::state::ComAmazonawsEc2Amazonec2State::publish_endpoint_private_hosted_zones`]).
+        if interface {
+            if private_dns_enabled {
+                if !interfaces_changed && !store.vpc_endpoint_moves.contains_key(endpoint_id) {
+                    let _ = store.publish_endpoint_private_hosted_zones(endpoint_id);
+                }
+                store.apply_endpoint_private_hosted_zones(endpoint_id);
+            } else {
+                store.forget_endpoint_private_hosted_zones(endpoint_id);
+            }
+        }
+        // What this call RETAINED, counted off the record as it now stands — after the zone of
+        // each published name has been written into the entries, so the bytes charged are the
+        // bytes the endpoint holds rather than the ones it held a step earlier. Charged on the
+        // same terms the refund above was given back on.
+        let charged = replacement_policy_bytes.saturating_add(
+            store
+                .vpc_endpoints
+                .get(endpoint_id)
+                .filter(|_| rebuilt_dns_entries)
+                .and_then(|stored| stored.dns_entries.as_deref())
+                .map_or(0, state::dns_entry_list_bytes),
+        );
+        store.release_stored_bytes(released);
+        store.add_stored_bytes(charged);
 
         // "Returns true if the request succeeds; otherwise, it returns an error" (`Return`).
         Ok(ModifyVpcEndpointOutput {

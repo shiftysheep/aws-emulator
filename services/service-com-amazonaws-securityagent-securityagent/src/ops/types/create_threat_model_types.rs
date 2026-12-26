@@ -28,21 +28,26 @@ pub struct CreateThreatModelInput {
 /// derived: `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive
 /// would render as epoch numbers
 /// (`smithy_query(query="operation",operation="CreateThreatModel",
-/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
-/// The machinery lives in `super::wire_shape`.
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// and the recorded wire carries two members the model does not declare (see
+/// [`ThreatModel`](super::ThreatModel)). The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct CreateThreatModelOutput {
     pub threat_model_id: String,
     pub title: Option<String>,
     pub agent_space_id: Option<String>,
     pub description: Option<String>,
-    pub assets: Option<Assets>,
+    pub assets: Option<ReportedAssets>,
     pub scope_docs: Option<Vec<DocumentInfo>>,
     pub service_role: Option<String>,
     pub log_config: Option<CloudWatchLog>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub report_destination: Option<ReportDestination>,
+    /// Recorded, not modelled: the account that owns the threat model.
+    pub owner_id: String,
+    /// Recorded, not modelled: the agent instance the threat model is bound to.
+    pub agent_instance_id: String,
 }
 
 sa_schema_and_codec!(
@@ -56,7 +61,7 @@ sa_schema_and_codec!(
         (M_TITLE, title, "title", 1, opt, string),
         (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 2, opt, string),
         (M_DESCRIPTION, description, "description", 3, opt, string),
-        (M_ASSETS, assets, "assets", 4, opt, struct_of(Assets)),
+        (M_ASSETS, assets, "assets", 4, opt, struct_of(ReportedAssets)),
         (M_SCOPE_DOCS, scope_docs, "scopeDocs", 5, opt, list_of_struct(DocumentInfo)),
         (M_SERVICE_ROLE, service_role, "serviceRole", 6, opt, string),
         (M_LOG_CONFIG, log_config, "logConfig", 7, opt, struct_of(CloudWatchLog)),
@@ -71,5 +76,8 @@ sa_schema_and_codec!(
             struct_of(ReportDestination)
         ),
     ],
-    recorded: [],
+    recorded: [
+        (M_OWNER_ID, owner_id, "ownerId", 11, req, string),
+        (M_AGENT_INSTANCE_ID, agent_instance_id, "agentInstanceId", 12, req, string),
+    ],
 );

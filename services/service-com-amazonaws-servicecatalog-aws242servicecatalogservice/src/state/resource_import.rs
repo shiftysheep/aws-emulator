@@ -156,14 +156,16 @@ pub fn nested_stack_not_importable_message(stack: &str) -> String {
 }
 
 /// The sentence an import of a stack this account already governs as a provisioned product
-/// is refused with: a resource is ASSOCIATED with the provisioned product that governs it,
-/// so a second import of it would associate it twice. Its two variable parts are the
-/// physical id the request named and the provisioned product that resource is already
-/// associated with, which Service Catalog addresses by the `pp-` id it minted for it.
-pub fn already_imported_message(physical_id: &str, provisioned_product: &str) -> String {
+/// is refused with: a resource that is already under this service's management is
+/// ASSOCIATED WITH SERVICE CATALOG, and a second import of it would associate it twice.
+/// The refusal addresses the RESOURCE the caller named and nothing else — its only
+/// variable part is the `PhysicalId` the request carried, taken verbatim — so it names
+/// neither the provisioned product that governs the resource nor any other handle of this
+/// service's own, which the caller never asked about and cannot act on.
+pub fn already_imported_message(physical_id: &str) -> String {
     format!(
-        "Resource with physical id {physical_id} has already been associated with provisioned \
-         product {provisioned_product}."
+        "Resource with physical id {physical_id} has already been associated with Service \
+         Catalog."
     )
 }
 

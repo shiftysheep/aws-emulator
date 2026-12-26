@@ -166,11 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.domain_name,
                 )))
             }
-            (None, None) => {
-                return Err(bad_request(crate::state::estimate_criteria_required(
-                    &input.domain_name,
-                )))
-            }
+            (None, None) => return Err(bad_request(crate::state::estimate_criteria_required())),
         };
 
         // What the query is run over is taken under ONE hold of the store lock, and the

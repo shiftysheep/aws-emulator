@@ -114,19 +114,19 @@ const ROWS: &[Row] = &[
 ];
 
 /// `scopes` as a JSON list of strings.
-fn scope_list(scopes: &[&str]) -> Value {
+pub(crate) fn scope_list(scopes: &[&str]) -> Value {
     Value::Array(scopes.iter().map(|scope| json!(scope)).collect())
 }
 
 /// `scopes` as a set, which is how a granted set is compared: the granted list carries no
 /// order contract.
-fn scope_set(scopes: &[&str]) -> HashSet<String> {
+pub(crate) fn scope_set(scopes: &[&str]) -> HashSet<String> {
     scopes.iter().map(|scope| (*scope).to_string()).collect()
 }
 
 /// The scopes a response reports it granted. An absent `scope` is the empty set: the
 /// member is written only for a token that carries scopes.
-fn granted_scopes(case: &str, body: &Value) -> HashSet<String> {
+pub(crate) fn granted_scopes(case: &str, body: &Value) -> HashSet<String> {
     match &body["scope"] {
         Value::Null => HashSet::new(),
         Value::Array(scopes) => scopes
@@ -144,7 +144,11 @@ fn granted_scopes(case: &str, body: &Value) -> HashSet<String> {
 
 /// The scopes the access token `access_token` is recorded with, for the operation whose
 /// response carries no `scope` member of its own.
-fn persisted_scopes(emulator: &Emulator, case: &str, access_token: &str) -> HashSet<String> {
+pub(crate) fn persisted_scopes(
+    emulator: &Emulator,
+    case: &str,
+    access_token: &str,
+) -> HashSet<String> {
     let state = emulator.state();
     let store = state.lock();
     let token = store

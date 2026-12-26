@@ -34,7 +34,7 @@
 use serde_json::{json, Value};
 
 use crate::input_refusals::error_message;
-use crate::job_flow_lifecycle::{assert_refused, Emr};
+use crate::job_flow_lifecycle::{assert_refused, kept_alive_request, Emr};
 
 /// The request-validation envelope's `__type`: the layer that answers for a value no id of
 /// the member it came in on could be.
@@ -372,4 +372,135 @@ async fn the_form_of_a_persistent_app_ui_id_decides_its_refusal_class_at_every_w
             "case {case:?}: expected the id's own refusal, got {payload}"
         );
     }
+}
+
+/// RULE 1 and RULE 2 told apart on ONE id, against a user interface this account really holds:
+/// a member the REQUEST itself got wrong is answered for before the id is resolved, so the
+/// presigned-URL read refuses an id it never looked up in the request-validation class, with
+/// the sentence naming that member and NOTHING of the request or of the backend's own
+/// parenthesised detail in it, while the describe beside it — whose request carries no such
+/// member — resolves the SAME id and answers the backend's does-not-exist refusal under the
+/// modelled client error. The two reads therefore answer one id with two different error
+/// CODES, which is how a client tells a validation refusal from a resource that is not there.
+///
+/// The rows span the ways a caller arrives at an id of the minted form this account holds no
+/// interface under — the held id's prefix padded to its own width, its last digit changed, a
+/// wider body, and a body of letters alone — and, for the member the request got wrong, both
+/// the absent interface type and one outside the declared value set. The half that is NOT a
+/// refusal is asserted too: the held id is served by both reads, so neither sentence above
+/// comes from a blanket refusal of the operation.
+#[tokio::test]
+async fn the_two_persistent_app_ui_reads_answer_one_unknown_id_in_their_own_error_classes() {
+    let emr = Emr::new();
+    let live = emr
+        .ok("RunJobFlow", kept_alive_request("ui-refusal-classes"))
+        .await;
+    let target = live["ClusterArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("RunJobFlow must answer a ClusterArn, got {live}"))
+        .to_string();
+    let created = emr
+        .ok(
+            "CreatePersistentAppUI",
+            json!({ "TargetResourceArn": &target, "ProfilerType": "SHS" }),
+        )
+        .await;
+    let held = created["PersistentAppUIId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreatePersistentAppUI must answer an id, got {created}"))
+        .to_string();
+    let body = held
+        .strip_prefix("p-")
+        .unwrap_or_else(|| panic!("the minted id {held:?} carries this surface's prefix"));
+
+    // Ids of the minted form that this account holds no interface under, each derived from the
+    // one it DOES hold rather than written out, so the rows stay ids of that form.
+    let last_digit_changed = {
+        let mut digits: Vec<char> = body.chars().collect();
+        let last = digits.len() - 1;
+        digits[last] = if digits[last] == '0' { '1' } else { '0' };
+        format!("p-{}", digits.into_iter().collect::<String>())
+    };
+    let unknown_ids: Vec<(&str, String)> = vec![
+        ("the held id's width padded with zeros", format!("p-{}", "0".repeat(body.len()))),
+        ("the held id with its last digit changed", last_digit_changed),
+        ("a body one character wider than minted", format!("p-{body}7")),
+        ("a body of letters alone", format!("p-{}", "A".repeat(body.len()))),
+    ];
+
+    for (what, unknown) in &unknown_ids {
+        assert_ne!(
+            unknown, &held,
+            "case {what:?}: the row must be an id this account holds no interface under"
+        );
+
+        // The presigned-URL read: the member the request got wrong is answered for ahead of the
+        // lookup, so the id is never resolved and the sentence is the member's alone.
+        for (how, request) in [
+            (
+                "no interface type at all",
+                json!({ "PersistentAppUIId": unknown }),
+            ),
+            (
+                "an interface type outside the declared value set",
+                json!({ "PersistentAppUIId": unknown, "PersistentAppUIType": "SPARKUI" }),
+            ),
+        ] {
+            let case = format!("GetPersistentAppUIPresignedURL on {what} with {how}");
+            let (status, payload) = emr
+                .call("GetPersistentAppUIPresignedURL", request)
+                .await;
+            assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+            let said = error_message(&payload);
+            assert_eq!(
+                said, "PersistentAppUIType is not valid.",
+                "case {case:?}: expected the member's own sentence, got {payload}"
+            );
+            assert!(
+                !said.contains(unknown.as_str()) && !said.contains("Service:"),
+                "case {case:?}: the sentence states fixed text alone, got {said:?}"
+            );
+        }
+
+        // The describe beside it carries no such member, so the SAME id IS resolved — and the
+        // interface the account holds none of is what the refusal reports, under the modelled
+        // client error rather than the request-validation one.
+        let case = format!("DescribePersistentAppUI on {what}");
+        let (status, payload) = emr
+            .call(
+                "DescribePersistentAppUI",
+                json!({ "PersistentAppUIId": unknown }),
+            )
+            .await;
+        assert_refused(&case, status, &payload, SERVICE_ERROR);
+        assert!(
+            error_message(&payload)
+                .starts_with(&format!("PersistentAppUI with ID '{unknown}' does not exist")),
+            "case {case:?}: expected the backend's does-not-exist refusal, got {payload}"
+        );
+    }
+
+    // The id this account DOES hold is served by both reads, so the refusals above are about
+    // the values sent and not about the operations.
+    let described = emr
+        .ok(
+            "DescribePersistentAppUI",
+            json!({ "PersistentAppUIId": &held }),
+        )
+        .await;
+    assert_eq!(
+        described["PersistentAppUI"]["PersistentAppUIId"].as_str(),
+        Some(held.as_str()),
+        "the held id must read back as itself, got {described}"
+    );
+    let answered = emr
+        .ok(
+            "GetPersistentAppUIPresignedURL",
+            json!({ "PersistentAppUIId": &held, "PersistentAppUIType": "SHS" }),
+        )
+        .await;
+    assert!(
+        answered["PresignedURLReady"].as_bool().is_some(),
+        "the held id must be answered for its readiness rather than refused, got {answered}"
+    );
 }

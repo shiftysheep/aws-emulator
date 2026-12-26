@@ -9,9 +9,16 @@
 //! `resourceIdentifier` is its identity ([`crate::state::AuditSuppressionKey`]) — so a pair
 //! the account already holds a suppression for is a conflict, stated with both halves of
 //! that pair ([`crate::state::existing_audit_suppression_message`]), and so is a repeat of a
-//! `clientRequestToken` the account already holds one under, which the model documents as
-//! unique across them. Both halves of the pair are read before anything is written, so a
-//! refused request records no suppression.
+//! `clientRequestToken` the account holds ANOTHER suppression under, which the model
+//! documents as unique across them. Both halves of the pair are read before anything is
+//! written, so a refused request records no suppression.
+//!
+//! A repeat of the token the pair's OWN suppression was created under, carrying the same
+//! members, is neither of those: a `@idempotencyToken` is what a client retrying a create it
+//! never saw the answer to sends again, so that call is answered with the same 200 as the
+//! first and the account still holds exactly one suppression for the pair. A repeat under
+//! that token that would CHANGE the suppression is not a replay of it and is refused like
+//! any other second create of the pair.
 //!
 //! WHAT the request asks for is read before WHICH record it is about: how long the
 //! suppression lasts is one definition stated in two alternative members
@@ -222,11 +229,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The pair is the identity, so a pair already suppressed is a conflict:
+        // The pair is the identity, so a pair already suppressed is a conflict — unless this
+        // very request is a REPLAY of the create that made it. `clientRequestToken` is
+        // `@idempotencyToken`: a caller that retries a create it never saw the answer to
+        // sends the SAME request under the SAME token, and the suppression the first call
+        // made is the answer to the second, so the replay is reported with the same 200 and
+        // the account still holds exactly one suppression for the pair. A replay is the
+        // same request: the token AND the members it states have to match the record, so a
+        // second create that would change the suppression is never reported as a success
+        // that wrote nothing. Anything else — another token, or another definition under the
+        // one token — is a genuine collision over the pair:
         // `ResourceAlreadyExistsException` (HTTP 409), worded with this family's own
-        // already-exists sentence rather than one phrased here — which states both halves of
-        // the pair the request carried, since either half can be the one that collided.
-        if store.audit_suppressions.contains_key(&key) {
+        // already-exists sentence rather than one phrased here, which states both halves of
+        // the pair the request carried since either half can be the one that collided.
+        if let Some(existing) = store.audit_suppressions.get(&key) {
+            let replayed = existing.client_request_token == input.client_request_token
+                && existing.description == input.description
+                && existing.suppress_indefinitely == expiration.suppress_indefinitely
+                && existing.expiration_date.map(|date| date.secs())
+                    == expiration.expiration_date.map(|date| date.secs());
+            if replayed {
+                return Ok(CreateAuditSuppressionOutput {});
+            }
             return Err(already_exists(
                 crate::state::existing_audit_suppression_message(
                     &input.check_name,
@@ -237,8 +261,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Each audit supression must have a unique client request token. If you try to
         // create a new audit suppression with the same token as one that already exists, an
-        // exception occurs": a token the account already holds a suppression under is its
-        // own collision, whichever pair that suppression is about.
+        // exception occurs": a token the account holds a DIFFERENT suppression under is its
+        // own collision — the request is not a replay of that create, since it addresses
+        // another pair.
         if store
             .audit_suppressions
             .values()

@@ -7,6 +7,11 @@
 //! follow: the endpoint enters the non-terminal `DEREGISTERING` state and the clock takes the
 //! record out of the store one [`crate::state::TRANSITION_SPAN`] later.
 //!
+//! The call is an ACKNOWLEDGEMENT, not a completion: it answers HTTP 202 Accepted, because
+//! the endpoint it names is still deregistering when the response goes out. The on-disk
+//! model's `@http` trait declares `code: 200` for this operation; the status the service
+//! answers with on the wire is 202, so that is what this operation serves.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -150,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeregisterDestinationEndpoint";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DEREGISTER_DESTINATION_ENDPOINT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DEREGISTER_DESTINATION_ENDPOINT_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    const SUCCESS_STATUS: u16 = 202u16;
 
     async fn handle(
         &self,

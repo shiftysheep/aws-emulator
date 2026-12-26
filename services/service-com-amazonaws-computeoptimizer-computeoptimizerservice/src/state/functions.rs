@@ -141,6 +141,21 @@ pub fn parse_function_arn(arn: &str) -> Option<ParsedFunctionArn<'_>> {
     })
 }
 
+/// A function version's identity WITHOUT the region — the resource part of the ARN a reader
+/// reports it under and the key the inventory holds it by. A published version is a QUALIFIED
+/// ARN (`function:<name>:<version>`); the unpublished [`LATEST_FUNCTION_VERSION`] is the
+/// unqualified one (`function:<name>`), the form a request may name it by.
+///
+/// Stated once for the crate, so the identity the inventory reports a function under and the
+/// one a request's `functionArns` entry resolves to cannot drift apart.
+pub fn function_arn_resource(function_name: &str, function_version: &str) -> String {
+    if function_version == LATEST_FUNCTION_VERSION {
+        format!("function:{function_name}")
+    } else {
+        format!("function:{function_name}:{function_version}")
+    }
+}
+
 /// One interval of the period Compute Optimizer analyses a function over, as CloudWatch
 /// aggregates the `AWS/Lambda` series AWS Lambda publishes for the function version: how
 /// often it ran in that interval, and how long an invocation took (shortest, mean and
@@ -227,11 +242,7 @@ impl ObservedFunction {
     /// (`function:<name>:<version>`); the unpublished `$LATEST` version is the unqualified
     /// one (`function:<name>`), the form a request may name it by.
     pub fn arn_resource(&self) -> String {
-        if self.function_version == LATEST_FUNCTION_VERSION {
-            format!("function:{}", self.function_name)
-        } else {
-            format!("function:{}:{}", self.function_name, self.function_version)
-        }
+        function_arn_resource(&self.function_name, &self.function_version)
     }
 
     /// This function's ARN in `region`:

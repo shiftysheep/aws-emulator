@@ -246,6 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A framework version is created empty: a control group within it exists
                     // only once `CreateControlGroup` put one there.
                     control_groups: ::std::collections::BTreeMap::new(),
+                    // And a leaf control within one of those groups only once `CreateControl`
+                    // put one there.
+                    controls: ::std::collections::BTreeMap::new(),
                 })
             }
         };

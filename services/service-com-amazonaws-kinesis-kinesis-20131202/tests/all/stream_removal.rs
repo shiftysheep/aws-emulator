@@ -542,9 +542,11 @@ async fn deleting_a_stream_nothing_created_is_refused() {
             "InvalidArgumentException",
         ),
         (
+            // The endpoint serves ONE Region, so an ARN of another one is refused for its
+            // Region ([`crate::resource_policy_region_targeting`] walks that rule).
             "a stream of another region",
             json!({"StreamName": "delete-refusals", "StreamARN": arn.replace(REGION, OTHER_REGION)}),
-            "ResourceNotFoundException",
+            "InvalidArgumentException",
         ),
     ];
     for (case, body, expected) in cases {

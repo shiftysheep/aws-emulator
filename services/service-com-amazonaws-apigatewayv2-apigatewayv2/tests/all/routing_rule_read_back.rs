@@ -40,7 +40,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
 };
 
 use crate::api_lifecycle::{
-    as_str, assert_minted_id, call_in_region, emulator, error_code, strip_nulls,
+    as_str, assert_minted_id, call_in_region, error_code, strip_nulls,
 };
 use crate::routing_rule_strip_base_path_default::served_actions;
 
@@ -56,8 +56,9 @@ const DOMAIN: &str = "readback.example.com";
 const NEIGHBOUR_DOMAIN: &str = "neighbour-readback.example.com";
 
 /// The stages every seeded api carries, so an action's target can vary without inventing
-/// a stage.
-const STAGE: &str = "$default";
+/// a stage. Both are names the control plane that owns REST APIs admits for a stage of its own
+/// (`a-zA-Z0-9_`), since the api a rule invokes is one of those.
+const STAGE: &str = "live";
 const OTHER_STAGE: &str = "staging";
 
 /// The published bounds of `RoutingRulePriority` (`range { min: 1, max: 1000000 }`), from
@@ -129,40 +130,17 @@ async fn seed_domain_name(emulator: &MultiServiceRouter, domain: &str) {
     );
 }
 
-/// Create one HTTP api carrying [`STAGE`] and [`OTHER_STAGE`], and answer its `ApiId`.
+/// Create one REST api of API Gateway's other control plane carrying [`STAGE`] and
+/// [`OTHER_STAGE`], and answer its `RestApiId` — the api a rule's `invokeApi` action may name,
+/// since a matched request is routed to a REST api alone.
 async fn seed_api(emulator: &MultiServiceRouter, name: &str) -> String {
-    let (status, body) = call(
-        emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": name, "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding api {name:?}: expected 201 from CreateApi, got {status} {body}"
-    );
-    let api_id = as_str(&body, "apiId");
-    for stage_name in [STAGE, OTHER_STAGE] {
-        let (status, stage) = call(
-            emulator,
-            "POST",
-            &format!("/v2/apis/{api_id}/stages"),
-            Some(json!({ "stageName": stage_name })),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "seeding stage {stage_name:?} of api {name:?}: expected 201, got {status} {stage}"
-        );
-    }
-    api_id
+    crate::api_lifecycle::routing_rule_target_api(emulator, name, &[STAGE, OTHER_STAGE]).await
 }
 
 /// A fresh emulator holding [`DOMAIN`], [`NEIGHBOUR_DOMAIN`] and one api carrying both
 /// stages. Answers `(emulator, api_id)`.
 async fn seeded() -> (MultiServiceRouter, String) {
-    let emulator = emulator();
+    let emulator = crate::api_lifecycle::emulator_with_rest_apis();
     seed_domain_name(&emulator, DOMAIN).await;
     seed_domain_name(&emulator, NEIGHBOUR_DOMAIN).await;
     let api_id = seed_api(&emulator, "readback-api").await;

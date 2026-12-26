@@ -741,11 +741,16 @@ async fn a_request_naming_no_one_stream_of_this_account_and_region_is_refused() 
             message: stream_not_found_message(&stream_arn(REGION, absent)),
         },
         Refusal {
+            // The endpoint serves ONE Region, so an ARN of another one is refused for its
+            // Region ([`crate::resource_policy_region_targeting`] walks that rule).
             label: "a stream of another region",
             name: None,
             arn: Some(stream_arn("eu-west-1", first)),
-            code: "ResourceNotFoundException",
-            message: stream_not_found_message(&stream_arn("eu-west-1", first)),
+            code: "InvalidArgumentException",
+            message: format!(
+                "The region specified in the ARN '{}' does not match the endpoint region",
+                stream_arn("eu-west-1", first)
+            ),
         },
         // `StreamARN` is modelled `^arn:aws.*:kinesis:.*:\d{12}:stream/\S+$`, so an ARN
         // naming another account's stream is well formed and names no stream of this one.

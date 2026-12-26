@@ -237,7 +237,10 @@ async fn expiry_moves_no_certificate_out_of_a_status_it_already_reached() {
 /// does not hold would make a row that expects no transition pass for the wrong reason — so
 /// only "this record holds no window of its own" is tolerated, and that is the one case left
 /// untouched.
-fn close_window_now(engine: &Arc<engine::InMemoryEngine>, arn: &str) {
+///
+/// `pub(crate)` so a sibling suite that needs a certificate to leave `ISSUED` by the clock
+/// reaches that instant through this one writer rather than growing a second copy of it.
+pub(crate) fn close_window_now(engine: &Arc<engine::InMemoryEngine>, arn: &str) {
     let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
     let mut store = store.lock();
     let past = SystemTime::now() - Duration::from_secs(HOUR as u64);

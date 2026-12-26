@@ -222,11 +222,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // another deterministically.
         let names: Vec<&String> = selected.iter().map(|trigger| &trigger.name).collect();
 
-        // The token is the last name of the previous page, so the page resumes at the first
-        // stored name strictly after it — which stays correct across triggers created or
-        // deleted between two calls.
+        // The token names the last name of the previous page, so the page resumes at the
+        // first stored name strictly after it — which stays correct across triggers created
+        // or deleted between two calls. It is OPAQUE and bound to THIS Region's listing
+        // ([`crate::state::pagination`]), so a value this store did not mint for it — a
+        // forged cursor, one minted for another Region or by another process — names no
+        // position and is refused rather than resolved against a name that happens to sort
+        // somewhere.
+        let token_key = store.page_tokens.clone();
+        let token_scope = crate::state::listing_scope(Self::NAME, &[&region]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => names.partition_point(|name| name.as_str() <= cursor),
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(ListTriggersErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                names.partition_point(|name| name.as_str() <= cursor.as_str())
+            }
             None => 0,
         };
         // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose
@@ -241,7 +261,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token names the last entry of the page, taken from the page itself so there
         // is no index arithmetic to underflow on an empty page.
         let next_token = if end < names.len() {
-            page.last().cloned()
+            page.last()
+                .map(|name| crate::state::encode_page_token(&token_key, &token_scope, name))
         } else {
             None
         };

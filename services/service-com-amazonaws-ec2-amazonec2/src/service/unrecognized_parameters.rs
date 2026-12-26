@@ -106,7 +106,11 @@ pub fn unrecognized_parameter() -> Option<String> {
 
 /// Whether `segment` is an index, which is how a parameter list positions an element of a list
 /// or an entry of a map: digits, as the framework's own reader of those positions reads them.
-fn is_an_index(segment: &str) -> bool {
+///
+/// The ONE reading of a flattened-list position this front door has: the resolution this service
+/// answers ahead of a refusal the model's own rules have earned asks it too
+/// ([`super::resolution_order`]), so the two cannot drift about what counts as one.
+pub(super) fn is_an_index(segment: &str) -> bool {
     !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
 }
 

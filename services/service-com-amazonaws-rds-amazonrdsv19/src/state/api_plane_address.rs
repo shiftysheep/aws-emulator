@@ -89,6 +89,28 @@ pub fn api_plane_endpoint(
     if !engine_data_plane_is_an_api(engine) {
         return None;
     }
+    reached_emulator_endpoint(ctx)
+}
+
+/// The address THIS EMULATOR was reached at by the request being served: the host and the
+/// port, which together name the one socket of this process that request arrived on.
+///
+/// It is the address published for a resource this emulator opened NO plane of its own for
+/// ([`super::DbInstanceRecord::endpoint_address`]): an endpoint member is resolved and then
+/// DIALLED as it stands, so the only address there is to publish is one this emulator answers
+/// at — a name under the engine's AWS DNS domain ([`super::endpoint_domain`]) is answered by
+/// nothing on the machine the client resolves from, and the public name it is the spelling of
+/// is Amazon's own. The same reading a resource whose plane this emulator serves as an API
+/// takes ([`api_plane_endpoint`]), which is why both read it here.
+///
+/// `None` for an emulator served on no port that no request addressed directly — an
+/// in-process call with no socket behind it, and a call addressed to a host AWS itself
+/// publishes — where there is no address of this process to publish at all, and the resource
+/// keeps the DNS form Amazon RDS gives its endpoint.
+#[must_use]
+pub fn reached_emulator_endpoint(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Option<ServedEndpoint> {
     let (host, port) = ::service_common::data_plane_addressing::reached_emulator_host_and_port(
         ctx.parts(),
         ctx.endpoint().as_str(),

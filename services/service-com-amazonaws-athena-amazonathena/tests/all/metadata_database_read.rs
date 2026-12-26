@@ -256,7 +256,13 @@ async fn a_registered_catalog_reads_the_catalog_its_parameters_name() {
             })),
             false,
             "MetadataException",
-            "lambda_read_connector".to_string(),
+            // The metadata of such a catalog is served by INVOKING the function its own
+            // parameters name, so a read of it that reaches no connector reports what that
+            // invocation answered, naming the function it was made to
+            // (`tests/all/federated_catalog_metadata.rs` drives the read against a connector
+            // that answers).
+            "LambdaFunction[arn:aws:lambda:us-east-1:000000000000:function:connector]"
+                .to_string(),
         ),
         (
             "a catalog name nothing registered",

@@ -63,11 +63,21 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // Which resource KINDS this service mints is a fact about the service rather than about
+        // what a caller has done with it, so it is stated in the family's shared tag directory
+        // as the service is mounted rather than by the first create. The family's generic
+        // `/tags` routes are served by whichever member a request reached, and that member
+        // cannot read this store: without this record it takes every ARN of one of this
+        // service's kinds at its word and reports a channel or channel flow nothing was ever
+        // created at as a live, untagged resource. See `crate::state::tagging_refusal`.
+        if let Some(directory) = crate::state::chime_tags(&*engine) {
+            crate::state::publish_owned_resource_kinds(&directory);
+        }
         Self {
             entry: crate::ServiceDefinition::new(engine),
         }

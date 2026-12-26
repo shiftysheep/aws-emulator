@@ -17,12 +17,7 @@
 
 use serde_json::{json, Value};
 
-use crate::microvm_lifecycle::{call, call_for_error_type, emulator, REGION};
-
-/// The locator this service's wire qualifies every error shape with — asserted beside the
-/// clause because a refusal of this class is answered by the wrapper that restores the clause's
-/// value half, so the two completions have to hold together.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
+use crate::microvm_lifecycle::{call, call_for_error_type, emulator, ERROR_TYPE_LOCATOR, REGION};
 
 /// A `buildRoleArn` the model's role-ARN pattern admits, so that the ONE member outside its
 /// constraint is the one a row is about.
@@ -88,7 +83,7 @@ async fn a_multi_byte_value_past_its_maximum_is_echoed_whole() {
         );
         assert_eq!(
             error_type,
-            format!("ValidationException{LOCATOR}"),
+            format!("ValidationException{ERROR_TYPE_LOCATOR}"),
             "case {case:?}: expected the qualified error shape, got {error_type:?}"
         );
         let expected = format!(

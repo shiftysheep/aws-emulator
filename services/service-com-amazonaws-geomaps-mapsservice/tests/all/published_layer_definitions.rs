@@ -8,15 +8,16 @@
 //! the LAYER ID, so two layers reading one tile layer differ in all of them.
 //!
 //! The rule is asserted over a TABLE spanning what it generalizes over, not
-//! over one layer: the rows vary the class count (one class, two, four,
+//! over one layer: the rows vary the class count (one class, two, three, four,
 //! nineteen), the clause forms a filter carries (a class selection alone and a
 //! `step` over zoom before it), the zoom bounds (unbounded, bounded by the
-//! layer's own definition, drawn from the bottom of the range), the paint form
-//! (one colour at every zoom and an interpolation over zoom) and the opacity
-//! form (none, one value, a fade-out ramp) — and include layers whose
-//! definition the catalogue does NOT state per layer, which are still read off
-//! the layer's id. Every row is checked against every published style and
-//! colour scheme that declares vector layers.
+//! layer's own definition, drawn from the bottom of the range and stating so,
+//! and stating no lowest zoom at all), the paint form (one colour at every
+//! zoom, an interpolation over zoom, and a stroke that paints no surface) and
+//! the opacity form (none, one value, a fade-out ramp and a fade-in ramp) —
+//! and include layers whose definition the catalogue does NOT state per layer,
+//! which are still read off the layer's id. Every row is checked against every
+//! published style and colour scheme that declares vector layers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,18 +49,24 @@ enum Opacity {
 #[derive(Debug, Clone, Copy)]
 struct Row {
     id: &'static str,
-    /// The `kind` values its filter selects.
+    /// The `kind` values its filter selects, in the order the release's own
+    /// list carries them.
     kinds: &'static [&'static str],
     /// Whether its filter carries a `step` over zoom before the class clause,
     /// as `(attribute, rank, zoom)`.
     ranked_until: Option<(&'static str, i64, f64)>,
-    /// The lowest zoom it is drawn at. A layer drawn from the bottom of the
-    /// range states no `minzoom` at all, which is the MapLibre default.
-    min_zoom: u64,
+    /// The lowest zoom the document STATES it is drawn from, and `None` for a
+    /// layer the document states none for — which is MapLibre's own default,
+    /// and so what a release omits for a layer with no lower bound of its own.
+    /// A layer whose own definition states the bottom of the range states it
+    /// all the same, which is why this is not "zero means unstated".
+    min_zoom: Option<u64>,
     /// The zoom it is drawn up to, and `None` for a layer drawn to the top of
     /// the style's range.
     max_zoom: Option<u64>,
-    fill: Fill,
+    /// How its surface is painted, and `None` for a layer that paints no
+    /// surface at all — a stroke, which states a line colour instead.
+    fill: Option<Fill>,
     opacity: Opacity,
 }
 
@@ -77,21 +84,33 @@ const ROWS: &[Row] = &[
         id: "landuse_glacier",
         kinds: &["glacier"],
         ranked_until: None,
-        min_zoom: 2,
+        min_zoom: Some(2),
         max_zoom: None,
-        fill: Fill::Flat,
+        fill: Some(Fill::Flat),
         opacity: Opacity::Unstated,
     },
-    // One class drawn from the bottom of the range, painted by an
+    // One class drawn from the bottom of the range — which this layer's own
+    // definition STATES, so the document writes it — painted by an
     // interpolation and faded out where the detailed surfaces take over.
     Row {
         id: "landuse_desert",
         kinds: &["desert"],
         ranked_until: None,
-        min_zoom: 0,
+        min_zoom: Some(0),
         max_zoom: Some(12),
-        fill: Fill::Ramp(&[8.0, 12.0]),
+        fill: Some(Fill::Ramp(&[8.0, 12.0])),
         opacity: Opacity::Ramp(&[(11.5, 1.0), (12.0, 0.0)]),
+    },
+    // One class drawn from the zoom the shore is carried in detail at, faded IN
+    // over the half zoom after it.
+    Row {
+        id: "landuse_beach",
+        kinds: &["beach"],
+        ranked_until: None,
+        min_zoom: Some(9),
+        max_zoom: None,
+        fill: Some(Fill::Flat),
+        opacity: Opacity::Ramp(&[(9.0, 0.0), (9.5, 1.0)]),
     },
     // Two classes, its own zoom bound, its own interpolation and one opacity
     // at every zoom: the translucent cover drawn OVER the ground.
@@ -99,24 +118,37 @@ const ROWS: &[Row] = &[
         id: "landuse_urban",
         kinds: &["urban", "urban_area"],
         ranked_until: None,
-        min_zoom: 3,
+        min_zoom: Some(3),
         max_zoom: Some(9),
-        fill: Fill::Ramp(&[3.0, 7.5]),
+        fill: Some(Fill::Ramp(&[3.0, 7.5])),
         opacity: Opacity::Flat(0.7),
     },
-    // Four classes its id does not state, drawn from its own zoom.
+    // Four classes its id does not state, drawn from its own zoom and faded in
+    // over the band the generalized cover is replaced in.
     Row {
         id: "landuse_misc",
         kinds: &["industrial", "harbour", "commercial", "military"],
         ranked_until: None,
-        min_zoom: 9,
+        min_zoom: Some(9),
         max_zoom: None,
-        fill: Fill::Flat,
+        fill: Some(Fill::Flat),
+        opacity: Opacity::Ramp(&[(3.0, 0.0), (3.5, 0.8)]),
+    },
+    // Three classes its id states as neither class nor qualifier: the
+    // institutional grounds.
+    Row {
+        id: "landuse_public-complex",
+        kinds: &["hospital", "university", "school"],
+        ranked_until: None,
+        min_zoom: Some(12),
+        max_zoom: None,
+        fill: Some(Fill::Flat),
         opacity: Opacity::Unstated,
     },
     // Nineteen classes and a `step` over zoom before them: below the zoom its
     // full detail is carried, only the features the tiles rank highest are
-    // drawn.
+    // drawn. The class list stands in the ORDER the release writes it, which is
+    // not alphabetical.
     Row {
         id: "landuse_greenspace",
         kinds: &[
@@ -135,15 +167,27 @@ const ROWS: &[Row] = &[
             "protected_area",
             "sports_centre",
             "theme_park",
-            "village_green",
             "water_park",
+            "village_green",
             "wood",
             "zoo",
         ],
         ranked_until: Some(("sort_rank", 18, 9.0)),
-        min_zoom: 6,
+        min_zoom: Some(6),
         max_zoom: None,
-        fill: Fill::Flat,
+        fill: Some(Fill::Flat),
+        opacity: Opacity::Ramp(&[(3.5, 0.4), (6.0, 0.7)]),
+    },
+    // A STROKE rather than a surface, and two classes its id states one of: the
+    // sub-national boundary draws a country's regions and the groupings above
+    // them from one layer.
+    Row {
+        id: "admin_region",
+        kinds: &["region", "macroregion"],
+        ranked_until: None,
+        min_zoom: Some(3),
+        max_zoom: None,
+        fill: None,
         opacity: Opacity::Unstated,
     },
     // Two layers the catalogue states no definition of its own for, so theirs
@@ -152,18 +196,18 @@ const ROWS: &[Row] = &[
         id: "landuse_aerodrome",
         kinds: &["aerodrome"],
         ranked_until: None,
-        min_zoom: 10,
+        min_zoom: Some(10),
         max_zoom: None,
-        fill: Fill::Flat,
+        fill: Some(Fill::Flat),
         opacity: Opacity::Unstated,
     },
     Row {
         id: "water_fill",
         kinds: &["water"],
         ranked_until: None,
-        min_zoom: 0,
+        min_zoom: None,
         max_zoom: None,
-        fill: Fill::Flat,
+        fill: Some(Fill::Flat),
         opacity: Opacity::Unstated,
     },
 ];
@@ -319,7 +363,7 @@ async fn a_layer_is_drawn_between_the_zooms_its_definition_states() {
             let Some(layer) = by_id.get(row.id) else {
                 continue;
             };
-            let min_zoom = (row.min_zoom > 0).then_some(row.min_zoom);
+            let min_zoom = row.min_zoom;
             assert_eq!(
                 layer["minzoom"].as_u64(),
                 min_zoom,
@@ -382,7 +426,23 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
             };
             let fill = &layer["paint"]["fill-color"];
             match row.fill {
-                Fill::Flat => {
+                None => {
+                    forms.insert("stroke");
+                    assert!(
+                        fill.is_null(),
+                        "case {case:?}: layer {} paints no surface, so it states no fill, \
+                         got {fill}",
+                        row.id
+                    );
+                    let stroke = &layer["paint"]["line-color"];
+                    assert!(
+                        stroke.as_str().is_some_and(|text| text.starts_with("hsl")),
+                        "case {case:?}: layer {} is a stroke, so it states a line colour, \
+                         got {stroke}",
+                        row.id
+                    );
+                }
+                Some(Fill::Flat) => {
                     forms.insert("flat");
                     assert!(
                         fill.as_str().is_some_and(|text| text.starts_with("hsl")),
@@ -391,7 +451,7 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
                         row.id
                     );
                 }
-                Fill::Ramp(zooms) => {
+                Some(Fill::Ramp(zooms)) => {
                     forms.insert("ramp");
                     let stops = interpolation_stops(fill).unwrap_or_else(|| {
                         panic!(
@@ -417,7 +477,12 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
                     }
                 }
             }
-            let opacity = &layer["paint"]["fill-opacity"];
+            // The opacity is stated under the property of the layer's own
+            // type: `fill-opacity` on a surface, `line-opacity` on a stroke.
+            let opacity = match row.fill {
+                Some(_) => &layer["paint"]["fill-opacity"],
+                None => &layer["paint"]["line-opacity"],
+            };
             match row.opacity {
                 Opacity::Unstated => {
                     forms.insert("opaque");
@@ -462,7 +527,14 @@ async fn a_layer_carries_the_paint_values_its_definition_states() {
     }
     assert_eq!(
         forms,
-        BTreeSet::from(["flat", "ramp", "opaque", "one opacity", "opacity ramp"]),
+        BTreeSet::from([
+            "flat",
+            "ramp",
+            "stroke",
+            "opaque",
+            "one opacity",
+            "opacity ramp"
+        ]),
         "every published paint and opacity form must be exercised, got {forms:?}"
     );
 }
@@ -519,4 +591,124 @@ async fn two_layers_of_one_family_are_painted_their_own_colours() {
         compared > 0,
         "the family must be compared on the documents that declare it, compared {compared}"
     );
+}
+
+/// The layers a release states a LAND-COVER fill for, the ones a reader of the
+/// published documents must tell apart from the rest of the ground.
+const COVER_LAYERS: [&str; 5] = [
+    "landuse_glacier",
+    "landuse_desert",
+    "landuse_beach",
+    "landuse_greenspace",
+    "landuse_urban",
+];
+
+/// The hue and the saturation the Monochrome releases state their land COVER
+/// at, and the hue they state the rest of the scheme at. The two notations
+/// differ, which is what makes "the cover is painted from the cover entry"
+/// readable in the document at all.
+///
+/// Source: the colour literals the Monochrome style documents the Maps
+/// style-descriptor endpoint publishes carry — the same catalog the layer ids
+/// are read from, because the model describes the body no further than `Blob`.
+const COVER_HUE: u64 = 120;
+const COVER_SATURATION: u64 = 1;
+const SCHEME_HUE: u64 = 228;
+
+/// A land-cover surface is painted from the cover entry its own (style, colour
+/// scheme) pair states for it, keyed by layer — never from the detail colour
+/// the rest of the scheme is written at.
+///
+/// The Monochrome releases are where that is readable: their cover ramp is
+/// written at a hue and a saturation of its own, while everything else in the
+/// scheme is written at another, so a surface painted from the scheme's detail
+/// entry instead of its own cover entry says so in the literal. Both Monochrome
+/// schemes are checked, over every cover layer the documents declare, with a
+/// surface that is NOT land cover as the control.
+#[tokio::test]
+async fn a_cover_surface_is_painted_from_its_schemes_cover_entry() {
+    let emulator = Emulator::new();
+    let mut checked: BTreeSet<String> = BTreeSet::new();
+
+    for scheme in ColorSchemeKind::ALL {
+        let case = format!("{}/{}", MapStyleKind::Monochrome.as_wire(), scheme.as_wire());
+        let path = format!(
+            "/v2/styles/{}/descriptor?color-scheme={}",
+            MapStyleKind::Monochrome.as_wire(),
+            scheme.as_wire()
+        );
+        let document = document(&emulator, &case, &path).await;
+        let by_id = layers_by_id(&document);
+        for id in COVER_LAYERS {
+            let Some(layer) = by_id.get(id) else {
+                continue;
+            };
+            let fill = &layer["paint"]["fill-color"];
+            for colour in stated_colours(&case, id, fill) {
+                let (hue, saturation) = hue_and_saturation(&case, id, &colour);
+                assert_eq!(
+                    (hue, saturation),
+                    (COVER_HUE, COVER_SATURATION),
+                    "case {case:?}: layer {id} is land cover, so it is painted from the \
+                     scheme's cover entry at hue {COVER_HUE} and saturation \
+                     {COVER_SATURATION}%, got {colour}"
+                );
+            }
+            checked.insert(format!("{case} {id}"));
+        }
+        // The control: a surface that is not land cover is painted from the
+        // entry its tile layer gives it, at the hue the rest of the scheme is
+        // written at.
+        let water = &by_id["water_fill"]["paint"]["fill-color"];
+        for colour in stated_colours(&case, "water_fill", water) {
+            let (hue, _) = hue_and_saturation(&case, "water_fill", &colour);
+            assert_eq!(
+                hue, SCHEME_HUE,
+                "case {case:?}: water is painted from the scheme's own entry at hue \
+                 {SCHEME_HUE}, got {colour}"
+            );
+        }
+    }
+
+    assert_eq!(
+        checked.len(),
+        COVER_LAYERS.len() * ColorSchemeKind::ALL.len(),
+        "every cover layer must be checked in both schemes, checked {checked:?}"
+    );
+}
+
+/// Every colour a published fill states: the literal itself, or each stop of
+/// the interpolation it is stated as.
+fn stated_colours(case: &str, id: &str, fill: &serde_json::Value) -> Vec<String> {
+    if let Some(colour) = fill.as_str() {
+        return vec![colour.to_string()];
+    }
+    let stops = interpolation_stops(fill)
+        .unwrap_or_else(|| panic!("case {case:?}: layer {id} must state a fill, got {fill}"));
+    stops
+        .iter()
+        .filter_map(|(_, colour)| colour.as_str().map(ToString::to_string))
+        .collect()
+}
+
+/// The hue and the saturation an `hsl(h, s%, l%)` literal is written at.
+fn hue_and_saturation(case: &str, id: &str, colour: &str) -> (u64, u64) {
+    let fields: Vec<u64> = colour
+        .trim_start_matches("hsl(")
+        .trim_end_matches(')')
+        .split(',')
+        .map(|field| {
+            field
+                .trim()
+                .trim_end_matches('%')
+                .parse::<u64>()
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: layer {id} must state an hsl colour, got {colour}: {error}")
+                })
+        })
+        .collect();
+    let [hue, saturation, _lightness] = fields[..] else {
+        panic!("case {case:?}: layer {id} must state hue, saturation and lightness, got {colour}")
+    };
+    (hue, saturation)
 }

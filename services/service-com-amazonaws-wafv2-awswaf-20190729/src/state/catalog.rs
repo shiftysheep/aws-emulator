@@ -1330,8 +1330,11 @@ pub(super) const ANONYMOUS_IP_RULES: &[PublishedManagedRule] = &[
     block_adding("HostingProviderIPList", "HostingProviderIPList"),
 ];
 
-/// The rules of `AWSManagedRulesBotControlRuleSet`, whose bot-category rules count
-/// the traffic they recognise and whose bot-signal rules block it.
+/// The rules of `AWSManagedRulesBotControlRuleSet`, whose bot-category rules count the
+/// traffic they recognise except for the two categories the guide's rule list states a
+/// block for — the HTTP libraries and the scraping frameworks, neither of which is a
+/// client a person is using — and whose bot-signal rules block the traffic they
+/// recognise except for the data-centre one, which counts it.
 ///
 /// This group's rules act on the bot labels its own detection adds — a category rule
 /// on the category it names, a signal rule on the signal it names — so each of those
@@ -1358,7 +1361,7 @@ pub(super) const BOT_CONTROL_RULES: &[PublishedManagedRule] = &[
     count_matching("CategoryArchiver", "bot:category:archiver"),
     count_matching("CategoryContentFetcher", "bot:category:content_fetcher"),
     count_matching("CategoryEmailClient", "bot:category:email_client"),
-    count_matching("CategoryHttpLibrary", "bot:category:http_library"),
+    block_matching("CategoryHttpLibrary", "bot:category:http_library"),
     count_matching("CategoryLinkChecker", "bot:category:link_checker"),
     count_matching("CategoryMiscellaneous", "bot:category:miscellaneous"),
     count_matching("CategoryMonitoring", "bot:category:monitoring"),

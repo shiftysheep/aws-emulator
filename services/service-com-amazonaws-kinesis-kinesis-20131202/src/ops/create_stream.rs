@@ -311,6 +311,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let on_demand = stream_mode == crate::state::STREAM_MODE_ON_DEMAND;
 
+        // A create sizes the stream it provisions ONCE: `ShardCount` is "the number of shards
+        // that the stream will use. The throughput of the stream is a function of the number of
+        // shards" and `WarmThroughputMiBps` is "the target warm throughput in MB/s that the
+        // stream should be scaled to handle", so a request naming both asks for two sizings of
+        // one stream and is refused outright
+        // ([`crate::state::SHARD_COUNT_BESIDE_WARM_THROUGHPUT_MESSAGE`]) — before the store is
+        // reached, so no stream is left behind by a request AWS never serves.
+        if input.shard_count.is_some() && input.warm_throughput_mi_bps.is_some() {
+            audit(&akid, &region, "refused");
+            return Err(invalid_argument(
+                crate::state::SHARD_COUNT_BESIDE_WARM_THROUGHPUT_MESSAGE.to_string(),
+            ));
+        }
+
         // Which member carries the shard count depends on the capacity mode: "For the data
         // streams with a provisioned mode, you must specify the number of shards for the
         // data stream", while an on-demand stream's shard count is the service's to manage

@@ -46,11 +46,25 @@ const MANAGEMENT_CATEGORY: &str = "Management";
 const CERTIFICATE_RESOURCE_TYPE: &str = "AWS::CertificateManager::Certificate";
 
 /// Every record the account's log holds, as the documents a lookup reports them in.
-fn records(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
+fn whole_history(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
     let state = engine.state::<ManagementEventLog>();
     let log = state.lock();
     log.iter()
         .map(ManagementEvent::to_cloudtrail_event_json)
+        .collect()
+}
+
+/// The records of THIS service in that history.
+///
+/// The log is the account's rather than this service's: a call of this service may need a call
+/// to ANOTHER service's API to serve it — the encryption an import's private key is taken into
+/// custody under (`imported_private_key_custody`) — and that call's record belongs to the
+/// service it was made to. What every assertion here is about is what this service recorded of
+/// the call a client made, which is the record carrying its own event source.
+fn records(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
+    whole_history(engine)
+        .into_iter()
+        .filter(|event| event.get("eventSource") == Some(&json!(EVENT_SOURCE)))
         .collect()
 }
 
@@ -248,8 +262,9 @@ async fn every_served_call_is_recorded_as_an_acm_management_event() {
     }
 
     // Nothing a record holds is the key or the passphrase the calls above carried — asserted
-    // over the whole log as text, so a value reaching a member no row names fails here too.
-    let held = serde_json::to_string(&records(&engine)).expect("the records serialize");
+    // over the WHOLE history as text, so a value reaching a member no row names, or a record
+    // another service wrote for a call this one made, fails here too.
+    let held = serde_json::to_string(&whole_history(&engine)).expect("the records serialize");
     for (what, secret) in [
         ("the imported private key", generated.private_key.as_str()),
         (

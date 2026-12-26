@@ -233,6 +233,34 @@ fn document(type_name: &str, published: &[&str]) -> Value {
     if let Some(source_url) = super::registry::published_source_url(type_name) {
         document.insert("sourceUrl".to_string(), Value::String(source_url));
     }
+    // The CHOICES the type's schema states at its root, where the workspace records any: a
+    // model of the type satisfies the schema's own keywords AND each choice it states, so the
+    // member is published here for a client to read — the same record the API that judges a
+    // model holds it to ([`::service_common::cfn_provisioning::declared_root_compositions`]).
+    // Every property a subschema of such a choice names is a property of the type, defined in
+    // this same document for the reason the required list above is.
+    for composition in ::service_common::cfn_provisioning::declared_root_compositions(type_name) {
+        if let Some(declared) = document
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
+            for required in composition.subschemas {
+                for property in *required {
+                    define_property(declared, property);
+                }
+            }
+        }
+        document.insert(
+            composition.keyword.member().to_string(),
+            Value::Array(
+                composition
+                    .subschemas
+                    .iter()
+                    .map(|required| json!({ "required": required }))
+                    .collect(),
+            ),
+        );
+    }
     // The SECONDARY identifiers the type's schema declares, where the workspace records any:
     // each set is a further way a client may name one of its resources, and the API that takes
     // one reads the same record.
@@ -688,6 +716,73 @@ mod tests {
             "case \"a type no catalogue entry carries\": expected no schema, got \
              {schema:?}"
         );
+    }
+
+    /// RULE: a type whose schema states a CHOICE at its root is described with that choice —
+    /// the keyword it is stated under, one subschema per branch carrying the properties that
+    /// branch requires, each of them defined in the same document — and a type that states none
+    /// is described without any such member.
+    #[test]
+    fn a_schema_states_the_root_choices_the_registry_records() {
+        // The rows differ along whether the type states a choice at all: one that does, one
+        // whose required list is recorded while no choice is, and one neither is recorded for.
+        for type_name in super::super::registry::aws_published_resource_types() {
+            let schema = resource_type_schema(type_name)
+                .unwrap_or_else(|| panic!("case {type_name:?}: expected a schema, got none"));
+            let document: Value = ::serde_json::from_str(&schema).unwrap_or_else(|error| {
+                panic!("case {type_name:?}: expected JSON, got {schema:?} ({error})")
+            });
+            let recorded =
+                ::service_common::cfn_provisioning::declared_root_compositions(type_name);
+            for keyword in ["oneOf", "anyOf"] {
+                let stated = recorded
+                    .iter()
+                    .find(|composition| composition.keyword.member() == keyword);
+                let Some(composition) = stated else {
+                    assert!(
+                        document.get(keyword).is_none(),
+                        "case {type_name:?}: expected no {keyword:?}, got {document:?}"
+                    );
+                    continue;
+                };
+                let branches = document
+                    .get(keyword)
+                    .and_then(Value::as_array)
+                    .unwrap_or_else(|| {
+                        panic!("case {type_name:?}: expected a {keyword:?}, got {document:?}")
+                    });
+                assert_eq!(
+                    branches.len(),
+                    composition.subschemas.len(),
+                    "case {type_name:?}: expected one subschema per recorded branch, got \
+                     {branches:?}"
+                );
+                for (branch, required) in branches.iter().zip(composition.subschemas) {
+                    let stated: Vec<&str> = branch
+                        .get("required")
+                        .and_then(Value::as_array)
+                        .map(|properties| {
+                            properties.iter().filter_map(Value::as_str).collect()
+                        })
+                        .unwrap_or_default();
+                    assert_eq!(
+                        stated, *required,
+                        "case {type_name:?}: expected the branch to require {required:?}, got \
+                         {branch:?}"
+                    );
+                    // Every property a branch requires is a property of the type, defined in
+                    // the document that requires it.
+                    for property in *required {
+                        let defined = document.pointer(&property_pointer(property));
+                        assert!(
+                            defined.is_some(),
+                            "case {type_name:?}: expected {property:?} to be defined, got \
+                             {document:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A published name that is a path through a property defines that property as an

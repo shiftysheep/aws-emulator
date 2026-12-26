@@ -43,17 +43,60 @@ pub fn provisioned_graph_cluster(
             .iter()
             .any(|export| export.eq_ignore_ascii_case(log))
     };
+    let provisioned_at = ::std::time::SystemTime::now();
     Some(::service_common::graph_db_clusters::GraphClusterConfiguration {
         engine_version: record.engine_version.clone().unwrap_or_default(),
         iam_database_authentication_enabled: record.iam_database_authentication_enabled,
         audit_log_enabled: publishes(GRAPH_AUDIT_LOG_EXPORT),
         slow_query_log_enabled: publishes(GRAPH_SLOW_QUERY_LOG_EXPORT),
-        provisioned_at: ::std::time::SystemTime::now(),
+        provisioned_at,
         // A cluster create makes no member, so the class its writer will run is not settled
         // here: it is recorded when the member that becomes the writer is created
         // ([`graph_cluster_writer_instance_class`]).
         writer_instance_class: None,
+        associated_roles: graph_cluster_roles(record, provisioned_at),
     })
+}
+
+/// The IAM role associations `record` carries, as the shared directory holds them.
+///
+/// A graph cluster's DATA plane reaches another AWS service on the caller's behalf only
+/// through a role the CLUSTER holds, so the associations this control plane records are read
+/// there. This service puts an association in place as soon as it accepts it — the status it
+/// stores is `ACTIVE` — so each one is in force from `recorded_at`, the instant the record is
+/// handed to the directory.
+#[must_use]
+pub fn graph_cluster_roles(
+    record: &DbClusterRecord,
+    recorded_at: ::std::time::SystemTime,
+) -> Vec<::service_common::graph_db_clusters::GraphClusterRole> {
+    record
+        .associated_roles
+        .iter()
+        .filter_map(|role| {
+            Some(::service_common::graph_db_clusters::GraphClusterRole {
+                role_arn: role.role_arn.clone()?,
+                in_force_at: recorded_at,
+            })
+        })
+        .collect()
+}
+
+/// Record the IAM roles associated with the graph cluster `record` where that cluster's own
+/// DATA plane reads them ([`graph_db_clusters`]).
+///
+/// A no-op for a cluster the directory holds no record of, which is every cluster whose data
+/// plane this emulator serves no graph API for: there is no graph of this emulator's for the
+/// associations to be read by.
+pub fn record_graph_cluster_roles<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identifier: &str,
+    record: &DbClusterRecord,
+) {
+    let roles = graph_cluster_roles(record, ::std::time::SystemTime::now());
+    if let Some(directory) = graph_db_clusters(engine) {
+        directory.record_associated_roles(identifier, roles);
+    }
 }
 
 /// The DB instance class the WRITER of the graph cluster `cluster` runs, for the directory

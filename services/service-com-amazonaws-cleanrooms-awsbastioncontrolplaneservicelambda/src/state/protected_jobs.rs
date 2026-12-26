@@ -196,8 +196,9 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// SUBMITTED, and a job that has already settled is left where it is.
     pub fn claim_due_protected_jobs(&mut self, now: SystemTime) -> Vec<ClaimedProtectedJob> {
         // A cancellation settles without a run: the work it abandoned never happened, so there
-        // is nothing to report a result or a duration for, and nothing this call has to do
-        // beyond moving the status.
+        // is no result to report, and nothing this call has to do beyond moving the status —
+        // the job stopped being processed when the cancellation was accepted, which is when
+        // the duration it occupied was recorded ([`record_protected_job_end`]).
         for record in self.protected_jobs.values_mut() {
             if record.terminal_due.is_none_or(|due| due > now)
                 || record.terminal_status == PROTECTED_JOB_STATUS_SUCCESS
@@ -250,24 +251,45 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         if record.job.status != PROTECTED_JOB_STATUS_STARTED {
             return;
         }
-        let elapsed = protected_job_elapsed(&record.job, completed);
         match run {
             JobRun::Succeeded(result) => {
                 record.job.status = PROTECTED_JOB_STATUS_SUCCESS.to_string();
                 record.job.result = result;
-                // "The duration of the protected job, from creation until job completion, in
-                // milliseconds" (`ProtectedJobStatistics$totalDurationInMillis`).
-                record.job.statistics = Some(ProtectedJobStatistics {
-                    total_duration_in_millis: Some(elapsed),
-                    billed_resource_utilization: None,
-                });
             }
             JobRun::Failed(error) => {
                 record.job.status = PROTECTED_JOB_STATUS_FAILED.to_string();
                 record.job.error = Some(error);
             }
         }
+        // The run is over either way it ended, so the job stopped being processed at
+        // `completed` and reports the duration it occupied from then on.
+        record_protected_job_end(&mut record.job, completed);
     }
+}
+
+/// Record on `job` that it STOPPED being processed at `ended`, which is the statistics every
+/// read of it reports from then on.
+///
+/// `ProtectedJobStatistics$totalDurationInMillis` is "the duration of the protected job, from
+/// creation until job completion, in milliseconds", so the member exists once a job's
+/// processing has ended — however it ended. A job whose analysis ran carries the duration of
+/// that run whether it SUCCEEDED or FAILED, because the duration is the time the job occupied
+/// and not a property of what it produced; a job a caller cancelled stopped at the instant the
+/// cancellation was accepted, abandoning the run it was waiting on, so that is the instant its
+/// duration is measured to and every later read reports the same one. A job still queued or
+/// running has not stopped, so nothing records a duration for it and a read of it reports
+/// none.
+///
+/// What the job was BILLED (`ProtectedJobStatistics$billedResourceUtilization`) is not a
+/// duration, so it is left exactly as it stands.
+pub fn record_protected_job_end(job: &mut ProtectedJob, ended: SystemTime) {
+    job.statistics = Some(ProtectedJobStatistics {
+        total_duration_in_millis: Some(protected_job_elapsed(job, ended)),
+        billed_resource_utilization: job
+            .statistics
+            .as_ref()
+            .and_then(|statistics| statistics.billed_resource_utilization.clone()),
+    });
 }
 
 /// `ProtectedJobStatus` values this slice produces (model shape `ProtectedJobStatus`:
@@ -2310,8 +2332,16 @@ mod tests {
             "a job naming a template nothing holds is no more runnable on a retry, got {job}"
         );
         assert!(
-            job.get("result").is_none() && job.get("statistics").is_none(),
-            "a job that produced nothing reports no result and no statistics, got {job}"
+            job.get("result").is_none(),
+            "a job that produced nothing reports no result, got {job}"
+        );
+        // Its processing still ENDED, so the duration it occupied is reported: the statistics
+        // are about the job's execution, not about what it produced.
+        assert!(
+            job["statistics"]["totalDurationInMillis"]
+                .as_i64()
+                .is_some_and(|millis| millis > 0),
+            "a job whose run ended in a failure still reports how long it took, got {job}"
         );
     }
 }

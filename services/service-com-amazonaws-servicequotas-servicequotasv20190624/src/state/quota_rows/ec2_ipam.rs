@@ -162,14 +162,12 @@ pub(in crate::state) fn ec2_ipam_quotas() -> Vec<QuotaRow> {
         ),
         // The ALLOCATION plane of ONE POOL: how many allocations one IPAM pool may hold,
         // published as adjustable the way this service publishes the other planes counted
-        // per pool (the CIDRs above). Its own published sentence is not among the data
-        // available here, so the row carries the form this service's sourced per-container
-        // rows are worded in — the counted resource held per the container that holds it,
-        // as the per-IPAM class above words it — and it is replaced the moment the sentence
-        // published under this code can be sourced.
+        // per pool (the CIDRs above), with the sentence the recorded listing states under its
+        // own code — which words the container the allocations are held IN rather than taking
+        // the `per <container>` form of the per-IPAM class above.
         quota("Allocations per IPAM pool", 550_000.0)
             .code("L-BE3D23C2")
-            .describe("The maximum number of allocations you can have per IPAM pool."),
+            .describe("The maximum number of allocations you can have in an IPAM pool."),
         // The ORGANIZATIONAL-UNIT EXCLUSION plane of ONE resource discovery, published as
         // adjustable, with the sentence the recorded listing states under its own code —
         // worded around the resource discovery the exclusions are added to.

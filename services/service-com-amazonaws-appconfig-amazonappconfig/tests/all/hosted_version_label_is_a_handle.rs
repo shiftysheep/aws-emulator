@@ -6,8 +6,9 @@
 //! RULE 1: a version label addresses one version of a configuration profile, so a profile
 //! never holds the same label twice: a `CreateHostedConfigurationVersion` carrying a label
 //! another version of that profile already holds is refused with the modelled
-//! `ConflictException` (HTTP 409), writes nothing, and leaves the label resolving to the
-//! version that holds it — which is what makes deploying by label name one version
+//! `BadRequestException` (HTTP 400 — the request stays invalid until a different label is
+//! chosen, so it is not the contention a conflict reports), writes nothing, and leaves the
+//! label resolving to the version that holds it — which is what makes deploying by label name one version
 //! ("either the version number or version label",
 //! `smithy_query(query="doc",shape="StartDeploymentRequest",member="ConfigurationVersion")`).
 //! The label is a handle WITHIN the profile: another profile may carry the same label, and a
@@ -199,21 +200,25 @@ async fn a_label_another_version_holds_is_refused_and_nothing_is_written() {
         let refused = create_version(&router, &application, &profile, &content, Some(label)).await;
         assert_eq!(
             refused.status,
-            409,
-            "case {case:?}: a duplicate version label expected 409, got {} / {}",
+            400,
+            "case {case:?}: a duplicate version label expected 400, got {} / {}",
             refused.status,
             String::from_utf8_lossy(&refused.body)
         );
         assert!(
-            refused.error_code().contains("ConflictException"),
-            "case {case:?}: expected the modelled ConflictException, got {:?}",
+            refused.error_code().contains("BadRequestException"),
+            "case {case:?}: expected the modelled BadRequestException, got {:?}",
             refused.error_code()
         );
         let message = refused.string("Message").unwrap_or_default();
-        assert!(
-            message.contains(label) && message.contains(&holder.to_string()),
-            "case {case:?}: expected the refusal to name the label {label:?} and the version \
-             {holder} holding it, got {message:?}"
+        let expected = format!(
+            "The version label '{label}' has already been assigned to hosted configuration \
+             version {holder}. Please provide a different version label to create your hosted \
+             configuration version."
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
         );
 
         // Nothing was written: the profile holds exactly the versions it held before, and

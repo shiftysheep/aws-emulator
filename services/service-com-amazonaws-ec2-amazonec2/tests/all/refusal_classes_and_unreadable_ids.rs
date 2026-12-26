@@ -239,12 +239,11 @@ async fn a_long_form_id_the_mint_spent_on_another_kind_is_refused_before_any_loo
     }
 
     // The operations whose own validator draws NO such distinction answer their own
-    // sentence, and one code, for every id that resolves to no instance: the Mac
-    // modification task creates discriminate on whether the id names an instance they can
-    // act on, so each row above \u2014 whatever made it unresolvable \u2014 is
-    // `InvalidInstanceID.Malformed` there.
-    for (case, instance_id, _code, _decoded) in &instance_rows {
-        let mac_code = "InvalidInstanceID.Malformed";
+    // sentence, and one code, for every id that resolves to no instance. The Mac SIP
+    // modification task is NOT one of them: it takes the same reading as the operations that
+    // LOOK an id up, so each row above falls in the class its own id form puts it in.
+    for (case, instance_id, code, _decoded) in &instance_rows {
+        let malformed = *code == "InvalidInstanceID.Malformed";
         let (status, body) = api(
             &router,
             "CreateMacSystemIntegrityProtectionModificationTask",
@@ -256,15 +255,20 @@ async fn a_long_form_id_the_mint_spent_on_another_kind_is_refused_before_any_loo
         .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
-            (REFUSAL, mac_code),
-            "case {case:?} ({instance_id}) on the Mac SIP task: expected {REFUSAL} {mac_code}, \
+            (REFUSAL, *code),
+            "case {case:?} ({instance_id}) on the Mac SIP task: expected {REFUSAL} {code}, \
              got {status} with body {body}"
         );
+        let expected = if malformed {
+            format!("The instance ID '{instance_id}' is malformed")
+        } else {
+            format!("The instance ID '{instance_id}' does not exist")
+        };
         assert_eq!(
             error_message(&body),
-            format!("The instance ID '{instance_id}' is malformed"),
-            "case {case:?}: the Mac SIP task words an instance id it cannot resolve its own \
-             way, got body {body}"
+            expected,
+            "case {case:?}: the Mac SIP task words an instance id it cannot resolve in the \
+             sentence its class is worded in, got body {body}"
         );
     }
 
@@ -536,12 +540,17 @@ async fn an_enum_value_ec2_reads_without_regard_to_case_is_served() {
     }
 
     // A value outside the set is still refused, in any case — the set is read, not ignored.
+    // The request names an instance the account REALLY holds, because the instance a task is
+    // created for is resolved before the request's own values are answered for
+    // (`tests/all/resource_resolution_before_parameter_constraints.rs`), so an unresolvable id
+    // would be what these rows were answered for rather than the value under test.
+    let resolvable = launch(&router, "ami-0123456789abcdef0").await;
     for outside in ["suspended", "Suspended", "", "disable"] {
         let (status, body) = api(
             &router,
             "CreateMacSystemIntegrityProtectionModificationTask",
             &[
-                p("InstanceId", "i-00000000000000000"),
+                p("InstanceId", resolvable.as_str()),
                 p("MacSystemIntegrityProtectionStatus", outside),
             ],
         )
@@ -551,11 +560,11 @@ async fn an_enum_value_ec2_reads_without_regard_to_case_is_served() {
             "case {outside:?}: a value outside the catalog must be refused, got {status} with \
              body {body}"
         );
-        assert_ne!(
+        assert_eq!(
             error_code(&body),
-            "InvalidInstanceID.Malformed",
-            "case {outside:?}: a value outside the catalog must be refused for the VALUE, not \
-             reach the instance id, got body {body}"
+            "ValidationError",
+            "case {outside:?}: a value outside the catalog must be refused for the VALUE, got \
+             body {body}"
         );
     }
 

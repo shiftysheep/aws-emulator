@@ -4,7 +4,7 @@
 //! the host counts of each as CloudWatch metric data, and holds its own network interfaces in
 //! the account's EC2 inventory.
 //!
-//! Two rules are under test, and each needs three crates to agree (ELBv2 checks and places,
+//! Two rules were under test here, and each needs three crates to agree (ELBv2 checks and places,
 //! EC2 holds the inventory, CloudWatch answers for the series), so the suite lives here: a
 //! crate-local test can only ever see one side of either.
 //!
@@ -15,10 +15,10 @@
 //!   registration the emulator holds nothing behind fails its checks and one it does holds up
 //!   — and publishes NOTHING for a target group no listener of it references. An alarm over
 //!   that series is then graded from those stored datapoints.
-//! * **THE LOAD BALANCER'S OWN INTERFACES.** Creating a load balancer puts one
-//!   service-managed interface in each subnet it is attached to, carrying a private address
-//!   of that subnet, the `NetworkInterfaceType` of its family and the `RequesterId` of the
-//!   service that made it; deleting the load balancer gives them back.
+//!
+//! What a load balancer's own network interfaces carry and how long they live was the second
+//! rule here; the crate that PLACES them now carries it, over a wider table and against the same
+//! EC2 inventory (the note where that table stood says which suites).
 //!
 //! The rows differ along what the rules generalise over: how a target group is routed (a
 //! listener's default action, a rule of it, not at all), what stands behind its
@@ -34,7 +34,6 @@
 //! same three services over the same wires, and a second copy of them would be the same code
 //! compiled into this crate's one integration-test target twice.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,7 +41,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, elements, form_encode, opt_element};
+use crate::query_wire::{element, form_encode, opt_element};
 
 /// The region every request here is signed for.
 const REGION: &str = "us-east-1";
@@ -772,321 +771,23 @@ async fn a_load_balancer_publishes_the_host_counts_of_every_target_group_it_rout
     }
 }
 
-/// One row of the interface table: a load balancer to create, and what the inventory must
-/// then hold for it.
-struct InterfaceRow {
-    case: &'static str,
-    name: &'static str,
-    /// The `Type` the create names, or `None` for the modelled default.
-    lb_type: Option<&'static str>,
-    /// How many of the network's subnets it is placed in.
-    subnets: usize,
-    /// The `NetworkInterfaceType` its own interfaces carry.
-    interface_type: &'static str,
-}
+// The INTERFACE table this file held — one service-managed interface per subnet, each carrying
+// that subnet's own private address, its family's `NetworkInterfaceType` and the `RequesterId`
+// of the service that made it, the requester filter selecting exactly them, a `SetSubnets` moving
+// them and a delete giving them back — is now carried by the crate that places them, which mounts
+// Amazon EC2 beside Elastic Load Balancing on one engine and reads the very same inventory
+// through EC2's own `DescribeNetworkInterfaces`:
+// `node_interface_public_address.rs` (one interface per enabled zone, its subnet, its private
+// range, the addresses it announces, a zone added by a later `SetSubnets`, and the groups it
+// reports after a `SetSecurityGroups` — which moved there with this change) and
+// `managed_interface_release.rs` (the release, over three families, both schemes and one to three
+// subnets, with the interfaces of another load balancer and of a kept subnet untouched). WHICH
+// interfaces each EC2 filter selects out of a mixed inventory is
+// `elbv2_own_interfaces_under_ec2_filters.rs`'s, beside this file.
+//
+// It was dropped here because this one test target links every service crate of the workspace and
+// the x86-64 release refuses to link a binary whose code reaches further than the limit the merge
+// gate measures: a binary that does not link blocks every release, and a driving of a rule the
+// owning crate pins over a wider table is where that reach is bought most cheaply. The
+// HOST-COUNT rule above, which needs CloudWatch to answer for the series, stays.
 
-#[tokio::test]
-async fn a_load_balancer_holds_one_service_managed_interface_per_subnet() {
-    let router = build_router();
-    let network = seed_network(&router).await;
-
-    // A target group with two dead addresses registered, so the rows can assert that no
-    // address a load balancer holds is one of them.
-    let group = ip_target_group(&router, "iface-targets", &network.vpc).await;
-    register(&router, &group, &DEAD_ADDRESSES).await;
-
-    // The rows differ along the load balancer's family and the number of subnets it is
-    // placed in — which is what the rule generalises over.
-    let rows: [InterfaceRow; 2] = [
-        InterfaceRow {
-            case: "the recorded configuration: an internal application load balancer in two \
-                   subnets",
-            name: "iface-alb",
-            lb_type: None,
-            subnets: 2,
-            interface_type: "load_balancer",
-        },
-        InterfaceRow {
-            case: "a network load balancer in one subnet",
-            name: "iface-nlb",
-            lb_type: Some("network"),
-            subnets: 1,
-            interface_type: "network_load_balancer",
-        },
-    ];
-
-    for row in &rows {
-        let before = vpc_interface_ids(&router, &network.vpc).await;
-        let mut params: Vec<(&str, &str)> = vec![("Name", row.name), ("Scheme", "internal")];
-        if let Some(lb_type) = row.lb_type {
-            params.push(("Type", lb_type));
-        } else {
-            // The groups of an Application Load Balancer govern traffic to the interfaces
-            // below, so the row that has them starts with one.
-            params.push(("SecurityGroups.member.1", network.security_group.as_str()));
-        }
-        let subnet_keys = ["Subnets.member.1", "Subnets.member.2"];
-        for (key, (subnet, _)) in subnet_keys
-            .iter()
-            .zip(network.subnets.iter())
-            .take(row.subnets)
-        {
-            params.push((key, subnet.as_str()));
-        }
-        let created = elbv2(&router, "CreateLoadBalancer", &params).await;
-        let load_balancer = element(&created, "LoadBalancerArn");
-        let placed = vpc_interface_ids(&router, &network.vpc).await;
-        let mut mine: Vec<Interface> = Vec::new();
-        for id in placed.iter().filter(|id| !before.contains(id)) {
-            mine.push(describe_interface(&router, id).await);
-        }
-        assert_eq!(
-            mine.len(),
-            row.subnets,
-            "case {:?}: expected one interface per subnet, got {mine:?}",
-            row.case
-        );
-        let subnets: BTreeSet<&str> = network
-            .subnets
-            .iter()
-            .take(row.subnets)
-            .map(|(subnet, _)| subnet.as_str())
-            .collect();
-        for interface in &mine {
-            assert_eq!(
-                (
-                    interface.interface_type.as_str(),
-                    interface.requester.as_str(),
-                    interface.requester_managed.as_str()
-                ),
-                (row.interface_type, "amazon-elb", "true"),
-                "case {:?}: expected the family's interface type on a service-managed \
-                 interface, got {interface:?}",
-                row.case
-            );
-            assert!(
-                subnets.contains(interface.subnet.as_str()),
-                "case {:?}: an interface sits in a subnet the load balancer is attached to, \
-                 got {interface:?}",
-                row.case
-            );
-            let (_, cidr) = network
-                .subnets
-                .iter()
-                .find(|(subnet, _)| *subnet == interface.subnet)
-                .expect("the interface's subnet is one of the network's");
-            let prefix = cidr
-                .split_once(".0/")
-                .map(|(network_part, _)| format!("{network_part}."))
-                .expect("the subnet CIDR names its own range");
-            assert!(
-                interface.address.starts_with(&prefix),
-                "case {:?}: an interface's address comes out of its own subnet ({cidr}), got \
-                 {interface:?}",
-                row.case
-            );
-            assert!(
-                !DEAD_ADDRESSES.contains(&interface.address.as_str()),
-                "case {:?}: no address a load balancer holds is a registered target's, got \
-                 {interface:?}",
-                row.case
-            );
-        }
-
-        // The same query filtered on the requester selects exactly those interfaces: they
-        // are the ones this service created and manages.
-        let requested = vpc_interface_ids_requested_by(&router, &network.vpc, "amazon-elb").await;
-        assert!(
-            mine.iter()
-                .all(|interface| requested.contains(&interface.id)),
-            "case {:?}: expected the requester-id filter to select the load balancer's own \
-             interfaces, got {requested:?}",
-            row.case
-        );
-
-        // A load balancer's security groups govern traffic to exactly those interfaces, so a
-        // change to them is a change to what the inventory reports for each one — while each
-        // interface keeps the address it holds.
-        if row.lb_type.is_none() {
-            for interface in &mine {
-                assert_eq!(
-                    interface.groups,
-                    vec![network.security_group.clone()],
-                    "case {:?}: expected the load balancer's own group on its interface, got \
-                     {interface:?}",
-                    row.case
-                );
-            }
-            let second = element(
-                &ec2(
-                    &router,
-                    "CreateSecurityGroup",
-                    &[
-                        ("GroupName", "elbv2-host-counts-second"),
-                        ("GroupDescription", "a second group of the same VPC"),
-                        ("VpcId", network.vpc.as_str()),
-                    ],
-                )
-                .await,
-                "groupId",
-            );
-            elbv2(
-                &router,
-                "SetSecurityGroups",
-                &[
-                    ("LoadBalancerArn", load_balancer.as_str()),
-                    ("SecurityGroups.member.1", second.as_str()),
-                ],
-            )
-            .await;
-            for interface in &mine {
-                let reread = describe_interface(&router, &interface.id).await;
-                assert_eq!(
-                    (reread.groups.as_slice(), reread.address.as_str()),
-                    (
-                        std::slice::from_ref(&second),
-                        interface.address.as_str()
-                    ),
-                    "case {:?}: expected the interface to report the group the load balancer \
-                     carries now and keep its address, got {reread:?}",
-                    row.case
-                );
-            }
-
-            // And the set follows the SUBNETS the load balancer is attached to: a subnet it
-            // still has keeps the interface already there — the load balancer never stopped
-            // being reachable at that address — while the subnet it has left gives its
-            // interface back and the one it has just been given gets one of its own.
-            let retained = mine
-                .iter()
-                .find(|interface| interface.subnet == network.subnets[1].0)
-                .expect("one interface sits in the second subnet")
-                .clone();
-            let left = mine
-                .iter()
-                .find(|interface| interface.subnet == network.subnets[0].0)
-                .expect("one interface sits in the first subnet")
-                .clone();
-            elbv2(
-                &router,
-                "SetSubnets",
-                &[
-                    ("LoadBalancerArn", load_balancer.as_str()),
-                    ("Subnets.member.1", network.subnets[1].0.as_str()),
-                    ("Subnets.member.2", network.subnets[2].0.as_str()),
-                ],
-            )
-            .await;
-            let mut held: Vec<Interface> = Vec::new();
-            for id in vpc_interface_ids_requested_by(&router, &network.vpc, "amazon-elb").await {
-                held.push(describe_interface(&router, &id).await);
-            }
-            assert_eq!(
-                held.len(),
-                2,
-                "case {:?}: expected one interface per subnet after the move, got {held:?}",
-                row.case
-            );
-            assert!(
-                held.iter().any(|interface| interface.id == retained.id
-                    && interface.address == retained.address),
-                "case {:?}: expected the interface of the retained subnet to be kept as it \
-                 was, got {held:?}",
-                row.case
-            );
-            assert!(
-                !held.iter().any(|interface| interface.id == left.id),
-                "case {:?}: expected the interface of the subnet the load balancer left to \
-                 be given back, got {held:?}",
-                row.case
-            );
-            assert!(
-                held.iter()
-                    .any(|interface| interface.subnet == network.subnets[2].0),
-                "case {:?}: expected an interface in the subnet the load balancer was just \
-                 given, got {held:?}",
-                row.case
-            );
-            mine = held;
-        }
-
-        // And they do not outlive the load balancer.
-        let mine_ids: BTreeSet<&str> = mine.iter().map(|interface| interface.id.as_str()).collect();
-        elbv2(
-            &router,
-            "DeleteLoadBalancer",
-            &[("LoadBalancerArn", load_balancer.as_str())],
-        )
-        .await;
-        let left = vpc_interface_ids(&router, &network.vpc).await;
-        assert!(
-            left.iter().all(|id| !mine_ids.contains(id.as_str())),
-            "case {:?}: a deleted load balancer holds no interface, got {left:?}",
-            row.case
-        );
-    }
-}
-
-/// One network interface of the account, reduced to what these rows assert over.
-#[derive(Debug, Clone)]
-struct Interface {
-    id: String,
-    subnet: String,
-    address: String,
-    interface_type: String,
-    requester: String,
-    requester_managed: String,
-    groups: Vec<String>,
-}
-
-/// The id of every interface EC2 reports in `vpc`, through the `vpc-id` filter a client
-/// diagnosing its own VPC uses.
-async fn vpc_interface_ids(router: &MultiServiceRouter, vpc: &str) -> Vec<String> {
-    let body = ec2(
-        router,
-        "DescribeNetworkInterfaces",
-        &[("Filter.1.Name", "vpc-id"), ("Filter.1.Value.1", vpc)],
-    )
-    .await;
-    elements(&body, "networkInterfaceId")
-}
-
-/// The same read, additionally filtered on the service that created the interfaces.
-async fn vpc_interface_ids_requested_by(
-    router: &MultiServiceRouter,
-    vpc: &str,
-    requester: &str,
-) -> Vec<String> {
-    let body = ec2(
-        router,
-        "DescribeNetworkInterfaces",
-        &[
-            ("Filter.1.Name", "vpc-id"),
-            ("Filter.1.Value.1", vpc),
-            ("Filter.2.Name", "requester-id"),
-            ("Filter.2.Value.1", requester),
-        ],
-    )
-    .await;
-    elements(&body, "networkInterfaceId")
-}
-
-/// One interface as EC2 describes it when asked for exactly it, which is how a client reads
-/// an address off an id it found through a filter.
-async fn describe_interface(router: &MultiServiceRouter, id: &str) -> Interface {
-    let body = ec2(
-        router,
-        "DescribeNetworkInterfaces",
-        &[("NetworkInterfaceId.1", id)],
-    )
-    .await;
-    Interface {
-        id: id.to_string(),
-        subnet: opt_element(&body, "subnetId").unwrap_or_default(),
-        address: opt_element(&body, "privateIpAddress").unwrap_or_default(),
-        interface_type: opt_element(&body, "interfaceType").unwrap_or_default(),
-        requester: opt_element(&body, "requesterId").unwrap_or_default(),
-        requester_managed: opt_element(&body, "requesterManaged").unwrap_or_default(),
-        groups: elements(&body, "groupId"),
-    }
-}

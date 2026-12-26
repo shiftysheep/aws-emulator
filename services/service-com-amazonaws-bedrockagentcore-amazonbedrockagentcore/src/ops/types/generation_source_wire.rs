@@ -7,8 +7,9 @@
 //! and [`super::recommendation_wire`], for the dataset-generation family.
 //! `CloudWatchLogsSourceConfig$startTime` / `$endTime`,
 //! `OnlineEvaluationSourceConfig$startTime` / `$endTime`,
-//! `StartDatasetGenerationResponse$createdAt` and `GetDatasetGenerationResponse$createdAt` /
-//! `$updatedAt` / `$completedAt` each carry `@timestampFormat("date-time")` on the MEMBER
+//! `StartDatasetGenerationResponse$createdAt`, `GetDatasetGenerationResponse$createdAt` /
+//! `$updatedAt` / `$completedAt` and `DatasetGenerationSummary$createdAt` / `$completedAt` each
+//! carry `@timestampFormat("date-time")` on the MEMBER
 //! (`smithy_query(query="closure",operation="StartDatasetGeneration",model_path="services/service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore/smithy-model/com-amazonaws-bedrockagentcore-amazonbedrockagentcore.json")`),
 //! so on this service's restJson1 wire each of those members is an RFC 3339 / ISO-8601 STRING.
 //! `vendor/smithy-macros` never emits `.with_timestamp_format(..)` onto a member schema, so a
@@ -43,8 +44,8 @@ use ::aws_smithy_schema_server::{missing_member, DeserializableStruct};
 use ::std::sync::LazyLock;
 
 use super::{
-    CloudWatchLogsSourceConfig, GenerationErrorDetail, GetDatasetGenerationOutput,
-    OnlineEvaluationSourceConfig, StartDatasetGenerationOutput,
+    CloudWatchLogsSourceConfig, DatasetGenerationSummary, GenerationErrorDetail,
+    GetDatasetGenerationOutput, OnlineEvaluationSourceConfig, StartDatasetGenerationOutput,
 };
 
 /// The namespace every shape of this service lives in.
@@ -631,5 +632,156 @@ impl SerializableStruct for GetDatasetGenerationOutput {
             })?;
         }
         Ok(())
+    }
+}
+
+/// `DatasetGenerationSummary$scenarioType`: `ScenarioType`'s value set, as the sibling response
+/// declares it.
+#[allow(non_upper_case_globals)]
+static DATASET_GENERATION_SUMMARY_M_SCENARIO_TYPE_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
+    let mut m = TraitMap::new();
+    m.insert(Box::new(EnumTrait::new(&["FIXED", "DYNAMIC"])));
+    m
+});
+
+impl DatasetGenerationSummary {
+    pub const M_GENERATION_ID: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$generationId",
+        "generationId",
+        ShapeType::String,
+        0,
+    );
+
+    pub const M_DATASET_ID: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$datasetId",
+        "datasetId",
+        ShapeType::String,
+        1,
+    );
+
+    pub const M_NAME: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$name",
+        "name",
+        ShapeType::String,
+        2,
+    );
+
+    pub const M_DESCRIPTION: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$description",
+        "description",
+        ShapeType::String,
+        3,
+    );
+
+    pub const M_SCENARIO_TYPE: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$scenarioType",
+        "scenarioType",
+        ShapeType::String,
+        4,
+    )
+    .with_traits(&DATASET_GENERATION_SUMMARY_M_SCENARIO_TYPE_TRAITS);
+
+    pub const M_STATUS: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$status",
+        "status",
+        ShapeType::String,
+        5,
+    );
+
+    /// Carries `@timestampFormat("date-time")`, hence the format the derive cannot attach.
+    pub const M_CREATED_AT: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$createdAt",
+        "createdAt",
+        ShapeType::Timestamp,
+        6,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    /// See [`Self::M_CREATED_AT`].
+    pub const M_COMPLETED_AT: Schema = member(
+        "com.amazonaws.bedrockagentcore#DatasetGenerationSummary$completedAt",
+        "completedAt",
+        ShapeType::Timestamp,
+        7,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    pub const SCHEMA: Schema = Schema::new_struct(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#DatasetGenerationSummary",
+            NS,
+            "DatasetGenerationSummary",
+        ),
+        ShapeType::Structure,
+        &[
+            &Self::M_GENERATION_ID,
+            &Self::M_DATASET_ID,
+            &Self::M_NAME,
+            &Self::M_DESCRIPTION,
+            &Self::M_SCENARIO_TYPE,
+            &Self::M_STATUS,
+            &Self::M_CREATED_AT,
+            &Self::M_COMPLETED_AT,
+        ],
+    );
+}
+
+pub static DATASET_GENERATION_SUMMARY_SCHEMA: &Schema = &DatasetGenerationSummary::SCHEMA;
+
+impl SerializableStruct for DatasetGenerationSummary {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&Self::M_GENERATION_ID, self.generation_id.as_str())?;
+        s.write_string(&Self::M_DATASET_ID, self.dataset_id.as_str())?;
+        s.write_string(&Self::M_NAME, self.name.as_str())?;
+        if let Some(description) = self.description.as_ref() {
+            s.write_string(&Self::M_DESCRIPTION, description.as_str())?;
+        }
+        s.write_string(&Self::M_SCENARIO_TYPE, self.scenario_type.as_str())?;
+        s.write_string(&Self::M_STATUS, self.status.as_str())?;
+        s.write_timestamp(&Self::M_CREATED_AT, &self.created_at)?;
+        if let Some(completed_at) = self.completed_at.as_ref() {
+            s.write_timestamp(&Self::M_COMPLETED_AT, completed_at)?;
+        }
+        Ok(())
+    }
+}
+
+/// Present because the listing's response holds a LIST of this shape, and the derive the
+/// response itself keeps requires every element type to be readable as well as writable; nothing
+/// in this emulator reads a response back.
+impl DeserializableStruct for DatasetGenerationSummary {
+    fn deserialize(d: &mut dyn ShapeDeserializer) -> Result<Self, SerdeError> {
+        let mut generation_id = None;
+        let mut dataset_id = None;
+        let mut name = None;
+        let mut description = None;
+        let mut scenario_type = None;
+        let mut status = None;
+        let mut created_at = None;
+        let mut completed_at = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => generation_id = Some(d.read_string(&Self::M_GENERATION_ID)?),
+                Some(1) => dataset_id = Some(d.read_string(&Self::M_DATASET_ID)?),
+                Some(2) => name = Some(d.read_string(&Self::M_NAME)?),
+                Some(3) => description = Some(d.read_string(&Self::M_DESCRIPTION)?),
+                Some(4) => scenario_type = Some(d.read_string(&Self::M_SCENARIO_TYPE)?),
+                Some(5) => status = Some(d.read_string(&Self::M_STATUS)?),
+                Some(6) => created_at = Some(d.read_timestamp(&Self::M_CREATED_AT)?),
+                Some(7) => completed_at = Some(d.read_timestamp(&Self::M_COMPLETED_AT)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            generation_id: generation_id.ok_or_else(|| missing_member("generationId"))?,
+            dataset_id: dataset_id.ok_or_else(|| missing_member("datasetId"))?,
+            name: name.ok_or_else(|| missing_member("name"))?,
+            description,
+            scenario_type: scenario_type.ok_or_else(|| missing_member("scenarioType"))?,
+            status: status.ok_or_else(|| missing_member("status"))?,
+            created_at: created_at.ok_or_else(|| missing_member("createdAt"))?,
+            completed_at,
+        })
     }
 }

@@ -206,7 +206,9 @@ fn matched_fragments(value: &str, signature: Signature) -> Option<Vec<String>> {
 /// The first offset at or after `from` where `fragment` occurs in `value` on its own
 /// word boundaries, or `None` when it does not; see [`matched_fragments`].
 fn word_bounded_find(value: &str, fragment: &str, from: usize) -> Option<usize> {
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    // The one reading of which bytes form a word (`crate::state::is_word_character`), the
+    // same one the `CONTAINS_WORD` constraint is matched and refused by.
+    let is_word = crate::state::is_word_character;
     let starts_in_word = fragment.bytes().next().is_some_and(is_word);
     let ends_in_word = fragment.bytes().next_back().is_some_and(is_word);
     let bytes = value.as_bytes();

@@ -37,15 +37,15 @@ const REGION: &str = "us-east-1";
 /// The endpoint every update row patches.
 const ENDPOINT_NAME: &str = "ep";
 
-/// A `revisionId` in the shape this service mints them in (`^[0-9a-f-]{36}$`) that no
-/// create ever minted, so a request naming it names nothing.
-const ABSENT_REVISION_ID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+/// A `revisionId` in the FAMILY this service mints them in (`rev-` and a short
+/// alphanumeric suffix) that no create ever minted, so a request naming it names nothing.
+const ABSENT_REVISION_ID: &str = "rev-zzzzz";
 
 /// A second absent identifier that is NOT in the minted shape: `RevisionId` is
 /// `@length(1..256)` with no pattern (source: `smithy_query(query="shape",
 /// shape="RevisionId")`), so any label of that length is a legal value the handler has
 /// to resolve and report on.
-const ABSENT_REVISION_LABEL: &str = "not-a-minted-identifier";
+const ABSENT_REVISION_LABEL: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 
 /// The sentence every branch reports an absent revision with: the fixed text
 /// `The revision ` … ` of web function ` … ` doesn't exist.` around its two variable

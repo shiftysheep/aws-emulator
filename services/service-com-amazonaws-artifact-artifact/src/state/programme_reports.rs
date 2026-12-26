@@ -54,8 +54,10 @@
 //! entry, never the catalog's content), so the rows below are the ones a recording of a live
 //! `ListReports` keys for this class: `report-073F0fUCdVVNKJrF`,
 //! `report-5eevElBv6MyRmQsD`, `report-6tWXUYrEgWzLlxAR`, `report-ACMviMe3x6fbaA9b`,
-//! `report-CKWRe4CwVxUEA8yg`, `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2` — the
-//! last three with an identity that is INFERRED throughout, as their row comments state, and
+//! `report-CBwlYI1PGW4jKnah`,
+//! `report-CKWRe4CwVxUEA8yg`, `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2` — with
+//! `report-ACMviMe3x6fbaA9b`, `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2`
+//! carrying an identity that is INFERRED throughout, as their row comments state, and
 //! an acceptance class and category their record fixes. The class grows as a recording keys a
 //! further entry rather than being written out once. The reports of the
 //! accessibility-conformance class the same recording keys are seeded in
@@ -397,6 +399,59 @@ pub(super) const SEED: &[SeedReport] = &[
                 period_end: T2025OCT31,
                 published_at: T2025OCT31,
                 sequence_number: 3,
+            },
+        ],
+    },
+    SeedReport {
+        // Id, title, series and published version count TRANSCRIBED from the recorded catalog
+        // entry keyed `arn:aws:artifact:us-east-1::report/report-CBwlYI1PGW4jKnah:2`, which
+        // discloses the title below, `series` "ISO", two published versions, `state`
+        // PUBLISHED and `visibility` PUBLIC (quoted in
+        // `issues/things-that-now-work/20261225T002412Z-artifact-listreports-the-report-catalog-it-serves-is.md`).
+        // A published title carries punctuation `ShortStringAttribute`'s `@pattern` (a bound on
+        // what a REQUEST may send) does not admit — the standard's number and its year — and a
+        // response reports the title as published.
+        id: "report-CBwlYI1PGW4jKnah",
+        name: "ISO/IEC 20000-1:2018 Certificate letter with Scope",
+        // INFERRED, not transcribed: the recorded entry discloses neither this document's
+        // description nor its category, acceptance class or period text. The sentence below
+        // states what this class publishes — the certificate letter of a certification
+        // programme, naming the body that issued it and the scope the certificate covers — and
+        // is MARKED inferred, so nothing here presents it as the publisher's own prose; a later
+        // reading of the published record rewrites it.
+        description: "Certificate letter issued by an independent certification body, with \
+                      the scope it covers, attesting that the AWS service management system \
+                      is certified against the ISO/IEC 20000-1:2018 standard for information \
+                      technology service management.",
+        series: "ISO",
+        // INFERRED: a certificate is published in the category the catalog's other
+        // certificates carry.
+        category: CERTIFICATIONS_CATEGORY,
+        // INFERRED: no click-through acceptance, the class most of this catalog carries.
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "ISO-IEC-20000-1-2018-Certificate-Letter-with-Scope.pdf",
+        term_object: "ISO-IEC-20000-1-2018-Certificate-Letter-with-Scope-Term.txt",
+        // INFERRED: the recording discloses no period text for this id, so the width is the
+        // second resolution the rest of this class carries.
+        period_fraction: FractionalSeconds::Canonical,
+        // INFERRED: the annual November cycle, the last two of it for the two versions the
+        // recorded key reports. A certificate is granted for the period that FOLLOWS the audit
+        // which granted it, so a version's `published_at` opens the window it covers, the way
+        // the health-data certification above carries its anniversary cycle.
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2023NOV,
+                period_end: T2024OCT31,
+                published_at: T2023NOV,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2024NOV,
+                period_end: T2025OCT31,
+                published_at: T2024NOV,
+                sequence_number: 2,
             },
         ],
     },

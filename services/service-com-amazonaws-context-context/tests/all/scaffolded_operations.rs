@@ -24,21 +24,8 @@ use context::ops::types::{
 async fn an_operation_outside_this_slice_still_answers_501() {
     let wire = Wire::new();
 
-    // Both rows take an all-optional input, so the request is complete and the only
+    // The row takes an all-optional input, so the request is complete and the only
     // thing that can decide the answer is whether the operation is implemented.
-    let (status, body) = wire
-        .call(
-            "ListConnections",
-            LIST_CONNECTIONS_INPUT_SCHEMA,
-            &ListConnectionsInput::default(),
-        )
-        .await;
-    assert_eq!(
-        status, 501,
-        "case \"ListConnections\": a scaffolded operation must answer 501, got {status}: {:?}",
-        String::from_utf8_lossy(&body)
-    );
-
     let (status, body) = wire
         .call(
             "ListOntologies",
@@ -56,25 +43,36 @@ async fn an_operation_outside_this_slice_still_answers_501() {
 #[tokio::test]
 async fn an_operation_in_this_slice_no_longer_answers_501() {
     let wire = Wire::new();
-    // `ListAgentContexts` is implemented and takes an all-optional input, so the
-    // same empty request that proves the rows above are stubs proves this is not.
-    let (status, body) = wire
+    // Each row is implemented and takes an all-optional input, so the same empty
+    // request that proves the row above is a stub proves these are not.
+    let agent_contexts = wire
         .call(
             "ListAgentContexts",
             LIST_AGENT_CONTEXTS_INPUT_SCHEMA,
             &ListAgentContextsInput::default(),
         )
         .await;
-    assert_eq!(
-        status, 200,
-        "case \"ListAgentContexts\": an implemented operation must serve an empty store, got \
-         {status}: {:?}",
-        String::from_utf8_lossy(&body)
-    );
-    assert!(
-        !String::from_utf8_lossy(&body).contains("NotImplemented"),
-        "case \"ListAgentContexts\": an implemented operation must not answer the scaffold \
-         signal, got {:?}",
-        String::from_utf8_lossy(&body)
-    );
+    let connections = wire
+        .call(
+            "ListConnections",
+            LIST_CONNECTIONS_INPUT_SCHEMA,
+            &ListConnectionsInput::default(),
+        )
+        .await;
+
+    for (case, (status, body)) in [
+        ("ListAgentContexts", agent_contexts),
+        ("ListConnections", connections),
+    ] {
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an implemented operation must serve an empty store, got {status}: {:?}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(
+            !String::from_utf8_lossy(&body).contains("NotImplemented"),
+            "case {case:?}: an implemented operation must not answer the scaffold signal, got {:?}",
+            String::from_utf8_lossy(&body)
+        );
+    }
 }

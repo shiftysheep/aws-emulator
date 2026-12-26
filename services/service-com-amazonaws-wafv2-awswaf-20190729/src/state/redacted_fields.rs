@@ -28,45 +28,23 @@ use crate::ops::types::FieldToMatch;
 /// `FIELD_TO_MATCH`).
 pub const FIELD_FIELD_TO_MATCH: &str = "FIELD_TO_MATCH";
 
+/// The four request components a logging configuration MAY keep out of its logs: "you can
+/// specify only the following fields for redaction: `UriPath`, `QueryString`,
+/// `SingleHeader`, and `Method`"
+/// (`smithy_query(query="doc",shape="LoggingConfiguration",member="RedactedFields")`), each
+/// as the MODEL names that member.
+const REDACTABLE_COMPONENTS: &[&str] = &["SingleHeader", "UriPath", "QueryString", "Method"];
+
 /// The component one `RedactedFields` entry names that a logging configuration may NOT
 /// keep out of its logs, as the API spells that member — `None` for an entry naming one of
 /// the four it may.
 ///
-/// Read by DESTRUCTURING `FieldToMatch`, so a component the model adds to it has to be
-/// classified here before this crate compiles again, rather than silently becoming a
-/// redactable one.
+/// The component itself is read by the ONE reading of a `FieldToMatch` this crate has
+/// ([`field_to_match_component`], which destructures the shape, so a component the model
+/// adds has to be named there before this crate compiles again); what is left here is the
+/// list of the four this member admits.
 fn component_outside_redaction(field: &FieldToMatch) -> Option<&'static str> {
-    let FieldToMatch {
-        // The four the member's own note names, which a configuration may redact.
-        single_header: _,
-        uri_path: _,
-        query_string: _,
-        method: _,
-        single_query_argument,
-        all_query_arguments,
-        body,
-        json_body,
-        headers,
-        cookies,
-        header_order,
-        ja3_fingerprint,
-        ja4_fingerprint,
-        uri_fragment,
-    } = field;
-    [
-        ("SingleQueryArgument", single_query_argument.is_some()),
-        ("AllQueryArguments", all_query_arguments.is_some()),
-        ("Body", body.is_some()),
-        ("JsonBody", json_body.is_some()),
-        ("Headers", headers.is_some()),
-        ("Cookies", cookies.is_some()),
-        ("HeaderOrder", header_order.is_some()),
-        ("JA3Fingerprint", ja3_fingerprint.is_some()),
-        ("JA4Fingerprint", ja4_fingerprint.is_some()),
-        ("UriFragment", uri_fragment.is_some()),
-    ]
-    .into_iter()
-    .find_map(|(named, carried)| carried.then_some(named))
+    field_to_match_component(field).filter(|named| !REDACTABLE_COMPONENTS.contains(named))
 }
 
 /// The FIRST component `redacted` names that a logging configuration may not keep out of

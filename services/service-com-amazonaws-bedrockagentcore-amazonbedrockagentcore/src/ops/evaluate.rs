@@ -332,66 +332,16 @@ const ATTRIBUTES_MEMBER: &str = "attributes";
 /// this operation's `evaluationInput` documentation names spells the same way.
 const SESSION_ID_ATTRIBUTE: &str = "session.id";
 
-/// The attributes carrying the name of the tool a span invoked: `gen_ai.tool.name` from
-/// the OpenTelemetry GenAI conventions, and `tool.name` from the OpenInference ones. A
-/// span carrying one records a tool call.
-const TOOL_NAME_ATTRIBUTES: [&str; 2] = ["gen_ai.tool.name", "tool.name"];
-
-/// The attributes carrying what a span was GIVEN: the prompt or input messages of the
-/// OpenTelemetry GenAI conventions, and the input value of the OpenInference ones. A span
-/// carrying one records the request half of what happened inside it.
-const REQUEST_ATTRIBUTES: [&str; 6] = [
-    "gen_ai.prompt",
-    "gen_ai.input.messages",
-    "gen_ai.content.prompt",
-    "input.value",
-    "llm.input_messages",
-    "llm.prompts",
-];
-
-/// The attributes carrying the text a span answered with: `gen_ai.completion`,
-/// `gen_ai.output.messages` and `gen_ai.content.completion` from the OpenTelemetry GenAI
-/// conventions, and `output.value` and the message lists from the OpenInference ones. A
-/// span carrying one records an answer.
-const RESPONSE_ATTRIBUTES: [&str; 6] = [
-    "gen_ai.completion",
-    "gen_ai.output.messages",
-    "gen_ai.content.completion",
-    "output.value",
-    "llm.output_messages",
-    "llm.completions",
-];
-
-/// The members a span states the LOG RECORDS attached to it under: OpenTelemetry's
-/// `events`, and the two spellings an exporter that carries a span's log events beside it
-/// writes. The GenAI conventions emit a span's message content as log records rather than
-/// as attributes, so a span's own content is read from these as well as from its
-/// attributes — which is what "a corresponding log event" is about.
-const EVENT_MEMBERS: [&str; 3] = ["events", "logs", "logEvents"];
-
-/// The members one log record states its own name under.
-const EVENT_NAME_MEMBERS: [&str; 3] = ["name", "eventName", "event.name"];
-
-/// The members one log record states its content under, beside its attributes.
-const EVENT_BODY_MEMBERS: [&str; 2] = ["body", "content"];
-
-/// The log-record names the GenAI conventions emit what a span was GIVEN under: the
-/// messages of the conversation that reached it.
-const REQUEST_EVENT_NAMES: [&str; 5] = [
-    "gen_ai.user.message",
-    "gen_ai.system.message",
-    "gen_ai.tool.message",
-    "gen_ai.prompt",
-    "gen_ai.content.prompt",
-];
-
-/// The log-record names the same conventions emit what a span ANSWERED under.
-const RESPONSE_EVENT_NAMES: [&str; 4] = [
-    "gen_ai.choice",
-    "gen_ai.assistant.message",
-    "gen_ai.completion",
-    "gen_ai.content.completion",
-];
+/// Where a span carries the CONTENT of the interaction it spans: the attributes of the two
+/// trace conventions, and the log records those conventions emit message content as. The
+/// one catalogue this crate reads a span's content by
+/// ([`crate::state::recorded_span_content`]), so a span submitted here and a span read out
+/// of a log group by an evaluation or a dataset generation cannot be read two different
+/// ways.
+use crate::state::{
+    EVENT_BODY_MEMBERS, EVENT_MEMBERS, EVENT_NAME_MEMBERS, REQUEST_ATTRIBUTES,
+    REQUEST_EVENT_NAMES, RESPONSE_ATTRIBUTES, RESPONSE_EVENT_NAMES, TOOL_NAME_ATTRIBUTES,
+};
 
 /// How deeply a structured attribute value is read for the text it holds. A caller
 /// chooses how deeply its spans nest, so the read stops here rather than recursing as

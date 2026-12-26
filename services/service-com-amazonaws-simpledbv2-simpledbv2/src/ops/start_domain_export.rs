@@ -382,8 +382,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // are serialized at, a few lines below; until then the record carries the
                 // instant the request arrived, so this is never unset.
                 data_snapshot_at: now,
-                failure_code: None,
-                failure_message: None,
+                // The run this start is about to make has not answered yet, so the record
+                // carries no outcome and the clock owes it no terminal status until it has
+                // one (`crate::state::StoredExport::settle`).
+                run_outcome: crate::state::ExportRunOutcome::Running,
                 in_progress_due_at,
                 succeeded_due_at,
             };
@@ -449,14 +451,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let mut store = state.lock();
             store.count_export_moves_from(&export_arn, ::std::time::SystemTime::now());
-            if let Some(failure) = &refused {
-                // The object store answered that this export's data cannot be written
-                // where it was pointed, so the record carries that answer and the terminal
-                // status the clock owes it is `FAILED`. The start itself still succeeded —
-                // the export was accepted, and its outcome is what `GetExport` reports —
-                // which is why this is not one of the modelled refusals above.
-                store.record_export_failure(&export_arn, failure);
-            }
+            // What the run ANSWERED, recorded as the one thing that decides which terminal
+            // status the clock owes this export: the object store either took the export's
+            // data or answered that it cannot be written where the export was pointed, and
+            // an export that could not write its data encountered an error rather than
+            // completing successfully (`crate::state::StoredExport::settle`). Until this
+            // answer is on the record the export has no terminal status owed at all, so
+            // neither outcome can be published for the other however long the write took.
+            // The start itself still succeeded whichever way it went — the export was
+            // accepted, and its outcome is what `GetExport` reports — which is why a
+            // refused write is not one of the modelled refusals above.
+            store.record_export_run_outcome(
+                &export_arn,
+                match refused.clone() {
+                    Some(failure) => crate::state::ExportRunOutcome::Refused(failure),
+                    None => crate::state::ExportRunOutcome::Written,
+                },
+            );
         }
         if refused.is_some() {
             audit(ctx, "write-refused", Some(&export_arn));

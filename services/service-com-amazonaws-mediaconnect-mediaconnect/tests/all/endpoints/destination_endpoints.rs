@@ -616,8 +616,8 @@ async fn deregister_destination_endpoint_takes_the_endpoint_away() {
     let (status, code, deregistered) = deregister_destination_endpoint(&emulator, &arn).await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
-        "DeregisterDestinationEndpoint answers 200, got {status} {code:?}: {deregistered}"
+        (202, None),
+        "DeregisterDestinationEndpoint answers 202 Accepted, got {status} {code:?}: {deregistered}"
     );
     assert_eq!(
         (
@@ -653,7 +653,7 @@ async fn deregister_destination_endpoint_takes_the_endpoint_away() {
     let (repeat_status, _, repeat) = deregister_destination_endpoint(&emulator, &arn).await;
     assert_eq!(
         (repeat_status, repeat["arn"].as_str()),
-        (200, Some(arn.as_str())),
+        (202, Some(arn.as_str())),
         "the repeated deregistration answers the same endpoint: {repeat}"
     );
 

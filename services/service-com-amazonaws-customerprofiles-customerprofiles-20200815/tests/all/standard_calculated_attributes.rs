@@ -237,6 +237,20 @@ async fn each_provided_definition_is_readable_by_name() {
         ("_case_last_occurrence", "{_case.CreatedDate}", "LAST_OCCURRENCE"),
         ("_cases_closed_status_count", "{_case.Status}", "COUNT"),
         ("_cases_count", "{_case.CaseId}", "COUNT"),
+        ("_cases_open_status_count", "{_case.Status}", "COUNT"),
+        // The device entry aggregates the standard object type the service defines for a
+        // device: one object per device, so counting its identifier counts the devices.
+        ("_devices_count", "{_device.DeviceId}", "COUNT"),
+        // "Frequent caller" answers from how many calls were made, so it counts the contact
+        // records the way `_call_count` does; the error entry reports the value seen most
+        // often, which is the statistic of that name.
+        ("_frequent_caller", "{CTR.ContactId}", "COUNT"),
+        ("_frequent_error_faced", "{CTR.ErrorFaced}", "MAX_OCCURRENCE"),
+        // The item entries aggregate the standard object type the service defines for an
+        // order, the object a customer's interactions with an item are recorded on, and
+        // report the value seen most often.
+        ("_frequent_item_id", "{_order.ItemId}", "MAX_OCCURRENCE"),
+        ("_frequent_item_title", "{_order.ItemTitle}", "MAX_OCCURRENCE"),
     ];
     assert_eq!(
         rows.len(),
@@ -466,8 +480,47 @@ async fn the_provided_definitions_report_the_display_metadata_of_the_service() {
             "Last case created date",
             Some("Returns created date of the customer's last case."),
         ),
-        ("_cases_closed_status_count", "Count of closed cases", None),
-        ("_cases_count", "Count of cases", None),
+        (
+            "_cases_closed_status_count",
+            "Count of closed cases",
+            Some("Returns the count of customer's closed cases."),
+        ),
+        (
+            "_cases_count",
+            "Count of cases",
+            Some("Returns the count of customer's cases for a customer."),
+        ),
+        (
+            "_cases_open_status_count",
+            "Count of open cases",
+            Some("Returns the count of customer's open cases."),
+        ),
+        (
+            "_devices_count",
+            "Count of devices",
+            Some("Returns the count of devices for a customer."),
+        ),
+        (
+            "_frequent_caller",
+            "Frequent caller",
+            Some("Returns true or false based on the number of times a customer has called."),
+        ),
+        (
+            "_frequent_error_faced",
+            // The one label the service writes as a sentence, full stop and all.
+            "Most frequently faced error.",
+            Some("Returns the most frequently faced error by the customer."),
+        ),
+        (
+            "_frequent_item_id",
+            "Most frequently interacted item id.",
+            Some("Returns the customer's most frequently interacted item id."),
+        ),
+        (
+            "_frequent_item_title",
+            "Most frequently interacted item title.",
+            Some("Returns the customer's most frequently interacted item title."),
+        ),
     ];
     assert_eq!(
         rows.len(),

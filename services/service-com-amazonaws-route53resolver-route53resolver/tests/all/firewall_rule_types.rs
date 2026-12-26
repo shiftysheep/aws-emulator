@@ -23,11 +23,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53resolver_route53resolver::state::{
-    unpublished_rule_type_value, FIREWALL_RULE_TYPE_CATALOG_ORDER,
+    partner_product_vendor, unpublished_rule_type_value, FIREWALL_RULE_TYPE_CATALOG_ORDER,
     FIREWALL_RULE_TYPE_CONTENT_CATEGORY, FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION,
     FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION, FIREWALL_RULE_TYPE_THREAT_CATEGORY,
-    PARTNER_THREAT_PROTECTION_PRODUCT_ID, PARTNER_THREAT_PROTECTION_VENDOR_NAME,
-    PUBLISHED_PARTNER_PRODUCTS,
+    PUBLISHED_PARTNER_VENDORS,
 };
 
 use super::harness::{call, emulator, error_type, ok, string_member, without_status};
@@ -164,21 +163,31 @@ async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
                      SubscriptionInfo, got {definition}"
                 )
             });
+            // The feed is published by ONE Marketplace seller, and the
+            // definition reports that seller and that seller's own product:
+            // "use this value to verify or manage the calling account's
+            // subscription".
+            let value = string_member(definition, "Value");
+            let (vendor, _) = partner_product_vendor(&value).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: every reported feed must be one a published seller carries, \
+                     got {definition}"
+                )
+            });
             assert_eq!(
                 (
                     string_member(subscription, "VendorName"),
                     string_member(subscription, "ProductId")
                 ),
                 (
-                    PARTNER_THREAT_PROTECTION_VENDOR_NAME.to_string(),
-                    PARTNER_THREAT_PROTECTION_PRODUCT_ID.to_string()
+                    vendor.vendor_name.to_string(),
+                    vendor.product_id.to_string()
                 ),
-                "case {case:?}: SubscriptionInfo must name the Marketplace seller and product, \
-                 got {definition}"
+                "case {case:?}: SubscriptionInfo must name the seller that publishes the feed and \
+                 that seller's Marketplace product, got {definition}"
             );
             assert!(
-                string_member(definition, "DisplayName")
-                    .starts_with(PARTNER_THREAT_PROTECTION_VENDOR_NAME),
+                string_member(definition, "DisplayName").starts_with(vendor.vendor_name),
                 "case {case:?}: a partner definition names its seller, got {definition}"
             );
         } else {
@@ -227,7 +236,7 @@ async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
         (
             "a partner-managed feed",
             FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION,
-            PUBLISHED_PARTNER_PRODUCTS[0].0,
+            PUBLISHED_PARTNER_VENDORS[0].products[0].0,
         ),
     ] {
         assert!(
@@ -304,15 +313,15 @@ async fn a_rule_type_filter_selects_one_variant() {
     .await;
     assert_eq!(
         variant_values(&partner),
-        PUBLISHED_PARTNER_PRODUCTS
+        PUBLISHED_PARTNER_VENDORS
             .iter()
-            .map(|(value, _)| (
+            .flat_map(|vendor| vendor.products.iter().map(|(value, _)| (
                 FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION.to_string(),
                 value.to_string()
-            ))
+            )))
             .collect::<Vec<_>>(),
         "case {FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION:?}: the published partner feeds must \
-         be reported, got {partner:?}"
+         be reported, seller by seller in the published order, got {partner:?}"
     );
     assert_eq!(
         whole

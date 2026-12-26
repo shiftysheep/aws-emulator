@@ -487,6 +487,10 @@ pub fn is_custom_catalog_id(catalog_id: &str) -> bool {
 /// id the request resolved to: a request may address a catalog of the account it is served for
 /// by path alone ([`parse_catalog_reference`]), and the catalog it named is the same one either
 /// way.
+///
+/// Asked through [`account_catalog_id_refusal`], which states the SIZE the catalog admits for
+/// the member ahead of this verdict: an id the catalog will not read at all is refused for its
+/// size, whatever catalog its characters would otherwise address.
 pub fn custom_catalog_refusal(catalog_id: &str) -> Option<String> {
     is_custom_catalog_id(catalog_id).then(|| {
         let reference = parse_catalog_reference(catalog_id);
@@ -495,6 +499,26 @@ pub fn custom_catalog_refusal(catalog_id: &str) -> Option<String> {
             &reference.name,
         ))
     })
+}
+
+/// The refusal an operation served only for an ACCOUNT-LEVEL Data Catalog answers a
+/// `CatalogId` with before that catalog is resolved, or `None` for an id such an operation
+/// reads as an address.
+///
+/// Two verdicts on the REQUEST, in the order the catalog decides them: the SIZE the catalog
+/// admits for the member ([`catalog_id_size_refusal`]) comes FIRST, because the catalog reads
+/// no id past that size at all — so neither how the id is spelled nor which catalog it would
+/// select is a question that can be reached for one — and the catalog's own FORM
+/// ([`custom_catalog_refusal`]) follows it, for an id the catalog does read and that names a
+/// catalog held INSIDE a Data Catalog rather than one of the account-level catalogs this
+/// operation is served for.
+///
+/// This is the same ordering the pre-check of the operations that address an ENTITY of a
+/// catalog states ([`catalog_refusal`], which asks [`catalog_id_size_refusal`] ahead of the
+/// grammar verdict and the catalog's own miss), so no surface that resolves a `CatalogId`
+/// answers an over-long id with anything but the sentence naming the size limit.
+pub fn account_catalog_id_refusal(catalog_id: &str) -> Option<String> {
+    catalog_id_size_refusal(catalog_id).or_else(|| custom_catalog_refusal(catalog_id))
 }
 
 /// Whether `catalog_id` names the ACCOUNT-level Data Catalog this emulator holds.

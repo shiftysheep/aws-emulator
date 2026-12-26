@@ -256,9 +256,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The parameters this token is allowed to replay: anything else under the same
         // token is the "repeated with a changed parameter" the member documents. The
-        // scalars enter in a fixed order; every COLLECTION enters as ONE field, canonically
-        // ordered, because none of them carries an order in the rule this request would
-        // store, so the order the request listed one in is not a parameter of the request.
+        // scalars enter in a fixed order; every COLLECTION enters as ONE field, in the form
+        // the rule below would STORE it.
+        //
+        // `EventTypeIds` is stored entry for entry, in the order the request listed it, and
+        // `DescribeNotificationRule` reports that sequence back, so its order is one of the
+        // parameters and the field keeps it (`st::fingerprint_sequence`). `Targets` is
+        // stored keyed by address — an address appears once, with the type last given for
+        // it — and `Tags` is a map stored by key, so neither carries an order the request
+        // chose and each enters canonically ordered (`st::fingerprint_collection`), which
+        // is what lets a caller re-list either of them in any order under the same token.
+        //
         // A structured entry (a target's two members, a tag's key and value) enters
         // length-prefixed, so no value's own characters can be read as the boundary
         // between its parts or between the collections.
@@ -267,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.resource.clone(),
             input.detail_type.clone(),
             status.clone(),
-            st::fingerprint_collection(input.event_type_ids.iter().cloned()),
+            st::fingerprint_sequence(input.event_type_ids.iter().cloned()),
             st::fingerprint_collection(targets.iter().map(|t| {
                 st::fingerprint_parts([t.target_type.as_str(), t.target_address.as_str()])
             })),

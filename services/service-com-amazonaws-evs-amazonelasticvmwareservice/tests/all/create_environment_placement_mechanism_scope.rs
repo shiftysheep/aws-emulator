@@ -22,11 +22,13 @@
 //! holds, minted through Amazon EC2 itself, so a refused row is refused for the SCOPE rule
 //! alone and an accepted row is accepted with its placement really resolved.
 //!
-//! The mode gate is a row of its own: `hosts` is "Not supported when `vcfVersion` is
-//! `SELF_DEPLOYED`" and in that mode "no hosts are added and no VCF installation is
-//! performed" (`CreateEnvironment` doc), so a mode that adds no host places none and the
-//! action uses no placement mechanism at all — the same gate the placement references, the
-//! host DNS hostnames and the instance types of this member are judged behind
+//! The `vcfVersion` decides nothing about either scope. Both are prohibitions on USING the
+//! two parameters together, decided by comparing the members the request wrote, so neither
+//! derives a fact out of an entry — no reference resolved, no store read, no name claimed —
+//! and a request that names both parameters performed the action the doc forbids whatever
+//! version it asked for. What the mode does gate is every check that DOES derive such a
+//! fact: the placement references, the SSH key pair names, the host DNS hostnames and the
+//! instance types of this same member
 //! (`tests/all/self_deployed_host_placement_inertness.rs` owns that rule).
 
 use std::time::Duration;
@@ -59,9 +61,11 @@ const VLAN_PREFIX_LEN: u8 = 24;
 /// Hosts are allocated for.
 const INSTANCE_TYPE: &str = "i4i.metal";
 
-/// A VCF version Amazon EVS INSTALLS, and the one mode in which it installs none
-/// (`smithy_query(query="shape", shape="VcfVersion")`).
+/// A VCF version Amazon EVS INSTALLS, the other one it installs, and the one mode in which
+/// it installs none (`smithy_query(query="shape", shape="VcfVersion")`).
 const INSTALLED_VERSION: &str = "VCF-5.2.1";
+/// See [`INSTALLED_VERSION`].
+const OTHER_INSTALLED_VERSION: &str = "VCF-5.2.2";
 /// See [`INSTALLED_VERSION`].
 const SELF_DEPLOYED: &str = "SELF_DEPLOYED";
 
@@ -335,7 +339,8 @@ async fn a_create_places_every_host_through_one_placement_mechanism() {
             Expected::Refused(&["hosts[0]", "hosts[2].dedicatedHostId"]),
         ),
         (
-            // The mode that adds no host places none, so the same mixed request is inert.
+            // The same mixed request in the mode that adds no host: the action still used
+            // both parameters together, which is what the doc forbids.
             "self-deployed, a placement group on one entry and a Dedicated Host on another",
             SELF_DEPLOYED,
             [
@@ -344,75 +349,185 @@ async fn a_create_places_every_host_through_one_placement_mechanism() {
                 Placement::DedicatedHost,
                 Placement::None,
             ],
+            Expected::Refused(&["hosts[2].dedicatedHostId"]),
+        ),
+        (
+            // A self-deployed request on ONE mechanism is served, so the row above is
+            // refused for the mixture and not for naming a placement member at all.
+            "self-deployed, every entry naming the same placement group",
+            SELF_DEPLOYED,
+            [Placement::Group; 4],
             Expected::Served { hosts: 0 },
         ),
     ];
 
     for (case, vcf_version, placements, expected) in rows {
-        // One store per row: every environment is the only one of its account, so a
-        // refused create can be shown to have created nothing at all.
-        let router = evs_with_ec2();
-        let (vpc_id, subnet_id) = fresh_network(&router, case).await;
-        key_pair(&router, case).await;
-        let group_id = placement_group(&router, case).await;
-        let host_id = dedicated_host(&router, case).await;
-        let hosts = four_hosts(&placements, &group_id, &host_id);
-        let request = json!({
-            "environmentName": "placement-mechanism-scope",
-            "vpcId": vpc_id,
-            "serviceAccessSubnetId": subnet_id,
-            "vcfVersion": vcf_version,
-            "termsAccepted": true,
-            "initialVlans": vlans_with_prefix(VLAN_PREFIX_LEN),
-            "hosts": hosts.clone(),
-        });
-        let (status, body) = call(&router, "CreateEnvironment", &request).await;
+        run_row(case, vcf_version, &placements, expected).await;
+    }
+}
 
-        match expected {
-            Expected::Served {
-                hosts: expected_hosts,
-            } => {
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: expected HTTP 200, got {status} ({}) {body}",
-                    error_type(&body)
-                );
-                let environment_id = body["environment"]["environmentId"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("case {case:?}: no environmentId in {body}"))
-                    .to_string();
-                let listed = listed_hosts(&router, case, &environment_id).await;
-                assert_eq!(
-                    listed.len(),
-                    expected_hosts,
-                    "case {case:?}: expected the environment to hold {expected_hosts} host(s), \
-                     got {listed:?}"
-                );
-                // Each host reports the placement its own entry asked for: the accepted
-                // request was really applied, not merely admitted.
-                let supplied = hosts.as_array().expect("the hosts are an array");
-                for (position, host) in listed.iter().enumerate() {
-                    for member in ["placementGroupId", "dedicatedHostId"] {
-                        let asked = supplied[position]
-                            .get(member)
-                            .cloned()
-                            .unwrap_or(Value::Null);
-                        assert_eq!(
-                            host[member], asked,
-                            "case {case:?}: host {position}: {member}: expected {asked}, got {}",
-                            host[member]
-                        );
-                    }
+/// RULE, at the one place the two scopes differ from every other check over `hosts`: the
+/// placement-mechanism exclusion is judged WHEREVER the two members are present, so the
+/// `vcfVersion` a request names decides nothing about it.
+///
+/// The rows are the same placement layouts in every mode the model declares — the one that
+/// installs no VCF and both versions that install it — because a prohibition on using two
+/// parameters together in one action is decided by comparing the members the request wrote,
+/// and a request that wrote both performed the forbidden action in any mode. What the mode
+/// still decides is how many hosts a SERVED request adds, which each row asserts too.
+#[tokio::test]
+async fn the_placement_mechanism_exclusion_is_judged_in_every_mode() {
+    // Every value `VcfVersion` declares (`smithy_query(query="shape",
+    // shape="VcfVersion")`): the mode that installs no VCF, and the two that do.
+    let modes: [&str; 3] = [SELF_DEPLOYED, INSTALLED_VERSION, OTHER_INSTALLED_VERSION];
+    // (case, the placement of each of the four entries, the members a refusal names, or
+    // `None` where the request is served).
+    let layouts: Vec<ModeLayout> = vec![
+        (
+            "a placement group first and a Dedicated Host on the last entry",
+            [
+                Placement::Group,
+                Placement::None,
+                Placement::None,
+                Placement::DedicatedHost,
+            ],
+            Some(&["hosts[3].dedicatedHostId"]),
+        ),
+        (
+            "a Dedicated Host first and a placement group after it",
+            [
+                Placement::None,
+                Placement::DedicatedHost,
+                Placement::Group,
+                Placement::None,
+            ],
+            Some(&["hosts[2].placementGroupId"]),
+        ),
+        (
+            "two entries depart from the mechanism the first established",
+            [
+                Placement::DedicatedHost,
+                Placement::Group,
+                Placement::DedicatedHost,
+                Placement::Group,
+            ],
+            Some(&["hosts[1].placementGroupId", "hosts[3].placementGroupId"]),
+        ),
+        (
+            "an entry naming both members beside entries on the two mechanisms",
+            [
+                Placement::Both,
+                Placement::DedicatedHost,
+                Placement::Group,
+                Placement::None,
+            ],
+            Some(&["hosts[0]", "hosts[2].placementGroupId"]),
+        ),
+        (
+            "every entry that names a placement member names the same mechanism",
+            [
+                Placement::None,
+                Placement::DedicatedHost,
+                Placement::DedicatedHost,
+                Placement::None,
+            ],
+            None,
+        ),
+    ];
+
+    for mode in modes {
+        for (layout, placements, refused_members) in &layouts {
+            let case = format!("{mode}: {layout}");
+            // The mode decides how many hosts a served create adds: "no hosts are added"
+            // where Amazon EVS installs no VCF, one per entry where it does
+            // (`CreateEnvironment` doc).
+            let expected = match refused_members {
+                Some(members) => Expected::Refused(members),
+                None => Expected::Served {
+                    hosts: if mode == SELF_DEPLOYED { 0 } else { 4 },
+                },
+            };
+            run_row(&case, mode, placements, expected).await;
+        }
+    }
+}
+
+/// One row of the mode table: the case, the placement of each of the four `hosts` entries,
+/// and the members a refusal names — `None` where the request is served.
+type ModeLayout = (
+    &'static str,
+    [Placement; 4],
+    Option<&'static [&'static str]>,
+);
+
+/// Send one row's create into a store of its own and assert what the row expects of it.
+///
+/// One store per row: every environment is the only one of its account, so a refused
+/// create can be shown to have created nothing at all. Every placement resource is one the
+/// account really holds, minted through Amazon EC2 itself, so a refused row is refused for
+/// a placement SCOPE and never for an unresolved reference.
+async fn run_row(case: &str, vcf_version: &str, placements: &[Placement; 4], expected: Expected) {
+    let router = evs_with_ec2();
+    let (vpc_id, subnet_id) = fresh_network(&router, case).await;
+    key_pair(&router, case).await;
+    let group_id = placement_group(&router, case).await;
+    let host_id = dedicated_host(&router, case).await;
+    let hosts = four_hosts(placements, &group_id, &host_id);
+    let request = json!({
+        "environmentName": "placement-mechanism-scope",
+        "vpcId": vpc_id,
+        "serviceAccessSubnetId": subnet_id,
+        "vcfVersion": vcf_version,
+        "termsAccepted": true,
+        "initialVlans": vlans_with_prefix(VLAN_PREFIX_LEN),
+        "hosts": hosts.clone(),
+    });
+    let (status, body) = call(&router, "CreateEnvironment", &request).await;
+
+    match expected {
+        Expected::Served {
+            hosts: expected_hosts,
+        } => {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} ({}) {body}",
+                error_type(&body)
+            );
+            let environment_id = body["environment"]["environmentId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no environmentId in {body}"))
+                .to_string();
+            let listed = listed_hosts(&router, case, &environment_id).await;
+            assert_eq!(
+                listed.len(),
+                expected_hosts,
+                "case {case:?}: expected the environment to hold {expected_hosts} host(s), \
+                 got {listed:?}"
+            );
+            // Each host reports the placement its own entry asked for: the accepted
+            // request was really applied, not merely admitted.
+            let supplied = hosts.as_array().expect("the hosts are an array");
+            for (position, host) in listed.iter().enumerate() {
+                for member in ["placementGroupId", "dedicatedHostId"] {
+                    let asked = supplied[position]
+                        .get(member)
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    assert_eq!(
+                        host[member], asked,
+                        "case {case:?}: host {position}: {member}: expected {asked}, got {}",
+                        host[member]
+                    );
                 }
             }
-            Expected::Refused(members) => {
-                assert_aggregated_refusal(case, status, &body, members);
-                assert_eq!(
-                    environment_count(&router).await,
-                    0,
-                    "case {case:?}: a refused create must store no environment"
-                );
-            }
+        }
+        Expected::Refused(members) => {
+            assert_aggregated_refusal(case, status, &body, members);
+            assert_eq!(
+                environment_count(&router).await,
+                0,
+                "case {case:?}: a refused create must store no environment"
+            );
         }
     }
 }

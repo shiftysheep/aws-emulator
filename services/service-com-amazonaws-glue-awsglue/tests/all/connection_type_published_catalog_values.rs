@@ -46,8 +46,9 @@ const CONNECTOR_VENDOR_SELF: &str = "AWS";
 /// catalog publishes it on.
 const READ_PUBLISHES: &[&str] = &["Vendor", "Categories", "Capabilities", "Description"];
 
-/// The capability member a READ of one connection type publishes and a listing's brief
-/// publishes for none, so it is left out when the two capability documents are compared.
+/// The capability member a LISTING's brief publishes for every type it lists and a READ of one
+/// type publishes only where a REST configuration drives the connector, so it is left out when
+/// the two capability documents are compared.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// One row of the first table: two connection types the service reaches the SAME way, and the
@@ -160,7 +161,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for Azure Cosmos",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-azurecosmos",
         ),
         authentication_types: &["CUSTOM"],
@@ -177,7 +178,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for Azure SQL",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-azuresql",
         ),
         authentication_types: &["BASIC"],
@@ -188,14 +189,14 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
     },
     PublishedBrief {
         case: "a source read over its vendor's API, published as a database queryable through \
-               a federated catalog and documented on a page of its own",
+               a federated catalog",
         connection_type: "BIGQUERY",
         display_name: "Google BigQuery",
         vendor: CONNECTOR_VENDOR_SELF,
         categories: &["DATABASE"],
         description: "Connect to Google BigQuery.",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connecting-to-data-bigquery.html",
+            "/glue/latest/dg/connection-properties.html#connection-properties-bigquery",
         ),
         authentication_types: &["CUSTOM"],
         data_operations: &["READ", "WRITE"],
@@ -212,7 +213,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for Cloudera Hive",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-clouderahive",
         ),
         authentication_types: &["BASIC"],
@@ -243,7 +244,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for MySQL",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-mysql",
         ),
         authentication_types: &["BASIC"],
@@ -262,13 +263,15 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["AWS"],
         description: "Connection Type for Amazon Timestream",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-timestream",
         ),
         authentication_types: &["IAM"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
-        catalog_federation: false,
+        // Published for a federated catalog beside the Spark runtime, as the services of this
+        // cloud the catalog ships a federated connector for are.
+        compute_environments: &["SPARK", "ATHENA"],
+        catalog_federation: true,
         service_managed_authorization: true,
     },
     PublishedBrief {
@@ -279,7 +282,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["NETWORK"],
         description: "Connection Type for Network",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-network",
         ),
         authentication_types: &[],
@@ -296,7 +299,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["VIEW_VALIDATION"],
         description: "Connection Type for Amazon Athena",
         documentation_url: Some(
-            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+            "/glue/latest/dg/connection-properties.html\
              #connection-properties-view_validation_athena",
         ),
         authentication_types: &["IAM"],
@@ -453,8 +456,8 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
             );
             // And the read of each type publishes what its own brief does, for the members both
             // surfaces carry: the documentation address is published by the LISTING's brief
-            // alone, and the resource-retrieval flag by the READ alone, so neither is compared
-            // here.
+            // alone, and the resource-retrieval capability by the brief for every type and by
+            // the read for a REST-driven connector alone, so neither is compared here.
             if !READ_PUBLISHES.contains(member) {
                 continue;
             }
@@ -463,12 +466,14 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
                 (pair.right, right_brief, &right),
             ] {
                 let mut published = read.get(member).cloned();
-                if let Some(members) = published.as_mut().and_then(Value::as_object_mut) {
-                    members.remove(READ_ONLY_CAPABILITY);
+                let mut listed = brief.get(member).cloned();
+                for document in [&mut published, &mut listed] {
+                    if let Some(members) = document.as_mut().and_then(Value::as_object_mut) {
+                        members.remove(READ_ONLY_CAPABILITY);
+                    }
                 }
                 assert_eq!(
-                    brief.get(member),
-                    published.as_ref(),
+                    listed, published,
                     "case {case:?}: the listing and the read must publish one {member} for \
                      {connection_type}, got {brief} and {read}"
                 );

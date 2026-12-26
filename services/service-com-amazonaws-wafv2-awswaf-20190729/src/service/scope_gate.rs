@@ -49,8 +49,8 @@
 //!   it (`CreateWebACL`): the scope names where the new resource lands, not an endpoint
 //!   the caller must reach ([`crate::service::requests::validate_minted_scope`]).
 //! * An operation whose target is named by an ARN that carries its own namespace
-//!   (`GetTopPathStatisticsByTraffic`): there the ARN is judged against the requested
-//!   scope first, so its own handler orders those two refusals.
+//!   (`GetEvent`, `GetTopPathStatisticsByTraffic`): there the ARN is judged against the
+//!   requested scope first, so each own handler orders those two refusals.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{

@@ -131,7 +131,6 @@ use super::types::*;
 use crate::state::{ComAmazonawsSagemakermetricsSagemakermetricsserviceState, MetricDatum};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -153,16 +152,6 @@ pub const MAX_RESULT_POINTS_PER_QUERY: usize = 1_000;
 /// has to satisfy.
 pub const SAGEMAKER_RESOURCE_ARN_PATTERN: &str =
     r"^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:[a-z\-].*/";
-
-/// [`SAGEMAKER_RESOURCE_ARN_PATTERN`], compiled once for the life of the process.
-///
-/// A Smithy `@pattern` is a PARTIAL match — the expression anchors itself where it means to
-/// — which is what `Regex::is_match` performs, so this judges a reference exactly as the
-/// framework's own constraint walk judged it while the trait was on the member.
-static SAGEMAKER_RESOURCE_ARN: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(SAGEMAKER_RESOURCE_ARN_PATTERN)
-        .expect("the modelled SageMakerResourceArn pattern is a valid expression")
-});
 
 /// The error code a value outside [`SAGEMAKER_RESOURCE_ARN_PATTERN`] is refused under:
 /// this service's code for a constraint-style 4xx refusal, which is stated ONCE, beside
@@ -477,9 +466,20 @@ fn nothing_matched() -> MetricQueryResult {
 /// or any other text with no non-blank character in it — so a reference that says nothing
 /// is answered in-band however it says it, rather than one spelling of nothing being served
 /// and another refused.
+///
+/// Whether the expression admits the value is the workspace's one statement of that question
+/// (`service_common::unapplied_patterns::modelled_pattern_admits`), which the sibling
+/// ingest side's own name check already asks ([`crate::service::metric_name`]): a `@pattern`
+/// is a FIND over the value, judged there by the engine the framework's constraint walk
+/// validates with, so a reference is judged exactly as that walk judged it while the trait
+/// was on the member — and an expression no engine compiles is left satisfied there rather
+/// than failing at first use here.
 fn names_a_sagemaker_resource(resource_arn: &str) -> bool {
     crate::service::member_text::states_no_value(resource_arn)
-        || SAGEMAKER_RESOURCE_ARN.is_match(resource_arn)
+        || ::service_common::unapplied_patterns::modelled_pattern_admits(
+            SAGEMAKER_RESOURCE_ARN_PATTERN,
+            resource_arn,
+        )
 }
 
 /// The trial component a `ResourceArn` names: the ARN's resource IDENTIFIER — the whole

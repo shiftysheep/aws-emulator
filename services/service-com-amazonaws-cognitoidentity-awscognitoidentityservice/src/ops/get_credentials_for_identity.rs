@@ -443,25 +443,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             // entry presents — its form, its issuer, and the signature that issuer wrote
             // over the bytes presented — is decided before either.
             if !logins.is_empty() {
-                if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &logins) {
-                    return Err(GetCredentialsForIdentityErrorModeled::NotAuthorizedException(
-                        NotAuthorizedException {
-                            message: Some(refusal.message(&identity_pool_id).into_owned()),
+                // A `Logins` entry keyed by the pool's own `DeveloperProviderName` names no
+                // PUBLIC provider at all: that name is the "domain" the account's own back end
+                // presents its users under, through the DEVELOPER surface alone, and the logins
+                // this exchange redeems are a provider's. So the entry is the bad input
+                // parameter it is, whatever value it carries — a developer user identifier, or
+                // a token this service minted for the identity it stands for
+                // ([`crate::state::IdentityPool::logins_key_the_developer_provider`], the one
+                // classification every operation whose `Logins` are a provider's makes).
+                // Decided before any token is read, any identity resolved and any credential
+                // vended, so such a call leaves the pool and its identities as they were.
+                if pool.logins_key_the_developer_provider(&logins) {
+                    return Err(GetCredentialsForIdentityErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(crate::state::NO_PUBLIC_PROVIDER_MESSAGE.to_string()),
                         },
                     )
                     .into());
                 }
 
-                // A `Logins` entry keyed by the pool's own `DeveloperProviderName` carries a
-                // developer user identifier where this exchange needs a TOKEN, so it is no
-                // Cognito token at all and buys no credential — the token a
-                // developer-authenticated identity reaches this exchange with is the one its
-                // own mint handed back, presented under THIS service's provider name
-                // ([`crate::state::IdentityPool::refuse_developer_provider_login`]).
-                if let Some(refusal) = pool.refuse_developer_provider_login(&logins) {
+                if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &logins) {
                     return Err(GetCredentialsForIdentityErrorModeled::NotAuthorizedException(
                         NotAuthorizedException {
-                            message: Some(refusal.message().to_string()),
+                            message: Some(refusal.message(&identity_pool_id).into_owned()),
                         },
                     )
                     .into());

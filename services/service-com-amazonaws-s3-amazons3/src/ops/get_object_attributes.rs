@@ -552,17 +552,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this page began after, `0` when the request named none — and the position a
             // next page resumes after, "the last part in the list, as well as the value to
             // use for the PartNumberMarker request parameter in a subsequent request"
-            // (`…Parts$NextPartNumberMarker`), which is the last part this page LISTED. A page
-            // that listed no part has no such part, so nothing resumes after it and the marker
-            // states the position a listing of this collection starts from, `0` — never the
-            // position the page began at, which would send a client that read it back to the
-            // page it already holds (recorded response: a page of this container past the
-            // object's last part reports `0`). `IsTruncated` is what says whether anything is
-            // left over.
+            // (`…Parts$NextPartNumberMarker`), which is the last part this page LISTED.
+            //
+            // A page that listed no part has no such part, so nothing resumes after it and
+            // the marker states where the page's own BOUND ended rather than the position the
+            // page began at, which would send a client that read it back to the page it
+            // already holds: `0`, the position a listing of this collection starts from, for
+            // a bound that admits a part at all, and the bound ITSELF where it is negative — a
+            // bound no part can satisfy, which is then no position in the collection either
+            // (recorded responses: a page of this container past the object's last part
+            // reports `0`, and a page bounded by a negative count reports that count).
+            // `IsTruncated` is what says whether anything is left over.
             let next_marker = parts
                 .last()
                 .and_then(|part| part.part_number)
-                .unwrap_or(0)
+                .unwrap_or(max_parts.min(0))
                 .to_string();
             GetObjectAttributesParts {
                 // "The total number of parts" — every part the object was assembled from,

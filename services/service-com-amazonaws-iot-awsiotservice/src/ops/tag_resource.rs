@@ -155,6 +155,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // A JOB is taggable too, and a job lives in the SHARED jobs store every creator of
+        // one records it in, so the tag plane is handed both stores
+        // ([`crate::state::TaggedResource::tag_set_mut`]).
+        let Some(jobs) = crate::state::job_store(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+            .into());
+        };
 
         // `tags` is `@required`, so this write STATES the tags it adds: a list that is
         // there and holds nothing names no tag to write, and the collection is refused on
@@ -195,8 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|tag| (tag.key, tag.value))
             .collect();
 
+        // LOCK ORDER: this service's store first, the shared jobs store second, as
+        // `crate::state::job_store` documents.
         let mut store = state.lock();
-        let Some(mut tags) = resource.tag_set_mut(&mut store) else {
+        let mut registry = jobs.lock();
+        let Some(mut tags) = resource.tag_set_mut(&mut store, &mut registry) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(resource.missing_message()),

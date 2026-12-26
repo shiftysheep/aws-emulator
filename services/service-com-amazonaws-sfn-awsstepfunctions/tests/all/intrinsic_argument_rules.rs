@@ -16,8 +16,8 @@
 //! 3. `States.ArrayRange` truncates its three arguments to integers;
 //! 4. `States.ArrayUnique` removes duplicates by STRUCTURAL equality, so two objects
 //!    that differ only in the order their members are written are one element;
-//! 5. `States.Hash` hashes the serialized form of whatever JSON value its data argument
-//!    carries;
+//! 5. `States.Hash` hashes the service's own TEXT form of whatever JSON value its data
+//!    argument carries;
 //! 6. `States.StringToJson` parses any JSON document, a bare scalar included, and reads
 //!    a document with no value in it as the absence of one;
 //! 7. a definition's intrinsic invocations are judged where the definition is
@@ -630,12 +630,12 @@ async fn states_array_unique_compares_its_elements_structurally() {
 // Rule 5: States.Hash
 // ---------------------------------------------------------------------------
 
-/// `States.Hash` hashes the SERIALIZED form of whatever JSON value its data argument
-/// carries, so a number, a flag, an array or an object has a digest exactly as a string
-/// does; a JSON null carries no value, so there is nothing to hash.
+/// `States.Hash` hashes the service's own TEXT form of whatever JSON value its data
+/// argument carries, so a number, a flag, an array or an object has a digest exactly as a
+/// string does; a JSON null carries no value, so there is nothing to hash.
 ///
 /// The rows span every JSON value class. Each expected digest is computed in the test
-/// from the text that value serializes as, so the assertion is about WHICH text was
+/// from the text that value renders as, so the assertion is about WHICH text was
 /// hashed rather than about the digest of one recorded input.
 #[tokio::test]
 async fn states_hash_hashes_the_serialized_form_of_any_json_value() {
@@ -646,7 +646,7 @@ async fn states_hash_hashes_the_serialized_form_of_any_json_value() {
         ("a fractional number", json!(1.5), "1.5"),
         ("a flag", json!(true), "true"),
         ("an array", json!([1, 2]), "[1,2]"),
-        ("an object", json!({ "k": 1 }), "{\"k\":1}"),
+        ("an object", json!({ "k": 1 }), "{k=1}"),
         ("the empty string", json!(""), ""),
     ];
 

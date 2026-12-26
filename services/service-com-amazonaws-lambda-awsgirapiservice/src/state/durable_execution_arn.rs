@@ -58,12 +58,11 @@
 //! whether the value READS as the identifier at all: it splits into those parts at the infix,
 //! the function part is a FULL function ARN carrying a version, and each of the parts the model
 //! writes as an unbounded run of its alphabet is no WIDER than the thing it names may be — the
-//! function's bare name ([`super::MAX_BARE_FUNCTION_NAME_LEN`]) and the execution's own id
+//! function's bare name ([`super::MAX_BARE_FUNCTION_NAME_LEN`]), the execution's own name
+//! ([`MAX_DURABLE_EXECUTION_NAME_LEN`]) and the execution's own id
 //! ([`MAX_EXECUTION_ID_LEN`]) — while the version the function part is qualified by names one
 //! this endpoint could have minted ([`names_a_mintable_version`]); a value failing any of those
-//! is quoted back. The EXECUTION's name is not one of them: a handle carrying a name no
-//! execution was started under addresses the execution that is missing, not a value that does
-//! not read.
+//! is quoted back.
 //!
 //! Then, whether what it reads as is addressable HERE: the PARTITION and the Region the function
 //! ARN names are the ones this endpoint serves — an ARN of any other partition or Region
@@ -178,7 +177,10 @@ pub const DURABLE_FUNCTION_NOT_FOUND_MESSAGE: &str = "Function not found";
 /// `lambda.stop-durable-execution-unknown-execution-rejected` (where both the stop and the
 /// read of an execution the function never ran are answered `404 ResourceNotFoundException`
 /// with `Message` exactly this) and
-/// `lambda.stop-durable-execution-name-past-64-chars-rejected`; and corpus
+/// `lambda.stop-durable-execution-name-past-64-chars-rejected`, whose handle carrying a name
+/// of exactly the width that member admits is answered this same sentence — while the handle
+/// one character wider is no identifier at all
+/// ([`invalid_durable_execution_arn_message`]); and corpus
 /// `simparity-wire-aws-v1`, fixture `lambda-durable-execution-pause-resume-delete`, steps
 /// `task#14` and `task#15`, where a `GetDurableExecution` and a `DeleteDurableExecution` of an
 /// execution already deleted are answered that same sentence.
@@ -198,6 +200,76 @@ pub const DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE: &str = "Durable Execution do
 /// that one bounds a run of BYTES being split out of an opaque token, a different member read a
 /// different way. Neither is a restatement of the other.
 pub const MAX_EXECUTION_ID_LEN: usize = 64;
+
+/// The widest the EXECUTION NAME part of a `DurableExecutionArn` may be written: the `@length`
+/// maximum the model gives the name an execution is started and addressed under
+/// (`smithy_query(query="shape",shape="DurableExecutionName")` — 1..64, `^[a-zA-Z0-9-_]+$`).
+///
+/// The two trailing segments of the identifier are the execution's NAME and its id
+/// (`GetDurableExecution` pairs `DurableExecutionArn` with `DurableExecutionName`), and the
+/// member's `@pattern` writes each as an unbounded run of its alphabet — so this is what the
+/// model states about the name's width elsewhere, and a wider run is a name no execution of
+/// this endpoint could have been started under.
+///
+/// Counted in CHARACTERS, the way `@length` counts a string.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.resume-durable-execution-name-past-64-chars-rejected` and
+/// `lambda.stop-durable-execution-name-past-64-chars-rejected`, where a handle whose name
+/// segment is exactly this wide is well formed and answers the not-found of the EXECUTION,
+/// while one of a single character more is answered `400 InvalidParameterValueException` with
+/// the quoted-value refusal of a value that does not read as the identifier
+/// ([`invalid_durable_execution_arn_message`]).
+pub const MAX_DURABLE_EXECUTION_NAME_LEN: usize = 64;
+
+/// The id the handle of the execution `execution_name` of the function version
+/// `function_reference` ends in.
+///
+/// The handle a start answers is DETERMINED by the request: the partition, Region and account
+/// the endpoint serves, the function and the version the start names, and the execution's own
+/// `DurableExecutionName`. Nothing of the particular start enters it, so the id its last
+/// segment carries is DERIVED from the same parts rather than drawn fresh — which is what lets
+/// a client address an execution purely from (function, qualifier, name): the handle it
+/// computed for a name addresses whatever execution that name holds, including the one a later
+/// start registers after the name was freed by a `DeleteDurableExecution`. It is also what
+/// makes the name a de-duplication key rather than a label on a handle only this service could
+/// have told the caller.
+///
+/// The FORM is the one the model's `DurableExecutionArn` pattern ends in
+/// (`/durable-execution/<execution-name>/([a-zA-Z0-9_-]+)`): a UUID in its canonical
+/// hyphenated spelling (`8-4-4-4-12`), which that alphabet admits, hyphen included. A UUID
+/// derived from a NAME is version 5 — the hash of a fixed namespace and the name, which is
+/// exactly what is wanted here — so the parts above are hashed as the name they are, in the
+/// one namespace this derivation is taken in. So the handle a durable invocation answers
+/// carries an identifier of the same form whichever endpoint answered it, and two starts of
+/// one name under one function version answer one handle.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-durable-pause-resume-delete-unknown-execution`, step `task#9`, where the
+/// `X-Amz-Durable-Execution-Arn` of an accepted durable invocation ends in a hyphenated UUID
+/// rather than in an unhyphenated run of hexadecimal; and corpus `simparity-behavioral-aws-v1`,
+/// trace `lambda.delete-durable-execution-of-running-execution-rejected`, where a start that
+/// re-uses the name of an execution already stopped, deleted and gone is answered the handle
+/// the deleted execution had, byte for byte.
+#[must_use]
+pub fn durable_execution_id(function_reference: &str, execution_name: &str) -> String {
+    // The name hashed is the handle without its last segment — the function ARN at its
+    // version, then the infix, then the execution's name — so every part the handle is
+    // determined by is in it and nothing else is.
+    let name = format!("{function_reference}/{DURABLE_EXECUTION_ARN_INFIX}/{execution_name}");
+    ::uuid::Uuid::new_v5(&DURABLE_EXECUTION_ID_NAMESPACE, name.as_bytes())
+        .hyphenated()
+        .to_string()
+}
+
+/// The namespace [`durable_execution_id`] derives an execution's id in: one fixed value, so
+/// the derivation is the same in every process that serves this endpoint. It is an arbitrary
+/// constant — a namespace UUID carries no meaning of its own beyond keeping one derivation's
+/// names apart from another's.
+const DURABLE_EXECUTION_ID_NAMESPACE: ::uuid::Uuid = ::uuid::Uuid::from_bytes([
+    0x1d, 0x2d, 0x6b, 0x7a, 0x9f, 0x4c, 0x4c, 0x1e, 0x8f, 0x7a, 0x1b, 0x0d, 0x2c, 0x3e, 0x4f,
+    0x50,
+]);
 
 /// Whether the function ARN `function_reference` carries names the PARTITION this endpoint
 /// serves.
@@ -275,21 +347,16 @@ pub fn resolve_durable_execution<'a>(
         return Err(unreadable());
     }
     // …and each of those two parts is no WIDER than the model declares the thing it names to
-    // be: the execution's id is the id its own operation is identified by
-    // ([`MAX_EXECUTION_ID_LEN`]). The member's `@pattern` writes the part as an unbounded run,
-    // so this is the one thing about its width the model states elsewhere — and a part past
-    // its bound names nothing this endpoint could ever have minted, so the value is read as
-    // the identifier it fails to be rather than looked up. `@length` counts characters, so the
-    // part is measured in characters too.
-    //
-    // The execution's NAME is not bounded here: the width of the name inside the handle is not
-    // part of the identifier's grammar, so a handle carrying a name wider than any execution
-    // was started under addresses an execution the function does not hold — the missing
-    // resource — rather than a value that is no identifier. Recorded behaviour: corpus
-    // `simparity-behavioral-aws-v1`, trace
-    // `lambda.stop-durable-execution-name-past-64-chars-rejected`, where a stop naming a
-    // 65-character execution name is answered the not-found of the EXECUTION.
-    if execution_id.chars().count() > MAX_EXECUTION_ID_LEN {
+    // be: the execution's NAME is the name it was started under
+    // ([`MAX_DURABLE_EXECUTION_NAME_LEN`]) and its id is the id its own operation is identified
+    // by ([`MAX_EXECUTION_ID_LEN`]). The member's `@pattern` writes each part as an unbounded
+    // run, so these are the things about their widths the model states elsewhere — and a part
+    // past its bound names nothing this endpoint could ever have minted, so the value is read
+    // as the identifier it fails to be rather than looked up. `@length` counts characters, so
+    // the parts are measured in characters too.
+    if name.chars().count() > MAX_DURABLE_EXECUTION_NAME_LEN
+        || execution_id.chars().count() > MAX_EXECUTION_ID_LEN
+    {
         return Err(unreadable());
     }
     // The function part of the identifier is a FULL function ARN qualified by the version the

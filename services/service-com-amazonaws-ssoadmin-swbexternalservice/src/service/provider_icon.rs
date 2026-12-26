@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Serves the ICON of an application-provider catalog entry at the signed address the two
-//! provider reads hand out for it.
+//! Serves the ICON of an application-provider catalog entry at the address the two provider
+//! reads hand out for it.
 //!
 //! `DisplayData$IconUrl` is an absolute URL a portal fetches next, and the icon it names is the
-//! artwork of a catalog entry this emulator publishes: so the address the reads sign
-//! (`crate::state::provider_icon_url`) names this emulator's own base URL, and this route
-//! answers a `GET` on it with the image that entry's icon is
+//! artwork of a catalog entry this emulator publishes: so the address the reads publish
+//! (`crate::state::provider_icon_url`) names the endpoint this emulator is published on, and
+//! this route answers a `GET` on it with the image that entry's icon is
 //! (`crate::state::provider_icon`). Nothing a client is handed leaves the endpoint it is
 //! already talking to.
 //!
 //! The model binds no operation to those paths — an icon is not an API call, it is the artifact
 //! an API member points at — so the route is claimed through
 //! [`smithy_server_runtime::Service::override_operation`] rather than through the generated
-//! routing table. It is claimed only for a PRE-SIGNED request ([`is_presigned`]), whose
-//! signature and expiry window the framework verifies before the route runs; WHICH icon an
-//! address may reach is then decided by the catalog, against the asset the address carries
-//! (`crate::state::provider_icon`). So an icon has exactly one address: the one a catalog read
-//! handed out.
+//! routing table. A published catalog address carries no authentication of its own — it is a
+//! static asset reference, with no query string and no expiry — so a fetch of it is a normally
+//! signed request to this emulator, which the framework's own front door verifies before this
+//! route runs; the asset is then read out of the PATH alone, and WHICH icon it may reach is
+//! decided by the catalog (`crate::state::provider_icon`). So an icon has exactly one address:
+//! the one a catalog read handed out.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
@@ -47,13 +48,14 @@ impl ProviderIconRoute {
     /// The icon ASSET `req` asks for, or `None` when the request is not a fetch this route
     /// serves.
     ///
-    /// Two things make it one: the path, read the way the signer wrote it — its segments
-    /// percent-decoded — and the SigV4 query authentication of a PRE-SIGNED request
-    /// ([`is_presigned`]). Whether any catalog entry is published under that asset is decided
-    /// where the catalog is, so a path naming an asset no entry carries is answered exactly as
-    /// one naming an entry that does not exist.
+    /// One thing makes it one: the PATH, read the way a published address writes it — its
+    /// segments percent-decoded — because that address carries nothing else to read an asset
+    /// from. Whether any catalog entry is published under that asset is decided where the
+    /// catalog is, so a path naming an asset no entry carries is answered exactly as one naming
+    /// an entry that does not exist. WHO may fetch it is the framework's own front door's
+    /// decision, as it is for every other surface of this service.
     pub fn claims(&self, req: &RtRequest) -> Option<String> {
-        if req.method() != FETCH_METHOD || !is_presigned(req.uri()) {
+        if req.method() != FETCH_METHOD {
             return None;
         }
         state::icon_asset_in_path(&decoded_segments(req.uri())).map(str::to_string)
@@ -67,10 +69,9 @@ impl ErasedOperation for ProviderIconRoute {
         req: &'r RtRequest,
         _ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        // The context is not consulted, because a PRE-SIGNED fetch carries no caller identity
-        // for it to hold: what the framework verified before this route ran is a signature over
-        // this method, this path and this query, not who sent it. WHICH icon an address may
-        // reach is therefore decided by the catalog, against the asset the address carries.
+        // The context is not consulted, because WHICH icon an address may reach is decided by
+        // the catalog, against the asset the address carries, rather than by who asked: the
+        // catalog is the same fixed data for every caller the framework's front door admitted.
         let answer = match self.claims(req) {
             Some(asset_id) => match state::provider_icon(&asset_id) {
                 Some(image) => icon_response(200, state::ICON_MEDIA_TYPE, image),
@@ -87,8 +88,8 @@ impl ErasedOperation for ProviderIconRoute {
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` keeps the framework's own decision for this service: the address this route
-        // serves is SigV4 query-signed, and nothing here may weaken that.
+        // `None` keeps the framework's own decision for this service: a fetch of a published
+        // icon address is a normally signed request, and nothing here may weaken that.
         None
     }
 }
@@ -112,27 +113,8 @@ fn icon_status(code: u16) -> StatusCode {
     StatusCode::try_from(code).expect("a provider icon fetch answers constant statuses")
 }
 
-/// Whether `uri` carries the SigV4 query authentication of a pre-signed request: the credential
-/// scope and the signature [`smithy_server_runtime::UrlSigner`] puts on a URL it signs.
-///
-/// Presence is all this reads, and all it has to: the framework's own request authentication is
-/// what VERIFIES such a request before any route runs — the signature over the method, the path
-/// and the query, and the `X-Amz-Expires` window the signer wrote, a URL past which is refused.
-/// What this test adds is that nothing which is not a pre-signed request is served from these
-/// paths at all.
-fn is_presigned(uri: &str) -> bool {
-    const PRESIGNED_FIELDS: [&str; 2] = ["X-Amz-Credential", "X-Amz-Signature"];
-    let query = uri.split_once('?').map(|(_, query)| query).unwrap_or("");
-    PRESIGNED_FIELDS.iter().all(|field| {
-        query.split('&').any(|pair| {
-            pair.split_once('=')
-                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(field))
-        })
-    })
-}
-
-/// The path segments of `uri`, percent-decoded — the same view of a path the signer built the
-/// URL from.
+/// The path segments of `uri`, percent-decoded — the same view of a path a published address is
+/// composed from.
 fn decoded_segments(uri: &str) -> Vec<String> {
     uri.parse::<http::Uri>()
         .map(|parsed| {

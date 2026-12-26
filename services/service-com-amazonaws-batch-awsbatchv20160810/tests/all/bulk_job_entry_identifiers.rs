@@ -225,42 +225,34 @@ async fn submit(fixture: &Fixture, name: &str) -> String {
         .to_string()
 }
 
-/// The `successful` list a row expects: its well-formed entries in request order, each
-/// named once.
+/// The `successful` list a row expects: its well-formed entries in request order, ONE per
+/// element — a repeated entry is reported once per occurrence, because the response mirrors
+/// the request element by element.
 fn expected_successful(row: &Row, live: &str) -> Vec<String> {
-    let mut successful: Vec<String> = Vec::new();
-    for slot in row.slots.iter().copied().filter(|s| slot_is_well_formed(*s)) {
-        let value = slot_value(slot, live);
-        if !successful.contains(&value) {
-            successful.push(value);
-        }
-    }
-    successful
-}
-
-/// The `errors` list a row expects: one `ValidationException` detail per malformed entry,
-/// in request order, each named once.
-fn expected_errors(row: &Row, live: &str) -> Vec<Value> {
-    let mut seen: Vec<String> = Vec::new();
-    let mut errors: Vec<Value> = Vec::new();
-    for slot in row
-        .slots
+    row.slots
         .iter()
         .copied()
-        .filter(|s| !slot_is_well_formed(*s))
-    {
-        let value = slot_value(slot, live);
-        if seen.contains(&value) {
-            continue;
-        }
-        errors.push(json!({
-            "job": &value,
-            "code": VALIDATION_EXCEPTION,
-            "message": unsupported_name_sentence(&value),
-        }));
-        seen.push(value);
-    }
-    errors
+        .filter(|slot| slot_is_well_formed(*slot))
+        .map(|slot| slot_value(slot, live))
+        .collect()
+}
+
+/// The `errors` list a row expects: one `ValidationException` detail per malformed ELEMENT,
+/// in request order — a repeated malformed entry is reported once per occurrence.
+fn expected_errors(row: &Row, live: &str) -> Vec<Value> {
+    row.slots
+        .iter()
+        .copied()
+        .filter(|slot| !slot_is_well_formed(*slot))
+        .map(|slot| {
+            let value = slot_value(slot, live);
+            json!({
+                "job": &value,
+                "code": VALIDATION_EXCEPTION,
+                "message": unsupported_name_sentence(&value),
+            })
+        })
+        .collect()
 }
 
 /// RULE: every entry of a bulk job call's `jobs` list is held to the identifier shape the

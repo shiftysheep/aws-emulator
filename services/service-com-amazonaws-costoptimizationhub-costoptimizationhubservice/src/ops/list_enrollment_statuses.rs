@@ -260,12 +260,18 @@ const PAGE_KIND: &str = "enrollment-statuses";
 /// Refuse a caller that is not the organization's management account the
 /// enrollment of the organization's member accounts: the modelled
 /// `AccessDeniedException` (403), because what is missing is the caller's
-/// permission and not anything about the values it sent. The sentence is the
+/// permission and not anything about the values it sent. The sentence is this
 /// service's one wording of this refusal class
-/// (`crate::service::organization_view_denied`).
+/// (`crate::service::organization_view_denied`), filled with the data THIS
+/// operation serves — [`REFUSED_DATA`].
 fn not_an_organization_view() -> ListEnrollmentStatusesError {
     ListEnrollmentStatusesErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: crate::service::organization_view_denied(),
+        message: crate::service::organization_view_denied(REFUSED_DATA),
     })
     .into()
 }
+
+/// The data this operation serves, as the model names it
+/// (`smithy_query(query="doc", shape="AccountEnrollmentStatus")`: the enrollment
+/// status of an organization's member accounts), for the refusal above to name.
+const REFUSED_DATA: &str = "enrollment statuses";

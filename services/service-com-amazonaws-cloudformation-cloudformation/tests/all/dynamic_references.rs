@@ -99,7 +99,10 @@ pub(crate) async fn put_parameter(
 }
 
 /// The value Parameter Store holds for `name`, or `None` when it holds no such parameter.
-async fn parameter_value(router: &MultiServiceRouter, name: &str) -> Option<String> {
+///
+/// Shared with `initiated_event_for_a_resolved_reference.rs`, which reads what the service
+/// that owns a carrier holds for it the same way.
+pub(crate) async fn parameter_value(router: &MultiServiceRouter, name: &str) -> Option<String> {
     let (status_code, body) = ssm(
         router,
         "GetParameter",
@@ -116,7 +119,9 @@ async fn parameter_value(router: &MultiServiceRouter, name: &str) -> Option<Stri
 
 /// The `MasterUsername` Amazon RDS holds for the DB instance `identifier`, or `None` when
 /// it holds no such instance.
-async fn master_username(router: &MultiServiceRouter, identifier: &str) -> Option<String> {
+///
+/// Shared with `initiated_event_for_a_resolved_reference.rs` ([`parameter_value`]).
+pub(crate) async fn master_username(router: &MultiServiceRouter, identifier: &str) -> Option<String> {
     let (status_code, body) = rds(
         router,
         "DescribeDBInstances",
@@ -140,8 +145,11 @@ enum Deployed {
 }
 
 /// Where in which resource type's properties a row puts the reference.
+///
+/// Shared with `initiated_event_for_a_resolved_reference.rs`, whose rows carry a resolved
+/// value in the same properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Carrier {
+pub(crate) enum Carrier {
     /// `AWS::RDS::DBInstance`'s `MasterUserPassword` — a property AWS publishes as
     /// supporting a secure reference, and the recorded shape.
     DatabasePassword,
@@ -158,22 +166,23 @@ enum Carrier {
 }
 
 /// The logical id of the resource carrying the reference, whichever carrier it is.
-const CARRIER: &str = "Carrier";
+pub(crate) const CARRIER: &str = "Carrier";
 
 /// The parameter an `AWS::SSM::Parameter` carrier is deployed as.
-fn copy_parameter(stack: &str) -> String {
+pub(crate) fn copy_parameter(stack: &str) -> String {
     format!("/{stack}/copy")
 }
 
 /// The identifier an `AWS::RDS::DBInstance` carrier is deployed under. A stack name is
 /// `[a-zA-Z][-a-zA-Z0-9]*`, which is already within what Amazon RDS accepts for one.
-fn db_identifier(stack: &str) -> String {
+pub(crate) fn db_identifier(stack: &str) -> String {
     format!("{stack}-db")
 }
 
 /// The template for one row: the carrier's property is exactly `property`, so a row can put
-/// the reference inside a longer value as well as alone.
-fn template(carrier: Carrier, property: &str, stack: &str) -> String {
+/// the reference inside a longer value as well as alone — and, for the suite that reads what
+/// becomes of a resolved value, no reference at all.
+pub(crate) fn template(carrier: Carrier, property: &str, stack: &str) -> String {
     match carrier {
         Carrier::DatabasePassword => json!({
             "Resources": {CARRIER: {
@@ -250,7 +259,10 @@ struct Row<'a> {
 ///
 /// A `StackEvent` holds no list of its own, so each `<member>` of the response is one event
 /// and the shared leaf reader ([`element`]) reads its members.
-async fn resource_events(
+///
+/// Shared with `initiated_event_for_a_resolved_reference.rs`, which reads the same stream in
+/// the opposite direction to walk one resource's transition oldest first.
+pub(crate) async fn resource_events(
     router: &MultiServiceRouter,
     stack: &str,
     logical_id: &str,

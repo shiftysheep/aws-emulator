@@ -128,6 +128,39 @@ pub const ACCESS_TOKEN_TYPE: &str = "ACCESS_TOKEN";
 /// `TokenTypeIdentifierType`'s value for an identity token.
 pub const ID_TOKEN_TYPE: &str = "ID_TOKEN";
 
+/// `TokenTypeIdentifierType`'s value for a SAML 2.0 assertion ("SAML2 - The actor token
+/// is a SAML 2.0 assertion", `GetDerivedToken.ActorTokenType` in this service's model).
+pub const SAML2_TOKEN_TYPE: &str = "SAML2";
+
+/// The token type URI of an OAuth 2.0 access token (RFC 8693 §3).
+const ACCESS_TOKEN_TYPE_URI: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+/// The token type URI of an OpenID Connect ID Token (RFC 8693 §3).
+const ID_TOKEN_TYPE_URI: &str = "urn:ietf:params:oauth:token-type:id_token";
+
+/// The token type URI of a SAML 2.0 assertion (RFC 8693 §3).
+const SAML2_TOKEN_TYPE_URI: &str = "urn:ietf:params:oauth:token-type:saml2";
+
+/// The TOKEN TYPE URI of the token type `token_type` — the `TokenTypeIdentifierType`
+/// value a request states for a token it presents — or `None` for a value that names
+/// none of the types this exchange knows.
+///
+/// The exchange "follow[s] the OAuth 2.0 Token Exchange grant type" (`GetDerivedToken` in
+/// this service's model), whose token types are named by the URIs of RFC 8693 §3: an
+/// access token, an identity token and a SAML 2.0 assertion are the three a token type
+/// identifier of this API names, so each is stated as the URI that grant gives it. The
+/// mapping is stated ONCE here, so every claim and member naming a presented token's type
+/// spells it the same way.
+#[must_use]
+pub fn token_type_uri(token_type: &str) -> Option<&'static str> {
+    match token_type {
+        ACCESS_TOKEN_TYPE => Some(ACCESS_TOKEN_TYPE_URI),
+        ID_TOKEN_TYPE => Some(ID_TOKEN_TYPE_URI),
+        SAML2_TOKEN_TYPE => Some(SAML2_TOKEN_TYPE_URI),
+        _ => None,
+    }
+}
+
 /// The `OAuthTokenTypeType` value a bearer token of this API is presented as, which is
 /// the type every token this exchange issues carries ("The type of the issued token. For
 /// example, Bearer", `GetDerivedToken.TokenType`).
@@ -167,9 +200,30 @@ pub struct TokenExchange {
     /// neither.
     pub audience: Option<String>,
     /// The intermediary the issued token's `act` claim identifies, where an `ActorToken`
-    /// was presented, and `None` for an exchange that presented none: the SUBJECT of the
-    /// token presented for the actor, which is who that token identifies.
-    pub actor: Option<String>,
+    /// was presented, and `None` for an exchange that presented none.
+    pub actor: Option<ExchangeActor>,
+}
+
+/// The acting party an exchange presented an `ActorToken` for, as the issued token's
+/// `act` claim names it.
+///
+/// "The `act` claim value is a JSON object and members in the JSON object are claims that
+/// identify the actor", and those claims "pertain only to the identity of the current
+/// actor" (RFC 8693 §4.1): the acting party is identified by the token presented for it,
+/// so each member is read off THAT token — who it is the subject of, who issued it, and
+/// what type of token it is.
+#[derive(Debug, Clone)]
+pub struct ExchangeActor {
+    /// The `sub` of the token presented for the actor, which is the party that token
+    /// identifies — the member RFC 8693 §4.1 states "identifies the actor".
+    pub subject: String,
+    /// The `iss` of the token presented for the actor: the issuer that vouched for the
+    /// acting party, which for a token of a user pool is that pool's own issuer
+    /// ([`UserPool::issuer`]).
+    pub issuer: String,
+    /// The token type URI of the type the actor token was presented AS
+    /// ([`token_type_uri`] of `ActorTokenType`).
+    pub token_type: &'static str,
 }
 
 /// One token an exchange issued, as the caller is answered with it.
@@ -438,7 +492,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             if let Some(actor) = exchange.actor.as_ref() {
                 members.insert(
                     ACTOR_CLAIM.to_string(),
-                    serde_json::json!({ "sub": actor }),
+                    serde_json::json!({
+                        "sub": actor.subject,
+                        "iss": actor.issuer,
+                        "token_type": actor.token_type,
+                    }),
                 );
             }
             // What AUTHENTICATED the sign-in behind the presented token, which an

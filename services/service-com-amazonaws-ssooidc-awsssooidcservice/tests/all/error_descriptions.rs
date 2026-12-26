@@ -516,10 +516,10 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
                 "clientId": UNKNOWN_APPLICATION_ARN,
                 "grantType": GRANT_TYPE_DEVICE_CODE,
             }),
-            401,
-            "InvalidClientException",
-            "invalid_client",
-            DESCRIPTION_INVALID_CLIENT,
+            400,
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_REQUEST,
         ),
         // StartDeviceAuthorization: the request itself, then the pair it presents.
         row(

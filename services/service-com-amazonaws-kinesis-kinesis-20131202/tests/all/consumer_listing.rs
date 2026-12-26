@@ -694,8 +694,11 @@ async fn a_listing_refuses_a_stream_it_cannot_serve() {
         RefusalCase {
             case: "a stream of another region".to_string(),
             body: json!({ "StreamARN": elsewhere_arn }),
-            expected_code: "ResourceNotFoundException",
-            expected_message: Some(stream_not_found_message(&elsewhere_arn)),
+            expected_code: "InvalidArgumentException",
+            expected_message: Some(format!(
+                "The region specified in the ARN '{elsewhere_arn}' does not match the endpoint \
+                 region"
+            )),
         },
         RefusalCase {
             case: "a stream whose create is still due".to_string(),

@@ -183,6 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gone. The Region is the one the request is signed for, as every other firewall
         // call reads it.
         let region = crate::state::request_region(ctx);
+        // This delete asks Amazon EC2 three things — which endpoints are still routed to,
+        // which ones it holds for the firewall, and then to delete them — and all three come
+        // out of the ONE budget this request has for waiting on the rest of this emulator
+        // (`crate::state::peer_answers::Budget`), so the caller is answered after that one
+        // bound rather than after one per ask.
+        let peers = crate::state::peer_answers::Budget::new();
         // The endpoint service THIS firewall's endpoints are endpoints to, read before the
         // record goes away: it is what names those endpoints in Amazon EC2, whether or not
         // this service recorded the id of every one of them (see
@@ -196,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // THERE, before anything of this service's is removed.
         let still_routed = crate::state::firewall_endpoints::still_routed(
             ctx,
+            &peers,
             &region,
             &self.routable_endpoints(&input),
         )
@@ -218,6 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(service_name) => {
                 crate::state::firewall_endpoints::removable(
                     ctx,
+                    &peers,
                     &region,
                     &service_name,
                     removed,
@@ -226,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => removed,
         };
-        crate::state::firewall_endpoints::remove(ctx, &region, removed).await;
+        crate::state::firewall_endpoints::remove(ctx, &peers, &region, removed).await;
         Ok(deleted)
     }
 }

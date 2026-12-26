@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDatasetGeneration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDatasetGeneration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Deletes the RECORD of one dataset generation of a dataset, out of this service's generation
+//! plane ([`crate::state::dataset_generations`]): the generation stops resolving, so a later
+//! read of it is the modelled 404, while the examples it added stay in the dataset's draft.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDatasetGeneration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A generation is a resource OF the dataset the path names, so the DATASET is resolved first,
+//! against the component that owns datasets: a `datasetId` the account holds no dataset under is
+//! refused about the dataset, and a `generationId` that dataset holds none of about the
+//! generation.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +171,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDatasetGeneration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDatasetGenerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDatasetGeneration"))
+        // Request metadata is not read by this operation: both members it needs are bound into
+        // `input` by the centralized request walk.
+        let _ = ctx;
+        // One reading of the clock for the whole call, so the dataset this delete is decided
+        // against is the one a read at that instant would resolve.
+        let now = ::std::time::SystemTime::now();
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteDatasetGenerationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the shared engine does not carry this service's state".to_string()),
+            })
+        })?;
+
+        // The dataset is resolved FIRST, by the component that owns it: a delete addressed to a
+        // dataset the account does not hold is refused about the dataset, not about a generation
+        // of it.
+        if !crate::state::generation_dataset_is_held(&*self.engine, &input.dataset_id, now) {
+            return Err(not_found(
+                crate::state::GENERATION_DATASET_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        }
+
+        let removed = state
+            .lock()
+            .remove_dataset_generation(&input.dataset_id, &input.generation_id)
+            .map_err(not_found)?;
+
+        Ok(DeleteDatasetGenerationOutput {
+            generation_id: removed.generation_id,
+            // The status of the DELETION this call accepted, which is what the output member
+            // reports: the generation's record is on its way out and no longer readable.
+            status: crate::state::DATASET_GENERATION_STATUS_DELETING.to_string(),
+        })
     }
+}
+
+/// This operation's modelled 404, for the resource of the path that did not resolve.
+fn not_found(message: String) -> DeleteDatasetGenerationError {
+    DeleteDatasetGenerationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -257,6 +257,61 @@ pub fn numeric_feature_type(feature_type: &str) -> Option<NumericFeatureType> {
     }
 }
 
+/// Which spelling the value of a feature group's EVENT-TIME feature may be written in, as
+/// the `FeatureType` the group declared THAT feature with fixes it.
+///
+/// "An `EventTime` can be a `String` or `Fractional`. `Fractional`: `EventTime` feature
+/// values must be a Unix timestamp in seconds. `String`: `EventTime` feature values must be
+/// an ISO-8601 string in the format. The following formats are supported
+/// `yyyy-MM-dd'T'HH:mm:ssZ` and `yyyy-MM-dd'T'HH:mm:ss.SSSZ`" (`EventTimeFeatureName`): the
+/// declared type does not merely describe the value, it picks exactly ONE of the two
+/// spellings an event time is written in — so the value stated for that feature is held
+/// against its declared type like the value of every other feature of the group, not against
+/// both spellings at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventTimeSpelling {
+    /// The group declares its event-time feature `String`, whose event-time values are an
+    /// ISO-8601 timestamp and nothing else.
+    Iso8601,
+    /// The group declares its event-time feature with a NUMERIC type, whose event-time
+    /// values are a Unix timestamp in seconds — a value of that type
+    /// ([`NumericFeatureType`]) and nothing else.
+    EpochSeconds(NumericFeatureType),
+    /// The group declares no feature under its own event-time feature name, which a group
+    /// recorded with no schema at all never does: there is then no declared type to hold the
+    /// value against, so either spelling of an event time is read.
+    Either,
+}
+
+impl EventTimeSpelling {
+    /// The spelling the event-time feature of `definition` states its value in.
+    #[must_use]
+    pub fn of(definition: &::service_common::feature_store_groups::FeatureGroupRecord) -> Self {
+        let Some(declared) = definition
+            .feature_definitions
+            .iter()
+            .find(|declared| declared.feature_name == definition.event_time_feature_name)
+        else {
+            return Self::Either;
+        };
+        match numeric_feature_type(&declared.feature_type) {
+            Some(numeric) => Self::EpochSeconds(numeric),
+            None => Self::Iso8601,
+        }
+    }
+
+    /// The phrase a refusal names this spelling with — what the event-time feature of the
+    /// group the write was made to must carry.
+    #[must_use]
+    pub const fn required(self) -> &'static str {
+        match self {
+            Self::Iso8601 => "an ISO-8601 timestamp",
+            Self::EpochSeconds(_) => "a Unix timestamp in seconds",
+            Self::Either => "an ISO-8601 timestamp or seconds since the epoch",
+        }
+    }
+}
+
 /// Whether `value` is a value of the numeric type `feature_type`.
 ///
 /// An `Integral` holds a whole number a 64-bit signed integer can state, and a `Fractional`
@@ -279,11 +334,14 @@ fn holds_value(feature_type: &NumericFeatureType, value: &str) -> bool {
 /// not parsed into anything — a record naming one is refused for that, per record
 /// ([`undefined_features`]) — and neither is a `String` feature.
 ///
-/// The group's EVENT-TIME feature is read by the event-time rule instead
-/// ([`crate::state::parse_event_time_secs`]): "Fractional: EventTime feature values must be
-/// a Unix timestamp in seconds. String: EventTime feature values must be an ISO-8601 string"
-/// (`EventTimeFeatureName`), so the value stated for it is held against the two spellings an
-/// event time takes rather than against its declared type alone.
+/// The group's EVENT-TIME feature is held against its declared type like every other
+/// feature of the group: a group declaring it `Fractional` holds a Unix timestamp in
+/// seconds there ("Fractional: EventTime feature values must be a Unix timestamp in
+/// seconds", `EventTimeFeatureName`), which is a value of that type, so a value the type
+/// cannot hold is refused here exactly as it is for any other feature declared that way.
+/// Which of the two spellings an event time is written in the declared type ALSO fixes is
+/// the event-time rule's ([`EventTimeSpelling`]), the one rule a `String`-declared
+/// event-time feature is held by, there being no number to parse for it.
 ///
 /// EVERY value the request states is read, not one value per feature name: a request that
 /// names one feature twice states both values, and a value this service cannot parse is a
@@ -294,9 +352,6 @@ pub fn unparseable_value(
 ) -> Option<String> {
     let declared = definition.features_by_name();
     for posted in record {
-        if posted.feature_name == definition.event_time_feature_name {
-            continue;
-        }
         let Some(feature_type) = declared
             .get(posted.feature_name.as_str())
             .and_then(|declared| numeric_feature_type(&declared.feature_type))

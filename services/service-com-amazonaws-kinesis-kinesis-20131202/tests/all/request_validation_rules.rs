@@ -61,6 +61,11 @@ const TAG_KEY_MAX: usize = 128;
 /// 256`).
 const TAG_VALUE_MAX: usize = 256;
 
+/// The `@length` maximum of `StreamName`
+/// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#StreamName")` -> `@length min 1
+/// max 128`).
+const STREAM_NAME_MAX: usize = 128;
+
 /// The `@length` maximum of `NextToken`
 /// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#NextToken")` -> `@length min 1
 /// max 1048576`).
@@ -380,21 +385,21 @@ async fn a_broken_tag_value_is_stated_once_at_the_map_member() {
     let one_over = "b".repeat(TAG_VALUE_MAX + 1);
     let far_over = "c".repeat(4 * TAG_VALUE_MAX);
 
-    // (case, operation, the tag map, the map as the clause quotes it). The rows differ along
-    // how far past the bound the value is, how many entries are at fault, and which operation
-    // carries the map.
-    let rows: Vec<(&str, &str, Value, String)> = vec![
+    // (case, operation, the tag map, the map as the clause quotes it — `None` where the member's
+    // clause states no value). The rows differ along how far past the bound the value is, how
+    // many entries are at fault, and which operation carries the map.
+    let rows: Vec<(&str, &str, Value, Option<String>)> = vec![
         (
             "one value one character past the maximum",
             "AddTagsToStream",
             json!({ "note": one_over.clone() }),
-            format!("{{note={one_over}}}"),
+            Some(format!("{{note={one_over}}}")),
         ),
         (
             "one value far past it",
             "TagResource",
             json!({ "note": far_over.clone() }),
-            format!("{{note={far_over}}}"),
+            Some(format!("{{note={far_over}}}")),
         ),
         (
             // TWO offending entries, and a third inside the bound: still ONE validation
@@ -402,13 +407,18 @@ async fn a_broken_tag_value_is_stated_once_at_the_map_member() {
             "two values past the maximum beside one inside it",
             "CreateStream",
             json!({ "a": one_over.clone(), "b": far_over.clone(), "c": "ok" }),
-            format!("{{a={one_over}, b={far_over}, c=ok}}"),
+            Some(format!("{{a={one_over}, b={far_over}, c=ok}}")),
         ),
         (
+            // The CHANNEL create's own tag map: the clause a constraint one of a map's VALUES
+            // broke is a GROUPED clause, stated at the map member with the value shape's whole
+            // set nested inside it and the map quoted from the request, so it is the one clause
+            // at that member the withholding rule does not decide
+            // ([`crate::constraint_refusal_wording`] walks the member's own clause).
             "a value past the maximum on a channel's tags",
             "CreateChannel",
             json!({ "note": one_over.clone() }),
-            format!("{{note={one_over}}}"),
+            Some(format!("{{note={one_over}}}")),
         ),
     ];
 
@@ -427,7 +437,10 @@ async fn a_broken_tag_value_is_stated_once_at_the_map_member() {
             _ => create_channel("constraint-rules-channel", None, Some(tags)),
         };
         let message = refusal(&emulator, case, operation, &body).await;
-        let clause = format!("Value '{quoted}' at 'tags' failed to satisfy constraint: {value_set}");
+        let clause = match &quoted {
+            Some(quoted) => echoed(quoted, "tags", &value_set),
+            None => valueless("tags", &value_set),
+        };
         assert_eq!(
             message,
             envelope(&[clause.as_str()]),
@@ -583,36 +596,79 @@ async fn a_clause_states_no_value_for_a_blob_and_the_whole_value_otherwise() {
 }
 
 /// RULE 5, the other half: a value the clause ECHOES is echoed whole, whatever its length —
-/// so a pagination token past its bound comes back in the message byte for byte.
+/// so a stream name far past its bound comes back in the message byte for byte.
 #[tokio::test]
 async fn an_echoed_value_is_quoted_in_full_however_long_it_is() {
     let emulator = Emulator::new();
 
     // One character past the bound, and far enough past it that every elision ceiling the
-    // walk applies would have shortened the echo.
-    for overshoot in [1usize, 1_000] {
-        let token = "T".repeat(NEXT_TOKEN_MAX + overshoot);
-        let case = format!("a next token of {} characters", token.len());
+    // walk applies would have shortened the echo. Every character is inside `StreamName`'s own
+    // expression, so the one clause the refusal holds is the length ceiling's.
+    for overshoot in [1usize, 100_000] {
+        let name = "T".repeat(STREAM_NAME_MAX + overshoot);
+        let case = format!("a stream name of {} characters", name.len());
         let message = refusal(
             &emulator,
             &case,
-            "ListShards",
-            &json!({ "NextToken": token.clone() }),
+            "DescribeStream",
+            &json!({ "StreamName": name.clone() }),
         )
         .await;
-        let clause = echoed("", "nextToken", &above_the_ceiling(NEXT_TOKEN_MAX));
-        let expected = envelope(&[clause.replace("Value ''", &format!("Value '{token}'")).as_str()]);
+        let clause = echoed(&name, "streamName", &above_the_ceiling(STREAM_NAME_MAX));
+        let expected = envelope(&[clause.as_str()]);
         assert_eq!(
             message.len(),
             expected.len(),
-            "case {case}: expected the whole token echoed ({} characters), got a message of {}",
+            "case {case}: expected the whole name echoed ({} characters), got a message of {}",
             expected.len(),
             message.len()
         );
         assert_eq!(
             message, expected,
-            "case {case}: expected the whole token echoed with no elision marker"
+            "case {case}: expected the whole name echoed with no elision marker"
         );
+    }
+}
+
+/// RULE 5, the withheld half at the PAGINATION TOKEN: a listing's `NextToken` past its bound is
+/// refused with the member and the requirement alone, at every operation that takes one, so no
+/// caller's cursor comes back inside error text.
+#[tokio::test]
+async fn a_pagination_token_past_its_bound_is_never_echoed() {
+    let emulator = Emulator::new();
+
+    // Every operation of this service that takes a `NextToken`, and a body that is valid apart
+    // from it (`grep -l NextToken src/ops/types/*_types.rs`).
+    let operations: [(&str, Value); 4] = [
+        ("ListShards", json!({})),
+        ("ListStreams", json!({})),
+        (
+            "ListStreamConsumers",
+            json!({ "StreamARN": stream_arn(REGION, "token-never-echoed") }),
+        ),
+        ("ListChannels", json!({})),
+    ];
+    // One character past the bound and far past it, so the rule is not a property of being one
+    // over; the token's own characters never reach the message either way.
+    for overshoot in [1usize, 1_000] {
+        let token = "A".repeat(NEXT_TOKEN_MAX + overshoot);
+        for (operation, body) in &operations {
+            let case = format!("a token of {} characters on {operation}", token.len());
+            let mut body = body.clone();
+            body["NextToken"] = json!(token.clone());
+            let message = refusal(&emulator, &case, operation, &body).await;
+            let expected = envelope(&[valueless(
+                "nextToken",
+                &above_the_ceiling(NEXT_TOKEN_MAX),
+            )
+            .as_str()]);
+            assert_eq!(
+                message, expected,
+                "case {case}: expected the token withheld, got a message of {} characters: \
+                 {message:?}",
+                message.len()
+            );
+        }
     }
 }
 

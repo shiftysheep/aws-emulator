@@ -367,6 +367,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The pattern's declared LENGTH has already been taken against this request; the rest
+        // of the form `WorkloadIdentityTemplatePathPatternType` publishes — slash-delimited
+        // segments with no leading, trailing or empty one, each a whole placeholder or a plain
+        // literal that is neither `.` nor `..`, and at least one placeholder — reaches no
+        // model-level check (see
+        // [`crate::state::is_workload_identity_template_path_pattern`]), so it is taken here.
+        // It is taken BEFORE the store is reached at all, so a pattern IAM cannot accept
+        // leaves neither a template nor a reference to the provider behind.
+        if !crate::state::is_workload_identity_template_path_pattern(&path_pattern) {
+            return Err(crate::state::invalid_workload_identity_template_path_pattern());
+        }
+
         // "The scope the template is created at … If you do not include this parameter, it
         // defaults to ACCOUNT" (`$ResourceScope`), and that resolved value is what the
         // response reports ("the resolved scope, so you learn which scope applied even when

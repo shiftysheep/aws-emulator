@@ -8,7 +8,7 @@
 
 use super::*;
 
-use ::smithy_server_runtime::UrlSigner;
+use ::smithy_server_runtime::EndpointUrl;
 
 /// One of the application providers IAM Identity Center publishes ITSELF.
 ///
@@ -167,23 +167,21 @@ impl BuiltInApplicationProvider {
         }
     }
 
-    /// This provider's `DisplayData$IconUrl`: the signed address on THIS emulator's base URL at
-    /// which it serves the icon of the entry's own asset ([`Self::icon_asset_id`],
-    /// [`provider_icon_url`]) — the address a portal fetches next, so it leads back to the
-    /// endpoint that portal is already talking to.
-    ///
-    /// `None` when the address cannot be signed, which leaves the optional member absent rather
-    /// than reporting a URL that leads nowhere.
-    pub fn icon_url(&self, signer: &UrlSigner) -> Option<String> {
-        provider_icon_url(signer, &self.icon_asset_id())
+    /// This provider's `DisplayData$IconUrl`: the plain, unsigned address on the endpoint this
+    /// emulator is published on at which it serves the icon of the entry's own asset
+    /// ([`Self::icon_asset_id`], [`provider_icon_url`]) — a static asset reference a portal
+    /// fetches next, caches and compares between reads, so it leads back to the endpoint that
+    /// portal is already talking to and is the same text on every read.
+    pub fn icon_url(&self, endpoint: &EndpointUrl) -> String {
+        provider_icon_url(endpoint, &self.icon_asset_id())
     }
 
     /// This provider's `DisplayData`: the display name from the record, the description
     /// composed from it, and the address this emulator serves the entry's own portal icon at.
-    pub fn display_data(&self, signer: &UrlSigner) -> DisplayData {
+    pub fn display_data(&self, endpoint: &EndpointUrl) -> DisplayData {
         DisplayData {
             display_name: Some(self.display_name.to_string()),
-            icon_url: self.icon_url(signer),
+            icon_url: Some(self.icon_url(endpoint)),
             description: Some(self.description()),
         }
     }
@@ -245,8 +243,8 @@ impl BuiltInApplicationProvider {
     /// projection `ListApplicationProviders` reports, holding exactly what
     /// `DescribeApplicationProvider` reports for the same entry, under this provider's ARN
     /// in the `aws` partition.
-    pub fn to_shape(&self, signer: &UrlSigner) -> ApplicationProvider {
-        self.to_shape_under_arn(signer, self.arn())
+    pub fn to_shape(&self, endpoint: &EndpointUrl) -> ApplicationProvider {
+        self.to_shape_under_arn(endpoint, self.arn())
     }
 
     /// This provider as the modeled `ApplicationProvider` shape, reported under
@@ -258,13 +256,13 @@ impl BuiltInApplicationProvider {
     /// enumeration, which is asked about no ARN at all, reports [`Self::arn`].
     pub fn to_shape_under_arn(
         &self,
-        signer: &UrlSigner,
+        endpoint: &EndpointUrl,
         application_provider_arn: String,
     ) -> ApplicationProvider {
         ApplicationProvider {
             application_provider_arn,
             federation_protocol: Some(self.federation_protocol.to_string()),
-            display_data: Some(self.display_data(signer)),
+            display_data: Some(self.display_data(endpoint)),
             resource_server_config: self.resource_server_config(),
         }
     }

@@ -390,7 +390,9 @@ impl NotebookExecutionRecord {
                 output_notebook_uri: None,
                 last_state_change_reason: None,
                 notebook_instance_security_group_id: input.notebook_instance_security_group_id,
-                tags: input.tags,
+                // Each tag as the execution HOLDS it: a tag submitted without a `Value`
+                // carries the empty one ([`held_optional_tags`]).
+                tags: held_optional_tags(input.tags),
                 notebook_s3_location: input.notebook_s3_location.map(|location| {
                     NotebookS3LocationForOutput {
                         bucket: location.bucket,

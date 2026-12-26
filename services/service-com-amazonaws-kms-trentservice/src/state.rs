@@ -73,6 +73,8 @@ mod multi_region;
 mod pagination;
 mod regional_availability;
 mod signatures;
+mod key_policy_document;
+pub use key_policy_document::*;
 
 pub use alias_name_form::*;
 pub use asymmetric::*;
@@ -203,6 +205,16 @@ pub const KEY_USAGE_KEY_AGREEMENT: &str = "KEY_AGREEMENT";
 /// (`smithy_query(shape="KeyUsageType")`): the usage an `ML_KEM_*` key spec carries, and
 /// the one `Encapsulate` and `Decapsulate` require of the key they name.
 pub const KEY_USAGE_ENCAPSULATE_DECAPSULATE: &str = "ENCAPSULATE_DECAPSULATE";
+
+/// How KMS refuses a `CreateKey` that names no `KeyUsage` for a key spec that does not
+/// default one: "This parameter is optional when you are creating a symmetric encryption
+/// KMS key; otherwise, it is required"
+/// (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeyUsage")`), and the
+/// sentence states exactly that — ENTIRELY FIXED text, naming neither the spec the request
+/// gave nor the usages that spec accepts, since a caller reads those from the key spec
+/// reference rather than from the refusal.
+pub const KEY_USAGE_REQUIRED_MESSAGE: &str =
+    "You must specify a KeyUsage value for all KMS keys except for symmetric encryption keys.";
 
 /// The default `KeySpec`: "The default value, SYMMETRIC_DEFAULT, creates a KMS key
 /// with a 256-bit AES-GCM key"
@@ -4546,230 +4558,6 @@ pub fn requested_tags(tags: &[Tag]) -> Result<BTreeMap<String, String>, String> 
     }
     Ok(requested)
 }
-
-/// AWS's default key policy, which "gives the Amazon Web Services account that owns
-/// the KMS key permission to use it in all cryptographic operations"
-/// (`smithy_query(query="doc",shape="CreateKeyRequest",member="Policy")`). Used
-/// when `CreateKey` is given no `Policy`.
-///
-/// The document is written out and then rendered ([`attached_key_policy`]) rather than
-/// built as a parsed value: a value's members would be re-ordered by whatever map
-/// `serde_json` was built with, and this document's elements are written in the order
-/// the default policy declares them.
-pub fn default_key_policy() -> String {
-    // `arn:aws:iam::<account>:root` — IAM is global, so the Region segment of the
-    // principal's ARN is empty. Written as a JSON string literal, so a principal
-    // needing an escape carries one.
-    let root = ::serde_json::Value::String(::engine::emulator_arn("iam", "", "root"));
-    // The current policy language version, the first of the two the IAM policy
-    // reference documents (`::service_common::iam_policy::POLICY_VERSIONS`).
-    let version = ::service_common::iam_policy::POLICY_VERSIONS[0];
-    attached_key_policy(&format!(
-        "{{\"Version\":\"{version}\",\"Id\":\"{DEFAULT_KEY_POLICY_ID}\",\"Statement\":\
-         [{{\"Sid\":\"{DEFAULT_KEY_POLICY_SID}\",\"Effect\":\"Allow\",\
-         \"Principal\":{{\"AWS\":{root}}},\"Action\":\"kms:*\",\"Resource\":\"*\"}}]}}"
-    ))
-}
-
-/// The `Id` of the default key policy, as AWS's own default document declares it.
-const DEFAULT_KEY_POLICY_ID: &str = "key-default-1";
-
-/// The `Sid` of the one statement of the default key policy, as AWS's own default
-/// document declares it: the statement that gives the account that owns the key
-/// permission to use it.
-const DEFAULT_KEY_POLICY_SID: &str = "Enable IAM User Permissions";
-
-/// A key policy document in the layout KMS REPORTS it in, which is the layout a key
-/// holds it in: the canonical rendering of an IAM policy document
-/// ([`::service_common::iam_policy::canonical_document`]), shared with every other
-/// emulated service that attaches one.
-///
-/// KMS does not serve the caller's bytes back: it parses the document a request carries
-/// and re-serializes it, so `GetKeyPolicy` answers the same text whatever layout the
-/// document was submitted in, and a caller that re-attaches what it read reads the same
-/// text again. Applied wherever a policy is attached — `CreateKey`, `PutKeyPolicy`,
-/// `ReplicateKey` and the default document above — so no path stores a document in any
-/// other layout, and every reader of [`Cmk::policy`] reports the one rendering.
-///
-/// Text that is not a document KMS would accept is rendered as it came; which documents
-/// are acceptable is [`judge_key_policy`]'s reading, and it runs before this.
-pub fn attached_key_policy(policy: &str) -> String {
-    ::service_common::iam_policy::canonical_document(policy)
-}
-
-/// The only key policy name KMS serves: "If no policy name is specified, the
-/// default value is `default`. The only valid name is `default`"
-/// (`smithy_query(query="doc",shape="GetKeyPolicyRequest",member="PolicyName")`).
-/// A request that omits `PolicyName` names this one, and a request naming anything
-/// else names a policy no key has.
-pub const KEY_POLICY_NAME_DEFAULT: &str = "default";
-
-/// The largest key policy document a key holds: KMS's published resource quota
-/// "Key policy document size: 32 KB" (Quotas in the Key Management Service
-/// Developer Guide, which the modelled `LimitExceededException` — "a length
-/// constraint or quota was exceeded" — points at). It is what "if the key policy
-/// exceeds the length constraint, KMS returns a `LimitExceededException`"
-/// (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`) is
-/// measured against here: the modelled `@length(1..131072)` is refused by the
-/// boundary validator before any handler runs, so the quota is the bound a handler
-/// still gets to enforce — and it is also what bounds how far one request can grow
-/// this store.
-pub const MAX_KEY_POLICY_BYTES: usize = 32 * 1024;
-
-/// Whether `policy` is a key policy document KMS would accept.
-///
-/// The criteria are the `Policy` member's own
-/// (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`, which
-/// `CreateKeyRequest` and `ReplicateKeyRequest` repeat verbatim), so ONE function
-/// judges a key policy wherever a request carries one:
-///
-/// * it is an IAM JSON policy document — a JSON object carrying a `Statement`,
-///   either one statement object or a non-empty list of them, each with an `Effect`
-///   of `Allow` or `Deny`;
-/// * "each statement in the key policy must contain one or more principals", which
-///   is the criterion that separates a KEY policy from an identity policy.
-///
-/// What it deliberately does NOT refuse is a statement missing `Action` or
-/// `Resource`: "if either of the required `Resource` or `Action` elements are
-/// missing from a key policy statement, the policy statement has no effect … but the
-/// `PutKeyPolicy` API request succeeds, even though the policy statement is
-/// ineffective" (same doc). The policy-lockout safety check is the OTHER half of
-/// judging a document and is [`authorization::permits_policy_management`]; both are
-/// reached through [`judge_key_policy`], which every operation that attaches a key
-/// policy calls.
-///
-/// This answers WHICH documents are refused and nothing about why: the refusal carries
-/// no message (see [`KeyPolicyRefusal`]), so there is no sentence to word here.
-pub fn is_well_formed_key_policy(policy: &str) -> bool {
-    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(policy) else {
-        return false;
-    };
-    let Some(object) = document.as_object() else {
-        return false;
-    };
-    // An IAM JSON policy document's `Statement` is either one statement or a list
-    // of them; a key policy with no statement at all grants nothing and is not a
-    // document KMS stores.
-    let statements: Vec<&::serde_json::Value> = match object.get("Statement") {
-        Some(::serde_json::Value::Array(statements)) if !statements.is_empty() => {
-            statements.iter().collect()
-        }
-        Some(statement @ ::serde_json::Value::Object(_)) => vec![statement],
-        Some(_) | None => return false,
-    };
-    statements.iter().all(|statement| {
-        let Some(statement) = statement.as_object() else {
-            return false;
-        };
-        matches!(
-            statement.get("Effect").and_then(::serde_json::Value::as_str),
-            Some("Allow" | "Deny")
-        ) && names_a_principal(statement)
-    })
-}
-
-/// How KMS words the refusal of a key policy that would lock the calling principal out
-/// of managing the key: the safety check's own sentence, entirely FIXED text that names
-/// neither the principal nor the key.
-pub const POLICY_LOCKOUT_MESSAGE: &str =
-    "The new key policy will not allow you to update the key policy in the future.";
-
-/// Why KMS will not attach a key policy document a request carried. Both classes are
-/// the modelled `MalformedPolicyDocumentException` ("the specified policy is not
-/// syntactically or semantically correct") and differ only in the message they carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyPolicyRefusal {
-    /// The document is not one KMS accepts ([`is_well_formed_key_policy`]).
-    ///
-    /// It carries NO message. Which criterion the document failed is not disclosed —
-    /// and a parser's own account of it (a position in the request's bytes) is not
-    /// something KMS tells a caller.
-    Malformed,
-    /// The document would leave the calling principal no path to a subsequent
-    /// `PutKeyPolicy` on the key, and the request did not ask for the safety check to be
-    /// bypassed: [`POLICY_LOCKOUT_MESSAGE`].
-    Lockout,
-}
-
-impl KeyPolicyRefusal {
-    /// The message this refusal carries on the wire, `None` where it carries none.
-    #[must_use]
-    pub fn message(self) -> Option<String> {
-        match self {
-            Self::Malformed => None,
-            Self::Lockout => Some(POLICY_LOCKOUT_MESSAGE.to_string()),
-        }
-    }
-}
-
-/// Whether `policy` is a document this request may attach to the key `key_arn`, judged
-/// for the principal that made the request.
-///
-/// Two criteria, in the order KMS states them on the `Policy` member
-/// (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`): the
-/// document has to be a key policy document at all, and it "must allow the calling
-/// principal to make a subsequent PutKeyPolicy request on the KMS key. This reduces the
-/// risk that the KMS key becomes unmanageable. … (To omit this condition, set
-/// BypassPolicyLockoutSafetyCheck to true.)" — so the second criterion is skipped for
-/// exactly the request that asks for it, and is in force by default, the default the
-/// member itself declares.
-///
-/// Nothing is written by judging, so a refused document leaves the key the policy it
-/// had. One function for every operation that attaches a key policy, so `CreateKey`,
-/// `PutKeyPolicy` and `ReplicateKey` cannot accept different documents.
-pub fn judge_key_policy(
-    policy: &str,
-    caller: &authorization::Caller,
-    key_arn: &str,
-    bypass_policy_lockout_safety_check: bool,
-) -> Result<(), KeyPolicyRefusal> {
-    if !is_well_formed_key_policy(policy) {
-        return Err(KeyPolicyRefusal::Malformed);
-    }
-    // The lockout check reads the document as the KEY WILL HOLD IT
-    // ([`attached_key_policy`]), not as the request laid it out: the `Policy` member
-    // admits whitespace between a document's tokens, and a document differing from
-    // another only by that layout grants and denies exactly the same things — so the
-    // path a document leaves open cannot depend on how it was written out.
-    let attached = attached_key_policy(policy);
-    if !bypass_policy_lockout_safety_check
-        && !authorization::permits_policy_management(caller, &attached, key_arn)
-    {
-        return Err(KeyPolicyRefusal::Lockout);
-    }
-    Ok(())
-}
-
-/// Whether one policy statement names at least one principal, in either of the two
-/// elements that name principals (`Principal`, and its negation `NotPrincipal`).
-fn names_a_principal(statement: &::serde_json::Map<String, ::serde_json::Value>) -> bool {
-    ["Principal", "NotPrincipal"]
-        .iter()
-        .any(|element| statement.get(*element).is_some_and(is_non_empty_principal))
-}
-
-/// Whether a `Principal` element names anybody: the element is a string (`"*"`), a
-/// map from principal kind to one principal or a list of them, or a list — so it
-/// names somebody exactly when some leaf is a non-empty string.
-fn is_non_empty_principal(value: &::serde_json::Value) -> bool {
-    match value {
-        ::serde_json::Value::String(principal) => !principal.is_empty(),
-        ::serde_json::Value::Array(principals) => principals.iter().any(is_non_empty_principal),
-        ::serde_json::Value::Object(by_kind) => by_kind.values().any(is_non_empty_principal),
-        _ => false,
-    }
-}
-
-/// How a request naming a key policy other than the one KMS serves is refused.
-///
-/// `GetKeyPolicy` and `PutKeyPolicy` both take a `PolicyName` whose "only valid value is
-/// default" (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="PolicyName")`),
-/// so a name other than [`KEY_POLICY_NAME_DEFAULT`] is a value the member does not admit:
-/// the request is MALFORMED rather than addressed to a resource that is missing, and KMS
-/// refuses it as a validation fault with this ENTIRELY FIXED sentence — no key, no name
-/// and no other value of the request appears in it. One constant for both operations, so a
-/// reader and a writer cannot judge the same name differently.
-pub const INVALID_POLICY_NAME: &str = "Invalid policy name";
 
 /// Render an instant the way KMS renders `CreationDate` / `DeletionDate`.
 pub fn date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {

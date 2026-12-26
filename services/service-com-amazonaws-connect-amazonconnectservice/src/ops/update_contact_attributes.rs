@@ -11,7 +11,14 @@
 //!
 //! It addresses a CONTACT of an instance, whichever start recorded it, so the instance is
 //! resolved on its own first and the contact is then looked up over every contact that
-//! instance holds — the same resolution a contact read makes.
+//! instance holds — the same resolution a contact read makes. A request that resolves no
+//! contact is refused with the modelled 404 carrying NO sentence at all ([`not_found`]):
+//! this operation's plane names the class of that refusal in `x-amzn-errortype` and
+//! answers an empty document ([`crate::service::wire`]).
+//!
+//! A request that supplies no value for a parameter this operation cannot act without never
+//! reaches this handler: it is refused ahead of every lookup, naming that parameter
+//! ([`crate::service::absent_mandatory_parameter`]).
 //!
 //! ## Shape of an operation
 //!
@@ -176,7 +183,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The attributes the REQUEST carries are held to the key and size rules a contact's
         // attributes are stated under, before anything is resolved or written: a refused
-        // update leaves the contact exactly as it was.
+        // update leaves the contact exactly as it was. A request that supplied NO attribute at
+        // all never reaches here: the parameter it cannot act without is reported ahead of this
+        // handler, under this operation's published name for that map
+        // (`crate::service::absent_mandatory_parameter`).
         if let Some(problem) = crate::state::attributes_problem(&input.attributes) {
             return Err(invalid_parameter(problem));
         }
@@ -191,14 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The instance is resolved on its own first: a request naming an instance this
-        // account does not hold names no contact that could exist, and is answered in the
-        // one sentence this service states for a resource inside an instance — the same
-        // sentence a contact read states.
-        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
-            UpdateContactAttributesErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
-            )
-        })?;
+        // account does not hold names no contact that could exist, and is answered as this
+        // operation's plane answers a resource it could not resolve — the modelled 404 with
+        // the class in `x-amzn-errortype` and no sentence at all ([`not_found`]).
+        let instance = store
+            .instances
+            .get_mut(&input.instance_id)
+            .ok_or_else(not_found)?;
 
         // One lookup over every contact the instance holds, whichever start recorded it:
         // the request names a contact without saying which kind it is. An update reaches a
@@ -207,11 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // contact's existence is asked about here.
         let stored = instance
             .contact_attributes(&input.initial_contact_id)
-            .ok_or_else(|| {
-                UpdateContactAttributesErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
-                )
-            })?;
+            .ok_or_else(not_found)?;
 
         // The set the contact would hold is computed first and held to the bound ONE
         // contact's attributes have, so an update that would take it past that bound is
@@ -224,14 +229,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // acted on rather than dropped, so nothing can report a stored update for a contact
         // the instance does not hold.
         if !instance.write_contact_attributes(&input.initial_contact_id, merged, now) {
-            return Err(UpdateContactAttributesErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
-            )
-            .into());
+            return Err(not_found());
         }
 
         Ok(UpdateContactAttributesOutput {})
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) a request this operation resolves no
+/// contact for is refused with, whichever of the two identifiers resolved nothing.
+///
+/// It carries NO sentence: the plane that fronts this operation states the class of such a
+/// refusal in `x-amzn-errortype` and supplies no text for it, so the document it answers with
+/// carries no member at all (`crate::state::resource_not_found_without_a_sentence`, and
+/// `crate::service::wire::SHAPE_IN_THE_HEADER_ALONE_OPERATIONS` for the document).
+fn not_found() -> UpdateContactAttributesError {
+    UpdateContactAttributesErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found_without_a_sentence(),
+    )
+    .into()
 }
 
 /// The modelled `InvalidParameterException` (HTTP 400) an `Attributes` map this operation

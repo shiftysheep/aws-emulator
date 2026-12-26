@@ -23,6 +23,11 @@
 //! carrying BOTH members ingests the inline payload, so the object beside it is not resolved
 //! against the object store and what the job applies is what the request stated.
 //!
+//! The two spellings also agree about the VALUES a payload carries: every member is held to
+//! every constraint its modelled shape states — its `@pattern` as much as its `@length` —
+//! whichever member of the input carried the payload, so a value the request boundary refuses
+//! inline describes no payload a job can read out of an object either.
+//!
 //! Every case drives the real `restJson1` wire path — `MultiServiceRouter::dispatch` with a
 //! signed-looking request — against this service and Amazon S3 mounted on ONE shared engine,
 //! the way the assembled emulator runs them, so routing, HTTP binding, the constraint walk, the
@@ -425,7 +430,171 @@ async fn an_inline_payload_must_be_the_arm_its_operation_type_performs() {
     }
 }
 
-/// RULE: a submission carrying BOTH members of the input ingests the INLINE payload, so the
+/// One upsert payload carrying a single vocabulary entry, as EITHER spelling of the input
+/// carries it: the request's own `inlinePayload`, or the document an object holds.
+fn vocabulary_payload(entity_id: &str, description: Option<&str>, text: &str) -> Value {
+    let mut vocabulary = json!({
+        "entityId": entity_id,
+        "language": "EN",
+        "phrases": [{ "text": text }],
+    });
+    if let Some(description) = description {
+        vocabulary["description"] = json!(description);
+    }
+    json!({ "upsertEntitiesInfo": [{ "vocabulary": vocabulary }] })
+}
+
+/// RULE: a value of a payload member is held to EVERY constraint its modelled shape carries —
+/// its `@pattern` as much as its `@length` — whichever member of the input carried the
+/// payload, so one spelling of the input never admits a payload the other refuses.
+///
+/// The rows differ along what the two patterns in play generalise over: `EntityDescription`'s
+/// is a character class, so a description is built of ASCII text, of the accented, currency
+/// and symbol characters the class names, of a script it does not name, and of more characters
+/// than its length admits; `PhraseText`'s is `.+`, which admits any script and refuses only a
+/// value made of nothing but a line break
+/// (`smithy_query(query="shape",shape="EntityDescription,PhraseText")`). Each row submits the
+/// SAME payload twice, once inline and once out of an object, and requires the two answers to
+/// agree about it.
+#[tokio::test]
+async fn both_spellings_of_one_payload_agree_about_the_values_the_model_admits() {
+    let router = emulator().await;
+    // The published ceiling of `EntityDescription` (`@length(min: 0, max: 300)`), one past it.
+    let past_the_ceiling = "d".repeat(301);
+    // (case, the entry's description, its phrase text, whether the model admits the payload)
+    let rows: Vec<(&str, Option<&str>, &str, bool)> = vec![
+        (
+            "a description of ASCII text",
+            Some("a mockingbird"),
+            "mockingbird",
+            true,
+        ),
+        (
+            "a description of the accented, currency and symbol characters the class names",
+            Some("Œuvre café ¡Olé! €5 ✓"),
+            "mockingbird",
+            true,
+        ),
+        (
+            "a description in a script the class does not name",
+            Some("описание"),
+            "mockingbird",
+            false,
+        ),
+        (
+            "a description one character past the modelled ceiling",
+            Some(past_the_ceiling.as_str()),
+            "mockingbird",
+            false,
+        ),
+        (
+            "a phrase text of nothing but a line break",
+            Some("a mockingbird"),
+            "\n",
+            false,
+        ),
+    ];
+
+    for (index, (case, description, text, admitted)) in rows.into_iter().enumerate() {
+        let library = create_library(&router, &format!("document_values_library_{index}")).await;
+        let payload = vocabulary_payload("person-1", description, text);
+
+        // The payload the REQUEST ITSELF states: the request boundary's constraint walk is
+        // what admits or refuses it, before any job exists.
+        let (status, answer) = submit(
+            &router,
+            &library,
+            "UPSERT",
+            &json!({ "inlinePayload": payload.clone() }),
+            &format!("inline-{index}"),
+        )
+        .await;
+        if admitted {
+            assert_eq!(
+                status, 201,
+                "case {case:?} inline: expected the payload admitted, got {status} with \
+                 {answer:?}"
+            );
+            let job_arn = string_at(&answer, "jobArn", case);
+            let job = poll_job(&router, &library, &job_arn, case).await;
+            assert_eq!(
+                string_at(&job, "jobStatus", case),
+                state::library_ingestion::INGESTION_JOB_COMPLETED,
+                "case {case:?} inline: expected the job to complete, got {job:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?} inline: expected the payload refused on input, got {status} with \
+                 {answer:?}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "ValidationException",
+                "case {case:?} inline: expected a ValidationException, got {answer:?}"
+            );
+            assert!(
+                listed_jobs(&router, &library, case).await.is_empty(),
+                "case {case:?} inline: a refused submission leaves no job behind"
+            );
+        }
+
+        // The SAME payload out of an object: the document has passed no constraint walk of its
+        // own, so the job that reads it is what answers for it.
+        let s3_uri = stage(
+            &router,
+            &format!("documents/values-{index}.json"),
+            &payload,
+        )
+        .await;
+        let (status, answer) = submit(
+            &router,
+            &library,
+            "UPSERT",
+            &json!({ "s3Object": { "s3Uri": s3_uri } }),
+            &format!("object-{index}"),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?} out of an object: the object is read once the job exists, so the \
+             submission is accepted; got {status} with {answer:?}"
+        );
+        let job_arn = string_at(&answer, "jobArn", case);
+        let job = poll_job(&router, &library, &job_arn, case).await;
+        let (want_status, want_error) = if admitted {
+            (state::library_ingestion::INGESTION_JOB_COMPLETED, None)
+        } else {
+            (
+                state::library_ingestion::INGESTION_JOB_FAILED,
+                Some(state::ingested_payload::INVALID_SOURCE_ERROR_TYPE),
+            )
+        };
+        assert_eq!(
+            (
+                string_at(&job, "jobStatus", case),
+                job.get("errorType").and_then(Value::as_str)
+            ),
+            (want_status.to_string(), want_error),
+            "case {case:?} out of an object: the two spellings of one payload must agree about \
+             it, got {job:?}"
+        );
+
+        // And so does what each left behind: the entity the admitted payload describes is
+        // resolvable, the refused one ingested nothing through either member.
+        let listed = listed_entities(&router, &library, case).await;
+        let want: Vec<String> = if admitted {
+            vec!["person-1".to_string()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            listed, want,
+            "case {case:?}: expected the entities the payload describes under each spelling"
+        );
+    }
+}
+
 /// object beside it is a location the job never reads — it is no pre-condition of the
 /// submission, and nothing of it reaches the library.
 ///

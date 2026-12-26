@@ -227,6 +227,9 @@ fn remove_endpoint(store: &mut crate::state::ComAmazonawsEc2Amazonec2State, endp
     // The move the clock still owed this endpoint is owed no longer: the endpoint went with
     // it.
     store.vpc_endpoint_moves.remove(endpoint_id);
+    // And the private hosted zones its private DNS gave its VPC go with it: a zone the deleted
+    // endpoint held is no longer associated with the VPC at all.
+    store.forget_endpoint_private_hosted_zones(endpoint_id);
     // A route pointing at the endpoint is a route to nothing once the endpoint is gone; an
     // endpoint is reported as a route's `GatewayId`, whichever route table holds it.
     store.drop_routes_to_gateway(endpoint_id);

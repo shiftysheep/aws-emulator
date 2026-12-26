@@ -538,14 +538,32 @@ pub fn subnet_record(subnet: &ResolvedSubnet) -> Subnet {
     }
 }
 
-/// Why a `SubnetIds` list whose subnets do not all belong to one VPC is refused.
+/// Why a `SubnetIds` list whose subnets do not all belong to one VPC is refused,
+/// NAMING the two identifiers that disagree: `Input subnet <first> and <other>
+/// are not in common VPC.`
 ///
-/// `smithy_query(query="shape", shape="InvalidSubnet")` — "The requested subnet
-/// is not valid, or not all of the subnets are in the same VPC." The fault's own
-/// documented sentence is the fixed text of the refusal: a cluster subnet group
-/// has ONE `VpcId`, so there is nothing about the request left to say.
-pub const SUBNETS_NOT_IN_ONE_VPC: &str =
-    "The requested subnet is not valid, or not all of the subnets are in the same VPC.";
+/// A cluster subnet group has ONE `VpcId` ("The VPC ID of the cluster subnet
+/// group"), so a list spanning two VPCs is not a group at all and earns
+/// `InvalidSubnet` (`smithy_query(query="shape", shape="InvalidSubnet")`, client
+/// error, httpError 400). The fault's own documentation covers two disjunct
+/// causes at once ("The requested subnet is not valid, or not all of the subnets
+/// are in the same VPC"), which is a description of the fault and not the
+/// sentence this cause is worded with: Amazon Redshift states THIS cause with the
+/// fixed text `Input subnet `, ` and `, ` are not in common VPC.` and the two
+/// variable parts are the conflicting identifiers, so a caller that handed in a
+/// long list learns WHICH subnets to repair without re-deriving every subnet's
+/// VPC itself.
+///
+/// The pair is taken from the request's own `SubnetIds`, in the order it listed
+/// them: `first` is the subnet it named first — the VPC the group would be placed
+/// in — and `other` the first one belonging to another VPC.
+///
+/// ONE helper for every path that holds a `SubnetIds` list to one VPC (the create
+/// and the modify, which take the same list), so the two cannot word one refusal
+/// two ways.
+pub fn subnets_not_in_one_vpc_message(first: &str, other: &str) -> String {
+    format!("Input subnet {first} and {other} are not in common VPC.")
+}
 
 /// Why a `SubnetIds` list naming no subnet at all is refused, under the same
 /// fault: "You must provide a list of one or more subnets in your existing Amazon

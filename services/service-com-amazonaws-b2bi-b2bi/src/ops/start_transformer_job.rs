@@ -153,22 +153,30 @@ use super::test_parsing::{
     element_requirement_rules, read_x12, requirement_messages_for, ReadInterchange, MAX_SPLIT_FILES,
 };
 
-/// The X12 acknowledgment documents a job generates for the file it read, and the lifecycle
-/// events it publishes for what it did with that file.
+/// The X12 acknowledgment documents a job generates for the file it read, the lifecycle
+/// events it publishes for what it did with that file, and the ingestion that runs a job for
+/// each file a trading partner drops in a capability's input location.
 ///
-/// Both carry an explicit `#[path]` for the same reason every operation module does: this
+/// Each carries an explicit `#[path]` for the same reason every operation module does: this
 /// file is reached through a `#[path]` declaration of its own, so a bare `mod` item in it
 /// resolves against `ops/` rather than against this operation's own directory.
 #[path = "start_transformer_job/acknowledgements.rs"]
 mod acknowledgements;
 #[path = "start_transformer_job/events.rs"]
 mod events;
+#[path = "start_transformer_job/ingestion.rs"]
+pub(crate) mod ingestion;
 
 /// What a job announces, over the whole class of runs it can make: the table that drives
 /// this service beside EventBridge and Amazon SQS on one engine.
 #[cfg(test)]
 #[path = "start_transformer_job/job_events.rs"]
 mod job_events;
+
+/// What a file dropped in a capability's input location produces, end to end.
+#[cfg(test)]
+#[path = "start_transformer_job/ingested_drops.rs"]
+mod ingested_drops;
 
 /// The `fromFormat` / `toFormat` value naming EDI: `X12` is the only one the model
 /// declares (`FROM_FORMAT_VALUES` / `TO_FORMAT_VALUES`).
@@ -388,12 +396,12 @@ fn bucket_not_in_region(role: &str, bucket: &str, region: &str) -> String {
 /// in another one, and a bucket name that locates nothing at this caller's endpoint, both
 /// answer `false`: in neither case is the named bucket in the current Region.
 async fn location_is_in_region(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     location: &S3Location,
 ) -> bool {
     let bucket = location.bucket_name.as_deref().unwrap_or_default();
-    crate::state::bucket_region(ctx, region, bucket)
+    crate::state::bucket_region(callback, region, bucket)
         .await
         .is_some_and(|held_in| held_in == region)
 }
@@ -421,11 +429,11 @@ enum InputFile {
 /// would not or could not read it, which the job reports as its own `failed` outcome, the
 /// same as a transformation it cannot perform.
 async fn resolve_input_file(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     input_file: &S3Location,
 ) -> Result<InputFile, StartTransformerJobError> {
-    match crate::state::read_edi_object(ctx, region, input_file, "inputFile").await {
+    match crate::state::read_edi_object(callback, region, input_file, "inputFile").await {
         Ok(text) => Ok(InputFile::Text(text)),
         Err(crate::state::ObjectError::NotFound(message)) => Err(
             StartTransformerJobErrorModeled::ResourceNotFoundException(
@@ -558,27 +566,56 @@ struct JobFiles<'a> {
     output: &'a S3Location,
 }
 
+/// One file a run WROTE: where it is and how many bytes it holds, which is what an
+/// announcement of it reports ([`events::FileAttributes`]) and what
+/// `GetTransformerJob$outputFiles` reports the location of.
+struct WrittenFile {
+    location: S3Location,
+    bytes: usize,
+}
+
+impl WrittenFile {
+    /// This file as an announcement names it.
+    fn attributes(&self) -> events::FileAttributes {
+        events::FileAttributes::of(&self.location, self.bytes)
+    }
+}
+
+/// One acknowledgment a run GENERATED for the file it read: which document it is, the file it
+/// was written to, and whether it acknowledges an error in what it answers.
+struct GeneratedAcknowledgment {
+    /// The document it is ([`acknowledgements::FUNCTIONAL_ACKNOWLEDGMENT`],
+    /// [`acknowledgements::TECHNICAL_ACKNOWLEDGMENT`]).
+    document: &'static str,
+    file: WrittenFile,
+    error_detected: bool,
+}
+
 /// What a run reported: the output files it wrote, the acknowledgments it generated, and
 /// what the configured validation rules found — or why it could not run at all.
 #[derive(Default)]
 struct Outcome {
     status: &'static str,
-    output_files: Vec<S3Location>,
-    /// The acknowledgments the run generated, each as the document it is (`997`, `TA1`) and
-    /// the file it was written to.
-    acknowledgments: Vec<(&'static str, S3Location)>,
+    output_files: Vec<WrittenFile>,
+    /// The acknowledgments the run generated.
+    acknowledgments: Vec<GeneratedAcknowledgment>,
     /// What the transformer's configured validation rules reported about the input file.
     validation_messages: Vec<String>,
+    /// Whether the run SPLIT its input into one document per transaction set, which is what
+    /// makes each document it wrote one split of the file rather than the whole of it.
+    split: bool,
     message: Option<String>,
 }
 
 impl Outcome {
-    /// The run wrote `files`, with `validation_messages` reported about the input it read.
-    fn succeeded(files: Vec<S3Location>, validation_messages: Vec<String>) -> Self {
+    /// The run wrote `files`, with `validation_messages` reported about the input it read;
+    /// `split` says whether those files are the transaction sets of a split input.
+    fn succeeded(files: Vec<WrittenFile>, validation_messages: Vec<String>, split: bool) -> Self {
         Self {
             status: crate::state::TRANSFORMER_JOB_SUCCEEDED,
             output_files: files,
             validation_messages,
+            split,
             ..Self::default()
         }
     }
@@ -594,6 +631,14 @@ impl Outcome {
         }
     }
 
+    /// The locations the job record carries, as `GetTransformerJob` reports them.
+    fn output_locations(&self) -> Vec<S3Location> {
+        self.output_files
+            .iter()
+            .map(|written| written.location.clone())
+            .collect()
+    }
+
     /// Every announcement this outcome owes on the account's default event bus: one
     /// completion per document the run transformed, one per acknowledgment it generated —
     /// or, for a run that could not transform its input, the FAILURE and no completion at
@@ -601,32 +646,49 @@ impl Outcome {
     fn announcements(
         &self,
         job_id: &str,
-        transformer_id: &str,
-        input_file: &S3Location,
+        input_file: &events::FileAttributes,
+        x12: &events::X12Type,
     ) -> Vec<events::JobEvent> {
         if let Some(message) = &self.message {
-            return vec![events::JobEvent::failed(
-                job_id,
-                transformer_id,
-                input_file,
-                message,
-            )];
+            return vec![events::JobEvent::failed(job_id, input_file, message)];
         }
+        let total = self.output_files.len();
+        // A run answers the FILE with its acknowledgments, so every completion of that run
+        // reports the one generation it made.
+        let acknowledged = !self.acknowledgments.is_empty();
         let mut announced: Vec<events::JobEvent> = self
             .output_files
             .iter()
-            .map(|output| {
-                events::JobEvent::completed(
+            .enumerate()
+            .map(|(at, written)| {
+                let output = written.attributes();
+                events::JobEvent::completed(events::Completion {
                     job_id,
-                    transformer_id,
-                    input_file,
-                    output,
-                    &self.validation_messages,
-                )
+                    input: input_file,
+                    output: &output,
+                    validation_messages: &self.validation_messages,
+                    // The documents of a split run are the transaction sets of one file, so
+                    // each says which of them it holds; an unsplit run wrote the file whole.
+                    split: self.split.then_some(events::Split {
+                        number: at + 1,
+                        total,
+                        valid: self.validation_messages.is_empty(),
+                    }),
+                    x12,
+                    acknowledged,
+                })
             })
             .collect();
-        announced.extend(self.acknowledgments.iter().map(|(document, file)| {
-            events::JobEvent::acknowledged(job_id, transformer_id, input_file, document, file)
+        announced.extend(self.acknowledgments.iter().map(|acknowledgment| {
+            let output = acknowledgment.file.attributes();
+            events::JobEvent::acknowledged(
+                job_id,
+                input_file,
+                events::ack_x12_type(acknowledgment.document),
+                &output,
+                acknowledgment.error_detected,
+                x12,
+            )
         }));
         announced
     }
@@ -721,7 +783,7 @@ fn read_input(
 /// could outlive the request — and what it REPORTS is what `GetTransformerJob` answers for
 /// the job from then on.
 async fn run_job(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     transformer: &crate::state::Transformer,
     acknowledgment: Option<X12AcknowledgmentOptions>,
@@ -751,7 +813,7 @@ async fn run_job(
     let prefix = files.output.key.as_deref().unwrap_or_default();
 
     let documents = read.documents.len();
-    let mut written: Vec<S3Location> = Vec::with_capacity(documents);
+    let mut written: Vec<WrittenFile> = Vec::with_capacity(documents);
     // The instant this run writes at, taken ONCE: every document the run produced, and
     // every acknowledgment it answers the file with, carries the one instant the run was
     // performed at rather than the instant each individual write reached object storage.
@@ -807,18 +869,23 @@ async fn run_job(
         // it wrote; a job writing one per transaction set numbers them within that name.
         let part = (documents > 1).then(|| (at + 1).to_string());
         let key = under(prefix, &document_name(files.input, &stamp, part.as_deref()));
+        let bytes = body.len();
         if let Err(failure) =
-            crate::state::write_object(ctx, region, bucket, &key, OUTPUT_CONTENT_TYPE, body).await
+            crate::state::write_object(callback, region, bucket, &key, OUTPUT_CONTENT_TYPE, body)
+                .await
         {
             return Outcome::failed(format!("The output file could not be written: {failure}"));
         }
-        written.push(S3Location {
-            bucket_name: Some(bucket.to_string()),
-            key: Some(key),
+        written.push(WrittenFile {
+            location: S3Location {
+                bucket_name: Some(bucket.to_string()),
+                key: Some(key),
+            },
+            bytes,
         });
     }
 
-    let mut outcome = Outcome::succeeded(written, read.validation_messages);
+    let mut outcome = Outcome::succeeded(written, read.validation_messages, split);
     // Every file an inbound job transformed is acknowledged, which is what an EDI partner
     // waiting on the functional acknowledgment to confirm receipt reads; a partnership
     // trading under a capability that names this transformer can configure that away.
@@ -828,12 +895,16 @@ async fn run_job(
         read.delimiters,
     ) {
         let key = acknowledgment_key(prefix, &document_name(files.input, &stamp, None), document);
+        let bytes = content.len();
+        // Whether the generated document acknowledges an error in what it answers, read off
+        // the document itself before it is written.
+        let error_detected = acknowledgements::error_code_detected(&content, read.delimiters);
         // The documents this run transformed are already written and reported: an
         // acknowledgment that could not be written is left UNANNOUNCED rather than turned
         // into a failure of the whole run, so the record and the store cannot disagree about
         // files that really exist.
         if let Err(failure) = crate::state::write_object(
-            ctx,
+            callback,
             region,
             bucket,
             &key,
@@ -850,13 +921,17 @@ async fn run_job(
             );
             continue;
         }
-        outcome.acknowledgments.push((
+        outcome.acknowledgments.push(GeneratedAcknowledgment {
             document,
-            S3Location {
-                bucket_name: Some(bucket.to_string()),
-                key: Some(key),
+            file: WrittenFile {
+                location: S3Location {
+                    bucket_name: Some(bucket.to_string()),
+                    key: Some(key),
+                },
+                bytes,
             },
-        ));
+            error_detected,
+        });
     }
     outcome
 }
@@ -1134,7 +1209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (&input.input_file, LOCATION_ROLE_INPUT),
             (&input.output_location, LOCATION_ROLE_OUTPUT),
         ] {
-            if location_is_in_region(ctx, &region, location).await {
+            if location_is_in_region(ctx.callback(), &region, location).await {
                 continue;
             }
             // The claim is released by its `Drop` on the way out: no job exists under the
@@ -1152,7 +1227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before a job id exists. An object object storage does not hold is the modelled
         // `ResourceNotFoundException`, the claim is released by its `Drop` on the way out,
         // and nothing is written under the requested output prefix.
-        let input_file = resolve_input_file(ctx, &region, &input.input_file).await?;
+        let input_file = resolve_input_file(ctx.callback(), &region, &input.input_file).await?;
 
         // PHASE 5, under the lock: mint the job's id, now that the request itself is one
         // this service serves.
@@ -1168,23 +1243,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PHASE 6, with no lock held: the run. It performs the transformation the
         // transformer is configured for over the input file this call already read, and
         // writes the output file through the emulator's own S3 service.
-        let outcome = match input_file {
+        let (outcome, read_file) = match input_file {
             InputFile::Text(text) => {
-                run_job(
-                    ctx,
-                    &region,
-                    &transformer,
-                    acknowledgment,
-                    text,
-                    JobFiles {
-                        input: &input.input_file,
-                        output: &input.output_location,
-                    },
-                    &job_id,
+                // The file this run read, as its announcements name it: the bytes it really
+                // holds, counted off the very content the run transformed.
+                let read_file = events::FileAttributes::of(&input.input_file, text.len());
+                (
+                    run_job(
+                        ctx.callback(),
+                        &region,
+                        &transformer,
+                        acknowledgment,
+                        text,
+                        JobFiles {
+                            input: &input.input_file,
+                            output: &input.output_location,
+                        },
+                        &job_id,
+                    )
+                    .await,
+                    read_file,
                 )
-                .await
             }
-            InputFile::Unread(reason) => Outcome::failed(reason),
+            InputFile::Unread(reason) => (
+                Outcome::failed(reason),
+                events::FileAttributes::unmeasured(&input.input_file),
+            ),
         };
 
         // PHASE 7, under the lock again: persist what the run reported, and settle the
@@ -1198,7 +1282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 transformer_id: input.transformer_id,
                 request_digest: digest,
                 status: outcome.status.to_string(),
-                output_files: outcome.output_files.clone(),
+                output_files: outcome.output_locations(),
                 message: outcome.message.clone(),
             });
             if let Some(claim) = claim.as_mut() {
@@ -1211,13 +1295,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // acknowledgment it generated, or the failure. AFTER the job record is visible,
         // because a rule's target may read the job the announcement is about, and with
         // nothing held, because the publication reaches EventBridge's own handler in
-        // process.
+        // process. The one resource this run is about is the transformer that ran it: a job
+        // a caller started names no partnership.
         let announcements =
-            outcome.announcements(&job_id, &transformer.transformer_id, &input.input_file);
+            outcome.announcements(&job_id, &read_file, &events::X12Type::of(&transformer));
         events::publish(
-            ctx,
+            ctx.callback(),
             &region,
-            &transformer.transformer_arn,
+            ::std::slice::from_ref(&transformer.transformer_arn),
             &announcements,
         )
         .await;

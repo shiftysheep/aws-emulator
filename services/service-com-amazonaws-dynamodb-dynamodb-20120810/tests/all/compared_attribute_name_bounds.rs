@@ -308,7 +308,9 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
     // The export reads the same criteria languages a read does, so the same rules hold for the
     // names its filter carries — the bound on a name it only compares against, and both rules
     // on a map key inside a value it binds — and the SENTENCE it states them under is the
-    // opening this surface states its own request refusals with.
+    // opening this surface states its own request refusals with. The rows address the table the
+    // store HOLDS, because the SOURCE TABLE an export reads is resolved before its criteria are
+    // read at all (`tests/all/request_facts_before_resource_lookup.rs` spans that order).
     let refused = format!("Invalid Request: {}", too_large());
     for (case, name, expected) in [
         (
@@ -332,7 +334,7 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
             REGION,
             "ExportTableToPointInTime",
             json!({
-                "TableArn": state::table_arn(REGION, "ComparedNames.Absent"),
+                "TableArn": state::table_arn(REGION, TABLE),
                 "S3Bucket": "compared-names",
                 "ClientToken": format!("compared-{}", name.len()),
                 "FilterSpecification": export_filter(&name),
@@ -342,14 +344,11 @@ async fn the_export_surface_states_a_compared_name_refusal_under_its_own_opening
         let (code, stated) = match expected {
             Some(stated) => ("ValidationException".to_string(), stated),
             // A name inside the bound that names a member the value can hold is admitted, so
-            // what answers the request is the TABLE it addressed — which this account does not
-            // hold.
+            // what answers the request is the state of the TABLE it addressed — whose point in
+            // time recovery this suite never enabled.
             None => (
-                "TableNotFoundException".to_string(),
-                format!(
-                    "Table not found: {}",
-                    state::table_arn(REGION, "ComparedNames.Absent")
-                ),
+                "PointInTimeRecoveryUnavailableException".to_string(),
+                format!("Point in time recovery is not enabled for table '{TABLE}'"),
             ),
         };
         assert_eq!(

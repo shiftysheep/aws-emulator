@@ -27,7 +27,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
-    published_mapping_control_arns, ComAmazonawsControlcatalogControlcatalogState as Catalog,
+    mapping_only_control_arns, published_mapping_control_arns,
+    ComAmazonawsControlcatalogControlcatalogState as Catalog,
     PUBLISHED_FRAMEWORKS,
 };
 
@@ -168,17 +169,26 @@ async fn a_framework_mapping_names_a_published_framework_by_its_designator() {
     // cross-walk that stopped at one framework would report no coverage anywhere else.
     let mut names_seen: BTreeSet<String> = BTreeSet::new();
     let cross_walked = cross_walked_controls(&catalog);
-    for control in catalog.controls.values() {
-        let items = framework_items(&emulator, &control.arn).await;
+    // Every control ARN the catalog publishes a mapping set under: the controls whose
+    // record the catalog serves, and the ones it publishes a set for without this emulator
+    // holding that record (`state::mapping_only_control_arns`). A set is published per
+    // control ARN, so the rule under test holds over both.
+    let mapped: Vec<String> = catalog
+        .controls
+        .keys()
+        .cloned()
+        .chain(mapping_only_control_arns())
+        .collect();
+    for control_arn in &mapped {
+        let items = framework_items(&emulator, control_arn).await;
         let frameworks: BTreeSet<&str> = items
             .iter()
             .map(|(framework, _)| framework.as_str())
             .collect();
         assert!(
             !frameworks.is_empty(),
-            "case control {}: expected the control to satisfy published framework items, \
-             got none",
-            control.arn
+            "case control {control_arn}: expected the control to satisfy published framework \
+             items, got none"
         );
         // The breadth of a cross-walk is the objective's: a control answered from its
         // objective reports every framework that states the objective. A control the
@@ -188,47 +198,42 @@ async fn a_framework_mapping_names_a_published_framework_by_its_designator() {
         // (`a_control_reports_the_mapping_rows_the_catalog_publishes_for_it`), which pins
         // each such control's rows one by one.
         assert!(
-            frameworks.len() >= 4 || !cross_walked.contains(&control.arn),
-            "case control {}: expected items in at least four published frameworks, got \
-             {frameworks:?}",
-            control.arn
+            frameworks.len() >= 4 || !cross_walked.contains(control_arn),
+            "case control {control_arn}: expected items in at least four published \
+             frameworks, got {frameworks:?}"
         );
         for (framework, item) in &items {
             assert!(
                 PUBLISHED_FRAMEWORKS.contains(&framework.as_str()),
-                "case control {} framework {framework}: not a framework the catalog publishes \
-                 ({PUBLISHED_FRAMEWORKS:?})",
-                control.arn
+                "case control {control_arn} framework {framework}: not a framework the \
+                 catalog publishes ({PUBLISHED_FRAMEWORKS:?})"
             );
             // The designator is one token: an abbreviation and the version or revision
             // it is read at. A prose title (which carries spaces) is a different
             // surface's wording of the same framework and cannot be joined on.
             assert!(
                 !framework.contains(char::is_whitespace),
-                "case control {} framework {framework}: a designator carries no whitespace",
-                control.arn
+                "case control {control_arn} framework {framework}: a designator carries no \
+                 whitespace"
             );
             assert!(
                 framework
                     .chars()
                     .all(|character| character.is_ascii_alphanumeric()
                         || ['-', '.', '_', '+', ':'].contains(&character)),
-                "case control {} framework {framework}: a designator is alphanumeric with \
-                 separators",
-                control.arn
+                "case control {control_arn} framework {framework}: a designator is \
+                 alphanumeric with separators"
             );
             let (min, max) = FRAMEWORK_NAME_BOUNDS;
             assert!(
                 (min..=max).contains(&framework.chars().count()),
-                "case control {} framework {framework}: outside FrameworkName's modeled \
-                 length {min}..{max}",
-                control.arn
+                "case control {control_arn} framework {framework}: outside FrameworkName's \
+                 modeled length {min}..{max}"
             );
             assert!(
                 (min..=max).contains(&item.chars().count()),
-                "case control {} item {item}: outside FrameworkItem's modeled length \
-                 {min}..{max}",
-                control.arn
+                "case control {control_arn} item {item}: outside FrameworkItem's modeled \
+                 length {min}..{max}"
             );
             names_seen.insert(framework.clone());
         }
@@ -679,6 +684,15 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         edition: "v4.0",
         item_is_well_formed: dotted_number,
         item_form: "a requirement number such as 8.2.1",
+    },
+    // The same standard, version 4.0.1: the revision the standard issued of the 4.0
+    // edition, numbering its requirements the same way.
+    FrameworkForm {
+        designator: "PCI-DSS-v4.0.1",
+        abbreviation: "PCI-DSS",
+        edition: "v4.0.1",
+        item_is_well_formed: dotted_number,
+        item_form: "a requirement number such as 2.2.1",
     },
     // The same standard, version 3.2.1: that edition numbers the requirement the 4.0
     // edition renumbered (8.6 for 8.2.1), in the same dotted form.

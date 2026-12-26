@@ -253,8 +253,9 @@ fn enrol<Eng: Send + Sync + 'static>(
             certification_request_pem: &certification_request_pem,
             validity: ENROLLED_CERTIFICATE_VALIDITY,
             // The device enrolled through this connector, so the CA records this service's
-            // own principal as the one that asked for the certificate.
-            requested_by_service_principal: SERVICE_PRINCIPAL,
+            // own principal as the one that asked for the certificate: the account made no
+            // request for it.
+            requested_by_service_principal: Some(SERVICE_PRINCIPAL),
         },
         now,
     );

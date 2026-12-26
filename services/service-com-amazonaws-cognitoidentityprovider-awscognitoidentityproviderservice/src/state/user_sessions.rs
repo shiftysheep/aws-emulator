@@ -55,6 +55,22 @@ pub const MAX_SESSIONS_PER_PAGE: usize = 125;
 pub const SESSION_TRACKING_NOT_ENABLED_MESSAGE: &str =
     "Session Tracking is not enabled for this pool";
 
+/// The message a revocation naming a session the user holds none of is refused with.
+///
+/// A revocation names ONE session of one user ("Revokes a specific user session",
+/// `AdminRevokeUserSession` in this service's model), so an id that resolves to no
+/// active session of that user — one already revoked, one the clock ended, one nothing
+/// ever opened, or one belonging to ANOTHER user — reports the session that cannot be
+/// found and names neither the id nor the user.
+pub const SESSION_NOT_FOUND_MESSAGE: &str = "Session not found.";
+
+/// The message the self-service revocation refuses its OWN session with: "You can't
+/// revoke the session that the calling access token belongs to" (`RevokeUserSession` in
+/// this service's model), which is a different answer from a session that cannot be
+/// found. Fixed text in full, naming neither the caller nor the session.
+pub const CURRENT_SESSION_NOT_REVOCABLE_MESSAGE: &str =
+    "The current session cannot be revoked with RevokeUserSession.";
+
 /// One active session of a user, as the stored state leaves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSession {
@@ -211,7 +227,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             let session = token_sessions
                 .entry(record.origin.clone())
                 .or_insert_with(|| UserSession {
-                    session_id: session_id(TOKEN_SESSION_ID_PREFIX, &record.origin),
+                    session_id: token_session_id(&record.origin),
                     session_type: TOKEN_SESSION_TYPE.to_string(),
                     client_id: Some(record.client_id.clone()),
                     created_at: record.issued_at,
@@ -294,8 +310,83 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     #[must_use]
     pub fn session_id_of_token(&self, access_token: &str) -> Option<String> {
         self.token(access_token)
-            .map(|record| session_id(TOKEN_SESSION_ID_PREFIX, &record.origin))
+            .map(|record| token_session_id(&record.origin))
     }
+
+    /// End the ACTIVE session `session` of the user `sub` in the pool
+    /// `user_pool_id` as of `now`, answering whether one was ended.
+    ///
+    /// "Amazon Cognito revokes all refresh and access tokens that are associated
+    /// with the session and deletes the session record" (`AdminRevokeUserSession`
+    /// in this service's model), and "You can revoke either a token session or an
+    /// SSO session" (the same sentence), so the id decides what is ended: a TOKEN
+    /// session is the sign-in lineage the id names, whose every token — the
+    /// refresh credential included — is revoked, which is also what deletes the
+    /// session, since a lineage with no live token left is no session; an SSO
+    /// session is the browser session the id names, which is removed outright.
+    ///
+    /// Only the sessions of THIS user answer, each identified by the stored user's
+    /// immutable id, so an id naming another user's session ends nothing here and
+    /// is reported as a session that cannot be found
+    /// ([`SESSION_NOT_FOUND_MESSAGE`]) — as is one already revoked, one the clock
+    /// has ended and one nothing opened.
+    pub fn revoke_user_session(
+        &mut self,
+        user_pool_id: &str,
+        sub: &str,
+        session: &str,
+        now: SystemTime,
+    ) -> bool {
+        // The TOKEN sessions of this user, read exactly as the listing reads them,
+        // so a revocation can name every session a listing reported and no other.
+        let lineage = self
+            .token_sessions_by_lineage(user_pool_id, sub, now)
+            .into_iter()
+            .find(|(_origin, held)| held.session_id == session)
+            .map(|(origin, _held)| origin);
+        if let Some(origin) = lineage {
+            self.revoke_token_lineage(user_pool_id, &origin);
+            return true;
+        }
+
+        // Otherwise the browser session of a hosted sign-in, identified by the
+        // stored user its own name resolves to.
+        let hosted = {
+            let Some(pool) = self.pool(user_pool_id) else {
+                return false;
+            };
+            self.hosted_sessions
+                .iter()
+                .find(|(id, held)| {
+                    held.user_pool_id == user_pool_id
+                        && held.expires_at > now
+                        && session_id(SSO_SESSION_ID_PREFIX, id) == session
+                        && pool
+                            .user(&held.username)
+                            .is_some_and(|stored| stored.sub == sub)
+                })
+                .map(|(id, _held)| id.clone())
+        };
+        match hosted {
+            Some(id) => self.end_hosted_session(&id).is_some(),
+            None => false,
+        }
+    }
+}
+
+/// The id the TOKEN session of the sign-in lineage `origin` is named by
+/// ([`TokenRecord::origin`], the `origin_jti` every token of that sign-in
+/// carries).
+///
+/// One reading for every surface that names a token session: the id a listing
+/// reports it under, the id the tokens of the sign-in state as their `sid` claim
+/// and the id a revocation names it by are the same value, derived from the
+/// lineage the session IS — so a client that read the claim can name the session
+/// a listing shows it, and a refresh of the session, which joins that lineage,
+/// keeps the id.
+#[must_use]
+pub fn token_session_id(origin: &str) -> String {
+    session_id(TOKEN_SESSION_ID_PREFIX, origin)
 }
 
 /// The id the session stored under `key` is reported under: `prefix` followed by

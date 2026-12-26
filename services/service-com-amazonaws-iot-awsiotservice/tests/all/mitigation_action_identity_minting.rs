@@ -15,8 +15,9 @@
 //! and `MitigationActionId` is a plain string — no `@length` and no `@pattern`
 //! (`smithy_query(query="shape",shape="MitigationActionId")`) — so UNIQUENESS and STABILITY
 //! are what the member promises, and they are what is asserted here; the value itself is
-//! drawn per record and per run, in the canonical lowercase hyphenated version-4 UUID form
-//! this plane mints every identifier in.
+//! drawn per record and per run, in the hyphen-free lowercase hexadecimal token the Device
+//! Defender plane mints its identifiers in (its audit `taskId` among them), and not in the
+//! canonical hyphenated UUID the thing registry publishes a resource's id in.
 //!
 //! The tables span what the rule generalises over: the modelled `MitigationActionType`s (one
 //! row each, so the rule is read over every kind of change an action can define), the number
@@ -229,18 +230,18 @@ impl Reply {
     }
 }
 
-/// Whether `value` is a canonical lowercase hyphenated version-4 UUID: five groups of
-/// lowercase hexadecimal, 8-4-4-4-12, the form this control plane mints its identifiers in.
+/// How many characters a mitigation action's `actionId` carries: the width the Device
+/// Defender plane mints an identifier at, the same one its audit `taskId` carries.
+const IDENTIFIER_LENGTH: usize = 32;
+
+/// Whether `value` is the form this plane mints a mitigation action's identity in: a
+/// hyphen-free lowercase hexadecimal token of [`IDENTIFIER_LENGTH`] characters.
 ///
 /// Written out here rather than read off the implementation, so a change to how an id is
 /// minted cannot leave a case green.
 fn is_canonical_identifier(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    groups.len() == 5
-        && groups.iter().zip([8usize, 4, 4, 4, 12]).all(|(group, width)| {
-            group.chars().count() == width
-                && group.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-        })
+    value.chars().count() == IDENTIFIER_LENGTH
+        && value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
 /// RULE: the identity a create mints is reported, byte for byte, by every member of the
@@ -261,7 +262,7 @@ async fn every_member_of_the_family_reports_the_identity_the_create_minted() {
         let minted = emulator.created_id(case, &action_name, &created).await;
         assert!(
             is_canonical_identifier(&minted),
-            "case {case}: expected the canonical identifier form, got {minted:?}"
+            "case {case}: expected the Device Defender identifier form, got {minted:?}"
         );
         assert!(
             issued.insert(minted.clone()),
@@ -377,7 +378,7 @@ async fn no_two_records_are_ever_handed_the_same_identity() {
         let minted = emulator.created_id(&case, &action_name, &row.created).await;
         assert!(
             is_canonical_identifier(&minted),
-            "case {case}: expected the canonical identifier form, got {minted:?}"
+            "case {case}: expected the Device Defender identifier form, got {minted:?}"
         );
         assert!(
             issued.insert(minted.clone()),
@@ -428,7 +429,7 @@ async fn no_two_records_are_ever_handed_the_same_identity() {
             .await;
         assert!(
             is_canonical_identifier(&recreated),
-            "case {case}: expected the canonical identifier form, got {recreated:?}"
+            "case {case}: expected the Device Defender identifier form, got {recreated:?}"
         );
         assert!(
             issued.insert(recreated.clone()),

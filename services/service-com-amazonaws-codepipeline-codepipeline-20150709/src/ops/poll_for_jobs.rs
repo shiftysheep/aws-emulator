@@ -56,8 +56,10 @@
 //!
 //! `JobData$artifactCredentials` — the "temporary credentials for the S3 bucket used to
 //! store artifacts" the doc below mentions — is vended BY this dispatch, for a job whose
-//! action moves an artifact: the credentials are minted by the emulator's credential store,
-//! so the worker's own calls to the artifact store are accepted, they are recorded on the
+//! action moves an artifact: the credentials are a session SCOPED to the artifacts of that
+//! execution's worker jobs (`state::artifact_session`) and minted by the emulator's
+//! credential store, so the worker's own calls to those artifacts are accepted while a call
+//! it signs for any other object of the artifact store is refused; they are recorded on the
 //! job so `GetJobDetails` reports the same ones, and they are released again once the clock
 //! has ended them or their job is gone. The artifact LOCATIONS a worker needs
 //! are reported in full beside them.
@@ -345,14 +347,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // worker two different sessions. Two rules keep the credential store bounded: a
         // job's credentials are minted ONCE, so a re-dispatch of a job that still carries
         // them mints nothing; and the credentials the clock has already ended are released
-        // here first — a release owed at the same instant whether or not anybody polled.
+        // here first — a release owed at the same instant whether or not anybody polled —
+        // with the session they belong to
+        // (`state::artifact_session::forget`), so an id this emulator no longer honours
+        // resolves no principal either.
         for access_key_id in state.lock().due_artifact_credentials(now) {
-            let _ = ctx.credential_store().delete(&access_key_id);
+            crate::state::artifact_session::forget(
+                &*self.engine,
+                ctx.credential_store(),
+                &access_key_id,
+            );
         }
         let mut jobs = Vec::with_capacity(leased.len());
         for mut job in leased {
             if job.needs_artifact_credentials() {
                 job.artifact_credentials = crate::state::vend_artifact_credentials(
+                    &*self.engine,
                     &state,
                     ctx,
                     &job.pipeline_execution_id,

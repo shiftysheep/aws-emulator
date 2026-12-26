@@ -18,7 +18,7 @@
 //! on, and whether the template covering the cached name holds its tags immutable.
 
 use bytes::Bytes;
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::registry_v2_pull::given_credential;
@@ -140,7 +140,9 @@ async fn reading_a_cached_reference_again_reports_the_image_the_first_pull_cache
             read.body
         );
 
-        // And the reads cached nothing further: the repository holds the one image.
+        // And the reads cached nothing further: the repository holds what the one import
+        // stored — the artifact the tag addresses and, for a multi-platform release, the
+        // platform images its index lists — and no copy of it per read.
         let described = ok(
             &router,
             case,
@@ -154,10 +156,24 @@ async fn reading_a_cached_reference_again_reports_the_image_the_first_pull_cache
             .iter()
             .map(|detail| detail["imageDigest"].as_str().unwrap_or_default().to_string())
             .collect();
+        assert!(
+            held.contains(&cached),
+            "case {case:?}: the cached artifact must be one of the images held, got {held:?}"
+        );
+        let tagged: Vec<&Value> = described["imageDetails"]
+            .as_array()
+            .map(|details| {
+                details
+                    .iter()
+                    .filter(|detail| detail["imageTags"] == json!([tag]))
+                    .collect()
+            })
+            .unwrap_or_default();
         assert_eq!(
-            held,
-            vec![cached.clone()],
-            "case {case:?}: the repeated reads must have cached nothing further, got {held:?}"
+            tagged.len(),
+            1,
+            "case {case:?}: the repeated reads must leave the tag on the one artifact they \
+             cached, got {described}"
         );
     }
 }

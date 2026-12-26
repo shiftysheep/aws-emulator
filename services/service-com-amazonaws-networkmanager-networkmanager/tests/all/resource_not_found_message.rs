@@ -145,12 +145,31 @@ pub(crate) async fn assert_not_found_answer(
     resource_type: &str,
 ) -> Value {
     let (status, answer) = emulator.call(method, uri, body).await;
+    assert_not_found_body(case, status, &answer, resource_id, resource_type);
+    answer
+}
+
+/// The BODY half of the assertion above, over an answer a caller already has: the status, the
+/// modelled code, the CONSTANT message that kind carries and the identifying detail in
+/// `ResourceId` / `ResourceType`.
+///
+/// Shared with the suites that reach a refusal through their own slice's request helpers
+/// rather than through a method/uri pair
+/// (`crate::refusal_wording::single_association_refusals`), so one rule keeps one expected
+/// message and one expected identity however the call was made.
+pub(crate) fn assert_not_found_body(
+    case: &str,
+    status: u16,
+    answer: &Value,
+    resource_id: &str,
+    resource_type: &str,
+) {
     assert_eq!(
         status, 404,
         "case {case}: expected 404, got {status} with {answer}"
     );
     assert_eq!(
-        error_code(&answer),
+        error_code(answer),
         "ResourceNotFoundException",
         "case {case}: wrong error code in {answer}"
     );
@@ -170,7 +189,6 @@ pub(crate) async fn assert_not_found_answer(
         Some(resource_type),
         "case {case}: expected ResourceType {resource_type:?}, got {answer}"
     );
-    answer
 }
 
 #[tokio::test]
@@ -589,14 +607,11 @@ async fn network_scope_not_found_refusals_name_the_kind_and_the_id() {
             resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
             resource_type: NETWORK_SCOPE,
         },
-        NotFoundCase {
-            case: "DisassociateNetworkScopePrincipal from a scope that never existed",
-            method: "DELETE",
-            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}/principals/{SOME_ACCOUNT}"),
-            body: None,
-            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
-            resource_type: NETWORK_SCOPE,
-        },
+        // The removal of ONE principal is published on the one route this endpoint's front
+        // door can place on no action to authorize, so it is refused there whatever scope the
+        // path names — never answered about the resource. That refusal is tabled beside the
+        // rest of the network-scope surface, in
+        // `global_network_lifecycle::network_scopes`.
         // The id travels inside the ARN this route carries rather than in a label of its own:
         // the refusal still names the scope the way every refusal about one does.
         NotFoundCase {

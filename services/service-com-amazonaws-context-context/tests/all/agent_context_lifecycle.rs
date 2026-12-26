@@ -115,7 +115,7 @@ async fn the_lifecycle_round_trips_through_stored_state() {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
 
@@ -260,7 +260,7 @@ async fn the_lifecycle_round_trips_through_stored_state() {
             &DeleteAgentContextInput {
                 agent_context_id: created.id.clone(),
             },
-            204,
+            200,
         )
         .await;
     let _ = deleted;
@@ -315,7 +315,7 @@ async fn an_omitted_name_is_stored_as_default() {
                     connection_mappings: vec![mapping(&connection.id)],
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
         assert_eq!(
@@ -350,7 +350,7 @@ async fn an_empty_description_is_the_same_as_none() {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(

@@ -215,8 +215,9 @@ struct ListCase {
 }
 
 /// The rows. A created configuration stands behind the Network Load Balancers the create named
-/// and supports `ipv4` alone, and is offered from no Region other than the one hosting it, so a
-/// row needing more than that adds it in `setup` first.
+/// and supports `ipv4` alone, and is offered from the Region HOSTING it and no other, so a row
+/// needing more than that adds it in `setup` first. That host Region ([`REGION`]) heads every
+/// `SupportedRegion` row: a service is always offered from where it is hosted.
 fn list_cases() -> &'static [ListCase] {
     &[
         ListCase {
@@ -297,10 +298,10 @@ fn list_cases() -> &'static [ListCase] {
             member: Member::SupportedRegion,
             created_behind: &["alpha"],
             setup: &[],
-            held: &[],
+            held: &[REGION],
             add: &["us-east-1", "us-east-1", "eu-west-1"],
             remove: &[],
-            expected: &["us-east-1", "eu-west-1"],
+            expected: &[REGION, "us-east-1", "eu-west-1"],
         },
         ListCase {
             case: "a Region already offered added again beside a new one, and one not offered \
@@ -308,20 +309,20 @@ fn list_cases() -> &'static [ListCase] {
             member: Member::SupportedRegion,
             created_behind: &["alpha"],
             setup: &["us-east-1", "eu-west-1"],
-            held: &["us-east-1", "eu-west-1"],
+            held: &[REGION, "us-east-1", "eu-west-1"],
             add: &["eu-west-1", "eu-central-1"],
             remove: &["ap-southeast-1"],
-            expected: &["us-east-1", "eu-west-1", "eu-central-1"],
+            expected: &[REGION, "us-east-1", "eu-west-1", "eu-central-1"],
         },
         ListCase {
             case: "one of the Regions offered taken away",
             member: Member::SupportedRegion,
             created_behind: &["alpha"],
             setup: &["us-east-1", "eu-west-1"],
-            held: &["us-east-1", "eu-west-1"],
+            held: &[REGION, "us-east-1", "eu-west-1"],
             add: &[],
             remove: &["us-east-1"],
-            expected: &["eu-west-1"],
+            expected: &[REGION, "eu-west-1"],
         },
     ]
 }

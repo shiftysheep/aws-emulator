@@ -201,6 +201,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // An update STORES this job's encryption configuration exactly as the create stored
+        // it, so the same probe runs here: a job the update would leave sealed under a key
+        // its role cannot draw a data key from is refused rather than written
+        // (`crate::state::job_encryption`). Awaited with no store guard held.
+        match crate::state::job_encryption::encryption_probe_refusal(
+            ctx,
+            &region,
+            &input.role_arn,
+            input.encryption_mode.as_deref(),
+            input.encryption_key_arn.as_deref(),
+            crate::state::job_encryption::probed_location(
+                input.outputs.as_deref(),
+                input.data_catalog_outputs.as_deref(),
+                input.database_outputs.as_deref(),
+            ),
+        )
+        .await
+        {
+            Some(crate::state::job_encryption::KeyProbeRefusal::Unresolved(message)) => {
+                return Err(UpdateRecipeJobErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into());
+            }
+            Some(crate::state::job_encryption::KeyProbeRefusal::Unauthorized(message)) => {
+                return Err(UpdateRecipeJobErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            None => {}
+        }
+
         let definition = crate::state::RecipeJobDefinition {
             outputs: input.outputs.clone().unwrap_or_default(),
             data_catalog_outputs: input.data_catalog_outputs.clone().unwrap_or_default(),

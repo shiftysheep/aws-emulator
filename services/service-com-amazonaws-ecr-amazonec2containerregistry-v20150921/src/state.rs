@@ -267,22 +267,15 @@ pub const SCAN_COMPLETE_DESCRIPTION: &str = "The scan was completed successfully
 /// — the wording Amazon ECR reports beside [`SCAN_STATUS_IN_PROGRESS`].
 pub const SCAN_IN_PROGRESS_DESCRIPTION: &str = "The scan is in progress.";
 
-/// The `imageScanStatus.description` of a run whose image is not one basic scanning scans
-/// at all — the wording Amazon ECR reports for that outcome. The whole sentence is FIXED
-/// text with no part taken from the request or from state, and the `UnsupportedImageError: `
-/// prefix is the machine-readable part of it.
-///
-/// A run that DID read the image's filesystem and identified no operating system in it
-/// reports the other unsupported outcome
-/// ([`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`]): the description says WHY the image could
-/// not be examined, so the two are not one constant.
+/// The `imageScanStatus.description` of a run that could not identify the operating system
+/// of the image it was started on — the ONE sentence Amazon ECR words that outcome with,
+/// whatever the image's layers carried. The whole sentence is FIXED text with no part taken
+/// from the request or from state, and the `UnsupportedImageError: ` prefix is the
+/// machine-readable part of it: what follows the prefix names the class of failure (the
+/// operating system and the package manager a basic scan reports packages of), not one
+/// image's own shape, so a run that read no archive at all and one that read a filesystem
+/// naming no operating system report the same sentence.
 pub const UNSUPPORTED_IMAGE_SCAN_DESCRIPTION: &str =
-    "UnsupportedImageError: The image is not supported.";
-
-/// The `imageScanStatus.description` of a run that read the image's filesystem and
-/// identified no operating system in it — the wording Amazon ECR reports for that outcome,
-/// fixed text like [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`] and carrying the same prefix.
-pub const UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION: &str =
     "UnsupportedImageError: The operating system and/or package manager are not supported.";
 
 /// How often one image may be scanned: "A basic image scan can only be started once per
@@ -2185,6 +2178,30 @@ impl Repo {
             }
         }
         layers
+    }
+
+    /// The media type the blob `digest` is served under, as this repository states it.
+    ///
+    /// A layer is opaque content to a registry: what it IS, is stated by the DESCRIPTOR that
+    /// references it, so the type is resolved through the stored manifests that reference
+    /// this blob rather than guessed from its bytes — the same reading [`Self::layers`]
+    /// reports a layer's media type from, for one digest. A blob no stored manifest
+    /// references, and a descriptor that states no type (a V2 schema 1 `fsLayers` entry),
+    /// leave the blob with no type of its own.
+    pub fn layer_media_type(&self, digest: &str) -> Option<String> {
+        if let Some(stated) = self
+            .layer_blobs
+            .get(digest)
+            .and_then(|blob| blob.media_type.clone())
+        {
+            return Some(stated);
+        }
+        self.images.values().find_map(|image| {
+            manifest_blobs(&image.manifest)
+                .into_iter()
+                .find(|blob| blob.digest == digest)
+                .and_then(|blob| blob.media_type)
+        })
     }
 
     /// The digests `manifest` references that this repository does not hold, each once
@@ -4508,6 +4525,12 @@ pub use layer_upload_session::*;
 /// like every other part of this store.
 pub mod tag_origin;
 mod pull_through_cache_credentials;
+/// Which registry a pull through cache rule's `upstreamRegistryUrl` addresses, as against the
+/// cache registry the rule belongs to, in `state/pull_through_cache_upstream.rs`. Declared and
+/// re-exported here, so a handler reaches it as `crate::state::…` like every other part of
+/// this store.
+mod pull_through_cache_upstream;
+pub use pull_through_cache_upstream::*;
 /// What one stored image answers about itself — the inherent behaviour of [`ImageRecord`] — in
 /// `state/image_record.rs`. The type itself stays here beside the store it lives in.
 mod image_record;

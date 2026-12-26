@@ -28,8 +28,7 @@ use serde_json::Value;
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
     CONFIG_RULES_QUOTA, CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
     CONFORMANCE_PACK_STATE_CREATE_FAILED, CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS,
-    CONFORMANCE_PACK_STATE_UPDATE_COMPLETE, CONFORMANCE_PACK_STATE_UPDATE_FAILED,
-    CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS, GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
+    GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
 };
 
 use crate::config_setup_and_rule_loop::Emulator;
@@ -223,22 +222,24 @@ async fn a_settled_workflow_reports_the_instant_it_finished_whatever_it_settled_
 async fn a_re_requested_workflow_keeps_the_instant_the_one_before_it_finished() {
     // Rows differ along what the FIRST workflow settled to and what the second one does,
     // so the instant is carried across a re-request in both directions.
-    // The workflow a re-request starts is an UPDATE of the pack it names, which is the
-    // outcome its state reports ([`CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS`]).
+    // The workflow a re-request starts is the pack's own deployment run again, so the pack
+    // keeps reporting its creation states while it runs and once it settles
+    // ([`CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS`]); the instants are what say a further
+    // workflow ran.
     let redeployed: [(&str, String, &'static str, String, &'static str); 2] = [
         (
             "a performed deployment re-requested with a template Config cannot name",
             template(&["only-rule"]),
             CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
             template(&["r".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH + 1)]),
-            CONFORMANCE_PACK_STATE_UPDATE_FAILED,
+            CONFORMANCE_PACK_STATE_CREATE_FAILED,
         ),
         (
             "a failed deployment re-requested with a template it can perform",
             both_dimensions_template("both-dimensions-rule"),
             CONFORMANCE_PACK_STATE_CREATE_FAILED,
             template(&["second-rule"]),
-            CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
+            CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
         ),
     ];
 
@@ -270,7 +271,7 @@ async fn a_re_requested_workflow_keeps_the_instant_the_one_before_it_finished() 
             .await;
         let in_flight = status(case, &emulator, name).await;
         if in_flight["ConformancePackState"].as_str()
-            == Some(CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS)
+            == Some(CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS)
         {
             assert_eq!(
                 completed_at(&in_flight),

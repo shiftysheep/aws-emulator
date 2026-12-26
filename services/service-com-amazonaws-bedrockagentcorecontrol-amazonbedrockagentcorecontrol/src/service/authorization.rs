@@ -368,6 +368,55 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     })
 }
 
+/// Which of IAM's rules withholds `action` on `resource` from the ROLE `role_arn`, and `None`
+/// when nothing this emulator holds withholds it.
+///
+/// The decision for a call this service makes AS ONE OF ITS RESOURCES' ROLES rather than as
+/// the caller — a gateway forwarding an inference request to the provider it routes to — so
+/// the answer is the one the CALLED service would take for a session of that role: the role's
+/// own identity-based documents and the boundary that caps them, read through the same IAM
+/// accessors and decided by the same shared evaluation as every other refusal here
+/// ([`refusal`]), against the ARN the call addresses.
+///
+/// `None` where nothing can be SHOWN about the role: this emulator holds no IAM record of it,
+/// or it carries an attachment whose document this emulator does not hold. Refusing a call on
+/// a role this emulator knows nothing about would deny calls AWS permits — the same reading
+/// [`super::mcp::role_signed_call`] takes when it mints the session the call is made with.
+///
+/// Call it with no guard of this service's own store held: it reads the IAM store.
+#[must_use]
+pub fn role_withheld<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role_arn: &str,
+    action: &str,
+    resource: &str,
+) -> Option<String> {
+    let role_name = ::service_common::iam_role::role_name(role_arn)?;
+    let iam = iam_store::service_state(engine)?;
+    let mut caller = Caller::default();
+    {
+        let store = iam.lock();
+        // The role is addressed by the ARN the account holds it under, which carries its
+        // PATH where a role ARN a caller supplied may not.
+        let held = store
+            .roles
+            .get(&iam_store::name_key(role_name))
+            .map(|held| held.arn.clone())?;
+        caller.arn = held.clone();
+        caller.read_policies_of(&store, &held);
+    }
+    if caller.documents.is_empty() && caller.boundary.is_none() {
+        return None;
+    }
+    withheld(
+        &caller,
+        &iam::Request::new(action, resource, &[]),
+        action,
+        Scope::Resource,
+        true,
+    )
+}
+
 /// Which of IAM's rules withheld the grant for `request`, and `None` when IAM allows it — in
 /// IAM's own evaluation order (see [`refusal`]).
 ///

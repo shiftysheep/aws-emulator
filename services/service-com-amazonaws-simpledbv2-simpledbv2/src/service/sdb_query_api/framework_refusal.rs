@@ -159,9 +159,10 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for QueryApiRefusalDefi
     /// Left with the wrapped definition: a request addressed to this API is named an
     /// operation by [`crate::service::EmulatedService::override_operation`] — this API's own
     /// surface, which states an `Action` it does not publish as this API's own
-    /// `InvalidAction` ([`super::envelope::invalid_action`]) — so this renderer is reached
-    /// only by a request that is NOT this API's, and the generated rendering is that
-    /// request's own.
+    /// `InvalidAction` ([`super::envelope::invalid_action`]) and a request that names no
+    /// action at all as its own `MissingAction` ([`super::envelope::missing_action`]) — so
+    /// this renderer is reached only by a request that is NOT this API's, and the generated
+    /// rendering is that request's own.
     fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
         self.inner.routing_error_response(req)
     }

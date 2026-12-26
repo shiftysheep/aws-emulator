@@ -87,38 +87,15 @@ fn translated_text(body: &Value) -> String {
         .expect("a text document's translation is UTF-8 text")
 }
 
-/// The text this service answers a translation of `source_text` with.
+/// The text this service answers a translation of a text with: the words of
+/// that text in the target language, each written as the terms of the custom
+/// terminology the request named and then this service's own bilingual lexicon
+/// write it, with a word neither of them holds carried through as it was
+/// written and everything that is not a word left where it stood. Each row
+/// below states the answer it expects in full, so what the wire carries is
+/// checked against a written-out translation rather than against the
+/// translation path itself.
 ///
-/// No translation model runs in this emulator, so the answer says so and then
-/// states the facts of the request that was served — the size of the text and
-/// the resolved pair — and the terms of the custom terminology the request named
-/// that occur in that text, which are the one real translation the emulator
-/// holds. The request's own words are never answered back, which is what each
-/// row below checks the wire answer against.
-pub(crate) fn untranslated(
-    source_text: &str,
-    source: &str,
-    target: &str,
-    terminology: Option<&str>,
-    applied: &[(&str, &str)],
-) -> String {
-    let mut text = format!(
-        "No translation model runs in this emulator. The {} character(s) of {source} text \
-         this request carried were not translated into {target}.",
-        source_text.chars().count()
-    );
-    if let Some(name) = terminology.filter(|_| !applied.is_empty()) {
-        text.push_str(&format!(
-            " The custom terminology {name} translates {} term(s) of this text:",
-            applied.len()
-        ));
-        for (from, into) in applied {
-            text.push_str(&format!(" {from} -> {into};"));
-        }
-    }
-    text
-}
-
 /// The tags of a markup document, in the order they occur, which is the markup
 /// a translation has to leave exactly as it found it.
 pub(crate) fn tags(document: &str) -> Vec<String> {
@@ -206,28 +183,19 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
         applied: Value,
     }
 
-    let hello_world = untranslated("hello world", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
-    let goodbye = untranslated("goodbye", "en", "fr", Some(TERMS), &[("goodbye", "au revoir")]);
-    let hello = untranslated("hello", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
+    // `hello` and `goodbye` are the terms the imported terminology holds, so
+    // those words are written as it writes them; `world` is written as the
+    // service's own en -> fr lexicon writes it.
+    let hello_world = "bonjour monde".to_string();
+    let goodbye = "au revoir".to_string();
+    let hello = "bonjour".to_string();
     // An entity reference splits a text node in two, so each of the two halves
     // is answered on its own and the reference between them is written back as
     // it came.
-    let before_entity = untranslated("hello ", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
-    let after_entity = untranslated(
-        " goodbye",
-        "en",
-        "fr",
-        Some(TERMS),
-        &[("goodbye", "au revoir")],
-    );
-    let before_html_entity = untranslated("hello", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
-    let after_html_entity = untranslated(
-        "goodbye",
-        "en",
-        "fr",
-        Some(TERMS),
-        &[("goodbye", "au revoir")],
-    );
+    let before_entity = "bonjour ".to_string();
+    let after_entity = " au revoir".to_string();
+    let before_html_entity = "bonjour".to_string();
+    let after_html_entity = "au revoir".to_string();
 
     let rows = vec![
         Row {
@@ -244,7 +212,7 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
             case: "unformatted text carrying no stored term",
             content_type: CONTENT_TYPE_PLAIN,
             content: b"a sentence of plain text".to_vec(),
-            expected: untranslated("a sentence of plain text", "en", "fr", Some(TERMS), &[]),
+            expected: "un sentence de plain text".to_string(),
             applied: Value::Null,
         },
         Row {
@@ -479,7 +447,7 @@ async fn a_document_translation_has_english_on_one_side_of_its_pair() {
         },
         Row {
             case: "a regional variant into English",
-            source: "zh-TW",
+            source: "fr-CA",
             target: "en",
             status: 200,
         },
@@ -507,6 +475,16 @@ async fn a_document_translation_has_english_on_one_side_of_its_pair() {
             target: "xh",
             status: 400,
         },
+        Row {
+            // A pair Amazon Translate serves and this emulator holds no
+            // bilingual lexicon for: not a pair the SERVICE rejects, so it is
+            // answered as what it is — a translation nobody has written here —
+            // rather than with the document that was sent.
+            case: "a pair this emulator holds no lexicon for",
+            source: "en",
+            target: "ja",
+            status: 501,
+        },
     ];
 
     let router = router();
@@ -528,7 +506,24 @@ async fn a_document_translation_has_english_on_one_side_of_its_pair() {
             "case {:?}: expected HTTP {}, got {status} {body}",
             row.case, row.status
         );
-        if row.status != 200 {
+        if row.status == 501 {
+            assert_eq!(
+                error_code(&body),
+                "NotImplemented",
+                "case {:?}: got {body}",
+                row.case
+            );
+            assert_eq!(
+                message(&body),
+                format!(
+                    "this emulator holds no bilingual lexicon for {} into {}, so a \
+                     translation of that language pair is not implemented here",
+                    row.source, row.target
+                ),
+                "case {:?}: the refusal names the pair nothing is written for, got {body}",
+                row.case
+            );
+        } else if row.status != 200 {
             assert_eq!(
                 error_code(&body),
                 "UnsupportedLanguagePairException",
@@ -769,36 +764,52 @@ async fn the_source_language_of_a_document_is_detected_from_its_text() {
 }
 
 /// `AppliedSettings` reports the settings the translation really applied: a
-/// setting the answer differs by is reported, and brevity — which this
+/// formality, which decides which of the target language's two second persons
+/// the document is written with, and a profanity masking; brevity — which this
 /// operation does not support — is dropped, so the translation proceeds with it
 /// turned off rather than being refused and the document is the one an unset
 /// request gets.
 #[tokio::test]
 async fn brevity_is_not_applied_to_a_document_translation() {
-    let rows: [(&str, Value, Value); 5] = [
-        ("no settings", Value::Null, Value::Null),
+    // `you` is the word the register decides; `hello` and the rest are written
+    // the same way whatever the settings say.
+    const DOCUMENT: &[u8] = b"hello you";
+    /// The document an unset request, an informal one and a brief one all get.
+    const INFORMAL: &str = "bonjour tu";
+    /// The document a formal request gets.
+    const FORMAL: &str = "bonjour vous";
+
+    let rows: [(&str, Value, Value, &str); 5] = [
+        ("no settings", Value::Null, Value::Null, INFORMAL),
         (
             "formality",
             json!({"Formality": "FORMAL"}),
             json!({"Formality": "FORMAL"}),
+            FORMAL,
         ),
         (
             "profanity",
             json!({"Profanity": "MASK"}),
             json!({"Profanity": "MASK"}),
+            INFORMAL,
         ),
-        ("brevity alone", json!({"Brevity": "ON"}), Value::Null),
+        (
+            "brevity alone",
+            json!({"Brevity": "ON"}),
+            Value::Null,
+            INFORMAL,
+        ),
         (
             "brevity beside formality",
             json!({"Brevity": "ON", "Formality": "INFORMAL"}),
             json!({"Formality": "INFORMAL"}),
+            INFORMAL,
         ),
     ];
 
     let router = router();
-    let mut rendered: Vec<(&str, String)> = Vec::new();
-    for (case, settings, expected) in &rows {
-        let mut body = document_body(b"hello world", CONTENT_TYPE_PLAIN, "en", "fr", &[]);
+    for (case, settings, expected, document) in &rows {
+        let mut body = document_body(DOCUMENT, CONTENT_TYPE_PLAIN, "en", "fr", &[]);
         if !settings.is_null() {
             body["Settings"] = settings.clone();
         }
@@ -816,23 +827,10 @@ async fn brevity_is_not_applied_to_a_document_translation() {
             },
             "case {case:?}: AppliedSettings must report the settings applied, got {answered}"
         );
-        rendered.push((case, translated_text(&answered)));
-    }
-
-    // A setting the translation applies changes the document; brevity, which it
-    // does not apply, leaves the document the one an unset request gets.
-    let unset = rendered
-        .iter()
-        .find(|(case, _)| *case == "no settings")
-        .map(|(_, document)| document.clone())
-        .expect("the unset row ran");
-    for (case, document) in &rendered {
-        let same = *document == unset;
-        let expected_same = *case == "no settings" || *case == "brevity alone";
+        let translated = translated_text(&answered);
         assert_eq!(
-            same, expected_same,
-            "case {case:?}: expected the document to {} the unset one, got {document:?}",
-            if expected_same { "match" } else { "differ from" }
+            translated, *document,
+            "case {case:?}: expected {document:?}, got {translated:?}"
         );
     }
 }
@@ -1037,10 +1035,6 @@ async fn a_translation_that_grows_past_the_output_ceiling_is_refused() {
 /// translation.
 #[tokio::test]
 async fn html_text_is_translated_except_where_the_markup_protects_it() {
-    /// The sentence every answered text node of this service opens with, since
-    /// no translation model runs in the emulator.
-    const FLOOR: &str = "No translation model runs in this emulator.";
-
     struct Row {
         case: &'static str,
         document: &'static str,
@@ -1050,9 +1044,10 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
         /// Source text the answer must NOT carry, because that text node was
         /// answered rather than protected.
         answered: &'static [&'static str],
-        /// How many text nodes of the document are answered, each of which says
-        /// that no model translated it.
-        answered_nodes: usize,
+        /// The German the answered text nodes must carry, one entry per node
+        /// that was answered: a node the markup did not protect comes back as
+        /// its words in the target language.
+        rendered: &'static [&'static str],
     }
 
     let rows = [
@@ -1063,7 +1058,7 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
                        </p></body></html>",
             verbatim: &["the old bridge"],
             answered: &["The garden", "the river"],
-            answered_nodes: 2,
+            rendered: &["Der Garten ist schön ", " nahe der Fluss."],
         },
         Row {
             case: "the same span without the attribute",
@@ -1071,28 +1066,28 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
                        <span>the old bridge</span> near the river.</p></body></html>",
             verbatim: &[],
             answered: &["The garden", "the river", "the old bridge"],
-            answered_nodes: 3,
+            rendered: &["Der Garten ist schön ", "der alt Brücke", " nahe der Fluss."],
         },
         Row {
             case: "the attribute asking for the translation in so many words",
             document: "<html><body><p translate=\"yes\">the old bridge</p></body></html>",
             verbatim: &[],
             answered: &["the old bridge"],
-            answered_nodes: 1,
+            rendered: &["der alt Brücke"],
         },
         Row {
             case: "the attribute value in upper case",
             document: "<p><span translate=\"NO\">the old bridge</span> and the river</p>",
             verbatim: &["the old bridge"],
             answered: &["the river"],
-            answered_nodes: 1,
+            rendered: &[" und der Fluss"],
         },
         Row {
             case: "a protected element with the text nested below it",
             document: "<div translate=\"no\"><p>the old bridge</p><p>the river</p></div>",
             verbatim: &["the old bridge", "the river"],
             answered: &[],
-            answered_nodes: 0,
+            rendered: &[],
         },
         Row {
             case: "a nested element re-enabling the translation",
@@ -1100,14 +1095,14 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
                        <span translate=\"yes\">the river</span></div>",
             verbatim: &["the old bridge"],
             answered: &["the river"],
-            answered_nodes: 1,
+            rendered: &["der Fluss"],
         },
         Row {
             case: "text after a protected element closes",
             document: "<p><span translate=\"no\">the old bridge</span> near the river</p>",
             verbatim: &["the old bridge"],
             answered: &["the river"],
-            answered_nodes: 1,
+            rendered: &[" nahe der Fluss"],
         },
         Row {
             // The common shape of real HTML: the child that closes inside the
@@ -1119,7 +1114,7 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
                        and the market</div>",
             verbatim: &["the old bridge", "the river", "and the market"],
             answered: &[],
-            answered_nodes: 0,
+            rendered: &[],
         },
         Row {
             case: "a child of the same name re-enabling the translation",
@@ -1127,7 +1122,7 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
                        <div translate=\"yes\">the river</div> and the market</div>",
             verbatim: &["the old bridge", "and the market"],
             answered: &["the river"],
-            answered_nodes: 1,
+            rendered: &["der Fluss"],
         },
         Row {
             // A void element never closes, so the element it is written inside
@@ -1136,7 +1131,7 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
             document: "<div translate=\"no\">the old bridge<br>the river</div>",
             verbatim: &["the old bridge", "the river"],
             answered: &[],
-            answered_nodes: 0,
+            rendered: &[],
         },
     ];
 
@@ -1175,14 +1170,13 @@ async fn html_text_is_translated_except_where_the_markup_protects_it() {
                 row.case
             );
         }
-        assert_eq!(
-            translated.matches(FLOOR).count(),
-            row.answered_nodes,
-            "case {:?}: expected {} answered text node(s), each saying no model \
-             translated it, got {translated:?}",
-            row.case,
-            row.answered_nodes
-        );
+        for rendered in row.rendered {
+            assert!(
+                translated.contains(rendered),
+                "case {:?}: expected the answered text node {rendered:?}, got {translated:?}",
+                row.case
+            );
+        }
         assert_eq!(
             string_at(&answered, "/TargetLanguageCode"),
             "de",

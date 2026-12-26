@@ -297,7 +297,60 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: Some(1),
         max_length: Some(2048),
     },
+    // An `AWS::S3::Bucket`'s LIFECYCLE rules carry three members whose length bounds that type's
+    // schema states. `Id` is `LifecycleRule$ID`, "unique identifier for the rule", whose
+    // published bound is the `@length ..255` of Amazon S3's own `ID`
+    // (`smithy_query(query="shape", shape="LifecycleRule")` of the `s3` model) — so a rule
+    // identified by a longer value is one no handler of the type could be given. The two
+    // OBJECT-SIZE bounds are declared as TEXT by this type's schema — a whole number of bytes
+    // written out as digits — and it states the longest such value at 20 characters, the digits a
+    // 64-bit byte count needs; the spelling those digits have to be in is the one condition
+    // beside this ([`super::patterned_properties::PATTERNED_PROPERTIES`] carries it), and a value
+    // breaking both is refused with both errors.
+    BoundedProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            super::enum_properties::S3_LIFECYCLE_RULES,
+            "Id",
+        ],
+        min_length: None,
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            super::enum_properties::S3_LIFECYCLE_RULES,
+            S3_OBJECT_SIZE_GREATER_THAN,
+        ],
+        min_length: None,
+        max_length: Some(S3_OBJECT_SIZE_DIGITS),
+    },
+    BoundedProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            super::enum_properties::S3_LIFECYCLE_RULES,
+            S3_OBJECT_SIZE_LESS_THAN,
+        ],
+        min_length: None,
+        max_length: Some(S3_OBJECT_SIZE_DIGITS),
+    },
 ];
+
+/// The two members an `AWS::S3::Bucket`'s lifecycle rule narrows its objects by SIZE with, and
+/// the most characters its schema states for either of them.
+///
+/// The members are the flat spelling of the API's `ObjectSizeGreaterThan` and
+/// `ObjectSizeLessThan` ([`crate::state::provisioner::declared_lifecycle_configuration`]
+/// reconciles the two), and the schema declares each as text of at most 20 characters — the
+/// digits a 64-bit count of bytes is written in.
+pub const S3_OBJECT_SIZE_GREATER_THAN: &str = "ObjectSizeGreaterThan";
+/// See [`S3_OBJECT_SIZE_GREATER_THAN`].
+pub const S3_OBJECT_SIZE_LESS_THAN: &str = "ObjectSizeLessThan";
+/// See [`S3_OBJECT_SIZE_GREATER_THAN`].
+pub const S3_OBJECT_SIZE_DIGITS: usize = 20;
 
 /// The property an `AWS::IoTCoreDeviceAdvisor::SuiteDefinition` states its suite's whole
 /// configuration in, and the two members of it the rows above are about: the document naming

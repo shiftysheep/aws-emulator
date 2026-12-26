@@ -102,6 +102,9 @@ fn provision_cluster(emulator: &Emulator, writer_instance_class: Option<&str>) {
             slow_query_log_enabled: false,
             provisioned_at: SystemTime::now(),
             writer_instance_class: writer_instance_class.map(str::to_string),
+            // The statistics endpoints read the hardware the writer runs, never the
+            // cluster's IAM role associations.
+            associated_roles: Vec::new(),
         },
     );
 }

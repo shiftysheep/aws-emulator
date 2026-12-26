@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePremiumRepository
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeletePremiumRepository`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeletePremiumRepository::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes a PREMIUM repository from the public registry held in [`crate::state`] and
+//! reports the repository that was removed.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +161,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeletePremiumRepository` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeletePremiumRepositoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeletePremiumRepository"))
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
+        // Authorization comes first: an action the caller's identity-based policies do not
+        // allow is refused before this handler reads or writes anything, so a refused call
+        // leaves the registry exactly as it was.
+        if let Some(denied) = crate::state::authorization::denied_on_repository(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.repository_name,
+        ) {
+            return Err(denied);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeletePremiumRepositoryErrorModeled::ServerException(
+                ServerException {
+                    message: Some(
+                        "The ECR Public emulator could not reach its state store.".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        // The ADDRESS this registry publishes, read before the store is locked because
+        // opening the socket that answers there is an await (`crate::state::gallery_socket`).
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
+        let mut store = state.lock();
+        // `registryId` says which registry the premium repository is deleted from — "you can
+        // specify only your own account ID" — and the model constrains it by its 12-digit
+        // shape alone: a well-formed value naming a registry this service does not serve
+        // holds no repository of this name, so the answer is the repository-level miss below
+        // rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            let message =
+                store.repository_not_found_in(&input.repository_name, requested_registry);
+            return Err(repository_not_found(message));
+        }
+        // A public registry holds a free and a premium repository under one name, so the name
+        // is only half of which repository a request addressed: this operation deletes a
+        // PREMIUM repository, so a name this registry holds only in the free tier answers
+        // nothing here, exactly as a name it never held
+        // (`ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in`).
+        let Some(repository) = store.repository_in(
+            &input.repository_name,
+            crate::state::PREMIUM_REPOSITORY_TYPE,
+        ) else {
+            let message = store.repository_not_found_message(&input.repository_name);
+            return Err(repository_not_found(message));
+        };
+
+        // "The repository must be empty before you can delete it", and this operation takes
+        // no `force` member to say otherwise: a premium repository that still holds images is
+        // never deleted, so the images stay where they are and the caller is told to remove
+        // them first.
+        if !repository.images.is_empty() {
+            return Err(
+                DeletePremiumRepositoryErrorModeled::RepositoryNotEmptyException(
+                    RepositoryNotEmptyException {
+                        message: Some(
+                            store.repository_not_empty_message(&input.repository_name),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The echoed repository carries the same URI a `docker pull` of it is made against:
+        // the registry URI this registry publishes, followed by the name. It is projected
+        // from the record this call is about BEFORE that record is taken out of the
+        // registry, so the answer states the repository that was really removed.
+        let registry_uri = store.registry_uri(&gallery_authority);
+        let deleted = repository.as_premium_repository_deleted(&registry_uri);
+        let registry_id = store.registry_id.clone();
+        store.remove_repository_in(
+            &input.repository_name,
+            crate::state::PREMIUM_REPOSITORY_TYPE,
+        );
+        drop(store);
+
+        // A destructive call leaves a local record of who made it and what it removed, in the
+        // same shape the other state-changing operations of this service record one. The
+        // caller is named by the access key id its request was signed with, which is not a
+        // secret; nothing of the removed repository's own content is recorded.
+        ::tracing::info!(
+            target: "emulator::audit",
+            audit = true,
+            operation = "DeletePremiumRepository",
+            outcome = "deleted",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            registry_id = %registry_id,
+            repository_name = %input.repository_name,
+            "premium repository deleted"
+        );
+
+        Ok(DeletePremiumRepositoryOutput {
+            premium_repository: Some(deleted),
+        })
     }
+}
+
+/// Refuse a repository name this registry holds no PREMIUM repository under, with the
+/// message every operation of this service states for a repository-level miss.
+fn repository_not_found(message: String) -> DeletePremiumRepositoryError {
+    DeletePremiumRepositoryErrorModeled::RepositoryNotFoundException(RepositoryNotFoundException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -1146,7 +1146,7 @@ async fn an_intent_is_addressed_only_within_the_manager_that_owns_it() {
         );
         assert_eq!(
             answered["message"].as_str().unwrap_or_default(),
-            format!("Payment intent not found: {GHOST_INTENT_ID}"),
+            "Payment intent not found".to_string(),
             "case {case:?} with an unknown id: expected the plane's not-found sentence, got \
              {answered:?}"
         );

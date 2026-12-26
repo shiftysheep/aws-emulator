@@ -306,9 +306,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association as of now and writes nothing, which keeps a retried call from
         // restarting the settle span of an association that is already AVAILABLE. "You
         // cannot associate a customer gateway with more than one device and link." (same
-        // doc), so the same gateway asked for under a DIFFERENT device or link is the
-        // conflict this operation models — "Updating or deleting the resource can cause an
-        // inconsistent state" — rather than a silent rewrite of the stored association.
+        // doc), so the same gateway asked for under a DIFFERENT device or link is refused
+        // rather than silently rewritten — and refused as the request being invalid against
+        // stored state ([`crate::state::already_associated`]), which is what a caller has to
+        // disassociate the gateway to clear, and not as the concurrent-state conflict a
+        // retry could clear.
         let key = crate::state::customer_gateway_association_key(
             &input.global_network_id,
             &input.customer_gateway_arn,
@@ -319,20 +321,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     customer_gateway_association: Some(existing.to_shape(now)),
                 });
             }
-            return Err(AssociateCustomerGatewayErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "customer gateway {} is already associated with device {}{}",
-                        existing.customer_gateway_arn,
-                        existing.device_id,
-                        existing
-                            .link_id
-                            .as_deref()
-                            .map_or_else(String::new, |link| format!(" and link {link}"))
-                    ),
-                    resource_id: key,
-                    resource_type: crate::state::CUSTOMER_GATEWAY_ASSOCIATION_KIND.to_string(),
-                },
+            return Err(AssociateCustomerGatewayErrorModeled::ValidationException(
+                crate::state::already_associated(
+                    crate::state::CUSTOMER_GATEWAY_SUBJECT,
+                    &input.customer_gateway_arn,
+                ),
             )
             .into());
         }

@@ -164,32 +164,11 @@ async fn seed_domain_name(emulator: &MultiServiceRouter, domain: &str) {
     );
 }
 
-/// Create one HTTP api carrying [`STAGE`], and answer its `ApiId`.
+/// Create one REST api of API Gateway's other control plane carrying [`STAGE`], and answer its
+/// `RestApiId` — the api a rule's `invokeApi` action may name, since a matched request is routed
+/// to a REST api alone.
 async fn seed_api(emulator: &MultiServiceRouter, name: &str) -> String {
-    let (status, body) = call(
-        emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": name, "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding api {name:?}: expected 201 from CreateApi, got {status} {body}"
-    );
-    let api_id = as_str(&body, "apiId");
-    let (status, stage) = call(
-        emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/stages"),
-        Some(json!({ "stageName": STAGE })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "seeding stage {STAGE:?} of api {name:?}: expected 201, got {status} {stage}"
-    );
-    api_id
+    crate::api_lifecycle::routing_rule_target_api(emulator, name, &[STAGE]).await
 }
 
 /// A fresh emulator holding [`DOMAIN`], [`OTHER_DOMAIN`] and one api with [`STAGE`].
@@ -203,7 +182,7 @@ async fn seeded() -> (MultiServiceRouter, String) {
 /// ([`minted_domain_name_id`]).
 async fn seeded_with_engine() -> (MultiServiceRouter, String, ::std::sync::Arc<engine::InMemoryEngine>)
 {
-    let (emulator, engine) = crate::api_lifecycle::emulator_with_engine();
+    let (emulator, engine) = crate::api_lifecycle::emulator_with_rest_apis_and_engine();
     seed_domain_name(&emulator, DOMAIN).await;
     seed_domain_name(&emulator, OTHER_DOMAIN).await;
     let api_id = seed_api(&emulator, "deleted-rules-api").await;

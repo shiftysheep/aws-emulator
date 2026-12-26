@@ -249,10 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // WAF's published quota is 10,000 addresses per IP set; past it the real
-        // service answers WAFLimitsExceededException rather than storing the set.
+        // service answers WAFLimitsExceededException rather than storing the set, and
+        // the refusal NAMES that quota — the same refusal the create path raises for the
+        // same quota (`crate::state::NUM_IP_ADDRESS_IN_IPSET_QUOTA`).
         if input.addresses.len() > crate::state::MAX_IP_SET_ADDRESSES {
             return Err(UpdateIPSetErrorModeled::WAFLimitsExceededException(
-                crate::state::limits_exceeded_exception(),
+                crate::state::named_limit_exceeded_exception(
+                    crate::state::NUM_IP_ADDRESS_IN_IPSET_QUOTA,
+                ),
             )
             .into());
         }

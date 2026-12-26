@@ -316,10 +316,15 @@ pub fn translate(
     // declares is a constraint the engine itself has none of
     // ([`super::character_width`]).
     let constrained = super::character_width::enforced(statement, columns);
+    // And a CHARACTER column a statement creates carries the collating sequence
+    // the warehouse compares such values under, which the engine also has none
+    // of: trailing blanks are insignificant in a comparison of them
+    // ([`super::character_comparison`]).
+    let collated = super::character_comparison::collated(statement);
     // A statement is re-rendered only when a rewrite CHANGED it: the parser's
     // own rendering is not the caller's text, so a statement nothing applied to
     // is run exactly as it was submitted.
-    let text = if rewriter.changed || planned || constrained {
+    let text = if rewriter.changed || planned || constrained || collated {
         statement.to_string()
     } else {
         sql.to_string()

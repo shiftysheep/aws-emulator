@@ -58,7 +58,9 @@ pub(crate) fn queue_arn(name: &str) -> String {
 /// `DelaySeconds` "Default: 0", `MaximumMessageSize` "Default: 1,048,576 bytes (1 MiB)",
 /// `MessageRetentionPeriod` "Default: 345,600 (4 days)", `ReceiveMessageWaitTimeSeconds`
 /// "Default: 0", `VisibilityTimeout` "Default: 30" — plus `SqsManagedSseEnabled`, which a
-/// queue nothing put on a KMS key is on.
+/// queue nothing put on a KMS key is on. A FIFO queue carries the two FIFO-ONLY attributes
+/// as well, which apply to no other kind of queue: `DeduplicationScope` "queue" and
+/// `FifoThroughputLimit` "perQueue", the pair that says whether high-throughput mode is on.
 fn expected_model(name: &str, overrides: &[(&str, Value)]) -> Value {
     let mut model = json!({
         "QueueName": name,
@@ -71,6 +73,15 @@ fn expected_model(name: &str, overrides: &[(&str, Value)]) -> Value {
         "VisibilityTimeout": 30,
         "SqsManagedSseEnabled": true,
     });
+    // Applied before the overrides, so a row that names either half of the FIFO pair still
+    // reports the value it asked for.
+    if overrides
+        .iter()
+        .any(|(property, value)| *property == "FifoQueue" && value == &json!(true))
+    {
+        model["DeduplicationScope"] = json!("queue");
+        model["FifoThroughputLimit"] = json!("perQueue");
+    }
     for (property, value) in overrides {
         model[*property] = value.clone();
     }

@@ -11,6 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
+// `CatalogId` stays ON the centralized constraint walk here, for the reason the description of
+// one of these entities carries it there (`describe_entity_types.rs`): a value past the modelled
+// `@length` of the type that member targets (`CatalogIdString`, max 255 CHARACTERS) is the
+// boundary's own constraint refusal, and the catalog's own size sentence answers an id the
+// boundary admits whose QUALIFIED form is past the size the catalog reads
+// (`crate::state::account_catalog_id_refusal`, which this handler takes before the id is
+// resolved).
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ListEntitiesRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ListEntitiesInput {

@@ -245,8 +245,13 @@ impl Chain {
         .await
     }
 
-    /// The same, waiting a further `owed` for a definition whose own `Wait` or
-    /// `Retry` intervals push the outcome's due instant out by that much.
+    /// The same, where the definition's own `Wait` or `Retry` intervals push the
+    /// outcome's due instant out: `owed` is the span those intervals add, and the
+    /// execution is then LOOKED AT AGAIN until it has left `RUNNING` — the interval
+    /// before a retried state's next attempt is a span the clock carries the execution
+    /// through ([`crate::state::PlannedWait`]), so when the outcome lands is the host's
+    /// business and not this suite's. The deadline is generous: all it bounds is a run
+    /// that never settles at all.
     async fn run_after(
         &self,
         name: &str,
@@ -276,11 +281,30 @@ impl Chain {
             )
             .await;
         let execution = string(&started, "executionArn");
-        std::thread::sleep(PAST_THE_EXECUTION_DELAY.saturating_add(owed));
-        self.sfn("DescribeExecution", &json!({ "executionArn": execution }))
-            .await
+        let deadline = PAST_THE_EXECUTION_DELAY
+            .saturating_add(owed)
+            .saturating_add(SETTLE_PATIENCE);
+        let began = std::time::Instant::now();
+        loop {
+            let described = self
+                .sfn("DescribeExecution", &json!({ "executionArn": execution }))
+                .await;
+            if described.get("status").and_then(Value::as_str) != Some("RUNNING")
+                || began.elapsed() >= deadline
+            {
+                return described;
+            }
+            ::tokio::time::sleep(SETTLE_LOOK).await;
+        }
     }
 }
+
+/// How much longer than the spans a row's own definition declares a run is given to
+/// settle, and how often it is looked at while it has not. The deadline bounds a run
+/// that never settles; nothing here counts on either figure.
+const SETTLE_PATIENCE: Duration = Duration::from_secs(60);
+/// See [`SETTLE_PATIENCE`].
+const SETTLE_LOOK: Duration = Duration::from_millis(50);
 
 /// A `Task` state whose only member beyond the integration is where it goes next.
 fn task(resource: &str, parameters: Value) -> Value {
@@ -726,15 +750,17 @@ async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
     }
 }
 
-/// A `Task` state carrying a member whose semantics this emulator does not
-/// interpret is not run either — the rule the walk applies at every state — so a member
-/// that decides what the state does is reported rather than quietly ignored.
+/// A `Task` state carrying a member of the OTHER query language is refused where the
+/// definition is SUBMITTED, so no execution of it ever runs: a state written in JSONPath
+/// reads and writes its data through the `*Path` family and the payload templates, and a
+/// JSONata data-flow member written on one is a field the language does not declare
+/// there.
 ///
-/// The rows are members of the OTHER query language: a state written in JSONPath reads and
-/// writes its data through the `*Path` family and the payload templates, so a JSONata
-/// data-flow member written on one names a behaviour this emulator does not give it.
+/// The rows are the JSONata data-flow members, each written on a `Task` state of a
+/// definition that declares no query language — so its states are written in the one the
+/// Amazon States Language defaults to.
 #[tokio::test]
-async fn a_task_member_this_emulator_does_not_interpret_is_not_ignored() {
+async fn a_task_member_of_the_other_query_language_is_refused_at_create() {
     let chain = Chain::new();
     chain.create_table("members").await;
     let parameters = json!({ "TableName": "members", "Item": { "pk": { "S": "m-1" } } });
@@ -749,18 +775,26 @@ async fn a_task_member_this_emulator_does_not_interpret_is_not_ignored() {
     for (index, (member, value)) in cases.iter().enumerate() {
         let mut definition = task("arn:aws:states:::dynamodb:putItem", parameters.clone());
         definition["States"]["Work"][*member] = value.clone();
-        let described = chain
-            .run(&format!("member-{index}"), &definition, &json!({}))
+        let (status, code) = chain
+            .sfn_err(
+                "CreateStateMachine",
+                &json!({
+                    "name": format!("member-{index}"),
+                    "definition": definition.to_string(),
+                    "roleArn": ROLE_ARN
+                }),
+            )
             .await;
         assert_eq!(
-            described.get("error").and_then(Value::as_str),
-            Some("States.Runtime"),
-            "case {member:?}: expected States.Runtime, got {described:?}"
+            (status, code.as_str()),
+            (400, "InvalidDefinition"),
+            "case {member:?}: a JSONata member on a JSONPath state is refused, got \
+             {status} {code:?}"
         );
         assert_eq!(
             chain.item("members", "m-1").await,
             None,
-            "case {member:?}: a state that was not run must have written nothing"
+            "case {member:?}: a definition no create accepted must have written nothing"
         );
     }
 }

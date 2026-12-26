@@ -830,6 +830,23 @@ impl Provisioner {
             Self::MqBroker => {
                 Box::pin(mq_broker_readiness(ctx, region, physical_resource_id)).await
             }
+            // A custom vocabulary and a medical custom vocabulary are PENDING when their
+            // create answers — "the processing state of your custom vocabulary. If the state
+            // is READY, you can use the custom vocabulary in a `StartTranscriptionJob`
+            // request" — so the resource's creation is finished once Amazon Transcribe reports
+            // the build READY ([`super::transcribe_resources`]). Its vocabulary FILTER and its
+            // Call Analytics CATEGORY report no state at all and are ready as their create
+            // answers, which that arm answers without asking anything. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::TranscribeResource(kind) => {
+                Box::pin(transcribe_resource_readiness(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -1271,6 +1288,22 @@ impl Provisioner {
                 Box::pin(instance_connect_endpoint_ready_attributes(
                     ctx,
                     region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // The `VocabularyState` a custom vocabulary publishes is Amazon Transcribe's own
+            // report of a build that has finished, which the create — answering the vocabulary
+            // PENDING — could not carry, so it is read off that service once it reports the
+            // build READY ([`super::transcribe_resources::transcribe_ready_attributes`]). Its
+            // ARN is built from the declared name rather than reported, so it is not read
+            // again. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::TranscribeResource(kind) => {
+                Box::pin(transcribe_ready_attributes(
+                    ctx,
+                    region,
+                    kind,
                     physical_resource_id,
                 ))
                 .await

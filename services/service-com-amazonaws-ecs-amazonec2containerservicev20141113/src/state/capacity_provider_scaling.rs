@@ -127,6 +127,48 @@ pub fn managed_scaling_target_capacity_violation(
     .then_some(MANAGED_SCALING_TARGET_CAPACITY_MESSAGE)
 }
 
+/// The shortest warm-up `ManagedScaling$instanceWarmupPeriod` may ask for, from the sentence
+/// Amazon ECS states the bound of that member in
+/// ([`MANAGED_SCALING_INSTANCE_WARMUP_PERIOD_MESSAGE`]): "an integer greater than or equal to
+/// 0", a period that begins the instant the instance launches.
+pub const MANAGED_SCALING_MIN_INSTANCE_WARMUP_PERIOD: i32 = 0;
+
+/// The longest one, from the same sentence: "less than or equal to 9999". The model's own
+/// `@range` on `ManagedScalingInstanceWarmupPeriod` stops one higher (0..10000), so the
+/// largest period Amazon ECS ACCEPTS is stated here, where the sentence that publishes it is.
+pub const MANAGED_SCALING_MAX_INSTANCE_WARMUP_PERIOD: i32 = 9999;
+
+/// `ClientException$message` for an `instanceWarmupPeriod` outside those bounds: one fixed
+/// sentence that states the bounds and carries neither the value the request sent nor the
+/// member's own name, worded as the sibling `targetCapacity` refusal above is
+/// ([`MANAGED_SCALING_TARGET_CAPACITY_MESSAGE`]).
+pub const MANAGED_SCALING_INSTANCE_WARMUP_PERIOD_MESSAGE: &str =
+    "The managed scaling instance warmup period value is invalid. Specify an integer greater \
+     than or equal to 0 and less than or equal to 9999 and try again.";
+
+/// The refusal a `managedScaling` block earns when the warm-up it asks for is outside the
+/// period its member takes, or `None` when it is inside it (and for a request that names no
+/// block, or no period).
+///
+/// `instanceWarmupPeriod` is "the period of time, in seconds, after a newly launched Amazon
+/// EC2 instance can contribute to CloudWatch metrics for Auto Scaling group", bounded at
+/// [`MANAGED_SCALING_MIN_INSTANCE_WARMUP_PERIOD`]..=[`MANAGED_SCALING_MAX_INSTANCE_WARMUP_PERIOD`]
+/// by the sentence Amazon ECS refuses a value outside it with. Judged HERE, by the operations
+/// that take such a block, and in the same class as the other two managed-scaling numbers —
+/// `ClientException`, the class a request whose VALUES this API will not take earns — rather
+/// than at the framework's boundary walk, which answers this service's
+/// `InvalidParameterException` for a modelled bound and whose bound is a second higher anyway
+/// (see the member's own `skip_validation` in `src/ops/types/`).
+pub fn managed_scaling_instance_warmup_period_violation(
+    requested: Option<&ManagedScaling>,
+) -> Option<&'static str> {
+    let requested = requested?.instance_warmup_period?;
+    (!(MANAGED_SCALING_MIN_INSTANCE_WARMUP_PERIOD
+        ..=MANAGED_SCALING_MAX_INSTANCE_WARMUP_PERIOD)
+        .contains(&requested))
+    .then_some(MANAGED_SCALING_INSTANCE_WARMUP_PERIOD_MESSAGE)
+}
+
 /// The refusal a `managedScaling` block earns when its two scaling step sizes do not bound
 /// each other, or `None` when they do.
 ///
@@ -181,5 +223,68 @@ pub fn stored_auto_scaling_group_provider(
             .managed_draining
             .clone()
             .or_else(|| Some(MANAGED_DRAINING_ENABLED.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `managedScaling` block asking for `period` seconds of warm-up.
+    fn warming_up(period: Option<i32>) -> ManagedScaling {
+        ManagedScaling {
+            instance_warmup_period: period,
+            ..ManagedScaling::default()
+        }
+    }
+
+    /// RULE: a managed-scaling warm-up is accepted over the whole period its member takes and
+    /// refused outside it — each published bound, and one step past each.
+    #[test]
+    fn a_warmup_period_outside_the_published_bounds_is_refused() {
+        // (case, the period the block asks for, refused)
+        let rows: &[(&str, Option<i32>, bool)] = &[
+            ("no block member at all", None, false),
+            (
+                "the smallest period the member publishes",
+                Some(MANAGED_SCALING_MIN_INSTANCE_WARMUP_PERIOD),
+                false,
+            ),
+            (
+                "one second under it",
+                Some(MANAGED_SCALING_MIN_INSTANCE_WARMUP_PERIOD - 1),
+                true,
+            ),
+            (
+                "the default the member documents",
+                Some(MANAGED_SCALING_DEFAULT_INSTANCE_WARMUP_PERIOD),
+                false,
+            ),
+            (
+                "the largest period the member publishes",
+                Some(MANAGED_SCALING_MAX_INSTANCE_WARMUP_PERIOD),
+                false,
+            ),
+            (
+                "one second past it",
+                Some(MANAGED_SCALING_MAX_INSTANCE_WARMUP_PERIOD + 1),
+                true,
+            ),
+            ("far past it", Some(100_000), true),
+        ];
+        for (case, period, refused) in rows {
+            let answer =
+                managed_scaling_instance_warmup_period_violation(Some(&warming_up(*period)));
+            let expected = refused.then_some(MANAGED_SCALING_INSTANCE_WARMUP_PERIOD_MESSAGE);
+            assert_eq!(
+                answer, expected,
+                "case {case:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+        let answer = managed_scaling_instance_warmup_period_violation(None);
+        assert_eq!(
+            answer, None,
+            "case no managed scaling block: expected no refusal, got {answer:?}"
+        );
     }
 }

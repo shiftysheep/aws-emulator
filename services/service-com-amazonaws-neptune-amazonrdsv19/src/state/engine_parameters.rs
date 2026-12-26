@@ -90,8 +90,16 @@ pub fn not_a_valid_parameter_group_family(family: &str) -> String {
 ///
 /// Every member is the entry's own column, with a column the engine publishes nothing for
 /// reported as an ABSENT member rather than an empty one ([`published_column`]): inventing a
-/// domain for a setting the engine bounds by none would refuse values it admits, and an empty
-/// `ParameterValue` would say the engine runs the setting at the empty value.
+/// domain for a setting the engine bounds by none would refuse values it admits.
+///
+/// `ParameterValue` is "the value of the parameter", and this engine's published list pins one
+/// for every parameter it carries ([`ClusterParameterSpec::published_default`]), so the member
+/// is reported for every entry — carrying the EMPTY value for a setting the engine runs without
+/// a value until a caller writes one (its autoscaling configuration, its lab-mode feature
+/// selection, its machine-learning endpoint and role). A caller reading the member to learn a
+/// default then never has to tell an absent member from an empty default. Only a parameter the
+/// published list pins NO value for at all reports none, which is a different fact and one the
+/// entry itself states.
 ///
 /// `Source` is "the source of the parameter value", and the value an engine-default report
 /// carries is the one the engine's own build settles, so every row carries
@@ -101,7 +109,7 @@ pub fn not_a_valid_parameter_group_family(family: &str) -> String {
 pub fn engine_default_parameter_to_shape(spec: &ClusterParameterSpec) -> Parameter {
     Parameter {
         parameter_name: Some(spec.name.to_string()),
-        parameter_value: published_column(spec.default_value),
+        parameter_value: spec.published_default().map(str::to_string),
         description: Some(spec.description.to_string()),
         source: Some(PARAMETER_SOURCE_ENGINE_DEFAULT.to_string()),
         apply_type: Some(spec.apply_type.to_string()),
@@ -149,16 +157,17 @@ mod tests {
         }
     }
 
-    /// A column the engine publishes nothing for is reported as an absent member, and a column
-    /// it publishes is reported verbatim.
+    /// A column the engine publishes nothing for is reported as an absent member, a column it
+    /// publishes is reported verbatim, and the value the published list pins is reported even
+    /// where that value is the empty one.
     #[test]
     fn a_column_the_engine_publishes_none_of_is_reported_as_absent() {
         for spec in NEPTUNE_CLUSTER_PARAMETERS.iter().chain(NEPTUNE_DB_PARAMETERS) {
             let reported = engine_default_parameter_to_shape(spec);
             assert_eq!(
-                reported.parameter_value.as_deref().unwrap_or_default(),
-                spec.default_value,
-                "case {:?}: the reported value is the published column",
+                reported.parameter_value.as_deref(),
+                Some(spec.default_value),
+                "case {:?}: the reported value is the published column, empty or not",
                 spec.name
             );
             assert_eq!(

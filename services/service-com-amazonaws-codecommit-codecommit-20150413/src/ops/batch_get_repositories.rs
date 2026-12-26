@@ -113,6 +113,13 @@ const MAX_REPOSITORY_NAMES: usize = 25;
 /// beside the encryption-key exceptions).
 const ERROR_CODE_REPOSITORY_DOES_NOT_EXIST: &str = "RepositoryDoesNotExistException";
 
+/// The `errorCode` an entry of `errors` carries for a repository whose own metadata this
+/// call could not open: the authorities in force over the key it is encrypted under do not
+/// let this caller have CodeCommit use it. The same value `BatchGetRepositoriesErrorCodeEnum`
+/// declares for that cause, and the same cause the single read of one repository answers
+/// `EncryptionKeyAccessDeniedException` for.
+const ERROR_CODE_ENCRYPTION_KEY_ACCESS_DENIED: &str = "EncryptionKeyAccessDeniedException";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -233,8 +240,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `RepositoryNamesRequiredException` covers the member being absent — which the
         // boundary validator refuses first, the member being `@required` — so that
         // variant is intentionally unreachable from here.
+        //
+        // `errors` carries the per-name REASON a name contributed no repository:
+        // `BatchGetRepositoriesError`'s `errorCode` is a
+        // `BatchGetRepositoriesErrorCodeEnum`, whose values are
+        // `RepositoryDoesNotExistException` and the encryption-key failures
+        // (`smithy_query(query="shape",shape="BatchGetRepositoriesErrorCodeEnum")`), so
+        // a name no repository is held for is reported here as well as in
+        // `repositoriesNotFound` — the same name in both members, one saying WHICH
+        // names are absent and the other WHY each is. `repositoryId` is the id of the
+        // repository that could not be read, which a name no repository is held for has
+        // none of.
+        //
+        // A repository the account DOES hold contributes an error of its own when its
+        // metadata could not be opened: that metadata is CodeCommit's record of the
+        // repository, kept under the KMS key the repository records, so the authorities in
+        // force over that key decide this read under the repository's id as the encryption
+        // context (`crate::state::encryption_key_read_denied`) — the same question
+        // `GetRepository` asks, reported here per entry rather than as the whole call's
+        // refusal, because the other names of the request are answered. Such a name is NOT
+        // in `repositoriesNotFound`: the account holds the repository, so the entry states
+        // why it could not be read rather than claiming it is absent.
         let mut found: Vec<&crate::state::Repository> = Vec::new();
         let mut repositories_not_found: Vec<String> = Vec::new();
+        let mut errors: Vec<BatchGetRepositoriesError2> = Vec::new();
         let mut seen: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
         for name in &input.repository_names {
             if !seen.insert(name.as_str()) {
@@ -245,35 +274,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(name)
                 .filter(|repository| repository.region == region)
             {
-                Some(repository) => found.push(repository),
-                None => repositories_not_found.push(name.clone()),
+                Some(repository) => {
+                    match crate::state::encryption_key_read_denied(&*self.engine, ctx, repository) {
+                        Some(denied) => errors.push(BatchGetRepositoriesError2 {
+                            repository_id: Some(repository.repository_id.clone()),
+                            repository_name: Some(repository.name.clone()),
+                            error_code: Some(
+                                ERROR_CODE_ENCRYPTION_KEY_ACCESS_DENIED.to_string(),
+                            ),
+                            // The one wording of this refusal, the same sentence the
+                            // single read answers with
+                            // (`crate::state::encryption_key_access_denied_message`).
+                            error_message: denied.message.clone(),
+                        }),
+                        None => found.push(repository),
+                    }
+                }
+                None => {
+                    repositories_not_found.push(name.clone());
+                    errors.push(BatchGetRepositoriesError2 {
+                        repository_id: None,
+                        repository_name: Some(name.clone()),
+                        error_code: Some(ERROR_CODE_REPOSITORY_DOES_NOT_EXIST.to_string()),
+                        // A per-entry failure is reported only through this message, so it
+                        // carries the sentence CodeCommit words this cause with for a batch
+                        // call, worded for every batch operation in one place
+                        // (`crate::state::batch_repository_not_found_message`).
+                        error_message: Some(crate::state::batch_repository_not_found_message(name)),
+                    });
+                }
             }
         }
-
-        // `errors` carries the per-name REASON a name contributed no repository:
-        // `BatchGetRepositoriesError`'s `errorCode` is a
-        // `BatchGetRepositoriesErrorCodeEnum`, whose values are
-        // `RepositoryDoesNotExistException` and the encryption-key failures
-        // (`smithy_query(query="shape",shape="BatchGetRepositoriesErrorCodeEnum")`), so
-        // a name no repository is held for is reported here as well as in
-        // `repositoriesNotFound` — the same name in both members, one saying WHICH
-        // names are absent and the other WHY each is. No repository of this emulator is
-        // held in a state that makes a stored repository unreadable, so no other code
-        // is reachable; `repositoryId` is the id of the repository that could not be
-        // read, which a name no repository is held for has none of.
-        let errors: Vec<BatchGetRepositoriesError2> = repositories_not_found
-            .iter()
-            .map(|name| BatchGetRepositoriesError2 {
-                repository_id: None,
-                repository_name: Some(name.clone()),
-                error_code: Some(ERROR_CODE_REPOSITORY_DOES_NOT_EXIST.to_string()),
-                // A per-entry failure is reported only through this message, so it
-                // carries the sentence CodeCommit words this cause with for a batch
-                // call, worded for every batch operation in one place
-                // (`crate::state::batch_repository_not_found_message`).
-                error_message: Some(crate::state::batch_repository_not_found_message(name)),
-            })
-            .collect();
 
         // `repositories` is NOT answered in the request's order: the service orders the
         // repositories it found on the repositories themselves, most recently created

@@ -1075,10 +1075,11 @@ pub enum ContainerProgram {
 /// special parameter 0 shall be set to … the name that the shell was invoked by", and
 /// otherwise "command_name … shall be assigned to special parameter 0" with the remaining
 /// operands "assigned to the positional parameters" from `1` on. So an invocation naming no
-/// operands leaves the shell's own name as `$0` ([`SHELL_NAME`]).
-fn script_positional_parameters(operands: &[String]) -> Vec<String> {
+/// operands leaves `invoked_as` — the first word of the vector the container was exec'd with,
+/// which is the name that shell was invoked by — as `$0`.
+fn script_positional_parameters(operands: &[String], invoked_as: &str) -> Vec<String> {
     if operands.is_empty() {
-        return vec![SHELL_NAME.to_string()];
+        return vec![invoked_as.to_string()];
     }
     operands.to_vec()
 }
@@ -1092,7 +1093,7 @@ impl ContainerProgram {
         Self::Script {
             argv: vec![SHELL_NAME.to_string(), SHELL_PROGRAM_OPTION.to_string(), text.clone()],
             text,
-            arguments: script_positional_parameters(&[]),
+            arguments: script_positional_parameters(&[], SHELL_NAME),
         }
     }
 
@@ -1157,9 +1158,13 @@ impl ContainerProgram {
                 if names_the_program_option(word) {
                     if let Some(text) = argv.get(index + 1) {
                         let operands = argv.get(index.saturating_add(2)..).unwrap_or_default();
+                        // The name this shell was INVOKED BY, which is `$0` for a program given
+                        // no operands of its own: the first word of the vector the container is
+                        // exec'd with, as the definition's `entryPoint` and `command` wrote it.
+                        let invoked_as = first.clone();
                         return Some(Self::Script {
                             text: text.clone(),
-                            arguments: script_positional_parameters(operands),
+                            arguments: script_positional_parameters(operands, &invoked_as),
                             argv: argv.clone(),
                         });
                     }

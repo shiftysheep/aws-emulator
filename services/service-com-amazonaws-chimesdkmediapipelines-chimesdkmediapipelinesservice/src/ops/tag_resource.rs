@@ -166,6 +166,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The reserved tag-key namespace is the platform's own: a call that would write a key
+        // in it is refused as a WHOLE — before the directory is touched — so an ordinary key
+        // sent in the same list is not applied either. The namespace, its casing and the
+        // sentence are the family's one statement of the rule
+        // (`::service_common::chime_tags`); the shape and the `Code` are this model's.
+        if ::service_common::chime_tags::mutates_a_system_tag(
+            input.tags.iter().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(TagResourceErrorModeled::BadRequestException(
+                crate::state::bad_request(crate::state::SYSTEM_TAG_MUTATION_REFUSED),
+            )
+            .into());
+        }
         // An ARN whose OWNING member has deleted the resource it named is refused with that
         // member's own refusal: the family's shared tagging routes are served by whichever
         // member the request reached, which cannot read a sibling's store, so the fact that

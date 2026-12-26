@@ -1397,18 +1397,21 @@ fn fulfil_spot_request(
         actual_block_hourly_price: None,
         fault: None,
     };
-    let request_id = store.insert_spot_instance_request(
+    let request_id = store.insert_spot_instance_request(ec2::SpotRequestPlacement {
         view,
         // Nothing is owed on it: the instance that fulfils it has already been launched.
-        None,
-        ec2::due_instant(ec2::MAX_CLOCK_HORIZON),
-        request.region,
-        None,
+        fulfillment: None,
+        valid_until_at: ec2::due_instant(ec2::MAX_CLOCK_HORIZON),
+        region: request.region,
+        client_token: None,
         // The instance profile the group's launch source names is recorded over the instance
         // by the launch itself, through the store's one writer of an association, so the
         // request carries none to apply.
-        None,
-    );
+        iam_instance_profile: None,
+        // ...and the instance it stands for has already been launched, with the tags this
+        // service's own launch applied to it, so this request's fulfilment applies none.
+        launch_tags: ec2::LaunchTags::default(),
+    });
     if let Some(instance) = store.instances.get_mut(purchase.instance_id) {
         instance.spot_instance_request_id = Some(request_id);
     }

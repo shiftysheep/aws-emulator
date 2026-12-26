@@ -12,10 +12,9 @@
 //! determine its health status" — and then carries what they decided:
 //! `healthy` with NO reason and NO description ("if the target state is healthy, a reason code
 //! is not provided"), or `unhealthy` once `UnhealthyThresholdCount` consecutive checks found
-//! nothing answering, worded as the family of load balancer performing them words that
-//! (`Target.FailedHealthChecks` — "the load balancer received an error while establishing a
-//! connection to the target or the target response was malformed" — for a Network Load
-//! Balancer). A check is a connection to the target on the group's effective health-check port
+//! nothing answering, worded as the model words that condition
+//! (`Target.Timeout` — "the health check requests timed out"). A check is a connection to the
+//! target on the group's effective health-check port
 //! — `HealthCheckPort` where it names one, the port the target receives traffic on where it
 //! names the modelled default — so it arrives only while an inbound rule of a security group
 //! governing that instance admits that port from the load balancer performing it, and the
@@ -32,9 +31,8 @@
 //!
 //! The rows of each half span what the rule generalises over: the port the traffic goes to, the
 //! three forms the effective health-check port takes (none named, a port of its own, the
-//! modelled `traffic-port` default), the protocol the checks run over, the program family that
-//! leaves a server listening in the guest, and the family of load balancer whose words an
-//! unanswered check carries. Every row's
+//! modelled `traffic-port` default), the protocol the checks run over, and the program family
+//! that leaves a server listening in the guest. Every row's
 //! guest leaves a server listening on BOTH the port the traffic goes to and the port the checks
 //! go to — a check to a port nothing answers on is a check that fails — so what a row varies is
 //! only WHICH port the checks go to and whether a rule admits it. The recorded configurations —
@@ -113,10 +111,11 @@ const INITIAL: &str = "initial";
 const HEALTHY: &str = "healthy";
 const UNHEALTHY: &str = "unhealthy";
 
-/// The `TargetHealthReasonEnum` value a Network Load Balancer words a check nothing answered
-/// as: "`Target.FailedHealthChecks` - The load balancer received an error while establishing a
-/// connection to the target or the target response was malformed" (`TargetHealth$Reason`).
-const FAILED_HEALTH_CHECKS: &str = "Target.FailedHealthChecks";
+/// The `TargetHealthReasonEnum` value a check NOTHING answered within its own timeout is
+/// reported under: "`Target.Timeout` - The health check requests timed out"
+/// (`TargetHealth$Reason`), which is the model's reason for that condition whatever family of
+/// load balancer performed the check.
+const TIMED_OUT: &str = "Target.Timeout";
 
 /// The `LifecycleState` and `HealthStatus` a group reports for an instance that is in service
 /// ( `smithy_query(query="shape",shape="Instance")`: `LifecycleState` includes `InService`,
@@ -948,9 +947,9 @@ fn an_nlb_target_reaches_its_verdict_on_the_effective_health_check_port() {
                         verdict.reason.as_deref(),
                         verdict.health_check_port.as_deref()
                     ),
-                    (UNHEALTHY, Some(FAILED_HEALTH_CHECKS), Some(row.checked_port)),
+                    (UNHEALTHY, Some(TIMED_OUT), Some(row.checked_port)),
                     "case {:?}: expected the first verdict to be {UNHEALTHY}/\
-                     {FAILED_HEALTH_CHECKS} on the checks of port {}, got {verdict:?}",
+                     {TIMED_OUT} on the checks of port {}, got {verdict:?}",
                     row.case,
                     row.checked_port
                 );

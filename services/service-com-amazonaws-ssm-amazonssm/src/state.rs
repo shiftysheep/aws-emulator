@@ -680,6 +680,13 @@ pub mod published_automation_runbooks;
 mod document_admission;
 pub use document_admission::*;
 
+/// What the document a write REQUIRES says about that write's content, in
+/// `state/application_configuration_schema.rs`: the JSON Schema an AppConfig configuration
+/// document is validated against, and the report a content that schema rejects is refused
+/// with. Re-exported, so every name stays reachable as `crate::state::<name>`.
+mod application_configuration_schema;
+pub use application_configuration_schema::*;
+
 /// What a `Policies` document's own attributes have to state, in `state/policy_attributes.rs`.
 /// Re-exported, so every name stays reachable as `crate::state::<name>`.
 mod policy_attributes;
@@ -1103,10 +1110,10 @@ pub fn inline_policies(
     last_modified: SystemTime,
     now: SystemTime,
 ) -> Vec<ParameterInlinePolicy> {
-    // Each policy's own JSON text, carried out of the stored document byte for byte
-    // ([`parameter_policies::policy_entries`]): "the JSON text of the policy" is what the put
-    // stored, so a read answers with the text the caller wrote rather than with a rendering of
-    // the value it parses to.
+    // Each policy the stored document carries, named by its own JSON text
+    // ([`parameter_policies::policy_entries`]) — which is what tells the several a parameter
+    // may carry apart — and REPORTED as the policy the store holds
+    // ([`parameter_policies::reported_policy_text`]).
     let entries = parameter_policies::policy_entries(policies);
     if entries.is_empty() {
         return Vec::new();
@@ -1127,7 +1134,11 @@ pub fn inline_policies(
                 .iter()
                 .any(|held| held.policy_content == text && held.performed_at <= now);
             ParameterInlinePolicy {
-                policy_text: Some(text),
+                // An entry that is no policy at all is reported as the bytes it was stored as:
+                // the put refuses such a document, so this is a backstop, and reporting the
+                // stored text is a better answer than reporting a policy with no text beside the
+                // type and status a read states for it.
+                policy_text: parameter_policies::reported_policy_text(&entry).or(Some(text)),
                 policy_type: entry
                     .get("Type")
                     .and_then(::serde_json::Value::as_str)
@@ -2515,6 +2526,18 @@ pub fn document_not_in_account_message(name: &str) -> String {
 /// refused with, not to this one.
 pub fn document_version_not_found_message(name: &str, document_version: &str) -> String {
     format!("Document with name {name} with version {document_version} does not exist.")
+}
+
+/// How this service states that the `DocumentVersion` a READ asked for numbers no version the
+/// document ever minted: the number asked for, beside the version the document actually holds.
+///
+/// `InvalidDocumentVersion` is "the document version isn't valid or doesn't exist" (its own
+/// documentation), and the sentence a read states for a number OUT OF RANGE names both — the
+/// value the request carried and the latest version the store holds — so the caller is told
+/// which version to ask for. The ONE wording for that miss, so a read of a document and a
+/// service reading a document as a configuration source relay one sentence.
+pub fn invalid_document_version_message(document_version: &str, latest_version: u64) -> String {
+    format!("Document version: {document_version} is invalid, latest version is {latest_version}")
 }
 
 /// How this service states that the name a `CreateDocument` asked for is already held.

@@ -57,7 +57,8 @@ const COMPLETE_DESCRIPTION: &str = "The scan was completed successfully.";
 /// The `description` Amazon ECR reports for an image basic scanning cannot assess: one
 /// fixed sentence, whose `UnsupportedImageError: ` prefix is the part a client keys on.
 /// See [`IN_PROGRESS_DESCRIPTION`].
-const UNSUPPORTED_IMAGE_DESCRIPTION: &str = "UnsupportedImageError: The image is not supported.";
+const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
+    "UnsupportedImageError: The operating system and/or package manager are not supported.";
 
 /// Far enough ahead that a due instant set to it has NOT fallen due while the case runs,
 /// and far enough behind that one set back by it HAS — so every row of the arranged table

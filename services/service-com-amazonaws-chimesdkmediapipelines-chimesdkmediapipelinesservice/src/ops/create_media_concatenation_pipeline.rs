@@ -163,6 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // members are read without indexing all the same, so a request can reach no panic
         // here even if that boundary ever stopped refusing an empty list.
         let region = crate::state::request_region(ctx.parts());
+        // The tags a create carries are a tag WRITE like any other, so the namespace the
+        // platform reserves for its own tags is closed to it as well: a request naming a key
+        // in it is refused as a whole, before anything is minted, so neither the resource nor
+        // an ordinary key sent beside the reserved one is left behind.
+        if crate::state::writes_a_system_tag(input.tags.as_deref()) {
+            return Err(
+                CreateMediaConcatenationPipelineErrorModeled::BadRequestException(
+                    crate::state::bad_request(crate::state::SYSTEM_TAG_MUTATION_REFUSED),
+                )
+                .into(),
+            );
+        }
         let (Some(sink), Some(source)) = (input.sinks.first(), input.sources.first()) else {
             return Err(crate::scaffolded::Scaffolded::validation(
                 "Sinks and Sources must each carry one member.",

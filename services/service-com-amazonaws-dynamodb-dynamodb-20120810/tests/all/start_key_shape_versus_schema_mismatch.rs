@@ -4,28 +4,30 @@
 //! token that is a MISMATCH against it — the one cursor defect a read may tell further.
 //!
 //! RULE: a refusal of an `ExclusiveStartKey` states a key-element mismatch behind the
-//! invalid-token sentence only where the token carries EVERY key attribute the schema being
-//! paged declares and states one of them in a type other than the table's
-//! `AttributeDefinitions` declare for it; a token that does not carry that schema's elements at
-//! all — one short of a declared attribute, one naming an attribute the schema declares no key
-//! for, one carrying a spare attribute beside the key, one carrying nothing — is no key of that
-//! schema to begin with, so there is no element mismatch to report and every read states the
+//! invalid-token sentence where the token STATES a key element the schema being paged does not
+//! match — one naming an attribute that schema declares no key for (a spare attribute beside
+//! the key included), one SHORT of an element it declares, and one naming only its key
+//! attributes while stating one of them in a type other than the table's
+//! `AttributeDefinitions` declare for it; a token that states no element at all carries nothing
+//! for that schema to match, so every read states the
 //! fixed invalid-token sentence
 //!
 //! > "The provided starting key is invalid"
 //!
-//! and nothing after it. Which read tells the mismatch further is the read's own: the table
+//! and nothing after it — as does either read for an INDEX cursor SHORT of an element either
+//! schema declares, an index cursor being a key of both schemas at once. Which read tells the
+//! mismatch further is the read's own: the table
 //! walk a `Scan` performs states the key schema's own mismatch behind that sentence, while a
 //! `Query` states the one invalid-token sentence for every token it cannot place.
 //!
 //! The rows span what the rule generalises over: whether the schema declares ONE key attribute
 //! or two, WHICH element the token is short of or types against the schema, the declared and
 //! supplied type pair (`S` against `N`, `N` against `S`, and a scalar against a set), the
-//! shapes that are no key of the schema at all, the read carrying the token (`Query` and
+//! shapes that state no element of the schema at all, the read carrying the token (`Query` and
 //! `Scan`) and the `Select` it asks for (the projection each read defaults to, and the `COUNT`
 //! that projects nothing). Each row asserts the WHOLE message, and the pairing both ways round:
-//! the mismatch clause stands behind the sentence exactly for the rows that carry every
-//! declared element and type one against the schema, and never for the rows that do not.
+//! the mismatch clause stands behind the sentence exactly for the rows that state a key element
+//! the schema does not match, and never for the rows that state none.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, and each table is waited for by POLLING the reader for the status the clock owes
@@ -117,8 +119,9 @@ async fn seeded() -> MultiServiceRouter {
     router
 }
 
-/// One row: the token a read carries, and whether it is a MISMATCH against the schema being
-/// paged — which is what decides whether the read that details one tells it further.
+/// One row: the token a read carries, and whether it STATES a key element the schema being
+/// paged does not match — which is what decides whether the read that details one tells it
+/// further.
 struct Row {
     case: &'static str,
     table: &'static str,
@@ -127,15 +130,14 @@ struct Row {
     /// The partition a `Query`'s key condition selects, named for the schema being paged.
     partition: (&'static str, Value),
     token: Value,
-    /// Whether the token carries every key attribute the schema declares and states one of
-    /// them in another type than the `AttributeDefinitions` declare for it.
+    /// Whether the token states a key element that schema does not match.
     mismatches_the_schema: bool,
 }
 
 impl Row {
     /// The whole message `operation` states for this token: the invalid-token sentence, with
-    /// the key schema's own mismatch behind it only where the token IS a mismatch against that
-    /// schema and the read DETAILS one.
+    /// the key schema's own mismatch behind it only where the token STATES an element that
+    /// schema does not match and the read DETAILS one.
     fn stated_by(&self, operation: &str) -> String {
         match self.mismatches_the_schema && operation == "Scan" {
             true => format!("{START_KEY_INVALID}: {KEY_SCHEMA_MISMATCH}"),
@@ -180,7 +182,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: solo_partition.clone(),
             token: json!({"other": {"S": "one"}}),
-            mismatches_the_schema: false,
+            mismatches_the_schema: true,
         },
         Row {
             case: "a single-key schema, a spare attribute beside the key",
@@ -188,7 +190,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: solo_partition,
             token: json!({"pk": {"S": "one"}, "spare": {"S": "x"}}),
-            mismatches_the_schema: false,
+            mismatches_the_schema: true,
         },
         // A COMPOSITE schema: a token short of one of its two elements is no key of it, and a
         // token carrying both with one typed against the schema is the mismatch.
@@ -222,7 +224,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"pk": {"S": "one"}}),
-            mismatches_the_schema: false,
+            mismatches_the_schema: true,
         },
         Row {
             case: "a composite schema, the partition key left out",
@@ -230,7 +232,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"sk": {"N": "1"}}),
-            mismatches_the_schema: false,
+            mismatches_the_schema: true,
         },
         Row {
             case: "a composite schema, a third attribute beside both keys",
@@ -238,7 +240,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            mismatches_the_schema: false,
+            mismatches_the_schema: true,
         },
         Row {
             case: "a composite schema, no attribute at all",
@@ -273,13 +275,13 @@ fn rows() -> Vec<Row> {
             partition: index_partition,
             token: json!({"gpk": {"S": "g"}, "pk": {"S": "one"}, "sk": {"N": "1"},
                           "spare": {"S": "x"}}),
-            mismatches_the_schema: false,
+            mismatches_the_schema: true,
         },
     ]
 }
 
 #[tokio::test]
-async fn only_a_token_typed_against_the_whole_key_schema_states_the_schema_mismatch() {
+async fn only_a_token_that_states_a_mismatched_key_element_states_the_schema_mismatch() {
     let router = seeded().await;
 
     for row in rows() {
@@ -321,8 +323,8 @@ async fn only_a_token_typed_against_the_whole_key_schema_states_the_schema_misma
                     answered.contains(KEY_SCHEMA_MISMATCH),
                     row.mismatches_the_schema && operation == "Scan",
                     "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} belongs behind the \
-                     sentence only for a token typed against the whole key schema, got \
-                     {answered:?}"
+                     sentence only for a token that states an element the schema does not \
+                     match, got {answered:?}"
                 );
                 // Whichever half it states, the message is fixed text: nothing the token named
                 // reaches it.

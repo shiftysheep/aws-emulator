@@ -218,36 +218,16 @@ async fn deleting_a_name_the_account_does_not_hold_is_refused_and_removes_nothin
 #[tokio::test]
 async fn deleting_a_domain_name_takes_its_routing_rules_with_it() {
     let case = "a domain holding two routing rules, beside a second domain";
-    let emulator = emulator();
+    let emulator = crate::api_lifecycle::emulator_with_rest_apis();
     let domain = "ruled.example.com";
     let other = "unruled.example.com";
     seed_domain(&emulator, case, domain).await;
     seed_domain(&emulator, case, other).await;
 
-    // A rule's action invokes a stage, so the api it points at is seeded first.
-    let (status, api) = call(
-        &emulator,
-        "POST",
-        "/v2/apis",
-        Some(json!({ "name": "ruled-api", "protocolType": "HTTP" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: expected 201 from CreateApi, got {status} {api}"
-    );
-    let api_id = as_str(&api, "apiId");
-    let (status, stage) = call(
-        &emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/stages"),
-        Some(json!({ "stageName": "$default" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: expected 201 from CreateStage, got {status} {stage}"
-    );
+    // A rule's action invokes a stage of an api, and a matched request is routed to a REST api
+    // alone, so the api it points at is one of API Gateway's other control plane's.
+    let api_id =
+        crate::api_lifecycle::routing_rule_target_api(&emulator, "ruled-api", &["live"]).await;
 
     let mut rule_ids = Vec::new();
     for (priority, base_path) in [(1, "orders"), (2, "carts")] {
@@ -257,7 +237,7 @@ async fn deleting_a_domain_name_takes_its_routing_rules_with_it() {
             &format!("/v2/domainnames/{domain}/routingrules"),
             Some(json!({
                 "priority": priority,
-                "actions": [{ "invokeApi": { "apiId": api_id, "stage": "$default" } }],
+                "actions": [{ "invokeApi": { "apiId": api_id, "stage": "live" } }],
                 "conditions": [{ "matchBasePaths": { "anyOf": [base_path] } }]
             })),
         )

@@ -38,6 +38,12 @@ pub use data_products::*;
 mod subscription_requests;
 pub use subscription_requests::*;
 
+/// WHO may DECIDE a subscription request: the authorization both decision operations take
+/// before they write anything. A concern of its own, so it lives in its own module beside
+/// this one; what it declares are methods on this store's own types, which a handler reaches
+/// through them wherever it holds one.
+mod subscription_decisions;
+
 /// Subscription targets: the stored record, and the lookup that says whether a published
 /// listing has one behind it. A concern of its own, so it lives in its own module beside
 /// this one; everything it declares is re-exported here, so a handler reaches it as
@@ -207,6 +213,13 @@ pub use notebooks::*;
 mod project_profiles;
 pub use project_profiles::*;
 
+/// Designations: the named role a domain holds, the Cedar permit policy that says what its
+/// holders may do, and the uniqueness of its name in the domain. A concern of its own, so it
+/// lives in its own module beside this one; everything it declares is re-exported here, so a
+/// handler reaches it as `crate::state::…` like the rest of the store.
+mod designations;
+pub use designations::*;
+
 /// The deployment of the environments a project's project profile configures: where each of
 /// them has got to, and the overall status an answer reporting the project projects from
 /// them. A concern of its own, so it lives in its own module beside this one; everything it
@@ -271,6 +284,13 @@ pub use domain_versions::*;
 /// beside this one; it declares no name of its own — the two predicates it states are
 /// inherent methods of the store, reached on the store like the rest of it.
 mod domain_scope;
+
+/// The DESIGNATION POLICY layer of a decision: the refusal a call that layer does not allow
+/// is answered with. A concern of its own, so it lives in its own module beside this one;
+/// everything it declares is re-exported here, so a handler reaches it as `crate::state::…`
+/// like the rest of the store.
+mod designation_policy;
+pub use designation_policy::*;
 
 /// The span the emulator takes to finish a lifecycle step it reports as in progress (a
 /// listing being published becoming `ACTIVE`), and the span a domain a delete has reported
@@ -692,6 +712,12 @@ pub struct Domain {
     /// blueprint this domain holds, so this map holds at most one entry per stored
     /// blueprint and inherits [`MAX_ENVIRONMENT_BLUEPRINTS_PER_DOMAIN`].
     pub environment_blueprint_configurations: BTreeMap<String, EnvironmentBlueprintConfiguration>,
+    /// The designations created in this domain, keyed by their `DesignationId` — the
+    /// identifier `GetDesignation` addresses one by and a project membership names — so they
+    /// go with the domain when it is deleted. A `BTreeMap` so every listing iterates in one
+    /// stable order and a pagination token can resume from a key. Bounded by
+    /// [`MAX_DESIGNATIONS_PER_DOMAIN`].
+    pub designations: BTreeMap<String, Designation>,
 }
 
 impl Domain {
@@ -2059,9 +2085,11 @@ pub fn membership_from_request(
                 "userCreatedDesignationId {id} must not be provided when designation is {designation}"
             )))
         }
-        // The id names a designation resource, which only `CreateDesignation` can
-        // make and that operation is still a scaffold — so no such designation can
-        // exist here, and accepting the membership would claim one does.
+        // The id names a designation resource, and what holding one grants a member in a
+        // project — which this membership would have to decide the project's answers by — is
+        // not something this emulator serves yet, so accepting the membership would claim a
+        // permission nothing evaluates. `CreateDesignation` stores the designation itself
+        // ([`Designation`]); the membership that assigns one is its own operation's work.
         (true, Some(_)) => {
             return Err(MembershipRefusal::Unserved(format!(
                 "designation {DESIGNATION_USER_CREATED}, which names a designation resource (CreateDesignation)"
@@ -4430,6 +4458,7 @@ pub enum ResourceKind {
     ProjectProfile,
     EnvironmentProfile,
     EnvironmentBlueprintConfiguration,
+    Designation,
 }
 
 impl ResourceKind {
@@ -4464,6 +4493,7 @@ impl ResourceKind {
             Self::ProjectProfile => "Project Profile",
             Self::EnvironmentProfile => "Environment profile",
             Self::EnvironmentBlueprintConfiguration => "Environment blueprint configuration",
+            Self::Designation => "Designation",
         }
     }
 
@@ -4844,150 +4874,4 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{user_profile_display_name, UserProfile, USER_PROFILE_TYPE_IAM};
-    use crate::ops::types::{IamUserProfileDetails, SsoUserProfileDetails, UserProfileDetails};
-
-    /// A stored profile carrying `details` — the only part of a profile a display name is
-    /// resolved from.
-    fn profile(details: UserProfileDetails) -> UserProfile {
-        UserProfile {
-            id: "e398d0a2-f1b6-4c5d-8e7a-0b9c1d2e3f40".to_string(),
-            domain_id: "dzd_named".to_string(),
-            user_identifier: "whatever".to_string(),
-            session_name: None,
-            profile_type: USER_PROFILE_TYPE_IAM.to_string(),
-            status: super::USER_PROFILE_STATUS_ACTIVATED.to_string(),
-            details,
-        }
-    }
-
-    /// An identity centre profile carrying the names given.
-    fn sso(
-        username: Option<&str>,
-        first_name: Option<&str>,
-        last_name: Option<&str>,
-    ) -> UserProfile {
-        profile(UserProfileDetails::Sso(SsoUserProfileDetails {
-            username: username.map(str::to_string),
-            first_name: first_name.map(str::to_string),
-            last_name: last_name.map(str::to_string),
-        }))
-    }
-
-    /// An IAM profile for `arn`, with the session name given.
-    fn iam(arn: Option<&str>, session_name: Option<&str>) -> UserProfile {
-        profile(UserProfileDetails::Iam(IamUserProfileDetails {
-            arn: arn.map(str::to_string),
-            principal_id: None,
-            session_name: session_name.map(str::to_string),
-            group_profile_id: None,
-        }))
-    }
-
-    /// RULE over every arm of the modelled `UserProfileDetails`: a DataZone user is named
-    /// by its profile's own record — an identity centre user by its first and last name,
-    /// else by whichever single name it carries, else by its username; an IAM principal by
-    /// the NAME in its ARN's resource, which is neither the account, nor the entity type,
-    /// nor the path, plus the session it was assumed under where one is named — and by
-    /// NOTHING at all when the profile carries nothing to name it by.
-    #[test]
-    fn a_user_is_named_by_what_its_own_profile_records() {
-        // (case, the profile, the name it must be reported with)
-        let rows: Vec<(&str, UserProfile, Option<&str>)> = vec![
-            (
-                "an identity centre user with both names",
-                sso(Some("ada@example.com"), Some("Ada"), Some("Lovelace")),
-                Some("Ada Lovelace"),
-            ),
-            (
-                "an identity centre user with a first name only",
-                sso(Some("ada@example.com"), Some("Ada"), None),
-                Some("Ada"),
-            ),
-            (
-                "an identity centre user with a last name only",
-                sso(Some("ada@example.com"), None, Some("Lovelace")),
-                Some("Lovelace"),
-            ),
-            (
-                "an identity centre user with neither, so its username",
-                sso(Some("ada@example.com"), None, None),
-                Some("ada@example.com"),
-            ),
-            (
-                "an identity centre user this store can name at all",
-                sso(None, None, None),
-                None,
-            ),
-            (
-                "an IAM user",
-                iam(Some("arn:aws:iam::000000000000:user/ada"), None),
-                Some("ada"),
-            ),
-            (
-                "an IAM user under a path",
-                iam(
-                    Some("arn:aws:iam::000000000000:user/engineering/data/ada"),
-                    None,
-                ),
-                Some("ada"),
-            ),
-            (
-                "an IAM role",
-                iam(
-                    Some("arn:aws:iam::000000000000:role/service-role/Reader"),
-                    None,
-                ),
-                Some("Reader"),
-            ),
-            (
-                "an IAM role assumed under a session",
-                iam(Some("arn:aws:iam::000000000000:role/Reader"), Some("ada")),
-                Some("Reader/ada"),
-            ),
-            (
-                "a role SESSION, which names the role and the session itself",
-                iam(
-                    Some("arn:aws:sts::000000000000:assumed-role/Reader/ada"),
-                    Some("ada"),
-                ),
-                Some("Reader/ada"),
-            ),
-            (
-                "the account's root principal, whose resource is the whole name",
-                iam(Some("arn:aws:iam::000000000000:root"), None),
-                Some("root"),
-            ),
-            (
-                "a partition of its own",
-                iam(Some("arn:aws-us-gov:iam::000000000000:user/ada"), None),
-                Some("ada"),
-            ),
-            (
-                "an IAM profile carrying no ARN at all",
-                iam(None, Some("ada")),
-                None,
-            ),
-            (
-                "an IAM profile whose ARN names no resource",
-                iam(Some("arn:aws:iam::000000000000:"), None),
-                None,
-            ),
-            (
-                "an IAM profile whose ARN is no ARN",
-                iam(Some("not-an-arn"), None),
-                None,
-            ),
-        ];
-
-        for (case, profile, expected) in rows {
-            let named = user_profile_display_name(&profile);
-            assert_eq!(
-                named.as_deref(),
-                expected,
-                "case {case:?}: expected {expected:?}, got {named:?}"
-            );
-        }
-    }
-}
+mod tests;

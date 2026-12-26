@@ -819,6 +819,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // DURABILITY is settled when the function is created: everything an invocation of a
+        // durable function does is recorded against an execution of its own, and a function
+        // invoked without that machinery holds none of it. So this operation may CHANGE the
+        // durable configuration of a function that has one and may not give one to a function
+        // created with none — the update is refused with the function left exactly as it
+        // stands, in AWS's own sentence for that refusal (see
+        // [`crate::state::durable_config_addition_refusal`]). The configuration read is the
+        // UNPUBLISHED version's, which is the only one this operation can modify, and the one
+        // the create left behind.
+        if let Some(message) = crate::state::durable_config_addition_refusal(
+            record.config.durable_config.as_ref(),
+            input.durable_config.as_ref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         // MOUNTING layer versions is a deployment to the function — each layer is a package
         // of its own, unpacked into the execution environment the function runs in — so code
         // signing covers it, which is why the model binds

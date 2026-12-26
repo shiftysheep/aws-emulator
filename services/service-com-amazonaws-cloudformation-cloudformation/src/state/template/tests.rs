@@ -580,6 +580,48 @@ fn published_attribute_names_are_the_catalogued_return_values() {
     }
 }
 
+/// RULE: the identity a stack publishes for a resource — its physical id, which is what `Ref`
+/// resolves to — is the identifier the service that OWNS the type addresses the resource by,
+/// so a template consumer handing that value to the owning API reaches the resource.
+///
+/// The two CodeBuild types are the contrast: that service addresses a REPORT GROUP by its ARN
+/// (`BatchGetReportGroups(reportGroupArns)`, `smithy_query(query="operation",
+/// operation="BatchGetReportGroups")`, and `PutResourcePolicy(resourceArn)`) and a PROJECT by
+/// its NAME (`BatchGetProjects(names)`, `StartBuild(projectName)`), so the two publish
+/// different identities over the same declared name — while both publish the `Arn` attribute.
+#[test]
+fn a_codebuild_resource_is_published_under_the_identifier_that_service_addresses_it_by() {
+    // (the type, the identity it publishes for a resource named `a-name`)
+    let rows = [
+        (
+            CODEBUILD_REPORT_GROUP,
+            format!("arn:{PARTITION}:codebuild:us-east-1:000000000000:report-group/a-name"),
+        ),
+        (CODEBUILD_PROJECT, "a-name".to_string()),
+    ];
+    for (resource_type, identity) in rows {
+        let (physical_id, attributes) = published(resource_type, Value::Null);
+        assert_eq!(
+            physical_id, identity,
+            "case {resource_type:?}: expected the identity that service addresses the resource \
+             by, got {physical_id:?}"
+        );
+        let arn = format!(
+            "arn:{PARTITION}:codebuild:us-east-1:000000000000:{}/a-name",
+            match resource_type {
+                CODEBUILD_REPORT_GROUP => "report-group",
+                _ => "project",
+            }
+        );
+        assert_eq!(
+            attributes.get("Arn"),
+            Some(&arn),
+            "case {resource_type:?}: expected the published Arn {arn}, got {:?}",
+            attributes.get("Arn")
+        );
+    }
+}
+
 /// An `AWS::Lex::ResourcePolicy` is a document ON another resource, so the identity its schema
 /// declares is built around that resource: `Ref` returns the `Id`, which is the ARN the
 /// declaration states with the type's own segment after it, and `Fn::GetAtt` reads the revision

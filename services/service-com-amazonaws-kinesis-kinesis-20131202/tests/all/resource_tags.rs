@@ -195,8 +195,9 @@ async fn tags_assigned_by_arn_are_reported_back_in_key_order() {
 }
 
 /// An ARN this account and region hold no resource under names nothing to tag, whatever
-/// form it takes: another region's stream, a stream nothing created, and a resource KIND
-/// this emulator holds none of.
+/// form it takes: a stream nothing created and a resource KIND this emulator holds none of —
+/// while an ARN of another REGION names no resource this ENDPOINT could reach, which is the
+/// other error class ([`crate::resource_policy_region_targeting`] walks it).
 #[tokio::test]
 async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
     let emulator = Emulator::new();
@@ -212,10 +213,6 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
 
     let rows: Vec<(&str, String)> = vec![
         ("a stream nothing created", stream_arn(REGION, "never-created")),
-        (
-            "a stream of another region",
-            stream_arn("eu-west-1", name),
-        ),
         (
             "a resource kind this emulator holds none of",
             format!(
@@ -249,6 +246,30 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
             "case {case}: expected the not-found sentence this service states, got {response}"
         );
     }
+
+    // The contrast: an ARN of ANOTHER Region, which this endpoint cannot address a resource by.
+    let elsewhere = stream_arn("eu-west-1", name);
+    let (status, response) = emulator
+        .call(
+            "TagResource",
+            &json!({ "ResourceARN": elsewhere, "Tags": tag_map(&[pair("k", "v")]) }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case a stream of another region: expected the modelled refusal, got {status} with body \
+         {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "InvalidArgumentException",
+        "case a stream of another region: expected InvalidArgumentException, got {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        format!("The region specified in the ARN '{elsewhere}' does not match the endpoint region"),
+        "case a stream of another region: expected the Region sentence, got {response}"
+    );
 
     // The stream this account does hold is untouched by the refusals.
     let read = emulator
@@ -765,9 +786,10 @@ async fn an_assignment_past_the_consumer_tag_ceiling_is_refused_and_changes_noth
 }
 
 /// Only an ARN this account and region hold NO resource under reaches the not-found refusal:
-/// a consumer ARN under a stream of another region, a consumer name never registered, a
-/// registration instant no consumer of that name was minted at, and the ARN of a consumer a
-/// deregistration has released — the tag set is gone with the resource it belonged to.
+/// a consumer name never registered, a registration instant no consumer of that name was minted
+/// at, and the ARN of a consumer a deregistration has released — the tag set is gone with the
+/// resource it belonged to. A consumer ARN of another REGION is the other error class
+/// ([`crate::resource_policy_region_targeting`] walks it).
 #[tokio::test]
 async fn a_consumer_arn_naming_no_registered_consumer_is_refused() {
     let emulator = Emulator::new();
@@ -811,10 +833,6 @@ async fn a_consumer_arn_naming_no_registered_consumer_is_refused() {
     // Each candidate is the LIVE ARN with exactly one part changed, so the row differs only
     // in what makes it name no consumer this account and region hold.
     let rows: Vec<(&str, String)> = vec![
-        (
-            "a consumer of another region's stream",
-            live_arn.replacen(&format!(":{REGION}:"), ":eu-west-1:", 1),
-        ),
         (
             "a consumer name never registered",
             live_arn.replacen("/consumer/still-registered:", "/consumer/absent:", 1),
@@ -864,6 +882,35 @@ async fn a_consumer_arn_naming_no_registered_consumer_is_refused() {
                  operation of the family it reached, got {response}"
             );
         }
+    }
+
+    // The contrast: the same live ARN with its REGION changed, which this endpoint cannot
+    // address a consumer by at all.
+    let elsewhere = live_arn.replacen(&format!(":{REGION}:"), ":eu-west-1:", 1);
+    for operation in ["TagResource", "ListTagsForResource", "UntagResource"] {
+        let body = match operation {
+            "TagResource" => json!({
+                "ResourceARN": elsewhere,
+                "Tags": tag_map(&[pair("k", "v")]),
+            }),
+            "UntagResource" => json!({ "ResourceARN": elsewhere, "TagKeys": ["k"] }),
+            _ => json!({ "ResourceARN": elsewhere }),
+        };
+        let (status, response) = emulator.call(operation, &body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "InvalidArgumentException"),
+            "case a consumer of another region's stream through {operation}: expected the \
+             modelled refusal, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!(
+                "The region specified in the ARN '{elsewhere}' does not match the endpoint region"
+            ),
+            "case a consumer of another region's stream through {operation}: expected the Region \
+             sentence, got {response}"
+        );
     }
 
     // The consumer this account does hold is untouched by the refusals, and still taggable.

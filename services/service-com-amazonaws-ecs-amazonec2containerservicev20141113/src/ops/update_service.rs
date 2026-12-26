@@ -670,6 +670,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::configured_subnets(input.network_configuration.as_ref()),
         );
 
+        // The role a managed Amazon EBS volume configuration names is the role Amazon ECS
+        // creates and manages that volume AS, so it is resolved against the account's own IAM
+        // records here, before this service's store is locked (the same lock order)
+        // ([`crate::state::unheld_volume_role`]). An update that configures no volume names no
+        // role, so nothing is asked for it.
+        let unheld_volume_role = crate::state::unheld_volume_role(
+            &*self.engine,
+            input.volume_configurations.as_deref().unwrap_or_default(),
+        );
+
         // The capacity the account's Amazon EC2 instances owe their clusters, in place
         // before the scheduler looks for it ([`crate::state::settle_ec2_capacity`]) and with
         // NO guard of this store held, since it reads the Amazon EC2 store under that
@@ -817,7 +827,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             controller_after_update,
             input.deployment_configuration.as_ref(),
             requested_controller.map(|_| &snapshot.deployment_configuration),
-        ) {
+        )
+        // The CloudWatch alarms are the OTHER monitor of that same rollout, and
+        // `DeploymentAlarms`' own note holds them to the same controller, so the pair this
+        // update would make is judged for them too, in the same place and the same way
+        // ([`crate::state::deployment_alarms_controller_violation`]).
+        .or_else(|| {
+            crate::state::deployment_alarms_controller_violation(
+                controller_after_update,
+                input.deployment_configuration.as_ref(),
+                requested_controller.map(|_| &snapshot.deployment_configuration),
+            )
+        }) {
             return Err(UpdateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message.to_string()),
@@ -917,7 +938,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // service's OWN revision is untouched by this: the `None` arm below
                         // keeps the key it stored, so a service whose revision was
                         // deregistered can still be scaled.
-                        let message = Some(refusal.message().to_string());
+                        let message = Some(refusal.message());
                         return Err(UpdateServiceErrorModeled::ClientException(
                             ClientException { message },
                         )
@@ -1062,6 +1083,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+        // And the `volumeConfigurations` this update LEAVES the service with — the list it
+        // names, else the one the service already holds — configure volumes the revision it
+        // will run declared `configuredAtLaunch`, matched by name
+        // ([`crate::state::service_volume_configuration_violation`], the same rule the create
+        // and the launches are held to): an entry naming any other volume describes one this
+        // service's tasks have no mount for, so no deployment is started for it.
+        if let Some(definition) = definition.as_ref() {
+            if let Some(message) = crate::state::service_volume_configuration_violation(
+                &definition.volumes,
+                input
+                    .volume_configurations
+                    .as_deref()
+                    .unwrap_or(&snapshot.volume_configurations),
+            ) {
+                return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+        // And the role a managed Amazon EBS volume configuration names has to be a role this
+        // account holds: Amazon ECS creates and manages that volume AS it, so an update
+        // configuring a volume with a role IAM has no record of is refused and nothing of it is
+        // written ([`crate::state::unheld_volume_role`]).
+        if let Some(message) = unheld_volume_role {
+            return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
         // A CODE_DEPLOY-controlled service shifts traffic between two target groups, so it
         // has to stay BEHIND a load balancer — whether it already deploys through that
@@ -1501,12 +1556,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "For update service requests, when no value is specified for
         // AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
-        // AvailabilityZoneRebalancing value" — and every service has one, resolved by its
-        // create — so an update that names none leaves the value the service already reports
+        // AvailabilityZoneRebalancing value" — so an update that names none leaves the value
+        // the service carries exactly where it is
         // ([`crate::state::az_rebalancing_after_update`]).
+        let carried_az_rebalancing = service.availability_zone_rebalancing.clone();
         service.availability_zone_rebalancing = crate::state::az_rebalancing_after_update(
             input.availability_zone_rebalancing.as_deref(),
-            &service.availability_zone_rebalancing,
+            &carried_az_rebalancing,
         );
         if input.network_configuration.is_some() {
             service.network_configuration =

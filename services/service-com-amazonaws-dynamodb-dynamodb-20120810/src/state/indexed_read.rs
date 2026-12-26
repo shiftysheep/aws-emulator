@@ -625,14 +625,16 @@ pub enum EmptyStartKeyElement<'i> {
     NamesTheIndexKey(&'i str),
 }
 
-/// Which sentence a paged read states for an `ExclusiveStartKey` that is a MISMATCH against
-/// the key schema being paged: one that carries every key attribute that schema declares and
-/// states one of them in another type than the table's `AttributeDefinitions` declare for it.
+/// Which sentence a paged read states for an `ExclusiveStartKey` that states a KEY ELEMENT the
+/// schema being paged does not match: one NAMING an attribute that schema declares no key for (a
+/// spare attribute beside the key included), one SHORT of an element that schema declares, or one
+/// that carries every key attribute that schema
+/// declares and states one of them in another type than the table's `AttributeDefinitions`
+/// declare for it.
 ///
-/// A token that does not carry those attributes at all — one short of a declared element, one
-/// naming an attribute the schema declares no key for — is no key of that schema to begin with
-/// rather than a mismatch against it, so it is outside this choice: every read states the one
-/// fixed invalid-token refusal for it
+/// A token carrying NO attribute at all states no element for that schema to match, so it is
+/// outside this choice: every read states the one fixed invalid-token
+/// refusal for it, and so it does for an INDEX cursor short of an element either schema declares
 /// ([`crate::state::Table::key_of_start_key`] states which token is which).
 ///
 /// Like the empty element above, this is one rule stated in two wordings, and which of them

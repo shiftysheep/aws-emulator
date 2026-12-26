@@ -281,7 +281,11 @@ where
 
 /// One `ec2Query` call answered with its status and body, the refusal included — the delete a
 /// client retries is one whose refusal it reads.
-async fn ec2_answered(
+///
+/// `pub(crate)`: the sibling suite that tears a whole load-balanced estate down reads the same
+/// refusals, and a second copy of this caller is how the two would come to drive Amazon EC2
+/// differently.
+pub(crate) async fn ec2_answered(
     router: &smithy_server_runtime::MultiServiceRouter,
     action: &str,
     params: &[(&str, &str)],

@@ -51,9 +51,12 @@
 //! `[ECMA 262 regex "<pattern>" does not match input string "<value>"]` for a `@pattern`,
 //! `[string "<value>" is too long (length: <n>, maximum allowed: <max>)]` for a `@length`
 //! maximum on a string, `[object has too many properties (found <n> but schema requires at
-//! most <max>)]` for one on a map, and `[numeric instance is lower than the required minimum
+//! most <max>)]` for one on a map, `[numeric instance is lower than the required minimum
 //! (minimum: <min>, found: <value>)]` — or its maximum mirror — for a number outside a
-//! `@range`. The clause quotes the value the CALLER submitted, which
+//! `@range`, and `[instance value ("<value>") not found in enum (possible values:
+//! ["<first>","<second>"])]` for a value outside the set an enumerated member's shape
+//! admits, which lists that set as the model declares it. The clause quotes the value the
+//! CALLER submitted, which
 //! is why the wording happens in [`FrontDoor`], per operation, where the request can be
 //! re-read: the `override_refusal` seam is handed the violations alone, and the framework's
 //! own violation carries an elided rendering of a long value.
@@ -139,8 +142,9 @@ use service_common::no_content_responses::without_content;
 use service_common::past_the_walk::served_past_the_walk;
 use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho, MAX_VIOLATIONS};
 use service_common::validation_message::{
-    array_too_long, numeric_above_maximum, numeric_below_minimum, pattern_mismatch,
-    string_too_long, submitted_collection, too_many_properties, SubmittedCollection,
+    array_too_long, enum_value_not_found, numeric_above_maximum, numeric_below_minimum,
+    pattern_mismatch, string_too_long, submitted_collection, too_many_properties,
+    SubmittedCollection,
 };
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
@@ -277,11 +281,11 @@ macro_rules! wrap_operations {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut front_door = OperationRoutingTable::new();
         // EVERY modelled operation, so the front door's rule is applied by ONE code path
         // rather than per operation: an operation that binds nothing to the body
@@ -716,7 +720,7 @@ fn pipe_name_field(violation: &Violation) -> Option<crate::ops::types::Validatio
 /// one
 /// exception is a TAG's content, which the resource-tagging layer in front of this service
 /// owns and words itself ([`tag_content_clause`]). A class that layer has no recorded
-/// sentence for (a `@length` MINIMUM on a body string, an enum, an absent `@required`
+/// sentence for (a `@length` MINIMUM on a body string, an absent `@required`
 /// member) keeps the framework's own wording rather than being given one here.
 fn clause(
     input_schema: &::aws_smithy_schema::Schema,
@@ -768,6 +772,16 @@ fn clause(
         }
         (SubmittedEcho::Rendered(value), ViolationKind::MaxValue(max)) => {
             Some(numeric_above_maximum(value, max))
+        }
+        // A value outside the set an ENUMERATED member's shape admits: the body-schema
+        // validator states the value the caller submitted beside the whole set the schema
+        // holds, each value quoted and the set in the order the enumerated type declares its
+        // members — which is the order the validating walk carries them in. The set is the
+        // MODEL's, not the request's, so it is taken from the violation and never written
+        // out here. Wherever the member sits: a top-level one, one nested in a parameters
+        // structure, and an element of an enumerated LIST all break the same rule.
+        (SubmittedEcho::Rendered(value), ViolationKind::EnumValue(permitted)) => {
+            Some(enum_value_not_found(value, permitted))
         }
         _ => None,
     }

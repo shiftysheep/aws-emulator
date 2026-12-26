@@ -38,11 +38,16 @@ use std::time::Duration;
 use service_com_amazonaws_batch_awsbatchv20160810::state;
 use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::wait_ceiling;
 
-/// The budget a client allows the workload it SUBMITTED and then polls: a minute, which is the
-/// order of such a client's patience for an array it submitted and waits on — and the whole point
-/// of the bound under test, because every second above it is wall clock the request's own words
-/// took from the client.
-const CLIENT_BUDGET: Duration = Duration::from_secs(60);
+/// The budget a client allows the workload it SUBMITTED and then polls: a couple of minutes,
+/// which is the order of such a client's patience for an array it submitted and waits on — and
+/// the whole point of the bound under test, because every second above it is wall clock the
+/// request's own words took from the client.
+///
+/// It covers the statuses that client POLLS FOR at every link of the chain as well as the
+/// waits: each move the job plane owes a child is observable for one span of its clock
+/// ([`state::JOB_PHASE_MILLIS`], sized by that same polling client), so a chain pays those
+/// spans once per link — which is what [`child_control_plane`] below counts.
+const CLIENT_BUDGET: Duration = Duration::from_secs(120);
 
 /// What ONE child costs beside the wait its program names: the spans the job plane owes it — the
 /// release its predecessor's end allows, the placement, the start of its container and the end

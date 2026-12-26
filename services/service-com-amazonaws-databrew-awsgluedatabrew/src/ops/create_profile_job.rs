@@ -206,6 +206,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A job sealed under a KMS key the caller chose is only storable if the write its
+        // runs make under that key could be performed at all, so the same probe
+        // `CreateRecipeJob` makes runs here: the key is resolved against KMS and the job
+        // role's permissions on it are read, BEFORE anything is stored
+        // (`crate::state::job_encryption`). Awaited with no store guard held.
+        match crate::state::job_encryption::encryption_probe_refusal(
+            ctx,
+            &region,
+            &input.role_arn,
+            input.encryption_mode.as_deref(),
+            input.encryption_key_arn.as_deref(),
+            Some(&input.output_location),
+        )
+        .await
+        {
+            Some(crate::state::job_encryption::KeyProbeRefusal::Unresolved(message)) => {
+                return Err(CreateProfileJobErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into());
+            }
+            Some(crate::state::job_encryption::KeyProbeRefusal::Unauthorized(message)) => {
+                return Err(CreateProfileJobErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            None => {}
+        }
+
         let now = ::std::time::SystemTime::now();
         let principal = crate::state::request_principal();
         let record = crate::state::JobRecord {

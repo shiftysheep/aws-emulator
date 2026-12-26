@@ -30,9 +30,12 @@
 //! encoded. A payload already in the form wanted travels unmodified, so neither conversion is
 //! performed twice and neither is performed on a payload that needs none.
 //!
-//! Text the api wants as bytes and that is not base64 at all decodes to nothing: the
-//! integration cannot be performed over it, so the call is answered as the configuration error
-//! it is rather than with a payload built from part of the text.
+//! Text a STATED conversion wants as bytes and that is not base64 at all decodes to nothing:
+//! the integration cannot be performed over it, so the call is answered as the configuration
+//! error it is rather than with a payload built from part of the text. Text only the MEDIA TYPES
+//! name as bytes is the other case: nothing stated means the payload is "passed through … without
+//! modification", so a payload that conversion cannot read travels unmodified instead of failing
+//! the call ([`moved`]).
 //!
 //! A STATED conversion names both forms — "converts a request payload from a base64-encoded
 //! string to the corresponding binary blob", and the other way round — so what it is applied
@@ -112,19 +115,20 @@ pub(super) fn converted(
     named: &str,
 ) -> Result<Vec<u8>, UnservedIntegration> {
     let declared = declared_form(carried, binary_media_types);
+    let stated = stated_conversion(stated);
     // What the conversion is applied over, and where it takes the payload: a STATED
     // conversion names the form wanted and is applied over the form the payload IS in
     // ([`Form::of`]), and with nothing stated the form the call NAMES decides — the form the
     // payload is already in where the call names none, since a request that states no
     // `Accept` accepts whatever the integration answered and nothing is converted for it.
-    let (held, target) = match stated_conversion(stated) {
+    let (held, target) = match stated {
         Some(target) => (Form::of(&payload, declared), target),
         None => (
             declared,
             wanted.map_or(declared, |media| declared_form(media, binary_media_types)),
         ),
     };
-    moved(payload, held, target, carried, named)
+    moved(payload, held, target, carried, named, stated.is_some())
 }
 
 /// `payload` in the form a response TEMPLATE reads it in: the TEXT form, since a template
@@ -146,7 +150,7 @@ pub(super) fn read_by_a_template(
     named: &str,
 ) -> Result<Vec<u8>, UnservedIntegration> {
     let held = Form::of(&payload, declared_form(carried, binary_media_types));
-    moved(payload, held, Form::Text, carried, named)
+    moved(payload, held, Form::Text, carried, named, true)
 }
 
 /// The form the media type `media` is declared to be in: binary where the api declares it so,
@@ -216,22 +220,46 @@ pub(super) fn after_a_request_template(stated: Option<&str>) -> Option<&str> {
 
 /// `payload`, held in the form `held`, in the form `target` — the one conversion each way, and
 /// nothing at all for a payload already in the form wanted.
+///
+/// `stated` is whether a `contentHandling` ASKED for the conversion. It decides what becomes of
+/// a payload the conversion into the binary form cannot read: that conversion reads base64 text
+/// ("converts a request payload from a base64-encoded string to the corresponding binary blob",
+/// `ContentHandlingStrategy`), so text that is not base64 at all decodes to nothing.
+///
+/// * a conversion the record STATED is a configuration the call is performed under, so a
+///   payload it cannot read leaves the call unperformable, answered as the configuration error
+///   it is rather than with a payload built from part of the text;
+/// * a conversion only the MEDIA TYPES name — no `contentHandling` at all — is the
+///   accommodation the api makes for a client that asked for the binary form, and the member's
+///   own documentation settles what an api that states none does: "if this property is not
+///   defined, the response payload will be passed through from the integration response to the
+///   method response without modification"
+///   (`smithy_query(query="doc",shape="PutIntegrationResponseRequest",member="contentHandling")`).
+///   A payload that is not the base64 text such a conversion decodes is therefore not one it
+///   converts at all: it travels UNMODIFIED, rather than failing a call nothing asked to be
+///   converted. That is what keeps a backend's own answer — an error document in text, served to
+///   a client that accepts a media type the api declares binary — reaching the caller.
 fn moved(
     payload: Vec<u8>,
     held: Form,
     target: Form,
     carried: &str,
     named: &str,
+    stated: bool,
 ) -> Result<Vec<u8>, UnservedIntegration> {
     match (held, target) {
-        (Form::Text, Form::Binary) => decoded(&payload).ok_or_else(|| UnservedIntegration {
-            refusal: API_CONFIGURATION_ERROR,
-            reason: format!(
-                "the integration carries {named} as the {} bytes the api wants as binary, and \
-                 the {carried} payload is not the base64 text such a conversion decodes",
-                payload.len()
-            ),
-        }),
+        (Form::Text, Form::Binary) => match decoded(&payload) {
+            Some(bytes) => Ok(bytes),
+            None if !stated => Ok(payload),
+            None => Err(UnservedIntegration {
+                refusal: API_CONFIGURATION_ERROR,
+                reason: format!(
+                    "the integration carries {named} as the {} bytes the api wants as binary, \
+                     and the {carried} payload is not the base64 text such a conversion decodes",
+                    payload.len()
+                ),
+            }),
+        },
         (Form::Binary, Form::Text) => Ok(encoded(&payload)),
         // Already in the form wanted: it travels unmodified.
         _ => Ok(payload),
@@ -375,6 +403,24 @@ mod tests {
                 b"",
                 b"",
             ),
+            (
+                "nothing stated, and the call wants as binary text that is no base64 at all, \
+                 which travels unmodified",
+                None,
+                "text/plain",
+                Some("application/octet-stream"),
+                b"<Error><Code>AccessDenied</Code></Error>",
+                b"<Error><Code>AccessDenied</Code></Error>",
+            ),
+            (
+                "nothing stated, and the call wants as binary text whose length is no base64 \
+                 group",
+                None,
+                "text/plain",
+                Some("application/octet-stream"),
+                b"abcde",
+                b"abcde",
+            ),
         ];
         for (case, stated, carried, wanted, payload, expected) in rows {
             let actual = converted(
@@ -450,34 +496,46 @@ mod tests {
         }
     }
 
-    /// RULE: text the call wants as bytes and that is not base64 is the configuration error of
-    /// an integration that cannot be performed, not a payload built from part of it.
+    /// RULE: text a STATED conversion wants as bytes and that is not base64 is the
+    /// configuration error of an integration that cannot be performed, not a payload built from
+    /// part of it — while the same text, where only the MEDIA TYPES name the binary form,
+    /// travels unmodified, because a record that states no `contentHandling` passes its payload
+    /// through without modification.
     #[test]
-    fn text_that_is_not_base64_cannot_be_carried_as_bytes() {
+    fn text_that_is_not_base64_is_refused_only_where_a_record_asked_for_the_conversion() {
         for payload in [
             &b"not base64 at all"[..],
             &b"AAEC*"[..],
             &b"AAECA"[..],
             &b"=="[..],
         ] {
-            for (stated, wanted) in [
-                (Some(CONVERT_TO_BINARY), None),
-                (None, Some("application/octet-stream")),
-            ] {
-                let actual = converted(
-                    payload.to_vec(),
-                    stated,
-                    "text/plain",
-                    wanted,
-                    &binary_media_types(),
-                    THE_METHOD_RESPONSE,
-                );
-                assert!(
-                    actual.is_err(),
-                    "case {payload:?} with {stated:?}/{wanted:?}: expected the conversion to \
-                     be refused, got {actual:?}"
-                );
-            }
+            let stated = converted(
+                payload.to_vec(),
+                Some(CONVERT_TO_BINARY),
+                "text/plain",
+                None,
+                &binary_media_types(),
+                THE_METHOD_RESPONSE,
+            );
+            assert!(
+                stated.is_err(),
+                "case {payload:?} with the conversion stated: expected it to be refused, got \
+                 {stated:?}"
+            );
+            let accommodated = converted(
+                payload.to_vec(),
+                None,
+                "text/plain",
+                Some("application/octet-stream"),
+                &binary_media_types(),
+                THE_METHOD_RESPONSE,
+            );
+            assert_eq!(
+                accommodated.as_deref().ok(),
+                Some(payload),
+                "case {payload:?} with only the media types naming the binary form: expected it \
+                 to travel unmodified, got {accommodated:?}"
+            );
         }
     }
 

@@ -10,20 +10,23 @@
 //! capacity is SERVED and charged what it consumed, however many units that is. A draw larger
 //! than one second of the rate is never refused FOR its size, because the capacity a table
 //! provisions is a rate and not a per-request ceiling: it is served while the table has not
-//! already lent a window's worth ahead of its own refill, and charged the units it consumed.
-//! What such a draw costs the requests after it is that DEFICIT:
+//! already been lent one such draw ahead of its own refill, and charged the units it consumed.
+//! What such a draw costs the requests after it is what it took:
 //!
-//! * a request held to the credit — one costing at most a second of the rate — arriving on the
-//!   deficit is refused `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of
-//!   every data-plane write — `smithy_query(query="operation", operation="PutItem")`) with the
-//!   fixed sentence the Developer Guide states for that quota, and it stores nothing;
+//! * a draw the credit COVERS leaves the rest of that credit standing, so the request after it
+//!   is served out of what is left;
+//! * a draw PAST what the credit holds leaves a DEFICIT, and a request held to the credit — one
+//!   costing at most a second of the rate — arriving on that deficit is refused
+//!   `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of every data-plane
+//!   write — `smithy_query(query="operation", operation="PutItem")`) with the fixed sentence the
+//!   Developer Guide states for that quota, and it stores nothing;
 //! * a RUN of draws larger than a second of the rate runs the lending out and is then refused
 //!   with the same sentence, rather than being admitted without end — so an item of that size
 //!   is writable while the table's provisioning is still what bounds the sustained rate.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the surface the write arrives
 //! on (the item API's put and its update, a PartiQL statement, a transaction, a PartiQL
-//! transaction), and which side of the window's worth the item sits on — because the credit is
+//! transaction), and which side of the credit's worth the item sits on — because the credit is
 //! a property of the TABLE and not of the surface that spends it.
 
 use serde_json::{json, Value};
@@ -53,10 +56,10 @@ const WRITE_UNITS: i64 = 1;
 /// cost more units than [`BURST_SECONDS`] of the rate.
 const OVERSIZED_BYTES: usize = (BURST_SECONDS + 72) * WRITE_UNIT_BYTES;
 
-/// An item the window's worth COULD have covered, on every surface a row drives it through:
-/// a transactional write of an item is charged twice what a single-item write of it is, so the
-/// figure is held well inside the window to keep every row's draw one the credit could have
-/// covered.
+/// An item the credit a table that has consumed nothing holds COVERS, on every surface a row
+/// drives it through: a transactional write of an item is charged twice what a single-item write
+/// of it is, so the figure is held well inside the window to keep every row's draw one that
+/// credit covers.
 const COVERABLE_BYTES: usize = 100 * WRITE_UNIT_BYTES;
 
 /// The bytes of the item the PROBE after such a draw writes: a write of at most one second of
@@ -219,21 +222,43 @@ async fn a_run_of_draws_no_credit_could_cover_is_served_and_then_refused() {
 }
 
 #[tokio::test]
-async fn a_draw_the_window_could_have_covered_leaves_the_deficit_it_was_short_of() {
+async fn a_draw_past_the_credit_leaves_the_deficit_the_next_write_meets() {
     for (at, (case, write)) in SURFACES.iter().enumerate() {
         let router = emulator();
         let table = format!("Coverable{at}");
         one_unit_table(&router, &table).await;
 
-        // The first write is served out of the credit the table had accrued, and charged what
-        // it consumed — a draw this rate's window could have covered, so what it was short of
-        // is a deficit.
-        let (operation, request) = write(&table, "first", COVERABLE_BYTES);
+        // A draw the credit COVERS is served and charged what it consumed, and what it leaves
+        // behind is the rest of that credit: the probe after it is served too.
+        let (operation, request) = write(&table, "covered", COVERABLE_BYTES);
         let (status, body) = call(&router, operation, request).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the first write of a provisioned table is served, got {status} with \
-             {code:?}",
+            "case {case:?}: a draw the credit covers is served, got {status} with {code:?}",
+            code = error_code(&body)
+        );
+        assert!(
+            holds(&router, &table, "covered").await,
+            "case {case:?}: the served write is stored"
+        );
+        let (status, after_covered) =
+            call(&router, "PutItem", put(&table, "after-covered", PROBE_BYTES).1).await;
+        assert_eq!(
+            status,
+            200,
+            "case {case:?}: the credit a covered draw left over still stands behind the write \
+             after it, got {status} with {code:?}",
+            code = error_code(&after_covered)
+        );
+
+        // A draw PAST what that credit holds is served too — no write is refused for its size —
+        // and charged the units it consumed, which leaves a deficit.
+        let (operation, request) = write(&table, "first", OVERSIZED_BYTES);
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a draw past what the credit holds is served rather than refused for \
+             its size, got {status} with {code:?}",
             code = error_code(&body)
         );
         assert!(

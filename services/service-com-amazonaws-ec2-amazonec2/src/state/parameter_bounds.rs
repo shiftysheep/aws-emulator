@@ -965,6 +965,19 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             parameter: "MaxResults",
         },
     },
+    // The Networking Flexible Cost Allocation policy read answers the code EC2 gives for a
+    // parameter whose value it cannot use, over the sentence every paged read of this service
+    // whose own wording is not recorded answers — the sentence AWS was recorded answering it
+    // with, which is why only the CODE is named here.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeNetworkingFlexCostAllocationPoliciesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            clause: DEFAULT_PAGE_SIZE_WORDING.1,
+        },
+    },
     // The root-volume replacement read states the RULE a page size below its floor broke — a
     // page size has to be positive — rather than the value or the bound.
     RecordedPageSizeRefusal {

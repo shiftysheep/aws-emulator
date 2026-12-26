@@ -108,6 +108,16 @@ async fn create_durable_function(
     engine: &Arc<engine::InMemoryEngine>,
     name: &str,
 ) {
+    create_function_running(router, engine, name, CALLBACK_HANDLER).await;
+}
+
+/// The same, for a row that runs a handler of its own.
+async fn create_function_running(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    source: &str,
+) {
     let created = create_function(
         router,
         &json!({
@@ -117,7 +127,7 @@ async fn create_durable_function(
             "Handler": HANDLER,
             "Timeout": FUNCTION_TIMEOUT,
             "DurableConfig": { "ExecutionTimeout": EXECUTION_TIMEOUT },
-            "Code": { "ZipFile": zip_file(&package(CALLBACK_HANDLER)) },
+            "Code": { "ZipFile": zip_file(&package(source)) },
         }),
     )
     .await;
@@ -410,7 +420,12 @@ async fn a_callback_carries_what_a_client_sends_to_the_waiting_handler() {
                     result,
                     json!({
                         "ended": "succeeded",
-                        "answered": sent_result(),
+                        // The `Result` is a blob the service carries from the client to the
+                        // waiting handler unchanged, so what the handler received — and
+                        // reported — is the payload's own text, not a document read out of it:
+                        // reading it is the handler's own to do
+                        // (`a_callback_result_reaches_the_waiting_handler_verbatim`).
+                        "answered": sent_result().to_string(),
                         "handed": 1,
                     }),
                     "case {case}: expected the handler to receive what the client sent, got \
@@ -1014,3 +1029,204 @@ def lambda_handler(event, context):
         return {"ended": "failed", "message": str(error), "handed": len(_HANDED)}
     return {"ended": "succeeded", "answered": answered, "handed": len(_HANDED)}
 "#;
+
+/// The handler the verbatim rows run: it waits for a callback and reports the payload it was
+/// handed as the text it is — and, where the event asks for it, the document that text reads
+/// as, which is the reading a handler does for itself.
+const RESULT_HANDLER: &str = r#"
+import json
+
+from aws_durable_execution_sdk_python import Duration, durable_execution
+from aws_durable_execution_sdk_python.config import WaitForCallbackConfig
+
+
+@durable_execution
+def lambda_handler(event, context):
+    config = WaitForCallbackConfig(
+        timeout=Duration.from_seconds(event["timeout_seconds"]),
+        name="gate",
+    )
+    answered = context.wait_for_callback(config=config)
+    reported = {"tag": event["tag"], "received": answered}
+    if event.get("parse"):
+        reported["parsed"] = json.loads(answered)
+    return reported
+"#;
+
+/// One row of the verbatim table: the bytes a client signals the callback with.
+struct ResultRow {
+    case: &'static str,
+    /// The `Result` payload, exactly as the client sends it.
+    sent: &'static str,
+    /// The document that payload reads as, for a row whose handler parses it — `None` for a
+    /// payload that is no JSON document at all, which a handler could only take as text.
+    parsed: Option<Value>,
+}
+
+/// The rows: what a client sends differs along the FORM of the payload — a JSON string scalar,
+/// a JSON object, a JSON number, a document whose spacing a re-serialisation would not keep,
+/// and text that is no JSON document at all. The rule generalises over all of them, because the
+/// member is a blob: `SendDurableExecutionCallbackSuccess$Result` is a
+/// `BinaryOperationPayload` (`@length(min: 0, max: 1048576)`), not a document the service reads.
+fn result_rows() -> Vec<ResultRow> {
+    vec![
+        ResultRow {
+            case: "a JSON string scalar",
+            sent: "\"kept\"",
+            parsed: Some(json!("kept")),
+        },
+        ResultRow {
+            case: "a JSON object",
+            sent: r#"{"charged":true,"reference":"ch-42"}"#,
+            parsed: Some(json!({ "charged": true, "reference": "ch-42" })),
+        },
+        ResultRow {
+            case: "a JSON number",
+            sent: "42",
+            parsed: Some(json!(42)),
+        },
+        ResultRow {
+            case: "a document carrying spacing of its own",
+            sent: "{ \"charged\" : true }",
+            parsed: Some(json!({ "charged": true })),
+        },
+        ResultRow {
+            case: "text that is no JSON document",
+            sent: "kept",
+            parsed: None,
+        },
+    ]
+}
+
+/// RULE: the `Result` a client signals a callback with reaches the parked wait as the payload
+/// the client sent, byte for byte — the service carries the blob, it does not read it — so the
+/// waiting handler is free to parse it itself, and a handler that does gets the document its own
+/// bytes spell.
+#[tokio::test]
+async fn a_callback_result_reaches_the_waiting_handler_verbatim() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let function = "durable-callback-result";
+    create_function_running(&router, &engine, function, RESULT_HANDLER).await;
+
+    for (index, row) in result_rows().iter().enumerate() {
+        let case = row.case;
+        let execution = format!("verbatim-{index}");
+        let tag = format!("live-{index}");
+        let arn = start_execution(
+            &router,
+            function,
+            &execution,
+            &json!({
+                "timeout_seconds": OPEN_TIMEOUT,
+                "tag": tag,
+                "parse": row.parsed.is_some(),
+            }),
+        )
+        .await;
+
+        // The handler's wait minted the callback; a client signals it with the bytes of this
+        // row.
+        let started = event_of(&router, &arn, CALLBACK_STARTED, case)
+            .await
+            .unwrap_or_default();
+        let callback_id = started["CallbackStartedDetails"]["CallbackId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !callback_id.is_empty(),
+            "case {case:?}: the CallbackStarted event carries the callback's own id, got {started}"
+        );
+        let sent = send(
+            &router,
+            "POST",
+            &format!("{CALLBACKS_URI}/{callback_id}/succeed"),
+            "application/octet-stream",
+            row.sent.as_bytes().to_vec(),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            sent.status,
+            200,
+            "case {case:?}: a success inside the window is accepted, got {} {}",
+            sent.status,
+            String::from_utf8_lossy(&sent.body)
+        );
+
+        // What the handler received is the payload itself, and the run reached its own end on
+        // it rather than failing on something the service changed.
+        let reported = settled(&router, &arn, case).await;
+        assert_eq!(
+            (reported["Status"].as_str(), reported["Error"].clone()),
+            (Some(SUCCEEDED), Value::Null),
+            "case {case:?}: expected the execution to succeed with no error recorded, got \
+             {reported}"
+        );
+        let result: Value = reported["Result"]
+            .as_str()
+            .map(|text| serde_json::from_str(text).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null);
+        let mut expected = json!({ "tag": tag, "received": row.sent });
+        if let Some(parsed) = row.parsed.clone() {
+            expected["parsed"] = parsed;
+        }
+        assert_eq!(
+            result, expected,
+            "case {case:?}: expected the handler to receive {:?}, got {reported}",
+            row.sent
+        );
+    }
+}
+
+/// RULE, the boundary of it: the member is optional, so a client that signals a callback with no
+/// result at all hands the waiting handler none — and the run still ends on its own return.
+#[tokio::test]
+async fn a_callback_signalled_with_no_result_hands_the_handler_none() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let function = "durable-callback-no-result";
+    create_function_running(&router, &engine, function, RESULT_HANDLER).await;
+    let case = "a success carrying no result";
+    let arn = start_execution(
+        &router,
+        function,
+        "no-result",
+        &json!({ "timeout_seconds": OPEN_TIMEOUT, "tag": "live" }),
+    )
+    .await;
+    let started = event_of(&router, &arn, CALLBACK_STARTED, case)
+        .await
+        .unwrap_or_default();
+    let callback_id = started["CallbackStartedDetails"]["CallbackId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let sent = send(
+        &router,
+        "POST",
+        &format!("{CALLBACKS_URI}/{callback_id}/succeed"),
+        "application/octet-stream",
+        Vec::new(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        sent.status,
+        200,
+        "case {case:?}: a success carrying no result is accepted, got {} {}",
+        sent.status,
+        String::from_utf8_lossy(&sent.body)
+    );
+    let reported = settled(&router, &arn, case).await;
+    let result: Value = reported["Result"]
+        .as_str()
+        .map(|text| serde_json::from_str(text).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        (reported["Status"].as_str(), result),
+        (Some(SUCCEEDED), json!({ "tag": "live", "received": null })),
+        "case {case:?}: expected the handler to be handed no result, got {reported}"
+    );
+}

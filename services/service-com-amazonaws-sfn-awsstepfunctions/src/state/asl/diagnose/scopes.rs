@@ -751,6 +751,23 @@ pub(crate) const JSONPATH_ONLY_MEMBERS: &[&str] = &[
     "ToleratedFailurePercentagePath",
 ];
 
+/// The members a state reads its data through in JSONata, which a state written in
+/// JSONPath must not carry: `Arguments` is the payload that language builds a request
+/// with and `Output` what the state puts out — each the counterpart of a JSONPath member
+/// of [`JSONPATH_ONLY_MEMBERS`] (`Parameters`, and the `ResultSelector`/`OutputPath`
+/// pair), and so a field of the OTHER query language.
+///
+/// The two sets are read the same way and for the same reason ([`super::state_fields`]
+/// declares a type's fields as the UNION of what the two languages give it, so WHICH of
+/// them a state may carry is decided by the language that state is written in): a member
+/// of the language the state does not use is a field the schema does not declare at that
+/// position, reported in the one sentence such a field is reported with.
+///
+/// A `Map` state's `Items` is NOT one of them: the member carries the array the state
+/// iterates, which a definition written in either language may state inline, and only the
+/// `ItemsPath` that READS that array from the state's input is JSONPath's own.
+pub(crate) const JSONATA_ONLY_MEMBERS: &[&str] = &["Arguments", "Output"];
+
 /// The members that declare a state machine of their own, walked as one rather than
 /// scanned as this state's data.
 ///

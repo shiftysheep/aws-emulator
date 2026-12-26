@@ -559,10 +559,7 @@ async fn a_range_outside_the_stream_and_an_unreadable_result_are_refused() {
         );
         assert_eq!(
             message(&parsed),
-            format!(
-                "The requested range '{range}' cannot be satisfied for a query result of \
-                 {total} bytes."
-            ),
+            format!("Requested range {range} is not satisfiable. Resource size: {total} bytes"),
             "case {case:?}: expected the range and the length it was measured against"
         );
     }

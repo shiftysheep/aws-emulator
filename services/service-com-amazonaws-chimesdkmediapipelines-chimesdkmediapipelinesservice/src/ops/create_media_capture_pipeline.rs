@@ -174,6 +174,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // BEFORE this handler runs, and `service.rs` words that refusal as this
         // service's own 400 `BadRequestException`. So reaching here means the
         // request satisfies every one of them.
+        //
+        // The tags a create carries are a tag WRITE like any other, so the namespace the
+        // platform reserves for its own tags is closed to it as well: a request naming a key
+        // in it is refused as a whole, before anything is minted, so neither the resource nor
+        // an ordinary key sent beside the reserved one is left behind.
+        if crate::state::writes_a_system_tag(input.tags.as_deref()) {
+            return Err(CreateMediaCapturePipelineErrorModeled::BadRequestException(
+                crate::state::bad_request(crate::state::SYSTEM_TAG_MUTATION_REFUSED),
+            )
+            .into());
+        }
+        // The source the pipeline records has to RESOLVE where its owner holds it: a Chime
+        // SDK meeting source names a meeting of this emulator's Chime SDK Meetings, and the
+        // member's modelled `@pattern` only says the value is ARN-shaped, so a well-formed ARN
+        // naming a meeting that service holds none of — one deleted, or one never created — is
+        // refused as the modelled 400 before anything is written, leaving no pipeline bound to
+        // a meeting that does not exist (`crate::state::source_meeting`).
+        if crate::state::source_meeting::absent_source_meeting(
+            ctx,
+            &input.source_type,
+            &input.source_arn,
+        )
+        .await
+        {
+            ::tracing::debug!(
+                "a media capture pipeline named a source meeting Chime SDK Meetings holds none \
+                 under"
+            );
+            return Err(CreateMediaCapturePipelineErrorModeled::BadRequestException(
+                crate::state::bad_request(
+                    crate::state::source_meeting::REQUESTED_MEETING_NOT_FOUND_MESSAGE,
+                ),
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateMediaCapturePipelineErrorModeled::ServiceFailureException(
                 crate::state::service_failure("The media pipeline store is unavailable."),

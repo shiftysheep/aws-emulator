@@ -687,11 +687,10 @@ async fn a_secret_hash_is_refused_by_an_app_client_configured_with_no_secret() {
     }
 }
 
-/// RULE: a delete of a user pool domain RESOLVES the name it was given rather than judging
-/// its grammar, so a name of neither documented form — which no stored domain could ever
-/// have — earns the sentence for a value that names nothing, while every name a domain CAN
-/// have that the named pool holds no domain under, one ANOTHER pool holds included, is
-/// reported as the configuration this pool does not have.
+/// RULE: a delete of a user pool domain RESOLVES the pair it was given rather than judging
+/// the name's grammar, so every pair that resolves to no domain of the named pool — a name of
+/// neither documented form, a well-formed name the pool holds no domain under, and one
+/// ANOTHER pool holds — earns the one sentence for a pair that names no domain and no pool.
 #[tokio::test]
 async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
     let emulator = emulator();
@@ -711,8 +710,9 @@ async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
     .await;
 
     // The rows differ along the FORM of the name and along what it resolves to: a name of
-    // neither form, a well-formed prefix and a fully-qualified name the pool holds no
-    // domain under, and a name another pool holds.
+    // neither form, and a well-formed prefix and a fully-qualified name the pool holds no
+    // domain under — one sentence for all of them, with the name ANOTHER pool holds beside
+    // them as the control: that one RESOLVES, so it is the mispaired-parameters refusal.
     let rows: &[(&str, &str, &str)] = &[
         ("an underscore, which no form admits", "auth_prefix", "No such domain or user pool exists."),
         ("upper-case letters", "AuthPrefix", "No such domain or user pool exists."),
@@ -720,12 +720,12 @@ async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
         (
             "a well-formed prefix the pool holds no domain under",
             "unheld-prefix",
-            "The domain is not configured for this user pool.",
+            "No such domain or user pool exists.",
         ),
         (
             "a well-formed fully-qualified name the pool holds no domain under",
             "unheld.example.com",
-            "The domain is not configured for this user pool.",
+            "No such domain or user pool exists.",
         ),
         (
             "a prefix ANOTHER pool holds",

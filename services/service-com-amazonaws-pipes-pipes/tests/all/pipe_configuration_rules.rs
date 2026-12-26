@@ -39,7 +39,7 @@
 use serde_json::{json, Value};
 
 use crate::pipe_lifecycle::{
-    create, describe, list, listed_names, minimal_body, router, Reply, PAST_SETTLE,
+    create, describe, list, listed_names, minimal_body, resting, router, Reply, PAST_SETTLE,
 };
 use crate::pipe_refusal_bodies::{field_list, validation_error_fields};
 use crate::pipe_update::{create_body, update};
@@ -1457,9 +1457,10 @@ async fn a_stream_batch_past_the_default_without_a_batching_window_is_refused() 
 }
 
 /// RULE: the same batching rule is checked against what an UPDATE would leave the pipe
-/// with, so an update that moves a stream-sourced pipe past its default without a window is
-/// refused and changes nothing — whether the update states the batch size or supplies the
-/// window the stored one needed.
+/// with, so an update that leaves a stream-sourced pipe batching past its default without a
+/// window is refused and changes nothing — while one whose stored configuration already
+/// carries the window its batch needs is accepted, because an update changes only the members
+/// it states.
 #[tokio::test]
 async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothing() {
     // (the case and pipe name, the source, the parameters the pipe is created with, the
@@ -1493,21 +1494,37 @@ async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothin
             false,
         ),
         (
-            // A Kinesis stream reached from the other direction: the stored configuration
-            // already batches past the default, and the update that drops its window is
-            // what would leave the pipe waiting on nothing.
-            "windowdroppedupdate",
+            // The same move on a Kinesis stream whose window the update does not state: the
+            // batch the update states is past the default and the window the create stated is
+            // a member this request says nothing about, so the configuration it leaves still
+            // carries both and the rule is satisfied.
+            "windowkeptbatchupdate",
             SOURCE_KINESIS,
             json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
-                    "BatchSize": 500,
+                    "BatchSize": 10,
                     "MaximumBatchingWindowInSeconds": 5,
                 },
             }),
             json!({
                 "RoleArn": ROLE,
-                "SourceParameters": {"KinesisStreamParameters": {"ParallelizationFactor": 2}},
+                "SourceParameters": {"KinesisStreamParameters": {"BatchSize": 500}},
+            }),
+            false,
+        ),
+        (
+            // A Kinesis stream reached from the other direction: the stored configuration
+            // names no window at all, so the update that raises the batch past the default is
+            // the call that would leave the pipe waiting on nothing.
+            "windowlesskinesisupdate",
+            SOURCE_KINESIS,
+            json!({
+                "KinesisStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 10},
+            }),
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {"KinesisStreamParameters": {"BatchSize": 500}},
             }),
             true,
         ),
@@ -1529,14 +1546,16 @@ async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothin
             created.status, 200,
             "case {case:?}: the fixture pipe must be created, got {created:?}"
         );
-        tokio::time::sleep(PAST_SETTLE).await;
+        // The CONDITION the next lifecycle call needs is polled rather than waited out: the
+        // create has to have landed before the update is sent.
+        resting(&router, case).await;
 
         let answered = update(&router, case, update_body).await;
         if !refused {
             assert_eq!(
                 answered.status, 200,
-                "case {case:?}: the update names the window its batch needs, so it must be \
-                 accepted, got {answered:?}"
+                "case {case:?}: the configuration the update leaves names the window its \
+                 batch needs, so it must be accepted, got {answered:?}"
             );
             continue;
         }

@@ -65,9 +65,10 @@ struct Case {
 }
 
 /// RULE: `UpdatePipe` applies to the stored pipe exactly the members the request carries
-/// and leaves every member it omits unchanged; a parameters object it names is written
-/// WHOLE, so a field that object omits returns to its system default while the create-only
-/// members no request can restate, and the `BatchSize` the source is polled with, are kept.
+/// and leaves every member it omits unchanged; a `SourceParameters` object it names is
+/// applied MEMBER BY MEMBER onto the stored one, so a source setting the request says nothing
+/// about keeps its value, while a `TargetParameters`/`EnrichmentParameters` object it names
+/// is written WHOLE, so a field that object omits returns to its system default.
 ///
 /// The rows differ along what that rule generalises over: which members the request
 /// carries, their value (text, unicode text, the empty string, an ARN, numbers, nested
@@ -210,7 +211,7 @@ async fn update_pipe_changes_only_the_members_the_request_carries() {
             absent: vec![],
         },
         Case {
-            name: "source-parameters-object-replaced-whole".to_string(),
+            name: "source-parameters-object-merged-member-by-member".to_string(),
             create: create_body(
                 SOURCE_SQS,
                 TARGET_A,
@@ -228,13 +229,17 @@ async fn update_pipe_changes_only_the_members_the_request_carries() {
                 "RoleArn": ROLE_A,
                 "SourceParameters": {"SqsQueueParameters": {"BatchSize": 9}},
             }),
-            // The parameters object the update NAMES is written whole, so the batching
-            // window it leaves out returns to its default (absent); `FilterCriteria` is a
-            // member of its own that this request does not name at all, so it stays.
+            // The update states one member of the queue parameters, so that member moves and
+            // the batching window it says nothing about keeps the value the create put there;
+            // `FilterCriteria` is a member of its own that this request does not name at all,
+            // so it stays too.
             expected: json!({
                 "SourceParameters": {
                     "FilterCriteria": {"Filters": [{"Pattern": "{\"source\":[\"demo\"]}"}]},
-                    "SqsQueueParameters": {"BatchSize": 9},
+                    "SqsQueueParameters": {
+                        "BatchSize": 9,
+                        "MaximumBatchingWindowInSeconds": 3,
+                    },
                 },
             }),
             absent: vec![],
@@ -259,13 +264,14 @@ async fn update_pipe_changes_only_the_members_the_request_carries() {
                 "SourceParameters": {"KinesisStreamParameters": {"BatchSize": 11}},
             }),
             // `UpdatePipeSourceKinesisStreamParameters` has no `StartingPosition`, so no
-            // request can restate it and the created one is kept; `MaximumRetryAttempts` it
-            // CAN express, so leaving it out puts it back at its default (absent).
+            // request can restate it and the created one is kept; `MaximumRetryAttempts` the
+            // update CAN express but says nothing about, so it keeps its value too.
             expected: json!({
                 "SourceParameters": {
                     "KinesisStreamParameters": {
                         "StartingPosition": "LATEST",
                         "BatchSize": 11,
+                        "MaximumRetryAttempts": 4,
                     },
                 },
             }),
@@ -848,11 +854,22 @@ const SOURCE_DYNAMODB: &str =
 /// saying which engine it runs.
 const SOURCE_RABBIT_MQ: &str = "arn:aws:mq:us-west-2:000000000000:broker:orders:b-1234";
 
+/// An Active MQ broker `Source`: an Amazon MQ broker ARN too, which is why which of the two
+/// broker members a pipe carries follows the parameters it was created with and not the ARN.
+const SOURCE_ACTIVE_MQ: &str = "arn:aws:mq:us-west-2:000000000000:broker:invoices:b-5678";
+
 /// A self-managed Apache Kafka `Source`: the `smk://` form the other branch of `ArnOrUrl`
 /// admits.
 const SOURCE_SELF_MANAGED_KAFKA: &str = "smk://b-1.broker.kafka.us-west-2.amazonaws.com:9092";
 
-/// One row of the source-parameter replacement table.
+/// A Managed Streaming for Apache Kafka `Source`: the cluster's ARN.
+const SOURCE_MSK: &str = "arn:aws:kafka:us-west-2:000000000000:cluster/orders/abcd-1";
+
+/// An Amazon SQS queue a stream source's `DeadLetterConfig` may name, which is one of the two
+/// kinds of destination that member admits (`tests/all/pipe_dead_letter_destination.rs`).
+const DEAD_LETTER_QUEUE: &str = "arn:aws:sqs:us-west-2:000000000000:discarded";
+
+/// One row of the source-parameter merge table.
 struct Merge {
     case: &'static str,
     source: &'static str,
@@ -866,46 +883,58 @@ struct Merge {
     reported: Value,
 }
 
-/// RULE: a service-specific parameters object an `UpdatePipe` NAMES REPLACES the stored one
-/// of that member in full — "EventBridge updates the fields in these objects atomically as
-/// one and overrides existing values … if you don't specify an optional field in one of
-/// these Parameters objects, EventBridge sets that field to its system-default value during
-/// the update" (the operation's own documentation) — with ONE exception: the `BatchSize` the
-/// pipe polls its source with stays in force until a request states another, so an object
-/// that does not restate it keeps the size the pipe was configured with. The members of
-/// `SourceParameters` the request does not name at all, and the create-only members
-/// `UpdatePipeSourceParameters` cannot express, are left exactly as the pipe holds them.
+/// RULE: an `UpdatePipe` applies the source-parameter members it STATES and leaves every
+/// member it states nothing about at the value the pipe already carries, so after the update
+/// each member of a source-parameters object holds the value most recently stated for it —
+/// by this request, by an earlier update, or by the create. The members
+/// `UpdatePipeSourceParameters` cannot express at all (a stream's starting position, a queue
+/// or topic name, a consumer group id) are kept for the same reason, as is a member of
+/// `SourceParameters` the request does not name at all.
 ///
 /// The rows differ along what that rule generalises over: the source type (a queue, both
-/// stream types, a broker, a self-managed Kafka cluster), which member the update restates
-/// and which it leaves out, whether the parameters object itself is mentioned at all, and the
-/// type of the values dropped or carried over (integers, an enum, text, a list, a union, a
+/// stream types, both broker members, both Kafka members), which member the update states and
+/// which it leaves out, whether the parameters object itself is mentioned at all or is sent
+/// empty, and the type of the values carried over (integers, an enum, text, a list, a union, a
 /// nested structure). The recorded case — a queue source whose batching window an update
-/// does not restate — is the first row.
+/// states while its batch size stays — is the first row.
 #[tokio::test]
-async fn update_pipe_replaces_the_source_parameters_object_it_names() {
+async fn update_pipe_merges_the_source_parameter_members_it_states() {
     // The event pattern the filtered rows are created with, kept as one value so the row
     // that leaves `FilterCriteria` out can state that the pipe still reports it.
     let pattern = json!({"Filters": [{"Pattern": "{\"source\":[\"demo\"]}"}]});
     let cases = [
         Merge {
-            case: "queue-batching-window-dropped",
+            case: "queue-batch-size-stated-window-kept",
             source: SOURCE_SQS,
             created: json!({
                 "SqsQueueParameters": {"BatchSize": 1, "MaximumBatchingWindowInSeconds": 25},
             }),
             sent: json!({"SqsQueueParameters": {"BatchSize": 4}}),
-            reported: json!({"SqsQueueParameters": {"BatchSize": 4}}),
+            reported: json!({
+                "SqsQueueParameters": {"BatchSize": 4, "MaximumBatchingWindowInSeconds": 25},
+            }),
         },
         Merge {
-            case: "queue-batch-size-not-restated",
+            case: "queue-window-stated-batch-size-kept",
             source: SOURCE_SQS,
             created: json!({"SqsQueueParameters": {"BatchSize": 4}}),
             sent: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
-            // The batch size the create put in force is not a field of the object this
-            // request restates: it stays until a request states another.
+            // The batch size the create stated is a member this request says nothing about,
+            // so it stays until a request states another.
             reported: json!({
                 "SqsQueueParameters": {"BatchSize": 4, "MaximumBatchingWindowInSeconds": 30},
+            }),
+        },
+        Merge {
+            case: "queue-parameters-sent-empty",
+            source: SOURCE_SQS,
+            created: json!({
+                "SqsQueueParameters": {"BatchSize": 2, "MaximumBatchingWindowInSeconds": 6},
+            }),
+            // An object that states no member at all changes no member at all.
+            sent: json!({"SqsQueueParameters": {}}),
+            reported: json!({
+                "SqsQueueParameters": {"BatchSize": 2, "MaximumBatchingWindowInSeconds": 6},
             }),
         },
         Merge {
@@ -935,7 +964,7 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
             }),
         },
         Merge {
-            case: "kinesis-stream-members-dropped",
+            case: "kinesis-stream-window-stated-every-other-member-kept",
             source: SOURCE_KINESIS,
             created: json!({
                 "KinesisStreamParameters": {
@@ -948,19 +977,45 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                 },
             }),
             sent: json!({"KinesisStreamParameters": {"MaximumBatchingWindowInSeconds": 7}}),
-            // `StartingPosition` survives because the update shape cannot express it, so no
-            // request can restate it, and the batch size because it stays in force until one
-            // does. Everything else the object named is back at its default.
+            // The one member the request states moves; `StartingPosition`, which the update
+            // shape cannot express, and every member it can express but says nothing about —
+            // numbers and an enum alike — keep the values the create stated.
             reported: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
                     "BatchSize": 5,
+                    "MaximumRetryAttempts": 4,
+                    "MaximumRecordAgeInSeconds": 120,
+                    "ParallelizationFactor": 2,
+                    "OnPartialBatchItemFailure": "AUTOMATIC_BISECT",
                     "MaximumBatchingWindowInSeconds": 7,
                 },
             }),
         },
         Merge {
-            case: "dynamodb-stream-retry-bound-dropped",
+            case: "kinesis-stream-dead-letter-destination-kept",
+            source: SOURCE_KINESIS,
+            created: json!({
+                "KinesisStreamParameters": {
+                    "StartingPosition": "TRIM_HORIZON",
+                    "BatchSize": 2,
+                    "DeadLetterConfig": {"Arn": DEAD_LETTER_QUEUE},
+                },
+            }),
+            // A nested structure the request says nothing about is kept like any other
+            // member.
+            sent: json!({"KinesisStreamParameters": {"ParallelizationFactor": 3}}),
+            reported: json!({
+                "KinesisStreamParameters": {
+                    "StartingPosition": "TRIM_HORIZON",
+                    "BatchSize": 2,
+                    "DeadLetterConfig": {"Arn": DEAD_LETTER_QUEUE},
+                    "ParallelizationFactor": 3,
+                },
+            }),
+        },
+        Merge {
+            case: "dynamodb-stream-retry-bound-kept",
             source: SOURCE_DYNAMODB,
             created: json!({
                 "DynamoDBStreamParameters": {
@@ -974,11 +1029,49 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                 "DynamoDBStreamParameters": {
                     "StartingPosition": "TRIM_HORIZON",
                     "BatchSize": 6,
+                    "MaximumRetryAttempts": 2,
                 },
             }),
         },
         Merge {
-            case: "broker-credentials-restated-queue-and-batch-kept",
+            case: "active-mq-broker-window-kept",
+            source: SOURCE_ACTIVE_MQ,
+            created: json!({
+                "ActiveMQBrokerParameters": {
+                    "Credentials": {
+                        "BasicAuth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:mq-abc",
+                    },
+                    "QueueName": "orders",
+                    "BatchSize": 3,
+                    "MaximumBatchingWindowInSeconds": 15,
+                },
+            }),
+            // `Credentials` is `@required` on the update shape, so every request that
+            // carries this object states them.
+            sent: json!({
+                "ActiveMQBrokerParameters": {
+                    "Credentials": {
+                        "BasicAuth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:mq-def",
+                    },
+                    "BatchSize": 8,
+                },
+            }),
+            reported: json!({
+                "ActiveMQBrokerParameters": {
+                    "Credentials": {
+                        "BasicAuth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:mq-def",
+                    },
+                    "QueueName": "orders",
+                    "BatchSize": 8,
+                    "MaximumBatchingWindowInSeconds": 15,
+                },
+            }),
+        },
+        Merge {
+            case: "rabbit-mq-broker-credentials-stated-queue-and-batch-kept",
             source: SOURCE_RABBIT_MQ,
             created: json!({
                 "RabbitMQBrokerParameters": {
@@ -992,7 +1085,7 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                 },
             }),
             // `Credentials` is `@required` on the update shape, so every request that
-            // carries this object restates them; the rest is left out.
+            // carries this object states them; the rest is left out.
             sent: json!({
                 "RabbitMQBrokerParameters": {
                     "Credentials": {
@@ -1002,8 +1095,8 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                     "MaximumBatchingWindowInSeconds": 9,
                 },
             }),
-            // The queue and the virtual host are create-only, so they are kept, and so is
-            // the batch size in force.
+            // The queue and the virtual host are create-only, and the batch size is a member
+            // this request says nothing about: all three are kept.
             reported: json!({
                 "RabbitMQBrokerParameters": {
                     "Credentials": {
@@ -1018,7 +1111,37 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
             }),
         },
         Merge {
-            case: "self-managed-kafka-credentials-dropped",
+            case: "managed-streaming-kafka-credentials-kept",
+            source: SOURCE_MSK,
+            created: json!({
+                "ManagedStreamingKafkaParameters": {
+                    "TopicName": "orders",
+                    "StartingPosition": "LATEST",
+                    "ConsumerGroupID": "group-1",
+                    "BatchSize": 3,
+                    "Credentials": {
+                        "SaslScram512Auth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:msk-abc",
+                    },
+                },
+            }),
+            // A union the request says nothing about is kept like any other member.
+            sent: json!({"ManagedStreamingKafkaParameters": {"BatchSize": 9}}),
+            reported: json!({
+                "ManagedStreamingKafkaParameters": {
+                    "TopicName": "orders",
+                    "StartingPosition": "LATEST",
+                    "ConsumerGroupID": "group-1",
+                    "BatchSize": 9,
+                    "Credentials": {
+                        "SaslScram512Auth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:msk-abc",
+                    },
+                },
+            }),
+        },
+        Merge {
+            case: "self-managed-kafka-credentials-kept",
             source: SOURCE_SELF_MANAGED_KAFKA,
             created: json!({
                 "SelfManagedKafkaParameters": {
@@ -1035,8 +1158,8 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
             }),
             sent: json!({"SelfManagedKafkaParameters": {"MaximumBatchingWindowInSeconds": 12}}),
             // The topic, the starting position, the extra bootstrap servers and the consumer
-            // group are create-only, and the batch size stays in force; the credentials this
-            // object omits are neither, so they go.
+            // group are create-only; the batch size and the credentials are members this
+            // request says nothing about, so they are kept as well.
             reported: json!({
                 "SelfManagedKafkaParameters": {
                     "TopicName": "orders",
@@ -1044,6 +1167,10 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                     "AdditionalBootstrapServers": ["b-2.broker.example.com:9092"],
                     "ConsumerGroupID": "group-1",
                     "BatchSize": 3,
+                    "Credentials": {
+                        "BasicAuth":
+                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:kafka-abc",
+                    },
                     "MaximumBatchingWindowInSeconds": 12,
                 },
             }),

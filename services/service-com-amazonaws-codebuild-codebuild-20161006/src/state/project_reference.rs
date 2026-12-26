@@ -23,6 +23,7 @@
 //!    input error: a project is a regional resource, so an ARN of another Region names no
 //!    project this endpoint can answer about and the value has to be repaired
 //!    ([`INVALID_PROJECT_ARN_REGION_MESSAGE`]);
+//!
 //! 5. a project ARN naming an account other than the one this emulator serves is a
 //!    question about ANOTHER account's project. A project of another account is readable
 //!    only where that project's own resource-based policy grants this account the action
@@ -54,20 +55,17 @@ use super::{
 pub const INVALID_PROJECT_ARN_REGION_MESSAGE: &str =
     "Invalid project ARN: region does not match caller's region";
 
-/// What CodeBuild states as the reason a value handed to it where a project's ARN belongs is
-/// not one, carried by the modelled `InvalidInputException`.
-///
-/// Fixed text, under [`INVALID_PROJECT_ARN_REGION_MESSAGE`]'s rule — the sentence that answers
-/// the ONE member of this service addressing a project by its ARN alone
-/// (`UpdateProjectVisibility$projectArn`) when the value is no such ARN. It names the member at
-/// fault by the term CodeBuild names it in the region sentence above and quotes neither the
-/// value nor the form an ARN takes, so every rejected value is refused with the same words —
-/// the way this service refuses the other resources it addresses by ARN
-/// (`super::INVALID_REPORT_ARN_MESSAGE`, `super::INVALID_REPORT_GROUP_ARN_MESSAGE`).
-pub const INVALID_PROJECT_ARN_MESSAGE: &str = "Invalid project ARN";
+// `project_arn_violation` below judges the member that addresses ONE project by its ARN alone
+// (`UpdateProjectVisibility$projectArn`), and it stops at the value's own fields and the
+// project name behind them: whether a value that clears those is a project ARN OF THIS SERVICE
+// is not an input question, because the model constrains that member by `NonEmptyString`'s
+// `@length(min: 1)` alone and the operation resolves the value against the project store.
+//
+// The rules further down read a project identifier that may be EITHER a name or an ARN, which
+// is what every other project-addressing member of this service takes.
 
 /// Why `value` cannot be the ARN a request addresses ONE project by, as the message the
-/// modelled `InvalidInputException` carries — or `None` when it can.
+/// modelled `InvalidInputException` carries — or `None` when the value is left to the store.
 ///
 /// The ONE rule the member that takes a project's ARN alone is judged by
 /// (`UpdateProjectVisibility$projectArn`, typed only as `NonEmptyString`), so one value gets
@@ -82,24 +80,19 @@ pub const INVALID_PROJECT_ARN_MESSAGE: &str = "Invalid project ARN";
 /// 2. the NAME the value carries has to be one a project could be created under, by the one
 ///    project-name rule of this service ([`super::project_name_violation`], which reads the
 ///    name out of a project ARN and takes any other value for the name it is) — the EMPTY
-///    value included, which that rule states as the project identifier it is missing;
-/// 3. a value that names a project but is no project ARN of this service addresses none here,
-///    because this member takes the ARN and nothing else — a bare project name included
-///    ([`INVALID_PROJECT_ARN_MESSAGE`], the sentence this service's other ARN-addressed
-///    resources have).
+///    value included, which that rule states as the project identifier it is missing.
 ///
-/// The SYNTAX question only, under [`super::report_arn_violation`]'s rule: a well-formed
-/// project ARN this account holds no project under stays the store's answer.
+/// And there it STOPS. Whether a value that clears those clauses is a project ARN of this
+/// service is no longer an input question but a question about what the value identifies: the
+/// model puts no form on this member, so a value naming a project CodeBuild holds none of —
+/// a bare name as much as an ARN of another scope, service or resource kind — is answered as
+/// the missing resource the operation models rather than refused as malformed. The SYNTAX
+/// question only, under [`super::report_arn_violation`]'s rule.
 pub fn project_arn_violation(value: &str) -> Option<String> {
     if let Some(stated) = arn_region_violation(value) {
         return Some(stated);
     }
-    if let Some(stated) = super::project_name_violation(value) {
-        return Some(stated);
-    }
-    project_name_from_arn(value)
-        .is_none()
-        .then(|| INVALID_PROJECT_ARN_MESSAGE.to_string())
+    super::project_name_violation(value)
 }
 
 /// Why a project ARN cannot be resolved for the caller that sent it: the ARN fields are

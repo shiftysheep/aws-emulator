@@ -161,6 +161,13 @@ service-com-amazonaws-devopsagent-devopsagent = { workspace = true }
 # (`events_rule_tags`), which reads the rule's tag set back through that service's own wire
 # — deliberately NOT by the shared harness, which no other suite needs it in.
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+# AWS CodeBuild, which OWNS the `AWS::CodeBuild::ReportGroup` and the `AWS::CodeBuild::Project`
+# a stack really creates there
+# (`state::provisioner::network_and_delivery::compute_and_developer_tools`). It is mounted by
+# ONE suite's own router (`codebuild_report_group_provisioning`), which reads the report group
+# back by the ARN the stack publishes and asks that service itself what it answers a refused
+# provider call with — deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 # Amazon MQ, which OWNS the `AWS::AmazonMQ::Broker` a stack really creates there
 # (`state::provisioner::application_services::mq_brokers`). It is mounted by ONE suite's own
 # router (`mq_broker_published_attributes`), which reads the broker's state and every value the
@@ -195,6 +202,11 @@ service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }
 # provider call with — deliberately NOT by the shared harness, since
 # `unprovisioned_resources.rs` pins what a stack does when this owning service is not there.
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
+# Amazon S3 Control, which OWNS the `AWS::S3::AccessPoint` a stack really creates there
+# (`state::provisioning::s3_access_point`). It is mounted by ONE suite's own router
+# (`access_point_attributes`), which reads the alias, the ARN and the network origin that service
+# decided for the point back off the stack's outputs.
+service-com-amazonaws-s3control-awss3controlservicev20180820 = { workspace = true }
 service-com-amazonaws-codepipeline-codepipeline-20150709 = { workspace = true }
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 service-com-amazonaws-rds-amazonrdsv19 = { workspace = true }

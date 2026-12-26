@@ -833,8 +833,8 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
          that id does not echo it back, got {converged}"
     );
 
-    // A task cancelled before it converges: the command never runs, so nothing it would
-    // have written is in the workspace.
+    // A task STOPPED before it converges: the command never runs, so nothing it would
+    // have written is in the workspace, and the task ends the way a killed command does.
     let cancelled = tool(
         &router,
         "submit-a-task-to-cancel",
@@ -853,19 +853,25 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
     )
     .await;
     assert_eq!(
-        structured_text(&stopped, "taskStatus"),
-        "canceled",
-        "a stop drives a task that has not finished to canceled, got {stopped}"
+        (
+            structured_text(&stopped, "taskStatus"),
+            structured(&stopped, "exitCode").as_i64()
+        ),
+        ("failed".to_string(), Some(137)),
+        "a stop ends a task that has not finished the way a killed command ends, got {stopped}"
     );
-    let read_back = poll_task(&router, "read-the-cancelled-task", &session, &cancel_id).await;
+    let read_back = poll_task(&router, "read-the-stopped-task", &session, &cancel_id).await;
     assert_eq!(
-        structured_text(&read_back, "taskStatus"),
-        "canceled",
-        "a cancelled task stays cancelled, got {read_back}"
+        (
+            structured_text(&read_back, "taskStatus"),
+            structured(&read_back, "exitCode").as_i64()
+        ),
+        ("failed".to_string(), Some(137)),
+        "a stopped task keeps what the stop left it with, got {read_back}"
     );
     let marker = tool(
         &router,
-        "the-cancelled-command's-file",
+        "the-stopped-command's-file",
         &session,
         "executeCommand",
         json!({"command": "cat marker.txt"}),
@@ -874,7 +880,7 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
     assert_ne!(
         structured(&marker, "exitCode").as_i64(),
         Some(0),
-        "a cancelled task's command must never have run, got {marker}"
+        "a stopped task's command must never have run, got {marker}"
     );
 
     // A taskId this session holds no task for is a tool-level failure, in band. The lead-in

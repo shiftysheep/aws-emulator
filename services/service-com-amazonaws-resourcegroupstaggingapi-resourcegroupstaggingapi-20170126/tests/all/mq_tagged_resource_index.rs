@@ -790,3 +790,152 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
         "the live configuration of the batch must keep its own tags, got {got:?}"
     );
 }
+
+/// Amazon MQ's not-found WORDING, pinned literally rather than read back out of whatever
+/// that service answered.
+///
+/// `FailureInfo` reports "the HTTP status code of the common error" beside "any valid error
+/// code returned by the … service that hosts the resource that the ARN key represents" and
+/// the message accompanying it, so a `FailedResourcesMap` entry is the owning service's
+/// refusal verbatim — never a status, a code or prose of this API's own. Amazon MQ words a
+/// tagging `ResourceArn` that addresses a taggable resource of its namespace it holds no
+/// resource for as `NotFoundException` at HTTP 404 (`smithy_query(query="operation",
+/// operation="CreateTags")` on the mq model), with a sentence that is ENTIRELY fixed: it
+/// interpolates nothing from the request, so the ARN appears only as the map KEY.
+#[tokio::test]
+async fn an_absent_mq_arn_fails_with_mqs_literal_not_found_wording() {
+    /// Amazon MQ's fixed sentence for the not-found class, as its own tag operations word
+    /// it — no ARN, no id, no account.
+    const NOT_FOUND: &str = "Resource was not found";
+
+    let router = emulator();
+    let live_row = Row {
+        case: "the live configuration of every batch",
+        kind: Kind::Configuration,
+        name: "literal-wording-configuration",
+        created_with: &[("sim2real", "seeded")],
+    };
+    let (live, _live_id) = create(&router, &live_row).await;
+
+    // A configuration created only to be deleted, so one row's ARN is well formed, was
+    // minted by this service, and names nothing any more.
+    let retired_row = Row {
+        case: "the configuration deleted below",
+        kind: Kind::Configuration,
+        name: "literal-wording-retired",
+        created_with: &[("sim2real", "seeded")],
+    };
+    let (retired, retired_id) = create(&router, &retired_row).await;
+    let (status, body) = mq(
+        &router,
+        "DELETE",
+        &format!("/v1/configurations/{retired_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "DeleteConfiguration must answer 200, got {status} with body {body}"
+    );
+
+    let account = engine::emulator_account_id();
+    // The rows span what the rule generalises over: BOTH taggable kinds, both resource
+    // separator forms AWS writes, an id that was never minted against one this service
+    // retired, and another account in the same Region — every one of them an ARN of this
+    // namespace that addresses a taggable kind and names no resource.
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "a configuration id nobody minted, colon form",
+            format!(
+                "arn:aws:mq:{REGION}:{account}:configuration:\
+                 c-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            ),
+        ),
+        (
+            "a configuration id nobody minted, slash form",
+            format!(
+                "arn:aws:mq:{REGION}:{account}:configuration/\
+                 c-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef"
+            ),
+        ),
+        (
+            "a broker id nobody minted, colon form",
+            format!("arn:aws:mq:{REGION}:{account}:broker:b-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+        ),
+        (
+            "a broker id nobody minted, slash form",
+            format!("arn:aws:mq:{REGION}:{account}:broker/b-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef"),
+        ),
+        (
+            "a configuration whose delete retired its id",
+            retired.clone(),
+        ),
+        (
+            "another account's configuration in this Region",
+            format!(
+                "arn:aws:mq:{REGION}:210987654321:configuration:\
+                 c-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee0"
+            ),
+        ),
+    ];
+
+    for (case, arn) in cases {
+        let body = tagging_ok(
+            &router,
+            "TagResources",
+            json!({
+                "ResourceARNList": [&arn, &live],
+                "Tags": { "batch": "sim2real" },
+            }),
+        )
+        .await;
+        let failures = body["FailedResourcesMap"]
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case:?}: no FailedResourcesMap in {body}"));
+        assert_eq!(
+            failures.keys().collect::<Vec<&String>>(),
+            vec![&arn],
+            "case {case:?}: expected exactly {arn} to fail, got {:?}",
+            failures.keys().collect::<Vec<&String>>()
+        );
+        let failure = &failures[&arn];
+        assert_eq!(
+            (
+                failure["StatusCode"].clone(),
+                failure["ErrorCode"].clone(),
+                failure["ErrorMessage"].clone(),
+            ),
+            (json!(404), json!("NotFoundException"), json!(NOT_FOUND)),
+            "case {case:?}: expected the owning service's not-found refusal for {arn}, \
+             got {failure}"
+        );
+        // The sentence is fixed text: nothing of the ARN the request named reaches it.
+        let message = failure["ErrorMessage"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains(&arn) && !message.contains("arn:aws:mq"),
+            "case {case:?}: the not-found sentence must interpolate nothing from the \
+             request, got {message:?}"
+        );
+
+        // The live ARN of the same batch was tagged, so the failure is per RESOURCE and the
+        // call itself succeeded.
+        let got = mq_tags(&router, &live).await;
+        assert_eq!(
+            got,
+            expected(&[("sim2real", "seeded"), ("batch", "sim2real")]),
+            "case {case:?}: the live configuration of the batch must carry the write, \
+             got {got:?}"
+        );
+        let untagged = tagging_ok(
+            &router,
+            "UntagResources",
+            json!({ "ResourceARNList": [&live], "TagKeys": ["batch"] }),
+        )
+        .await;
+        assert_eq!(
+            untagged["FailedResourcesMap"],
+            json!({}),
+            "case {case:?}: untagging the live ARN must fail for nothing, got {untagged}"
+        );
+    }
+}

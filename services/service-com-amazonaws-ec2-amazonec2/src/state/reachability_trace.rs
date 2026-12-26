@@ -36,10 +36,12 @@
 //! subnet or security group of its own: what decides the packet there is the ROUTE the
 //! interface's subnet holds to that gateway (a route to a gateway that carries nothing is a
 //! blackhole and is no route at all), and then the interface's own groups and its subnet's ACL
-//! in the one direction the packet crosses them. A path whose two ends this store cannot both
-//! resolve — an end that is not a resource of this account — and a path scoped by a filter at
-//! either end, which describes a different packet from the path's own members, are not traced
-//! at all ([`PathTrace`] is `None`), and the analysis of such a path ends in the modelled
+//! in the one direction the packet crosses them. A path one end of which names a resource of
+//! this account that the account NO LONGER HOLDS is traced to a verdict with nothing to report
+//! ([`released_end`]), while a path whose end names another account's resource — which this
+//! store knows nothing about either way — and a path scoped by a filter at either end, which
+//! describes a different packet from the path's own members, are not traced at all
+//! ([`PathTrace`] is `None`), and the analysis of such a path ends in the modelled
 //! `failed` status carrying no result rather than a verdict about components nothing walked.
 //!
 //! Split out of the [`crate::state`] module root so each file holds one concern, and
@@ -102,8 +104,10 @@ pub struct PathEndpoint {
 #[derive(Debug, Clone)]
 pub struct PathTrace {
     /// "Indicates whether the destination is reachable from the source"
-    /// (`NetworkInsightsAnalysis$NetworkPathFound`).
-    pub network_path_found: bool,
+    /// (`NetworkInsightsAnalysis$NetworkPathFound`) — and `None` for a trace that reached no
+    /// verdict about either end at all ([`released_end`]), which is a member the analysis then
+    /// reports nothing for.
+    pub network_path_found: Option<bool>,
     /// "The components in the path from source to destination"
     /// (`$ForwardPathComponents`): the hops this trace walked, in the order the packet meets
     /// them, with the explanation of a packet that stopped attached to the hop it stopped at.
@@ -314,7 +318,7 @@ impl PathWalk {
             ..component
         });
         PathTrace {
-            network_path_found: false,
+            network_path_found: Some(false),
             forward_path_components: ::std::mem::take(&mut self.components),
             explanations: ::std::mem::take(&mut self.explanations),
         }
@@ -324,10 +328,36 @@ impl PathWalk {
     /// reachable, and there is nothing to explain.
     fn through(&mut self) -> PathTrace {
         PathTrace {
-            network_path_found: true,
+            network_path_found: Some(true),
             forward_path_components: ::std::mem::take(&mut self.components),
             explanations: ::std::mem::take(&mut self.explanations),
         }
+    }
+}
+
+/// What a trace answers for a path one end of which names a resource of THIS account that the
+/// account no longer holds: the analysis completes and reports NOTHING about either end — no
+/// verdict on whether the destination is reachable, no component walked and nothing explained.
+///
+/// An end given as a bare id "names a resource of this account"
+/// (`CreateNetworkInsightsPathRequest$Source`), and the create RESOLVED it against this store
+/// when the path was made ([`require_network_insights_endpoint`]) — so an id that no longer
+/// resolves names a resource that has since been RELEASED, the network interface of a deleted
+/// load balancer among them. The analysis of such a path RUNS: it reaches its succeeded status
+/// rather than the failure status an analysis that could not be run at all ends in. What it
+/// reports is what this emulator can say about a packet between two ends one of which is not
+/// there — nothing: no component was crossed, there is no misconfiguration to explain, and
+/// whether the destination is reachable was never determined, so the member that would carry
+/// that verdict carries nothing.
+///
+/// An end naming ANOTHER account's resource is different: this emulator holds nothing about it
+/// either way, so such a path is one it cannot trace at all (the module docs say which those
+/// are).
+fn released_end() -> PathTrace {
+    PathTrace {
+        network_path_found: None,
+        forward_path_components: Vec::new(),
+        explanations: Vec::new(),
     }
 }
 
@@ -426,8 +456,23 @@ impl ComAmazonawsEc2Amazonec2State {
         if path.filter_at_source.is_some() || path.filter_at_destination.is_some() {
             return None;
         }
-        let source = self.resolve_path_terminus(path.source.as_deref()?)?;
-        let destination = self.resolve_path_terminus(path.destination.as_deref()?)?;
+        let source_named = path.source.as_deref()?;
+        let destination_named = path.destination.as_deref()?;
+        let resolved_source = self.resolve_path_terminus(source_named);
+        let resolved_destination = self.resolve_path_terminus(destination_named);
+        // An end of THIS account's own that no longer resolves names a resource that has been
+        // RELEASED since the path was created ([`released_end`]), which is a verdict rather than
+        // a path this emulator cannot trace.
+        for (named, resolved) in [
+            (source_named, &resolved_source),
+            (destination_named, &resolved_destination),
+        ] {
+            if resolved.is_none() {
+                return (!is_arn(named)).then(released_end);
+            }
+        }
+        let source = resolved_source?;
+        let destination = resolved_destination?;
         let protocol = path.protocol.as_deref()?;
         protocol_number(protocol)?;
         let packet = TracedPacket {

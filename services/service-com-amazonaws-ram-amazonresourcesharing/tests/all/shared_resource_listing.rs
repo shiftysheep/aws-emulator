@@ -44,6 +44,12 @@ const IPAM_POOL: &str = "arn:aws:ec2::000000000000:ipam-pool/ipam-pool-012345678
 /// A custom billing view: a resource RAM shares whose type the catalog does NOT
 /// publish, so the type reported for it is the one read off its own ARN.
 const BILLING_VIEW: &str = "arn:aws:billing::000000000000:billingview/custom-0123456789ab";
+/// A backup vault: a regional resource whose own ARN separates the resource code from
+/// the resource name with a colon rather than a slash (`backup-vault:<name>`).
+const BACKUP_VAULT: &str = "arn:aws:backup:us-west-2:000000000000:backup-vault:air-gapped";
+/// The spelling the catalog publishes for [`BACKUP_VAULT`]'s type (`RESOURCE_TYPES` in
+/// `src/state.rs`, the catalog `ListResourceTypes` reports).
+const BACKUP_VAULT_TYPE: &str = "backup:BackupVault";
 
 /// An account outside the one that owns the shares.
 const FOREIGN_ACCOUNT: &str = "111122223333";
@@ -752,6 +758,150 @@ async fn a_resource_type_filter_naming_no_shared_type_is_refused_with_rams_wordi
         reported_arns(&router, "after the refusals", &json!({"resourceOwner": "SELF"})).await,
         BTreeSet::from([SUBNET.to_string(), BILLING_VIEW.to_string()]),
         "a refused read leaves what the shares share untouched"
+    );
+}
+
+/// A row of the accompanying-filter table: a `ListResources` request without its
+/// `resourceType`, and the resources that request reports once the filter names the
+/// type the catalog publishes for the shared vault.
+struct CompanionFilterCase {
+    case: &'static str,
+    request: Value,
+    served: Vec<&'static str>,
+}
+
+#[tokio::test]
+async fn the_resource_type_refusal_does_not_depend_on_what_else_the_read_asks_for() {
+    let router = emulator();
+    let share = share_with_principals(
+        &router,
+        "fixture",
+        "companion-filter-share",
+        &[BACKUP_VAULT, SUBNET],
+        &[FOREIGN_ACCOUNT],
+    )
+    .await;
+
+    // The refusal is about the VALUE the type filter carries, so it holds whatever else
+    // the read asks for. The rows differ along the OTHER members the request names —
+    // which shares, which resources, which principal, which Region scope, how large a
+    // page and which owner — including rows whose other filters select nothing, so a
+    // refusal cannot be mistaken for the empty page those filters would otherwise give.
+    let cases = vec![
+        CompanionFilterCase {
+            case: "nothing but the required owner",
+            request: json!({"resourceOwner": "SELF"}),
+            served: vec![BACKUP_VAULT],
+        },
+        CompanionFilterCase {
+            case: "the share that shares the vault",
+            request: json!({"resourceOwner": "SELF", "resourceShareArns": [share.clone()]}),
+            served: vec![BACKUP_VAULT],
+        },
+        CompanionFilterCase {
+            case: "the vault's own ARN",
+            request: json!({"resourceOwner": "SELF", "resourceArns": [BACKUP_VAULT]}),
+            served: vec![BACKUP_VAULT],
+        },
+        CompanionFilterCase {
+            case: "a principal the share is shared with",
+            request: json!({"resourceOwner": "SELF", "principal": FOREIGN_ACCOUNT}),
+            served: vec![BACKUP_VAULT],
+        },
+        CompanionFilterCase {
+            case: "a Region scope the vault has, and a page of one",
+            request: json!({
+                "resourceOwner": "SELF",
+                "resourceRegionScope": "REGIONAL",
+                "maxResults": 1,
+            }),
+            served: vec![BACKUP_VAULT],
+        },
+        CompanionFilterCase {
+            case: "a Region scope the vault does not have",
+            request: json!({"resourceOwner": "SELF", "resourceRegionScope": "GLOBAL"}),
+            served: vec![],
+        },
+        CompanionFilterCase {
+            case: "a resource ARN no share here holds",
+            request: json!({"resourceOwner": "SELF", "resourceArns": [IPAM_POOL]}),
+            served: vec![],
+        },
+        CompanionFilterCase {
+            case: "the resources other accounts share with this one",
+            request: json!({"resourceOwner": "OTHER-ACCOUNTS"}),
+            served: vec![],
+        },
+    ];
+
+    // Values naming no resource type this service shares, differing along HOW they miss
+    // the catalog of types it does share (`RESOURCE_TYPES` in `src/state.rs`, what
+    // `ListResourceTypes` publishes): a second resource code of a service one of whose
+    // types it shares, another of that same service, a resource code of a service it
+    // shares other types of, and a service code the catalog does not carry at all.
+    let unshared = [
+        "backup:RecoveryPointVault",
+        "backup:BackupPlan",
+        "outposts:Rack",
+        "notaservice:Resource",
+    ];
+
+    for CompanionFilterCase {
+        case,
+        request,
+        served,
+    } in cases
+    {
+        // The control: the same read narrowed to a type this service does share is
+        // answered, reporting the resources of that type its other filters select.
+        let mut served_request = request.clone();
+        served_request["resourceType"] = json!(BACKUP_VAULT_TYPE);
+        let body = list_ok(&router, case, &served_request).await;
+        let reported: Vec<(String, String)> = resources_of(case, &body)
+            .iter()
+            .map(|resource| {
+                (
+                    member(resource, "arn").unwrap_or("<no arn>").to_string(),
+                    member(resource, "type").unwrap_or("<no type>").to_string(),
+                )
+            })
+            .collect();
+        let wanted: Vec<(String, String)> = served
+            .iter()
+            .map(|arn| ((*arn).to_string(), BACKUP_VAULT_TYPE.to_string()))
+            .collect();
+        assert_eq!(
+            reported, wanted,
+            "case {case:?}: expected {wanted:?}, got {body:?}"
+        );
+
+        for resource_type in unshared {
+            let mut refused_request = request.clone();
+            refused_request["resourceType"] = json!(resource_type);
+            let (status, body) = list_resources(&router, &refused_request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} with {resource_type:?}: expected HTTP 400, got {status} with {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidParameterException",
+                "case {case:?} with {resource_type:?}: expected InvalidParameterException, got {body:?}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("Invalid resource type: {resource_type}"),
+                "case {case:?} with {resource_type:?}: unexpected refusal wording, got {body:?}"
+            );
+        }
+    }
+
+    // Every refusal reported nothing and changed nothing: the share still shares both
+    // resources, each reported with the type the catalog publishes for it.
+    assert_eq!(
+        reported_arns(&router, "after the refusals", &json!({"resourceOwner": "SELF"})).await,
+        BTreeSet::from([BACKUP_VAULT.to_string(), SUBNET.to_string()]),
+        "a refused read leaves what the share shares untouched"
     );
 }
 

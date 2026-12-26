@@ -75,11 +75,16 @@ mod monetization;
 /// The caller-supplied regular expressions a save carries, and the refusal one that
 /// is not something that matches draws.
 mod patterns;
+/// What becomes of a binding when the service that owns the protected resource
+/// deletes it.
+mod protected_resource_lifecycle;
 /// Which request components a logging configuration may keep OUT of its logs.
 mod redacted_fields;
 /// What a resource REFERENCE a request carries says about the resource it names, and
 /// whether the request can use it at all.
 mod references;
+/// How the refusal of a service WAF called on the caller's behalf reaches the caller.
+mod relayed_refusals;
 /// What a saved rule list has to satisfy across the whole list.
 mod rule_set;
 /// The `Scope` every resource is namespaced by.
@@ -106,8 +111,10 @@ pub use ip_set_addresses::*;
 pub use managed_products::*;
 pub use monetization::*;
 pub use patterns::*;
+pub use protected_resource_lifecycle::*;
 pub use redacted_fields::*;
 pub use references::*;
+pub use relayed_refusals::*;
 pub use rule_set::*;
 pub use scope::*;
 pub use statements::*;
@@ -993,10 +1000,23 @@ pub fn duplicate_filter_name_reason(name: &str, operation: &str) -> String {
     format!("Duplicate filter name '{name}' for {operation}.")
 }
 
+/// The monetization filter names that select on a MODE rather than on a field's value,
+/// and so take exactly one value.
+///
+/// A filter normally holds a set of values a transaction's own value for that field has
+/// to be among ([`monetization_filters_select`]), so listing several widens it. The
+/// currency mode is not such a field: it chooses WHICH ledger the query reads — "when no
+/// CurrencyMode filter is provided, results default to REAL" (every monetization
+/// operation's own documentation), so the real and the test ledgers are two bodies of
+/// records rather than two values of one — and a query reads one of them. So a filter
+/// naming several modes asks for a reading WAF has no answer for, and the query is
+/// refused rather than answered over some subset.
+pub const SINGLE_VALUE_FILTER_NAMES: &[&str] = &[FILTER_CURRENCY_MODE];
+
 /// Refuse a `Filters` list that names a filter this service does not have, or
 /// gives an enum-restricted filter a value outside its vocabulary, or gives the
-/// ARN-validated filter something that is not a web ACL ARN, or names one filter
-/// TWICE.
+/// ARN-validated filter something that is not a web ACL ARN, or gives a
+/// mode-selecting filter more than one value, or names one filter TWICE.
 ///
 /// A filter list is a set of conditions, one per field, that a transaction has to
 /// satisfy ([`monetization_filters_select`]), so a name written twice asks two
@@ -1006,7 +1026,10 @@ pub fn duplicate_filter_name_reason(name: &str, operation: &str) -> String {
 /// own `Reason` names ([`duplicate_filter_name_reason`]).
 ///
 /// The refusal is the modelled `WAFInvalidParameterException`: `Parameter` carries
-/// the value that was rejected, so a client reads which filter to correct.
+/// the value that was rejected, so a client reads which filter to correct — except for
+/// the cardinality refusal, which is about the list rather than about any value in it
+/// ([`single_value_filter_exception`]) and is taken LAST of a filter's own judgements,
+/// because a list WAF cannot read the values of is not a list it counts.
 pub fn validate_monetization_filters(
     filters: &[MonetizationFilter],
     operation: &str,
@@ -1056,6 +1079,9 @@ pub fn validate_monetization_filters(
             {
                 return Err(invalid_arn_exception(value));
             }
+        }
+        if SINGLE_VALUE_FILTER_NAMES.contains(&filter.name.as_str()) && filter.values.len() > 1 {
+            return Err(single_value_filter_exception(&filter.name, &filter.values));
         }
     }
     Ok(())
@@ -2667,6 +2693,14 @@ pub const NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA: &str = "NUM_TOKEN_DOMAINS_IN_API_K
 /// be, beside the serve path's own 16 MiB request-body cap.
 pub const MAX_IP_SET_ADDRESSES: usize = 10_000;
 
+/// The token WAF names [`MAX_IP_SET_ADDRESSES`] by in its resource-limit sentence, as
+/// the recorded refusal of that quota carries it.
+///
+/// WAF names the quota a request hit rather than describing it, so a client reads WHICH
+/// limit to raise or split from the message ([`named_limit_exceeded_message`]) — the
+/// quota's own token is the only machine-readable part of the refusal.
+pub const NUM_IP_ADDRESS_IN_IPSET_QUOTA: &str = "NUM_IP_ADDRESS_IN_IPSET";
+
 /// The most versions one managed rule set offers at a time: this store's own bound,
 /// not a documented AWS limit.
 ///
@@ -3311,12 +3345,13 @@ pub enum FormSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsentResource {
     /// `WAFNonexistentItemException`, the terminal "your resource doesn't exist"
-    /// answer: the class the recorded refusal of an Application Load Balancer ARN
-    /// that names no load balancer carries.
+    /// answer: the class the recorded refusals of an Application Load Balancer ARN
+    /// that names no load balancer and of an API Gateway REST API stage ARN that
+    /// names no stage carry.
     Nonexistent,
     /// `WAFUnavailableEntityException`, the propagation-aware "couldn't retrieve the
     /// resource, retry" answer: the class the recorded refusal of an unresolvable
-    /// `ResourceArn` of every other catalogued kind carries.
+    /// `ResourceArn` of the remaining catalogued kinds carries.
     Unretrievable,
 }
 
@@ -3383,6 +3418,20 @@ pub struct ProtectedResourceForm {
     /// web ACL whether the call puts one in front of it or clears it — while another
     /// publishes one action per direction, so a caller may hold the one and not the other.
     pub disassociate_action: Option<&'static str>,
+    /// How the service that owns this kind of resource reports its OWN refusal of the change
+    /// WAF asked it to make, when this catalogue carries that service's answer
+    /// ([`RelayedRefusal`]).
+    ///
+    /// WAF makes the change by calling the owning service, so a refusal for want of that
+    /// service's permission is that service's, and the caller is answered it as WAF received
+    /// it ([`crate::state::relayed_refusals`]). Which service answered, under which code and
+    /// which status, is a property of that service, so it is carried HERE per kind.
+    ///
+    /// `None` for a kind whose owner's answer this catalogue does not carry: like
+    /// [`Self::associate_action`], it is recorded only where that service's refusal is
+    /// known, never guessed at, and a kind carrying none is answered the refusal as it was
+    /// worded.
+    pub relayed_refusal: Option<RelayedRefusal>,
 }
 
 /// Which direction of an association a call takes, which is what decides WHICH of the
@@ -3464,6 +3513,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Nonexistent,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "elasticloadbalancing",
@@ -3476,6 +3526,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "apigateway",
@@ -3489,11 +3540,19 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         ],
         resource_type: "API_GATEWAY",
         scope: SCOPE_REGIONAL,
-        absent_resource: AbsentResource::Unretrievable,
+        // The recorded refusal of a well-formed stage ARN whose api holds no such stage
+        // is the terminal "your resource doesn't exist" class: API Gateway answers for
+        // the stage itself, so WAF reports the resource as absent rather than as one it
+        // could not retrieve while a change propagates.
+        absent_resource: AbsentResource::Nonexistent,
         // One action for both directions: API Gateway publishes the permission for SETTING
         // the stage's web ACL, which is what either call does to it.
         associate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
         disassociate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
+        // No relayed answer of API Gateway's own is carried: what that service reports
+        // itself as, and the class and status it refuses under, are its to publish, so a
+        // caller refused on a stage is answered the refusal as it was worded.
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "appsync",
@@ -3504,6 +3563,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "cognito-idp",
@@ -3515,6 +3575,9 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // One action per direction, which is how Amazon Cognito publishes them.
         associate_action: Some(COGNITO_ASSOCIATE_WEB_ACL_ACTION),
         disassociate_action: Some(COGNITO_DISASSOCIATE_WEB_ACL_ACTION),
+        // And its own refusal of either call reaches the caller as Amazon Cognito answered
+        // it ([`COGNITO_USER_POOL_RELAY`]).
+        relayed_refusal: Some(COGNITO_USER_POOL_RELAY),
     },
     ProtectedResourceForm {
         service: "apprunner",
@@ -3529,6 +3592,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "ec2",
@@ -3542,6 +3606,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "amplify",
@@ -3555,6 +3620,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "amplifygen3",
@@ -3569,6 +3635,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "bedrock-agentcore",
@@ -3579,6 +3646,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
 ];
 
@@ -4238,16 +4306,34 @@ pub const LOG_DESTINATION_NAME_PREFIX: &str = "aws-waf-logs-";
 /// S3 bucket, a Firehose delivery stream — addresses the destination by its name in
 /// the LAST segment of the ARN's resource part, whether that part separates its
 /// segments with colons (`…:log-group:<name>`) or with a slash
-/// (`…:deliverystream/<name>`) or is the bare name (`arn:aws:s3:::<name>`). A
-/// log-group ARN written with the trailing `:*` that addresses every stream inside
-/// the group still resolves to the group's name: the wildcard is not a name of its
-/// own.
+/// (`…:deliverystream/<name>`). A log-group ARN written with the trailing `:*` that
+/// addresses every stream inside the group still resolves to the group's name: the
+/// wildcard is not a name of its own.
+///
+/// An Amazon S3 bucket is the one destination whose resource part is a KEY SPACE
+/// rather than a name: it is the bucket's own name followed by the optional key
+/// prefix the delivery writes its objects under (`arn:aws:s3:::<bucket>` and
+/// `arn:aws:s3:::<bucket>/<key prefix>` alike), so the destination is named by the
+/// FIRST segment of that part and everything after it addresses a place inside the
+/// destination rather than a destination of its own. A resource part of that service
+/// whose segments are separated with COLONS addresses something other than a bucket of
+/// objects, which is no destination at all — the same reading the resolution of a
+/// configured destination takes (`crate::service::logs::destinations::addressed`), so a
+/// destination this admits is one that resolves.
 pub fn log_destination_name(value: &str) -> Option<&str> {
     // The fields themselves come from the ONE parse this tree shares, which also holds
     // every form to a non-empty partition, service and resource.
     let arn = ::service_common::arn::parse(value)?;
-    let addressed = arn.resource.strip_suffix(":*").unwrap_or(arn.resource);
-    let name = addressed.split([':', '/']).next_back()?;
+    let name = if arn.vendor == GLOBAL_NAMESPACE_DESTINATION_SERVICE {
+        let bucket = arn.resource.split('/').next()?;
+        if bucket.contains(':') {
+            return None;
+        }
+        bucket
+    } else {
+        let addressed = arn.resource.strip_suffix(":*").unwrap_or(arn.resource);
+        addressed.split([':', '/']).next_back()?
+    };
     (!name.is_empty()).then_some(name)
 }
 

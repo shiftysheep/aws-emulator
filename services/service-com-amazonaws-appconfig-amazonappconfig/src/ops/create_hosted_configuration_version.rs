@@ -394,11 +394,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // another version of this profile already holds is refused — before anything is
         // stored, and before any extension sees the content — rather than leaving the
         // profile with a label that resolves two ways.
+        //
+        // The refusal is the BAD REQUEST pair: nothing about the store has to settle for
+        // this call to be served, and no later retry of it can be, so the request is simply
+        // invalid until the caller sends a different label — which is what the sentence
+        // [`crate::state::duplicate_version_label`] states tells it to do.
         if let Some(label) = input.version_label.as_deref() {
             if let Some(message) = crate::state::duplicate_version_label(profile, label, &content) {
-                return Err(CreateHostedConfigurationVersionErrorModeled::ConflictException(
-                    ConflictException {
+                return Err(CreateHostedConfigurationVersionErrorModeled::BadRequestException(
+                    BadRequestException {
                         message: Some(message),
+                        reason: None,
+                        details: None,
                     },
                 )
                 .into());
@@ -686,12 +693,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The label's uniqueness, re-read for the same reason the lock above is: a writer
         // that took this label while the action-point invocation was in flight already holds
         // it, and the bytes compared are the ones this write would now store — a replacement
-        // the action answered included.
+        // the action answered included. Classified as the first reading of it was.
         if let Some(label) = input.version_label.as_deref() {
             if let Some(message) = crate::state::duplicate_version_label(profile, label, &content) {
-                return Err(CreateHostedConfigurationVersionErrorModeled::ConflictException(
-                    ConflictException {
+                return Err(CreateHostedConfigurationVersionErrorModeled::BadRequestException(
+                    BadRequestException {
                         message: Some(message),
+                        reason: None,
+                        details: None,
                     },
                 )
                 .into());

@@ -134,8 +134,18 @@ fn names_an_emulator_endpoint(authority: &str) -> bool {
 
 /// The claims every token this service mints carries, named in the discovery document so a
 /// relying party knows what to read out of one: the registered claims
-/// (`super::open_id_token` writes exactly these) in the one order the document states them in.
-const PUBLISHED_CLAIMS: [&str; 6] = ["amr", "aud", "exp", "iat", "iss", "sub"];
+/// (`super::open_id_token` writes exactly these) in the one order the document states them in,
+/// and the principal-tags claim a token minted for a tagged exchange states beside them
+/// ([`super::session_tags::PRINCIPAL_TAGS_CLAIM`]).
+const PUBLISHED_CLAIMS: [&str; 7] = [
+    "amr",
+    "aud",
+    "exp",
+    "iat",
+    "iss",
+    "sub",
+    super::session_tags::PRINCIPAL_TAGS_CLAIM,
+];
 
 /// The OpenID Connect discovery document `issuer` publishes: who the issuer is, where its key
 /// set is, which algorithm its tokens are signed under and which claims they carry.

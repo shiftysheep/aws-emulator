@@ -38,7 +38,9 @@
 //!
 //! An ELASTIC channel's memberships belong to its SUB-CHANNELS: the channel keeps the ids
 //! of the sub-channels it has in the order they were created, and each membership records
-//! the one it was placed in ([`ChannelRecord::assign_sub_channel`]), so a sub-channel's
+//! the one it was placed in ([`ChannelRecord::assign_sub_channel`], which balances a
+//! sub-channel it creates up to the floor the channel's `MinimumMembershipPercentage` sets —
+//! [`sub_channel_balancing`]), so a sub-channel's
 //! membership count is COUNTED from the memberships rather than kept beside them and no
 //! second number can disagree with the set. Its MESSAGES belong to its sub-channels too:
 //! every message records the sub-channel it was sent to
@@ -1541,10 +1543,12 @@ pub struct ChannelMembershipRecord {
     /// The SUB-CHANNEL this membership was placed in, and `None` on a channel that has no
     /// sub-channels — every channel created without an `ElasticChannelConfiguration`.
     ///
-    /// The placement is made ONCE, when the membership is created
-    /// ([`ChannelRecord::assign_sub_channel`]), and held on the membership, so the member
-    /// stays in the sub-channel it joined and every reader of the membership reports the
-    /// same one.
+    /// The placement is made when the membership is created
+    /// ([`ChannelRecord::assign_sub_channel`]) and held HERE, on the membership, so every
+    /// reader of the membership reports the one sub-channel the member is in. It changes only
+    /// where the channel's own balancing moves the member into a sub-channel it has just
+    /// created ([`ChannelRecord::balance_into_new_sub_channel`]), and from then on that is
+    /// the placement every reader reports.
     pub sub_channel_id: Option<String>,
     /// The instant this membership's own member last marked the channel as READ
     /// (`UpdateChannelReadMarker`), and `None` while it has marked none.
@@ -1829,15 +1833,19 @@ impl ChannelRecord {
     ///
     /// The rule the configuration states: a sub-channel holds at most
     /// `TargetMembershipsPerSubChannel` members ("The maximum number of members allowed in
-    /// a SubChannel"), the members are BALANCED across the sub-channels the channel has
-    /// ("Ceil of the calculated value is used in balancing members among SubChannels of
-    /// the elastic channel"), and the channel has at most `MaximumSubChannels` of them
+    /// a SubChannel") and at least the percentage of that target its
+    /// `MinimumMembershipPercentage` names ("Ceil of the calculated value is used in
+    /// balancing members among SubChannels of the elastic channel"), and the channel has at
+    /// most `MaximumSubChannels` of them
     /// (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`). So the
     /// emptiest sub-channel still under the target takes the member — ties going to the
-    /// one created first — and a new sub-channel is created only once every sub-channel the
-    /// channel has is at the target. A channel with no `ElasticChannelConfiguration` has no
-    /// sub-channels, so its memberships belong to the channel itself and the placement is
-    /// `None`.
+    /// one created first — a new sub-channel is created only once every sub-channel the
+    /// channel has is at the target, and the one created is balanced up to that floor out of
+    /// the members of the fuller sub-channels
+    /// ([`Self::balance_into_new_sub_channel`], [`minimum_memberships_per_sub_channel`]) so
+    /// that no sub-channel is left holding fewer members than the configuration admits. A
+    /// channel with no `ElasticChannelConfiguration` has no sub-channels, so its memberships
+    /// belong to the channel itself and the placement is `None`.
     ///
     /// A member that MODERATES the channel is not placed by the service: the model states
     /// that a moderator's sub-channel is the one the request names
@@ -1866,6 +1874,7 @@ impl ChannelRecord {
         }
         let target = usize::try_from(configuration.target_memberships_per_sub_channel).unwrap_or(0);
         let maximum = usize::try_from(configuration.maximum_sub_channels).unwrap_or(0);
+        let minimum = minimum_memberships_per_sub_channel(configuration);
         let emptiest = self
             .sub_channels
             .iter()
@@ -1884,6 +1893,7 @@ impl ChannelRecord {
             });
         }
         self.sub_channels.push(minted_sub_channel_id.clone());
+        self.balance_into_new_sub_channel(&minted_sub_channel_id, minimum);
         Ok(Some(minted_sub_channel_id))
     }
 
@@ -1902,8 +1912,13 @@ impl ChannelRecord {
     ///
     /// * a member BANNED from the channel stays out until `DeleteChannelBan` removes the
     ///   ban, which `CreateChannelBan` documents;
-    /// * the membership is a SET, so a member the channel already holds keeps the one
-    ///   membership it has rather than gaining a second;
+    /// * the membership is a SET, so a member the channel already holds keeps the ONE
+    ///   membership it has rather than gaining a second — and that membership is what this
+    ///   add states it to be, so the `Type` and the inviter the accepted call named are the
+    ///   ones every later read reports and its `LastUpdatedTimestamp` moves to this
+    ///   instant, while what belongs to the MEMBER rather than to the add — the instant the
+    ///   membership was created, where it sits, its push-notification preferences and its
+    ///   read marker — is left as it stands;
     /// * a NEW membership is placed in one of an elastic channel's sub-channels
     ///   ([`Self::assign_sub_channel`]), which is also where the two capacity refusals come
     ///   from.
@@ -1923,29 +1938,40 @@ impl ChannelRecord {
         if self.is_banned(member_arn) {
             return Err(MembershipRefusal::Banned);
         }
-        if self.membership(member_arn).is_none() {
-            if self.memberships.len() >= MAX_MEMBERSHIPS_PER_CHANNEL {
-                return Err(MembershipRefusal::ChannelAtCapacity);
+        match self.membership_mut(member_arn) {
+            // The member is already in the set, so the add re-states the ONE membership it
+            // has rather than recording a second one: the type and the inviter are what this
+            // call asked for, which is what the answer reports and what the next read of the
+            // membership has to agree with.
+            Some(membership) => {
+                membership.r#type = membership_type.to_string();
+                membership.invited_by_arn = invited_by_arn.to_string();
+                membership.last_updated_millis = now;
             }
-            let sub_channel_id = self
-                .assign_sub_channel(member_arn, minted_sub_channel_id)
-                .map_err(MembershipRefusal::ElasticChannelAtCapacity)?;
-            self.memberships.push(ChannelMembershipRecord {
-                member_arn: member_arn.to_string(),
-                r#type: membership_type.to_string(),
-                invited_by_arn: invited_by_arn.to_string(),
-                created_millis: now,
-                last_updated_millis: now,
-                // A new membership carries no push-notification preferences until its own
-                // member sets them (`PutChannelMembershipPreferences`).
-                preferences: None,
-                // The sub-channel the channel's own configuration placed this member in,
-                // and `None` on a channel that has no sub-channels.
-                sub_channel_id,
-                // A new membership has marked the channel read no time at all until its own
-                // member does (`UpdateChannelReadMarker`).
-                read_marker_millis: None,
-            });
+            None => {
+                if self.memberships.len() >= MAX_MEMBERSHIPS_PER_CHANNEL {
+                    return Err(MembershipRefusal::ChannelAtCapacity);
+                }
+                let sub_channel_id = self
+                    .assign_sub_channel(member_arn, minted_sub_channel_id)
+                    .map_err(MembershipRefusal::ElasticChannelAtCapacity)?;
+                self.memberships.push(ChannelMembershipRecord {
+                    member_arn: member_arn.to_string(),
+                    r#type: membership_type.to_string(),
+                    invited_by_arn: invited_by_arn.to_string(),
+                    created_millis: now,
+                    last_updated_millis: now,
+                    // A new membership carries no push-notification preferences until its own
+                    // member sets them (`PutChannelMembershipPreferences`).
+                    preferences: None,
+                    // The sub-channel the channel's own configuration placed this member in,
+                    // and `None` on a channel that has no sub-channels.
+                    sub_channel_id,
+                    // A new membership has marked the channel read no time at all until its own
+                    // member does (`UpdateChannelReadMarker`).
+                    read_marker_millis: None,
+                });
+            }
         }
         Ok(self
             .membership(member_arn)
@@ -2978,12 +3004,14 @@ pub use paged_views::{
 };
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
-/// holds — served to this service's own callers and PUBLISHED by its deletes for the siblings
-/// that serve the same routes — and the ONE decision the three tagging routes judge a
-/// `ResourceARN` by. See [`tagging_refusal`].
+/// holds — served to this service's own callers and PUBLISHED, for the siblings that serve the
+/// same routes, both for the resource kinds this service mints and for the ARNs of them it has
+/// stopped holding — and the ONE decision the three tagging routes judge a `ResourceARN` by.
+/// See [`tagging_refusal`].
 mod tagging_refusal;
 pub use tagging_refusal::{
-    absent_tagged_resource_message, tagging_refusal, withdrawal_for, TaggingAddressRefusal,
+    absent_tagged_resource_message, owned_resource_kinds, publish_live_resource,
+    publish_owned_resource_kinds, tagging_refusal, withdrawal_for, TaggingAddressRefusal,
     ABSENT_TAGGED_RESOURCE_CODE,
 };
 
@@ -2999,6 +3027,12 @@ pub use channel_expiry::{
 /// publishes — see [`messaging_session_endpoint`].
 mod messaging_session_endpoint;
 pub use messaging_session_endpoint::{messaging_session_endpoint_url, MESSAGING_SESSION_PATH};
+
+/// The floor an elastic channel's `MinimumMembershipPercentage` sets under every sub-channel
+/// of it, and the moves that balance a newly created sub-channel up to it — see
+/// [`sub_channel_balancing`].
+mod sub_channel_balancing;
+pub use sub_channel_balancing::minimum_memberships_per_sub_channel;
 
 /// Why a request's `SubChannelId` is not admitted on the channel it addresses —
 /// [`ChannelRecord::sub_channel_admission`]'s verdict.

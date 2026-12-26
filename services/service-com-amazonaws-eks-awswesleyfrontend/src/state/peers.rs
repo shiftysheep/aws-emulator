@@ -336,12 +336,30 @@ pub(super) fn iam_role_is_absent(
         .is_some_and(::aws_sdk_iam::operation::get_role::GetRoleError::is_no_such_entity_exception)
 }
 
+/// What EC2 reported about ONE subnet a request named: the facts the rules that
+/// judge a subnet on its own — rather than the list on its spread — are grounded in.
+///
+/// Both members are EC2's to report: an IPv6 CIDR reaches a subnet as an
+/// association of its VPC's range (`Subnet$Ipv6CidrBlockAssociationSet`), and a
+/// subnet created on an Outpost names that Outpost (`Subnet$OutpostArn`), a Region
+/// subnet naming none.
+#[derive(Debug, Clone, Default)]
+pub struct ReportedSubnet {
+    /// The subnet's id, as EC2 reported it — which is the id the request named.
+    pub subnet_id: String,
+    /// Whether EC2 reported an IPv6 CIDR association for it.
+    pub has_ipv6_cidr: bool,
+    /// The Outpost the subnet was created on, and `None` for a Region subnet.
+    pub outpost_arn: Option<String>,
+}
+
 /// What EC2 answered about the subnets a request names.
 ///
-/// One `DescribeSubnets` over the whole list answers all three of the questions a
-/// create asks about them: whether every id resolves, — because Amazon EKS
-/// provisions the cluster's own EC2 resources in the network those subnets sit in —
-/// which VPC that is, and which Availability Zones they place a control plane in.
+/// One `DescribeSubnets` over the whole list answers every question a create asks
+/// about them: whether every id resolves, — because Amazon EKS provisions the
+/// cluster's own EC2 resources in the network those subnets sit in — which VPC that
+/// is, which Availability Zones they place a control plane in, and the per-subnet
+/// facts of [`ReportedSubnet`].
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedSubnets {
     /// Why the list does not resolve, in the wrapped form Amazon EKS reports a
@@ -359,6 +377,10 @@ pub struct ResolvedSubnets {
     /// order. Empty when nothing answered, which grounds no refusal: a zone a
     /// request is judged on is one EC2 named, never one inferred from a subnet id.
     pub availability_zones: Vec<String>,
+    /// The subnets EC2 reported, each with the facts a per-subnet rule reads
+    /// ([`ReportedSubnet`]), in the id order EC2 reported them in. Empty when
+    /// nothing answered — the silence nothing is refused on.
+    pub subnets: Vec<ReportedSubnet>,
 }
 
 impl ResolvedSubnets {
@@ -447,6 +469,7 @@ pub async fn resolve_subnets(
             },
             vpc_ids: reported.vpc_ids,
             availability_zones: reported.availability_zones,
+            subnets: reported.subnets,
         },
         SubnetAnswer::Unanswered => ResolvedSubnets::default(),
         SubnetAnswer::NotFound(whole_list) => {
@@ -492,14 +515,16 @@ pub async fn resolve_subnets(
     }
 }
 
-/// The subnets ONE `DescribeSubnets` reported, read as the two facts about the
-/// network they place a resource in.
+/// The subnets ONE `DescribeSubnets` reported, read as the facts about the network
+/// they place a resource in.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ReportedSubnets {
     /// The DISTINCT VPCs the reported subnets sit in, in id order.
     pub(super) vpc_ids: Vec<String>,
     /// Their DISTINCT Availability Zones, in zone-name order.
     pub(super) availability_zones: Vec<String>,
+    /// Each reported subnet's own facts ([`ReportedSubnet`]).
+    pub(super) subnets: Vec<ReportedSubnet>,
 }
 
 /// What ONE `DescribeSubnets` answered.
@@ -547,9 +572,25 @@ pub(super) async fn describe_subnets_once(ec2: &::aws_sdk_ec2::Client, subnet_id
                 .filter_map(::aws_sdk_ec2::types::Subnet::availability_zone)
                 .map(str::to_string)
                 .collect();
+            // And each subnet's OWN facts, which the rules that judge a subnet
+            // rather than the list read: whether EC2 associated an IPv6 range with
+            // it, and the Outpost it was created on, if any.
+            let subnets: Vec<ReportedSubnet> = output
+                .subnets()
+                .iter()
+                .map(|subnet| ReportedSubnet {
+                    subnet_id: subnet.subnet_id().unwrap_or_default().to_string(),
+                    has_ipv6_cidr: subnet
+                        .ipv6_cidr_block_association_set()
+                        .iter()
+                        .any(|association| association.ipv6_cidr_block().is_some()),
+                    outpost_arn: subnet.outpost_arn().map(str::to_string),
+                })
+                .collect();
             return SubnetAnswer::Resolved(ReportedSubnets {
                 vpc_ids: vpc_ids.into_iter().collect(),
                 availability_zones: availability_zones.into_iter().collect(),
+                subnets,
             });
         }
         Err(error) => error,

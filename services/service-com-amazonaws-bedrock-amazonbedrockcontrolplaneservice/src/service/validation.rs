@@ -41,9 +41,18 @@
 //!    ([`URI_BOUND_MEMBERS`]) — and is reported by its position alone
 //!    (`Value at '<path>' failed to satisfy constraint: …`) for a member the service reads
 //!    out of the request BODY. Neither decision is the violation's CLASS, so one
-//!    rule covers a `@length`, a `@range`, a `@pattern` and an enum alike; a member the
-//!    request OMITTED held no value at all, so its clause states the position alone whatever
-//!    its binding.
+//!    rule covers a `@length`, a `@range`, a `@pattern` and an enum alike;
+//! 2a. a clause about a member the request did not carry AT ALL fills the value slot with the
+//!    serialized form of what the request held AT THE MEMBER THE SERVICE READ: a member of the
+//!    request's own top level that is absent serializes as the literal `null` (`Value null at
+//!    '<path>' failed to satisfy constraint: Member must not be null`), so the slot is not
+//!    collapsed to a bare `Value` by the member's binding or by the quoting rules above, which
+//!    are about a value the request DID carry. Two things do collapse it: a member omitted from
+//!    INSIDE a structure the request carried ([`Clause::inside_a_structure`]), where what the
+//!    service read is that structure and no `null` of the member's own reached it, and the
+//!    OPERATION — one recorded stating its clauses by position alone
+//!    ([`VALUE_FREE_OPERATIONS`]) states an absence that way as well, which is the same
+//!    recorded per-operation metadata rule 2 rests on ([`Clause::render`]);
 //!
 //!    What the SHAPE half rests on is the shape being KNOWN, which a violation's path alone
 //!    is not enough for: it is known from the expression a `@pattern` violation carries and
@@ -133,6 +142,12 @@ use smithy_server_runtime::{Violation, ViolationKind};
 /// one of its elements: `constraints::path::element` spells an element as its 1-based
 /// position followed by this segment (`jobIdentifiers.1.member`).
 const COLLECTION_STEP: &str = ".member";
+
+// The reading of a reported member path against this service's MODEL, which rule 2a's clause
+// about an absent member states its position from. The module file sits beside this one in
+// `src/service/`, so its path is stated here: this module is its only reader.
+#[path = "absent_member.rs"]
+mod absent_member;
 
 /// The clause a collection states around its element's constraint set.
 const ELEMENT_SET_OPEN: &str = "Member must satisfy constraint: [";
@@ -617,8 +632,11 @@ fn value_quoting_shape(pattern: &str) -> bool {
 ///
 /// Each entry is read off a recorded refusal CLUSTER that spans the operation's members and
 /// classes rather than one member: the token length bound, the ARN pattern, the name filter
-/// length, the sort enum and the required-member absence of one operation are all recorded
-/// stating the position alone, so the entry is the operation and not the member. An
+/// length and the sort enum of one operation are all recorded stating the position alone, so
+/// the entry is the operation and not the member. A clause about a member the request did not
+/// carry is decided HERE too: an operation recorded stating its clauses by position alone
+/// states an absence that way (`Value at '<path>' …`), where every other operation's absent
+/// member fills the slot with the absence's serialization (rule 2a). An
 /// operation not listed here keeps the shape and binding rules below, which are the same
 /// metadata as far as a violation can name the shape it came from.
 const VALUE_FREE_OPERATIONS: &[&str] = &[
@@ -633,6 +651,7 @@ const VALUE_FREE_OPERATIONS: &[&str] = &[
     "ListModelInvocationJobs",
     "ListProvisionedModelThroughputs",
     "PutProjectDataRetentionStorage",
+    "StartAutomatedReasoningPolicyBuildWorkflow",
 ];
 
 /// The OPERATIONS whose constraint refusals this service QUOTES the value of — the other
@@ -942,6 +961,11 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
         _ => return None,
     })
 }
+
+/// The subject of a clause about a member the request did not carry: the value slot filled
+/// with that member's serialization, which for an absent member is the literal `null`
+/// (rule 2a).
+const NULL_VALUE: &str = "Value null";
 
 /// The unconstrained run an expression spells for an end a `@pattern` leaves open.
 const ANY: &str = ".*";
@@ -1254,6 +1278,16 @@ struct Clause {
     /// once, from where the service read it ([`quotes_the_value`]), so every violation that
     /// folds into the clause states it the same way.
     quotes_value: bool,
+    /// Whether the member this clause is about was ABSENT from the request: the framework
+    /// reports it as a missing `@required` member, and the value slot then carries that
+    /// member's serialization, the literal `null` (rule 2a), rather than a quoted value or
+    /// nothing at all.
+    absent: bool,
+    /// Whether the OPERATION this clause's request was read against is one this service is
+    /// recorded stating its clauses by POSITION ALONE ([`VALUE_FREE_OPERATIONS`]): such an
+    /// operation states an ABSENCE that way too, so the value slot carries nothing rather than
+    /// the absence's serialization (rule 2a).
+    value_free_operation: bool,
     /// Whether the value this clause is about was WITHHELD rather than absent: the
     /// framework hands a `@sensitive` member's violation over with no value and says so.
     /// Either way the clause states the position alone, there being no value to quote.
@@ -1271,6 +1305,20 @@ struct Clause {
 }
 
 impl Clause {
+    /// Whether the member this clause is reported at sits INSIDE a structure the request
+    /// carried rather than at the request's own top level: its path carries a step into
+    /// another member (`storageConfiguration.s3BucketOwner`), a collection step walked out of
+    /// included.
+    ///
+    /// What that decides is the subject of a clause about an ABSENCE (rule 2a): a top-level
+    /// member the request omitted serializes as the `null` the slot states, while a member
+    /// omitted from inside a structure the request DID carry is stated by its position alone —
+    /// what the service read at that member is the structure, which carries no `null` of the
+    /// omitted member's own.
+    fn inside_a_structure(&self) -> bool {
+        self.path.contains('.') || self.depth > 0
+    }
+
     /// The value a clause reported on the MEMBER ITSELF quotes: the value the request
     /// carried there, and otherwise the one the violation came with.
     ///
@@ -1310,14 +1358,25 @@ impl Clause {
         if let Some(verbatim) = &self.verbatim {
             return verbatim.clone();
         }
-        // A member the request OMITTED held no value at all, whatever its binding, so there
-        // is nothing for the clause to quote and it names the member and the requirement
-        // alone. Read off what the clause COLLECTED rather than off the violation that opened
-        // it, so a clause that did collect a value is never reported as an absence.
-        let subject = if self.withheld || self.values.is_empty() || !self.quotes_value {
-            // Either nothing was submitted at that member, or what was submitted is not
-            // stated: a `@sensitive` member's value the walk withheld, and a shape or a
-            // binding this service states by position alone.
+        // A member of the request's own TOP LEVEL that the request did not carry serializes as
+        // `null`, and the slot states that serialization whatever the member's binding and
+        // whatever the operation's other clauses do with a value the request DID carry (rule
+        // 2a) — unless the OPERATION is one this service is recorded stating its clauses by
+        // position alone, which states an absence that way too, or the member was omitted from
+        // inside a structure the request carried, which the position-alone branch below states.
+        // A clause that DID collect a value is never stated as an absence, so a violation set
+        // that carried both would keep the value rules below rather than drop what the request
+        // sent.
+        let subject = if self.absent
+            && self.values.is_empty()
+            && !self.value_free_operation
+            && !self.inside_a_structure()
+        {
+            NULL_VALUE.to_string()
+        } else if self.withheld || self.values.is_empty() || !self.quotes_value {
+            // What was submitted is not stated: a `@sensitive` member's value the walk
+            // withheld, a shape or a binding this service states by position alone, and a
+            // violation class the walk hands over with no value at all.
             "Value".to_string()
         } else if self.depth == 0 {
             match self.quoted_member_value() {
@@ -1394,6 +1453,21 @@ pub(crate) fn envelope(
     // collected them in ([`super::clause_order`]). Taken first, so every pass below — the
     // clause order, the render cap, the clause each violation folds into — reads one order.
     let violations = super::clause_order::as_this_service_states_them(reported);
+    // Every member path as the MODEL traverses it ([`absent_member`]): a path a refusal states
+    // names every member on the way to the offending one, the union variant the traversal
+    // crossed included, which the read of an absent member under a variant does not name. A
+    // path the graph already reads one way is returned unchanged, so nothing but a path
+    // crossing a union is rewritten.
+    let violations: Vec<Violation> = violations
+        .iter()
+        .map(|violation| Violation {
+            path: absent_member::modelled_path(
+                &violation.path,
+                matches!(violation.kind, ViolationKind::MissingRequiredMember),
+            ),
+            ..(*violation).clone()
+        })
+        .collect();
     let violations = violations.as_slice();
     // The element constraint set a collection member's clause states, resolved ONCE per
     // member from every requirement its elements broke (see [`element_constraint_set`]):
@@ -1489,6 +1563,11 @@ pub(crate) fn envelope(
                         declared.get(path).map(Vec::as_slice).unwrap_or_default(),
                         admitted.get(path).map(Vec::as_slice).unwrap_or_default(),
                     ),
+                    absent: false,
+                    // A property of the OPERATION alone, so it is the same for every violation
+                    // that folds into this clause.
+                    value_free_operation: operation
+                        .is_some_and(|named| VALUE_FREE_OPERATIONS.contains(&named)),
                     withheld: false,
                     // The list the request carried at this member, for a clause stated at a
                     // collection: a property of the MEMBER, so it is the same for every
@@ -1499,6 +1578,7 @@ pub(crate) fn envelope(
                 })
             }
         };
+        clause.absent |= matches!(violation.kind, ViolationKind::MissingRequiredMember);
         clause.withheld |= violation.sensitive;
         if let Some(value) = violation.value.as_deref() {
             // One rendered value per violation PATH: the same element breaking two of its

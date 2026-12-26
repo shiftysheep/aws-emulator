@@ -278,6 +278,25 @@ impl FilterPattern {
         }
     }
 
+    /// Whether `selector` — a `$…` field reference, as a metric value or a dimension value
+    /// writes one ([`super::is_log_event_field_reference`]) — SELECTS a field of the events this
+    /// pattern describes.
+    ///
+    /// A JSON pattern selects the members of the event DOCUMENT by their `$.path`, whatever path
+    /// its own condition names: the condition decides which events match, not which members a
+    /// reader can reach in one. A space-delimited pattern selects the slots ITS OWN LIST
+    /// declares — by the name the list gives a slot (`$name`) or by that slot's 1-based position
+    /// (`$N`) — because the list is the only reading of a message that is not otherwise
+    /// structured. An unstructured pattern, and the empty one, name no field at all, so they
+    /// select nothing ([`Self::names_event_fields`]).
+    pub fn selects_field(&self, selector: &str) -> bool {
+        match self {
+            Self::Everything | Self::Terms(_) => false,
+            Self::Json(_) => is_json_selector(selector),
+            Self::SpaceDelimited(fields) => fields.selects(selector),
+        }
+    }
+
     /// The fields this pattern CARVES OUT OF the event's own text, keyed by the bare name
     /// the pattern gives each position — the extraction of [`Self::match_message`] with the
     /// field-reference sigil ([`super::FIELD_REFERENCE_PREFIX`]) dropped, because these keys
@@ -601,6 +620,27 @@ impl SpaceDelimitedPattern {
             .any(|slot| slot.name.is_some())
     }
 
+    /// Whether `selector` names one of this list's slots: the name the list gave a slot
+    /// (`$name`), or a slot's 1-based position in the list (`$N`), which is how a condition and
+    /// an extracted value each reach one ([`FieldValues::value`]).
+    fn selects(&self, selector: &str) -> bool {
+        let Some(field) = selector.strip_prefix(super::FIELD_REFERENCE_PREFIX) else {
+            return false;
+        };
+        if self
+            .slots
+            .iter()
+            .flatten()
+            .any(|slot| slot.name.as_deref() == Some(field))
+        {
+            return true;
+        }
+        let declared = self.slots.iter().flatten().count();
+        field
+            .parse::<usize>()
+            .is_ok_and(|position| (1..=declared).contains(&position))
+    }
+
     /// Align the event's fields to this list and run its conditions over them.
     fn match_message(&self, message: &str) -> Option<BTreeMap<String, String>> {
         let fields = space_delimited_fields(message);
@@ -921,6 +961,18 @@ fn is_selector_segment(segment: &str) -> bool {
         remaining = opened.get(closed + 1..).unwrap_or_default();
     }
     true
+}
+
+/// Whether `selector` is a `$.path` selector of a JSON event document: the `$.` sigil followed
+/// by at least one segment, each of them selecting something ([`is_selector_segment`]).
+///
+/// This is the form a JSON pattern's conditions select by, so it is the form a metric value or a
+/// dimension value has to be written in to select a member of such an event
+/// ([`FilterPattern::selects_field`]).
+fn is_json_selector(selector: &str) -> bool {
+    selector
+        .strip_prefix("$.")
+        .is_some_and(|path| !path.is_empty() && path.split('.').all(is_selector_segment))
 }
 
 /// One array element selector of a `$.path` segment.

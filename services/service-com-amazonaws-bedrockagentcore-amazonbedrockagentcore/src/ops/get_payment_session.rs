@@ -186,8 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
 
         let store = state.lock();
+        // The session is addressed within the manager that owns it and the user it belongs
+        // to, so a read naming another user's session reports nothing of it.
         let record = store
-            .resolve_payment_session(&input.payment_manager_arn, &input.payment_session_id)
+            .resolve_payment_session(
+                &input.payment_manager_arn,
+                &input.payment_session_id,
+                input.user_id.as_deref(),
+            )
             .map_err(|message| {
                 GetPaymentSessionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

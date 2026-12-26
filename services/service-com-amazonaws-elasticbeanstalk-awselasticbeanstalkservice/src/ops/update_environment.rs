@@ -626,7 +626,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
             &base,
             input.options_to_remove.as_deref().unwrap_or_default(),
         );
-        let option_settings = crate::state::merge_option_settings(&retained, requested_settings);
+        let option_settings = crate::state::reconciled_option_settings(
+            crate::state::merge_option_settings(&retained, requested_settings),
+        );
         if option_settings.len() > crate::state::MAX_CONFIGURATION_OPTION_SETTINGS {
             return Err(UpdateEnvironmentError::invalid_parameter_value(
                 crate::state::too_many_option_settings_message(option_settings.len()),

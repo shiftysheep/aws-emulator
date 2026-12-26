@@ -8,7 +8,10 @@
 //! and an error row carrying that ARN when it does not. A row that resolves to nothing is
 //! NOT a failed call: the batch answers HTTP 200 with the found templates and the per-row
 //! errors beside them, and only a decision about the collaboration itself (one the caller
-//! is not a party to) refuses the whole call.
+//! is not a party to) refuses the whole call. The row reports the refusal its own single
+//! read would have answered, so its `code` is that refusal's HTTP status
+//! ([`crate::state::batch_item_error_code`]) and its `message` the sentence the single read
+//! states the same lookup failure in.
 //!
 //! Each row is resolved and projected through exactly the helpers the single read
 //! [`crate::ops::get_collaboration_analysis_template`] uses
@@ -86,15 +89,6 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-
-/// `BatchGetCollaborationAnalysisTemplateError$code` ("an error code for the error") for a
-/// requested ARN that addresses no analysis template of the collaboration in the path.
-///
-/// A row of a batched read fails for the same reason a single read of the same resource
-/// is refused with `ResourceNotFoundException`, so the code names that class in the
-/// SCREAMING_SNAKE_CASE this service's other per-row error codes are written in
-/// (`crate::state::PROTECTED_QUERY_ERROR_CODE_RESOURCE_NOT_FOUND`).
-const NOT_FOUND_ERROR_CODE: &str = "RESOURCE_NOT_FOUND";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -227,9 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 Some(template) => collaboration_analysis_templates
                     .push(store.collaboration_analysis_template_view(template)),
+                // A row of a batched read fails for the same reason a single read of the
+                // same resource is refused, and the row's `code` reports that refusal's
+                // HTTP status — see `crate::state::batch_item_error_code`.
                 None => errors.push(BatchGetCollaborationAnalysisTemplateError2 {
                     arn: template_arn.clone(),
-                    code: NOT_FOUND_ERROR_CODE.to_string(),
+                    code: st::batch_item_error_code(st::BATCH_ITEM_NOT_FOUND_STATUS),
                     // The same sentence the single collaboration-scoped read refuses this
                     // class with, so one lookup failure is worded one way however it was
                     // asked for.

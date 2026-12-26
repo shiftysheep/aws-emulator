@@ -75,6 +75,14 @@ mod clause_order;
 /// the refusal of itself: reference data read off the model.
 mod arn_valued_members;
 
+/// Which values this service's front door admits for the DOT REPETITION this model writes for
+/// a description: those that stay on one line, a `.` matching no line terminator.
+mod single_line_values;
+
+/// Where that reading is APPLIED: the modelled expressions of this model held to the whole
+/// submitted value, at the request boundary and before any handler runs.
+mod whole_value_patterns;
+
 /// What this service answers instead of a length clause when the boundary refuses the ARN
 /// of a dead-letter destination: the ARN-format refusal that member's form is checked with
 /// wherever a handler writes it.
@@ -347,14 +355,22 @@ where
                 MAX_ECHO_POSITIONS,
                 crate::ops::put_events::PRINTED_ENTRY_MEMBERS,
             );
+        // The values whose member's expression this front door accounts for differently from
+        // the boundary walk above: a dot repetition admits a value only while it stays on one
+        // line ([`whole_value_patterns`]). Read from the same request through this
+        // operation's own input schema, and stated together with the walk's own clauses
+        // below, so a request breaking both classes is ONE counted refusal.
+        let unaccounted = whole_value_patterns::outside_the_applied_class::<Op>(svc, req);
         Box::pin(quoting_the_values_the_request_carried(
             svc,
             req,
             ctx,
             &self.operation,
             Op::NAME,
+            Op::INPUT_SCHEMA,
             collected,
             collections,
+            unaccounted,
         ))
     }
 
@@ -380,13 +396,29 @@ async fn quoting_the_values_the_request_carried(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     operation: &dyn ErasedOperation,
     name: &'static str,
+    schema: &'static aws_smithy_schema::Schema,
     collected: Vec<(Violation, SubmittedEcho)>,
     collections: std::collections::HashMap<String, String>,
+    unaccounted: Vec<(Violation, SubmittedEcho)>,
 ) -> aws_smithy_runtime_api::http::Response {
     let refused: Vec<Violation> = collected
         .into_iter()
         .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
         .collect();
+    // The clauses the boundary walk found and the ones this service's own front door states
+    // ([`whole_value_patterns`]) are ONE refusal: the members in the order the operation's
+    // input shape declares them, and the clauses about one member left as they were
+    // collected, because the order THIS service states two clauses of one member in is
+    // applied where every refusal of this file takes it ([`clause_order`]).
+    let unaccounted: Vec<Violation> = unaccounted
+        .into_iter()
+        .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
+        .collect();
+    let refused = ::service_common::unapplied_patterns::stated_together_keeping_clause_order(
+        schema,
+        refused,
+        unaccounted,
+    );
     // The one requirement this service DECLARES and does not APPLY is dropped
     // before anything is worded, so no refusal states it
     // ([`unenforced_dead_letter_minimum`]) — on the one operation it is unapplied
@@ -543,11 +575,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     quoting_submitted_values: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Every modelled operation but the publication, each constructed from this same
         // shared engine and served behind the audit recorder inside the refusal wrapper.
         let mut quoting_submitted_values = management_events::audited_table(&engine);
@@ -564,7 +596,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // wrapper.
         let data_events = Arc::new(EventBusDataEvents::new(Arc::clone(&engine)));
         quoting_submitted_values.add_operation(
-            <crate::ops::put_events::PutEvents<Eng> as Operation>::NAME,
+            <crate::ops::put_events::PutEvents<::engine::InMemoryEngine> as Operation>::NAME,
             ::std::boxed::Box::new(DeliveringDataEvents::new(
                 QuotingSubmittedValues::new(crate::ops::put_events::PutEvents::new(Arc::clone(
                     &engine,

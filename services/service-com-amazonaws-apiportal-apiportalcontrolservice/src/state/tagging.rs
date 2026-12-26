@@ -14,16 +14,32 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::ComAmazonawsApiportalApiportalcontrolserviceState;
 
-/// A tag set as a response reports it: absent when it is empty.
+/// The `BadRequestException` message a tagging write naming NO TAG AT ALL is refused with.
 ///
-/// `Tags` is `@length(min: 1, max: 50)` (`smithy_query(query="shape", shape="Tags")`),
-/// so an empty map is not a value the shape admits — a resource carrying no tags
-/// reports none rather than an empty map. The one place that rule is applied, so every
-/// shape of this service that carries `tags` reports an untagged resource alike.
-pub fn tags_or_none(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
-    if tags.is_empty() {
-        return None;
-    }
+/// `TagResource.tags` is `@required` and `Tags` is `@length(min: 1)`
+/// (`smithy_query(query="operation", operation="TagResource")`), so a map holding nothing is a
+/// request that asks the tagging surface to write no tag: it is refused by that surface with its
+/// own sentence rather than with the constraint envelope a value outside a bound earns. The whole
+/// message is fixed text — it names no member path and echoes nothing of the request, so the same
+/// empty map reads identically whichever resource it was sent for.
+pub const EMPTY_TAGS_MAP_MESSAGE: &str = "Invalid request input, expected non-empty tags map";
+
+/// A tag set as a response reports it: always present, and empty for a resource that
+/// carries no tags.
+///
+/// Reporting a tag set is not supplying one: `Tags` is `@length(min: 1, max: 50)`
+/// (`smithy_query(query="shape", shape="Tags")`), which bounds what a tag WRITE may
+/// carry, while a read reports the tag set the resource actually holds — the empty map
+/// when that set is empty, so a caller can tell "this resource has no tags" from "this
+/// response does not report them". Dropping the entries never drops the MEMBER that
+/// lists them, exactly as [`super::ComAmazonawsApiportalApiportalcontrolserviceState::resolved_display_order`]
+/// keeps an empty navigation list. The one place that rule is applied, so every shape of
+/// this service that carries `tags` reports an untagged resource alike.
+///
+/// The `Option` is the shape's, not a judgement: `tags` is an optional member on every
+/// output that carries it, and this reporter fills it in every case — the member is
+/// present whenever the resource the response describes exists.
+pub fn reported_tags(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
     Some(
         tags.iter()
             .map(|(key, value)| (key.clone(), value.clone()))
@@ -42,6 +58,9 @@ pub fn tags_or_none(tags: &BTreeMap<String, String>) -> Option<HashMap<String, S
 enum TaggedResource<'a> {
     /// A product, by `productId`.
     Product(&'a str),
+    /// A portal, by `portalId`: `CreatePortal` supplies its tags and `GetPortal` reports
+    /// them, so the portal record keeps a tag set of its own.
+    Portal(&'a str),
     /// One page of a product, by `(productId, productPageId)`.
     ProductPage(&'a str, &'a str),
     /// The sharing policy a product carries, by the `productId` that owns it: the policy
@@ -56,6 +75,9 @@ enum TaggedResource<'a> {
 fn tagged_resource(resource_arn: &str) -> Option<TaggedResource<'_>> {
     if let Some(product_id) = super::parse_product_arn(resource_arn) {
         return Some(TaggedResource::Product(product_id));
+    }
+    if let Some(portal_id) = super::parse_portal_arn(resource_arn) {
+        return Some(TaggedResource::Portal(portal_id));
     }
     if let Some((product_id, page_id)) = super::parse_product_page_arn(resource_arn) {
         return Some(TaggedResource::ProductPage(product_id, page_id));
@@ -74,6 +96,7 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     pub fn tags_for_resource(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
         match tagged_resource(resource_arn)? {
             TaggedResource::Product(product_id) => Some(&self.products.get(product_id)?.tags),
+            TaggedResource::Portal(portal_id) => Some(&self.portals.get(portal_id)?.tags),
             TaggedResource::ProductPage(product_id, page_id) => {
                 Some(&self.products.get(product_id)?.pages.get(page_id)?.tags)
             }
@@ -99,6 +122,7 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
             TaggedResource::Product(product_id) => {
                 Some(&mut self.products.get_mut(product_id)?.tags)
             }
+            TaggedResource::Portal(portal_id) => Some(&mut self.portals.get_mut(portal_id)?.tags),
             TaggedResource::ProductPage(product_id, page_id) => Some(
                 &mut self
                     .products

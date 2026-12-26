@@ -405,6 +405,8 @@ pub(in crate::state) mod efs_resources;
 /// NAMES and the names of the attributes each publishes live here, beside the arms that
 /// provision them.
 pub(in crate::state) mod s3files_resources;
+/// The `AWS::S3::AccessPoint` arms: the access point Amazon S3 Control makes on a bucket.
+pub(in crate::state) mod s3_access_point;
 /// The Amazon EC2 VPC-network types a stack declares, created in Amazon EC2 itself, beside
 /// the readers of that service's own answers that their arms are built from: visible to the
 /// rest of this service's state because the reading of a describe's RESULT SET

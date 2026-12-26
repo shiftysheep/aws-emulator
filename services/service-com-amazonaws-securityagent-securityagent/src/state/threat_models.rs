@@ -18,8 +18,8 @@
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    Assets, CloudWatchLog, DocumentInfo, DocumentLocation, ReportDestination, ThreatModel,
-    ThreatModelSummary,
+    Assets, CloudWatchLog, DocumentInfo, DocumentLocation, ReportDestination, ReportedAssets,
+    ThreatModel, ThreatModelSummary,
 };
 
 use super::{assets_entry_violation, timestamp, AgentSpaceRecord};
@@ -268,6 +268,112 @@ pub fn resolved_documents(documents: Option<&Vec<DocumentInfo>>) -> Vec<Document
         .unwrap_or_default()
 }
 
+/// The `purpose` a SCOPED document carries when the request that supplied it named none.
+///
+/// RECORDED, not modelled: `purpose` is not a member of `DocumentInfo` in this model copy
+/// (see [`resolved_document`]), and the recorded read of a threat model and of its jobs
+/// carries one on EVERY scoped document — this fixed string where the request that wrote the
+/// document named no purpose of its own. Wholly fixed text: it carries nothing of the
+/// request, so every document the caller gave no purpose for reports the same value.
+pub const SCOPE_DOCUMENT_PURPOSE_DEFAULT: &str = "TEMP_DEFAULT_VALUE";
+
+/// One SCOPED document as a response reports it: [`resolved_document`], plus the purpose the
+/// service fills in for a document the request gave none ([`SCOPE_DOCUMENT_PURPOSE_DEFAULT`]).
+///
+/// A scoped document says what the agent is to focus on ("The scoped documents for the agent
+/// to focus on during threat modeling", source: `CreateThreatModelInput$scopeDocs`), so the
+/// service states what each one is there for whether or not the caller did. The documents of
+/// the asset bag are NOT given one: the recorded wire fills a purpose on the scoped
+/// documents alone, so an `assets.documents` entry reports the descriptor it arrived under
+/// and nothing more.
+pub fn scoped_document(document: &DocumentInfo) -> DocumentInfo {
+    let mut reported = resolved_document(document);
+    if reported
+        .purpose
+        .as_ref()
+        .is_none_or(|purpose| purpose.is_empty())
+    {
+        reported.purpose = Some(SCOPE_DOCUMENT_PURPOSE_DEFAULT.to_string());
+    }
+    reported
+}
+
+/// Every scoped document of a stored list, each as [`scoped_document`] reports it; a list
+/// the record does not hold is an empty one, for the reason [`resolved_documents`] gives.
+pub fn scoped_documents(documents: Option<&Vec<DocumentInfo>>) -> Vec<DocumentInfo> {
+    documents
+        .map(|documents| documents.iter().map(scoped_document).collect())
+        .unwrap_or_default()
+}
+
+/// The stored asset bag as a RESPONSE reports it: every list the shape declares PRESENT —
+/// empty where the configuration named no entry of it — with the documents resolved to where
+/// they live. See [`ReportedAssets`] for why a response projects onto a structure of its own.
+pub fn reported_assets(assets: &Assets) -> ReportedAssets {
+    ReportedAssets {
+        endpoints: assets.endpoints.clone().unwrap_or_default(),
+        actors: assets.actors.clone().unwrap_or_default(),
+        documents: resolved_documents(assets.documents.as_ref()),
+        source_code: assets.source_code.clone().unwrap_or_default(),
+        integrated_repositories: assets.integrated_repositories.clone().unwrap_or_default(),
+        trusted_ca_certificates: assets.trusted_ca_certificates.clone().unwrap_or_default(),
+        client_certificates: assets.client_certificates.clone().unwrap_or_default(),
+        // RECORDED, not modelled, and not a projection of anything stored: no member of this
+        // model copy carries an entry for either list (see [`ReportedAssets`]), so a record
+        // can hold none and the recorded wire renders both as empty arrays. They are listed
+        // here, rather than left off the structure, so a client iterates the member the
+        // recorded answer carries; the moment the model declares them, they project off the
+        // record like the seven above.
+        exclude_paths: Vec::new(),
+        allowed_domains: Vec::new(),
+    }
+}
+
+/// The sentence a refusal of a write that supplies documents with no service role beside
+/// them states; see [`documents_require_service_role`] for when it is stated.
+///
+/// RECORDED, not modelled: `UpdateThreatModel` declares no error of its own
+/// (`smithy_query(query="operation",operation="UpdateThreatModel")`), and the recorded 400
+/// for an update whose assets carry documents while the request names no service role states
+/// this sentence — wholly fixed text stating the rule, carrying no member name, no id and no
+/// value the caller sent.
+pub const SERVICE_ROLE_REQUIRED_FOR_DOCUMENTS: &str =
+    "Service role is required when documents are provided";
+
+/// The violation a write that supplies documents while naming no service role fails, or
+/// `None` when the request is one the service accepts.
+///
+/// The agent reads a customer's documents by assuming the role the request names ("ARN of an
+/// IAM role that the service can assume to access customer resources", source: the
+/// `ServiceRole` shape), so a request that points it at documents names the role it reads
+/// them under in the SAME call. DOCUMENTS are the two lists of `DocumentInfo` a write of a
+/// threat model carries — the asset bag's `documents`, "the list of documents that provide
+/// context", and `scopeDocs`, "the scoped documents for the agent to focus on"
+/// (`smithy_query(query="shape",shape="Assets,DocumentInfo")`) — so either of them supplied
+/// without a role is refused.
+///
+/// That is what `CreateThreatModel` enforces by declaring `serviceRole` `@required` beside
+/// both lists (`smithy_query(query="operation",operation="CreateThreatModel")`), and a write
+/// whose `serviceRole` is optional — the update of a threat model — is held to the same
+/// requirement. The role already stored on the record does not answer for it: it is the
+/// request that supplies the documents, so it is the request that names the role they are
+/// read under.
+///
+/// Stated here once, so every operation that writes the documents of a threat model enforces
+/// the one rule and answers the one sentence.
+pub fn documents_require_service_role(
+    assets: Option<&Assets>,
+    scope_docs: Option<&[DocumentInfo]>,
+    service_role: Option<&str>,
+) -> Option<&'static str> {
+    let supplies_documents = assets
+        .and_then(|assets| assets.documents.as_deref())
+        .is_some_and(|documents| !documents.is_empty())
+        || scope_docs.is_some_and(|documents| !documents.is_empty());
+    let names_role = service_role.is_some_and(|role| !role.trim().is_empty());
+    (supplies_documents && !names_role).then_some(SERVICE_ROLE_REQUIRED_FOR_DOCUMENTS)
+}
+
 /// One stored threat model: the configuration `CreateThreatModel` wrote, carrying the
 /// members the caller supplied plus the identity and the timestamps the service mints.
 ///
@@ -307,15 +413,28 @@ impl ThreatModelRecord {
             agent_space_id: self.agent_space_id.clone(),
             title: self.title.clone(),
             description: self.description.clone(),
-            assets: self.assets.clone(),
+            // The asset bag as a response reports it: every list present, the documents
+            // resolved to where they live (see [`reported_assets`]).
+            assets: reported_assets(&self.assets),
             // The scoped documents as a response reports them: each one resolved to where it
-            // lives (see [`resolved_document`]).
-            scope_docs: Some(resolved_documents(self.scope_docs.as_ref())),
+            // lives and carrying what it is there for (see [`scoped_document`]).
+            scope_docs: Some(scoped_documents(self.scope_docs.as_ref())),
             service_role: self.service_role.clone(),
             log_config: self.log_config.clone(),
             report_destination: self.report_destination.clone(),
             created_at: Some(timestamp(self.created_at)),
             updated_at: Some(timestamp(self.updated_at)),
+            // The account every resource of this emulator belongs to, as every other record
+            // of this service reports its owner (compare `super::AgentSpaceRecord::modelled`).
+            owner_id: ::engine::emulator_account_id().to_string(),
+            // The agent INSTANCE backing the threat model's agent space is that space: the
+            // service's own name for an agent space is an agent instance — its ARN's resource
+            // type is `agent-instance/<agentSpaceId>` (see `super::agent_space_arn`) and
+            // `BatchGetAgentSpaces` answers the same records under `agentInstances` with `id`
+            // equal to `agentSpaceId` — so the instance's id is the space's id, exactly as a
+            // job of this threat model reports it
+            // (`super::ThreatModelJobRecord::modelled`).
+            agent_instance_id: self.agent_space_id.clone(),
         }
     }
 

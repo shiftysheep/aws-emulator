@@ -2,11 +2,13 @@
 
 //! @op ListScheduledActions
 //!
-//! Reports the configuration changes scheduled on one domain, from the records that
-//! domain holds ([`crate::state::ScheduledChange`]) — a page of them per call, in the
-//! order they are scheduled to happen, resumed by the token the previous page handed
-//! out. It only REPORTS: the records it answers with are written by the calls that
-//! schedule a change, never by a read of them.
+//! Reports the configuration changes scheduled on one domain
+//! ([`crate::state::Domain::scheduled_changes`]) — the Auto-Tune enhancements it holds
+//! records for ([`crate::state::ScheduledChange`]) and the service software update its
+//! own `ServiceSoftware` record carries — a page of them per call, in the order they
+//! are scheduled to happen, resumed by the token the previous page handed out. It only
+//! REPORTS: the changes it answers with are written by the calls that schedule one,
+//! never by a read of them.
 //!
 //! ## Shape of an operation
 //!
@@ -200,13 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The time when the change is scheduled to happen" is what orders the
         // listing: the next change due is reported first, and the action id breaks a
         // tie, so two reads of the same records report the same order — which is what
-        // lets a token name a place in the set.
-        let mut scheduled: Vec<&ScheduledChange> = domain.scheduled_actions.values().collect();
-        scheduled.sort_by(|left, right| {
-            left.scheduled_at
-                .cmp(&right.scheduled_at)
-                .then_with(|| left.id.cmp(&right.id))
-        });
+        // lets a token name a place in the set. The set itself is the domain's own
+        // ([`crate::state::Domain::scheduled_changes`]): the Auto-Tune enhancements it
+        // holds records for, and the service software update its own `ServiceSoftware`
+        // record carries — so this listing and the `ServiceSoftwareOptions` every
+        // descriptor of the domain reports are ONE answer about the update it has.
+        let scheduled: Vec<ScheduledChange> = domain.scheduled_changes(now);
 
         // The token names the action the next page starts AT, so a caller resumes
         // exactly where the previous page stopped rather than at an offset a newly

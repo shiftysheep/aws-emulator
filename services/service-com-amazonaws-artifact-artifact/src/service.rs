@@ -510,7 +510,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ConstraintRefusal<Eng> {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let protocol = svc.definition().protocol();
-            let violations = match EmulatedService::<Eng>::examine(protocol, req) {
+            let violations = match EmulatedService::<::engine::InMemoryEngine>::examine(
+                protocol, req,
+            ) {
                 Some(PreDispatchRefusal::InvalidInput(violations)) => violations,
                 // Unreachable: this answer is routed to only for a request whose URI-bound
                 // values the same examination refused, and it re-reads the same request.
@@ -945,11 +947,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             engine: Arc::clone(&engine),
@@ -988,6 +990,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// through `crate::scaffolded::Scaffolded::unauthorized`.
     fn examine(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> Option<PreDispatchRefusal> {
         use crate::ops;
+
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation names below read as they did when this impl block was generic.
+        type Eng = ::engine::InMemoryEngine;
 
         // The name the protocol resolved for this request, where it resolved one; see
         // [`addresses`], which decides each arm below, for the request that has none.
@@ -1209,7 +1215,7 @@ pub fn emulated_service(
     EmulatedService::new(engine)
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

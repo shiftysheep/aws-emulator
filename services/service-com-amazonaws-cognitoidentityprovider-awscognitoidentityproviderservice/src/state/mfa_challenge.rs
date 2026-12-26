@@ -128,14 +128,17 @@ pub fn mfa_setup_session_presented(presented: &AuthSession, named: Option<&Strin
 ///
 /// `ChallengeResponses` documents one entry per challenge:
 /// `{"SOFTWARE_TOKEN_MFA_CODE": [authenticator_code]}`, `{"SMS_MFA_CODE":
-/// "[code]"}` and `{"EMAIL_OTP_CODE": "[code]"}` (this service's model), each
-/// beside the `USERNAME` every challenge requires.
+/// "[code]"}`, `{"EMAIL_OTP_CODE": "[code]"}` and `{"SMS_OTP_CODE": "[code]"}`
+/// (this service's model), each beside the `USERNAME` every challenge requires.
+/// The last two are the one-time passwords of the choice-based flow's own first
+/// factors, which are answered exactly as the second-factor codes are.
 #[must_use]
 pub fn mfa_code_response_key(challenge_name: &str) -> Option<&'static str> {
     match challenge_name {
         SOFTWARE_TOKEN_MFA_CHALLENGE => Some("SOFTWARE_TOKEN_MFA_CODE"),
         SMS_MFA_CHALLENGE => Some("SMS_MFA_CODE"),
         EMAIL_OTP_CHALLENGE => Some("EMAIL_OTP_CODE"),
+        SMS_OTP_CHALLENGE => Some("SMS_OTP_CODE"),
         _ => None,
     }
 }
@@ -337,7 +340,7 @@ impl UserPool {
                 &user.verified_destination_of(MFA_OPTION_ATTRIBUTE)?,
                 now,
             )),
-            EMAIL_OTP_MFA_SETTING => Some(VerificationCode::issued_email_otp(
+            EMAIL_OTP_MFA_SETTING => Some(VerificationCode::issued_one_time_password(
                 EMAIL_ATTRIBUTE,
                 &user.verified_destination_of(EMAIL_ATTRIBUTE)?,
                 now,

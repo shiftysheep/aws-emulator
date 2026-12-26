@@ -67,6 +67,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::endpoint_service_zones::{service_owned_zone, service_owned_zone_denial};
+use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{no_such_hosted_zone, normalize_zone_id};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -136,7 +138,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable under the router, which always mounts this service on
@@ -149,6 +151,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The caller may pass the bare id or the `/hostedzone/`-prefixed `Id` a
         // HostedZone handed it back; both name the same zone.
         let id = normalize_zone_id(&input.id);
+        // A zone an Amazon Web Services SERVICE owns — the private hosted zone an interface VPC
+        // endpoint with private DNS gives its VPC, which `ListHostedZonesByVPC` reports with that
+        // service as its owner — is not this account's to READ: the request is refused
+        // `AccessDenied` naming the zone it addressed, while the account's own zones read back as
+        // they always did. Asked with this service's store UNLOCKED: the endpoints that have
+        // those zones live in another service's store and the two are never locked at once.
+        if service_owned_zone(&*self.engine, id).is_some() {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                service_owned_zone_denial(
+                    &caller_arn(&*self.engine, ctx),
+                    <Self as smithy_server_runtime::Operation>::NAME,
+                    id,
+                ),
+            ));
+        }
         let store = state.lock();
         let zone = store.zones.get(id).ok_or_else(|| {
             GetHostedZoneErrorModeled::NoSuchHostedZone(no_such_hosted_zone(&input.id))

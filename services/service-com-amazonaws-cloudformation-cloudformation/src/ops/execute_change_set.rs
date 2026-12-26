@@ -388,6 +388,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::changed_stack_does_not_exist(absent),
                 ));
             }
+            // "A unique identifier for this ExecuteChangeSet request": a call repeating the
+            // token the execution of THIS change set was already started under is that same
+            // request rather than a second operation on the stack, so it is answered as the
+            // first one was and nothing is applied again — the plan has already been carried
+            // onto the stack, which is left exactly as that execution left it. Looked up
+            // BEFORE the change set's own status is weighed: an execution that was carried out
+            // is what the status guard below refuses, so a retry would never reach the token
+            // at all ([`crate::state::ComAmazonawsCloudformationCloudformationState::replayed_change_set_execution`]).
+            if store.replayed_change_set_execution(
+                &request_region,
+                &input.change_set_name,
+                input.stack_name.as_deref(),
+                input.client_request_token.as_deref(),
+            ) {
+                return Ok(ExecuteChangeSetOutput {});
+            }
 
             let change_set = match store.resolve_change_set(
                 &request_region,
@@ -629,8 +645,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status::UPDATE_IN_PROGRESS,
                     status::UPDATE_COMPLETE,
                     Some(operation_id),
-                    Some(client_request_token),
+                    Some(client_request_token.clone()),
                 );
+                // ...and the plan that operation is the execution OF, recorded with the claim
+                // the transition just made on the token: a repeat of this call under it is a
+                // retry of this very execution, whatever became of it
+                // ([`crate::state::StoredStack::claim_executes_change_set`]).
+                stack.claim_executes_change_set(&client_request_token, &change_set_id);
                 let rolls_back = !disable_rollback.unwrap_or(stack.disable_rollback);
                 stack.schedule_resource_events(&refusal.transitions(rolls_back));
                 let failed_at = ::std::time::SystemTime::now();
@@ -762,7 +783,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status::IMPORT_IN_PROGRESS,
                     status::IMPORT_COMPLETE,
                     Some(operation_id),
-                    Some(client_request_token),
+                    Some(client_request_token.clone()),
                 );
             } else if creates_the_stack {
                 stack.begin_transition(
@@ -770,7 +791,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status::CREATE_IN_PROGRESS,
                     status::CREATE_COMPLETE,
                     Some(operation_id),
-                    Some(client_request_token),
+                    Some(client_request_token.clone()),
                 );
             } else {
                 stack.begin_transition(
@@ -778,9 +799,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status::UPDATE_IN_PROGRESS,
                     status::UPDATE_COMPLETE,
                     Some(operation_id),
-                    Some(client_request_token),
+                    Some(client_request_token.clone()),
                 );
             }
+            // ...and the plan that operation is the execution OF, recorded with the claim the
+            // transition just made on the token: a repeat of this call under it is a retry of
+            // this very execution, which is what the lookup above answers and what tells it
+            // from a second operation presenting a token already spoken for
+            // ([`crate::state::StoredStack::claim_executes_change_set`]).
+            stack.claim_executes_change_set(&client_request_token, &change_set_id);
             // The walk that deploys the plan runs below, with this store unlocked: the
             // operation is not due its terminal status until that walk has reported back
             // ([`crate::state::StoredStack::carrying_out_its_deployment`]).

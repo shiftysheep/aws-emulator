@@ -2075,6 +2075,23 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         crate::state::provisioner::rekognition_resources::REKOGNITION_COLLECTION => {
             Some(crate::state::provisioner::rekognition_resources::COLLECTION_ID_PROPERTY)
         }
+        // Amazon Transcribe's `CreateMedicalVocabulary` takes the vocabulary's own name as its
+        // `VocabularyName` member — the name every call of that service on a medical custom
+        // vocabulary addresses it by — so `AWS::Transcribe::MedicalVocabulary` publishes
+        // `VocabularyName`, where the type's last segment is `MedicalVocabulary`: neither
+        // `MedicalVocabularyName` nor `Name` finds it, and a generated `<stack>-<logical
+        // id>-<unique id>` would name no vocabulary that service holds. (The CUSTOM
+        // vocabulary's own `VocabularyName` IS the convention, its last segment being
+        // `Vocabulary`, as is a filter's `VocabularyFilterName`.)
+        crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY => {
+            Some("VocabularyName")
+        }
+        // Its `CreateCallAnalyticsCategory` takes the category's own name as its `CategoryName`
+        // member for the same reason, where that type's last segment is
+        // `CallAnalyticsCategory`: neither `CallAnalyticsCategoryName` nor `Name` finds it.
+        crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY => {
+            Some("CategoryName")
+        }
         _ => None,
     }
 }

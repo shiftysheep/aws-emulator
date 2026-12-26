@@ -265,8 +265,8 @@ struct TeardownCase {
 }
 
 /// Every entity form the teardown rule is asserted over: the rows differ along the
-/// association type and the form of the entity (a resource inside and outside the
-/// owning account, an account id, a role ARN in another account, a service principal
+/// association type and the form of the entity (two resources of the owning account,
+/// an account id, a role ARN in another account, a service principal
 /// name, an organizational unit, and a source), because the rule is about the
 /// association's lifecycle rather than about what is associated.
 fn teardown_cases() -> Vec<TeardownCase> {
@@ -276,9 +276,12 @@ fn teardown_cases() -> Vec<TeardownCase> {
             entity: LOCAL_RESOURCE,
             waits_for_invitation: false,
         },
+        // A second resource of the owning account; a resource of another account
+        // never reaches a share, because RAM refuses to share what this account does
+        // not own.
         TeardownCase {
             association_type: "RESOURCE",
-            entity: FOREIGN_RESOURCE,
+            entity: LOCAL_RESOURCE_TWO,
             waits_for_invitation: false,
         },
         TeardownCase {

@@ -49,7 +49,7 @@ use crate::integration_response::{
     get_integration_response, put_integration_response, resource_with_an_integration,
 };
 use crate::method_integration::get_integration;
-use crate::method_response::response_header;
+use crate::method_response::{put_method_response, response_header};
 use crate::rest_api_lifecycle::{assert_failure, create_api, Answer, Gateway};
 
 /// One `patchOperations` entry, as a client spells it on the wire.
@@ -151,6 +151,58 @@ async fn seed(gateway: &Gateway, api: &str, resource: &str, verb: &str, status: 
         "case PutIntegrationResponse({verb}/{status}): expected 201, got {} with {:?}",
         created.status, created.body
     );
+}
+
+/// Declare `keys` — `method.response.header.{name}` mapping expressions — on the method
+/// response `status`, so an integration response of that status may MAP onto them: a
+/// `responseParameters` key names a header the method response of that status declares, both
+/// when it is written and when it is patched.
+async fn declaring_method_response(
+    gateway: &Gateway,
+    api: &str,
+    resource: &str,
+    verb: &str,
+    status: &str,
+    keys: &::std::collections::BTreeSet<String>,
+) {
+    let declared: serde_json::Map<String, Value> =
+        keys.iter().map(|key| (key.clone(), json!(true))).collect();
+    let created = put_method_response(
+        gateway,
+        api,
+        resource,
+        verb,
+        status,
+        json!({ "responseParameters": Value::Object(declared) }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case PutMethodResponse({verb}/{status}) declaring {keys:?}: expected 201, got {} with \
+         {:?}",
+        created.status, created.body
+    );
+}
+
+/// Every method response header a row NAMES: the keys its seeded record carries and the ones
+/// its patch operations address.
+fn named_response_headers(
+    seeded: &Value,
+    operations: &[Value],
+) -> ::std::collections::BTreeSet<String> {
+    let mut named: ::std::collections::BTreeSet<String> = seeded["responseParameters"]
+        .as_object()
+        .map(|mapped| mapped.keys().cloned().collect())
+        .unwrap_or_default();
+    for operation in operations {
+        if let Some(key) = operation["path"]
+            .as_str()
+            .and_then(|path| path.strip_prefix("/responseParameters/"))
+        {
+            named.insert(key.to_string());
+        }
+    }
+    named
 }
 
 /// Assert the updated record is what a later reader sees: `GetIntegrationResponse` and the
@@ -387,6 +439,12 @@ async fn a_patched_integration_response_is_reported_and_read_back_member_for_mem
 
     for (case, path_part, verb, status, seeded, operations, expected) in &cases {
         let resource = resource_with_an_integration(&gateway, &api, &root, path_part, verb).await;
+        // Every method response header the row names — in the record it seeds and in the
+        // patch it sends — is declared on the method response of that status first.
+        let named = named_response_headers(seeded, operations);
+        if !named.is_empty() {
+            declaring_method_response(&gateway, &api, &resource, verb, status, &named).await;
+        }
         seed(&gateway, &api, &resource, verb, status, seeded.clone()).await;
 
         let reported = update_ok(
@@ -576,6 +634,17 @@ async fn a_patch_this_record_cannot_take_is_refused_and_changes_nothing() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "update-integration-response-refusals").await;
     let resource = resource_with_an_integration(&gateway, &api, &root, "pets", "GET").await;
+    // The header the seeded record maps is declared on the method response first; see the
+    // round-trip suite above.
+    declaring_method_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "200",
+        &::std::collections::BTreeSet::from([response_header("X-Kept")]),
+    )
+    .await;
     seed(&gateway, &api, &resource, "GET", "200", seeded).await;
 
     for (case, operations, message) in &cases {

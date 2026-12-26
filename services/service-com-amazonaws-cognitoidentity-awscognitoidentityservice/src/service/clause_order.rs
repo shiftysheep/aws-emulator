@@ -52,8 +52,10 @@ struct ExpressionFirst {
 /// identity, whose refusals of an empty `AccountId` and of an empty `IdentityPoolId` each
 /// state the expression that member declares and then its floor; the merge and the unlink of
 /// a developer identity, each stating the
-/// expression `DeveloperProviderName` declares ahead of its floor; and the update of a pool,
-/// stating the expression `IdentityPoolName` declares ahead of its floor.
+/// expression `DeveloperProviderName` declares ahead of its floor; the update of a pool,
+/// stating the expression `IdentityPoolName` declares ahead of its floor; and the credential
+/// exchange, whose refusal of an empty `IdentityId` states the expression `IdentityId` declares
+/// and then its floor of 1.
 ///
 /// Every other member of every other operation states the floor first, which is what this
 /// endpoint's other recorded refusals carry — the CREATE of a pool with an empty
@@ -87,6 +89,10 @@ const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[ExpressionFirst] = &[
     ExpressionFirst {
         operation: "UpdateIdentityPool",
         member: "identityPoolName",
+    },
+    ExpressionFirst {
+        operation: "GetCredentialsForIdentity",
+        member: "identityId",
     },
 ];
 
@@ -260,6 +266,19 @@ mod tests {
                 "UpdateIdentityPool",
                 vec![floor("identityPoolName"), expression("identityPoolName")],
                 vec![("identityPoolName", true), ("identityPoolName", false)],
+            ),
+            (
+                "an empty identity id on the credential exchange: the expression leads",
+                "GetCredentialsForIdentity",
+                vec![floor("identityId"), expression("identityId")],
+                vec![("identityId", true), ("identityId", false)],
+            ),
+            (
+                "the same member on the DESCRIBE of an identity: the floor leads, the pair being \
+                 what is recorded and not the member",
+                "DescribeIdentity",
+                vec![floor("identityId"), expression("identityId")],
+                vec![("identityId", false), ("identityId", true)],
             ),
             (
                 "the same member on the CREATE of a pool: the floor leads",

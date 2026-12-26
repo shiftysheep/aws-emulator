@@ -259,7 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // appended to the offline store carries the deletion's own `EventTime`, so the
         // request's `EventTime` must be a timestamp whichever stores the caller named: a
         // value this operation cannot read is a request defect, not something an
-        // OfflineStore-only deletion excuses.
+        // OfflineStore-only deletion excuses. `EventTime` is a modelled member of THIS
+        // request, typed a string by the model and carrying no `FeatureType` of its own, so
+        // it is read in either spelling an event time takes — unlike the value a write
+        // states for the group's event-time FEATURE, which the group's declaration of that
+        // feature holds to one of them ([`crate::state::EventTimeSpelling`]).
         let Some(requested_secs) = crate::state::parse_event_time_secs(&input.event_time) else {
             return Err(validation(format!(
                 "EventTime: expected an ISO-8601 timestamp or seconds since the epoch, \

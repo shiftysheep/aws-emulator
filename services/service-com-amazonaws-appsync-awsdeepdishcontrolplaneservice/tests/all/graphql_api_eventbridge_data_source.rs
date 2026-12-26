@@ -19,8 +19,9 @@
 //! > that service fails is reported on ITS row, with the events around it published, and no
 //! > error of the field is raised for it; what the step refuses before the hop is only a
 //! > request no publication can be built from at all (more events than one carries, an event
-//! > that is not an object, a `time` no entry can carry), and a role whose identity-based
-//! > documents withhold `events:PutEvents` on that bus publishes nothing.
+//! > that is not an object, a `detail`, `resources` or `time` of a JSON form no entry carries
+//! > it in), and such a refusal publishes NONE of the request's events; a role whose
+//! > identity-based documents withhold `events:PutEvents` on that bus publishes nothing.
 //!
 //! The rows span what the rule generalises over: how many events one request carries (one,
 //! several, the most a publication carries and one past it), which of them the bus's rules
@@ -171,16 +172,10 @@ const MAX_EVENTS: usize = 10;
 const REQUEST_ERROR_TYPE: &str = "Code";
 const ACCESS_DENIED_ERROR_TYPE: &str = "EventBridge:AccessDeniedException";
 
-/// The per-entry codes EventBridge answers on one row of `Entries`. Source:
-/// `PutEventsResultEntry$ErrorCode` — "A specified parameter is not valid" for the first, "The
-/// JSON provided is not valid" for the second
+/// The per-entry code EventBridge answers on one row of `Entries`. Source:
+/// `PutEventsResultEntry$ErrorCode` — "A specified parameter is not valid"
 /// (`smithy_query(query="doc", shape="PutEventsResultEntry", member="ErrorCode")`).
 const INVALID_ARGUMENT: &str = "InvalidArgument";
-const MALFORMED_DETAIL: &str = "MalformedDetail";
-
-/// The sentence that accompanies a `MalformedDetail` row: the document the entry carried is not
-/// the "valid JSON object" `PutEventsRequestEntry$Detail` is.
-const MALFORMED_DETAIL_MESSAGE: &str = "Detail is malformed.";
 
 /// The three properties an event is published by, as a per-entry refusal names them:
 /// "Detail, DetailType, and Source are required for EventBridge to successfully send an event
@@ -384,6 +379,42 @@ async fn a_request_this_data_source_cannot_act_on_publishes_none_of_its_events()
             "[events][0]",
         ),
         (
+            "a detail that is text rather than an object",
+            vec![json!({
+                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": "not-an-object",
+            })],
+            "[events][0][detail]",
+        ),
+        (
+            "a detail that is a list, in the second event of the request",
+            vec![
+                good.clone(),
+                json!({
+                    "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
+                    "detail": [{"orderId": "G-8"}],
+                }),
+            ],
+            "[events][1][detail]",
+        ),
+        (
+            "a detail that is a number, in the third event of the request",
+            vec![
+                good.clone(),
+                good.clone(),
+                json!({
+                    "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": 7,
+                }),
+            ],
+            "[events][2][detail]",
+        ),
+        (
+            "a detail that is a boolean",
+            vec![json!({
+                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": true,
+            })],
+            "[events][0][detail]",
+        ),
+        (
             "one event more than a publication carries",
             (0..=MAX_EVENTS).map(|_| good.clone()).collect(),
             "10",
@@ -567,11 +598,11 @@ async fn delivered_envelope(
     }
 }
 
-/// RULE: the members the OWNING service judges per entry — an event's `source`, `detailType`
-/// and `detail` — are forwarded as the request states them, so an entry that service fails is
-/// reported on ITS OWN row of `Entries`, carrying the code and the sentence that service
-/// answered for it, while the events around it are published onto the bus and the field raises
-/// no error at all.
+/// RULE: WHETHER an event states the members it is published by — its `source`, `detailType`
+/// and `detail` — is the OWNING service's to judge, so an entry it fails for stating one of them
+/// blank or not at all is reported on ITS OWN row of `Entries`, carrying the code and the
+/// sentence that service answered for it, while the events around it are published onto the bus
+/// and the field raises no error at all.
 #[tokio::test]
 async fn an_entry_the_owning_service_fails_is_reported_on_its_own_row() {
     let router = emulator();
@@ -644,26 +675,6 @@ async fn an_entry_the_owning_service_fails_is_reported_on_its_own_row() {
                 None,
             ],
             delivered: vec![order("J-8")],
-        },
-        Row {
-            case: "an event whose detail is text rather than an object",
-            events: vec![
-                event("J-9"),
-                json!({
-                    "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE,
-                    "detail": "not-an-object",
-                }),
-            ],
-            answered: vec![None, Some((MALFORMED_DETAIL, MALFORMED_DETAIL_MESSAGE.to_string()))],
-            delivered: vec![order("J-9")],
-        },
-        Row {
-            case: "an event whose detail is a list rather than an object",
-            events: vec![json!({
-                "source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": [order("J-10")],
-            })],
-            answered: vec![Some((MALFORMED_DETAIL, MALFORMED_DETAIL_MESSAGE.to_string()))],
-            delivered: Vec::new(),
         },
     ];
     for row in &rows {

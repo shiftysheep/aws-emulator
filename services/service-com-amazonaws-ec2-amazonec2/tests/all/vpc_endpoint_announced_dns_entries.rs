@@ -24,10 +24,19 @@
 //! the ENDPOINT's and the SERVICE's own, so the address a caller happens to reach this emulator
 //! at moves none of them.
 //!
+//! The last two tests read the entries where a CLIENT reads them: after waiting for the endpoint
+//! to come into service, since a client polls `DescribeVpcEndpoints` for `available` before it
+//! addresses the endpoint at all — the names it then holds are the ones the create answered, the
+//! first of them still the endpoint's own — and across two endpoints of ONE service in ONE VPC,
+//! which are told apart by exactly that first name.
+//!
 //! What the siblings cover: `create_vpc_endpoint.rs` pins the order and the hosted zones of the
 //! entries, `endpoint_service_fips_private_dns_names.rs` the names the CATALOGUE publishes for a
-//! service, and `vpc_endpoint_private_dns_domains.rs` the one-hosted-zone-per-VPC-per-service
-//! rule. This suite is about the NAME each entry carries and the number of entries.
+//! service, `vpc_endpoint_private_dns_domains.rs` the one-hosted-zone-per-VPC-per-service rule,
+//! and `vpc_endpoint_readiness_poll.rs` the readiness poll itself (the STATE it ends at, not the
+//! names). This suite is about the NAME each entry carries and the number of entries.
+
+use std::time::{Duration, Instant};
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -552,4 +561,233 @@ async fn an_endpoint_without_private_dns_carries_only_its_own_entries() {
              {announced:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The names a client reads once it has waited for the endpoint
+// ---------------------------------------------------------------------------
+
+/// How long a poll below keeps looking for the move the clock owes a created endpoint before it
+/// gives up: far longer than the span this service gives one (`ec2::state::TRANSITION_DELAY`), so
+/// a loaded machine only polls more often, while a state the loop never sees still ends the test
+/// instead of hanging.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long one look of that poll waits before looking again, as a client's own readiness waiter
+/// does.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(50);
+
+/// Look at `endpoint_id` AGAIN until `DescribeVpcEndpoints` reports it in service, and answer the
+/// body that read it.
+///
+/// A wait on the CONDITION rather than on a span: nothing here is asserted about how long the move
+/// took, only that the endpoint a client waited for reports what it reports.
+async fn polled_until_in_service(
+    case: &str,
+    router: &MultiServiceRouter,
+    endpoint_id: &str,
+) -> String {
+    let available = ec2::state::VPC_ENDPOINT_STATE_AVAILABLE;
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let body = ok(
+            case,
+            router,
+            "DescribeVpcEndpoints",
+            &indexed("VpcEndpointId", &[endpoint_id]),
+        )
+        .await;
+        let state = member(case, &body, "state");
+        if state == available {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {endpoint_id:?} to reach {available:?}, last read {state:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// Every entry of `announced` is a DNS HOST NAME: several labels, nothing but the characters a DNS
+/// label takes, and never an address literal, which a client that resolves the value, writes it in
+/// a `Host` header or stores it as the target of a record would have nothing to do with.
+fn assert_every_entry_is_a_host_name(case: &str, announced: &[String]) {
+    assert!(
+        !announced.is_empty(),
+        "case {case:?}: expected an interface endpoint to announce at least its regional name"
+    );
+    for name in announced {
+        assert!(
+            name.split('.').count() > 2
+                && name.split('.').all(|label| !label.is_empty()
+                    && label.chars().all(|character| character.is_ascii_lowercase()
+                        || character.is_ascii_digit()
+                        || character == '-')),
+            "case {case:?}: expected a DNS host name, got {name:?} among {announced:?}"
+        );
+        assert!(
+            name.parse::<::std::net::IpAddr>().is_err(),
+            "case {case:?}: an entry may not be an address literal, got {name:?}"
+        );
+    }
+}
+
+/// The FIRST entry of `announced`, checked to be a name of the endpoint `endpoint_id`: its first
+/// label opens with the endpoint's own id and a hyphen, which is how a client tells an endpoint's
+/// own name from the service's public name and from a sibling endpoint's, and how it reads the
+/// endpoint id back out of a name.
+fn first_entry_naming(case: &str, endpoint_id: &str, announced: &[String]) -> String {
+    let host = announced
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a first DNS entry, got {announced:?}"));
+    assert!(
+        host.starts_with(&format!("{endpoint_id}-")),
+        "case {case:?}: expected the first DNS entry to name the endpoint {endpoint_id:?}, got \
+         {host:?}"
+    );
+    host.clone()
+}
+
+/// RULE: the entries are the ENDPOINT's own names, so an endpoint a client WAITED for announces
+/// exactly the names the create answered — the first of them still its endpoint-specific regional
+/// name, under the service's endpoint domain — while the hosted zone of each name the service
+/// publishes, which the create reported as not published yet, is a zone of its own by then.
+///
+/// This is the state a client reads the names in: it polls `DescribeVpcEndpoints` for `available`
+/// before it addresses the endpoint at all. The rows are the composition table's, so they differ
+/// along the same things: which endpoint service, how many subnets, and how many names the service
+/// publishes.
+#[tokio::test]
+async fn the_entries_name_the_endpoint_once_the_clock_has_put_it_in_service() {
+    let router = super::ec2_query::emulator().0;
+
+    for (index, row) in ROWS.iter().enumerate() {
+        let case = row.case;
+        let built = network(case, &router, 190 + u8::try_from(index).unwrap_or_default()).await;
+        let created = ok(
+            case,
+            &router,
+            "CreateVpcEndpoint",
+            &interface_params(&built, row.service_name, row.subnets),
+        )
+        .await;
+        let endpoint_id = member(case, &created, "vpcEndpointId");
+        let announced = dns_names(case, &created);
+        assert_every_entry_is_a_host_name(case, &announced);
+        let on_create = first_entry_naming(case, &endpoint_id, &announced);
+
+        let settled = polled_until_in_service(case, &router, &endpoint_id).await;
+        let reported = dns_names(case, &settled);
+        assert_every_entry_is_a_host_name(case, &reported);
+        assert_eq!(
+            reported, announced,
+            "case {case:?}: expected the endpoint in service to announce the names the create \
+             answered, got {reported:?}"
+        );
+        assert_eq!(
+            first_entry_naming(case, &endpoint_id, &reported),
+            on_create,
+            "case {case:?}: expected the first entry to stay the endpoint's own regional name"
+        );
+        assert_eq!(
+            reported,
+            expected_names(case, row, &endpoint_id, &reported),
+            "case {case:?}: expected the endpoint's regional name, one name per zone and one per \
+             name the service publishes, got {reported:?}"
+        );
+
+        // An endpoint in service HAS the private hosted zone that answers each name the service
+        // publishes, so no entry is still reported as unpublished — the NAMES being the same ones
+        // all the same, which is what the equality above pins.
+        let zones = hosted_zone_ids(case, &settled);
+        assert_eq!(
+            zones.len(),
+            reported.len(),
+            "case {case:?}: expected a hosted zone per entry, got {zones:?}"
+        );
+        assert!(
+            zones
+                .iter()
+                .all(|zone| zone.starts_with('Z') && zone != ec2::state::HOSTED_ZONE_ID_PENDING),
+            "case {case:?}: expected every entry of an endpoint in service to carry a published \
+             hosted zone, got {zones:?}"
+        );
+    }
+}
+
+/// RULE: the first entry names the endpoint it belongs to, so two endpoints of ONE service in ONE
+/// VPC are told apart by it — each opens with its own id, neither announces a name of the other's,
+/// and the labels after the first are the service's endpoint domain, which they share.
+///
+/// The rows differ along how many subnets each sibling is placed in, a zonal name being one per
+/// subnet, and the siblings are created without a private hosted zone, which is the one thing a
+/// VPC holds at most one of per service.
+#[tokio::test]
+async fn sibling_endpoints_of_one_service_are_told_apart_by_their_first_entry() {
+    let router = super::ec2_query::emulator().0;
+    let case = "two endpoints of one service in one VPC";
+    let row = &ROWS[0];
+    let built = network(case, &router, 200).await;
+
+    let mut siblings: Vec<(String, Vec<String>)> = Vec::new();
+    for subnets in [1_usize, 2] {
+        let mut params = interface_params(&built, row.service_name, subnets);
+        params.push(param("PrivateDnsEnabled", "false"));
+        let created = ok(case, &router, "CreateVpcEndpoint", &params).await;
+        let endpoint_id = member(case, &created, "vpcEndpointId");
+        let settled = polled_until_in_service(case, &router, &endpoint_id).await;
+        let announced = dns_names(case, &settled);
+        assert_every_entry_is_a_host_name(case, &announced);
+        // Its own names and nothing of the service's: private DNS was not asked for.
+        assert_eq!(
+            announced,
+            expected_names(
+                case,
+                &Row { subnets, intercepted: &[], ..*row },
+                &endpoint_id,
+                &announced
+            ),
+            "case {case:?}: expected {endpoint_id:?} to announce its regional name and one per \
+             subnet, got {announced:?}"
+        );
+        first_entry_naming(case, &endpoint_id, &announced);
+        siblings.push((endpoint_id, announced));
+    }
+
+    let (first_id, first_names) = &siblings[0];
+    let (second_id, second_names) = &siblings[1];
+    assert_ne!(
+        first_names.first(),
+        second_names.first(),
+        "case {case:?}: expected two endpoints of one service to announce different names, got \
+         {first_names:?} and {second_names:?}"
+    );
+    // Neither endpoint answers on a name that names the other, so a client holding one name
+    // attributes it to exactly one endpoint.
+    for (held_id, held, other_id) in [
+        (first_id, first_names, second_id),
+        (second_id, second_names, first_id),
+    ] {
+        for name in held {
+            assert!(
+                name.starts_with(&format!("{held_id}-")) && !name.contains(other_id.as_str()),
+                "case {case:?}: expected every name of {held_id:?} to name it and not \
+                 {other_id:?}, got {name:?}"
+            );
+        }
+    }
+    // What they SHARE is the domain the service's endpoint names sit in: only the first label
+    // tells them apart.
+    let domain_of = |name: &String| {
+        name.split_once('.')
+            .map(|(_, domain)| domain.to_string())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        first_names.first().map(domain_of),
+        second_names.first().map(domain_of),
+        "case {case:?}: expected both endpoints' names under one service domain, got \
+         {first_names:?} and {second_names:?}"
+    );
 }

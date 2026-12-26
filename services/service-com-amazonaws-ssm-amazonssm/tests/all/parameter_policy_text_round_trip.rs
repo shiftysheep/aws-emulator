@@ -1,23 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `PolicyText` every read of a parameter reports for a stored policy: the policy's own
-//! JSON text, as the put that stored it wrote it.
+//! The `PolicyText` every read of a parameter reports for a stored policy: the policy as
+//! Parameter Store holds it.
 //!
-//! RULE under test, one level more general than any one document: a `Policies` document is an
-//! OPAQUE round-trip value — "one or more policies to apply to a parameter. This operation
-//! takes a JSON array"
-//! (`smithy_query(query="doc",shape="PutParameterRequest",member="Policies")`), and "the JSON
-//! text of the policy"
-//! (`smithy_query(query="doc",shape="ParameterInlinePolicy",member="PolicyText")`) is that
-//! text — so what a read reports for one policy is the bytes the caller wrote for it, whatever
-//! spacing, member order or spelling of a value they used, and in the order the document stated
-//! them. Nothing about the text is a serializer's to choose: a client that stores a policy and
-//! compares what it reads back byte for byte finds what it sent.
+//! RULE under test, one level more general than any one document: "the JSON text of the policy"
+//! (`smithy_query(query="doc",shape="ParameterInlinePolicy",member="PolicyText")`) is the POLICY
+//! — the type it is of, the generation of the policy document it is written in and the
+//! attributes it configures — rendered as one compact JSON object, and each attribute is
+//! reported in the form the thing it states has: the time an expiration comes due is an INSTANT,
+//! so it is reported as that instant and not as whichever of the admitted spellings the put was
+//! written in, while a count and the unit beside it are quantities the caller stated and keep
+//! the JSON type and the spelling they arrived in. What a read answers with is therefore the
+//! policy and never the caller's typography: the spacing of the submitted document, the order
+//! its members stood in and a sub-second part an instant does not have are no part of what was
+//! configured.
+//!
+//! RECORDED BEHAVIOUR this is read from (corpus `simparity-wire-aws-v1`, fixture
+//! `ssm-put-parameter-advanced-tier-policy-attribute-refusals` step `task#8`): an expiration
+//! policy stored by an advanced-tier put is read back as one compact object carrying `Type`,
+//! `Version` and `Attributes`, with the instant reported WITHOUT the zero sub-second part the
+//! put stated it with — the form `PutParameter`'s own documented example of an expiration policy
+//! is written in.
 //!
 //! The rows differ along what the rule generalises over: the SPELLING of the submitted document
 //! (compact, spaced the way a JSON encoder writes it, indented over several lines), the ORDER
-//! its members stand in, the form of a value inside it (a timestamp with and without
-//! milliseconds, a count as text and as a JSON number), and how many policies one document
+//! its members stand in, whether it states the policy-document generation at all, the form the
+//! instant inside it is stated in (on the second, with a zero sub-second part, with one it
+//! really has, at another offset), the JSON type of a count, and how many policies one document
 //! carries.
 //!
 //! Every call goes through the front door a client uses — `POST /` with
@@ -121,31 +130,58 @@ fn texts_of(policies: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// RULE: every read reports each policy's own text, exactly as the put wrote it.
+/// The expiration policy carried by most rows, written compactly with its instant on the second:
+/// the form a read reports a stored expiration in.
+const EXPIRATION: &str =
+    r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00Z"}}"#;
+
+/// RULE: every read reports each policy as the policy the store holds.
 #[tokio::test]
-async fn a_read_reports_each_policy_as_the_put_wrote_it() {
-    // (case, the name the parameter is written under, the text of each policy the document
-    // carries)
-    let rows: Vec<(&str, &str, Vec<&str>)> = vec![
+async fn a_read_reports_each_policy_as_the_store_holds_it() {
+    // (case, the name the parameter is written under, the text of each policy the put submitted,
+    // the text of each policy a read reports)
+    let rows: Vec<(&str, &str, Vec<&str>, Vec<&str>)> = vec![
         (
-            "one policy written compactly",
+            "a policy already written the way a read reports one",
             "/PolicyText/compact",
-            vec![r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00Z"}}"#],
+            vec![EXPIRATION],
+            vec![EXPIRATION],
         ),
         (
             "one policy spaced the way a JSON encoder writes it",
             "/PolicyText/spaced",
             vec![r#"{"Type": "Expiration", "Version": "1.0", "Attributes": {"Timestamp": "2099-12-31T00:00:00Z"}}"#],
+            vec![EXPIRATION],
         ),
         (
-            "a timestamp written with milliseconds",
-            "/PolicyText/millis",
+            "an instant stated with a zero sub-second part",
+            "/PolicyText/zero-millis",
             vec![r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00.000Z"}}"#],
+            vec![EXPIRATION],
+        ),
+        (
+            "an instant stated with a sub-second part it really has",
+            "/PolicyText/millis",
+            vec![r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00.500Z"}}"#],
+            vec![r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00.500Z"}}"#],
+        ),
+        (
+            "an instant stated at another offset",
+            "/PolicyText/offset",
+            vec![r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T05:30:00+05:30"}}"#],
+            vec![EXPIRATION],
         ),
         (
             "the members in another order, the attributes first",
             "/PolicyText/reordered",
             vec![r#"{"Attributes":{"Timestamp":"2099-12-31T00:00:00Z"},"Version":"1.0","Type":"Expiration"}"#],
+            vec![EXPIRATION],
+        ),
+        (
+            "a policy stating no generation of its own",
+            "/PolicyText/no-version",
+            vec![r#"{"Type":"Expiration","Attributes":{"Timestamp":"2099-12-31T00:00:00Z"}}"#],
+            vec![EXPIRATION],
         ),
         (
             "a policy indented over several lines",
@@ -153,20 +189,29 @@ async fn a_read_reports_each_policy_as_the_put_wrote_it() {
             vec![
                 "{\n  \"Type\": \"Expiration\",\n  \"Version\": \"1.0\",\n  \"Attributes\": {\n    \"Timestamp\": \"2099-12-31T00:00:00Z\"\n  }\n}",
             ],
+            vec![EXPIRATION],
         ),
         (
-            "two policies, each reported as its own text in document order",
+            "two policies, each reported as its own policy in document order",
             "/PolicyText/two",
             vec![
-                r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00Z"}}"#,
+                EXPIRATION,
                 r#"{"Type": "ExpirationNotification", "Version": "1.0", "Attributes": {"Before": "1", "Unit": "Days"}}"#,
+            ],
+            vec![
+                EXPIRATION,
+                r#"{"Type":"ExpirationNotification","Version":"1.0","Attributes":{"Before":"1","Unit":"Days"}}"#,
             ],
         ),
         (
             "a notification whose count is a JSON number rather than text",
             "/PolicyText/number",
             vec![
-                r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00Z"}}"#,
+                EXPIRATION,
+                r#"{"Type":"ExpirationNotification","Version":"1.0","Attributes":{"Before":6,"Unit":"Hours"}}"#,
+            ],
+            vec![
+                EXPIRATION,
                 r#"{"Type":"ExpirationNotification","Version":"1.0","Attributes":{"Before":6,"Unit":"Hours"}}"#,
             ],
         ),
@@ -174,13 +219,14 @@ async fn a_read_reports_each_policy_as_the_put_wrote_it() {
             "a no-change notification, whose period the caller stated",
             "/PolicyText/no-change",
             vec![r#"{"Type": "NoChangeNotification", "Version": "1.0", "Attributes": {"After": "2", "Unit": "Days"}}"#],
+            vec![r#"{"Type":"NoChangeNotification","Version":"1.0","Attributes":{"After":"2","Unit":"Days"}}"#],
         ),
     ];
 
-    for (case, name, texts) in rows {
+    for (case, name, texts, reported_as) in rows {
         let router = router();
         let document = put_with_policies(&router, case, name, &texts).await;
-        let wanted: Vec<String> = texts.iter().map(|text| (*text).to_string()).collect();
+        let wanted: Vec<String> = reported_as.iter().map(|text| (*text).to_string()).collect();
 
         for (reader, reported) in [
             ("DescribeParameters", listed_policies(&router, case, name).await),
@@ -189,8 +235,8 @@ async fn a_read_reports_each_policy_as_the_put_wrote_it() {
             assert_eq!(
                 texts_of(&reported),
                 wanted,
-                "case {case:?}: {reader} reports each policy as the document {document} stated \
-                 it, got {reported:?}"
+                "case {case:?}: {reader} reports the policies the document {document} stated, \
+                 got {reported:?}"
             );
             // The text a read reports IS the policy it reports beside it: the type comes from
             // that very text, so a reader cannot report one policy's text under another's type.
@@ -210,18 +256,19 @@ async fn a_read_reports_each_policy_as_the_put_wrote_it() {
     }
 }
 
-/// RULE, for the document a LATER put replaces the set with: what a read reports is the text of
-/// the policies in force, not of the ones they replaced — so the round trip follows the store
-/// rather than the first write.
+/// RULE, for the document a LATER put replaces the set with: what a read reports is the policies
+/// in force, not the ones they replaced — so what is reported follows the store rather than the
+/// first write.
 #[tokio::test]
-async fn a_replacing_put_is_read_back_as_its_own_text() {
+async fn a_replacing_put_is_read_back_as_its_own_policies() {
     let case = "a put replacing the policy set of a parameter";
     let router = router();
     let name = "/PolicyText/replaced";
-    let first = r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2099-12-31T00:00:00Z"}}"#;
-    put_with_policies(&router, case, name, &[first]).await;
+    put_with_policies(&router, case, name, &[EXPIRATION]).await;
 
-    let replacing = r#"{"Type": "Expiration", "Version": "1.0", "Attributes": {"Timestamp": "2098-06-30T12:00:00Z"}}"#;
+    let replacing = r#"{"Type": "Expiration", "Version": "1.0", "Attributes": {"Timestamp": "2098-06-30T12:00:00.000Z"}}"#;
+    let reported_as =
+        r#"{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":"2098-06-30T12:00:00Z"}}"#;
     let (status, response) = call(
         &router,
         "PutParameter",
@@ -243,7 +290,7 @@ async fn a_replacing_put_is_read_back_as_its_own_text() {
     let reported = listed_policies(&router, case, name).await;
     assert_eq!(
         texts_of(&reported),
-        vec![replacing.to_string()],
+        vec![reported_as.to_string()],
         "case {case:?}: the listing reports the document in force, got {reported:?}"
     );
 
@@ -263,7 +310,10 @@ async fn a_replacing_put_is_read_back_as_its_own_text() {
         .collect();
     assert_eq!(
         per_version,
-        vec![vec![first.to_string()], vec![replacing.to_string()]],
+        vec![
+            vec![EXPIRATION.to_string()],
+            vec![reported_as.to_string()]
+        ],
         "case {case:?}: each version reports the policies its own put stored, got {history}"
     );
 }

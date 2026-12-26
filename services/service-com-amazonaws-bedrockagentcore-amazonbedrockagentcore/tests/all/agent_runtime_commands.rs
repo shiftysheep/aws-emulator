@@ -1023,3 +1023,207 @@ async fn a_command_timeout_outside_the_published_range_is_refused_before_anythin
         );
     }
 }
+
+/// The `AgentManagedRuntimeType` the enum names that this emulator holds no engine for, so a
+/// container of it ships no interpreter here (source: smithy_query query="shape"
+/// shape="AgentManagedRuntimeType").
+const NODE_RUNTIME: &str = "NODE_22";
+
+/// A code deployment on `runtime`, which is what the container serving it is an installation
+/// of.
+fn code_artifact_on(runtime: &str) -> Value {
+    json!({
+        "codeConfiguration": {
+            "code": {"s3": {"bucket": "agent-code", "prefix": "probe/"}},
+            "runtime": runtime,
+            "entryPoint": ["main.py"],
+        }
+    })
+}
+
+/// The chunk events one served command answered with, in order: the member each frame's payload
+/// carries.
+fn chunk_events(case: &str, call: &Call) -> Vec<String> {
+    decode_frames(case, &call.body)
+        .into_iter()
+        .map(|(_, payload)| {
+            payload
+                .as_object()
+                .and_then(|members| members.keys().next().cloned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// One row of the interpreter table below.
+struct Interpreted {
+    case: &'static str,
+    /// The command line the invocation sends.
+    command: &'static str,
+    /// What the program wrote to standard output.
+    stdout: &'static str,
+    /// The status the command ended on.
+    exit_code: i64,
+    /// The chunk events the answer carries, in order.
+    events: &'static [&'static str],
+    /// A file the command left in the session's filesystem, read back by a later command of the
+    /// same session.
+    left: Option<(&'static str, &'static str)>,
+}
+
+/// RULE: a command runs in the CONTAINER the version it was sent to was deployed out of, so the
+/// programs that container provides — the interpreter of the managed runtime it is an
+/// installation of above all — are programs the command line resolves and RUNS: what the
+/// program wrote travels as the increments of the stream, the status it ended on closes it, and
+/// a file it wrote is in the session's own filesystem for the next command. A command that wrote
+/// to neither stream carries NO increment at all, and a managed runtime this emulator holds no
+/// engine for provides no such program, so a line naming one did not run.
+///
+/// The rows span what the rule generalises over: the FORM the line hands a program to the
+/// interpreter in (inline, on standard input, as a file of the session's filesystem), whether
+/// the program reads the session (its environment, the stage before it in a pipeline) or writes
+/// it, how it ended, and which managed runtime the deployment names.
+#[tokio::test]
+async fn a_command_runs_the_interpreter_its_runtimes_container_provides() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "interpreterProbe", code_artifact()).await;
+    let session = "command-interpreter-session-01234";
+
+    let rows = [
+        Interpreted {
+            case: "an inline program",
+            command: "python3 -c 'print(6 * 7)'",
+            stdout: "42\n",
+            exit_code: 0,
+            events: &["contentStart", "contentDelta", "contentStop"],
+            left: None,
+        },
+        Interpreted {
+            case: "a program read on standard input",
+            command: "python3 - <<'PROGRAM'\nprint('read-on-stdin')\nPROGRAM\n",
+            stdout: "read-on-stdin\n",
+            exit_code: 0,
+            events: &["contentStart", "contentDelta", "contentStop"],
+            left: None,
+        },
+        Interpreted {
+            case: "a program held as a file of the session's filesystem",
+            command: "printf '%s\\n' \"print('from-a-file')\" > /tmp/program.py && python3 \
+                      /tmp/program.py",
+            stdout: "from-a-file\n",
+            exit_code: 0,
+            events: &["contentStart", "contentDelta", "contentStop"],
+            left: Some(("/tmp/program.py", "print('from-a-file')\n")),
+        },
+        Interpreted {
+            case: "a program reading the environment the runtime gives it",
+            command: "python3 -c 'import os; print(os.environ.get(\"AGENT_STAGE\", \"\"))'",
+            stdout: "probe\n",
+            exit_code: 0,
+            events: &["contentStart", "contentDelta", "contentStop"],
+            left: None,
+        },
+        Interpreted {
+            case: "a program reading the stage before it in a pipeline",
+            command: "echo piped | python3 -c 'import sys; print(sys.stdin.read().strip())'",
+            stdout: "piped\n",
+            exit_code: 0,
+            events: &["contentStart", "contentDelta", "contentStop"],
+            left: None,
+        },
+        Interpreted {
+            case: "a program that wrote nothing and left a file behind",
+            command: "python3 -c 'open(\"/tmp/mark\", \"w\").write(\"kept\\n\")'",
+            stdout: "",
+            exit_code: 0,
+            events: &["contentStart", "contentStop"],
+            left: Some(("/tmp/mark", "kept\n")),
+        },
+        Interpreted {
+            case: "a program that raised",
+            command: "python3 -c 'raise RuntimeError(\"no\")'",
+            stdout: "",
+            exit_code: 1,
+            events: &["contentStart", "contentDelta", "contentStop"],
+            left: None,
+        },
+    ];
+
+    for row in rows {
+        let Interpreted {
+            case,
+            command,
+            stdout,
+            exit_code,
+            events,
+            left,
+        } = row;
+        let call = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(session),
+            json!({"command": command, "timeout": 60}),
+        )
+        .await;
+        let answered = served(case, &call);
+        assert_eq!(
+            (answered.stdout.as_str(), answered.exit_code),
+            (stdout, exit_code),
+            "case {case:?}: expected {stdout:?} and exit {exit_code}, got {:?} / {} with {:?}",
+            answered.stdout,
+            answered.exit_code,
+            answered.stderr
+        );
+        let carried = chunk_events(case, &call);
+        assert_eq!(
+            carried, events,
+            "case {case:?}: expected the chunk events {events:?}, got {carried:?}"
+        );
+        if let Some((path, contents)) = left {
+            let read_back = invoke_command(
+                &router,
+                &runtime,
+                None,
+                Some(session),
+                json!({"command": format!("cat {path}"), "timeout": 30}),
+            )
+            .await;
+            let held = served(case, &read_back);
+            assert_eq!(
+                (held.exit_code, held.stdout.as_str()),
+                (0, contents),
+                "case {case:?}: expected {contents:?} at {path:?} in the session, got exit {} \
+                 with {:?}",
+                held.exit_code,
+                held.stdout
+            );
+        }
+    }
+
+    // A deployment on a managed runtime this emulator holds no engine for: its container ships
+    // no interpreter here, so the same line names a program the runtime provides none of and
+    // did not run at all — the modelled 424 rather than a stream closing on some status.
+    let elsewhere = create_runtime(
+        &router,
+        "interpreterlessProbe",
+        code_artifact_on(NODE_RUNTIME),
+    )
+    .await;
+    let refused = invoke_command(
+        &router,
+        &elsewhere,
+        None,
+        Some(session),
+        json!({"command": "python3 -c 'print(1)'", "timeout": 30}),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (424, "RuntimeClientError".to_string()),
+        "case \"a runtime whose container ships no interpreter\": expected the modelled 424, got \
+         {} with {:?}",
+        refused.status,
+        refused.json()
+    );
+}

@@ -168,6 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// `resourceAccessRole` is replaced when the request names a valid IAM role ARN.
     /// The project's `lastModified` moves forward, because the project changed, and the
     /// call is audited the way every other state-changing CodeBuild call here is.
+    ///
+    /// `projectArn` is RESOLVED rather than held to a form. The model constrains that member
+    /// by `NonEmptyString`'s `@length(min: 1)`, so the only questions asked of the value before
+    /// the store is read are the ones this service asks of every ARN and every project name
+    /// (`crate::state::project_arn_violation`: the ARN's fields, and the project NAME the value
+    /// carries). A value that clears those identifies a project or it does not: a value that
+    /// identifies none this account holds in this Region — a bare name as much as a project ARN
+    /// of another partition, Region or account — is the missing resource this operation models,
+    /// answered with `ResourceNotFoundException` rather than refused as malformed input.
     async fn handle(
         &self,
         input: Self::Input,
@@ -205,15 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // This operation addresses the project by ARN, not by name, so the name has to
-        // come back out of the ARN before the store can be read. The value is judged by the
-        // ONE rule this service states for the member that takes a project's ARN alone
-        // (`crate::state::project_arn_violation`): it reads the ARN's own fields, the name
-        // behind them and the ARN form itself, in that order, and the same rule reaches the
-        // EMPTY value at the constraint walk before any handler runs
-        // (`crate::service::refusal`), so one value gets one sentence whichever layer sees
-        // it. Every value it refuses names no project at all, which is a malformed input
-        // rather than a missing resource.
+        // `projectArn` is judged by the ONE rule this service states for the member that takes
+        // a project's ARN alone (`crate::state::project_arn_violation`): it reads the ARN's
+        // own fields and the project NAME behind them, and the same rule reaches the EMPTY
+        // value at the constraint walk before any handler runs (`crate::service::refusal`), so
+        // one value gets one sentence whichever layer sees it. That rule stops there — the
+        // model puts no FORM on this member beyond `NonEmptyString`'s `@length(min: 1)`, so
+        // whether the value is a project ARN of this service is a question about what it
+        // identifies, answered by the store below.
         if let Some(message) = crate::state::project_arn_violation(&input.project_arn) {
             crate::state::audit(
                 Self::NAME,
@@ -228,23 +236,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // The rule above admits only a project ARN of this service, so the name behind it is
-        // there to be read.
-        let Some(name) = crate::state::project_name_from_arn(&input.project_arn) else {
-            crate::state::audit(
-                Self::NAME,
-                ctx.parts(),
-                crate::state::AuditOutcome::ValidationRefused,
-                Some(&input.project_arn),
-            );
-            return Err(UpdateProjectVisibilityErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::INVALID_PROJECT_ARN_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        };
 
         // `resourceAccessRole` is "The ARN of the IAM role that enables CodeBuild to
         // access the CloudWatch Logs and Amazon S3 artifacts for the project's builds",
@@ -276,15 +267,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now_millis();
         let mut guard = state.lock();
-        // Resolved the way the other ARN-addressed records of this service are
-        // (`report_group_by_arn`, `settled_fleet`): the name resolves the entry, and
-        // the candidate is kept only if its STORED ARN is exactly the one asked for, so
-        // an ARN for another partition, region or account can never resolve to a local
-        // project.
-        let resolved = guard
-            .projects
-            .get_mut(name)
-            .filter(|stored| stored.project.arn.as_deref() == Some(input.project_arn.as_str()));
+        // `projectArn` carries no FORM the model states, so the value that cleared the rules
+        // above is RESOLVED here rather than judged: the project name it carries as a project
+        // ARN of this service resolves the entry, and the candidate is kept only if its STORED
+        // ARN is exactly the one asked for — the way the other ARN-addressed records of this
+        // service are resolved (`report_group_by_arn`, `settled_fleet`). So a project ARN of
+        // another partition, region or account, and a value that carries a project name
+        // through no project ARN of this service at all, alike identify no project here, and
+        // each of them is the missing resource below rather than a malformed input.
+        let resolved = match crate::state::project_name_from_arn(&input.project_arn) {
+            Some(name) => guard
+                .projects
+                .get_mut(name)
+                .filter(|stored| stored.project.arn.as_deref() == Some(input.project_arn.as_str())),
+            None => None,
+        };
         let Some(stored) = resolved else {
             // The lock is dropped before the record is written, so a log consumer never
             // waits on this request's critical section.

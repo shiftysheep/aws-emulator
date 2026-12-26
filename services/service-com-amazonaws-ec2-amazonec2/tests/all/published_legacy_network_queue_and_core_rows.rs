@@ -249,7 +249,8 @@ struct PublishedInterfaces {
 
 /// The whole interface ladder of that family, from its narrowest size to both bare metal ones.
 ///
-/// Neither column is a function of the size: the interfaces climb in steps of their own and stop
+/// Neither column is a function of the size: the interfaces climb in steps of their own, plateau at
+/// the sixteen the `16xlarge` and the `24xlarge` both publish and stop
 /// at the twenty-four of the whole host, while the addresses climb to sixty-four on the sizes
 /// that hold half the host or more — figures the generic size ladder reads as three of ten at
 /// the `large` step and fifteen of fifty at the widest.
@@ -261,7 +262,7 @@ const PUBLISHED_INTERFACES: [PublishedInterfaces; 13] = [
     PublishedInterfaces { instance_type: "c8id.8xlarge", interfaces: 10.0, addresses: 50.0 },
     PublishedInterfaces { instance_type: "c8id.12xlarge", interfaces: 12.0, addresses: 50.0 },
     PublishedInterfaces { instance_type: "c8id.16xlarge", interfaces: 16.0, addresses: 64.0 },
-    PublishedInterfaces { instance_type: "c8id.24xlarge", interfaces: 20.0, addresses: 64.0 },
+    PublishedInterfaces { instance_type: "c8id.24xlarge", interfaces: 16.0, addresses: 64.0 },
     PublishedInterfaces { instance_type: "c8id.32xlarge", interfaces: 24.0, addresses: 64.0 },
     PublishedInterfaces { instance_type: "c8id.48xlarge", interfaces: 24.0, addresses: 64.0 },
     PublishedInterfaces { instance_type: "c8id.96xlarge", interfaces: 24.0, addresses: 64.0 },

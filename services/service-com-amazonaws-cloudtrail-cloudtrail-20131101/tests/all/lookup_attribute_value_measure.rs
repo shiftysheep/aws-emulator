@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `LookupEvents`: the limit one `AttributeValue` is held to, and the accounting that limit
-//! is applied under.
+//! `LookupEvents`: what an `AttributeValue`'s LENGTH decides about a lookup.
 //!
-//! The rule under test: a lookup attribute's value is held to the length limit the member
-//! publishes, measured with the characters that member documents as weighing two counted
-//! twice — a value whose measure is PAST the limit is refused with
-//! `InvalidLookupAttributesException` and the fixed sentence naming the limit, and a value
-//! past it only because of that weighing carries the second fixed sentence stating the
-//! weighing; a value whose measure is AT the limit or under it is a filter like any other
-//! and is served.
+//! The rule under test: the maximum `LookupAttributeValue` publishes is not a condition on
+//! the request — a lookup whose attribute value is longer than that maximum, by any number
+//! of characters and whichever characters they are, is SERVED the page its filter selects
+//! (an explicitly empty `Events` list when nothing satisfies it), and only the floor decides
+//! a call: a value of no characters at all names nothing to filter on and is refused with
+//! `InvalidLookupAttributesException` and the fixed sentence for that class.
 //!
 //! Every case goes over the wire through the shared [`super::emulator`] harness, so what is
-//! asserted is what a client sees: the HTTP status, the error code and the exact sentence.
+//! asserted is what a client sees: the HTTP status, the error code and the body.
 
 use serde_json::{json, Value};
 
@@ -28,33 +26,29 @@ const REFUSED_STATUS: u16 = 400;
 /// The error class a lookup attribute this service will not accept is refused with.
 const REFUSED_CODE: &str = "InvalidLookupAttributesException";
 
-/// The limit the member publishes: `LookupAttributeValue` is `@length` 1..2000 and the
+/// CloudTrail's fixed sentence for a lookup attribute whose VALUE it cannot read.
+const UNREADABLE_VALUE: &str = "Lookup attribute value cannot be null or empty.";
+
+/// The maximum the member PUBLISHES: `LookupAttributeValue` is `@length` 1..2000 and the
 /// member's own doc repeats it ("the maximum length for the `AttributeValue` is 2000
 /// characters", `smithy_query(query="doc", shape="LookupAttribute",
-/// member="AttributeValue")`).
-const LIMIT: usize = 2_000;
+/// member="AttributeValue")`). It is the bound the rows below cross, not a bound the service
+/// holds the request to.
+const PUBLISHED_LIMIT: usize = 2_000;
 
-/// The characters that same doc states weigh TWO towards the limit ("The following
-/// characters ('_', ' ', ',', '\n') count as two characters towards the 2000 character
-/// limit"). Written out here rather than read from the service, so a later edit to the set
-/// fails this suite instead of passing it.
+/// The characters that same doc qualifies the maximum with ("The following characters ('_',
+/// ' ', ',', '\n') count as two characters towards the 2000 character limit"). A value built
+/// from them is past the published maximum under that accounting while its plain count is
+/// inside it — and is served all the same, which is what makes the maximum no condition on
+/// the call.
 const DOUBLED: [char; 4] = ['_', ' ', ',', '\n'];
 
-/// CloudTrail's fixed sentence for a value whose measure is past the limit.
-const TOO_LONG: &str = "The maximum attribute value length is 2000 characters.";
-
-/// The sentence appended when the value is past the limit ONLY because of the weighing.
-const WEIGHING: &str = " The following characters ('_', ' ', ',', '\\n') count as two \
-                        characters towards this limit.";
-
-/// One value a lookup filters on: how it is built, and what the service answers for it.
+/// One value a lookup filters on: how it is built, and under which key.
 struct Case {
-    case: &'static str,
+    case: String,
     /// The key the value is carried under, so the rule is read over more than one key.
     key: &'static str,
     value: String,
-    /// The sentence the refusal carries, or `None` for a value the service serves.
-    refused: Option<String>,
 }
 
 /// `count` copies of `character`, as one value.
@@ -62,118 +56,115 @@ fn repeated(character: char, count: usize) -> String {
     std::iter::repeat_n(character, count).collect()
 }
 
-/// RULE: an `AttributeValue` is refused exactly when its measure — its characters, each of
-/// the documented four counted twice — passes the published limit, and the refusal states
-/// that limit, plus the weighing when the weighing alone carried the value past it.
+/// RULE: an `AttributeValue` past the maximum its member publishes is not refused for its
+/// length — the lookup is served and answers the page its filter selects.
 ///
-/// The rows differ along what the rule generalises over: which side of the limit the value
-/// falls on (at it, one past it, far past it), whether it is the plain count or the weighing
-/// that carries it past, which of the four doubled characters does the doubling, a value
-/// mixing plain and doubled characters, a value of multi-byte characters (the measure counts
-/// CHARACTERS, not bytes), and which lookup key carries the value.
+/// The rows differ along what the rule generalises over: how far past the published maximum
+/// the value reaches (one character, far past it), whether it is the plain count or the
+/// documented weighing that carries it past, which of the four weighed characters does the
+/// carrying, a value mixing plain and weighed characters, a value of multi-byte characters,
+/// and which lookup key carries the value.
 #[tokio::test]
-async fn an_attribute_value_is_held_to_the_published_limit_under_the_documented_weighing() {
+async fn an_attribute_value_past_the_published_maximum_is_served() {
     let mut rows: Vec<Case> = vec![
         Case {
-            case: "a value of exactly the limit in plain characters",
+            case: "a value of exactly the published maximum in plain characters".to_string(),
             key: "EventName",
-            value: repeated('q', LIMIT),
-            refused: None,
+            value: repeated('q', PUBLISHED_LIMIT),
         },
         Case {
-            case: "a value one plain character past the limit",
+            case: "a value one plain character past the published maximum".to_string(),
             key: "EventName",
-            value: repeated('q', LIMIT + 1),
-            refused: Some(TOO_LONG.to_string()),
+            value: repeated('q', PUBLISHED_LIMIT + 1),
         },
         Case {
-            case: "a value far past the limit in plain characters",
+            case: "a value far past the published maximum in plain characters".to_string(),
             key: "EventName",
-            value: repeated('q', LIMIT * 2),
-            refused: Some(TOO_LONG.to_string()),
+            value: repeated('q', PUBLISHED_LIMIT * 2),
         },
         Case {
-            case: "a value of doubled characters whose measure is exactly the limit",
+            case: "plain characters to the maximum with one weighed character after them"
+                .to_string(),
             key: "EventName",
-            value: repeated('_', LIMIT / 2),
-            refused: None,
+            value: format!("{}{}", repeated('q', PUBLISHED_LIMIT - 1), ','),
         },
         Case {
-            case: "plain characters to the limit with one doubled character after them",
-            key: "EventName",
-            value: format!("{}{}", repeated('q', LIMIT - 1), ','),
-            refused: Some(format!("{TOO_LONG}{WEIGHING}")),
-        },
-        Case {
-            case: "a value mixing plain and doubled characters past the limit",
+            case: "a value mixing plain and weighed characters past the maximum".to_string(),
             key: "ResourceName",
-            value: format!("{}{}", repeated('q', LIMIT - 2), " ,"),
-            refused: Some(format!("{TOO_LONG}{WEIGHING}")),
+            value: format!("{}{}", repeated('q', PUBLISHED_LIMIT - 2), " ,"),
         },
         Case {
-            // One character, three bytes: the measure counts characters, so a value of
-            // exactly the limit in them is served.
-            case: "a value of exactly the limit in multi-byte characters",
+            // One character, three bytes: a count of characters and a count of bytes differ
+            // here, and neither refuses the lookup.
+            case: "a value one multi-byte character past the published maximum".to_string(),
             key: "Username",
-            value: repeated('\u{4e2d}', LIMIT),
-            refused: None,
+            value: repeated('\u{4e2d}', PUBLISHED_LIMIT + 1),
         },
         Case {
-            case: "a value one multi-byte character past the limit",
+            case: "a value far past the published maximum in multi-byte characters".to_string(),
             key: "Username",
-            value: repeated('\u{4e2d}', LIMIT + 1),
-            refused: Some(TOO_LONG.to_string()),
+            value: repeated('\u{4e2d}', PUBLISHED_LIMIT * 2),
         },
     ];
-    // Each of the four documented characters doubles alike: half the limit plus one of them
-    // measures two past it, with the plain count far inside the bound.
-    for doubled in DOUBLED {
+    // Each of the four weighed characters alike: half the published maximum plus one of them
+    // is past it under the documented weighing, with the plain count far inside it.
+    for weighed in DOUBLED {
         rows.push(Case {
-            case: "a value of one doubled character, one past half the limit",
+            case: format!("a value of {weighed:?}, one past half the published maximum"),
             key: "EventSource",
-            value: repeated(doubled, LIMIT / 2 + 1),
-            refused: Some(format!("{TOO_LONG}{WEIGHING}")),
+            value: repeated(weighed, PUBLISHED_LIMIT / 2 + 1),
+        });
+        // And one past the published maximum in that character alone: past it both ways.
+        rows.push(Case {
+            case: format!("a value of {weighed:?}, one past the published maximum"),
+            key: "EventSource",
+            value: repeated(weighed, PUBLISHED_LIMIT + 1),
         });
     }
 
     let emulator = Emulator::new();
-    for row in rows {
-        let case = row.case;
-        let measure: usize = row
-            .value
-            .chars()
-            .map(|character| usize::from(DOUBLED.contains(&character)) + 1)
-            .sum();
+    for row in &rows {
+        let case = &row.case;
+        let characters = row.value.chars().count();
         let request = json!({"LookupAttributes": [
             {"AttributeKey": row.key, "AttributeValue": row.value},
         ]});
         let reply = emulator.call(OPERATION, &request).await;
-        match row.refused {
-            Some(sentence) => {
-                assert_eq!(
-                    (reply.status, reply.error_code()),
-                    (REFUSED_STATUS, REFUSED_CODE),
-                    "case {case:?} ({} characters, measure {measure}): expected \
-                     {REFUSED_STATUS} {REFUSED_CODE}, got {reply:?}",
-                    row.value.chars().count()
-                );
-                assert_eq!(
-                    reply.message(),
-                    sentence,
-                    "case {case:?} (measure {measure}): expected this class's sentence, got \
-                     {:?}",
-                    reply.message()
-                );
-            }
-            None => {
-                let answered = reply.expect_ok(case);
-                let events = answered.get("Events").and_then(Value::as_array);
-                assert!(
-                    events.is_some_and(Vec::is_empty),
-                    "case {case:?} (measure {measure}): expected a served, empty page, got \
-                     {answered:?}"
-                );
-            }
-        }
+        let answered = reply.expect_ok(case).clone();
+        let events = answered.get("Events").and_then(Value::as_array);
+        assert!(
+            events.is_some_and(Vec::is_empty),
+            "case {case:?} ({characters} characters): expected a served, empty page, got \
+             {answered:?}"
+        );
+        assert!(
+            answered.get("NextToken").is_none(),
+            "case {case:?} ({characters} characters): expected no NextToken on a page that \
+             ends the walk, got {answered:?}"
+        );
+    }
+}
+
+/// RULE: the one length that DOES decide a lookup is the floor — a value of no characters
+/// names nothing to filter on, whichever key carries it, and is refused with the sentence
+/// CloudTrail words that class with.
+#[tokio::test]
+async fn an_empty_attribute_value_is_refused_whatever_key_carries_it() {
+    let emulator = Emulator::new();
+    for key in ["EventName", "EventSource", "Username", "ResourceName"] {
+        let case = format!("the empty value under {key:?}");
+        let reply = emulator
+            .call(
+                OPERATION,
+                &json!({"LookupAttributes": [{"AttributeKey": key, "AttributeValue": ""}]}),
+            )
+            .await;
+        reply.expect_error(&case, REFUSED_STATUS, REFUSED_CODE);
+        assert_eq!(
+            reply.message(),
+            UNREADABLE_VALUE,
+            "case {case:?}: expected this class's sentence, got {:?}",
+            reply.message()
+        );
     }
 }

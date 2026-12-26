@@ -12,10 +12,10 @@
 //! | Shape | What the overlay adds |
 //! |---|---|
 //! | `Table` | `CatalogIdentifier`, `DatabaseId`, `IsRowFilteringEnabled` — the catalog and database identity the Data Catalog attributes every table it answers with to, and the row-filtering flag it reports beside the table's row-level security policy |
-//! | `Database` | `CatalogIdentifier`, `DatabaseId` — the same attribution on a database, which the read of ONE database carries and a database LISTING does not ([`crate::state::DatabaseEntry::to_listed_database`]) |
+//! | `Database` | `CatalogIdentifier`, `DatabaseId` — the same attribution on a database, carried wherever a database is answered, by the read of ONE database and by a database LISTING alike ([`crate::state::DatabaseEntry::to_listed_database`]) |
 //! | `Catalog` | `CatalogIdentifier`, `CatalogType` — the catalog a read is served from, under both the id a client keys on and the KIND of catalog it is |
 //! | `Blueprint` | `Version` — the version of the definition a registration holds |
-//! | `JobRun` | `ExecutionArguments` — the arguments the run's START supplied, which every read of a run answers with beside the job's own |
+//! | `JobRun` | `ExecutionArguments` — the effective arguments the run ran with, which every read of a run answers with beside its own; `UpgradeAnalysisMetadata` — the auto-upgrade assessment a run of a job on the automatic release channel was observed under |
 //! | `Session` | `Timeout` — the span a session was created with |
 //! | `PrincipalPermissions`, `ErrorDetail` | `__type` — the awsJson type discriminator the Data Catalog writes onto these nested structures |
 //! | `PutDataCatalogExportConfigurationInput` | `ExportSetting`, `EncryptionConfiguration` — the catalog-wide export setting and the export's encryption, which this write states at the top of the request |
@@ -182,6 +182,20 @@ pub struct JobRun {
     pub state_detail: Option<String>,
     pub execution_role_session_policy: Option<String>,
     pub execution_arguments: Option<std::collections::HashMap<String, String>>,
+    pub upgrade_analysis_metadata: Option<UpgradeAnalysisMetadata>,
+}
+
+/// The auto-upgrade ASSESSMENT one run of a job on the automatic release channel was observed
+/// under, as every read of such a run answers with it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#UpgradeAnalysisMetadata",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct UpgradeAnalysisMetadata {
+    pub analysis_id: Option<String>,
+    pub glue_version: Option<String>,
+    pub script_location: Option<String>,
 }
 
 /// An interactive SESSION, as every read of one answers with it.

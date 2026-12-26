@@ -902,8 +902,10 @@ async fn a_reset_refuses_a_combination_the_api_forbids() {
 // ---------------------------------------------------------------------------
 
 /// `Source` selects what `DescribeDBClusterParameters` reports: the group's own parameters
-/// (`user`), the family's published defaults (`engine-default`) or nothing (`system`, which
-/// this emulator sets no parameter under). A request naming NO source reports the group's
+/// (`user`), the family's published defaults the engine's own build settles
+/// (`engine-default`) or the ones whose value the managed service supplies (`system`) — which
+/// for the document engine's families is every published parameter
+/// (`DOCDB_PUBLISHED_PARAMETER_SOURCE`). A request naming NO source reports the group's
 /// whole detailed parameter list: every parameter of its family, each under the source its
 /// current value came from. A value outside the three the member publishes is REFUSED, so
 /// the vocabulary a caller may ask in is closed.
@@ -929,18 +931,21 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
             Some(PARAMETER_SOURCE_USER),
         ),
         (
-            "the engine's published defaults",
+            "the parameters the engine's own build settles",
             Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
+            // None of this family's: the document engine publishes every cluster parameter
+            // of its catalog under the service's own source, so no row of the group is
+            // reported under the engine's.
+            0,
+            Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
+        ),
+        (
+            "the parameters the service supplies the value of",
+            Some(PARAMETER_SOURCE_SYSTEM),
             // Every published parameter but the one the group SETS: that one is reported
             // under the caller's source and under no other, so the sources partition the
             // group's list.
             published - 1,
-            Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
-        ),
-        (
-            "the service's own parameters",
-            Some(PARAMETER_SOURCE_SYSTEM),
-            0,
             Some(PARAMETER_SOURCE_SYSTEM),
         ),
     ];
@@ -994,7 +999,8 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
     }
 
     // In that whole list the one parameter the group has SET is reported under `user` and
-    // every other published parameter under the engine's own default.
+    // every other published parameter under the source its own published value comes from —
+    // for this family, the service's.
     let reported = expect_ok(
         "no source named",
         call(
@@ -1017,11 +1023,11 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
     assert_eq!(
         sources
             .iter()
-            .filter(|value| *value == PARAMETER_SOURCE_ENGINE_DEFAULT)
+            .filter(|value| *value == PARAMETER_SOURCE_SYSTEM)
             .count(),
         published - 1,
         "expected every other published parameter to carry Source \
-         {PARAMETER_SOURCE_ENGINE_DEFAULT:?}, got {sources:?}"
+         {PARAMETER_SOURCE_SYSTEM:?}, got {sources:?}"
     );
 
     // A `Source` cannot turn a missing group's 404 into anything else: the group is looked

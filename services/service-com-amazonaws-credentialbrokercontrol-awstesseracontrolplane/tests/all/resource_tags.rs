@@ -971,6 +971,97 @@ async fn a_write_past_the_tag_ceiling_is_refused() {
     );
 }
 
+/// RULE: a tagging call that names no tag at all changes nothing and is refused —
+/// `TagResource` because its `tags` member is required to carry at least one entry
+/// ("Tags are missing from request"), and `UntagResource` because the tag keys it
+/// names are the request context an authorization decision about tagging reads, so a
+/// request naming none supplies none of it.
+///
+/// The rows span how a request can name no tag — a `tags` map with nothing in it, a
+/// `tagKeys` list with nothing in it — over both resource kinds a `resourceArn` may
+/// name, and are checked against the one key each resource already carries, which a
+/// refused call must leave exactly as it was.
+#[tokio::test]
+async fn a_tagging_call_that_names_no_tag_is_refused_and_writes_nothing() {
+    let broker = Broker::new();
+    let held = json!({"env": "test"});
+    let pool_id = broker.tagged_pool("no-tag-pool", &held).await;
+    let provider_id = broker
+        .tagged_provider(&pool_id, "no-tag-provider", &held)
+        .await;
+
+    // The fixed sentence each of the two calls states, with no part of either taken
+    // from the request.
+    const TAGS_MISSING: &str = "Tags are missing from request";
+    const CONTEXT_ABSENT: &str = "Context key aws:TagKeys is required but is not present";
+
+    let pool = pool_arn(&pool_id);
+    let provider = provider_arn(&pool_id, &provider_id);
+    let rows: Vec<(&str, &str, &str)> = vec![
+        ("an empty tag map on a pool", pool.as_str(), TAGS_MISSING),
+        (
+            "an empty tag map on a provider",
+            provider.as_str(),
+            TAGS_MISSING,
+        ),
+        ("no tag key on a pool", pool.as_str(), CONTEXT_ABSENT),
+        ("no tag key on a provider", provider.as_str(), CONTEXT_ABSENT),
+    ];
+
+    for (case, arn, message) in &rows {
+        let answered = if *message == TAGS_MISSING {
+            broker.tag(arn, &json!({})).await
+        } else {
+            broker.untag(arn, &[]).await
+        };
+        assert_eq!(
+            answered.status, 400,
+            "case {case:?}: expected HTTP 400, got {answered:?}"
+        );
+        assert_eq!(
+            answered.error_code(),
+            "ValidationException",
+            "case {case:?}: expected the invalid-input error, got {answered:?}"
+        );
+        assert_eq!(
+            answered.text("message"),
+            *message,
+            "case {case:?}: expected the refusal this call states, got {answered:?}"
+        );
+        assert!(
+            !answered.text("message").contains(arn),
+            "case {case:?}: the refusal must quote nothing of the request, got {answered:?}"
+        );
+
+        let after = broker.list_tags(arn).await;
+        assert_eq!(
+            after.tags(),
+            held,
+            "case {case:?}: the refused call must leave the stored tag set as it was, got \
+             {after:?}"
+        );
+    }
+
+    // The same calls naming ONE tag are served, so the refusals above are about the
+    // request naming no tag and not about the resource or the call.
+    let tagged = broker.tag(&pool, &json!({"team": "identity"})).await;
+    assert_eq!(
+        tagged.status, 200,
+        "case \"one tag named\": the write must be served, got {tagged:?}"
+    );
+    let untagged = broker.untag(&pool, &["team"]).await;
+    assert_eq!(
+        untagged.status, 200,
+        "case \"one tag key named\": the removal must be served, got {untagged:?}"
+    );
+    let after = broker.list_tags(&pool).await;
+    assert_eq!(
+        after.tags(),
+        held,
+        "case \"one tag named\": the served pair must be the only change, got {after:?}"
+    );
+}
+
 /// RULE: a tag removal takes exactly the keys it names off the stored tag set of the
 /// resource its ARN names, leaves every other key alone, and ignores a key the
 /// resource does not carry — so repeating a removal succeeds and changes nothing

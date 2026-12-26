@@ -7,8 +7,9 @@
 //! `PREVIEW_GENERATING` with the preview counted off the pool's own entities, and
 //! the clock makes the preview, its 24-hour expiry and any later restore due —
 //! this call never waits for any of them. A request the pool, its feature plan,
-//! its recovery period or an active recovery does not admit is answered with the
-//! modelled refusal for that cause.
+//! its recovery period, an active recovery or a published limit of the pool or
+//! of the account does not admit is answered with the modelled refusal for that
+//! cause.
 //!
 //! ## Shape of an operation
 //!
@@ -232,6 +233,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state lock, so two initiations racing on one pool are serialized and
         // the second sees the first's active recovery.
         let mut guard = state.lock();
+        // The limits published for the ACCOUNT are counted over every pool it
+        // holds, so they are counted before the addressed pool is taken and
+        // asked in their place below: the lock is held throughout, so a count
+        // taken here is the account's standing at the instant this request is
+        // decided ([`crate::state::MAX_ACTIVE_RECOVERIES_PER_ACCOUNT`],
+        // [`crate::state::MAX_RECOVERY_PREVIEWS_PER_ACCOUNT_DAY`]).
+        let account_active_recoveries = guard.account_active_restorations(now);
+        let account_previews_today = guard.account_restorations_initiated_within(
+            crate::state::RECOVERY_PREVIEW_EXPIRY_SPAN,
+            now,
+        );
         let pool = guard
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
@@ -298,9 +310,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(limit_exceeded(MONTHLY_PREVIEW_QUOTA_MESSAGE.to_string()));
         }
 
-        // The preview is counted off the pool as it stands NOW, before the
-        // record is stored, so it describes the entities this recovery would
-        // change.
+        // The same requirements over the ACCOUNT, which holds every pool this one
+        // is counted beside: a limit published for the account bounds the
+        // recoveries of all its pools together. Asked after the pool's own
+        // standing, so the narrower cause is the one a caller of one pool is told
+        // about.
+        if account_active_recoveries >= crate::state::MAX_ACTIVE_RECOVERIES_PER_ACCOUNT {
+            return Err(limit_exceeded(
+                ACCOUNT_ACTIVE_RECOVERY_QUOTA_MESSAGE.to_string(),
+            ));
+        }
+        if account_previews_today >= crate::state::MAX_RECOVERY_PREVIEWS_PER_ACCOUNT_DAY {
+            return Err(limit_exceeded(
+                ACCOUNT_DAILY_PREVIEW_QUOTA_MESSAGE.to_string(),
+            ));
+        }
+
+        // Nothing stands in the way, so the recovery is minted: the preview is
+        // counted off the pool as it stands NOW, before the record is stored, so
+        // it describes the entities this recovery would change.
         let preview = pool.restore_preview(recovery_point);
         // A `RestoreId` is minted per recovery, so each initiation answers a
         // recovery of its own rather than overwriting one the pool already holds.
@@ -316,10 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Restoration::new(restore_id.clone(), recovery_point, preview, now);
         // Stored first, then rendered from the STORED record, so the response is
         // exactly what a later `DescribePointInTimeRecovery` of this id reports.
-        let stored = pool
-            .restorations
-            .entry(restore_id)
-            .or_insert(restoration);
+        let stored = pool.restorations.entry(restore_id).or_insert(restoration);
         Ok(InitiatePointInTimeRecoveryOutput {
             restoration: Some(stored.to_restoration_type(now)),
         })
@@ -342,6 +367,22 @@ const DAILY_PREVIEW_QUOTA_MESSAGE: &str =
 /// user pool in a 30-day period" (`InitiatePointInTimeRecovery`).
 const MONTHLY_PREVIEW_QUOTA_MESSAGE: &str =
     "You can create up to ten recovery previews of a user pool in a 30-day period.";
+
+/// The message a `LimitExceededException` carries for an account that already
+/// holds as many recoveries as it may: "An Amazon Web Services account can have
+/// up to five active recoveries at a time across all of its user pools"
+/// (`InitiatePointInTimeRecovery`).
+const ACCOUNT_ACTIVE_RECOVERY_QUOTA_MESSAGE: &str =
+    "An Amazon Web Services account can have up to five active recoveries at a time across all \
+     of its user pools.";
+
+/// The message a `LimitExceededException` carries for an account that has had
+/// its day's recovery previews: "You can create up to ... ten recovery previews
+/// in an Amazon Web Services account ... in a 24-hour period"
+/// (`InitiatePointInTimeRecovery`).
+const ACCOUNT_DAILY_PREVIEW_QUOTA_MESSAGE: &str =
+    "You can create up to ten recovery previews in an Amazon Web Services account in a 24-hour \
+     period.";
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.
 fn user_pool_not_found(user_pool_id: &str) -> InitiatePointInTimeRecoveryError {

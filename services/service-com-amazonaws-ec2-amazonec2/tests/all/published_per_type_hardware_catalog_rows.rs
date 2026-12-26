@@ -244,17 +244,19 @@ async fn published_ebs_and_card_figures_are_the_rows_own() {
 }
 
 /// Rule: `MaximumEbsAttachments` is the limit published for the type, so two bare metal sizes —
-/// each sharing its own host's one pool between volumes, interfaces and devices — report their
+/// each of its own host's width — report their
 /// own hosts' figures rather than one count derived from their width.
 #[tokio::test]
 async fn attachment_limits_are_published_per_type() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // Rows: the bare metal size of half an eighth generation Intel NVMe compute host, the bare
-    // metal size of half a seventh generation Intel storage one, and the virtualized size of
-    // that first host's same width, whose volumes are attached to EBS hardware of the type's own.
+    // Rows: the bare metal size of half an eighth generation Intel NVMe compute host, whose
+    // volumes are attached to EBS hardware of the type's own as its virtualized siblings' are,
+    // the bare metal size of half a seventh generation Intel storage one, which shares its
+    // host's one pool between volumes, interfaces and devices, and the virtualized size of
+    // that first host's same width.
     let rows: [(&str, i64, &str); 3] = [
-        ("c8id.metal-48xl", 64, "shared"),
+        ("c8id.metal-48xl", 64, "dedicated"),
         ("i7i.metal-24xl", 39, "shared"),
         ("c8id.48xlarge", 128, "dedicated"),
     ];

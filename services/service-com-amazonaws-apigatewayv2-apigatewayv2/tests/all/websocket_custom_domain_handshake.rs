@@ -17,15 +17,17 @@
 //! > and that connection is the connection the `@connections` management API addresses — a
 //! > `PostToConnection` to it is DELIVERED over the socket, and once the peer has closed, the
 //! > same call answers `410` `GoneException`. A statement that names no WebSocket api of the
-//! > account completes no handshake at all.
+//! > account completes no handshake at all, and the record's ROUTING RULES may not name such an
+//! > api in the first place: a rule invokes a REST api alone, so the statement that carries a
+//! > WebSocket api is the record's api mapping.
 //!
 //! Nothing here is a value this emulator fills in: every served row reads back the api, the
 //! stage and the connection id the SERVING stage reported for the call (`$context`), so a row
 //! proves WHICH stage carried the connection rather than merely that something answered.
 //!
 //! The rows span what the rule generalises over: the statement that names the stage (the root
-//! mapping, a one-segment key, the longer of two matching keys, a path that continues a key's
-//! last segment, and a routing rule), which api and which stage that statement names, the `Host`
+//! mapping, a one-segment key, the longer of two matching keys, and a path that continues a key's
+//! last segment), which api and which stage that statement names, the `Host`
 //! the client sends (the domain name a caller pointed at the address, and the address itself),
 //! the transport the published address is dialled over (in the clear, and the `wss://` whose TLS
 //! that address negotiates in band), and — for what completes NO handshake — a path no statement
@@ -50,6 +52,8 @@ use crate::api_lifecycle::{as_str, call, served_domain_name_authority};
 use crate::published_invoke_socket_front_door::request_with_body;
 use crate::websocket_handshake_data_plane::CLIENT_KEY;
 use crate::websocket_tls_transport::upgrade_to_tls;
+
+use service_com_amazonaws_apigatewayv2_apigatewayv2::state::ROUTING_RULE_TARGET_PROTOCOL;
 
 /// The status a completed opening handshake carries (RFC 6455 §4.1).
 const SWITCHING_PROTOCOLS: u16 = 101;
@@ -258,27 +262,29 @@ async fn given_mapping(
     .await;
 }
 
-/// Declare a ROUTING RULE of the domain name serving `base_path` with `api`'s `stage` — the
-/// other statement a record's `RoutingMode` can admit.
-async fn given_routing_rule(
+/// Ask for a ROUTING RULE of the domain name serving `base_path` with `api`'s `stage` — the
+/// other statement a record's `RoutingMode` can admit — and answer `(status, body)` without
+/// asserting the outcome: a rule may invoke a REST api alone, so one naming an api of THIS
+/// service's protocols is refused (see
+/// [`a_routing_rule_of_the_record_may_not_name_a_websocket_api`]).
+async fn routing_rule(
     emulator: &MultiServiceRouter,
-    case: &str,
     domain: &str,
     api: &str,
     stage: &str,
     base_path: &str,
-) {
-    created(
+) -> (u16, Value) {
+    call(
         emulator,
-        case,
+        "POST",
         &format!("/v2/domainnames/{domain}/routingrules"),
-        json!({
+        Some(json!({
             "priority": 1,
             "conditions": [{ "matchBasePaths": { "anyOf": [base_path] } }],
             "actions": [{ "invokeApi": { "apiId": api, "stage": stage } }]
-        }),
+        })),
     )
-    .await;
+    .await
 }
 
 /// The port of a published `host:port`, having checked it is the loopback address the core
@@ -583,39 +589,52 @@ async fn a_handshake_dialled_at_a_custom_domain_name_is_completed_by_the_stateme
     }
 }
 
-/// RULE: the statement a record's `RoutingMode` admits is what names the stage, so a record
-/// serving ROUTING RULES completes the handshake its matching rule's `{ApiId, Stage}` names.
+/// RULE: the ROUTING RULES of a custom domain name invoke a REST api alone, so a rule naming a
+/// WebSocket api of this service is refused with the fixed sentence and the record stores none —
+/// a record in `ROUTING_RULE_ONLY` therefore completes no handshake at all, since the one
+/// statement its mode admits may not name such an api. The statement that DOES carry a WebSocket
+/// api is the record's api mapping, which the rows above drive.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_routing_rule_of_the_record_completes_the_handshake_its_action_names() {
-    let case = "a WebSocket api behind a routing rule of a custom domain name";
+async fn a_routing_rule_of_the_record_may_not_name_a_websocket_api() {
+    let case = "a WebSocket api named by a routing rule of a custom domain name";
     let (emulator, engine) = emulator();
     let api_id = given_websocket_api(&emulator, case, "custom-domain-rule", "beta").await;
     let domain = "rules.api.example.com";
     let authority =
         given_domain_name(&emulator, &engine, case, domain, Some("ROUTING_RULE_ONLY")).await;
-    given_routing_rule(&emulator, case, domain, &api_id, "beta", "socket").await;
 
-    let mut socket = handshake(case, &authority, domain, "/socket", Transport::Plaintext)
-        .await
-        .unwrap_or_else(|status| {
-            panic!("case {case:?}: the rule names a deployed stage, got refused {status}")
-        });
-    let frame = socket.exchanged(case, "{\"action\":\"report\"}").await;
-    let (served_api, served_stage, _connection) = reported(case, &frame);
+    let (status, refused) = routing_rule(&emulator, domain, &api_id, "beta", "socket").await;
     assert_eq!(
-        (served_api.as_str(), served_stage.as_str()),
-        (api_id.as_str(), "beta"),
-        "case {case:?}: expected the rule's own api and stage to carry the connection, got \
-         {frame:?}"
+        status, 400,
+        "case {case:?}: expected 400 from CreateRoutingRule naming a WebSocket api, got \
+         {status} {refused}"
     );
-    socket.closed().await;
+    assert_eq!(
+        refused.get("message").and_then(Value::as_str),
+        Some(ROUTING_RULE_TARGET_PROTOCOL),
+        "case {case:?}: expected the fixed protocol-type sentence, got {refused}"
+    );
 
-    // And a path the rule does not match reaches no api of the account at all.
-    let refused = handshake(case, &authority, domain, "/elsewhere", Transport::Plaintext).await;
+    // Nothing was stored, so the record states nothing at all — and a handshake at the path the
+    // refused rule named completes no handshake.
+    let (status, listed) = call(
+        &emulator,
+        "GET",
+        &format!("/v2/domainnames/{domain}/routingrules"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, listed.get("routingRules")),
+        (200, Some(&json!([]))),
+        "case {case:?}: expected the record to hold no routing rule, got {status} {listed}"
+    );
+    let refused = handshake(case, &authority, domain, "/socket", Transport::Plaintext).await;
     assert_eq!(
         refused.err(),
         Some(FORBIDDEN),
-        "case {case:?}: a path no rule of the record matches must complete no handshake"
+        "case {case:?}: a record whose only admitted statement was refused must complete no \
+         handshake"
     );
 }
 

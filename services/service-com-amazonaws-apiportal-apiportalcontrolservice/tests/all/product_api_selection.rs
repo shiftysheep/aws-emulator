@@ -553,11 +553,14 @@ async fn the_managed_api_filter_selects_products_that_api_belongs_to() {
     );
 }
 
-/// `resourceOwnerAccountId` reads a product another account shared. This emulator holds
-/// one account's products, so its own account id reads the product and any other
-/// account id is the modelled 404.
+/// `resourceOwnerAccountId` reads a product another account shared, so a read scoped to the
+/// account this emulator presents reads that account's own product.
+///
+/// A scope naming any OTHER account is refused by the door in front of this service, ahead of
+/// the read — one rule over every operation that binds the member, asserted in
+/// `resource_owner_scope.rs`.
 #[tokio::test]
-async fn a_product_of_another_account_is_not_found() {
+async fn a_read_scoped_to_this_accounts_own_id_reports_the_product() {
     let emulator = Emulator::new();
     let created = emulator
         .create_product(&json!({"displayName": "Payments API"}))
@@ -582,29 +585,6 @@ async fn a_product_of_another_account_is_not_found() {
         "the read must report the product asked for, got {:?}",
         own.body
     );
-
-    // Account ids `AccountId`'s `^[0-9]{12}$` admits, none of them this emulator's.
-    for account_id in ["111111111111", "999999999999", "000000000001"] {
-        let answer = emulator
-            .call(
-                "GET",
-                &format!("/products/{product_id}?resourceOwnerAccountId={account_id}"),
-                &Value::Null,
-            )
-            .await;
-        assert_eq!(
-            answer.status, 404,
-            "case {account_id:?}: a product of another account must answer 404, got {} with \
-             {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code(),
-            "ResourceNotFoundException",
-            "case {account_id:?}: expected ResourceNotFoundException, got {:?}",
-            answer.body
-        );
-    }
 }
 
 /// Every status and mode this service reports is one the model declares.

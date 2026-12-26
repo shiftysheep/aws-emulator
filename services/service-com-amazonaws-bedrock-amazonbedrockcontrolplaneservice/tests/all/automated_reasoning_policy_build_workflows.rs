@@ -222,30 +222,37 @@ fn documents_source(name: &str, content_type: &str, description: Option<&str>) -
 }
 
 /// `sourceContent` carrying the fidelity report content's own documents
-/// (`AutomatedReasoningPolicyGenerateFidelityReportContent$documents`, `@length(0, 5)`).
+/// (`AutomatedReasoningPolicyGenerateFidelityReportContent$documents`, `@length(0, 5)`),
+/// beside the policy definition the report is made ABOUT — a fidelity report weighs its
+/// documents against a policy's logic, so a build of one states the definition it runs on.
 fn fidelity_report_source(documents: &[(&str, &str)]) -> Value {
     let documents: Vec<Value> = documents
         .iter()
         .map(|(name, content_type)| document(name, content_type, None))
         .collect();
-    json!({
+    let mut source = json!({
         "workflowContent": { "generateFidelityReportContent": { "documents": documents } },
-    })
+    });
+    source["policyDefinition"] = definition_source()["policyDefinition"].clone();
+    source
 }
 
 /// `sourceContent` carrying the iterative refinement content
 /// (`AutomatedReasoningPolicyIterativeRefinementContent`, whose `documents` is
-/// `@length(1, 5)`).
+/// `@length(1, 5)`), beside the policy definition the refinement CHANGES — a refinement makes
+/// changes to a policy, so a build of one states the definition it runs on.
 fn iterative_refinement_source(documents: &[(&str, &str)], feedback: &str) -> Value {
     let documents: Vec<Value> = documents
         .iter()
         .map(|(name, content_type)| document(name, content_type, None))
         .collect();
-    json!({
+    let mut source = json!({
         "workflowContent": {
             "iterativeRefinementContent": { "documents": documents, "feedback": feedback },
         },
-    })
+    });
+    source["policyDefinition"] = definition_source()["policyDefinition"].clone();
+    source
 }
 
 /// `sourceContent` carrying repair annotations rather than a document
@@ -288,8 +295,9 @@ type DocumentMetadata = Option<(&'static str, &'static str, Option<&'static str>
 /// — `documents` for a document ingestion workflow, `policyRepairAssets` for a policy repair
 /// workflow, `generateFidelityReportContent` for a fidelity report workflow and
 /// `iterativeRefinementContent` for an iterative policy refinement workflow
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyWorkflowTypeContent")`) — and
-/// a type the model names no form for is started from the source documents here.
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyWorkflowTypeContent")`) — an
+/// import is started from the policy definition it imports, and a type the model names no form
+/// for is started from the source documents here.
 fn source_for(
     workflow_type: &str,
     name: &'static str,
@@ -305,6 +313,7 @@ fn source_for(
             iterative_refinement_source(&[(name, content_type)], "tighten the rules"),
             Some((name, content_type, None)),
         ),
+        "IMPORT_POLICY" => (definition_source(), None),
         _ => (
             documents_source(name, content_type, None),
             Some((name, content_type, None)),
@@ -598,97 +607,118 @@ async fn a_started_workflow_reaches_its_terminal_status_on_the_clock() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 3. One build at a time per policy.
+// 3. As many build workflows per policy as it may hold.
 // ---------------------------------------------------------------------------------------
 
+/// The source document each of the build workflows a row leaves on the policy is started from,
+/// one per workflow, so the two are told apart by what they ran on as well as by their ids.
+const RUNNING_SOURCES: [&str; 2] = ["source-0.txt", "source-1.txt"];
+
 #[tokio::test]
-async fn a_policy_a_workflow_is_still_building_is_in_use() {
-    // Rows differ along the pair of workflow types asked for, so the refusal is about the
-    // policy being in use rather than about one type.
-    let rows: &[(&str, &str, &str)] = &[
-        ("the same type twice", WORKFLOW_TYPES[0], WORKFLOW_TYPES[0]),
-        ("two different types", WORKFLOW_TYPES[1], WORKFLOW_TYPES[5]),
+async fn a_policy_holding_as_many_build_workflows_as_it_may_is_full() {
+    // Rows differ along the workflow types asked for, so the refusal is about the policy
+    // being in use rather than about one type.
+    let rows: &[(&str, &str, &str, &str)] = &[
         (
-            "a refinement after an ingestion",
+            "the same type three times",
+            WORKFLOW_TYPES[0],
+            WORKFLOW_TYPES[0],
+            WORKFLOW_TYPES[0],
+        ),
+        (
+            "three different types",
+            WORKFLOW_TYPES[1],
+            WORKFLOW_TYPES[5],
+            WORKFLOW_TYPES[4],
+        ),
+        (
+            "a refinement after two ingestions",
+            WORKFLOW_TYPES[0],
             WORKFLOW_TYPES[0],
             WORKFLOW_TYPES[6],
         ),
     ];
 
     let emu = emulator();
-    for (index, (case, first_type, second_type)) in rows.iter().enumerate() {
+    for (index, (case, first_type, second_type, third_type)) in rows.iter().enumerate() {
         let policy_arn = policy(&emu, &format!("in use policy {index}")).await;
-        let first = start(
-            &emu,
-            &policy_arn,
-            first_type,
-            source_for(first_type, "first.txt", "txt").0,
-        )
-        .await;
-        assert_eq!(
-            first.status, 200,
-            "case {case:?}: the first start must answer 200, got {} {:?}",
-            first.status, first.body
-        );
-
-        let second = start(
-            &emu,
-            &policy_arn,
-            second_type,
-            source_for(second_type, "second.txt", "txt").0,
-        )
-        .await;
-        if second.status == 200 {
-            // The clock had already completed the first workflow, so the policy was free
-            // and the rule does not refuse this start: assert exactly that, rather than a
-            // refusal nothing was in use for.
-            let first_read = get_workflow(&emu, &policy_arn, &first.text("buildWorkflowId")).await;
+        // As many build workflows as the policy may hold are accepted, so a policy already
+        // holding one is not a policy that takes nothing.
+        let mut running: Vec<String> = Vec::new();
+        for (ordinal, workflow_type) in [first_type, second_type].iter().enumerate() {
+            let accepted = start(
+                &emu,
+                &policy_arn,
+                workflow_type,
+                source_for(workflow_type, RUNNING_SOURCES[ordinal], "txt").0,
+            )
+            .await;
             assert_eq!(
-                first_read.text("status"),
-                COMPLETED,
-                "case {case:?}: a second start is admitted only once the first workflow \
-                 is terminal, got {:?}",
-                first_read.get("status")
+                accepted.status, 200,
+                "case {case:?}: start {ordinal} must answer 200, got {} {:?}",
+                accepted.status, accepted.body
             );
-        } else {
-            assert_eq!(
-                second.status, 400,
-                "case {case:?}: a policy a workflow is still building cannot take \
-                 another, got {} {:?}",
-                second.status, second.body
-            );
-            assert_eq!(
-                second.error.as_deref(),
-                Some("ResourceInUseException"),
-                "case {case:?}: expected ResourceInUseException, got {:?}",
-                second.error
-            );
+            running.push(accepted.text("buildWorkflowId"));
         }
 
-        // Once the first workflow is terminal the policy is free again: the workflow is
-        // aged past the progression the start armed instead of sleeping through it.
-        age_build_workflow(
+        let refused = start(
             &emu,
             &policy_arn,
-            &first.text("buildWorkflowId"),
-            PAST_THE_BUILD,
-        );
-        let third = start(
-            &emu,
-            &policy_arn,
-            second_type,
-            source_for(second_type, "third.txt", "txt").0,
+            third_type,
+            source_for(third_type, "third.txt", "txt").0,
         )
         .await;
         assert_eq!(
-            third.status, 200,
-            "case {case:?}: a policy whose workflow is terminal takes another, got {} {:?}",
-            third.status, third.body
+            (refused.status, refused.error.as_deref()),
+            (400, Some("ServiceQuotaExceededException")),
+            "case {case:?}: a policy holding as many build workflows as it may takes no \
+             further one, got {} {:?}",
+            refused.status,
+            refused.body
         );
-        assert_ne!(
-            third.text("buildWorkflowId"),
-            first.text("buildWorkflowId"),
-            "case {case:?}: the second start is a second workflow"
+
+        // Once one of them is DELETED the policy takes another: what the cap counts is the
+        // workflows the policy still holds, so deleting one is what frees it.
+        let read = get_workflow(&emu, &policy_arn, &running[0]).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the workflow to delete must read back, got {} {:?}",
+            read.status, read.body
+        );
+        let dropped = emu
+            .call(
+                "DELETE",
+                &format!(
+                    "/automated-reasoning-policies/{}/build-workflows/{}?updatedAt={}",
+                    label(&policy_arn),
+                    label(&running[0]),
+                    label(&read.text("updatedAt"))
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            dropped.status, 202,
+            "case {case:?}: DeleteAutomatedReasoningPolicyBuildWorkflow must answer 202, got {} \
+             {:?}",
+            dropped.status, dropped.body
+        );
+        let accepted = start(
+            &emu,
+            &policy_arn,
+            third_type,
+            source_for(third_type, "fourth.txt", "txt").0,
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: a policy one of whose workflows is deleted takes another, got {} {:?}",
+            accepted.status, accepted.body
+        );
+        assert!(
+            !running.contains(&accepted.text("buildWorkflowId")),
+            "case {case:?}: the accepted start is a workflow of its own, got {:?}",
+            accepted.body
         );
     }
 }
@@ -1154,7 +1184,6 @@ async fn a_cancel_of_a_pair_naming_no_stored_workflow_is_not_found() {
             id.as_str(),
         ),
         ("a policy nothing minted", unminted.as_str(), id.as_str()),
-        ("a version nothing minted", versioned.as_str(), id.as_str()),
     ] {
         let refused = cancel_workflow(&emu, cancel_arn, cancel_id).await;
         assert_eq!(
@@ -1176,6 +1205,18 @@ async fn a_cancel_of_a_pair_naming_no_stored_workflow_is_not_found() {
             refused.get("message")
         );
     }
+
+    // A versioned policy ARN is not a pair naming no workflow: the suffix is an identifier
+    // this call does not take at all, so it is refused as that ahead of the lookup
+    // (`build_workflow_policy_arn_version.rs` holds the whole table).
+    let versioned_refusal = cancel_workflow(&emu, &versioned, &id).await;
+    assert_eq!(
+        (versioned_refusal.status, versioned_refusal.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case a versioned policy ARN: the cancel must refuse the suffix, got {} {:?}",
+        versioned_refusal.status,
+        versioned_refusal.body
+    );
 
     // A read of a pair naming no stored workflow is refused the same way: the wording
     // belongs to the resource, not to one operation.

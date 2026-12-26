@@ -3,7 +3,8 @@
 //! @op UpdateIdentityPool
 //! Replaces the configuration of a stored identity pool with the one the request carries.
 //! The pool's tags are not that configuration — they are the facet this service's tagging
-//! operations own — so a request that carries no `IdentityPoolTags` leaves them alone.
+//! operations own — so the tag set the pool holds survives the call, whether the request
+//! carries `IdentityPoolTags` or not.
 //! The pool's developer-provider domain is not part of it either, for the opposite reason:
 //! it is settable once and fixed from then on, so a request carrying another value is
 //! served and the stored domain survives it.
@@ -251,6 +252,8 @@ fn refuse_configuration(input: &UpdateIdentityPoolInput) -> Result<(), UpdateIde
             .cognito_identity_providers
             .as_ref()
             .map_or(0, Vec::len),
+        saml_provider_arns: input.saml_provider_ar_ns.as_deref(),
+        open_id_connect_provider_arns: input.open_id_connect_provider_ar_ns.as_deref(),
     };
     match configuration.refusal() {
         None => Ok(()),
@@ -268,6 +271,14 @@ fn refuse_configuration(input: &UpdateIdentityPoolInput) -> Result<(), UpdateIde
         Some(crate::state::pool_configuration::ConfigurationRefusal::LimitExceeded(message)) => {
             Err(
                 UpdateIdentityPoolErrorModeled::LimitExceededException(LimitExceededException {
+                    message: Some(message),
+                })
+                .into(),
+            )
+        }
+        Some(crate::state::pool_configuration::ConfigurationRefusal::NotAuthorized(message)) => {
+            Err(
+                UpdateIdentityPoolErrorModeled::NotAuthorizedException(NotAuthorizedException {
                     message: Some(message),
                 })
                 .into(),
@@ -344,16 +355,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateIdentityPoo
             .into());
         };
 
-        // A pool's tags are not part of the configuration this call replaces: they are a
-        // facet of the resource the tagging operations of this service own
-        // (`TagResource`/`UntagResource`, which address the pool by its ARN), so an
-        // update that carries no `IdentityPoolTags` leaves the tag set the pool already
-        // holds. One that DOES carry the member states the pool's whole tag set, exactly
-        // as the other configuration members do.
-        let identity_pool_tags = match input.identity_pool_tags {
-            Some(tags) => Some(tags.into_iter().collect()),
-            None => stored.identity_pool_tags.clone(),
-        };
+        // A pool's tags are not part of the configuration this call replaces, and they are
+        // not part of what it WRITES either: they are a facet of the resource the tagging
+        // operations of this service own (`TagResource`/`UntagResource`, which address the
+        // pool by its ARN), so the tag set this call leaves behind is the one the pool
+        // already holds — whether the request carried `IdentityPoolTags` or not. The member
+        // it carries is answered with the stored set, which is what the pool's readers report
+        // afterwards, so the three of them cannot disagree.
+        let identity_pool_tags = stored.identity_pool_tags.clone();
 
         // The pool's developer-provider domain is settable ONCE: "once you have set a
         // developer provider name, you cannot change it" (this service's model, on the

@@ -9,12 +9,12 @@
 //! The rules under test:
 //!
 //! > 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//! >    your task") carries one entry per capability a FEATURE the revision declares needs,
-//! >    and, beside them, the container-runtime API version the CONTAINER-CREATE call Amazon
-//! >    ECS makes for a task's containers is served at — every container of a task is created
-//! >    through that call, so EVERY revision carries that entry, once, whatever its containers
-//! >    declare, whichever network mode its task runs in and whichever launch type the
-//! >    registration pins; a revision that declares no other feature carries it alone.
+//! >    your task") carries one entry per capability a FEATURE the revision declares needs and
+//! >    NOTHING else: a container-runtime API version is required only where a field the
+//! >    runtime's create call carries from that version on is declared (the soft memory limit
+//! >    a container is reserved, the namespaced kernel parameters it sets), so a revision that
+//! >    declares no such field requires no such version, whatever its network mode and
+//! >    whichever launch type the registration pins.
 //! > 2. A container the agent PROBES (`ContainerDefinition$healthCheck` "maps to
 //! >    `HealthCheck` in the docker container create command") needs the API version that
 //! >    carries the probe it is created with beside the capability the agent publishes for
@@ -180,53 +180,69 @@ fn restart_policy() -> Value {
     })
 }
 
+/// A container that reserves a SOFT memory limit, which the container runtime's create call
+/// carries only from 1.21 on (`ContainerDefinition$memoryReservation` "maps to
+/// `MemoryReservation` in the docker container create command"). Below the hard limit every
+/// container here carries ("If you specify both, `memory` must be greater than
+/// `memoryReservation`").
+fn memory_reservation() -> Value {
+    json!({
+        "networkMode": "bridge",
+        "containerDefinitions": [container("app", json!({ "memoryReservation": 64 }))],
+    })
+}
+
 const ROWS: &[Row] = &[
     Row {
         case: "bridge, with no feature declared",
         request: plain_bridge,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "no networkMode member at all",
         request: plain_default_mode,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "host, whose task uses the instance's own network stack",
         request: plain_host,
-        expected: &[DOCKER_1_21, DOCKER_1_18],
+        expected: &[DOCKER_1_18],
     },
     Row {
         case: "none, whose task has no external connectivity",
         request: plain_none,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "awsvpc pinned to Fargate, whose task has an interface of its own",
         request: plain_awsvpc_fargate,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
-        case: "three containers declaring nothing require the create-call version once",
+        case: "three containers declaring nothing require no attribute",
         request: three_plain_containers,
+        expected: &[],
+    },
+    Row {
+        case: "a soft memory limit, which the create call carries from 1.21 on",
+        request: memory_reservation,
         expected: &[DOCKER_1_21],
     },
     Row {
         case: "a namespaced kernel parameter, which needs its own version of the API",
         request: system_control,
-        expected: &[DOCKER_1_24, DOCKER_1_21],
+        expected: &[DOCKER_1_24],
     },
     Row {
         case: "a container the agent may restart in place",
         request: restart_policy,
-        expected: &[CONTAINER_RESTART_POLICY, DOCKER_1_21],
+        expected: &[CONTAINER_RESTART_POLICY],
     },
 ];
 
-/// RULE 1: a revision requires one attribute per capability a feature of it needs, and the
-/// version the container-create call is served at beside them — once per revision, whatever
-/// the revision declares, so a revision that declares no other feature requires that entry
-/// alone.
+/// RULE 1: a revision requires one attribute per capability a feature of it needs and nothing
+/// else, so a revision that declares no such feature on the container runtime's own
+/// virtualized stack requires no attribute at all.
 #[tokio::test]
 async fn a_revision_requires_only_what_its_features_need() {
     let router = service();
@@ -244,16 +260,19 @@ async fn a_revision_requires_only_what_its_features_need() {
                  {definition}",
                 row.expected
             );
-            let carried = actual
-                .iter()
-                .filter(|name| name.as_str() == DOCKER_1_21)
-                .count();
-            assert_eq!(
-                carried, 1,
-                "case {case:?}: {source} expected the {DOCKER_1_21} entry exactly once, got \
-                 {carried} in {definition}"
-            );
+            assert_no_repeats(&actual, case, source, &definition);
         }
+    }
+}
+
+/// One capability is reported ONCE, at the position the feature that first needed it put it.
+fn assert_no_repeats(actual: &[String], case: &str, source: &str, definition: &Value) {
+    for name in actual {
+        let carried = actual.iter().filter(|other| *other == name).count();
+        assert_eq!(
+            carried, 1,
+            "case {case:?}: {source} expected {name} once, got {carried} in {definition}"
+        );
     }
 }
 
@@ -327,22 +346,22 @@ const PROBE_ROWS: &[ProbeRow] = &[
     ProbeRow {
         case: "a container that is neither probed nor waited on",
         containers: unprobed,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     ProbeRow {
         case: "a probed container",
         containers: probed,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "a probe that also carries its grace period",
         containers: probed_with_start_period,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "two probed containers report the version once",
         containers: two_probed,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "a probed container and one that waits for it to pass",
@@ -350,14 +369,14 @@ const PROBE_ROWS: &[ProbeRow] = &[
         expected: &[
             CONTAINER_HEALTH_CHECK,
             CONTAINER_ORDERING,
-            DOCKER_1_21,
             DOCKER_1_29,
         ],
     },
 ];
 
-/// One row of the base-entry table: a registration body, and whether its containers declare a
-/// feature of their own (a row that declares none requires the base entry ALONE).
+/// One row of the no-feature table: a registration body, and whether its containers declare a
+/// feature of their own (a row that declares none requires its network stack's attributes
+/// ALONE).
 struct BaseRow {
     case: &'static str,
     /// The registration body, without `family`.
@@ -476,6 +495,11 @@ const BASE_ROWS: &[BaseRow] = &[
         declares_a_feature: true,
     },
     BaseRow {
+        case: "one container reserving a soft memory limit",
+        request: memory_reservation,
+        declares_a_feature: true,
+    },
+    BaseRow {
         case: "one probed container",
         request: probed_bridge,
         declares_a_feature: true,
@@ -497,13 +521,12 @@ fn probed_bridge() -> Value {
     json!({ "networkMode": "bridge", "containerDefinitions": probed() })
 }
 
-/// RULE 1, from the other side: the version the CONTAINER-CREATE call is served at is carried
-/// by EVERY revision, exactly once — whichever network mode its task runs in, whichever launch
-/// type the registration pins, however many containers it declares and whatever those
-/// containers declare — and a revision that declares no feature of its own requires that one
-/// attribute alone.
+/// RULE 1, from the other side: NO attribute is required of every revision alike — a revision
+/// that declares no feature of its own requires the attributes its network stack asks for and
+/// nothing else, whichever network mode its task runs in, whichever launch type the
+/// registration pins and however many containers it declares.
 #[tokio::test]
-async fn every_revision_requires_the_container_create_api_version_once() {
+async fn a_revision_requires_no_attribute_its_fields_do_not_need() {
     let router = service();
 
     for (index, row) in BASE_ROWS.iter().enumerate() {
@@ -513,36 +536,26 @@ async fn every_revision_requires_the_container_create_api_version_once() {
             register_and_read(&router, &family, (row.request)(), case).await
         {
             let actual = required_attributes(&definition, case);
-            let carried = actual
-                .iter()
-                .filter(|name| name.as_str() == DOCKER_1_21)
-                .count();
-            assert_eq!(
-                carried, 1,
-                "case {case:?}: {source} expected the {DOCKER_1_21} entry exactly once, got \
-                 {carried} in {definition}"
-            );
+            assert_no_repeats(&actual, case, source, &definition);
             if !row.declares_a_feature {
                 assert_eq!(
                     actual,
                     required_without_features(&actual),
                     "case {case:?}: {source} expected a revision declaring no feature to \
-                     require the create-call version and its network stack's attributes \
-                     alone, got {actual:?} in {definition}"
+                     require its network stack's attributes alone, got {actual:?} in \
+                     {definition}"
                 );
             }
         }
     }
 }
 
-/// What a revision declaring no feature of its own may require: the create-call version, and
-/// the attributes the network stack its containers are created on asks for — nothing else.
+/// What a revision declaring no feature of its own may require: the attributes the network
+/// stack its containers are created on asks for — nothing else.
 fn required_without_features(actual: &[String]) -> Vec<String> {
     actual
         .iter()
-        .filter(|name| {
-            [DOCKER_1_21, DOCKER_1_18, TASK_ENI].contains(&name.as_str())
-        })
+        .filter(|name| [DOCKER_1_18, TASK_ENI].contains(&name.as_str()))
         .cloned()
         .collect()
 }

@@ -12,9 +12,10 @@
 //! * the listing of a locale holds exactly the built-in slot types Amazon Lex publishes for
 //!   that locale, each reported under the signature it is published as AND with the
 //!   description published beside it, and the response names the locale it listed;
-//! * the listing serves the catalogue in the order Amazon Lex publishes it in, reversed
-//!   where the request sorts the other way, bounded by the modelled page size, and
-//!   `nextToken` resumes the same total order;
+//! * the listing serves the catalogue in the order Amazon Lex publishes it in where the
+//!   request names no sort, and ordered by the signature itself — ascending or descending as
+//!   asked — where `sortBy` names that attribute, bounded by the modelled page size, with
+//!   `nextToken` resuming whichever total order the request chose;
 //! * a locale, sort attribute, sort order or token this operation does not accept is refused
 //!   with the modelled `ValidationException`.
 
@@ -129,41 +130,60 @@ async fn a_locale_lists_the_built_ins_published_for_it() {
     }
 }
 
-/// RULE: the listing serves the published catalogue in the direction the request asks for,
-/// and a request that asks for no direction is served the published order itself.
+/// RULE: a request that names no sort is served the published catalogue order, and one whose
+/// `sortBy` names the signature attribute is served the signatures in their own order, in the
+/// direction it asked for.
+///
+/// The rows differ in the LOCALE listed (so the sorted set differs in both size and
+/// membership) and in the sort the request names.
 #[tokio::test]
-async fn the_listing_is_ordered_by_signature() {
+async fn a_sorted_listing_is_ordered_by_signature() {
     let router = emulator();
-    let locale_id = "en_US";
-    let ascending: Vec<String> = published_signatures(locale_id);
-    let mut descending = ascending.clone();
-    descending.reverse();
 
-    // (case, the sortBy member, the order expected)
-    let rows: [(&str, Value, &Vec<String>); 3] = [
-        ("no sort member at all", json!({}), &ascending),
-        (
-            "ascending by signature",
-            json!({ "sortBy": { "attribute": "SlotTypeSignature", "order": "Ascending" } }),
-            &ascending,
-        ),
-        (
-            "descending by signature",
-            json!({ "sortBy": { "attribute": "SlotTypeSignature", "order": "Descending" } }),
-            &descending,
-        ),
-    ];
+    // Rows differ in the locale: the first supported one, the one a locale-bound signature is
+    // published for, another locale of the same language, and locales of other scripts.
+    for locale_id in ["ar_AE", "en_GB", "en_US", "ja_JP", "zh_CN"] {
+        let published: Vec<String> = published_signatures(locale_id);
+        let mut ascending = published.clone();
+        ascending.sort();
+        let mut descending = ascending.clone();
+        descending.reverse();
 
-    for (case, body, expected) in rows {
-        let (status, response) = list(&router, locale_id, body).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status} {response}"
-        );
-        assert_eq!(
-            &listed_signatures(&response),
-            expected,
-            "case {case:?}: expected {expected:?}, got {response}"
+        // (case, the sortBy member, the order expected)
+        let rows: [(&str, Value, &Vec<String>); 3] = [
+            ("no sort member at all", json!({}), &published),
+            (
+                "ascending by signature",
+                json!({ "sortBy": { "attribute": "SlotTypeSignature", "order": "Ascending" } }),
+                &ascending,
+            ),
+            (
+                "descending by signature",
+                json!({ "sortBy": { "attribute": "SlotTypeSignature", "order": "Descending" } }),
+                &descending,
+            ),
+        ];
+
+        for (case, body, expected) in rows {
+            let (status, response) = list(&router, locale_id, body).await;
+            assert_eq!(
+                status, 200,
+                "case {locale_id:?}/{case:?}: expected 200, got {status} {response}"
+            );
+            assert_eq!(
+                &listed_signatures(&response),
+                expected,
+                "case {locale_id:?}/{case:?}: expected {expected:?}, got {response}"
+            );
+        }
+
+        // Sorting is what the sort member does: the signature order is NOT the order the
+        // catalogue is published in, so a listing that merely echoed the catalogue would not
+        // answer a request that sorted.
+        assert_ne!(
+            ascending, published,
+            "case {locale_id:?}: the published catalogue order is not the signature order, got \
+             {published:?}"
         );
     }
 }
@@ -174,8 +194,9 @@ async fn the_listing_is_ordered_by_signature() {
 async fn a_page_is_bounded_and_a_token_resumes_the_order() {
     let router = emulator();
     let locale_id = "en_GB";
-    let ascending: Vec<String> = published_signatures(locale_id);
-    let mut descending = ascending.clone();
+    let published: Vec<String> = published_signatures(locale_id);
+    let mut descending: Vec<String> = published.clone();
+    descending.sort();
     descending.reverse();
 
     // The modelled `BuiltInsMaxResults` admits the one page size, which is also the page a
@@ -208,13 +229,18 @@ async fn a_page_is_bounded_and_a_token_resumes_the_order() {
     // Rows differ in the direction the order runs in and in how far into it the token
     // resumes: the first entry, one in the middle and the last.
     let rows: [(&str, Value, &Vec<String>, usize); 4] = [
-        ("ascending from the first entry", json!({}), &ascending, 0),
-        ("ascending from the middle", json!({}), &ascending, ascending.len() / 2),
+        ("the published order from the first entry", json!({}), &published, 0),
         (
-            "ascending from the last entry",
+            "the published order from the middle",
             json!({}),
-            &ascending,
-            ascending.len() - 1,
+            &published,
+            published.len() / 2,
+        ),
+        (
+            "the published order from the last entry",
+            json!({}),
+            &published,
+            published.len() - 1,
         ),
         (
             "descending from the middle",
@@ -314,6 +340,76 @@ async fn every_summary_carries_its_published_description_in_catalogue_order() {
             sorted,
             "case {case:?}: expected the published catalogue order rather than a sorted one, got \
              {body}"
+        );
+    }
+}
+
+/// RULE: a built-in slot type is reported with the sentence Amazon Lex publishes for it, word
+/// for word, and not with a sentence of this emulator's own wording.
+///
+/// The rows are the sentences Amazon Lex publishes for its built-in slot types (source: the
+/// Amazon Lex V2 documentation of the built-in slot types, which is what the listing reads
+/// back); they differ in the KIND of sentence \u2014 one that only names what is recognized, one
+/// that names the standard form the value converts into, and one that describes free-form
+/// capture \u2014 and cover entries the issue's traces do not cite as well as the ones they do.
+#[tokio::test]
+async fn every_summary_carries_the_sentence_amazon_publishes() {
+    let router = emulator();
+    let (status, response) = list(&router, "en_GB", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "setup ListBuiltInSlotTypes: expected 200, got {status} {response}"
+    );
+    let listed = listed_entries(&response);
+
+    let rows: [(&str, &str); 9] = [
+        (
+            "AMAZON.AlphaNumeric",
+            "Recognizes words made up of letters and numbers.",
+        ),
+        ("AMAZON.City", "Recognizes words that represent a city."),
+        (
+            "AMAZON.Duration",
+            "Recognizes words that represent duration and converts them to a standard format.",
+        ),
+        (
+            "AMAZON.EmailAddress",
+            "Recognizes words that represent an email address and converts them into a standard \
+             email address.",
+        ),
+        (
+            "AMAZON.FreeFormInput",
+            "Captures user inputs that are open ended and do not follow any specific pattern.",
+        ),
+        (
+            "AMAZON.Number",
+            "Recognizes numeric words and converts them into digits.",
+        ),
+        (
+            "AMAZON.Percentage",
+            "Recognizes words that represent a percentage and converts them to a number and a \
+             percent sign (%).",
+        ),
+        (
+            "AMAZON.PhoneNumber",
+            "Recognizes words that represent a phone number and converts them into a numeric \
+             string.",
+        ),
+        (
+            "AMAZON.Time",
+            "Recognizes words that indicate times and converts them into a time format.",
+        ),
+    ];
+
+    for (signature, description) in rows {
+        let reported = listed
+            .iter()
+            .find(|(listed_signature, _)| listed_signature == signature)
+            .map(|(_, listed_description)| listed_description.clone());
+        assert_eq!(
+            reported,
+            Some(json!(description)),
+            "case {signature:?}: expected {description:?}, got {reported:?}"
         );
     }
 }

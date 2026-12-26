@@ -1237,7 +1237,7 @@ async fn an_engine_without_this_services_store_is_reported_as_an_internal_error(
 
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(OtherEngine)));
+    router.register_service(EmulatedService::with_engine(Arc::new(OtherEngine)));
 
     let (status, response) = search(&router, &json!({ "maxResults": 2 })).await;
     assert_eq!(status, 500, "expected 500, got {status}: {response}");

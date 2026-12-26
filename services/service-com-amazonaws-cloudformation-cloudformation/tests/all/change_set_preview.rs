@@ -457,13 +457,17 @@ fn preview_cases() -> Vec<PreviewCase> {
                 },
             ],
         },
-        // A resource whose TYPE changed cannot be modified into place.
+        // A resource whose TYPE changed cannot be modified into place. The type it changes to
+        // is one whose property set this emulator does not hold in full, so the members the
+        // declaration keeps are left to the service that would own the resource rather than
+        // refused by the pre-deployment stage — what this row is about is the PLAN, not the
+        // declaration ([`stack_input_contracts`] is where a refused declaration is asserted).
         PreviewCase {
             case: "a resource whose type changed",
             stack: "preview-retyped",
             template: Some(edited(
                 r#""Reader":{"Type":"AWS::CloudWatch::Alarm""#,
-                r#""Reader":{"Type":"AWS::SQS::Queue""#,
+                r#""Reader":{"Type":"AWS::S3::Bucket""#,
             )),
             parameters: Vec::new(),
             changes: vec![
@@ -479,7 +483,7 @@ fn preview_cases() -> Vec<PreviewCase> {
                 ExpectedChange {
                     action: change_action::ADD,
                     logical_resource_id: "Reader",
-                    resource_type: "AWS::SQS::Queue",
+                    resource_type: "AWS::S3::Bucket",
                     replacement: None,
                     policy_action: None,
                     scope: Vec::new(),

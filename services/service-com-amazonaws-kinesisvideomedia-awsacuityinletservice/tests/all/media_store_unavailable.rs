@@ -225,7 +225,7 @@ fn router<Eng: Send + Sync + 'static>(engine: Arc<Eng>) -> MultiServiceRouter {
     // No authenticator is registered in this process, so the signature itself is not
     // checked: what each row exercises is the handler, not the credential.
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
+    router.register_service(EmulatedService::with_engine(engine));
     router
 }
 

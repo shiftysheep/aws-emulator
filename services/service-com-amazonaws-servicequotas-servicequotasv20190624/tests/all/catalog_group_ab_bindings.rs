@@ -237,16 +237,18 @@ fn rows() -> Vec<PublishedRow> {
 const CONTIGUOUS_BLOCK_FAMILIES: &[(&str, &str, f64)] =
     &[("L-E9C7F47C", "IPv4", 2.0), ("L-50203861", "IPv6", 1.0)];
 
-/// The UTF-8 BYTE-SIZE class of `datapipeline`, part by part: `(QuotaCode, part, bytes)`.
+/// The UTF-8 BYTE-SIZE class of `datapipeline`, part by part:
+/// `(QuotaCode, part, the scope its sentence qualifies the part with, bytes)`.
 ///
 /// The class is one rule too — `Number of UTF8 bytes per <part>`, published as NOT
 /// adjustable and unitless, with the class's sentence around that same part — so the row
-/// for the whole object is published exactly as the two field rows are, with only the part
-/// of the pipeline definition differing.
-const UTF8_BYTE_SIZE_PARTS: &[(&str, &str, f64)] = &[
-    ("L-F1DEF7D4", "field", 10_240.0),
-    ("L-064F8D6F", "field name or identifier", 256.0),
-    ("L-A7452F9F", "object", 15_360.0),
+/// for the whole object is published exactly as the two field rows are, with the part of the
+/// pipeline definition and the qualifier its sentence closes that part with the only things
+/// differing: the bytes counted for an object are the ones its field names take up as well.
+const UTF8_BYTE_SIZE_PARTS: &[(&str, &str, &str, f64)] = &[
+    ("L-F1DEF7D4", "field", "", 10_240.0),
+    ("L-064F8D6F", "field name or identifier", "", 256.0),
+    ("L-A7452F9F", "object", " (including field names)", 15_360.0),
 ];
 
 /// RULE: a quota code one of these services publishes answers a row of THAT service's
@@ -462,7 +464,7 @@ async fn the_utf8_byte_size_class_is_published_once_per_part() {
     let caller = client(&engine, "us-east-1");
     let catalog = default_quotas_by_code(&caller, "datapipeline").await;
 
-    for (quota_code, part, bytes) in UTF8_BYTE_SIZE_PARTS {
+    for (quota_code, part, scope, bytes) in UTF8_BYTE_SIZE_PARTS {
         let case = format!("datapipeline/{quota_code} {part}");
         let quota = catalog
             .get(*quota_code)
@@ -477,7 +479,9 @@ async fn the_utf8_byte_size_class_is_published_once_per_part() {
             ),
             (
                 json!(format!("Number of UTF8 bytes per {part}")),
-                json!(format!("The maximum number of UTF8 bytes per {part}.")),
+                json!(format!(
+                    "The maximum number of UTF8 bytes per {part}{scope}."
+                )),
                 json!(bytes),
                 json!("None"),
                 json!(false),

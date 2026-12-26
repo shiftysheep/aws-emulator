@@ -51,10 +51,15 @@
 /// reads it.
 pub mod management_events;
 
-/// The idempotency token every call of this service that takes one MUST carry
-/// ([`idempotency_token`]): the handler that takes it refuses a request stating none, and the
-/// value a request does state decides replay.
+/// The idempotency token every call of this service that takes one MUST carry: the reading of
+/// whether a request states it, and the refusal a request stating none earns, live in
+/// [`stated_client_token`]; what a stated value decides lives in
+/// `crate::state::idempotency_token` ([`idempotency_token`] carries the member's whole story).
 pub mod idempotency_token;
+/// Whether a request STATES the idempotency token every call of this service that is idempotent
+/// on one requires, and the refusal a request stating none earns
+/// ([`stated_client_token`]).
+pub mod stated_client_token;
 mod request_input;
 mod unapplied_patterns;
 mod validation;
@@ -149,16 +154,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The generated entry is built first: its routing table holds the one instance of
         // each generated operation, which is what each front door reads the auth schemes of
         // the operation it fronts from ([`validation::refusal_table`]).
         let generated = crate::ServiceDefinition::new(Arc::clone(&engine));
-        let refusals = validation::refusal_table::<Eng>(&generated);
+        let refusals = validation::refusal_table::<::engine::InMemoryEngine>(&generated);
         Self {
             // Every modelled operation, each constructed from this same shared engine and
             // the control-plane ones served behind the audit recorder.

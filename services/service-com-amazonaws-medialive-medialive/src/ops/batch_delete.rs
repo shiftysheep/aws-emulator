@@ -253,27 +253,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// One channel's delete, under exactly `DeleteChannel`'s rule: an id whose
-/// delete has already been accepted names no channel left to delete and is
-/// reported NOT FOUND, a channel that still exists is deletable once it has
-/// stopped, and an accepted delete puts it in `DELETING`, owing the terminal
-/// `DELETED` state the clock then makes due.
+/// One channel's delete, under exactly `DeleteChannel`'s rule: an id the account
+/// holds no record for is reported NOT FOUND, a channel that still exists is
+/// deletable once it has stopped, and any other is accepted — a REPEATED delete
+/// included, since the state it asks for is the one the channel is already in or
+/// heading for. An accepted delete puts the channel in `DELETING`, owing the
+/// terminal `DELETED` state the clock then makes due.
 fn delete_channel(
     state: &mut State,
     id: &str,
     now: ::std::time::SystemTime,
 ) -> Result<Outcome, BatchDeleteError> {
-    // The id is resolved through the shared channel guard FIRST, so a channel
-    // whose delete has been accepted is reported with the NOT-FOUND code
-    // `DeleteChannel` answers for it rather than with a state conflict. The
-    // guard hands back the tombstone's own ARN for the entry to name.
-    let channel = match state.mutable_channel(id) {
-        Ok(channel) => channel,
-        Err(dead) => {
-            return Ok(refused(id, dead.arn, failure_code::NOT_FOUND, dead.message));
-        }
+    let Some(channel) = state.channels.get(id) else {
+        return Ok(not_found("Channel", id));
     };
-    if !channel.is_deletable() {
+    // A channel whose delete has already been accepted is running nothing this
+    // delete could interrupt, so the state conflict is reserved for a channel
+    // that still exists and is busy.
+    if !channel.is_delete_accepted() && !channel.is_deletable() {
         return Ok(refused(
             id,
             Some(channel.arn.clone()),
@@ -281,19 +278,13 @@ fn delete_channel(
             crate::state::CHANNEL_NOT_STOPPED_MESSAGE.to_string(),
         ));
     }
-    crate::state::begin_delete(channel, now);
-
-    // Read the result back out of the store, so the entry reports what was
-    // written rather than what this handler meant to write. A description that
-    // is suddenly missing is a server fault, not an accepted delete with empty
-    // members — the same `unavailable()` `DeleteChannel` answers for it.
-    accepted(
-        id,
-        state
-            .channel_description(id)
-            .map(|channel| (channel.arn, channel.state)),
-    )
-    .ok_or_else(unavailable)
+    // The outcome is the record the acceptance wrote, read back out of the
+    // store, so the entry reports what was written rather than what this handler
+    // meant to write. A description that is suddenly missing is a server fault,
+    // not an accepted delete with empty members — the same `unavailable()`
+    // `DeleteChannel` answers for it.
+    let deleted = state.delete_channel_description(id, now);
+    accepted(id, deleted.map(|channel| (channel.arn, channel.state))).ok_or_else(unavailable)
 }
 
 /// One input's delete, under exactly `DeleteInput`'s rule: an input a channel

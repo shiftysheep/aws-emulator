@@ -6,18 +6,21 @@
 //! so the cause asserted here is the one a reader of the delivered log stream parses.
 //!
 //! The rule under test: a `Task` state whose `Resource` asks for the nested-execution
-//! run-a-job pattern fails with the child's own execution report as its `cause`, and the
-//! child's execution DATA is part of that report exactly where the state machine's
-//! `loggingConfiguration` asks for it — "determines whether execution data is included
-//! in your log". Under `includeExecutionData` the cause carries the child's `Input`
-//! beside `InputDetails` saying the data was included; without it the two are absent.
-//! Everything that says what the child ENDED as — its `Status`, its `Error` and its
-//! `Cause` — is carried either way, and the cause the log delivers is the cause the
-//! history reports, because there is one cause.
+//! run-a-job pattern fails with the child's own execution report as its `cause`, and that
+//! report is ONE document whichever way the child ended — it carries the child's `Input`
+//! beside `InputDetails` saying the data was included, exactly as the report of a child
+//! that succeeded does. A state machine's `loggingConfiguration` decides which members of
+//! a DELIVERED EVENT's own detail carry the execution data — "determines whether
+//! execution data is included in your log" — and nothing about what the service WRITES
+//! into a cause, so the cause is the same under either setting. Everything that says what
+//! the child ENDED as — its `Status`, its `Error` and its `Cause` — is carried either way,
+//! and the cause the log delivers is the cause the history reports, because there is one
+//! cause.
 //!
 //! The rows differ along what the rule generalises over: `includeExecutionData` true and
 //! false, and the REVISION of the pattern the `Resource` asks for (`.sync` and
-//! `.sync:2`) — the data is the configuration's to decide, not the revision's.
+//! `.sync:2`) — the report is the pattern's, and neither the configuration's nor the
+//! revision's.
 //!
 //! The harness (`Observed`, `create`, `logging`) is the one `execution_observability`
 //! builds for the same two services, and the delivered events are read through
@@ -130,10 +133,11 @@ fn cause_of(event: &Value, case: &str) -> Value {
     })
 }
 
-/// The generated cause carries the child's execution data exactly where the state
-/// machine's logging configuration asks for it, and what the child ended as either way.
+/// The generated cause carries the child's own execution report whatever the state
+/// machine's logging configuration says about execution data, and what the child ended as
+/// with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_failed_childs_cause_carries_its_data_only_where_the_configuration_asks() {
+async fn the_failed_childs_cause_carries_its_data_under_either_configuration() {
     let observed = Observed::new();
     let child = create(&observed, "data-in-cause-child", CHILD_FAILS, "STANDARD", None).await;
 
@@ -206,43 +210,28 @@ async fn the_failed_childs_cause_carries_its_data_only_where_the_configuration_a
             );
         }
 
-        if include {
-            // The child's own input, as the JSON string the service answered it with,
-            // beside the detail that says the data was included —
-            // `CloudWatchEventsExecutionDataDetails` has exactly one member
-            // (`smithy_query(query="shape",
-            // shape="CloudWatchEventsExecutionDataDetails")`), so that one member in the
-            // integration's convention is the whole structure.
-            let reported = cause
-                .get("Input")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: expected the child's Input, got {cause}"));
-            let parsed: Value = serde_json::from_str(reported).unwrap_or_else(|error| {
-                panic!("case {case:?}: Input is the child's own document, got {error} for {reported:?}")
-            });
-            assert_eq!(
-                parsed, handed,
-                "case {case:?}: expected the document the child was handed, got {parsed}"
-            );
-            assert_eq!(
-                cause.get("InputDetails"),
-                Some(&json!({ "Included": true })),
-                "case {case:?}: expected InputDetails to report the data as included, got {cause}"
-            );
-        } else {
-            for withheld in ["Input", "InputDetails"] {
-                assert_eq!(
-                    cause.get(withheld),
-                    None,
-                    "case {case:?}: a configuration excluding execution data carries no \
-                     {withheld:?}, got {cause}"
-                );
-            }
-            assert!(
-                !cause.to_string().contains(&format!("marker-{index}")),
-                "case {case:?}: the child's data must not reach the cause, got {cause}"
-            );
-        }
+        // The child's own input, as the JSON string the service answered it with, beside
+        // the detail that says the data was included —
+        // `CloudWatchEventsExecutionDataDetails` has exactly one member
+        // (`smithy_query(query="shape",
+        // shape="CloudWatchEventsExecutionDataDetails")`), so that one member in the
+        // integration's convention is the whole structure.
+        let reported = cause
+            .get("Input")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the child's Input, got {cause}"));
+        let parsed: Value = serde_json::from_str(reported).unwrap_or_else(|error| {
+            panic!("case {case:?}: Input is the child's own document, got {error} for {reported:?}")
+        });
+        assert_eq!(
+            parsed, handed,
+            "case {case:?}: expected the document the child was handed, got {parsed}"
+        );
+        assert_eq!(
+            cause.get("InputDetails"),
+            Some(&json!({ "Included": true })),
+            "case {case:?}: expected InputDetails to report the data as included, got {cause}"
+        );
 
         // One cause, two reports: the history's own `TaskFailed` carries the same
         // document the log delivered.

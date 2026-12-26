@@ -17,9 +17,8 @@
 //! What the family publishes that no function of a size suffix yields:
 //!
 //! * its EBS volumes are attached to hardware of the type's own rather than out of the pool shared
-//!   with its interfaces and its devices, so every virtualized size reports the `dedicated` kind of
-//!   limit and the volumes of its own row, while each bare metal size shares its host's one pool
-//!   between every device and reports the published figure of its own width.
+//!   with its interfaces and its devices, so every size — the bare metal ones included — reports the
+//!   `dedicated` kind of limit and the volumes of its own row.
 //! * its network and EBS bandwidth is CONFIGURABLE, so every size publishes the weightings a launch
 //!   may ask for, and its connection tracking holds an established TCP connection for the much
 //!   shorter idle timeout this hardware generation publishes.
@@ -200,7 +199,10 @@ pub(super) static EIGHTH_GENERATION_INTEL_STORAGE_INSTANCE_TYPE_FACTS: &[Publish
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .instance_store(2, 2_850)
-        .interfaces(20)
+        // The published interface count of this width of the host, which is the one the
+        // `16xlarge` carries: the host's ladder stops climbing here rather than at the width
+        // above.
+        .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("40 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -293,16 +295,16 @@ pub(super) static EIGHTH_GENERATION_INTEL_STORAGE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     // The bare metal sizes run the caller's software on the host with no hypervisor under it, so
-    // each shares its host's one attachment pool between every device and publishes the figure of
-    // its own width, boots the host's own firmware — the legacy BIOS mode alone — and drives the
-    // adapter directly, which is what lets its ENA queue count be reconfigured. Neither publishes
+    // each publishes the volume limit of its own width, boots the host's own firmware — the legacy
+    // BIOS mode alone — and drives the adapter directly, which is what lets its ENA queue count be
+    // reconfigured. Neither publishes
     // the nested virtualization or the bare metal compatibility a guest's processor does, there
     // being no guest.
     PublishedInstanceTypeFacts::of("m8id.metal-48xl")
         .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
         .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
-        .shared_ebs_attachments(HALF_HOST_BARE_METAL_EBS_ATTACHMENTS)
+        .dedicated_ebs_attachments(HALF_HOST_BARE_METAL_EBS_ATTACHMENTS)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
@@ -329,7 +331,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_STORAGE_INSTANCE_TYPE_FACTS: &[Publish
         .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
         .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(80_000, 480_000, 80_000, 480_000)
-        .shared_ebs_attachments(79)
+        .dedicated_ebs_attachments(79)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)

@@ -64,7 +64,7 @@ async fn an_entry_can_bind_everything_its_extension_declares() {
             // has to approve; nothing else is approved, so nothing else is reported.
             approved: json!({
                 "parameterStoreRead": {
-                    "aws": { "services": { "ssm": ["GetParameter", "GetParametersByPath"] } },
+                    "aws": { "services": { "ssm": ["GetParameter", "GetParameters"] } },
                 },
             }),
             interfaces: json!({ "serviceSdk": { "http": { "basePath": "parameterstore" } } }),
@@ -75,25 +75,21 @@ async fn an_entry_can_bind_everything_its_extension_declares() {
             request: json!({
                 "settings": {
                     "ttlSeconds": 60,
-                    "parameterPath": "/app/config",
-                    "advanced": { "decryptValues": true },
+                    "maxCacheEntries": 0,
                 },
-                "approve": ["parameterStoreRead", "advanced.kmsDecrypt"],
+                "approve": ["parameterStoreRead"],
                 "interfaces": {
                     "serviceSdk": { "http": { "authentication": { "runtimeCredentials": {} } } },
                 },
             }),
             effective: json!({
-                "maxCacheEntries": 3000,
+                "maxCacheEntries": 0,
                 "ttlSeconds": 60,
-                "parameterPath": "/app/config",
-                "advanced": { "decryptValues": true },
             }),
             approved: json!({
                 "parameterStoreRead": {
-                    "aws": { "services": { "ssm": ["GetParameter", "GetParametersByPath"] } },
+                    "aws": { "services": { "ssm": ["GetParameter", "GetParameters"] } },
                 },
-                "advanced.kmsDecrypt": { "aws": { "services": { "kms": ["Decrypt"] } } },
             }),
             interfaces: json!({
                 "serviceSdk": {

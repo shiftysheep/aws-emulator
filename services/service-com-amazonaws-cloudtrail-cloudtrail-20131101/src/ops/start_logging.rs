@@ -235,16 +235,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartLogging<Eng>
                 }
                 Ok(StartLoggingOutput {})
             }
-            crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
-                Err(StartLoggingErrorModeled::InvalidHomeRegionException(
-                    InvalidHomeRegionException {
-                        message: Some(crate::state::invalid_home_region_message(
-                            &region, &addressed,
-                        )),
-                    },
-                )
-                .into())
-            }
             crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
                 Err(StartLoggingErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {

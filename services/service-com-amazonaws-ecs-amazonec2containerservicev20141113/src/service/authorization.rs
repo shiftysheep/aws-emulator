@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Whether IAM lets a request to this service perform the action it names — the decision
-//! taken ahead of every mutating operation, before any handler resolves the cluster, the
-//! service or any other resource the request addresses.
+//! taken ahead of the operation, whether it writes or reports, and before any handler resolves
+//! the cluster, the service or any other resource the request addresses.
 //!
 //! `AccessDeniedException` (HTTP 403) is what AWS refuses a caller whose policies do not
 //! cover the action it asked for with ("You don't have authorization to perform the
@@ -58,31 +58,42 @@
 //!
 //! ## The condition context
 //!
-//! A statement may be narrowed by a condition key this service publishes for the action,
-//! and such a clause is decided against the value the REQUEST carries for that key. The
-//! keys the request determines travel with the access request ([`judged_context`]): a
-//! clause over a key the request states no value for cannot be decided at all, which grants
-//! nothing — so a grant AWS admits the call under would otherwise refuse it here.
+//! A statement may be narrowed by a condition key this service publishes for the action, or by
+//! one of the GLOBAL keys the request itself answers for, and such a clause is decided against
+//! the value the REQUEST carries for that key. The keys the request determines travel with the
+//! access request ([`judged_context`]): the cluster a call acts in, the tags it asks Amazon ECS
+//! to apply and the tag keys it removes. A clause over a key the request states no value for
+//! cannot be decided at all, which grants nothing — so a grant AWS admits the call under would
+//! otherwise refuse it here; the keys a request of this service determines IN FULL are
+//! therefore declared as modelled ([`PUBLISHED_CONDITION_KEYS`]), where the absence of a value
+//! is itself the answer rather than an unknown.
 //!
 //! ## Which operations this decides, and why only those
 //!
-//! The operations that MUTATE this account's Amazon ECS resources, and whose addressed
-//! resource is determined — by the request itself, or, for a call addressed to a revision of
-//! a task-definition family, by RESOLVING the reference the request carries before the
-//! decision is taken ([`judged_task_definition`]): "a change was made to resolve the task
-//! definition revision before authorization. When a task definition revision is not
-//! specified, authorization will occur using the latest revision of a task definition"
-//! (`RunTask`'s own doc), so a `family` reference is judged on the revision such a call would
-//! put to work rather than on a family-wide ARN no policy statement about one revision
-//! matches.
+//! The operations whose addressed resource is determined — by the request itself, or, for a
+//! call addressed to a revision of a task-definition family, by RESOLVING the reference the
+//! request carries before the decision is taken ([`judged_task_definition`]): "a change was
+//! made to resolve the task definition revision before authorization. When a task definition
+//! revision is not specified, authorization will occur using the latest revision of a task
+//! definition" (`RunTask`'s own doc), so a `family` reference is judged on the revision such a
+//! call would put to work rather than on a family-wide ARN no policy statement about one
+//! revision matches.
+//!
+//! IAM decides a REPORTING call as it decides a mutating one — least privilege over a service
+//! is nothing if a caller may read what it may not write — so the listings and the reads whose
+//! addressed resource the request determines are decided here too. A listing's own action is
+//! one IAM publishes no resource type for, so it is judged against [`EVERY_RESOURCE`] and a
+//! grant scoped to one resource of this service covers none of them; the cluster such a
+//! listing reports within narrows it through the condition key instead
+//! ([`CLUSTER_CONDITION_KEY`]).
 //!
 //! An operation addressed to a LIST of resources (the container-instance state update, the
-//! task-protection update, the task-definition delete) is NOT decided here
-//! ([`judged_resource`] answers `None`): the request does not determine the ONE ARN IAM would
-//! judge such a call against, and withholding a grant from it would refuse calls AWS permits
-//! — a policy scoped to that resource grants the action on it. Those are left to a later
-//! change that can name every resource they address, and are served exactly as before, as are
-//! this service's reporting operations and the agent-plane state submissions.
+//! task-protection update, the task-definition delete, the describes that take a list of
+//! identifiers) is NOT decided here ([`judged_resource`] answers `None`): the request does not
+//! determine the ONE ARN IAM would judge such a call against, and withholding a grant from it
+//! would refuse calls AWS permits — a policy scoped to that resource grants the action on it.
+//! Those are left to a later change that can name every resource they address, and are served
+//! exactly as before, as are the agent-plane state submissions.
 //!
 //! ## The callers this gate does not bound
 //!
@@ -119,12 +130,56 @@ pub const ACTION_PREFIX: &str = "ecs";
 /// writes it for such a request: every resource.
 pub const EVERY_RESOURCE: &str = "*";
 
+/// The actions whose authorization refusal Amazon ECS is RECORDED stating with no resource
+/// clause at all — the account-setting writes, which are taken on the ACCOUNT the credential
+/// speaks for rather than on anything the request names.
+///
+/// Every other refusal names the resource the request was judged against, [`EVERY_RESOURCE`]
+/// included: the sentence IAM words states what the decision was taken about, and a caller
+/// reading it has to be able to tell which resource to grant the action on.
+const RESOURCELESS_REFUSAL_ACTIONS: [&str; 3] = [
+    "ecs:PutAccountSetting",
+    "ecs:PutAccountSettingDefault",
+    "ecs:DeleteAccountSetting",
+];
+
 /// The condition key naming the CLUSTER a call acts IN, which this service publishes for
 /// the actions taken on a resource that lives in one ("Actions defined by Amazon Elastic
 /// Container Service", IAM Service Authorization Reference, which lists it for
 /// `ecs:RunTask` beside the task-definition resource type that action is taken ON). Its
 /// value is the cluster's ARN, the form `Cluster$clusterArn` carries.
 pub const CLUSTER_CONDITION_KEY: &str = "ecs:cluster";
+
+/// The condition-key FAMILY the tags a request asks Amazon ECS to APPLY are named in, each
+/// member after the tag key it carries: the value a request sends under the tag key `project`
+/// is the value of `aws:RequestTag/project` ("the tag key-value pair that is passed in the
+/// request", AWS General Reference, *Global condition context keys*). It is a GLOBAL key, so
+/// this is the workspace's one spelling of it
+/// ([`::service_common::attached_session_tags::REQUEST_TAG_CONDITION_KEY_FAMILY`]), and a
+/// statement written over the tags one call passes is decided alike whichever service it gates.
+pub const REQUEST_TAG_CONDITION_KEY_FAMILY: &str =
+    ::service_common::attached_session_tags::REQUEST_TAG_CONDITION_KEY_FAMILY;
+
+/// The condition key carrying every tag KEY a request names — the tags a write APPLIES and the
+/// keys a delete REMOVES — in that same one spelling. Multi-valued, so a statement decides it
+/// under one of IAM's set qualifiers and the request carries one value of it per key.
+pub const TAG_KEYS_CONDITION_KEY: &str =
+    ::service_common::attached_session_tags::TAG_KEYS_CONDITION_KEY;
+
+/// The condition keys an access request of THIS service's own actions declares it models, so a
+/// clause over a tag key the request names no value for is decided as absent rather than left
+/// undecided: a request determines in full which tags it asks for and which keys it removes, so
+/// both families are answerable for every request, including one that carries no tag at all.
+const PUBLISHED_CONDITION_KEYS: &[&str] =
+    ::service_common::attached_session_tags::ATTACHED_TAG_PUBLISHED_CONDITION_KEYS;
+
+/// How many of ONE request's tags publish a condition key.
+///
+/// The model's own bound on every `tags` member of this service (`length` 0..50,
+/// `smithy_query(query="operation",operation="CreateCluster")`), so a list this long is the
+/// longest one any operation accepts and a longer one is refused by the framework's own walk —
+/// this layer runs before that walk, which is why what it publishes is bounded here too.
+const MAX_JUDGED_TAGS: usize = 50;
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
@@ -375,8 +430,43 @@ pub fn judged_resource<Eng: Send + Sync + 'static>(
             req,
         )
         .and_then(|input| judged_task_definition(engine, region, &input.task_definition)),
-        // Everything else is reported, agent-plane, or addressed to a resource the request
-        // does not determine the ARN of (see the module docs).
+        // The revision a READ addressed to one reports, resolved the same way.
+        "DescribeTaskDefinition" => read_input::<DescribeTaskDefinitionInput>(
+            protocol,
+            DESCRIBE_TASK_DEFINITION_INPUT_SCHEMA,
+            req,
+        )
+        .and_then(|input| judged_task_definition(engine, region, &input.task_definition)),
+        // Every resource: a LISTING, whose action IAM publishes no resource type for, so a
+        // statement about it names every resource — a grant scoped to one resource of this
+        // service therefore covers no listing, which is IAM's own reading of such a statement.
+        // The scope each of these listings reports within travels as this service's cluster
+        // key instead ([`judged_context`]).
+        "ListClusters"
+        | "ListAccountSettings"
+        | "ListTaskDefinitions"
+        | "ListTaskDefinitionFamilies"
+        | "ListServices"
+        | "ListServicesByNamespace"
+        | "ListTasks"
+        | "ListContainerInstances"
+        | "ListAttributes" => Some(EVERY_RESOURCE.to_string()),
+        // The SERVICE whose rollouts a listing reports, which that request names in full.
+        "ListServiceDeployments" => read_input::<ListServiceDeploymentsInput>(
+            protocol,
+            LIST_SERVICE_DEPLOYMENTS_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| service(input.cluster.as_deref(), &input.service)),
+        // The resource a tag READ names, which that call carries as an ARN already.
+        "ListTagsForResource" => read_input::<ListTagsForResourceInput>(
+            protocol,
+            LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| input.resource_arn),
+        // Everything else is agent-plane, or addressed to a resource the request does not
+        // determine the ARN of (see the module docs).
         _ => None,
     }
 }
@@ -417,13 +507,21 @@ fn judged_task_definition<Eng: Send + Sync + 'static>(
 /// The condition keys the request `operation` names DETERMINES the value of, which travel
 /// with the access request (see the module docs).
 ///
-/// The one key so far is [`CLUSTER_CONDITION_KEY`], the cluster a call acts IN: it is
-/// published for the actions taken on a resource that LIVES in a cluster — a task the
-/// request places or acts on, a service, a task set, a container instance — whose `cluster`
-/// member "the short name or full Amazon Resource Name (ARN) of the cluster" names, and
-/// whose value is that cluster's ARN. A call addressed to the CLUSTER ITSELF carries none:
-/// the cluster is then the resource the action is taken on, which the statement's
-/// `Resource` element is what narrows.
+/// Two families of them. [`CLUSTER_CONDITION_KEY`], the cluster a call acts IN, is published
+/// for the actions taken on a resource that LIVES in a cluster — a task the request places or
+/// acts on, a service, a task set, a container instance, and the listings that report what one
+/// cluster holds — whose `cluster` member "the short name or full Amazon Resource Name (ARN) of
+/// the cluster" names, and whose value is that cluster's ARN. A call addressed to the CLUSTER
+/// ITSELF carries none: the cluster is then the resource the action is taken on, which the
+/// statement's `Resource` element is what narrows.
+///
+/// Beside them travel the GLOBAL tag keys of the request itself
+/// ([`REQUEST_TAG_CONDITION_KEY_FAMILY`], [`TAG_KEYS_CONDITION_KEY`]): the tags a call asks
+/// Amazon ECS to apply to the resource it addresses, and the keys a delete removes. They are
+/// what tag-on-create governance is written over — a grant conditioned on
+/// `aws:RequestTag/<key>` admits the call whose own tag satisfies it and refuses the one whose
+/// tag does not — so every operation of this service that carries a `tags` member determines
+/// them, whether or not it also names a cluster.
 ///
 /// Every identifier is read out of the request through the same [`read_input`] walk
 /// [`judged_resource`] reads it with, so the decision reads ONE request; a request this
@@ -440,13 +538,20 @@ pub fn judged_context(
             crate::state::cluster_arn(region, &crate::state::cluster_name_from_reference(reference)),
         )]
     };
+    // A call that acts in a cluster AND carries tags determines both: the scope it acts in and
+    // the tags it asks for.
+    let cluster_tagged = |reference: Option<&str>, tags: Option<&[Tag]>| {
+        let mut context = cluster(reference);
+        context.extend(applied_tag_conditions(tags));
+        context
+    };
     let carried = match operation {
         // A placement acts on the task-definition revision it runs, IN the cluster it
-        // places into.
+        // places into, and tags the task it places.
         "RunTask" => read_input::<RunTaskInput>(protocol, RUN_TASK_INPUT_SCHEMA, req)
-            .map(|input| cluster(input.cluster.as_deref())),
+            .map(|input| cluster_tagged(input.cluster.as_deref(), input.tags.as_deref())),
         "StartTask" => read_input::<StartTaskInput>(protocol, START_TASK_INPUT_SCHEMA, req)
-            .map(|input| cluster(input.cluster.as_deref())),
+            .map(|input| cluster_tagged(input.cluster.as_deref(), input.tags.as_deref())),
         // A call addressed to a TASK acts in the cluster "that hosts the task".
         "StopTask" => read_input::<StopTaskInput>(protocol, STOP_TASK_INPUT_SCHEMA, req)
             .map(|input| cluster(input.cluster.as_deref())),
@@ -458,7 +563,7 @@ pub fn judged_context(
         // that holds the service.
         "CreateService" => {
             read_input::<CreateServiceInput>(protocol, CREATE_SERVICE_INPUT_SCHEMA, req)
-                .map(|input| cluster(input.cluster.as_deref()))
+                .map(|input| cluster_tagged(input.cluster.as_deref(), input.tags.as_deref()))
         }
         "UpdateService" => {
             read_input::<UpdateServiceInput>(protocol, UPDATE_SERVICE_INPUT_SCHEMA, req)
@@ -470,7 +575,7 @@ pub fn judged_context(
         }
         "CreateTaskSet" => {
             read_input::<CreateTaskSetInput>(protocol, CREATE_TASK_SET_INPUT_SCHEMA, req)
-                .map(|input| cluster(Some(&input.cluster)))
+                .map(|input| cluster_tagged(Some(&input.cluster), input.tags.as_deref()))
         }
         "UpdateTaskSet" => {
             read_input::<UpdateTaskSetInput>(protocol, UPDATE_TASK_SET_INPUT_SCHEMA, req)
@@ -500,11 +605,103 @@ pub fn judged_context(
             req,
         )
         .map(|input| cluster(input.cluster.as_deref())),
-        // Every other operation either acts on the cluster itself or names none, so the
-        // request determines no key of this service's (see the module docs).
+        // A registration puts a container instance INTO a cluster and tags it.
+        "RegisterContainerInstance" => read_input::<RegisterContainerInstanceInput>(
+            protocol,
+            REGISTER_CONTAINER_INSTANCE_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| cluster_tagged(input.cluster.as_deref(), input.tags.as_deref())),
+        // A LISTING reports what one cluster holds, so it too acts in the cluster its own
+        // `cluster` member names.
+        "ListTasks" => read_input::<ListTasksInput>(protocol, LIST_TASKS_INPUT_SCHEMA, req)
+            .map(|input| cluster(input.cluster.as_deref())),
+        "ListServices" => {
+            read_input::<ListServicesInput>(protocol, LIST_SERVICES_INPUT_SCHEMA, req)
+                .map(|input| cluster(input.cluster.as_deref()))
+        }
+        "ListContainerInstances" => read_input::<ListContainerInstancesInput>(
+            protocol,
+            LIST_CONTAINER_INSTANCES_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| cluster(input.cluster.as_deref())),
+        "ListAttributes" => {
+            read_input::<ListAttributesInput>(protocol, LIST_ATTRIBUTES_INPUT_SCHEMA, req)
+                .map(|input| cluster(input.cluster.as_deref()))
+        }
+        "ListServiceDeployments" => read_input::<ListServiceDeploymentsInput>(
+            protocol,
+            LIST_SERVICE_DEPLOYMENTS_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| cluster(input.cluster.as_deref())),
+        // A call addressed to the CLUSTER itself, or to a resource of the account rather than
+        // of one cluster, determines no cluster key — the resource the action is taken on is
+        // what the statement's `Resource` element narrows — but the tags it asks for are
+        // determined by the request all the same.
+        "CreateCluster" => {
+            read_input::<CreateClusterInput>(protocol, CREATE_CLUSTER_INPUT_SCHEMA, req)
+                .map(|input| applied_tag_conditions(input.tags.as_deref()))
+        }
+        "CreateCapacityProvider" => read_input::<CreateCapacityProviderInput>(
+            protocol,
+            CREATE_CAPACITY_PROVIDER_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| applied_tag_conditions(input.tags.as_deref())),
+        "RegisterTaskDefinition" => read_input::<RegisterTaskDefinitionInput>(
+            protocol,
+            REGISTER_TASK_DEFINITION_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| applied_tag_conditions(input.tags.as_deref())),
+        "TagResource" => read_input::<TagResourceInput>(protocol, TAG_RESOURCE_INPUT_SCHEMA, req)
+            .map(|input| applied_tag_conditions(Some(&input.tags))),
+        // A tag DELETE names keys alone, so it determines the key list and no value under it.
+        "UntagResource" => {
+            read_input::<UntagResourceInput>(protocol, UNTAG_RESOURCE_INPUT_SCHEMA, req)
+                .map(|input| removed_tag_key_conditions(&input.tag_keys))
+        }
+        // Every other operation acts on the resource the action names and carries no tag, so
+        // the request determines no key of this decision's (see the module docs).
         _ => None,
     };
     carried.unwrap_or_default()
+}
+
+/// The condition keys the tags a request asks Amazon ECS to APPLY publish about it: one
+/// `aws:RequestTag/<key>` carrying the value the request sends under that key, and one
+/// [`TAG_KEYS_CONDITION_KEY`] value per key it names — rendered by the workspace's ONE renderer
+/// of that pair ([`::service_common::attached_session_tags::attached_tag_conditions`]), so the
+/// context a statement over those keys is decided against is built one way whichever service
+/// the statement gates.
+///
+/// A tag the request spells no key for publishes nothing: there is no key for a clause to be
+/// written over. The first [`MAX_JUDGED_TAGS`] tags of the request publish theirs, which is
+/// the longest list any operation of this service accepts.
+fn applied_tag_conditions(tags: Option<&[Tag]>) -> Vec<(String, String)> {
+    let applied: Vec<(String, String)> = tags
+        .unwrap_or_default()
+        .iter()
+        .take(MAX_JUDGED_TAGS)
+        .filter_map(|tag| {
+            let key = tag.key.clone()?;
+            Some((key, tag.value.clone().unwrap_or_default()))
+        })
+        .collect();
+    ::service_common::attached_session_tags::attached_tag_conditions(&applied)
+}
+
+/// The same for the keys a tag DELETE removes: each publishes one
+/// [`TAG_KEYS_CONDITION_KEY`] value and no `aws:RequestTag/<key>`, because no value is being
+/// written under any of them.
+fn removed_tag_key_conditions(tag_keys: &[String]) -> Vec<(String, String)> {
+    tag_keys
+        .iter()
+        .take(MAX_JUDGED_TAGS)
+        .map(|key| (TAG_KEYS_CONDITION_KEY.to_string(), key.clone()))
+        .collect()
 }
 
 /// Whether IAM lets this request perform `operation`'s action on `resource`.
@@ -513,9 +710,11 @@ pub fn judged_context(
 /// module docs); the modelled `AccessDeniedException` otherwise. It is asked BEFORE anything
 /// the request names is resolved, so a denial says nothing about what the account holds.
 ///
-/// This service's own case of [`authorize_action`]: the only thing it adds is the action's
-/// own name ([`ACTION_PREFIX`]), so one `decide`/[`not_authorized`] pairing answers every
-/// action this gate judges.
+/// This service's own case of [`authorize_action`]: what it adds is the action's own name
+/// ([`ACTION_PREFIX`]), so one `decide`/[`not_authorized`] pairing answers every action this
+/// gate judges, and the keys such a request DECLARES it models
+/// ([`PUBLISHED_CONDITION_KEYS`]) — a request of this service determines in full which tags it
+/// asks for, so a clause over a tag key it names no value for is decided as absent.
 pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -529,6 +728,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         &format!("{ACTION_PREFIX}:{operation}"),
         resource,
         context,
+        PUBLISHED_CONDITION_KEYS,
     )
 }
 
@@ -550,7 +750,7 @@ pub fn permits_action<Eng: Send + Sync + 'static>(
     // The caller states no condition key of its own: such a decision is about the action
     // and the resource alone, and a clause over a key nothing states grants nothing either
     // way (see the module docs).
-    decide(engine, ctx, action, resource, &[]).is_ok()
+    decide(engine, ctx, action, resource, &[], &[]).is_ok()
 }
 
 /// Whether IAM lets this request perform `action` — named IN FULL, this service's own or
@@ -566,8 +766,9 @@ pub fn authorize_action<Eng: Send + Sync + 'static>(
     action: &str,
     resource: &str,
     context: &[(String, String)],
+    published: &[&str],
 ) -> Result<(), AccessDeniedException> {
-    decide(engine, ctx, action, resource, context)
+    decide(engine, ctx, action, resource, context, published)
         .map_err(|refused| not_authorized(&refused.principal, action, resource, &refused.reason))
 }
 
@@ -586,13 +787,16 @@ struct Refused {
 ///
 /// `context` is the condition keys the request determines ([`judged_context`]), which the
 /// access request carries: a clause over one of them is decided on that value, and one over
-/// a key nothing states cannot be decided at all.
+/// a key nothing states cannot be decided at all — unless the request DECLARES it models that
+/// key (`published`), where absence from the context is a value the request carries none of
+/// and the clause is decided as absent.
 fn decide<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     resource: &str,
     context: &[(String, String)],
+    published: &[&str],
 ) -> Result<(), Refused> {
     let caller = caller(engine, ctx);
     let refused = |reason: String| {
@@ -605,7 +809,9 @@ fn decide<Eng: Send + Sync + 'static>(
     // action and the resource the request addressed.
     let said = iam::identity_decision(
         &caller.documents,
-        &iam::Request::new(action, resource, &[]).with_context(context),
+        &iam::Request::new(action, resource, &[])
+            .with_context(context)
+            .with_published_keys(published),
     );
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -625,7 +831,9 @@ fn decide<Eng: Send + Sync + 'static>(
     };
     let reason = match iam::identity_decision(
         ::std::slice::from_ref(boundary),
-        &iam::Request::new(action, resource, &[]).with_context(context),
+        &iam::Request::new(action, resource, &[])
+            .with_context(context)
+            .with_published_keys(published),
     ) {
         Decision::Allowed => return Ok(()),
         // An explicit deny is a fact about the boundary document, so the refusal names it; a
@@ -641,18 +849,19 @@ fn decide<Eng: Send + Sync + 'static>(
 /// which resource, and which of IAM's rules refused it — as the modelled error this service
 /// answers it in.
 ///
-/// An action IAM publishes no resource type for is judged against [`EVERY_RESOURCE`], and
-/// the sentence states no resource clause for it: there is nothing to name. Every other one
-/// carries the shared [`iam::not_authorized_by_identity_policy`], so nothing of IAM's
-/// wording is spelled here; every value in the sentence comes from the request and from the
-/// stored policies.
+/// Every refusal carries the shared [`iam::not_authorized_by_identity_policy`], naming the
+/// resource the request was judged against — `*` for an action IAM publishes no resource type
+/// for, which is the resource such a request IS judged against — so nothing of IAM's wording is
+/// spelled here and every value in the sentence comes from the request and from the stored
+/// policies. The exception is the handful of actions whose refusal Amazon ECS is RECORDED
+/// stating with no resource clause at all ([`RESOURCELESS_REFUSAL_ACTIONS`]).
 fn not_authorized(
     principal: &str,
     action: &str,
     resource: &str,
     reason: &str,
 ) -> AccessDeniedException {
-    let message = if resource == EVERY_RESOURCE {
+    let message = if RESOURCELESS_REFUSAL_ACTIONS.contains(&action) {
         format!("User: {principal} is not authorized to perform: {action} {reason}")
     } else {
         iam::not_authorized_by_identity_policy(principal, action, resource, reason)
@@ -892,21 +1101,45 @@ mod tests {
                 refusal.message
             );
         }
-        // An action IAM publishes no resource type for names no resource in the sentence.
+        // A LISTING, whose action IAM publishes no resource type for, is judged against every
+        // resource and names that resource in the sentence like any other.
+        let listing = format!("{ACTION_PREFIX}:ListClusters");
         let every = not_authorized(
             &principal,
-            &action,
+            &listing,
             EVERY_RESOURCE,
             iam::IDENTITY_POLICY_EXPLICIT_DENY,
         );
         assert_eq!(
             every.message,
-            Some(format!(
-                "User: {principal} is not authorized to perform: {action} {}",
+            Some(iam::not_authorized_by_identity_policy(
+                &principal,
+                &listing,
+                EVERY_RESOURCE,
                 iam::IDENTITY_POLICY_EXPLICIT_DENY
             )),
-            "case \"every resource\": expected no resource clause, got {:?}",
+            "case \"a listing judged against every resource\": expected IAM's wording naming \
+             that resource, got {:?}",
             every.message
         );
+        // And the account-setting writes, whose refusal is RECORDED stating no resource clause
+        // at all, keep that sentence.
+        for action in RESOURCELESS_REFUSAL_ACTIONS {
+            let refusal = not_authorized(
+                &principal,
+                action,
+                EVERY_RESOURCE,
+                iam::IDENTITY_POLICY_EXPLICIT_DENY,
+            );
+            assert_eq!(
+                refusal.message,
+                Some(format!(
+                    "User: {principal} is not authorized to perform: {action} {}",
+                    iam::IDENTITY_POLICY_EXPLICIT_DENY
+                )),
+                "case {action:?}: expected no resource clause, got {:?}",
+                refusal.message
+            );
+        }
     }
 }

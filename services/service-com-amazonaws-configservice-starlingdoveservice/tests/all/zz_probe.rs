@@ -3,9 +3,10 @@
 //! The conformance pack a recorded probe deploys, read back through
 //! `DescribeConformancePackStatus` end to end over the wire.
 //!
-//! The rule pinned here is the one every status row follows: the row reports the outcome
-//! of the deployment that is actually running on the pack — its creation first, then the
-//! update a second deployment of the same pack is — and it carries a
+//! The rule pinned here is the one every status row follows: the row reports how far the
+//! deployment the pack last had requested has got — its creation first, then the one a
+//! second deployment of the same pack re-requests, which keeps reporting the pack's
+//! creation states — and it carries a
 //! `ConformancePackStatusReason` exactly where that deployment FAILED and a `StackArn`
 //! exactly where a CloudFormation stack backs the pack. The template here is the shape a
 //! recorded probe sends: ONE `AWS::Config::ConfigRule` declaring an Amazon Web Services
@@ -21,7 +22,7 @@
 use serde_json::json;
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
     conformance_pack_rule_name, CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
-    CONFORMANCE_PACK_STATE_UPDATE_COMPLETE, CONFORMANCE_PACK_TYPE_CUSTOM,
+    CONFORMANCE_PACK_TYPE_CUSTOM,
 };
 
 use crate::config_setup_and_rule_loop::Emulator;
@@ -116,8 +117,8 @@ async fn a_probes_managed_rule_pack_deploys_and_reports_the_deployment_it_is_run
             "case {case:?}: expected the declared rule to exist, got {names:?}"
         );
 
-        // Deploying the same pack again is an UPDATE of it, which is the outcome the row
-        // then reports — the pack keeps its identity and its stack.
+        // Deploying the same pack again redeploys it, which the row reports by keeping the
+        // pack's creation states — the pack keeps its identity and its stack.
         emulator
             .ok(
                 "PutConformancePack",
@@ -130,8 +131,8 @@ async fn a_probes_managed_rule_pack_deploys_and_reports_the_deployment_it_is_run
         let updated = settled(case, &emulator, pack).await;
         assert_eq!(
             updated["ConformancePackState"].as_str(),
-            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
-            "case {case:?}: a deployment of a pack that exists updates it, got {updated}"
+            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
+            "case {case:?}: a redeployed pack keeps reporting its creation states, got {updated}"
         );
         assert_eq!(
             (

@@ -257,8 +257,9 @@ pub fn job_progress_from_tally(job: &RegisteredJob, tally: &JobExecutionTally) -
 ///
 /// The CONFIGURATION STRUCTURES a job is deployed under — `presignedUrlConfig`,
 /// `jobExecutionsRolloutConfig`, `schedulingConfig` and `timeoutConfig` — are every one
-/// of them reported, carrying the values the record holds and NO member where it holds
-/// none ([`reported_configuration`]). `abortConfig` and `jobExecutionsRetryConfig` are
+/// of them reported, carrying the values the record holds
+/// ([`super::job_rollout_configuration`]) and NO member where it holds none
+/// ([`reported_configuration`]). `abortConfig` and `jobExecutionsRetryConfig` are
 /// the two whose own `criteriaList` the model makes `@required`, so there is no empty
 /// form of either and each is reported only from a record that holds criteria — which is
 /// a job whose create or update named them ([`super::job_failure_criteria`]).
@@ -288,11 +289,18 @@ pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> 
         // no list rather than an empty one.
         targets: (!job.targets.is_empty()).then(|| job.targets.clone()),
         description: job.description.clone(),
-        // The configuration structures, reported for every job: nothing persists a job's
-        // pre-signed URL, rollout or scheduling configuration here (`CreateJob` documents
-        // why), so those three carry no member at all.
-        presigned_url_config: reported_configuration(None),
-        job_executions_rollout_config: reported_configuration(None),
+        // The configuration structures, reported for every job: the rollout rate and the
+        // pre-signed URL settings carry what the create or update that stated them stored
+        // (`super::job_rollout_configuration`), and a job whose creator stated neither
+        // reports the empty structure. Nothing persists a job's SCHEDULING configuration —
+        // `CreateJob` refuses the member rather than reporting a scheduled job as
+        // dispatched — so that one carries no member at all.
+        presigned_url_config: reported_configuration(super::reported_presigned_url_config(
+            job.presigned_url.as_ref(),
+        )),
+        job_executions_rollout_config: reported_configuration(super::reported_rollout_config(
+            job.rollout_rate.as_ref(),
+        )),
         abort_config: super::reported_abort_config(&job.abort_criteria),
         created_at: Some(::aws_smithy_types::DateTime::from_secs(job.created_at)),
         last_updated_at: Some(::aws_smithy_types::DateTime::from_secs(job.last_updated_at)),

@@ -8,11 +8,12 @@
 //! its elements is translated, and a Word document is rewritten part by part
 //! inside its own package.
 //!
-//! As in `TranslateText`, no translation model runs in this emulator: the text
-//! of the document the answer carries says so and carries the facts of the
-//! request — never the document's own words answered back as if translated —
-//! and the terms of the custom terminology the request named, which are the one
-//! real translation this emulator holds. Everything around that is real: the
+//! As in `TranslateText`, the text of each of the document's own text nodes is
+//! translated word by word out of this service's bilingual lexicons and the
+//! terms of the custom terminology the request named; a word neither of them
+//! holds is carried through as it was written, and a pair this service holds no
+//! lexicon for is answered `NotImplemented` (HTTP 501) naming that pair rather
+//! than with the document that was sent. Everything around that is real: the
 //! markup comes back exactly as it arrived, which of its text the document
 //! asked to keep verbatim (`translate="no"`) is honoured, and the resolved
 //! source language comes from the document itself.
@@ -108,11 +109,11 @@ use super::types::*;
 use std::io::{Cursor, Read, Write};
 
 use crate::state::{
-    applied_term, emulated_translation, invalid_request, is_supported_language,
-    language_for_detector_code, limit_exceeded, resolve_terminologies, service_state,
-    terminology_not_found, unsupported_language_pair, Transform, WireRefusal,
-    AUTO_LANGUAGE_CODE, MAX_APPLIED_TERMS, MAX_DOCUMENT_BYTES,
-    MAX_TERMINOLOGIES_PER_TRANSLATION, TERMINOLOGY_RESOURCE,
+    applied_settings, applied_term, formality, invalid_request, is_supported_language,
+    language_for_detector_code, limit_exceeded, no_lexicon, profanity, resolve_terminologies,
+    service_state, terminology_not_found, unsupported_language_pair, Dictionary, Transform,
+    WireRefusal, AUTO_LANGUAGE_CODE, FORMALITY_FORMAL, MAX_APPLIED_TERMS, MAX_DOCUMENT_BYTES,
+    MAX_TERMINOLOGIES_PER_TRANSLATION, PROFANITY_MASK, TERMINOLOGY_RESOURCE,
 };
 
 /// The language code a document translation carries on one side of its pair:
@@ -232,14 +233,12 @@ enum TextScope {
 }
 
 /// A document translation in progress: the terms of the terminology the request
-/// named, how much text the answer may still carry, and the terms that have
-/// matched so far.
+/// named, the lexicons its pair is translated through, how much text the answer
+/// may still carry, and the terms that have matched so far.
 struct Translation<'t> {
     transform: Transform<'t>,
-    source_language_code: &'t str,
-    target_language_code: &'t str,
-    settings: Option<&'t TranslationSettings>,
-    terminology: Option<&'t str>,
+    dictionary: &'t Dictionary,
+    mask_profanity: bool,
     budget: usize,
     applied: Vec<(&'t str, &'t str)>,
     overflowed: bool,
@@ -247,21 +246,17 @@ struct Translation<'t> {
 
 impl<'t> Translation<'t> {
     /// The translation of one document: the terms of the custom terminology the
-    /// request named, and the pair and settings every text segment of it is
-    /// answered for.
+    /// request named, and the lexicons and setting every text segment of it is
+    /// answered through.
     fn new(
         terminology_terms: &'t [(String, String)],
-        terminology: Option<&'t str>,
-        source_language_code: &'t str,
-        target_language_code: &'t str,
-        settings: Option<&'t TranslationSettings>,
+        dictionary: &'t Dictionary,
+        mask_profanity: bool,
     ) -> Self {
         Self {
             transform: Transform::new(terminology_terms),
-            source_language_code,
-            target_language_code,
-            settings,
-            terminology,
+            dictionary,
+            mask_profanity,
             budget: MAX_TRANSLATED_DOCUMENT_CHARS,
             applied: Vec::new(),
             overflowed: false,
@@ -281,21 +276,14 @@ impl<'t> Translation<'t> {
         if text.trim().is_empty() {
             return text.to_string();
         }
-        let (applied, exhausted) = self.transform.applied_terms(text);
-        let translation = emulated_translation(
-            self.source_language_code,
-            self.target_language_code,
-            self.settings,
-            text,
-            self.terminology,
-            &applied,
-            self.budget,
-        );
-        self.overflowed = self.overflowed || translation.overflowed || exhausted;
+        let translation =
+            self.transform
+                .render(text, self.dictionary, self.mask_profanity, self.budget);
+        self.overflowed = self.overflowed || translation.overflowed || translation.exhausted;
         self.budget = self
             .budget
             .saturating_sub(translation.text.chars().count());
-        for (source, target) in applied {
+        for (source, target) in translation.applied {
             if !self.applied.iter().any(|(seen, _)| *seen == source)
                 && self.applied.len() < MAX_APPLIED_TERMS
             {
@@ -755,6 +743,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The lexicons the pair is translated through, in the register the
+        // request asked for. A pair this service holds no lexicon for has no
+        // rendering for any word of any document, so it is answered as the one
+        // thing it is — not implemented in this emulator — rather than with the
+        // document that was sent back as if it had been translated.
+        let dictionary = Dictionary::for_pair(
+            &source_language_code,
+            &target_language_code,
+            formality(input.settings.as_ref()) == Some(FORMALITY_FORMAL),
+        );
+        if dictionary.is_absent() {
+            return Err(crate::state::Refusable::Channel(
+                crate::scaffolded::Scaffolded::NotImplemented(
+                    crate::scaffolded::NotImplemented {
+                        message: no_lexicon(&source_language_code, &target_language_code),
+                    },
+                ),
+            ));
+        }
+
         let resolved = {
             let store = state.lock();
             resolve_terminologies(
@@ -773,31 +781,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // turned off" for (`smithy_query shape=TranslationSettings
         // member=Brevity`) — so it is dropped rather than refused, and
         // `AppliedSettings` reports the settings the translation really applied.
-        let applied_settings = input
-            .settings
-            .clone()
-            .map(|settings| TranslationSettings {
-                brevity: None,
-                ..settings
-            })
-            .filter(|settings| settings.formality.is_some() || settings.profanity.is_some());
+        let applied_settings = applied_settings(input.settings.as_ref(), &target_language_code);
 
         // The rewrite below is bounded by the document limit, but it is the only
         // caller-driven work this handler does: yield first, so a timeout or a
         // cancellation has a point to land on.
         ::tokio::task::yield_now().await;
 
-        // The settings this answer really differs by are the ones it is
-        // composed with: brevity is not among them for a document.
         let terms: &[(String, String)] = resolved
             .first()
             .map_or(&[], |terminology| terminology.pairs.as_slice());
         let mut translation = Translation::new(
             terms,
-            resolved.first().map(|terminology| terminology.name.as_str()),
-            &source_language_code,
-            &target_language_code,
-            applied_settings.as_ref(),
+            &dictionary,
+            profanity(input.settings.as_ref()) == Some(PROFANITY_MASK),
         );
         let content = {
             let mut translate = |text: &str| translation.segment(text);

@@ -186,6 +186,40 @@ const MULTI_FACTOR_AUTH_PRESENT_KEY: &str = "aws:MultiFactorAuthPresent";
 /// undecided, which words it as if nothing had granted the action — where the request answers
 /// the key.
 const TOKEN_ISSUE_TIME_KEY: &str = "aws:TokenIssueTime";
+
+/// The global condition keys naming the NETWORK PATH a request travelled inside the account's
+/// own network: "`aws:SourceVpc` — the VPC the request came through" and "`aws:VpcSourceIp` —
+/// the IP address from which a request is made, present only when the request is made through a
+/// VPC endpoint" (AWS General Reference, *Global condition context keys*). They are the pair a
+/// bucket policy confining a bucket to one VPC is written over.
+///
+/// The gate ANSWERS them, which is why they are PUBLISHED: a request made by code an emulated
+/// service placed inside a VPC carries the VPC it leaves from and the private address of the
+/// interface it leaves on, recorded against the credential that run's calls are signed with
+/// (`service_common::vpc_attributed_calls`), and every other request travelled no such path
+/// and carries neither — so a `Deny` of every caller whose `aws:SourceVpc` is not the account's
+/// VPC refuses a direct client, the negated comparison being satisfied by the absence, while the
+/// compute inside that VPC is served.
+///
+/// `aws:SourceVpce` — "the endpoint identifier" a request came through — is deliberately NOT
+/// among them: this emulator records which VPC a placed run leaves from and not which of that
+/// VPC's endpoints a given call traversed, so a clause over that key stays undecided rather than
+/// being decided from a value nothing established.
+const SOURCE_VPC_KEY: &str = "aws:SourceVpc";
+/// See [`SOURCE_VPC_KEY`].
+const VPC_SOURCE_IP_KEY: &str = "aws:VpcSourceIp";
+
+/// "`aws:SourceVpce` — the endpoint identifier" a request came through (AWS General Reference,
+/// *Global condition context keys*), the third key of that family.
+///
+/// It is published ONLY for a request this gate knows travelled NO VPC path at all — one made
+/// with a credential no run placed in a VPC was handed — for which all three keys are absent
+/// together. For a request a placed run DID make, this emulator records the VPC its interfaces
+/// sit in and not which of that VPC's endpoints a given call traversed, so the key is left
+/// unpublished there and a clause over it keeps the fail-closed reading: it grants nothing and
+/// weakens no refusal, rather than being decided from a value nothing established
+/// ([`super::request_authorization::published_keys`]).
+pub const SOURCE_VPC_ENDPOINT_KEY: &str = "aws:SourceVpce";
 /// The global condition key naming the site the request states it was referred from, the ONE
 /// spelling of it this crate holds ([`crate::state::stated_referer`], whose docs carry the
 /// rule and where the value is read from).
@@ -287,6 +321,8 @@ pub const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     REQUESTED_REGION_KEY,
     MULTI_FACTOR_AUTH_PRESENT_KEY,
     TOKEN_ISSUE_TIME_KEY,
+    SOURCE_VPC_KEY,
+    VPC_SOURCE_IP_KEY,
 ];
 
 /// The keys a decision taken WITHOUT the caller resolved publishes ([`policy_denial`], whose
@@ -349,8 +385,9 @@ pub const OBJECT_WRITE_CONDITION_KEYS: &[&str] = &[
 
 /// The keys of [`PUBLISHED_CONDITION_KEYS`] that only the FULL gate can answer — who the
 /// caller is, which account it belongs to, its unique id, the class of credential it signed
-/// with, whether that credential was MFA-backed, and the Region the request addressed, which
-/// that gate reads off the request itself — which are the difference between the two lists
+/// with, whether that credential was MFA-backed, the Region the request addressed, which that
+/// gate reads off the request itself, and the NETWORK PATH it travelled, which is read off the
+/// credential it presented ([`SOURCE_VPC_KEY`]) — which are the difference between the two lists
 /// above; see `the_two_published_lists_differ_by_the_caller_keys`.
 #[cfg(test)]
 const CALLER_CONDITION_KEYS: &[&str] = &[
@@ -361,6 +398,8 @@ const CALLER_CONDITION_KEYS: &[&str] = &[
     REQUESTED_REGION_KEY,
     MULTI_FACTOR_AUTH_PRESENT_KEY,
     TOKEN_ISSUE_TIME_KEY,
+    SOURCE_VPC_KEY,
+    VPC_SOURCE_IP_KEY,
 ];
 
 /// The global condition key a gate answers from the account this emulator serves, for EVERY

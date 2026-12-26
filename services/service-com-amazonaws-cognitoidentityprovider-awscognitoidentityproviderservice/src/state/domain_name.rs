@@ -57,19 +57,6 @@ pub fn domain_name_form_message(pattern: &str) -> String {
     )
 }
 
-/// Whether `domain` is a name a user pool's hosted domain CAN have: every label of it is one
-/// a domain name is built from ([`is_domain_label`]), which admits both forms — the single
-/// label a prefix domain's name is and the fully-qualified name a custom domain's is.
-///
-/// For the operations that ADDRESS a domain by its name rather than asking for one: such an
-/// operation resolves the name it was given, and a value no stored domain could ever be named
-/// by resolves differently from one that simply names no domain of the pool asked about — a
-/// distinction `DeleteUserPoolDomain` words in two sentences.
-#[must_use]
-pub fn names_a_domain(domain: &str) -> bool {
-    domain.split('.').all(is_domain_label)
-}
-
 /// The refusal `domain` earns as the name of a domain of this kind, or `None` when it is a
 /// name that kind may take.
 ///
@@ -84,8 +71,8 @@ pub fn names_a_domain(domain: &str) -> bool {
 ///
 /// Only a request that ASKS FOR a name is judged this way. A request that merely ADDRESSES a
 /// domain the pool already has — the delete — states no kind, so it resolves the name it was
-/// given instead and answers the one not-found sentence for every name that resolves to no
-/// domain, well-formed or not.
+/// given instead and answers its one not-found sentence for every name that resolves to no
+/// domain of the pool, well-formed or not.
 #[must_use]
 pub fn domain_name_form_defect(domain: &str, custom: bool) -> Option<String> {
     let mut labels = domain.split('.');

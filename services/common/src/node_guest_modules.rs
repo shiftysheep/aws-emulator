@@ -259,7 +259,13 @@ path.posix = path;
 module.exports = path;
 "##;
 
-/// `util`: the formatting and promise adapters a Node program reads values with.
+/// `util`: the formatting, the diagnostic logger and the promise adapters a Node program reads
+/// and reports values with.
+///
+/// Every binding here is COMPUTATION over values the run already holds. The one thing it reads
+/// of its environment is which sections `NODE_DEBUG` names, off the `process` object the
+/// consuming runtime publishes to its guest — no host environment variable, path, socket or
+/// process is reached from here.
 pub const UTIL_SOURCE: &str = r##"
 'use strict';
 
@@ -434,12 +440,186 @@ function inherits(constructor, parent) {
     });
 }
 
+// "util.format() with an options argument": the same rendering, taking the inspection options
+// node would inspect its arguments under. The rendering here states no options of its own, so
+// the sections of the sentence are the ones `format` writes.
+function formatWithOptions(options, template) {
+    return format.apply(null, Array.prototype.slice.call(arguments, 1));
+}
+
+// The sections `NODE_DEBUG` names, read ONCE off the environment the run publishes — the
+// process object of this execution environment, not a host environment, which nothing here
+// reaches. A run that publishes none has no section enabled.
+var namedSections = null;
+
+function enabledSections() {
+    if (namedSections === null) {
+        var environment = globalThis.process === undefined || globalThis.process.env === undefined
+            ? {}
+            : globalThis.process.env;
+        var named = typeof environment.NODE_DEBUG === 'string' ? environment.NODE_DEBUG : '';
+        namedSections = named === '' ? [] : named.split(/[\s,]+/);
+    }
+    return namedSections;
+}
+
+function sectionIsEnabled(section) {
+    var sections = enabledSections();
+    for (var at = 0; at < sections.length; at += 1) {
+        if (sections[at] === '*' || sections[at].toUpperCase() === section.toUpperCase()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// "util.debuglog(section[, callback])": the function a library writes its own diagnostic
+// records through, which "writes to stderr" only when `NODE_DEBUG` names the section — so a
+// logger of a section nothing named is a no-op "with negligible overhead", and the `enabled`
+// property states which it is. The record is written to the error stream of this run through
+// the console the runtime installed, which is where every other record of a run goes.
+function debuglog(section, callback) {
+    var name = String(section);
+    var enabled = sectionIsEnabled(name);
+    var logger = function () {
+        if (!enabled) {
+            return;
+        }
+        var rendered = format.apply(null, Array.prototype.slice.call(arguments));
+        var identifier = globalThis.process === undefined ? 0 : globalThis.process.pid;
+        if (globalThis.console !== undefined && typeof globalThis.console.error === 'function') {
+            globalThis.console.error(name.toUpperCase() + ' ' + identifier + ': ' + rendered);
+        }
+    };
+    logger.enabled = enabled;
+    if (enabled && typeof callback === 'function') {
+        callback(logger);
+    }
+    return logger;
+}
+
+// "Returns str with any ANSI escape codes removed": the control sequences a terminal reads,
+// which is computation over the string alone.
+function stripVTControlCharacters(text) {
+    if (typeof text !== 'string') {
+        throw new TypeError('The "str" argument must be of type string.');
+    }
+    return text.replace(/[\u001B\u009B][[\]()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-PR-TZcf-ntqry=><~]/g, '');
+}
+
+// "Returns the string after replacing any surrogate code points (or equivalently, any unpaired
+// surrogate code units) with the Unicode 'replacement character' U+FFFD".
+function toUSVString(text) {
+    var value = String(text);
+    var out = '';
+    for (var at = 0; at < value.length; at += 1) {
+        var unit = value.charCodeAt(at);
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+            var low = at + 1 < value.length ? value.charCodeAt(at + 1) : 0;
+            if (low >= 0xdc00 && low <= 0xdfff) {
+                out = out + value.charAt(at) + value.charAt(at + 1);
+                at += 1;
+                continue;
+            }
+            out = out + '\uFFFD';
+            continue;
+        }
+        if (unit >= 0xdc00 && unit <= 0xdfff) {
+            out = out + '\uFFFD';
+            continue;
+        }
+        out = out + value.charAt(at);
+    }
+    return out;
+}
+
+function deeplyEqual(left, right, seen) {
+    if (Object.is(left, right)) {
+        return true;
+    }
+    if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
+        return false;
+    }
+    if (Object.getPrototypeOf(left) !== Object.getPrototypeOf(right)) {
+        return false;
+    }
+    for (var visited = 0; visited < seen.length; visited += 1) {
+        if (seen[visited][0] === left && seen[visited][1] === right) {
+            return true;
+        }
+    }
+    var walked = seen.concat([[left, right]]);
+    if (left instanceof Date) {
+        return left.getTime() === right.getTime();
+    }
+    if (left instanceof RegExp) {
+        return String(left) === String(right);
+    }
+    if (Array.isArray(left) && left.length !== right.length) {
+        return false;
+    }
+    if (typeof Map === 'function' && left instanceof Map) {
+        if (left.size !== right.size) {
+            return false;
+        }
+        var equalEntries = true;
+        left.forEach(function (held, key) {
+            if (!right.has(key) || !deeplyEqual(held, right.get(key), walked)) {
+                equalEntries = false;
+            }
+        });
+        if (!equalEntries) {
+            return false;
+        }
+    }
+    if (typeof Set === 'function' && left instanceof Set) {
+        if (left.size !== right.size) {
+            return false;
+        }
+        var equalMembers = true;
+        left.forEach(function (held) {
+            if (!right.has(held)) {
+                equalMembers = false;
+            }
+        });
+        if (!equalMembers) {
+            return false;
+        }
+    }
+    var keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length) {
+        return false;
+    }
+    for (var index = 0; index < keys.length; index += 1) {
+        if (!Object.prototype.hasOwnProperty.call(right, keys[index])) {
+            return false;
+        }
+        if (!deeplyEqual(left[keys[index]], right[keys[index]], walked)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// "Returns true if there is deep strict equality between val1 and val2": the comparison
+// `assert.deepStrictEqual` makes, over the values the run already holds.
+function isDeepStrictEqual(left, right) {
+    return deeplyEqual(left, right, []);
+}
+
 module.exports = {
     format: format,
+    formatWithOptions: formatWithOptions,
     inspect: inspect,
     promisify: promisify,
     callbackify: callbackify,
     inherits: inherits,
+    debuglog: debuglog,
+    // "An alias for util.debuglog": one logger under both names node publishes it as.
+    debug: debuglog,
+    isDeepStrictEqual: isDeepStrictEqual,
+    stripVTControlCharacters: stripVTControlCharacters,
+    toUSVString: toUSVString,
     deprecate: function (fn) { return fn; },
     types: {
         isPromise: function (value) {

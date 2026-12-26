@@ -57,18 +57,26 @@ pub const NETWORK_SYSTEM_CONTROL_PREFIX: &str = "net.";
 pub const SYSTEM_CONTROL_NAMESPACE_PREFIXES: &[&str] =
     &[IPC_SYSTEM_CONTROL_PREFIX, NETWORK_SYSTEM_CONTROL_PREFIX];
 
+/// The remediation sentence Amazon ECS closes the refusal with, after a closing quote on the
+/// namespace list: the caller is told WHICH value to put right and what to do with it.
+///
+/// RECORDED behaviour: the whole tail is fixed text.
+const SYSTEM_CONTROL_NAMESPACE_REMEDIATION: &str = "'. Change the value and try again.";
+
 /// `ClientException$message` for a `systemControls` entry naming a kernel parameter outside
 /// the namespaces a container holds.
 ///
 /// RECORDED behaviour: Amazon ECS states the member, the NAMESPACE the entry carried — the
 /// value the caller has to put right — and the whole set it is weighed against, the two
 /// published prefixes and then the IPC parameters
-/// ([`IPC_NAMESPACE_SYSTEM_CONTROLS`]).
+/// ([`IPC_NAMESPACE_SYSTEM_CONTROLS`]), and closes with the remediation sentence
+/// ([`SYSTEM_CONTROL_NAMESPACE_REMEDIATION`]). The namespace is the only part the request
+/// supplies; every other word of the sentence is fixed.
 pub fn system_control_namespace_message(namespace: &str) -> String {
     format!(
         "The 'systemControls' namespace {namespace} must start with ipc prefix \
          '{IPC_SYSTEM_CONTROL_PREFIX}' or network prefix '{NETWORK_SYSTEM_CONTROL_PREFIX}' \
-         or be one of: [{}]",
+         or be one of: [{}]{SYSTEM_CONTROL_NAMESPACE_REMEDIATION}",
         IPC_NAMESPACE_SYSTEM_CONTROLS.join(", ")
     )
 }
@@ -158,6 +166,36 @@ mod tests {
                     "case {namespace:?}: expected the namespace's own sentence, got {answer:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: the refusal is Amazon ECS's WHOLE sentence — the member, the namespace the
+    /// request carried, the two published prefixes, the IPC parameters in the order
+    /// `SystemControl$value` lists them, and the closing remediation clause. The namespace is
+    /// the only part the request supplies; the expectation here is written out by hand, so a
+    /// sentence that drifts from it (a clipped tail included) cannot pass.
+    #[test]
+    fn the_refusal_states_the_whole_sentence() {
+        // Namespaces outside the catalog: a virtual-memory parameter, a file-system one, a
+        // kernel one that is not among the IPC parameters, and a prefix in the wrong case.
+        for namespace in [
+            "vm.max_map_count",
+            "fs.file-max",
+            "kernel.threads-max",
+            "NET.ipv4.ip_forward",
+        ] {
+            let expected = format!(
+                "The 'systemControls' namespace {namespace} must start with ipc prefix \
+                 'fs.mqueue.' or network prefix 'net.' or be one of: [kernel.msgmax, \
+                 kernel.msgmnb, kernel.msgmni, kernel.sem, kernel.shmall, kernel.shmmax, \
+                 kernel.shmmni, kernel.shm_rmid_forced]'. Change the value and try again."
+            );
+            let answer = system_controls_violation(Some(&[control(namespace)]));
+            assert_eq!(
+                answer.as_deref(),
+                Some(expected.as_str()),
+                "case {namespace:?}: expected {expected:?}, got {answer:?}"
+            );
         }
     }
 

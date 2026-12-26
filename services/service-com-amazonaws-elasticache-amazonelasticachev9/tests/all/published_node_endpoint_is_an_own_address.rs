@@ -5,11 +5,15 @@
 //!
 //! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — "the information required for
 //! client programs to connect to a cache node" — so a node this emulator serves an engine for is
-//! published at an ADDRESS this emulator answers at for that node, carrying the port its cache's
-//! engine was configured to accept connections on, whatever the cache's placement and whichever wire
-//! its clients speak: no resolver a client of this emulator has answers a name this service
-//! composes, so a name is no address to dial. The value is the node's own and no two nodes of the
-//! account share one, and a client that takes `Address`:`Port` verbatim reaches that node's own
+//! published at a HOST this emulator answers at for that node, carrying the port its cache's engine
+//! was configured to accept connections on, whichever wire its clients speak. WHICH host follows
+//! WHO is handed the endpoint: a node AWS gives an endpoint of its OWN inside the account's VPC — a
+//! member of a replication group, a node of a Memcached cluster — carries the DNS NAME that VPC's
+//! own resolver answers for it, the one client that is handed it being one inside that VPC; a
+//! Valkey or Redis OSS cache CLUSTER is served at ONE socket whose pair every client of the cache
+//! is handed, and a node in no VPC of the account is named by no resolver a client of it has, so
+//! both carry an ADDRESS of this emulator's own. The value is the node's own and no two nodes of
+//! the account share one, and a client that takes `Address`:`Port` verbatim reaches that node's own
 //! engine.
 //!
 //! The rows span what the rule generalises over: whether the cluster is a MEMBER of a replication
@@ -24,7 +28,6 @@
 //! waited for by LOOKING AGAIN at its status.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
@@ -199,6 +202,63 @@ async fn available_cache(emulator: &Emulator, row: &Row) {
     }
 }
 
+/// Assert that `address` is the host `row`'s cache publishes for one of its nodes: the NAME the
+/// VPC the cache was placed in resolves for that node, where that node has an endpoint of its own
+/// there, and an ADDRESS of this emulator's own otherwise.
+fn assert_published_node_host(row: &Row, what: &str, address: &str) {
+    // A node AWS gives an endpoint of its own — a member of a replication group, a node of a
+    // Memcached cluster — is handed only to a client inside the cache's VPC, which resolves the
+    // name there; a Valkey or Redis OSS cluster is one socket whose pair every client of the
+    // cache is handed, so it publishes that pair.
+    let named = row.placed && (row.group || !row.resp_wire);
+    if named {
+        assert!(
+            address.parse::<::std::net::IpAddr>().is_err(),
+            "case {:?}: {what} has an endpoint of its own in a VPC of the account, so it must \
+             publish the DNS name that VPC resolves for it, got the address {address:?}",
+            row.case
+        );
+        assert!(
+            ::service_common::data_plane_addressing::names_the_loopback_interface(address),
+            "case {:?}: {what} must publish a name under the zone this emulator announces its \
+             own names in, got {address:?}",
+            row.case
+        );
+        return;
+    }
+    let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
+        panic!(
+            "case {:?}: {what} publishes the pair its own socket answers at, so it must be an \
+             address this emulator answers at, got the name {address:?}",
+            row.case
+        )
+    });
+    assert!(
+        parsed.is_loopback(),
+        "case {:?}: {what} must publish an address of the interface this emulator's listeners \
+         are bound on, got {address:?}",
+        row.case
+    );
+}
+
+/// The name the VPC of the group `replication_group_id` resolves for the node `cache_node_id` of
+/// its member cluster `cache_cluster_id`, composed by the service's own one reading of it.
+fn in_vpc_member_host(
+    emulator: &Emulator,
+    replication_group_id: &str,
+    cache_cluster_id: &str,
+    cache_node_id: &str,
+) -> Option<String> {
+    emulator.with_state(|store| {
+        let group = store.replication_groups.get(replication_group_id)?;
+        Some(state::vpc_cache_node_names::node_host(
+            group,
+            cache_cluster_id,
+            cache_node_id,
+        ))
+    })
+}
+
 /// Every node endpoint `DescribeCacheClusters(ShowCacheNodeInfo=true)` publishes for `cluster`, as
 /// `(node id, address, port)` — read exactly as a client reads it.
 async fn published_nodes(emulator: &Emulator, case: &str, cluster: &str) -> Vec<(String, String, String)> {
@@ -284,21 +344,10 @@ async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_a
         for cluster in row.clusters {
             for (node, address, port) in published_nodes(&emulator, row.case, cluster).await {
                 let what = format!("{cluster}'s node {node}");
-                // A node this emulator serves is published at the address its own plane
-                // answers at.
-                let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
-                    panic!(
-                        "case {:?}: {what} is served by this emulator, so it must publish an \
-                         address this emulator answers at, got the name {address:?}",
-                        row.case
-                    )
-                });
-                assert!(
-                    parsed.is_loopback(),
-                    "case {:?}: {what} must publish an address of the interface this \
-                     emulator's listeners are bound on, got {address:?}",
-                    row.case
-                );
+                // A node of a cache PLACED in a VPC of the account publishes the name that
+                // VPC's resolver answers for it; one of a cache in no VPC of the account
+                // publishes the address its own plane answers at.
+                assert_published_node_host(row, &what, &address);
                 let endpoint = format!("{address}:{port}");
                 let elsewhere = across.insert(endpoint.clone(), what.clone());
                 assert_eq!(
@@ -343,8 +392,8 @@ async fn a_served_nodes_published_endpoint_is_an_address_this_emulator_answers_a
 #[tokio::test]
 async fn a_member_added_after_the_create_publishes_an_own_address_too() {
     // The rule holds for a node this emulator minted later, not only for the ones a create made:
-    // a replica added to a placed group is served a plane of its own, so its node endpoint is the
-    // address that plane answers at — and the endpoints the group already published do not move.
+    // a replica added to a placed group is published at the name that group's own VPC resolves
+    // for it — and the endpoints the group already published do not move.
     let emulator = Emulator::new();
     subnet_group(&emulator).await;
     let case = "a replica added to a placed group";
@@ -412,16 +461,11 @@ async fn a_member_added_after_the_create_publishes_an_own_address_too() {
         .unwrap_or_else(|| panic!("case {case:?}: the scale must add a member, got {members:?}"));
 
     for (node, address, port) in published_nodes(&emulator, case, added).await {
-        let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
-            panic!(
-                "case {case:?}: the added member's node {node} is served by this emulator, so it \
-                 must publish an address this emulator answers at, got the name {address:?}"
-            )
-        });
-        assert!(
-            parsed.is_loopback(),
-            "case {case:?}: the added member's node {node} must publish an address of the \
-             interface this emulator's listeners are bound on, got {address:?}"
+        assert_eq!(
+            Some(address.as_str()),
+            in_vpc_member_host(&emulator, id, added, &node).as_deref(),
+            "case {case:?}: the added member's node {node} must publish the name its group's VPC \
+             resolves for it, got {address:?}"
         );
         let mut session = open_in_vpc(&emulator, case, &address, &port).await;
         let answered = command(case, &mut session, &["CLUSTER", "MYID"]).await;

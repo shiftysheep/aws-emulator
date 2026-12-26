@@ -45,12 +45,13 @@ const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 
-/// What this emulator answers a request it serves for an environment running no
-/// application: the status a proxy answers for a request it has no upstream for
-/// (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`) — an answer FOR
-/// that environment, as opposed to the 404 a host no environment of this store
-/// answers at is given.
-const NO_APPLICATION_STATUS: u16 = 502;
+/// What this emulator answers a request it serves for an environment whose launch
+/// named no application version: such an environment runs the SAMPLE APPLICATION
+/// (`CreateEnvironmentMessage$VersionLabel`: "Default: If not specified, Elastic
+/// Beanstalk attempts to deploy the sample application"), so that application
+/// answers — an answer FOR that environment, as opposed to the 404 a host no
+/// environment of this store answers at is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// And the status a host no environment of this store answers at is given (same
 /// module, `NOT_SERVED_STATUS`).
@@ -120,7 +121,7 @@ async fn assert_resolves_here(emulator: &Emulator, case: &str, member: &str, val
     assert_published_address(case, member, value);
     let (status, body) = emulator.dialled_published(case, member, value, "/").await;
     assert_eq!(
-        status, NO_APPLICATION_STATUS,
+        status, SAMPLE_APPLICATION_STATUS,
         "case {case:?}: dialling the published {member} {value:?} must be answered for \
          the environment that published it, got {status} and body {body:?}"
     );

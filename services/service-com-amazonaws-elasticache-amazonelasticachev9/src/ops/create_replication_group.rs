@@ -1569,6 +1569,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         (replication_group, restored)
         };
+        // Every member cluster's node holds a requester-managed network interface
+        // in a subnet of the group's cache subnet group — the same presence a
+        // standalone cluster's node has, placed by the same pass
+        // (`crate::state::ec2_cache_node_interfaces`). Placed BEFORE the sockets
+        // below, because a member is addressable before it is available: the
+        // address its interface holds there is one its plane records as its own,
+        // so a client inside the VPC that resolves a published name reaches that
+        // member.
+        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // The group's own data plane: one socket per MEMBER over the one keyspace
         // the group holds, so the primary and reader endpoints the group publishes
         // are addresses a client can reach and a replica answers what the primary
@@ -1582,11 +1591,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             restored,
         )
         .await;
-        // Every member cluster's node holds a requester-managed network interface
-        // in a subnet of the group's cache subnet group — the same presence a
-        // standalone cluster's node has, placed by the same pass
-        // (`crate::state::ec2_cache_node_interfaces`).
-        crate::state::ec2_cache_node_interfaces::settle_cache_node_interfaces(&*self.engine);
         // Read back once the sockets are open, so this answer publishes the
         // addresses the group really answers on rather than the ones its record
         // carried before its members were served.

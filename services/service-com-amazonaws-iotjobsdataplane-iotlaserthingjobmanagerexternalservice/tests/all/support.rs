@@ -174,10 +174,11 @@ impl Emulator {
     /// Register `thing` in the IoT control plane's thing registry — the write
     /// `iot:CreateThing` makes.
     ///
-    /// A command execution is started only on a device the account HOLDS, so a suite
-    /// whose rows expect a start to be SERVED puts the device in the registry first,
-    /// exactly as it seeds the command the execution runs. Registering twice is the
-    /// create's own idempotence and writes nothing new.
+    /// A start needs no such record (`targetArn` is judged for its FORM alone, pinned in
+    /// `command_execution_target_registry.rs`), so this is for a suite whose rows are about a
+    /// device the account HOLDS — the registered half of that rule, and every suite that
+    /// drives a device the control plane created. Registering twice is the create's own
+    /// idempotence and writes nothing new.
     pub(crate) fn register_thing(&self, thing: &str) {
         let registry = iot_registry(&*self.engine).expect("the IoT thing registry");
         let mut registry = registry.lock();
@@ -190,9 +191,9 @@ impl Emulator {
     /// `executionTimeoutSeconds` timer the start arms, and answer the minted id —
     /// the `jobId` the device's own operations name the execution by.
     ///
-    /// The device is REGISTERED first ([`Emulator::register_thing`]): this helper
-    /// asserts the start was served, and a start is served only for a device the
-    /// registry holds. A suite about that gate itself drives the wire directly.
+    /// The device is REGISTERED first ([`Emulator::register_thing`]), so the rows that use
+    /// this helper drive a device the control plane created; a start needs no such record,
+    /// which `command_execution_target_registry.rs` drives over the wire directly.
     pub(crate) async fn start_command_on(
         &self,
         thing: &str,

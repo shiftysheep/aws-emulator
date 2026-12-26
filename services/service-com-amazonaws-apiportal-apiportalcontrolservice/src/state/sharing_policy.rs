@@ -95,18 +95,10 @@ pub struct SharingPolicy {
 }
 
 impl SharingPolicy {
-    /// `tags`, or `None` when the policy carries none: `Tags` is `@length(min: 1, max:
-    /// 50)`, so an empty map is not a value the shape admits.
+    /// `tags` as a response reports them ([`super::reported_tags`]): the tag set this
+    /// policy carries, the empty map included.
     pub fn tags(&self) -> Option<HashMap<String, String>> {
-        if self.tags.is_empty() {
-            return None;
-        }
-        Some(
-            self.tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        super::reported_tags(&self.tags)
     }
 }
 

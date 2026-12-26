@@ -560,44 +560,27 @@ async fn the_credentials_in_the_environment_are_refused_without_their_session_to
     };
 
     // The invocation itself, signed with the key pair this emulator published for the run,
-    // through its own presigner — so what this drives is a request the emulator computes the
-    // same signature for.
+    // in the `Authorization` header — the presentation this API endpoint authenticates a
+    // request by (`service::query_signed_request`) — and computed by the workspace's own
+    // signer, so what this drives is a request the emulator computes the same signature for.
     let path = format!("{FUNCTIONS_URI}/{REFUSED_FUNCTION}/invocations");
-    let headers = [("content-type", "application/json")];
-    let target = emulator_server::request_authentication::PresignTarget {
-        endpoint: &format!("https://{LAMBDA_HOST}"),
-        method: "POST",
-        signing_name: "lambda",
-        region: REGION,
-        path: &path,
-        query: &[],
-        headers: &headers,
-    };
-    let url = emulator_server::request_authentication::presign_url(
-        &target,
+    let mut signing = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{LAMBDA_HOST}{path}"))
+        .header("content-type", "application/json")
+        .body(json!({ "mode": "without_token" }).to_string().into_bytes())
+        .expect("the test request is well formed");
+    service_common::in_process_sigv4::sign_in_process_request_as(
+        &mut signing,
+        "lambda",
+        REGION,
         &access_key_id,
         &secret_access_key,
-        std::time::SystemTime::now(),
-        300,
     )
+    .await
     .expect("the invocation must be signable");
-    let mut builder = http::Request::builder()
-        .method("POST")
-        .uri(url)
-        .header("host", LAMBDA_HOST);
-    for (name, value) in headers {
-        builder = builder.header(name, value);
-    }
-    if let Some((name, value)) =
-        emulator_server::request_authentication::presigned_payload_header("lambda", "POST")
-    {
-        builder = builder.header(name, value);
-    }
-    let request = builder
-        .body(bytes::Bytes::from(
-            json!({ "mode": "without_token" }).to_string(),
-        ))
-        .expect("the test request is well formed");
+    let (parts, payload) = signing.into_parts();
+    let request = http::Request::from_parts(parts, bytes::Bytes::from(payload));
     let (status, headers, payload) = answered(&authenticating, request).await;
     assert_eq!(
         status, 200,

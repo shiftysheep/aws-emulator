@@ -272,14 +272,6 @@ async fn an_arn_naming_no_resource_is_still_refused() {
             format!("Stream never-created under account {} not found.", account()),
         ),
         (
-            "a stream of another region",
-            stream_arn(elsewhere, "policy-absence-contrast"),
-            format!(
-                "Stream policy-absence-contrast under account {} not found.",
-                account()
-            ),
-        ),
-        (
             "a channel nothing created",
             channel_arn(REGION, "never-created"),
             format!("Channel never-created under account {} not found.", account()),
@@ -299,6 +291,19 @@ async fn an_arn_naming_no_resource_is_still_refused() {
         let (status, response) = get(&emulator, REGION, arn).await;
         assert_refused(case, status, &response, "ResourceNotFoundException", says);
     }
+
+    // An ARN of ANOTHER Region is not a lookup miss at all: the endpoint serves one Region, so
+    // the identifier and the endpoint disagree, which is the invalid-argument answer
+    // ([`crate::resource_policy_region_targeting`] walks that rule).
+    let foreign = stream_arn(elsewhere, "policy-absence-contrast");
+    let (status, response) = get(&emulator, REGION, &foreign).await;
+    assert_refused(
+        "a stream of another region",
+        status,
+        &response,
+        "InvalidArgumentException",
+        &format!("The region specified in the ARN '{foreign}' does not match the endpoint region"),
+    );
 
     // The stream that DOES exist, read through the very same handler, is served.
     assert_reads_as_empty(&emulator, "the stream this account holds", REGION, &held).await;

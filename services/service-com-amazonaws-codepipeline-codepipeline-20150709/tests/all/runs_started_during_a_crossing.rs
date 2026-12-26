@@ -1,28 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a start made while the run before it has not yet ENTERED a stage does to that run
-//! — end to end over the wire this service speaks (`awsJson1_1`, `POST /` with
+//! What a start made while another run is already in flight does to that run — end to end
+//! over the wire this service speaks (`awsJson1_1`, `POST /` with
 //! `X-Amz-Target: CodePipeline_20150709.<Operation>`).
 //!
 //! The rule under test: **a run is waiting at a stage boundary for as long as it has not
-//! entered the stage beyond it**, whatever keeps it there — another run's turn, a disabled
-//! crossing, or only the span the crossing itself takes. `PipelineExecution$status`
-//! documents `Superseded` as "while this pipeline execution was waiting for the next stage
-//! to be completed, a newer pipeline execution advanced and continued through the pipeline
-//! instead", and a stage runs ONE run at a time, so a run that is not inside a stage holds
-//! it against nobody: a start made before it crosses takes the stage from it and the run it
-//! caught there is superseded. A run that has CROSSED into its stage keeps it, and the run
-//! started behind that one waits at the next boundary instead.
+//! ENTERED the stage beyond it, and the stage a run is ADMITTED into is entered at the
+//! instant the pipeline admits it**. `PipelineExecution$status` documents `Superseded` as
+//! "while this pipeline execution was waiting for the next stage to be completed, a newer
+//! pipeline execution advanced and continued through the pipeline instead", and a stage runs
+//! ONE run at a time — so a start that follows another run waits BEHIND it, that run keeps
+//! the stage its own start put it in and runs it, and only where the runs catch up with one
+//! another outside a stage does the newest of them take the turn and leave every older one
+//! there `Superseded`. The run the pipeline's creation started therefore records the source
+//! stage it really ran even though a start made in the very next call goes on through the
+//! pipeline instead of it, and no run it overtook ever enters the stage they were held out
+//! of.
 //!
-//! The rows span what the rule generalises over: whether the start catches the run before
-//! it at a boundary or inside the stage, and what closes the boundary they meet at (a
-//! disabled inbound transition, against nothing at all). Which run gets the turn at the
-//! custom action's stage follows from that, and the run that gets it is the one whose job a
-//! worker is handed: its `PutJobSuccessResult` carries that run to the terminal `Succeeded`,
-//! where a stop is refused HTTP 400 `PipelineExecutionNotStoppableException` and changes
-//! nothing. The pipeline, the custom action type and the waits are
-//! `tests/all/worker_driven_runs_and_stops.rs`'s, whose rows always let the run before a
-//! start finish its source stage first.
+//! That is the shape a client produces with `DisableStageTransition`: it creates a pipeline,
+//! starts a run of it, lets every run in flight finish the stage before the held boundary,
+//! and then re-enables the transition to admit the run that kept the turn — whose custom
+//! action's job a worker drives, with `PutJobSuccessResult`, to the terminal `Succeeded`,
+//! where a stop is refused HTTP 400 `PipelineExecutionNotStoppableException` with the
+//! `pipelineExecutionId` and the `pipelineName` the request gave, and the run keeps that
+//! status.
+//!
+//! The rows span what the rule generalises over: how soon the start follows the run before it
+//! (in the next call, or once that run has its source stage behind it) and how many runs are
+//! started behind it. The pipeline, the custom action type and the waits are
+//! `tests/all/worker_driven_runs_and_stops.rs`'s.
 
 use serde_json::json;
 
@@ -33,124 +39,104 @@ use crate::worker_driven_runs_and_stops::{
     wait_until_the_build_action_is_in_progress, BUILD_STAGE,
 };
 
-/// Where the start made next catches the run the pipeline's creation started.
+/// When the start that follows the pipeline's creation run is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Caught {
-    /// At a boundary: the earlier run has entered no stage at all, so the start takes the
-    /// pipeline's first stage from it and it is superseded having run nothing.
-    AtABoundary,
-    /// Inside the custom action's stage, which it has crossed into and holds until a
-    /// worker answers its job — so it keeps that stage and the start waits behind it.
-    InsideTheStage,
+enum StartedAt {
+    /// In the next call, while the run the creation started is inside the stage that start
+    /// admitted it into and has run nothing yet.
+    Once,
+    /// Once the run before it has its source stage behind it and is waiting at the held
+    /// boundary.
+    AfterTheSourceStage,
 }
 
-/// RULE: a start made while the run before it is still at a boundary it has not crossed
-/// takes that stage from it — the earlier run reaching `Superseded` having run nothing —
-/// while a start made after that run has CROSSED into its stage waits behind it and the
-/// earlier run keeps the turn. The run that gets the turn is the one the worker drives to
-/// `Succeeded`, and a stop addressed at it afterwards is refused with AWS's statement and
-/// leaves its status alone.
+/// RULE: a start made behind a run already in flight waits for it — that run keeps the stage
+/// it was admitted into and runs it — and of the runs that then catch up at the boundary held
+/// closed, the newest takes the turn while every older one there is superseded, each having
+/// recorded the stages it ran. Releasing the hold admits the run that kept the turn, whose
+/// job a worker drives to `Succeeded`, and a stop addressed at it afterwards is refused with
+/// AWS's statement and changes nothing.
 #[tokio::test]
-async fn a_start_takes_the_stage_of_a_run_that_has_not_crossed_into_it() {
-    // (case, where the start catches the earlier run, whether the custom action's stage is
-    //  held closed while the runs catch up, the status the run that did not get the turn
-    //  holds)
-    let rows: Vec<(&str, Caught, bool, &str)> = vec![
+async fn a_start_waits_behind_a_run_and_overtakes_it_at_the_boundary_it_has_not_crossed() {
+    // (case, when each start is made, how many starts are made behind the creation's run)
+    let rows: Vec<(&str, StartedAt, usize)> = vec![
         (
-            "the start catches it at the boundary, the build stage held closed",
-            Caught::AtABoundary,
-            true,
-            "Superseded",
+            "one start made in the call after the pipeline's creation",
+            StartedAt::Once,
+            1,
         ),
         (
-            "the start catches it at the boundary, nothing closing it",
-            Caught::AtABoundary,
-            false,
-            "Superseded",
+            "one start made once the run before it has run its source stage",
+            StartedAt::AfterTheSourceStage,
+            1,
         ),
         (
-            "the start arrives once it is inside the custom action's stage",
-            Caught::InsideTheStage,
-            false,
-            "InProgress",
+            "two starts made in the calls after the pipeline's creation",
+            StartedAt::Once,
+            2,
         ),
     ];
 
-    for (row, (case, caught, hold, other_status)) in rows.into_iter().enumerate() {
+    for (row, (case, started_at, starts)) in rows.into_iter().enumerate() {
         let emulator = Emulator::new();
-        let pipeline = format!("crossing-{row}");
-        let provider = format!("CrossingBuilder{row}");
+        let pipeline = format!("behind-{row}");
+        let provider = format!("BehindBuilder{row}");
         create_pipeline(&emulator, &pipeline, &provider).await;
-        if hold {
-            // Held before any run can reach it, so what this row asserts never depends on
-            // how fast the host runs.
-            transition(&emulator, &pipeline, false).await;
-        }
+        // Held before any run can reach it, so the turn at that boundary is decided by the
+        // rule rather than by how fast the host runs.
+        transition(&emulator, &pipeline, false).await;
 
-        let created = creation_run(&emulator, &pipeline).await;
-        if caught == Caught::InsideTheStage {
-            // The run the creation started is let INTO the custom action's stage first,
-            // where it waits for a worker: the start below then arrives behind a run that
-            // holds a stage rather than one at a boundary. Both waits are for the
-            // CONDITION with a generous deadline, as every wait in this suite is.
-            wait_until_every_run_has_run_its_source_stage(
-                &emulator,
-                &pipeline,
-                std::slice::from_ref(&created),
-                case,
-            )
-            .await;
-            wait_until_the_build_action_is_in_progress(&emulator, &pipeline, &created, case).await;
-        }
-        let started = start(&emulator, &pipeline).await;
-
-        // Which run gets the turn at the custom action's stage follows from where the
-        // start caught the other one.
-        let (driver, overtaken) = match caught {
-            Caught::AtABoundary => (started.clone(), created.clone()),
-            Caught::InsideTheStage => (created.clone(), started.clone()),
-        };
-        wait_for_status(&emulator, &pipeline, &overtaken, other_status, case).await;
-
-        // What the run that did not get the turn RAN: one caught at the pipeline's first
-        // boundary never entered a stage at all \u2014 it is terminal, so it never will \u2014 while
-        // one that waits at a boundary further in has its own source stage behind it.
-        match caught {
-            Caught::AtABoundary => assert!(
-                !stage_succeeded(&emulator, &pipeline, &overtaken, "Source").await,
-                "case {case:?}: the superseded run never entered a stage, got {:?}",
-                action_statuses(&emulator, &pipeline, &overtaken, "Source").await
-            ),
-            Caught::InsideTheStage => {
-                wait_until_every_run_has_run_its_source_stage(
-                    &emulator,
-                    &pipeline,
-                    std::slice::from_ref(&overtaken),
-                    case,
-                )
-                .await;
+        let mut runs = vec![creation_run(&emulator, &pipeline).await];
+        for _ in 0..starts {
+            if started_at == StartedAt::AfterTheSourceStage {
+                wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &runs, case)
+                    .await;
             }
+            runs.push(start(&emulator, &pipeline).await);
         }
-        // And the run that DID get the turn ran the source stage it fed the custom action
-        // from, whichever of the two it is.
-        wait_until_every_run_has_run_its_source_stage(
-            &emulator,
-            &pipeline,
-            std::slice::from_ref(&driver),
-            case,
-        )
-        .await;
 
-        // Releasing a held boundary lets the run that kept the turn in, so the job a worker
-        // is handed belongs to it either way.
-        if hold {
-            transition(&emulator, &pipeline, true).await;
+        // The run the creation started and the NEWEST run behind it are the ones the
+        // pipeline admits, and each of them runs the stage it was admitted into: a start made
+        // in the very next call waits behind the run already inside that stage instead of
+        // taking it from it.
+        let driver = runs
+            .last()
+            .unwrap_or_else(|| panic!("case {case:?}: the pipeline has runs"))
+            .clone();
+        let admitted = [runs[0].clone(), driver.clone()];
+        wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &admitted, case).await;
+
+        // A start the pipeline never admitted — one a newer start caught at the entry
+        // boundary — gives up its turn there, and so does the run that was overtaken at the
+        // held boundary: every run but the newest is superseded, and none of them entered the
+        // stage they were held out of. Waiting for that HERE, before the hold is released, is
+        // what keeps the turn from being decided by how fast the host runs.
+        for overtaken in runs.iter().filter(|run| **run != driver) {
+            wait_for_status(&emulator, &pipeline, overtaken, "Superseded", case).await;
+            let reported = action_statuses(&emulator, &pipeline, overtaken, BUILD_STAGE).await;
+            assert!(
+                reported.is_empty(),
+                "case {case:?}: the run {overtaken} never entered the stage it was held out \
+                 of, got {reported:?}"
+            );
         }
+        // And the run the creation started, which the start behind it did not displace, keeps
+        // the stage it ran.
+        assert!(
+            stage_succeeded(&emulator, &pipeline, &runs[0], "Source").await,
+            "case {case:?}: the overtaken run keeps the stage it ran, got {:?}",
+            action_statuses(&emulator, &pipeline, &runs[0], "Source").await
+        );
+
+        // Releasing the boundary admits the run that kept the turn, so it is that run that
+        // enters the custom action's stage and that run's job a worker is handed.
+        transition(&emulator, &pipeline, true).await;
+        wait_until_the_build_action_is_in_progress(&emulator, &pipeline, &driver, case).await;
         let job = poll_for_job(&emulator, &provider, case).await;
         assert_eq!(
             job["data"]["pipelineContext"]["pipelineExecutionId"],
             json!(driver),
-            "case {case:?}: the job belongs to the run that got the turn, got {job}"
+            "case {case:?}: the job belongs to the run that kept the turn, got {job}"
         );
         let job_id = job["id"]
             .as_str()

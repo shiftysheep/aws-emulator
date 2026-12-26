@@ -9,12 +9,12 @@
 //! servers that instance's guest runs — known for a guest whose own program this emulator
 //! performed in full, including the guest given no program at all, which runs nothing. A guest
 //! whose program asked for something this emulator performs nothing of may have been asking it
-//! to SERVE, so what that machine listens on is not known: the port its registration names and
-//! the port its group's `HealthCheckPort` names are both the caller's own word about the same
-//! workload, and a reading that holds no port of it contradicts neither. A guest whose ports
-//! ARE known is checked against exactly them, so a check pointed at one nothing listens on
-//! fails and the registration settles on `unhealthy` with the reason a check nothing answered
-//! is reported under, never passing through `healthy`.**
+//! to SERVE, so what that machine listens on is not known and neither the port its registration
+//! names nor the port its group's `HealthCheckPort` names is contradicted. A guest whose ports
+//! ARE known is checked against exactly them, whichever port the check connects to — the port
+//! the registration names it at as much as a health-check port of the group's own — so a check
+//! pointed at one nothing listens on fails and the registration settles on `unhealthy` with the
+//! reason a check nothing answered is reported under, never passing through `healthy`.**
 //!
 //! `HealthCheckPort` is "the port the load balancer uses when performing health checks on
 //! targets" and `TargetDescription$Port` "the port on which the target is listening"
@@ -178,7 +178,7 @@ const ROWS: [Row; 8] = [
         name: "hcport-traffic",
         user_data: None,
         health_check_port: None,
-        reaches: HEALTHY,
+        reaches: UNHEALTHY,
     },
     Row {
         case: "an instance whose guest serves the health-check port its package listens on",

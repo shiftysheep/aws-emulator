@@ -13,20 +13,26 @@
 //!    addresses and persists them, so `GetAsset` reports exactly the terms associated, in
 //!    the order they were first associated; the call is a UNION, so a term already carried
 //!    is not carried twice and a repeat of a call changes nothing.
-//! 2. A term that is not a governed term is refused and NOTHING is associated: a term that
-//!    is not `ENABLED` and a term whose glossary carries no `ASSET_GOVERNED_TERMS` usage
-//!    restriction are bad input, an id no term of the domain is stored under — and an asset
-//!    or domain this store does not serve — are a miss or a denial.
+//! 2. A term that is not a governed term is refused and NOTHING is associated: a term whose
+//!    glossary carries no `ASSET_GOVERNED_TERMS` usage restriction is outside the vocabulary
+//!    these calls govern, so it is DENIED (`AccessDeniedException`, 403) with the
+//!    designation-policy refusal rather than reported as bad input; a term that is not
+//!    `ENABLED` is bad input; an id no term of the domain is stored under — and an asset or
+//!    domain this store does not serve — are a miss or a domain-scope denial.
 //! 3. The terms an asset carries reach its CATALOG RECORD: `GetListing` reports each of
 //!    them with the name and short description the domain's stored term holds.
 //! 4. An asset carries at most the number of governed terms every report of the member can
 //!    carry (`crate::state::MAX_GOVERNED_TERMS_PER_ASSET`, the modelled 0..20); the request
 //!    that would cross it is refused as bad input.
+//! 5. `DisassociateGovernedTerms` takes the terms a request names back off the asset and
+//!    persists what is left, so `GetAsset` reports exactly the terms still carried, in the
+//!    order they were first associated; the call is a SET DIFFERENCE, so naming a term the
+//!    asset does not carry takes nothing away and repeating a call changes nothing.
 
 use crate::harness::Emulator;
 use serde_json::{json, Value};
 use service_com_amazonaws_datazone_datazone::state::{
-    governed_term_not_enabled_message, governed_term_not_restricted_message,
+    designation_policy_denied_message, governed_term_not_enabled_message,
     GLOSSARY_TERM_STATUS_DISABLED, GLOSSARY_TERM_STATUS_ENABLED,
     GLOSSARY_USAGE_RESTRICTION_ASSET_GOVERNED_TERMS, MAX_GOVERNED_TERMS_PER_ASSET,
 };
@@ -121,6 +127,24 @@ async fn associate(
     dz.call(
         "PATCH",
         &format!("/v2/domains/{domain}/entities/{entity_type}/{entity}/associate-governed-terms"),
+        Some(json!({ "governedGlossaryTerms": terms })),
+    )
+    .await
+}
+
+/// Send one `DisassociateGovernedTerms` for `entity`, naming `terms`.
+async fn disassociate(
+    dz: &Emulator,
+    domain: &str,
+    entity_type: &str,
+    entity: &str,
+    terms: &[String],
+) -> crate::harness::Answer {
+    dz.call(
+        "PATCH",
+        &format!(
+            "/v2/domains/{domain}/entities/{entity_type}/{entity}/disassociate-governed-terms"
+        ),
         Some(json!({ "governedGlossaryTerms": terms })),
     )
     .await
@@ -415,11 +439,11 @@ async fn a_term_that_is_not_a_governed_term_is_refused_and_nothing_is_associated
             entity: None,
             entity_type: GOVERNED_ENTITY_TYPE,
             terms: vec![fixture.unrestricted_term.clone()],
-            expect_status: 400,
-            expect_error: "ValidationException",
-            expect_message: Some(governed_term_not_restricted_message(
-                &fixture.unrestricted_term,
-            )),
+            // Outside the vocabulary these calls govern, which is what the caller's
+            // designation policy grants: a DENIAL, not bad input.
+            expect_status: 403,
+            expect_error: "AccessDeniedException",
+            expect_message: Some(designation_policy_denied_message("AssociateGovernedTerms")),
         },
         RefusalCase {
             label: "one associable term beside one that is not",
@@ -430,11 +454,9 @@ async fn a_term_that_is_not_a_governed_term_is_refused_and_nothing_is_associated
                 fixture.restricted_terms[1].clone(),
                 fixture.unrestricted_term.clone(),
             ],
-            expect_status: 400,
-            expect_error: "ValidationException",
-            expect_message: Some(governed_term_not_restricted_message(
-                &fixture.unrestricted_term,
-            )),
+            expect_status: 403,
+            expect_error: "AccessDeniedException",
+            expect_message: Some(designation_policy_denied_message("AssociateGovernedTerms")),
         },
         RefusalCase {
             label: "an id no term of the domain is stored under",
@@ -682,3 +704,379 @@ async fn an_asset_carries_at_most_the_number_of_governed_terms_a_report_can_hold
         repeat.status, repeat.body
     );
 }
+
+/// One governed-term call naming a term OUTSIDE the restricted vocabulary these calls
+/// govern: which of the two operations it drives and what it names.
+struct DeniedCase {
+    label: &'static str,
+    /// The operation the call invokes, which is also the one substitution the denial's
+    /// message takes.
+    operation: &'static str,
+    /// The asset the request addresses, or `None` for this case's own asset.
+    entity: Option<&'static str>,
+    /// The term ids the request names.
+    terms: Vec<String>,
+}
+
+#[tokio::test]
+async fn a_term_outside_the_restricted_vocabulary_is_denied_rather_than_refused_as_bad_input() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("governed-designation-domain").await;
+    let project = dz.project(&domain, "governed designation owner").await;
+    let restricted = glossary(&dz, &domain, &project, "restricted glossary", true).await;
+    // Two glossaries that are NOT restricted, owned by two different projects, so the rule is
+    // asserted on more than one unrestricted glossary rather than on one fixture glossary.
+    let plain = glossary(&dz, &domain, &project, "plain glossary", false).await;
+    let other_project = dz.project(&domain, "second glossary owner").await;
+    let other_plain = glossary(
+        &dz,
+        &domain,
+        &other_project,
+        "second plain glossary",
+        false,
+    )
+    .await;
+
+    let governed_term = term(
+        &dz,
+        &domain,
+        &restricted,
+        "governed term",
+        None,
+        GLOSSARY_TERM_STATUS_ENABLED,
+    )
+    .await;
+    let plain_term = term(
+        &dz,
+        &domain,
+        &plain,
+        "ordinary term",
+        None,
+        GLOSSARY_TERM_STATUS_ENABLED,
+    )
+    .await;
+    let disabled_plain_term = term(
+        &dz,
+        &domain,
+        &plain,
+        "retired ordinary term",
+        None,
+        GLOSSARY_TERM_STATUS_DISABLED,
+    )
+    .await;
+    let unrestricted_list_term = term(
+        &dz,
+        &domain,
+        &other_plain,
+        "term of the second plain glossary",
+        None,
+        GLOSSARY_TERM_STATUS_ENABLED,
+    )
+    .await;
+
+    // The cases span what a request can name beside a term outside the vocabulary: one such
+    // term alone, one beside a governed term, several of them, a term of each unrestricted
+    // glossary, a term that is additionally not ENABLED — so the denial does not depend on the
+    // term's own state — and both operations the rule covers.
+    let cases = vec![
+        DeniedCase {
+            label: "one term of a glossary carrying no usage restriction",
+            operation: "AssociateGovernedTerms",
+            entity: None,
+            terms: vec![plain_term.clone()],
+        },
+        DeniedCase {
+            label: "a governed term named before one that is not",
+            operation: "AssociateGovernedTerms",
+            entity: None,
+            terms: vec![governed_term.clone(), plain_term.clone()],
+        },
+        DeniedCase {
+            label: "a term that is not governed named before one that is",
+            operation: "AssociateGovernedTerms",
+            entity: None,
+            terms: vec![plain_term.clone(), governed_term.clone()],
+        },
+        DeniedCase {
+            label: "a term of the second unrestricted glossary",
+            operation: "AssociateGovernedTerms",
+            entity: None,
+            terms: vec![unrestricted_list_term.clone()],
+        },
+        DeniedCase {
+            label: "a term that is outside the vocabulary and not ENABLED either",
+            operation: "AssociateGovernedTerms",
+            entity: None,
+            terms: vec![disabled_plain_term.clone()],
+        },
+        DeniedCase {
+            label: "three terms, none of them governed",
+            operation: "AssociateGovernedTerms",
+            entity: None,
+            terms: vec![
+                plain_term.clone(),
+                disabled_plain_term.clone(),
+                unrestricted_list_term.clone(),
+            ],
+        },
+        DeniedCase {
+            label: "taking a term outside the vocabulary back off the asset",
+            operation: "DisassociateGovernedTerms",
+            entity: None,
+            terms: vec![plain_term.clone()],
+        },
+        DeniedCase {
+            label: "taking a governed term and one outside the vocabulary off together",
+            operation: "DisassociateGovernedTerms",
+            entity: None,
+            terms: vec![governed_term.clone(), unrestricted_list_term.clone()],
+        },
+    ];
+
+    for case in &cases {
+        // A fresh asset per row, carrying the one governed term, so a row that is denied is
+        // asserted to leave the asset's terms exactly as they were.
+        let asset_id = asset(&dz, &domain, &project, case.label).await;
+        let held = vec![governed_term.clone()];
+        let accepted = associate(&dz, &domain, GOVERNED_ENTITY_TYPE, &asset_id, &held).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {:?}: the row's own association of a governed term: expected 200, got {} {:?}",
+            case.label, accepted.status, accepted.body
+        );
+
+        let answer = if case.operation == "AssociateGovernedTerms" {
+            associate(
+                &dz,
+                &domain,
+                GOVERNED_ENTITY_TYPE,
+                case.entity.unwrap_or(&asset_id),
+                &case.terms,
+            )
+            .await
+        } else {
+            disassociate(
+                &dz,
+                &domain,
+                GOVERNED_ENTITY_TYPE,
+                case.entity.unwrap_or(&asset_id),
+                &case.terms,
+            )
+            .await
+        };
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (403, "AccessDeniedException"),
+            "case {:?} ({}): expected 403 AccessDeniedException, got {} {:?}",
+            case.label,
+            case.operation,
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.s("message"),
+            designation_policy_denied_message(case.operation),
+            "case {:?} ({}): unexpected message, got {:?}",
+            case.label,
+            case.operation,
+            answer.body
+        );
+        let read = get_asset(&dz, &domain, &asset_id).await;
+        assert_eq!(
+            reported_terms(&read.body),
+            held,
+            "case {:?} ({}): a denied call changes nothing, got {:?}",
+            case.label,
+            case.operation,
+            read.body.get("governedGlossaryTerms")
+        );
+    }
+
+    // The very same calls, naming a term that IS inside the vocabulary, are served: the
+    // denials above are about which vocabulary the call names, not about the caller, the
+    // asset or the operation.
+    let asset_id = asset(&dz, &domain, &project, "served asset").await;
+    let served = associate(
+        &dz,
+        &domain,
+        GOVERNED_ENTITY_TYPE,
+        &asset_id,
+        std::slice::from_ref(&governed_term),
+    )
+    .await;
+    assert_eq!(
+        served.status, 200,
+        "a governed term: expected 200, got {} {:?}",
+        served.status, served.body
+    );
+    let read = get_asset(&dz, &domain, &asset_id).await;
+    assert_eq!(
+        reported_terms(&read.body),
+        vec![governed_term.clone()],
+        "a governed term: expected it reported back, got {:?}",
+        read.body.get("governedGlossaryTerms")
+    );
+    let taken_back = disassociate(
+        &dz,
+        &domain,
+        GOVERNED_ENTITY_TYPE,
+        &asset_id,
+        std::slice::from_ref(&governed_term),
+    )
+    .await;
+    assert_eq!(
+        taken_back.status, 200,
+        "a governed term: expected 200 for the disassociation, got {} {:?}",
+        taken_back.status, taken_back.body
+    );
+    let emptied = get_asset(&dz, &domain, &asset_id).await;
+    assert!(
+        emptied.body.get("governedGlossaryTerms").is_none(),
+        "a governed term: expected it taken back off, got {:?}",
+        emptied.body.get("governedGlossaryTerms")
+    );
+}
+
+/// One disassociation case: the terms taken off an asset that carries every term the fixture
+/// associated, and the terms it must then report.
+struct DisassociateCase {
+    label: &'static str,
+    /// Each call's `governedGlossaryTerms`, as INDEXES into the restricted terms the fixture
+    /// created, so a row says what it removes rather than carrying minted ids.
+    calls: Vec<Vec<usize>>,
+    /// The indexes the asset must then report, in order.
+    expect: Vec<usize>,
+}
+
+/// The cases span what the rule generalises over: how many terms one call names, how many
+/// calls are made, whether a call names a term the asset carries, one it does not, or both,
+/// and whether the removal empties the asset.
+fn disassociate_cases() -> Vec<DisassociateCase> {
+    vec![
+        DisassociateCase {
+            label: "one term of several",
+            calls: vec![vec![1]],
+            expect: vec![0, 2, 3, 4],
+        },
+        DisassociateCase {
+            label: "two terms in one call",
+            calls: vec![vec![0, 4]],
+            expect: vec![1, 2, 3],
+        },
+        DisassociateCase {
+            label: "two calls, each naming one term",
+            calls: vec![vec![3], vec![0]],
+            expect: vec![1, 2, 4],
+        },
+        DisassociateCase {
+            label: "the same call repeated",
+            calls: vec![vec![2], vec![2]],
+            expect: vec![0, 1, 3, 4],
+        },
+        DisassociateCase {
+            label: "a term the asset does not carry, beside one it does",
+            calls: vec![vec![5, 1]],
+            expect: vec![0, 2, 3, 4],
+        },
+        DisassociateCase {
+            label: "a term the asset does not carry on its own",
+            calls: vec![vec![6]],
+            expect: vec![0, 1, 2, 3, 4],
+        },
+        DisassociateCase {
+            label: "every term the asset carries",
+            calls: vec![vec![0, 1, 2, 3, 4]],
+            expect: vec![],
+        },
+    ]
+}
+
+#[tokio::test]
+async fn disassociated_governed_terms_are_removed_and_reported_by_get_asset() {
+    let dz = Emulator::new();
+    let fixture = Fixture::build(&dz, "governed-disassociate-domain").await;
+
+    for case in disassociate_cases() {
+        let asset_id = asset(&dz, &fixture.domain, &fixture.project, case.label).await;
+        let carried = fixture.ids(&[0, 1, 2, 3, 4]);
+        let associated = associate(
+            &dz,
+            &fixture.domain,
+            GOVERNED_ENTITY_TYPE,
+            &asset_id,
+            &carried,
+        )
+        .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {:?}: associating the terms to take off: expected 200, got {} {:?}",
+            case.label, associated.status, associated.body
+        );
+
+        for (round, call) in case.calls.iter().enumerate() {
+            let answer = disassociate(
+                &dz,
+                &fixture.domain,
+                GOVERNED_ENTITY_TYPE,
+                &asset_id,
+                &fixture.ids(call),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {:?}: call {round}: expected 200, got {} {:?}",
+                case.label, answer.status, answer.body
+            );
+        }
+
+        let read = get_asset(&dz, &fixture.domain, &asset_id).await;
+        assert_eq!(
+            reported_terms(&read.body),
+            fixture.ids(&case.expect),
+            "case {:?}: expected the terms still carried, in association order, got {:?}",
+            case.label,
+            read.body.get("governedGlossaryTerms")
+        );
+    }
+
+    // An id no term of the domain is stored under is a MISS, and a refused disassociation
+    // leaves the asset carrying exactly what it carried.
+    let asset_id = asset(&dz, &fixture.domain, &fixture.project, "miss asset").await;
+    let held = fixture.ids(&[0, 1]);
+    let associated = associate(
+        &dz,
+        &fixture.domain,
+        GOVERNED_ENTITY_TYPE,
+        &asset_id,
+        &held,
+    )
+    .await;
+    assert_eq!(
+        associated.status, 200,
+        "the miss case's own association: expected 200, got {} {:?}",
+        associated.status, associated.body
+    );
+    let missed = disassociate(
+        &dz,
+        &fixture.domain,
+        GOVERNED_ENTITY_TYPE,
+        &asset_id,
+        &["absent-governed-term-00000002".to_string()],
+    )
+    .await;
+    assert_eq!(
+        (missed.status, missed.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "an id no term is stored under: expected 404 ResourceNotFoundException, got {} {:?}",
+        missed.status,
+        missed.body
+    );
+    let read = get_asset(&dz, &fixture.domain, &asset_id).await;
+    assert_eq!(
+        reported_terms(&read.body),
+        held,
+        "a refused disassociation changes nothing, got {:?}",
+        read.body.get("governedGlossaryTerms")
+    );
+}
+

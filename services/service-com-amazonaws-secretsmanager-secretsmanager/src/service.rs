@@ -180,11 +180,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     region_admission: region_admission::RegionAdmission<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // EVERY modelled operation, one per file in `src/ops/`, each constructed from this
         // same shared engine and served behind the management-event recorder inside
         // [`StatedPerOperation`] (see [`management_events::audited_table`]). Both rules are

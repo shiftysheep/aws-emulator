@@ -26,7 +26,7 @@
 //! are the ones the other router input suites own, so the router input suites cannot drift
 //! apart.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
@@ -45,12 +45,6 @@ use crate::router_outputs::{
 /// every other fixture lands in ([`REGION`]), so a `RegionNames` filter has something to
 /// separate.
 const OTHER_REGION: &str = "eu-west-1";
-
-/// Long enough for a transition the clock owes to be due: twice `mc::TRANSITION_SPAN`, so a
-/// settled state is never read early.
-fn past_transition_span() -> Duration {
-    mc::TRANSITION_SPAN * 2
-}
 
 /// Send one ListRouterInputs request: `POST /v1/routerInputs`, with `MaxResults` and
 /// `NextToken` bound to the query string and `Filters` carried in the body
@@ -965,7 +959,10 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         "nothing has scheduled a window for an input that was never started, got {body}"
     );
 
-    tokio::time::sleep(past_transition_span()).await;
+    // Every change the store owes is made due by rewriting the instant it falls due at rather
+    // than by waiting it out (see `crate::router_input_restart::make_owed_transitions_due`), so
+    // the listed state is decided by the store and not by how fast the host runs.
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let body = page(&emulator, "past the transition span", "", None).await;
     assert_eq!(
         listed(&body)
@@ -985,7 +982,7 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         (202, None),
         "StartRouterInput accepts the start, got {status} {code:?}: {started}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let body = page(&emulator, "a started input", "", None).await;
     let summary = listed(&body)
         .into_iter()
@@ -1014,10 +1011,10 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         .await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
+        (202, None),
         "DeleteRouterInput accepts the delete, got {status} {code:?}: {deleting}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let body = page(&emulator, "a completed delete", "", None).await;
     assert_eq!(
         listed(&body),

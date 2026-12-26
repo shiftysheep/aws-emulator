@@ -6,7 +6,8 @@
 //! definition is scoped to between the treatments of one flag of the definition's
 //! configuration profile, so that profile has to be deployed INTO that environment before a
 //! run is admitted: a start over a definition whose configuration profile has no deployment
-//! in its environment is refused with the modelled `ConflictException` (HTTP 409) and writes
+//! in its environment is refused with the modelled `BadRequestException` (HTTP 400 — nothing
+//! in flight has to settle, so there is nothing for a retry to wait for) and writes
 //! nothing — no run number is issued and the definition stays as it was — while the same
 //! start goes through once that configuration has been deployed there.
 //!
@@ -148,21 +149,24 @@ async fn a_run_starts_only_where_its_configuration_is_deployed() {
 
         assert_eq!(
             started.status,
-            409,
-            "case {case:?}: a start with nothing deployed expected 409, got {} / {}",
+            400,
+            "case {case:?}: a start with nothing deployed expected 400, got {} / {}",
             started.status,
             String::from_utf8_lossy(&started.body)
         );
         assert!(
-            started.error_code().contains("ConflictException"),
-            "case {case:?}: expected the modelled ConflictException, got {:?}",
+            started.error_code().contains("BadRequestException"),
+            "case {case:?}: expected the modelled BadRequestException, got {:?}",
             started.error_code()
         );
         let message = started.string("Message").unwrap_or_default();
-        assert!(
-            message.contains(&profile) && message.contains(&environment),
-            "case {case:?}: expected the refusal to name the configuration profile {profile:?} \
-             and the environment {environment:?}, got {message:?}"
+        let expected = format!(
+            "There must be an existing deployment for configuration profile null in environment \
+             {environment} in order to create an experiment run."
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
         );
         // A refused start issues no run number and leaves the definition idle.
         let missing = get_run(&router, &application, &definition, 1).await;

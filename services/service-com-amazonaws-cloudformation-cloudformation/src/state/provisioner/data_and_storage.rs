@@ -17,6 +17,11 @@ mod bucket_replication;
 /// and so are one concern of their own.
 mod bucket_access_controls;
 
+/// The SECURITY CONTROLS that same type declares — its canned ACL, its Object Lock
+/// configuration and its attribute-based access control — each of which the bucket ENFORCES
+/// rather than reports, and so one concern of their own beside the settings above.
+mod bucket_security_controls;
+
 /// The STATIC-WEBSITE configuration that same type declares, whose translation out of the
 /// template's spelling into Amazon S3's request shape is a concern of its own.
 mod bucket_website;
@@ -33,7 +38,13 @@ mod bucket_logging;
 /// REST surface and its website URL — which are one concern of their own, read both by the
 /// create here and by the naming rules that resolve an `Fn::GetAtt` before the bucket exists.
 mod bucket_addresses;
-pub(in crate::state) use bucket_addresses::s3_bucket_address_attributes;
+pub(in crate::state) use bucket_addresses::{s3_bucket_address_attributes, s3_bucket_arn};
+
+/// The READ MODEL of that same type — what a resource read and a drift check report about the
+/// deployed bucket, in the spelling its own property document uses — which is the inverse of the
+/// create's translation and so a concern of its own.
+mod bucket_read_model;
+pub(super) use bucket_read_model::describe_bucket;
 /// The `AWS::ECR::Repository` arms — the PRIVATE registry's repositories, which carry
 /// settings Amazon ECR writes through a call of its own — as one concern of their own.
 mod ecr_repositories;
@@ -69,6 +80,17 @@ mod ecr_registry_documents;
 pub(in crate::state) use ecr_registry_documents::*;
 
 use bucket_access_controls::apply_access_controls;
+use bucket_security_controls::{apply_security_controls, object_lock_wanted};
+// The readings and the one call of those SECURITY CONTROLS, re-exported for the provider half
+// that applies a CHANGED declaration to a bucket that already exists
+// ([`crate::state::provisioning::s3_bucket`]), exactly as the sub-resource readings below are:
+// that module writes each changed control through the call Amazon S3 publishes for it, reading
+// the property with the SAME reader the create installs it through.
+pub(in crate::state) use bucket_security_controls::{
+    declared_abac_status, declared_bucket_namespace, declared_canned_acl,
+    declared_object_lock_configuration, declared_object_ownership, put_bucket_abac, ABAC_STATUS,
+    ACCESS_CONTROL, OBJECT_LOCK_CONFIGURATION,
+};
 // The readings of a bucket's access-control settings and of its replication: the SAME ones the
 // create installs a declared configuration through, so the deployment that applies a CHANGED
 // declaration to a bucket that exists ([`crate::state::provisioning::s3_bucket`]) reads each
@@ -2620,6 +2642,27 @@ pub(super) async fn create_bucket(
         .create_bucket()
         .bucket(bucket)
         .set_create_bucket_configuration(configuration)
+        // "ObjectLockEnabled — indicates whether this bucket has an Object Lock configuration
+        // enabled" (this type's own property): Object Lock is enabled on a bucket by the CREATE
+        // and by nothing else ("Object Lock works only in versioned buckets", which this is what
+        // establishes), so a declaration that asks for it — by the flag, or by carrying the
+        // configuration that states it — asks for it here
+        // ([`bucket_security_controls::object_lock_wanted`]).
+        .set_object_lock_enabled_for_bucket(object_lock_wanted(&resource.properties).then_some(true))
+        // ...and so are the canned ACL the declaration asks for and the Object Ownership it
+        // asks for, which `CreateBucket` takes as `x-amz-acl` and `x-amz-object-ownership`:
+        // Amazon S3 judges those two TOGETHER — a bucket may not come into being with an ACL
+        // granting access beyond its owner while its Object Ownership disables ACLs — so a
+        // declaration stating both states them in the one call that takes both
+        // ([`bucket_security_controls::declared_canned_acl`]).
+        .set_acl(declared_canned_acl(&resource.properties))
+        .set_object_ownership(declared_object_ownership(&resource.properties))
+        // ...and the NAMESPACE the bucket's name is allocated from, which `CreateBucket` takes
+        // as `BucketNamespace`: a name in the caller's own account regional namespace is only
+        // accepted by a create that declares that namespace, and the name the stack computed
+        // for such a declaration is in that form
+        // ([`crate::state::template::account_regional_name_suffix`]).
+        .set_bucket_namespace(declared_bucket_namespace(&resource.properties))
         .send()
         .await
     {
@@ -2638,7 +2681,7 @@ pub(super) async fn create_bucket(
     // BOXED: each of those calls is Amazon S3's own handler reached through the in-process
     // callback, and this create already runs several handlers down inside a deployment, so
     // the stack-held future of the walk must not carry all of them inline.
-    if let Err(refusal) = Box::pin(configure_bucket(&client, resource, propagated)).await {
+    if let Err(refusal) = Box::pin(configure_bucket(ctx, &client, region, resource, propagated)).await {
         return Err(discard_created_bucket(&client, bucket, refusal).await);
     }
     // The ADDRESSES the bucket is published at, in the form that type's "Return values" section
@@ -2694,7 +2737,9 @@ async fn discard_created_bucket(
 /// that polls a step holds that step's awaited future, so one property more would otherwise
 /// grow this one frame for every bucket any stack declares.
 async fn configure_bucket(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
     client: &::aws_sdk_s3::Client,
+    region: &str,
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<(), Refusal> {
@@ -2934,6 +2979,24 @@ async fn configure_bucket(
             .await
             .map_err(|error| s3_refusal_of(&error))?;
     }
+    // LAST, the SECURITY CONTROLS the declaration asks the bucket to ENFORCE: its Object Lock
+    // configuration and its attribute-based access control, each through the one call Amazon S3
+    // publishes for it ([`bucket_security_controls`]). Behind a box, for the reason
+    // [`apply_access_controls`] states.
+    //
+    // After the TAG SET above, because turning ABAC on CLOSES the bucket's tag-set write plane:
+    // "when you enable ABAC for a general purpose bucket, you can no longer use this operation
+    // for that bucket" (`PutBucketTagging`), so the tags a declaration asks for are the ones the
+    // bucket carries when ABAC comes into force — and after the Object Ownership, which is what
+    // decides whether the bucket's own ACL is in force at all.
+    Box::pin(apply_security_controls(
+        ctx,
+        client,
+        region,
+        bucket,
+        &resource.properties,
+    ))
+    .await?;
     Ok(())
 }
 
@@ -3866,43 +3929,43 @@ pub(super) fn lifecycle_not_sendable(named: &str, error: &dyn ::std::fmt::Displa
 ///
 /// The template narrows with four flat properties — a `Prefix`, a `TagFilters` list and the
 /// two object-size bounds — while the API's container carries exactly one of them or an `And`
-/// conjunction of several (`smithy_query(query="shape",shape="LifecycleRuleFilter")`). So a
-/// scope naming ONE predicate is that predicate's own member, a scope naming several is the
-/// conjunction of them, and a scope naming none is the EMPTY filter, which is the rule that
-/// applies to every object in the bucket.
+/// conjunction of several (`smithy_query(query="shape",shape="LifecycleRuleFilter")`).
 ///
-/// A scope narrowing by a TAG is the one exception, and it is a property of this translation
-/// rather than of the API: a declared `TagFilters` list travels as the `And` conjunction
-/// WHATEVER its length, and that conjunction states a `Prefix` — the declared one, or the
-/// EMPTY prefix for a rule that declares none — so one declared tag reads back as
-/// `And{Prefix, Tags:[the tag]}` rather than as the single `Tag` member. `Filter.Tag` is what
-/// a configuration written straight through `PutBucketLifecycleConfiguration` carries for the
-/// same single tag; the two forms narrow by the same objects, and a client walking rules a
-/// stack declared branches on the conjunction. Recorded behaviour: the flat-to-nested
-/// translation is not part of the API model.
+/// The translation is the resource provider's, not the API's: a scope that narrows by nothing
+/// BUT a key prefix is that prefix's own `Filter.Prefix` member, a scope that narrows by
+/// nothing at all is the EMPTY filter — the rule that "applies to all objects in the bucket"
+/// (`LifecycleRuleFilter`) — and a scope that names ANYTHING BESIDE a prefix (an object tag, an
+/// object-size bound) travels as the `And` conjunction, which states a `Prefix` either way: the
+/// declared one, or the EMPTY prefix, the one every key begins with. So a rule narrowed by one
+/// tag reads back as `And{Prefix, Tags:[the tag]}` rather than as the single `Tag` member, and
+/// one narrowed by a size bound as `And{Prefix, ObjectSize…}` rather than as the bare bound.
+/// `Filter.Tag` and the bare bound are what a configuration written straight through
+/// `PutBucketLifecycleConfiguration` carries; the two forms narrow by the same objects, and a
+/// client walking rules a stack declared branches on the conjunction. Recorded behaviour: the
+/// flat-to-nested translation is not part of the API model.
 pub(super) fn lifecycle_rule_filter(
     declared: &Value,
     named: &str,
 ) -> Result<::aws_sdk_s3::types::LifecycleRuleFilter, Refusal> {
     use ::aws_sdk_s3::types::{LifecycleRuleAndOperator, LifecycleRuleFilter};
 
-    let prefix = declared_text(declared, "Prefix");
-    let greater_than = declared_object_size(declared, "ObjectSizeGreaterThan");
-    let less_than = declared_object_size(declared, "ObjectSizeLessThan");
+    let prefix = declared_prefix(declared);
+    let greater_than = declared_object_size(declared, SIZE_GREATER_THAN);
+    let less_than = declared_object_size(declared, SIZE_LESS_THAN);
     let tags = declared_tag_filters(declared, LIFECYCLE_CONFIGURATION, named)?;
     let tagged = !tags.is_empty();
-    let predicates = usize::from(prefix.is_some())
-        + usize::from(greater_than.is_some())
-        + usize::from(less_than.is_some())
-        + tags.len();
-    if tagged || predicates > 1 {
+    // What the scope narrows by BESIDE a key prefix: each object tag and each object-size
+    // bound. One of those is what makes the scope a conjunction, since the conjunction it
+    // travels in states a prefix either way.
+    let beside_a_prefix = tags.len() + usize::from(greater_than.is_some()) + usize::from(less_than.is_some());
+    if beside_a_prefix > 0 {
         return Ok(LifecycleRuleFilter::builder()
             .and(
                 LifecycleRuleAndOperator::builder()
-                    // A tag-narrowed conjunction states a prefix either way, the empty one
-                    // standing for "every key"; a conjunction of the two object-size bounds
-                    // alone narrows no prefix at all, which is not the same as the empty one.
-                    .set_prefix(prefix.or_else(|| tagged.then(String::new)))
+                    // The conjunction states a prefix whatever the declaration said: the
+                    // declared one, or the EMPTY prefix — the one every key begins with —
+                    // for a rule that declares none.
+                    .set_prefix(Some(prefix.unwrap_or_default()))
                     // A conjunction of the two object-size bounds alone carries no tag at
                     // all, which is not the same as an empty tag list.
                     .set_tags(tagged.then_some(tags))
@@ -3912,12 +3975,17 @@ pub(super) fn lifecycle_rule_filter(
             )
             .build());
     }
-    Ok(LifecycleRuleFilter::builder()
-        .set_prefix(prefix)
-        .set_object_size_greater_than(greater_than)
-        .set_object_size_less_than(less_than)
-        .build())
+    Ok(LifecycleRuleFilter::builder().set_prefix(prefix).build())
 }
+
+/// The two members a declared lifecycle rule narrows its objects by SIZE with, as a template
+/// spells them — the flat spelling of the API's own `LifecycleRuleAndOperator` members, named
+/// here so the reading and the validation of that scope cannot spell them differently
+/// ([`crate::state::property_validation::bounded_properties`] holds that scope's bounds).
+const SIZE_GREATER_THAN: &str =
+    crate::state::property_validation::bounded_properties::S3_OBJECT_SIZE_GREATER_THAN;
+const SIZE_LESS_THAN: &str =
+    crate::state::property_validation::bounded_properties::S3_OBJECT_SIZE_LESS_THAN;
 
 /// The `Expiration` one declared rule asks for, or `None` for a rule that expires nothing.
 ///
@@ -4115,6 +4183,17 @@ pub(super) fn declared_text(declared: &Value, property: &str) -> Option<String> 
         .filter(|text| !text.is_empty())
 }
 
+/// The key `Prefix` a declaration states, INCLUDING the empty one.
+///
+/// The empty prefix is a value in its own right — the prefix every key begins with — so a
+/// declaration that states it has stated a predicate, which is what the filter it travels in
+/// has to nest ([`lifecycle_rule_filter`]). Everywhere else a declared empty scalar states
+/// nothing at all, which is the reading [`declared_text`] gives; this is the one member whose
+/// empty value the API carries, so it is the one reading that keeps it.
+fn declared_prefix(declared: &Value) -> Option<String> {
+    declared.get("Prefix").and_then(scalar_text)
+}
+
 /// The property an `AWS::S3::Bucket` declares its DEFAULT encryption under.
 pub(in crate::state) const BUCKET_ENCRYPTION: &str = "BucketEncryption";
 
@@ -4174,6 +4253,7 @@ pub(in crate::state) fn declared_bucket_encryption(
                     rule.as_object()
                         .and_then(|stated| declared_flag(stated, "BucketKeyEnabled")),
                 )
+                .set_blocked_encryption_types(declared_blocked_encryption_types(rule))
                 .build(),
         );
     }
@@ -4187,6 +4267,50 @@ pub(in crate::state) fn declared_bucket_encryption(
             .map_err(|error| bucket_encryption_not_sendable(&error))?,
     ))
 }
+
+/// The `BlockedEncryptionTypes` one declared encryption rule names, or `None` for a rule that
+/// names none — which leaves the bucket on the setting every general purpose bucket carries.
+///
+/// "A bucket-level setting for Amazon S3 general purpose buckets used to prevent the upload of
+/// new objects encrypted with the specified server-side encryption type"
+/// (`ServerSideEncryptionRule$BlockedEncryptionTypes`), so a declaration that names the set is
+/// asking for a SECURITY CONTROL on the bucket: it travels in the `PutBucketEncryption` the
+/// create and the update send, and a later `GetBucketEncryption` reports exactly the set the
+/// template asked for — including the set that blocks nothing, which is not the same as naming
+/// no set at all.
+///
+/// The template spells the types FLAT, as the list of values the API nests inside its
+/// `BlockedEncryptionTypes` container under `EncryptionType`; a declaration that states the
+/// container instead names the same list one level down, and either spelling is read here, as
+/// the other containers of this type's property document are
+/// ([`declared_entries`] is the same accommodation for a list beside its singular).
+fn declared_blocked_encryption_types(
+    rule: &Value,
+) -> Option<::aws_sdk_s3::types::BlockedEncryptionTypes> {
+    use ::aws_sdk_s3::types::{BlockedEncryptionTypes, EncryptionType};
+
+    let declared = rule.get(BLOCKED_ENCRYPTION_TYPES)?;
+    let listed = match declared.get(ENCRYPTION_TYPE) {
+        Some(nested) => nested,
+        None => declared,
+    };
+    let types: Vec<EncryptionType> = listed
+        .as_array()?
+        .iter()
+        .filter_map(scalar_text)
+        .map(|kind| EncryptionType::from(kind.as_str()))
+        .collect();
+    Some(
+        BlockedEncryptionTypes::builder()
+            .set_encryption_type(Some(types))
+            .build(),
+    )
+}
+
+/// The member an `AWS::S3::Bucket`'s encryption rule names the blocked encryption types under,
+/// and the member the API's own container lists them under.
+const BLOCKED_ENCRYPTION_TYPES: &str = "BlockedEncryptionTypes";
+const ENCRYPTION_TYPE: &str = "EncryptionType";
 
 /// The refusal for a declared default encryption the SDK will not build into the request
 /// shape, worded the way every other sub-resource of this type words one.
@@ -4227,53 +4351,6 @@ pub(super) async fn delete_bucket(
 /// The error code Amazon S3 answers for a bucket a `HeadBucket` does not find
 /// (`HeadBucketOutput`'s one modelled error is `NotFound`).
 pub(super) const BUCKET_NOT_FOUND: &str = "NotFound";
-
-/// The bucket's configuration as Amazon S3 reports it, for drift detection.
-///
-/// A bucket S3 no longer holds was deleted. For one it still holds, the configuration
-/// reported is the `VersioningConfiguration` the create applies, under the property name the
-/// template spells it with, so a bucket whose versioning was changed outside the stack is
-/// MODIFIED. A versioning read the owning service refuses leaves the bucket reported as
-/// existing with no comparable property rather than failing the whole detection. A declared
-/// property this read does not report is not compared at all ("only resource properties
-/// explicitly defined in the stack template are checked for drift", against what the owning
-/// service reports), so the bucket's notification, analytics and inventory configurations —
-/// which the create installs but this read does not fetch — are outside this detection rather
-/// than reported as changed.
-pub(super) async fn describe_bucket(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    physical_resource_id: &str,
-) -> Result<Option<Value>, Refusal> {
-    let client = s3_client(ctx, region);
-    if let Err(error) = client
-        .head_bucket()
-        .bucket(physical_resource_id)
-        .send()
-        .await
-    {
-        let refusal = s3_refusal_of(&error);
-        if refusal.code == BUCKET_NOT_FOUND || refusal.code == NO_SUCH_BUCKET {
-            return Ok(None);
-        }
-        return Err(refusal);
-    }
-    let mut actual = Map::new();
-    if let Ok(versioning) = client
-        .get_bucket_versioning()
-        .bucket(physical_resource_id)
-        .send()
-        .await
-    {
-        if let Some(status) = versioning.status() {
-            actual.insert(
-                "VersioningConfiguration".to_string(),
-                serde_json::json!({ "Status": status.as_str() }),
-            );
-        }
-    }
-    Ok(Some(Value::Object(actual)))
-}
 
 // ---------------------------------------------------------------------------
 // Amazon S3: AWS::S3::BucketPolicy

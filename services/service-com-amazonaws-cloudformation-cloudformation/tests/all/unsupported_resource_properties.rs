@@ -14,12 +14,12 @@
 //! member of which the schema states is deployed as written.
 //!
 //! The rows differ along what the rule generalises over: WHICH resource type the declaration
-//! is of (five owning services), and what KIND of member the schema does not state (a name
+//! is of (six owning services), and what KIND of member the schema does not state (a name
 //! nothing publishes, a member of the owning API that is not a property of the type, a
 //! property another type of the same service has, a misspelling of one the type does have,
-//! and any member at all on a type that has none) — plus the control row, whose declaration
-//! carries every member its type's schema states and is really created in the service that
-//! owns it.
+//! the tags a type publishes no property for, and any member at all on a type that has none)
+//! — plus the control row, whose declaration carries every member its type's schema states and
+//! is really created in the service that owns it.
 
 use serde_json::{json, Value};
 
@@ -138,6 +138,20 @@ fn rows() -> Vec<Row> {
             resource_type: "AWS::CloudFormation::WaitConditionHandle",
             properties: || json!({"Ready": "true"}),
             unsupported: Some("Ready"),
+        },
+        Row {
+            case: "a layer version carrying the tags its type publishes no property for",
+            stack: "unsupported-layer-tags",
+            resource_type: "AWS::Lambda::LayerVersion",
+            properties: || {
+                json!({
+                    "LayerName": "unsupported-layer",
+                    "Content": {"S3Bucket": "unsupported-assets", "S3Key": "layer.zip"},
+                    "CompatibleRuntimes": ["python3.12"],
+                    "Tags": [{"Key": "team", "Value": "ops"}],
+                })
+            },
+            unsupported: Some("Tags"),
         },
         Row {
             case: "a parameter carrying every member its type's schema states",

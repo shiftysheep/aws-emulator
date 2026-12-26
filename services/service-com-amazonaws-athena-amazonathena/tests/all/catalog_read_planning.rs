@@ -70,9 +70,11 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 /// How long one poll sleeps before looking again.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// The columns the TYPED table declares, each with the type name Athena's SQL reports for
-/// it: the DDL names whose SQL name differs (`int`, `float`, `string`), the ones where it
-/// does not (`date`, `bigint`, `double`, `timestamp`), and a parameterised one.
+/// The columns the TYPED table declares, each with the type name Athena's SQL WRITES for
+/// it — which is what `typeof` over the column answers: the DDL names whose SQL name differs
+/// (`int`, `float`, `string`), the ones where it does not (`date`, `bigint`, `double`), a
+/// parameterised one, and the instant, whose SQL name carries the fractional-second precision
+/// it has even where the declaration writes none.
 const TYPED_COLUMNS: &[(&str, &str, &str)] = &[
     ("day", "date", "date"),
     ("bytes_sent", "bigint", "bigint"),
@@ -81,7 +83,7 @@ const TYPED_COLUMNS: &[(&str, &str, &str)] = &[
     ("label", "string", "varchar"),
     ("price", "decimal(10,2)", "decimal(10,2)"),
     ("ratio", "float", "real"),
-    ("seen_at", "timestamp", "timestamp"),
+    ("seen_at", "timestamp", "timestamp(3)"),
     // Every field of this column is the dash a log writes where it has no value, so every
     // value of it reads as NULL — and the column is a 64-bit integer all the same.
     ("range_start", "bigint", "bigint"),

@@ -52,7 +52,7 @@ pub mod record_schema;
 
 pub use record_schema::{
     required_feature_missing, undefined_feature_refusal, unparseable_value,
-    value_as_string_required, value_member_refusal, RefusingWrite,
+    value_as_string_required, value_member_refusal, EventTimeSpelling, RefusingWrite,
 };
 
 /// The most feature groups one emulator keeps an OnlineStore for.
@@ -651,11 +651,21 @@ pub fn event_time_not_scalar(event_time_feature_name: &str) -> String {
 }
 
 /// The refusal every write of this data plane answers for an event time it CAN read as one
-/// value but which states no instant ([`parse_event_time_secs`]).
-pub fn event_time_not_timestamp(event_time_feature_name: &str, value: &str) -> String {
+/// value but which states no instant in the spelling that feature's declared `FeatureType`
+/// fixes ([`parse_event_time_secs_as`]).
+///
+/// The VARIABLE parts are the name of the group's own event-time feature, the spelling its
+/// declared type requires ([`EventTimeSpelling::required`]) and the value the request stated
+/// for it.
+pub fn event_time_not_timestamp(
+    event_time_feature_name: &str,
+    value: &str,
+    spelling: EventTimeSpelling,
+) -> String {
     format!(
-        "EventTime: the event time feature '{event_time_feature_name}' must carry an \
-         ISO-8601 timestamp or seconds since the epoch, not '{value}'"
+        "EventTime: the event time feature '{event_time_feature_name}' must carry {}, not \
+         '{value}'",
+        spelling.required()
     )
 }
 
@@ -751,12 +761,18 @@ pub fn prepare_record(
     };
 
     // An event time the group identified must be a timestamp: the TTL and the
-    // historic-record rule are both computed from it, so a value in neither accepted
-    // format is refused rather than silently disabling both.
+    // historic-record rule are both computed from it, so a value that states no instant is
+    // refused rather than silently disabling both — and it must be a timestamp in the
+    // spelling the group declared that feature's `FeatureType` with fixes
+    // ([`EventTimeSpelling`]), so the value is held against the declared type exactly as
+    // every other feature's value is.
+    let spelling = EventTimeSpelling::of(definition);
     let event_time_secs = match event_time.as_deref() {
-        Some(at) => match parse_event_time_secs(at) {
+        Some(at) => match parse_event_time_secs_as(spelling, at) {
             Some(secs) => Some(secs),
-            None => return Err(event_time_not_timestamp(event_time_feature_name, at)),
+            None => {
+                return Err(event_time_not_timestamp(event_time_feature_name, at, spelling))
+            }
         },
         None => None,
     };
@@ -867,20 +883,44 @@ pub fn feature_group_arn(region: &str, name_or_arn: &str) -> String {
     )
 }
 
-/// An event time in epoch seconds.
+/// An event time in epoch seconds, read in EITHER spelling an event time is written in.
 ///
-/// A Feature Store event-time feature is either a `String` holding an ISO-8601
-/// timestamp or a `Fractional`/`Integral` holding seconds since the epoch, so both
-/// forms are accepted; anything else is not a timestamp and has no instant to compare.
+/// The reading of a value this plane has already accepted — a stored record's event time,
+/// and the row one is replicated as ([`offline_store`]) — which is in the spelling the group
+/// that took it declared, so nothing is held against a type here. A WRITE reads the value it
+/// is handed against the declared type instead ([`parse_event_time_secs_as`]).
 pub fn parse_event_time_secs(event_time: &str) -> Option<f64> {
-    if let Ok(parsed) = DateTime::from_str(event_time, Format::DateTime) {
-        return Some(parsed.as_secs_f64());
+    parse_event_time_secs_as(EventTimeSpelling::Either, event_time)
+}
+
+/// An event time in epoch seconds, read in the spelling the group's declared `FeatureType`
+/// for its event-time feature fixes ([`EventTimeSpelling`]), and `None` for a value that is
+/// not an event time written that way.
+///
+/// "Fractional: EventTime feature values must be a Unix timestamp in seconds. String:
+/// EventTime feature values must be an ISO-8601 string" (`EventTimeFeatureName`): the two
+/// spellings belong to the two types one at a time, so a group declaring that feature
+/// `String` reads an ISO-8601 timestamp and nothing else, and one declaring it `Fractional`
+/// (or `Integral`) seconds since the epoch and nothing else. Only a group whose schema
+/// declares no such feature has no type to read it by, and then both are read.
+pub fn parse_event_time_secs_as(spelling: EventTimeSpelling, event_time: &str) -> Option<f64> {
+    let iso8601 = || {
+        DateTime::from_str(event_time, Format::DateTime)
+            .ok()
+            .map(|parsed| parsed.as_secs_f64())
+    };
+    let epoch_seconds = || {
+        event_time
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|secs| secs.is_finite())
+    };
+    match spelling {
+        EventTimeSpelling::Iso8601 => iso8601(),
+        EventTimeSpelling::EpochSeconds(_) => epoch_seconds(),
+        EventTimeSpelling::Either => iso8601().or_else(epoch_seconds),
     }
-    event_time
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|secs| secs.is_finite())
 }
 
 /// An event time as the historic-record comparison orders it: the instant it states, and

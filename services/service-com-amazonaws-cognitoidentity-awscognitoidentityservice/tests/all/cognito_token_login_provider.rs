@@ -13,11 +13,12 @@
 //! `Invalid login token. Can't pass in a Cognito token.`, and nothing vended, minted or
 //! linked.
 //!
-//! Two names are not another provider's, and each keeps the sentence its own rule states:
+//! Two names are not another provider's, and each keeps the answer its own rule states:
 //! this service's own, under which such a token is exactly what belongs and the call is
-//! SERVED; and the pool's own developer domain, where the value is read as a developer user
-//! identifier whatever it looks like (`Invalid login token. Not a Cognito token.`, the
-//! sibling sentence `developer_provider_login_exchange` pins). A name whose logins ARE
+//! SERVED; and the pool's own developer domain, which is no PUBLIC provider at all, so an
+//! entry keyed by it is the bad input parameter it is whatever value it carries (`Please
+//! provide a valid public provider`, the answer `developer_provider_login_exchange` pins). A
+//! name whose logins ARE
 //! identity tokens of their own issuer — an Amazon Cognito user pool's — is answered about
 //! the ISSUER the token names instead, by the check that runs ahead of this one.
 //!
@@ -33,7 +34,7 @@ use crate::identity_pool_flow::{
 /// The status every refusal of this service travels with.
 const REFUSED_STATUS: u16 = 400;
 
-/// The wire code every refusal below carries.
+/// The wire code the refusals about the LOGIN presented carry.
 const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 
 /// AWS's fixed sentence for a Cognito token presented under another provider's name, spelled
@@ -42,8 +43,9 @@ const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 const COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER: &str =
     "Invalid login token. Can't pass in a Cognito token.";
 
-/// The sibling sentence a value presented under the pool's own developer domain carries.
-const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
+/// The sentence an entry keyed by the pool's own developer domain carries: that name is no
+/// PUBLIC provider at all.
+const NO_PUBLIC_PROVIDER: &str = "Please provide a valid public provider";
 
 /// The sentence an entry keyed by a provider whose logins ARE identity tokens of their own
 /// issuer carries — the check that runs ahead of this one.
@@ -125,16 +127,17 @@ fn message(body: &Value, case: &str) -> String {
         .to_string()
 }
 
-/// Assert that the call was refused with `owed` and handed back no credential or token.
-fn assert_refused(case: &str, status: u16, body: &Value, owed: &str) {
+/// Assert that the call was refused with the exception shape `code` and the sentence `owed`,
+/// and handed back no credential or token.
+fn assert_refused(case: &str, status: u16, body: &Value, code: &str, owed: &str) {
     assert_eq!(
         status, REFUSED_STATUS,
         "case {case:?}: expected HTTP {REFUSED_STATUS}, got {status} with {body}"
     );
     assert_eq!(
         error_code(body),
-        NOT_AUTHORIZED,
-        "case {case:?}: expected {NOT_AUTHORIZED}, got {body}"
+        code,
+        "case {case:?}: expected {code}, got {body}"
     );
     assert_eq!(
         message(body, case),
@@ -198,6 +201,7 @@ async fn a_cognito_token_under_another_provider_name_is_refused() {
                 &case,
                 status,
                 &body,
+                NOT_AUTHORIZED,
                 COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER,
             );
         }
@@ -220,6 +224,7 @@ async fn a_cognito_token_under_another_provider_name_is_refused() {
             &format!("beside this service's own entry, under {provider_name:?}"),
             status,
             &body,
+            NOT_AUTHORIZED,
             COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER,
         );
     }
@@ -243,8 +248,8 @@ async fn a_cognito_token_under_another_provider_name_is_refused() {
 /// RULE, the other side: the SAME token under this service's OWN provider name is exactly
 /// what belongs there, so the exchange is served — which is what makes every row above a
 /// refusal of the NAME the token was presented under rather than of the token, the identity or
-/// the pool. And under the pool's own developer domain the value is read as a developer user
-/// identifier, so that entry keeps its own sentence.
+/// the pool. And under the pool's own developer domain the name is no PUBLIC provider at all,
+/// so that entry keeps its own sentence.
 #[tokio::test]
 async fn the_same_token_under_this_services_own_name_is_served() {
     let emulator = Emulator::new();
@@ -265,9 +270,9 @@ async fn the_same_token_under_this_services_own_name_is_served() {
         "case \"under this service's own name\": the exchange is served, got {served}"
     );
 
-    // The pool's own developer domain is not another provider's name either: a token sitting
-    // there is read as the developer user identifier that member carries, and keeps the
-    // sentence that rule states.
+    // The pool's own developer domain is not another provider's name either: that name is no
+    // PUBLIC provider at all, so an entry keyed by it is the bad input parameter it is
+    // whatever value it carries, and keeps the sentence that rule states.
     let (status, body) = emulator
         .call(
             "GetCredentialsForIdentity",
@@ -281,7 +286,8 @@ async fn the_same_token_under_this_services_own_name_is_served() {
         "under the pool's own developer domain",
         status,
         &body,
-        NOT_A_COGNITO_TOKEN,
+        "InvalidParameterException",
+        NO_PUBLIC_PROVIDER,
     );
 
     // Nor is a name whose logins ARE identity tokens of their own issuer — an Amazon Cognito
@@ -302,6 +308,7 @@ async fn the_same_token_under_this_services_own_name_is_served() {
         "under a user pool's provider name",
         status,
         &body,
+        NOT_AUTHORIZED,
         MISMATCHED_ISSUER,
     );
 }

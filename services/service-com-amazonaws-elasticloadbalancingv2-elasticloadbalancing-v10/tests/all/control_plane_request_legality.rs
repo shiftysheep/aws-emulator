@@ -36,6 +36,7 @@
 use crate::provisioning_loop::{
     action, attribute_sequence, call, emulator, first_text, members, p,
 };
+use crate::target_group_attributes_and_modification::unescaped;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The awsQuery error code Elastic Load Balancing answers a value it cannot accept with, for
@@ -743,13 +744,19 @@ async fn a_bracketed_attribute_is_judged_against_the_value_the_group_already_car
 }
 
 /// One row of the stickiness-type table: the target group to create, the kinds a group of
-/// that family admits, and the kinds it does not.
+/// that family admits, the kinds it does not, and the code that family's refusal carries.
 struct StickinessRow {
     case: &'static str,
     /// The fields the create carries beside the group's name.
     fields: &'static [(&'static str, &'static str)],
     admitted: &'static [&'static str],
     refused: &'static [&'static str],
+    /// The error code a kind outside `admitted` is refused under, which is how Elastic Load
+    /// Balancing words THAT family's refusal (recorded behaviour): a Gateway Load Balancer's
+    /// target group states the kinds it admits, which is the request's to fix, while the other
+    /// families answer the modelled refusal for a configuration no target group of their
+    /// protocol can hold.
+    refused_code: &'static str,
 }
 
 /// Every `stickiness.type` is bracketed to ONE family of load balancer, so a value no target
@@ -767,18 +774,21 @@ async fn a_stickiness_type_is_refused_on_a_target_group_of_another_family() {
             fields: &[("Protocol", "HTTP"), ("Port", "80"), ("VpcId", "vpc-1")],
             admitted: &["lb_cookie", "app_cookie"],
             refused: &["source_ip", "source_ip_dest_ip", "source_ip_dest_ip_proto"],
+            refused_code: INVALID_CONFIGURATION,
         },
         StickinessRow {
             case: "a TCP target group (Network)",
             fields: &[("Protocol", "TCP"), ("Port", "1234"), ("VpcId", "vpc-1")],
             admitted: &["source_ip"],
             refused: &["lb_cookie", "app_cookie", "source_ip_dest_ip_proto"],
+            refused_code: INVALID_CONFIGURATION,
         },
         StickinessRow {
             case: "a GENEVE target group (Gateway)",
             fields: &[("Protocol", "GENEVE"), ("Port", "6081"), ("VpcId", "vpc-1")],
             admitted: &["source_ip_dest_ip", "source_ip_dest_ip_proto"],
             refused: &["lb_cookie", "app_cookie", "source_ip"],
+            refused_code: VALIDATION_ERROR,
         },
     ];
 
@@ -788,6 +798,7 @@ async fn a_stickiness_type_is_refused_on_a_target_group_of_another_family() {
             fields,
             admitted,
             refused,
+            refused_code,
         } = row;
         let mut form = action("CreateTargetGroup");
         form.push(p("Name", &format!("sticky-family-{index}")));
@@ -823,10 +834,33 @@ async fn a_stickiness_type_is_refused_on_a_target_group_of_another_family() {
             let reply = write_attributes(&router, &group, &[("stickiness.type", kind)]).await;
             assert_eq!(
                 (reply.status, reply.error_code().as_str()),
-                (400, INVALID_CONFIGURATION),
-                "case {case:?} with {kind:?}: expected 400 {INVALID_CONFIGURATION}, got {} {}",
+                (400, *refused_code),
+                "case {case:?} with {kind:?}: expected 400 {refused_code}, got {} {}",
                 reply.status,
                 reply.body
+            );
+            // And the SENTENCE each family's refusal states: a Gateway Load Balancer's target
+            // group names the value sent and the kinds it admits, in the order the service lists
+            // them, while the other families name the kind and the protocol no target group of
+            // which can carry it (recorded behaviour).
+            let protocol = fields
+                .iter()
+                .find(|(key, _)| *key == "Protocol")
+                .map(|(_, value)| *value)
+                .unwrap_or_default();
+            let expected = if *refused_code == VALIDATION_ERROR {
+                format!("'{kind}' must be one of [source_ip_dest_ip_proto, source_ip_dest_ip]")
+            } else {
+                format!(
+                    "Stickiness type '{kind}' is not supported for target groups with the \
+                     {protocol} protocol"
+                )
+            };
+            let stated = unescaped(&reply.text("Message").unwrap_or_default());
+            assert_eq!(
+                stated, expected,
+                "case {case:?} with {kind:?}: expected the refusal to state {expected:?}, got \
+                 {stated:?}"
             );
             let after = reported_attribute(&router, &group, "stickiness.type").await;
             assert_eq!(

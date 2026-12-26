@@ -85,6 +85,30 @@ pub fn layer_part_size_mismatch_message(
     format!("Provided layer part size {claimed} does not match the blob size {carried}")
 }
 
+/// What a layer part that does not carry on from where the upload stands is refused with:
+/// the byte the part DID begin at and the byte it had to begin at, which is where the
+/// upload's received bytes end — the offset a resuming client continues from.
+///
+/// Both numbers come from the request and the upload's own record, so a client reads back
+/// exactly the two offsets that disagree. Worded here, beside the push this registry
+/// performs, so the one sentence answers a part refused on either plane: the API's
+/// `UploadLayerPart` and the registry endpoint's `PATCH` of an upload session.
+pub fn layer_part_not_consecutive_message(part_first_byte: i64, expected_first_byte: i64) -> String {
+    format!("First byte of the layer part is {part_first_byte} instead of {expected_first_byte}")
+}
+
+/// What a push whose CLAIMED digest is not the digest the registry computed over the bytes
+/// it assembled is refused with.
+///
+/// ECR states the verdict and nothing else: not one of the digests the request offered is the
+/// digest it calculated. It echoes neither the offered digests, nor the digest it calculated,
+/// nor the byte count — a client learns only that its claim did not hold. Worded here, beside
+/// the push this registry performs, so the one sentence answers a claim refused on either
+/// plane: the API's `CompleteLayerUpload` and the registry endpoint's `PUT` that closes an
+/// upload session.
+pub const LAYER_DIGEST_MISMATCH_MESSAGE: &str =
+    "None of the provided layer digests match the calculated layer digest";
+
 /// The list of layer digests as ECR PUBLISHES it, which is what a refusal of that list's
 /// own CONTENT names — `CompleteLayerUpload`'s `layerDigests` targets `LayerDigestList`
 /// (`smithy_query(query="shape", shape="LayerDigestList")`), and a refusal of the list is

@@ -17,6 +17,11 @@
 //! deletion, as the model's `@idempotent` on this operation requires. After it, both answer
 //! `NotFoundException`.
 //!
+//! The call is an ACKNOWLEDGEMENT, not a completion: it answers HTTP 202 Accepted, because
+//! the router output it reports is still winding down when the response goes out. The
+//! on-disk model's `@http` trait declares `code: 200` for this operation; the status the
+//! service answers with on the wire is 202, so that is what this operation serves.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -162,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteRouterOutput";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_ROUTER_OUTPUT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_ROUTER_OUTPUT_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    const SUCCESS_STATUS: u16 = 202u16;
 
     async fn handle(
         &self,

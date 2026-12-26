@@ -31,8 +31,15 @@ pub const NODE_RESOURCE_TYPE: &str = "appliance-node";
 /// `VerifyNodes` "verifies the specified nodes, which must have a status of
 /// `PENDING_VERIFICATION`" — so it is the status a node is recorded in.
 pub const NODE_STATUS_PENDING_VERIFICATION: &str = "PENDING_VERIFICATION";
+/// See [`NODE_STATUS_PENDING_VERIFICATION`]: the status a node stands in once it has been
+/// verified and is being added to the appliance, which is what `VerifyNodes` reports back
+/// ("Verifies the specified nodes [...] so that they can be added to the appliance. Returns
+/// the updated management status of each node").
+pub const NODE_STATUS_PENDING_NODE_ADDITION: &str = "PENDING_NODE_ADDITION";
 /// See [`NODE_STATUS_PENDING_VERIFICATION`]: the status of a node that is up and serving.
 pub const NODE_STATUS_AVAILABLE: &str = "AVAILABLE";
+/// See [`NODE_STATUS_PENDING_VERIFICATION`]: the terminal status of a node's lifecycle.
+pub const NODE_STATUS_DELETED: &str = "DELETED";
 
 /// The ARN of the node `node_id` in `region`:
 /// `arn:aws:backup-external:<region>:<account>:appliance-node:<id>`.
@@ -62,6 +69,10 @@ pub struct ApplianceNode {
     /// `SoftwareVersion`: the build this node runs, as it reported it, and `None` while it
     /// has reported none.
     pub software_version: Option<String>,
+    /// The management-status transition the clock owes this node, if any — the same record
+    /// the appliance's own transition is owed through ([`PendingTransition`]), so a node and
+    /// the appliance holding it reach what they are owed by one rule.
+    pub pending: Option<PendingTransition>,
 }
 
 impl ApplianceNode {
@@ -83,6 +94,46 @@ impl ApplianceNode {
             created_at: now_at,
             deleted_at: None,
             software_version,
+            // A node that has just come up is owed nothing: it stands in
+            // `PENDING_VERIFICATION` until a caller verifies it.
+            pending: None,
+        }
+    }
+
+    /// Whether this node is one `VerifyNodes` may verify: the operation "verifies the
+    /// specified nodes, which must have a status of `PENDING_VERIFICATION`".
+    #[must_use]
+    pub fn awaits_verification(&self) -> bool {
+        self.management_status == NODE_STATUS_PENDING_VERIFICATION
+    }
+
+    /// Verify this node: it is being added to the appliance as of this call
+    /// ([`NODE_STATUS_PENDING_NODE_ADDITION`]), and the clock owes it
+    /// [`NODE_STATUS_AVAILABLE`] a span later — the wait for the addition to complete.
+    pub fn verify(&mut self, now: Instant, now_at: SystemTime) {
+        self.management_status = NODE_STATUS_PENDING_NODE_ADDITION.to_string();
+        self.pending = Some(PendingTransition::due_after_span(
+            NODE_STATUS_AVAILABLE,
+            now,
+            now_at,
+        ));
+    }
+
+    /// Materialise the management-status transition the clock already owes this node by
+    /// `now`, if any — the node's half of [`Appliance::settle`], which is what calls it, so
+    /// every read of a node reports it as of NOW.
+    pub fn settle(&mut self, now: Instant) {
+        let Some(owed) = self.pending.as_ref().filter(|owed| now >= owed.due) else {
+            return;
+        };
+        let reached = owed.status.clone();
+        let reached_at = owed.due_at;
+        self.pending = None;
+        self.management_status = reached;
+        // The deletion of a node completed at the instant it fell due, not at the instant
+        // some later call materialised it.
+        if self.management_status == NODE_STATUS_DELETED {
+            self.deleted_at = Some(reached_at);
         }
     }
 
@@ -99,6 +150,43 @@ impl ApplianceNode {
             HEALTH_HEALTHY
         } else {
             HEALTH_UNKNOWN
+        }
+    }
+
+    /// This record as `GetNode`'s answer, for the `appliance` that holds it.
+    ///
+    /// Every member it shares with a `ListNodes` entry is read off the same two records, by
+    /// the same rules ([`ApplianceNode::list_member`]), so a read of one node and a listing
+    /// of the appliance's nodes cannot disagree about any of them.
+    #[must_use]
+    pub fn get_output(&self, appliance: &Appliance) -> GetNodeOutput {
+        GetNodeOutput {
+            appliance_arn: appliance.arn.clone(),
+            node_arn: self.arn.clone(),
+            ip_address: self.ip_address.clone(),
+            environment_type: appliance.environment_type.clone(),
+            node_management_status: self.management_status.clone(),
+            health_status: Some(self.health_status().to_string()),
+            // Nothing raises a notification about a node in this slice, so there are none to
+            // report rather than an empty list — as the listing's own entry does.
+            notifications: None,
+            created_at: timestamp(self.created_at),
+            deleted_at: self.deleted_at.map(timestamp),
+            software_version: self.software_version.clone(),
+            // Nothing tags a NODE in this slice: the appliance is the only resource the tag
+            // plane resolves ([`ComAmazonawsBackupexternalBackupexternalState::resource_tags`]),
+            // so a node holds no tags to report rather than an empty map.
+            tags: None,
+        }
+    }
+
+    /// This record as one entry of `VerifyNodes`' answer: the node and the management status
+    /// it stands in once the call has been served.
+    #[must_use]
+    pub fn verified_member(&self) -> VerifiedApplianceNodeListMember {
+        VerifiedApplianceNodeListMember {
+            node_arn: self.arn.clone(),
+            node_management_status: self.management_status.clone(),
         }
     }
 
@@ -122,6 +210,20 @@ impl ApplianceNode {
             deleted_at: self.deleted_at.map(timestamp),
             software_version: self.software_version.clone(),
         }
+    }
+}
+
+impl Appliance {
+    /// The node `node_arn` names among the nodes this appliance holds, or `None` when it
+    /// holds no such node.
+    ///
+    /// A node belongs to exactly one appliance, so a node ARN resolves against THAT
+    /// appliance's collection and against no other: an ARN naming a node of another
+    /// appliance, of another Region or one nothing ever brought up all resolve to nothing
+    /// here.
+    #[must_use]
+    pub fn node(&self, node_arn: &str) -> Option<&ApplianceNode> {
+        self.nodes.iter().find(|node| node.arn == node_arn)
     }
 }
 

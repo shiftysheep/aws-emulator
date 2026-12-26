@@ -961,13 +961,19 @@ async fn a_start_naming_no_cluster_records_nothing() {
         "not-a-cluster-id",
     ];
     // Values no cluster id is drawn from at all: an ARN, a value with a space, a path, a
-    // query string and a non-ASCII body.
+    // query string and a non-ASCII body — each beside the value Amazon EMR QUOTES back for
+    // it, which is the id as it reports one of this class: the prefix it mints a cluster id
+    // with and the body behind it in the upper case it mints a body in, and the value exactly
+    // as sent for a value carrying no such prefix, which is no id of that form at all.
     let malformed = [
-        "arn:aws:elasticmapreduce:us-east-1:000000000000:cluster/j-ABCDEFGHIJKLM",
-        "j ABCDEFGHIJKLM",
-        "j-ABCDEFGHIJKLM/session",
-        "clusters?id=j-ABCDEFGHIJKLM",
-        "j-ÅBCDEFGHIJKLM",
+        (
+            "arn:aws:elasticmapreduce:us-east-1:000000000000:cluster/j-ABCDEFGHIJKLM",
+            "arn:aws:elasticmapreduce:us-east-1:000000000000:cluster/j-ABCDEFGHIJKLM",
+        ),
+        ("j ABCDEFGHIJKLM", "j ABCDEFGHIJKLM"),
+        ("j-ABCDEFGHIJKLM/session", "j-ABCDEFGHIJKLM/SESSION"),
+        ("clusters?id=j-ABCDEFGHIJKLM", "clusters?id=j-ABCDEFGHIJKLM"),
+        ("j-ÅBCDEFGHIJKLM", "j-ÅBCDEFGHIJKLM"),
     ];
 
     let emr = Emr::new();
@@ -1002,13 +1008,13 @@ async fn a_start_naming_no_cluster_records_nothing() {
         );
     }
 
-    for bad in malformed {
+    for (bad, quoted) in malformed {
         let case = format!("StartSession with the malformed cluster id {bad:?}");
         let (status, payload) = emr.call("StartSession", json!({ "ClusterId": bad })).await;
         assert_refused(&case, status, &payload, "ValidationException");
         assert_eq!(
             message(&case, &payload),
-            format!("clusterId '{bad}' is not valid."),
+            format!("clusterId '{quoted}' is not valid."),
             "case {case:?}: expected the member sentence of the request validator, got {payload}"
         );
     }

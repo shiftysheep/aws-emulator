@@ -1391,6 +1391,10 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type
             == crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION
         || resource_type == crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST
+        // ...and so is the connection of that API's EARLIER endpoint, whose ARN that endpoint
+        // mints the same way.
+        || resource_type
+            == crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION
         // The four Amazon Personalize types this emulator provisions are four more: each type's
         // `Ref` returns the resource's ARN, every call of that service on one takes that ARN as
         // its one required member (`DescribeDatasetGroup$datasetGroupArn`,

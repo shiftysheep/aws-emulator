@@ -748,3 +748,94 @@ async fn a_one_way_route_performs_the_action_and_answers_nothing() {
         );
     }
 }
+
+/// RULE: a string a request template writes in DOUBLE quotes renders the references inside it
+/// against the call before the conversion around it is applied, so the message the queue
+/// receives carries the values of the call — and a SINGLE-quoted string carries the text it
+/// spells.
+///
+/// The rows differ along what the rule generalises over: which parts of the call the quoted
+/// string reads (`$context` and the frame together, one of them alone), the text written beside
+/// them, the characters the frame's own value carries into the encoding, and the QUOTE the
+/// string is written in.
+#[tokio::test]
+async fn a_quoted_request_template_argument_renders_the_calls_values_into_the_message() {
+    /// One case: the queue its api addresses, the string the template's conversion is applied
+    /// to, the value the frame carries, and the body the queue owes.
+    struct Row {
+        case: &'static str,
+        name: &'static str,
+        /// The argument `$util.urlEncode(…)` is called with, quotes included.
+        quoted: &'static str,
+        note: &'static str,
+        /// The body the queue owes, as a function of the route key the frame selected.
+        body: fn(&str) -> String,
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "both the call's context and the frame, with a separator between them",
+            name: "context-and-frame",
+            quoted: r#""$context.routeKey|$input.path('$.note')""#,
+            note: "a b&c=d x",
+            body: |route_key| format!("{route_key}|a b&c=d x"),
+        },
+        Row {
+            case: "a value carrying the characters the form encoding exists for",
+            name: "encoded-note",
+            quoted: r#""$context.routeKey|$input.path('$.note')""#,
+            note: "plus+percent% y",
+            body: |route_key| format!("{route_key}|plus+percent% y"),
+        },
+        Row {
+            case: "literal text beside one reference",
+            name: "text-and-frame",
+            quoted: r#""note: $input.path('$.note')""#,
+            note: "plain",
+            body: |_route_key| "note: plain".to_string(),
+        },
+        Row {
+            case: "the SINGLE-quoted twin, which is the text it spells",
+            name: "single-quoted",
+            quoted: "'$context.routeKey'",
+            note: "unread",
+            body: |_route_key| "$context.routeKey".to_string(),
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let emulator = emulator_with_queues();
+        let (url, arn) = queue(&emulator, case, row.name).await;
+        let credentials =
+            role(&emulator, case, Some(grant_on(&[SEND_MESSAGE_ACTION], &arn))).await;
+        let template = format!(
+            "Action=SendMessage&MessageBody=$util.urlEncode({quoted})",
+            quoted = row.quoted
+        );
+        let authority = given_api(
+            &emulator,
+            case,
+            row.name,
+            aws_integration(&queue_path_uri(row.name), &template, &credentials),
+            false,
+        )
+        .await;
+        let mut socket = connected(case, &authority).await;
+        // A member the template does not name is not rendered, which the body it owes states.
+        let frame = json!({
+            "action": ROUTE_KEY,
+            "note": row.note,
+            "ignored": "not rendered",
+        })
+        .to_string();
+        socket
+            .send(Message::Text(frame.into()))
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: the frame must be sent, got {error}"));
+        let body = delivered(&emulator, case, &url).await;
+        let expected = (row.body)(ROUTE_KEY);
+        assert_eq!(
+            body, expected,
+            "case {case:?}: expected {expected:?} on {url:?}, got {body:?}"
+        );
+    }
+}

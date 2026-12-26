@@ -7,21 +7,20 @@
 //! The RULE asserted here: **a verdict is a RUN of consecutive checks —
 //! `UnhealthyThresholdCount` is "the number of consecutive health check failures required
 //! before considering a target unhealthy" and `HealthyThresholdCount` the successes its
-//! counterpart takes — and each check of that run is a step the clock owes one
-//! `HealthCheckIntervalSeconds` after the one before it ("the approximate amount of time, in
-//! seconds, between health checks of an individual target"), bounded by that member's
-//! published range, where a CALLER asked for that cadence; a target group no create or modify
-//! named it on is checked at the span this emulator settles every transition of its own in,
-//! the documented default it reports being a value a read answers rather than a duration a
-//! client is waiting on. So the spacing of a registration's checks is the cadence its own
-//! create asked for, the first of them is owed one such spacing into the checking, and the
-//! earliest a verdict can be reported is the threshold's run of them after checking began.**
+//! counterpart takes — and each check of that run is a step the clock owes one SPACING after
+//! the one before it, the first of them one spacing into the checking; and that spacing is the
+//! cadence the CALLER asked for, the group's own `HealthCheckIntervalSeconds` ("the approximate
+//! amount of time, in seconds, between health checks of an individual target"), because a
+//! client configures a cadence precisely to decide how fast this one signal may move. A group
+//! whose create asked for no cadence at all carries the documented default as a value a read
+//! answers rather than a wait a client is on, so its checks come at the span this emulator owes
+//! a transition of its own in.**
 //!
 //! Why it matters: `DescribeTargetHealth` is the only signal a client has for whether a load
-//! balancer will route to a target, and a client configures a cadence and a threshold precisely
-//! to decide how quickly that signal may move — to suppress flapping, to gate a deployment, or
-//! to size a health-check grace period. A verdict answered on a schedule nothing asked for is a
-//! verdict no run of checks could have reached.
+//! balancer will route to a target, and a chain built on it — a deployment gate, a blue/green
+//! cutover, a scheduler waiting to count a task towards its service's healthy total — settles
+//! only once that signal has moved. A verdict published sooner than the run of checks it is
+//! counted from could have been made is a verdict no load balancer could have reached.
 //!
 //! How it is asserted WITHOUT a clock assertion: the stored schedule is read out of the one
 //! store the handlers write, against the crate's own reading of the group's spacing, so nothing
@@ -31,10 +30,11 @@
 //!
 //! The rows differ along what the rule generalises over: the cadence the group was created with
 //! (the shortest the member admits, the documented default written by hand, a minute, and the
-//! longest it admits), a group created with no cadence at all — whose checks come at the
-//! emulator's own settling span — and the thresholds the verdict's run is counted to. What a
-//! READ reports for the member is the subject of
-//! `health_check_cadence_is_the_configured_one.rs` beside this one.
+//! longest it admits), a group created with no cadence at all, and the thresholds the verdict's
+//! run is counted to. The SCHEDULE is asserted for every row; the verdict is waited for on the
+//! rows whose run the clock owes inside the deadline below, which is what makes the schedule a
+//! schedule really walked. What a READ reports for the member is untouched by any of it and is
+//! the subject of `health_check_cadence_is_the_configured_one.rs` beside this one.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -190,7 +190,8 @@ async fn the_checks_of_a_registration_are_made_on_the_cadence_its_group_carries(
     }
 
     // The run of checks a verdict takes, past which a row's verdict is waited for rather than
-    // only its schedule read: the deadline above is many times the longest such run below.
+    // only its schedule read: a row is waited on only where the schedule its own configuration
+    // asks for puts the whole run well inside the deadline above.
     let waited_for = |row: &Row| {
         let spacing = row.1.map_or(elb::SETTLE_AFTER, |interval| {
             Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
@@ -202,18 +203,23 @@ async fn the_checks_of_a_registration_are_made_on_the_cadence_its_group_carries(
     for (row, group) in &groups {
         let (case, interval, _) = row;
         // THE SCHEDULE the group stored: the checks are spaced by the cadence the create asked
-        // for — and by the span this emulator owes a transition of its own where it asked for
-        // none — and the first of them is owed one such spacing into the checking rather than at
-        // the instant it began, so a caller acting straight after the call still reads the
-        // transient state.
+        // for — and by the span this emulator owes a transition of its own in for a create that
+        // asked for none — and the first of them is owed one such spacing into the checking
+        // rather than at the instant it began, so a caller acting straight after the call still
+        // reads the transient state.
         let (registered_at, checks_due_at, spacing) = scheduled(&engine, case, group);
-        let configured = interval.map_or(elb::SETTLE_AFTER, |interval| {
+        let configured = interval.map(|interval| {
             Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
         });
+        let expected = configured.unwrap_or(elb::SETTLE_AFTER);
         assert_eq!(
-            spacing, configured,
-            "case {case:?}: expected the checks {configured:?} apart, got \
-             {spacing:?}"
+            spacing, expected,
+            "case {case:?}: expected the checks {expected:?} apart, got {spacing:?}"
+        );
+        assert!(
+            configured.is_none_or(|configured| spacing <= configured),
+            "case {case:?}: expected the checks no further apart than the cadence the group \
+             carries ({configured:?}), got {spacing:?}"
         );
         let into = checks_due_at
             .duration_since(registered_at)

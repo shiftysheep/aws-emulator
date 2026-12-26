@@ -1200,9 +1200,8 @@ impl GatewayRecord {
         )
     }
 
-    /// This gateway as `CreateGateway`'s response envelope, announced to the
-    /// client that made the request `parts` and `served_base` describe
-    /// ([`Self::announced_url`]).
+    /// This gateway as `CreateGateway`'s response envelope, publishing the endpoint
+    /// the gateway is assigned ([`Self::announced_url`]).
     ///
     /// `CreateGatewayResponse` and `GetGatewayResponse` declare the SAME members,
     /// so both envelopes are rendered from the one stored record here rather than
@@ -1426,6 +1425,11 @@ pub mod vended_log_groups;
 /// owes it. Re-exported, so a handler names `crate::state::…` for it exactly as
 /// it does for the resources beside it.
 pub mod capacity_providers;
+/// The COMPUTE an AgentCore Instances capacity provider runs one runtime session on: the
+/// managed Amazon EC2 instance a session is provisioned, launched in and terminated
+/// from the account's own EC2 store. Re-exported, so the data plane that provisions a
+/// session names `crate::state::…` for it exactly as it does for the provider itself.
+pub mod capacity_provider_session_instances;
 /// The payment manager this account holds: the record `CreatePaymentManager`
 /// persists, the ARN and id forms it is addressed by and the status the clock owes
 /// it. Re-exported, so a handler names `crate::state::…` for it exactly as it does
@@ -1677,6 +1681,7 @@ pub use memory_stream_delivery::*;
 pub use api_key_credential_providers::*;
 pub use credential_provider_secret_retirement::*;
 pub use capacity_providers::*;
+pub use capacity_provider_session_instances::*;
 pub use consent_portals::*;
 pub use datasets::*;
 pub use dataset_downloads::*;
@@ -3810,9 +3815,11 @@ pub fn configuration_bundle_arn(region: &str, bundle_id: &str) -> String {
 /// a gateway publishes is exactly the URL this emulator serves that gateway's
 /// protocol on ([`gateway_transport_path`]).
 ///
-/// This host resolves only for a caller that resolves AWS's own hostnames, so it
-/// is published only where there is no address of this emulator's own to publish
-/// instead ([`published_gateway_url`]); the data plane claims it either way.
+/// This spelling resolves only for a caller that resolves AWS's own hostnames, so
+/// it is published only where there is no address of this emulator's own to
+/// publish instead ([`published_gateway_url`]); the data plane claims it either
+/// way, so a client that composed the host itself out of the gateway's id and
+/// Region reaches the gateway at it.
 ///
 /// Derived from the gateway id, the request's Region and the gateway's
 /// `protocolType`, so a caller that reads one gateway twice sees one URL.
@@ -3844,7 +3851,8 @@ pub fn gateway_transport_path(protocol_type: Option<&str>) -> Option<&'static st
 /// this service's name, in the host [`gateway_url`] publishes.
 const GATEWAY_HOST_LABEL: &str = "gateway";
 
-/// The DNS suffix of the endpoint hosts this emulator publishes.
+/// The DNS suffix of the endpoint hosts AWS publishes a gateway's own endpoint
+/// at.
 const ENDPOINT_DNS_SUFFIX: &str = "amazonaws.com";
 
 /// The host half of [`gateway_url`]:
@@ -3856,10 +3864,11 @@ pub fn gateway_endpoint_host(region: &str, gateway_id: &str) -> String {
 /// The `(gatewayId, region)` a gateway endpoint host names, or `None` for any
 /// other host.
 ///
-/// The inverse of [`gateway_endpoint_host`], so the host this service PUBLISHES
-/// is exactly the host its data plane answers on: a published URL resolves back
-/// to the record behind it. Any port the client dialled is not part of the
-/// address.
+/// The inverse of [`gateway_endpoint_host`], so the host AWS assigns a gateway is
+/// a host this emulator's data plane answers on: a client that resolves AWS's own
+/// names, and one that composed the host itself out of the gateway's id and
+/// Region, reaches the record behind it. Any port the client dialled is not part
+/// of the address.
 pub fn gateway_endpoint_identity(host: &str) -> Option<(&str, &str)> {
     let host = host.split(':').next().unwrap_or(host);
     let (gateway_id, rest) = host.split_once('.')?;
@@ -3924,11 +3933,11 @@ pub fn addresses_transport_path(path: &str, transport_path: &str) -> bool {
 /// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`):
 /// `/_aws/bedrock-agentcore-gateway/{gatewayId}{transport path}`.
 ///
-/// The gateway's own endpoint host cannot be resolved by a client on the machine
-/// this emulator runs on, so what a gateway publishes for such a client is the
-/// emulator's own endpoint with the gateway named in the PATH
-/// ([`published_gateway_url`]); this segment is what tells that path apart from
-/// every other plane's.
+/// The gateway's own endpoint host is a name a client on the machine this emulator
+/// runs on resolves nowhere, so what a gateway publishes for such a client is the
+/// emulator's own endpoint with the gateway named in the PATH, behind this segment
+/// ([`published_gateway_url`]); it is what tells that path apart from every other
+/// plane's.
 pub const GATEWAY_PLANE_SEGMENT: &str = "bedrock-agentcore-gateway";
 
 /// The endpoint a gateway PUBLISHES in `gatewayUrl`, which is the address this
@@ -3938,8 +3947,9 @@ pub const GATEWAY_PLANE_SEGMENT: &str = "bedrock-agentcore-gateway";
 ///   this process is served on — with the gateway behind
 ///   [`GATEWAY_PLANE_SEGMENT`] and the protocol's transport path last
 ///   (`https://127.0.0.1:9297/_aws/bedrock-agentcore-gateway/{gatewayId}/mcp`). A
-///   client on this machine resolves no host but the one it is already talking
-///   to, so this is the only address it can dial;
+///   URL an operation hands a client to dial later has to lead back to this
+///   emulator, and the only host such a client resolves is the one it is already
+///   talking to, so the gateway is named in the PATH;
 /// * the gateway's own endpoint host ([`gateway_url`]) for a request that
 ///   addressed one of AWS's own hosts on an emulator served on no port at all:
 ///   there is no own address to publish in its place, and the data plane claims
@@ -3949,6 +3959,13 @@ pub const GATEWAY_PLANE_SEGMENT: &str = "bedrock-agentcore-gateway";
 /// (`service_common::data_plane_addressing::reached_emulator_endpoint` /
 /// `served_endpoint_authority`), so this service cannot drift from the others on
 /// which address a published URL carries.
+///
+/// Every address the gateway is ANSWERED at is read back by the data plane: this
+/// one, the gateway's own endpoint host, and — for a client that composed a
+/// resource's own path onto the ORIGIN of the URL above, where that origin carries
+/// no gateway — this emulator's endpoint with that resource path alone
+/// (`crate::service::mcp::gateway_publishing_target_path`,
+/// `crate::service::mcp::inference`).
 pub fn published_gateway_url(
     parts: &::http::request::Parts,
     served_base: &str,
@@ -3970,6 +3987,11 @@ pub fn published_gateway_url(
 /// the emulator's own endpoint the request reached, else the port this process is
 /// served on, and `None` for a request that addressed one of AWS's own hosts on an
 /// emulator served on no port at all.
+///
+/// Read both for an address this emulator CALLS in process on the caller's behalf
+/// (`state::policy_information_providers`) and for the one a gateway PUBLISHES
+/// ([`published_gateway_url`]): both ask the same question, which address this
+/// process answers on for this caller.
 fn emulator_endpoint_authority(
     parts: &::http::request::Parts,
     served_base: &str,
@@ -3985,9 +4007,9 @@ fn emulator_endpoint_authority(
 }
 
 /// The `gatewayId` a request to the emulator's own endpoint names in its path, and
-/// the path that follows it — the inverse of the path form
-/// [`published_gateway_url`] publishes, so a published URL resolves back to the
-/// record behind it.
+/// the path that follows it — the inverse of the path form this emulator serves a
+/// gateway at beside its own published host ([`published_gateway_url`]), so such an
+/// address resolves back to the record behind it.
 ///
 /// `None` for a path that is not under this plane's reserved prefix at all.
 pub fn gateway_plane_identity(path: &str) -> Option<(&str, &str)> {

@@ -275,6 +275,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The session is also about to be created around filesystems the caller keeps
+        // ELSEWHERE: an access point a configuration names is Amazon EFS's resource, so each
+        // one is resolved against the component that owns it before anything is allocated —
+        // a session cannot mount a filesystem whose access point does not exist, and a
+        // client that named one is told so rather than handed a session reporting a mount it
+        // does not have. The resolution and both sentences live in `crate::state`; this
+        // operation only says which of its own modelled errors carries each.
+        if let Err(unmountable) = crate::state::filesystem_mounts_resolved(
+            &*self.engine,
+            input.filesystem_configurations.as_ref(),
+        ) {
+            return Err(
+                StartCodeInterpreterSessionErrorModeled::ValidationException(ValidationException {
+                    message: unmountable.message.clone(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: unmountable.member,
+                        message: unmountable.message,
+                    }]),
+                })
+                .into(),
+            );
+        }
+
         // The session is about to be created around material the caller keeps ELSEWHERE: the
         // certificates it asks to have installed live in Secrets Manager secrets, so the
         // material each one holds is read out of the service that holds it and checked before
@@ -312,15 +336,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
+        // What this start asks for: the session it would create, built before the token is
+        // read so a replayed token can be compared against the session it already started.
+        let asked = crate::state::StartedCodeInterpreterSession {
+            code_interpreter_identifier: input.code_interpreter_identifier.clone(),
+            name: input.name.clone(),
+            session_timeout_seconds: input.session_timeout_seconds,
+            certificates: input.certificates.clone(),
+            trusted_authorities,
+            filesystem_configurations: input.filesystem_configurations.clone(),
+        };
         // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
         // the model documents that a token matching an earlier request is ignored
         // rather than refused: answer with the session that token already started, so
-        // no second session is created.
+        // no second session is created. A token carrying a DIFFERENT request is not that
+        // earlier request at all, so it is refused rather than starting a second session —
+        // the mismatch this service's `ValidationExceptionReason` names.
         if let Some(token) = input.client_token.as_deref() {
             if let Some(started) = store.code_interpreter_session_for_token(
                 &input.code_interpreter_identifier,
                 token,
             ) {
+                if !started.started_as_asked(&asked) {
+                    let said = crate::state::idempotent_parameter_mismatch_message(
+                        crate::state::CLIENT_TOKEN_MEMBER,
+                    );
+                    return Err(
+                        StartCodeInterpreterSessionErrorModeled::ValidationException(
+                            ValidationException {
+                                message: said.clone(),
+                                // `ValidationExceptionReason`'s own value for a token
+                                // replayed with other parameters (source: smithy_query
+                                // query="shape" shape="ValidationExceptionReason").
+                                reason: crate::state::IDEMPOTENT_PARAMETER_MISMATCH.to_string(),
+                                field_list: Some(vec![ValidationExceptionField {
+                                    name: crate::state::CLIENT_TOKEN_MEMBER.to_string(),
+                                    message: said,
+                                }]),
+                            },
+                        )
+                        .into(),
+                    );
+                }
                 return Ok(StartCodeInterpreterSessionOutput {
                     code_interpreter_identifier: started.code_interpreter_identifier.clone(),
                     session_id: started.session_id.clone(),
@@ -335,14 +392,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // shape.
         let session = crate::state::CodeInterpreterSessionRecord::started(
             seq,
-            crate::state::StartedCodeInterpreterSession {
-                code_interpreter_identifier: input.code_interpreter_identifier.clone(),
-                name: input.name.clone(),
-                session_timeout_seconds: input.session_timeout_seconds,
-                certificates: input.certificates.clone(),
-                trusted_authorities,
-                filesystem_configurations: input.filesystem_configurations.clone(),
-            },
+            asked,
             ::std::time::SystemTime::now(),
         );
         // Built from what is about to be stored, so the response and the store cannot

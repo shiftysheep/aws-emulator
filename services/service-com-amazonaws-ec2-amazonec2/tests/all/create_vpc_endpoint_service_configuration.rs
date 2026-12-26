@@ -385,22 +385,32 @@ async fn each_endpoint_service_is_configured_persisted_and_read_back() {
             expected_base_names,
             "case {case:?}: expected the base endpoint DNS names, got {body}"
         );
-        // "The supported Regions", each in the state the service is in there.
+        // "The supported Regions", each in the state the service is in there: the Region the
+        // service is HOSTED in, which it is always offered from, followed by every further
+        // Region the request named.
+        let expected_regions: Vec<String> = std::iter::once(REGION.to_string())
+            .chain(
+                row.supported_regions
+                    .iter()
+                    .filter(|region| **region != REGION)
+                    .map(|region| (*region).to_string()),
+            )
+            .collect();
         assert_eq!(
             set_members(case, &body, "supportedRegionSet", "region"),
-            row.supported_regions
-                .iter()
-                .map(|region| (*region).to_string())
-                .collect::<Vec<String>>(),
-            "case {case:?}: expected the supported Regions the request named, got {body}"
+            expected_regions,
+            "case {case:?}: expected the host Region beside the Regions the request named, \
+             got {body}"
         );
         assert_eq!(
             element(&body, "remoteAccessEnabled").as_deref(),
-            Some(if row.supported_regions.is_empty() {
-                "false"
-            } else {
-                "true"
-            }),
+            Some(
+                if row.supported_regions.iter().all(|region| *region == REGION) {
+                    "false"
+                } else {
+                    "true"
+                }
+            ),
             "case {case:?}: remote access is enabled exactly when another Region was named, \
              got {body}"
         );

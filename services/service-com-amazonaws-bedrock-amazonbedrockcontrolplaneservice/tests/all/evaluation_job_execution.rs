@@ -325,6 +325,34 @@ async fn poll_until_status(emu: &Emulator, case: &str, arn: &str, target: &str) 
     }
 }
 
+/// Age the stored job `arn` names by `by`, as though it had been submitted that much earlier:
+/// its own timeline is untouched and only how much of it has elapsed changes, so a rule about
+/// a span of wall-clock time is asserted without sleeping through it.
+///
+/// `crate::support::age_evaluation_job` is the same shift for the one-service harness; this
+/// suite mounts three services of its own, so it reaches the same store through its own
+/// engine.
+fn age(emu: &Emulator, arn: &str, by: Duration) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let job = store
+        .evaluation_jobs
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("the store must hold the created job {arn}"));
+    job.created_at -= by;
+    job.last_modified_at -= by;
+    for due in [
+        &mut job.completed_due_at,
+        &mut job.stopped_due_at,
+        &mut job.deleted_due_at,
+    ] {
+        if let Some(instant) = due.as_mut() {
+            *instant -= by;
+        }
+    }
+}
+
 /// The minted job id an `EvaluationJobArn` carries, which is part of where its results live.
 fn job_id(arn: &str) -> &str {
     arn.rsplit('/').next().expect("an ARN has a last segment")
@@ -1443,8 +1471,8 @@ async fn a_jobs_records_score_the_metrics_computed_from_the_run() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 5. What a POLLING client sees: the run the create performed has already decided the job's
-//    status, so the FIRST read reports it.
+// 5. What a POLLING client sees: the run the create performed decides WHICH status the job
+//    settles in, and the clock decides WHEN it reports it.
 // ---------------------------------------------------------------------------------------
 
 /// One row of the convergence table: what the submission names, and the terminal status the
@@ -1519,17 +1547,18 @@ fn first_read_rows() -> Vec<FirstReadRow> {
 
 /// RULE: a job's `status` REPORTS its run, and the call that accepts the job performs that run
 /// before it answers — so the result objects of that run are listable under
-/// `outputDataConfig.s3Uri` from the moment the 202 goes out AND the job already carries the
-/// terminal status that run ended in. A run that has ENDED leaves the job no transition for
-/// the clock to make due, so the FIRST `GetEvaluationJob` a client takes after the 202
-/// reports that status, however long the client waits between its polls, and everything the
-/// terminal status gates is reachable from that read on.
+/// `outputDataConfig.s3Uri` from the moment the 202 goes out and the status the job is headed
+/// for is the one that run ended in. WHEN it reaches that status is still the CLOCK's: the
+/// create mints the non-terminal `InProgress` and owes the move one run span later, so the
+/// reads a client takes straight after the 202 report the running job and every reader from
+/// that instant on reports the status the run ended in — whichever of them touches the record
+/// first.
 ///
 /// The rows differ along what the rule generalises over: which dataset the job names (a
 /// built-in one, the caller's own file, two datasets in one job), the task type, how many
 /// models are evaluated, the shape of the output location, and whether the configuration can
 /// be run at all — a run that cannot be performed ends in the modelled `Failed`, which is
-/// just as terminal and just as observable on that first read.
+/// just as terminal and just as observable once that span is over.
 #[tokio::test]
 async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
     let emu = emulator();
@@ -1550,33 +1579,52 @@ async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
         let arn = submit(&emu, case, row.name, datasets, &model_ids, &output_uri).await;
 
         // ONE read, taken straight after the 202: the run this job owed was performed by the
-        // create, so the status that run ended in is the one this very first read reports —
-        // there is no span left for a polling client to wait out.
-        let first = read_job(&emu, &arn).await;
+        // create, and the move out of the status that create minted is owed one span from it,
+        // so this very first read reports the job still running.
+        let running = read_job(&emu, &arn).await;
         assert_eq!(
-            first.status, 200,
+            running.status, 200,
             "case {case:?}: the created job must be readable, got {} {:?}",
-            first.status, first.body
+            running.status, running.body
         );
         assert_eq!(
-            first.text("status"),
-            row.status,
-            "case {case:?}: the run the create performed decides the status, so the first \
-             read after the create reports {:?}, got {:?}",
-            row.status,
-            first.get("status")
+            running.text("status"),
+            "InProgress",
+            "case {case:?}: the clock owes the accepted job its move, so a read taken inside \
+             that span reports it running, got {:?}",
+            running.get("status")
         );
 
         // A read REPORTS: the next one answers the same job, status and instants.
+        let unmoved = read_job(&emu, &arn).await;
+        assert_eq!(
+            unmoved.body, running.body,
+            "case {case:?}: a read reports the job, it does not move it on, got {:?} then {:?}",
+            running.body, unmoved.body
+        );
+
+        // Once that span has passed, the status the run ended in is the one a read reports —
+        // nobody had to ask for the move.
+        age(&emu, &arn, COMPLETE_AFTER + Duration::from_millis(50));
+        let first = read_job(&emu, &arn).await;
+        assert_eq!(
+            first.text("status"),
+            row.status,
+            "case {case:?}: the run the create performed decides the status the job settles \
+             in, expected {:?}, got {:?}",
+            row.status,
+            first.get("status")
+        );
         let again = read_job(&emu, &arn).await;
         assert_eq!(
             again.body, first.body,
-            "case {case:?}: a read reports the job, it does not move it on, got {:?} then {:?}",
+            "case {case:?}: a read reports the settled job, it does not move it on, got {:?} \
+             then {:?}",
             first.body, again.body
         );
 
-        // And a client that polls for that status is answered by its first poll rather than
-        // after a wait, whatever interval it polls at.
+        // And a client that polls for that status is answered by its next poll, whatever
+        // interval it polls at.
         let settled = poll_until_status(&emu, case, &arn, row.status).await;
 
         // The status is now TERMINAL, which is what a client reading it acts on: "Stops an
@@ -2042,22 +2090,21 @@ async fn a_client_polls_an_accepted_job_to_its_results_and_purges_it() {
         // 1. The submission is ACCEPTED, and answers the ARN the job is addressed by.
         let arn = submit(&emu, case, row.name, datasets, &model_ids, &output_uri).await;
 
-        // 2. The job a client reads straight after that answer is already in the terminal
-        //    status its run ended in: the create performed that run, so nothing is left for
-        //    the client to wait out. (The refusals the RUNNING phase admits belong to a job
-        //    whose run nothing performed, which
-        //    `crate::evaluation_job_running_phase` walks.)
-        let settled = read_job(&emu, &arn).await;
+        // 2. The job a client reads straight after that answer is still RUNNING: the create
+        //    performed its run, but the move out of the status that create minted is the
+        //    clock's and is owed one run span later. (The refusals the running phase admits
+        //    are `crate::evaluation_job_running_phase`'s rule.)
+        let running = read_job(&emu, &arn).await;
         assert_eq!(
-            settled.text("status"),
-            "Completed",
-            "case {case:?}: the first read after the 202 reports the status the run the \
-             create performed ended in, got {:?}",
-            settled.get("status")
+            running.text("status"),
+            "InProgress",
+            "case {case:?}: the first read after the 202 reports the job the clock still owes \
+             its move, got {:?}",
+            running.get("status")
         );
 
-        // 3. And polling CONVERGES on it \u2014 the one thing a client that waits for a job
-        //    depends on \u2014 for the first poll it takes, at whatever interval.
+        // 3. And polling CONVERGES on the status its run ended in — the one thing a client
+        //    that waits for a job depends on — at whatever interval it polls.
         let settled = poll_until_status(&emu, case, &arn, "Completed").await;
         assert_eq!(
             settled.get("failureMessages"),
@@ -2134,8 +2181,9 @@ async fn a_client_polls_an_accepted_job_to_its_results_and_purges_it() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 8. The client that waits for NOTHING: every reader reports the run the create performed,
-//    and the call the terminal status gates is admitted from that first answer.
+// 8. Every reader agrees about both phases: the running job inside the span the clock owes
+//    the move, and the status the run ended in once it is over — with the call that status
+//    gates refused in the first and admitted in the second.
 // ---------------------------------------------------------------------------------------
 
 /// Which operation a client reads the submitted job with. Both report the same job's
@@ -2211,16 +2259,15 @@ async fn status_through(emu: &Emulator, case: &str, reader: Reader, name: &str, 
     }
 }
 
-/// RULE: the status an evaluation job reports is decided by its RUN, and the call that
-/// accepted the job performed that run before it answered — so there is no transition left
-/// for the clock to owe and NO WAIT a client has to make: the first call it takes after the
-/// 202 reports the terminal status that run ended in, whichever operation it reads with and
-/// however long it would have waited between two polls. Because that status is the job's
-/// stored one rather than a string one reader renders, the listing's own `statusEquals`
-/// filter selects the job by it, and "an evaluation job can only be deleted if it has
-/// following status FAILED, COMPLETED, and STOPPED"
-/// (`smithy_query(query="operation",operation="BatchDeleteEvaluationJob")`) admits the
-/// deletion straight away.
+/// RULE: the status an evaluation job reports is decided by its RUN, and WHEN it reports it is
+/// decided by the CLOCK: the create mints the non-terminal `InProgress` and owes the move out
+/// of it one run span later, so every reader answers the running job inside that span and the
+/// status that run ended in from the due instant on — whichever operation the client reads
+/// with. Because that status is the job's stored one rather than a string one reader renders,
+/// the listing's own `statusEquals` filter selects the job by it, and "an evaluation job can
+/// only be deleted if it has following status FAILED, COMPLETED, and STOPPED"
+/// (`smithy_query(query="operation",operation="BatchDeleteEvaluationJob")`) refuses the
+/// deletion while the job is running and admits it afterwards.
 ///
 /// The rows differ along what the rule generalises over: which dataset the job names (a
 /// built-in one, the caller's own file, two datasets in one job), the task type, how the
@@ -2228,9 +2275,10 @@ async fn status_through(emu: &Emulator, case: &str, reader: Reader, name: &str, 
 /// at all (`Completed` against the modelled `Failed`), and WHICH operation the client reads
 /// the job with.
 ///
-/// Nothing here sleeps, ages a record or polls: a single call per leg is the point.
+/// Nothing here sleeps or polls: the span is aged out of the record, so the rule is asserted
+/// at whatever speed the host runs.
 #[tokio::test]
-async fn a_client_reads_the_run_the_create_performed_without_waiting_for_it() {
+async fn every_reader_reports_the_running_job_and_then_the_status_its_run_ended_in() {
     let emu = emulator();
     given_bucket(&emu).await;
     given_dataset_object(&emu, "datasets/questions.jsonl", OWN_PROMPTS).await;
@@ -2250,12 +2298,37 @@ async fn a_client_reads_the_run_the_create_performed_without_waiting_for_it() {
                 .collect();
             let arn = submit(&emu, case, &name, datasets, &row.model_ids, &output_uri).await;
 
-            // ONE call, taken straight after the 202 and after no wait at all.
+            // ONE call, taken straight after the 202: the job is reported running, because
+            // the clock has not made its move due yet.
+            let running = status_through(&emu, case, reader, &name, &arn).await;
+            assert_eq!(
+                running, "InProgress",
+                "case {case:?}: the first call after the create reports the job the clock \
+                 still owes its move, got {running:?}"
+            );
+
+            // And the decision another operation takes on that status is taken on the RUNNING
+            // job: a batch delete "can only be deleted if it has following status FAILED,
+            // COMPLETED, and STOPPED", so it is refused while the job is in none of them.
+            let refused = batch_delete(&emu, &arn).await;
+            assert_eq!(
+                (refused.status, refused.error.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case:?}: a running job is no job a batch delete admits, got {} {:?} \
+                 {:?}",
+                refused.status,
+                refused.error,
+                refused.body
+            );
+
+            // Once the span the completion was owed at has passed, every reader reports the
+            // status the run the create performed ended in.
+            age(&emu, &arn, COMPLETE_AFTER + Duration::from_millis(50));
             let status = status_through(&emu, case, reader, &name, &arn).await;
             assert_eq!(
                 status, row.status,
-                "case {case:?}: the first call after the create reports the status the run \
-                 the create performed ended in, expected {:?}, got {status:?}",
+                "case {case:?}: the run the create performed decides the status the job \
+                 settles in, expected {:?}, got {status:?}",
                 row.status
             );
 
@@ -2284,16 +2357,13 @@ async fn a_client_reads_the_run_the_create_performed_without_waiting_for_it() {
                 row.status
             );
 
-            // And the decision another operation takes on that status is taken at once: a
-            // batch delete of the job is ADMITTED, with no error and the accepted job under
-            // its bare id — the leg a client could not reach while the job was reported
-            // running.
+            // And the deletion the terminal status gates is admitted from that answer on,
+            // with no error and the accepted job under its bare id.
             let deleted = batch_delete(&emu, &arn).await;
             assert_eq!(
                 (deleted.status, deleted.get("errors")),
                 (202, json!([])),
-                "case {case:?}: the terminal status admits the deletion straight away, got {} \
-                 {:?}",
+                "case {case:?}: the terminal status admits the deletion, got {} {:?}",
                 deleted.status,
                 deleted.body
             );

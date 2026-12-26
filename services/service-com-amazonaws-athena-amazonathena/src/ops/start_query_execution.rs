@@ -195,6 +195,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The constraints the key shape of every map the engine configuration carries
+        // declares, which no walk ahead of a handler measures
+        // (`crate::state::engine_configuration_map_key_refusal`): a key AWS refuses is the
+        // caller's own input to repair, so it is judged before anything this account holds is
+        // looked at and no execution is minted for it.
+        if let Some(message) = input.engine_configuration.as_ref().and_then(|configuration| {
+            crate::state::engine_configuration_map_key_refusal(
+                crate::state::ENGINE_CONFIGURATION_MEMBER,
+                configuration,
+            )
+        }) {
+            return Err(invalid_request(message));
+        }
         let query_string = input.query_string;
         // The workgroup a query belongs to. A query runs in a workgroup this account
         // has — one `CreateWorkGroup` registered, or Athena's own default workgroup,

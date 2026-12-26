@@ -62,9 +62,10 @@ pub const EXPERIMENT_RUN_RESOURCE_TYPE: &str = "Experiment run";
 ///
 /// `DeleteExperimentRun`: "Fails with a ConflictException (RUN_ACTIVE) while the run is RUNNING
 /// or STOPPING; stop or complete it first." FIXED text: the error code, which statuses it
-/// holds for, and what the caller has to do first, with nothing of the request in it.
+/// holds for, and what the caller has to do first and then retry, with nothing of the request
+/// in it.
 pub const RUN_ACTIVE: &str = "RUN_ACTIVE: the run is RUNNING or STOPPING. Stop or complete it \
-     first";
+     first, then delete it";
 
 /// The whole text a delete of a live control run another run still needs carries.
 ///

@@ -170,8 +170,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in their subnets (`crate::state::firewall_endpoints::settle_placements`). The hop
         // runs with no store guard held, and materialises only a change that was owed at the
         // same instant whether or not anybody asked.
+        //
+        // The firewall this call reports is resolved FIRST, so the hop is scoped to it: the
+        // change being materialised is the one THIS reader was owed, and the peer asks it
+        // costs are bounded by that firewall's own attachments rather than by how many
+        // firewalls the account holds, and they all come out of the ONE budget this request
+        // has for waiting on the rest of this emulator
+        // (`crate::state::peer_answers::Budget`), so this read answers after that one bound
+        // however many attachments it had to ask about.
         let region = crate::state::request_region(ctx);
-        crate::state::firewall_endpoints::settle_placements(ctx, &*self.engine, &region).await;
+        let key = self.resolve_firewall(&input)?;
+        let peers = crate::state::peer_answers::Budget::new();
+        crate::state::firewall_endpoints::settle_placements(
+            ctx,
+            &peers,
+            &*self.engine,
+            &region,
+            &key,
+        )
+        .await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeFirewallErrorModeled::InternalServerError(InternalServerError {
@@ -182,13 +199,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut state = state.lock();
 
-        let key = state
-            .resolve_firewall_request(
-                input.firewall_name.as_deref(),
-                input.firewall_arn.as_deref(),
-                input.firewall_type.as_deref(),
-            )
-            .map_err(describe_lookup_error)?;
         let Some(record) = state.firewalls.get_mut(&key) else {
             return Err(DescribeFirewallErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -214,6 +224,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             firewall: Some(firewall),
             firewall_status: Some(record.to_firewall_status()),
         })
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DescribeFirewall<Eng> {
+    /// The store key of the firewall this request names.
+    ///
+    /// A READ: the guard is taken and dropped here, so the convergence hop that follows it
+    /// holds none — and it answers the same refusals the read itself answers, because it is
+    /// the same identification every firewall operation makes
+    /// (`crate::state::ComAmazonawsNetworkfirewallNetworkfirewall20201112State::resolve_firewall_request`).
+    fn resolve_firewall(
+        &self,
+        input: &DescribeFirewallInput,
+    ) -> Result<String, DescribeFirewallError> {
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeFirewallErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the firewall store is unavailable".to_string()),
+                })
+                .into(),
+            );
+        };
+        let state = state.lock();
+        state
+            .resolve_firewall_request(
+                input.firewall_name.as_deref(),
+                input.firewall_arn.as_deref(),
+                input.firewall_type.as_deref(),
+            )
+            .map_err(describe_lookup_error)
     }
 }
 

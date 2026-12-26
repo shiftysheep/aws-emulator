@@ -3185,6 +3185,22 @@ pub(super) const ENDPOINT_SERVICE_OFFERINGS: &[(&str, EndpointServiceOffering)] 
         EndpointServiceOffering { dual_stack: false, ..OFFERS_POLICY_AND_PRIVATE_DNS },
     ),
     (
+        // The interactive SESSIONS plane of AWS Glue: every session of a VPC endpoint to it is
+        // reached at a host of ITS OWN under the service's domain, so the name the service
+        // publishes is the WILDCARD those per-session hosts fall under — the way Amazon S3
+        // publishes the bucket-style wildcard of the families it answers on — and an endpoint to
+        // it intercepts that one name, which is what makes a Spark Connect session's own host
+        // resolvable inside the VPC at all. Recorded behaviour: the catalogue reports that one
+        // name for it, Amazon Web Services publishing no dual-stack endpoint for the plane, so it
+        // answers on neither the IPv6 address type nor the dual-stack domain.
+        "glue.sessions",
+        EndpointServiceOffering {
+            dns_host: Some("*.sessions.glue"),
+            dual_stack: false,
+            ..OFFERS_POLICY_AND_PRIVATE_DNS
+        },
+    ),
+    (
         "iot.data",
         EndpointServiceOffering {
             policy: false,
@@ -3403,6 +3419,12 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "geo", types: INTERFACE_ONLY },
     AwsEndpointService { label: "git-codecommit", types: INTERFACE_ONLY },
     AwsEndpointService { label: "glue", types: INTERFACE_ONLY },
+    // The INTERACTIVE SESSIONS plane of AWS Glue, published as an endpoint service of its own
+    // beside the `glue` one of the API: a client whose private Spark Connect sessions run in a
+    // VPC with no route to the internet creates an interface endpoint to this service, and the
+    // session's own endpoint falls under its private DNS name — so a consumer that cannot see
+    // the row is told a published service does not exist and can create no endpoint to it.
+    AwsEndpointService { label: "glue.sessions", types: INTERFACE_ONLY },
     AwsEndpointService { label: "grafana", types: INTERFACE_ONLY },
     AwsEndpointService { label: "greengrass", types: INTERFACE_ONLY },
     AwsEndpointService { label: "groundstation", types: INTERFACE_ONLY },

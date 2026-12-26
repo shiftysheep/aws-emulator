@@ -342,22 +342,34 @@ pub fn assert_own_endpoint(case: &str, what: &str, address: &str, port: Option<&
 }
 
 /// Assert that the host `address` is what the cache that published it reports
-/// for an endpoint of its own: an address THIS EMULATOR answers at for that
-/// endpoint ([`is_own_host`]).
+/// for an endpoint of its own: a host THIS EMULATOR answers at for that endpoint.
 ///
 /// `Endpoint$Address` is "the DNS hostname of the cache node" — "the information
 /// required for client programs to connect to a cache node" — so what a cache
-/// publishes has to be a host a client dialling it verbatim reaches. No resolver
-/// a client of this emulator has answers a name this service composes, so every
-/// endpoint of a cache this emulator SERVES is published at an address of its own
-/// instead. The name that endpoint answers at inside the account's VPC stands
-/// beside it, resolved there to the same plane, and is what the suites asking
-/// that question assert.
+/// publishes has to be a host a client reaches it at, and there are exactly two
+/// such forms: an ADDRESS of the interface this emulator's listeners are bound
+/// on, which is what a cache in no VPC of the account publishes (no resolver a
+/// client of one has answers a name this service composes), and a NAME under the
+/// zone this emulator announces its own names in, which is what an endpoint of a
+/// cache placed in a VPC of the account publishes (that VPC's resolver answers it
+/// with the address the node's interface holds there, and this emulator serves
+/// the cache at both). Which of the two a given cache publishes is
+/// [`crate::in_vpc_resolved_node_addresses`]'s own subject, and this is the
+/// NECESSARY condition every suite that reads an endpoint asserts.
 pub fn assert_published_cache_host(case: &str, what: &str, address: &str) {
-    assert!(
-        is_own_host(address) && address.parse::<::std::net::IpAddr>().is_ok(),
-        "case {case:?}: {what} must be an address this emulator answers at, got {address:?}"
-    );
+    match address.parse::<::std::net::IpAddr>() {
+        Ok(parsed) => assert!(
+            parsed.is_loopback(),
+            "case {case:?}: {what} is an address, so it must be one of the \
+             interface this emulator's listeners are bound on, got {address:?}"
+        ),
+        Err(_) => assert!(
+            ::service_common::data_plane_addressing::names_the_loopback_interface(address)
+                && address.contains('.'),
+            "case {case:?}: {what} is a name, so it must sit under the zone this \
+             emulator announces its own names in, got {address:?}"
+        ),
+    }
 }
 
 /// Assert `reply` is the refusal `status` / `code` carrying exactly `message`.
@@ -688,6 +700,69 @@ impl Emulator {
             engine,
             callback,
         }
+    }
+
+    /// The same emulator with Amazon CloudWatch Logs mounted BESIDE this service
+    /// on the one shared engine, the way the assembled emulator mounts them.
+    ///
+    /// That is the only way a suite about a VENDED LOG DELIVERY reaches the
+    /// records a delivery produced: a log group, its streams and the events in it
+    /// are CloudWatch Logs' own resources, so what a cache delivered is created
+    /// and read back through that service's OWN operations rather than through a
+    /// second copy of them here.
+    pub fn with_logs() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(
+            service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+        let callback = EmbeddedEmulator::from_router(router.clone());
+        Self {
+            router,
+            engine,
+            callback,
+        }
+    }
+
+    /// Send one Amazon CloudWatch Logs call through the same router and answer
+    /// its HTTP status and parsed body.
+    ///
+    /// CloudWatch Logs is an awsJson1_1 service addressed by the `Logs_20140328`
+    /// target prefix, read the same way [`Self::kms`] addresses its own.
+    pub async fn logs(
+        &self,
+        operation: &str,
+        body: &serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/logs/aws4_request, \
+             SignedHeaders=host;x-amz-target, Signature=deadbeef"
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("logs.{REGION}.amazonaws.com"))
+            .header("authorization", authorization)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("Logs_20140328.{operation}"))
+            .body(Bytes::from(body.to_string()))
+            .expect("build the CloudWatch Logs request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let bytes = response.into_body();
+        let parsed = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        };
+        (status, parsed)
     }
 
     /// An Amazon SNS client for `region` over the in-process callback this

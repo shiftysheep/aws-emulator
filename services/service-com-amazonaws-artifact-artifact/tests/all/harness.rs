@@ -399,6 +399,21 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: true,
         versions: &[1, 2],
     },
+    // The recorded catalog entry keyed `report-CBwlYI1PGW4jKnah:2` discloses this report's
+    // title, its `ISO` series, two published versions, `PUBLISHED` state and `PUBLIC`
+    // visibility; it discloses neither the category nor the acceptance class nor the period
+    // text, so those are the catalog's inference for a certificate letter and the width beside
+    // it is not a recorded one.
+    Expected {
+        id: "report-CBwlYI1PGW4jKnah",
+        name: "ISO/IEC 20000-1:2018 Certificate letter with Scope",
+        series: "ISO",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &[1, 2],
+    },
     // The recorded catalog entry keyed `report-CKWRe4CwVxUEA8yg:2` discloses this report's
     // whole published identity: the title below, the series, the category, the acceptance
     // type, two published versions and a `periodStart` of `2023-06-01T00:00:00.000Z` — a
@@ -432,6 +447,20 @@ pub const CATALOG: &[Expected] = &[
         acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 0,
         period_width_is_recorded: false,
+        versions: &[1],
+    },
+    // The recorded catalog entry keyed `report-DqUA3nN9SgiaZDRm:1` discloses this report's
+    // whole published identity: the title below, the `ACR` series, the category,
+    // `PASSTHROUGH` acceptance, one published version, that class's published description and
+    // a `periodStart` of `2024-11-01T00:00:00.000Z`.
+    Expected {
+        id: "report-DqUA3nN9SgiaZDRm",
+        name: "Accessibility Conformance Report (VPAT) - AWS Launch Wizard",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
         versions: &[1],
     },
     // The recorded catalog entry keyed `report-EoPCqoQjoEEMygkU:1` discloses this report's

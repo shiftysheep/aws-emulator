@@ -4,18 +4,17 @@
 //!
 //! RULE: "DynamoDB currently retains up to 300 seconds (5 minutes) of unused read and write
 //! capacity" (DynamoDB Developer Guide, "Using burst capacity effectively") — so what stands
-//! behind a table is the capacity it has left UNUSED, accumulated at its provisioned rate over
-//! the time it has existed and held at no more than that window's worth of it. Such credit is
-//! a burst and not a per-second gate: a run arriving on a table that has consumed nothing is
-//! SERVED out of it — a single request costing several times the rate included — each one
-//! charged what it consumed into the table's own `AWS/DynamoDB` consumed-capacity series,
-//! which is the series a utilisation alarm and the Application Auto Scaling target tracking
-//! built on one measure. It is also BOUNDED: once the credit is spent a request is refused
-//! `ProvisionedThroughputExceededException`, and the credit then refills at the rate, so a
-//! request made after the wait is served again. What the window caps is the credit a table can
-//! ever hold; a table only seconds old has accrued seconds of it, which is why a burst far
-//! shorter than the window's worth is still refused in part
-//! ([`super::burst_credit_accrues_with_the_table`]).
+//! behind a table is the capacity it has left UNUSED, held at no more than that window's worth
+//! of its provisioned rate. Such credit is a burst and not a per-second gate: a run arriving on
+//! a table that has consumed nothing is SERVED out of it — a single request costing several
+//! times the rate included — each one charged what it consumed into the table's own
+//! `AWS/DynamoDB` consumed-capacity series, which is the series a utilisation alarm and the
+//! Application Auto Scaling target tracking built on one measure. It is also BOUNDED: once the
+//! credit is spent a request is refused `ProvisionedThroughputExceededException`, and the credit
+//! then refills at the rate, so a request made after the wait is served again. What the window
+//! caps is the credit a table can hold, which is why a run asking for more units than that
+//! window holds is still refused in part
+//! ([`super::idle_table_banks_a_window_of_burst_credit`]).
 //!
 //! The rows are a TABLE spanning what the rule generalises over: which half of the throughput
 //! the run spends, the units the table is provisioned for (so the credit is a different figure
@@ -60,7 +59,7 @@ struct Row {
 
 impl Row {
     /// The MOST the credit behind this row's rate can ever hold: that rate over the whole
-    /// window it accumulates over.
+    /// window it is retained over.
     fn ceiling(&self) -> usize {
         self.units * BURST_SECONDS
     }
@@ -241,7 +240,7 @@ async fn a_provisioned_table_serves_the_credit_it_accrued_and_refuses_past_it() 
              of {} units, all {turned_down} of them were turned down",
             row.cost
         );
-        // And it is BOUNDED by the window it accumulates over: a run asking for more than that
+        // And it is BOUNDED by the window it is retained over: a run asking for more than that
         // ceiling is turned down in part, so the credit is a credit and not an absence of one.
         assert!(
             turned_down > 0,

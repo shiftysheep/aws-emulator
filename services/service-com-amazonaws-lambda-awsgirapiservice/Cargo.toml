@@ -206,8 +206,11 @@ getrandom = "0.3"
 # only zone a run reads is the one its own `TZ` names.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = { version = "0.10", default-features = false }
-# RevisionId is a UUID, minted fresh on every change to a function.
-uuid = { version = "1", features = ["v4"] }
+# RevisionId is a UUID, minted fresh on every change to a function. `v5` for the one UUID this
+# service DERIVES rather than mints: a durable execution's id, which is a hash of the handle it
+# ends (`state::durable_execution_arn`), so one execution name under one function version is
+# always the same handle.
+uuid = { version = "1", features = ["v4", "v5"] }
 # The AWS SDK clients the event source mapping poller (`state::event_source_poller`)
 # reaches the other services of THIS emulator through, over the in-process callback
 # (`OperationContext::callback`): the mapped Kinesis data stream or DynamoDB table stream
@@ -719,6 +722,10 @@ kafka-protocol = { version = "0.18", default-features = false, features = [
 # reports in `context.identity` are the ones that service's own CreateIdentityPool, GetId and
 # GetCredentialsForIdentity really made.
 service-com-amazonaws-cognitoidentity-awscognitoidentityservice = { workspace = true }
+# The WORKGROUP a handler's own Amazon Athena calls submit queries in, mounted beside lambda on
+# ONE engine: the execution a handler started is asserted where a client reads it — through that
+# service's own GetQueryExecution and GetWorkGroup.
+service-com-amazonaws-athena-amazonathena = { workspace = true }
 
 [lints]
 workspace = true

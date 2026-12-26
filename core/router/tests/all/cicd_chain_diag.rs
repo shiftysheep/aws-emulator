@@ -14,6 +14,13 @@
 //! seconds, and the suites beside it already poll each one to its terminal value on the way to
 //! their own assertions.
 //!
+//! It was driven a second time to time the REJECTED rollout of that chain — the rollout whose
+//! revision the load balancer finds unhealthy, the circuit breaker's verdict on it and the
+//! rollback that follows — against the cadence a client polls those states at. What that found
+//! about the span a registration's verdict lands in is pinned by the suite the service that
+//! owns it keeps:
+//! `elasticloadbalancingv2/tests/all/health_verdict_lands_inside_a_transient_span.rs`.
+//!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge
 //! gate measures — a binary that does not link blocks every release. A probe that re-drives

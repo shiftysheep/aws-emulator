@@ -58,6 +58,10 @@ pub mod monitored_alarm;
 /// against.
 pub mod account_vpcs;
 
+/// The private hosted zones an Amazon Web Services SERVICE owns in a VPC — the ones an interface
+/// VPC endpoint with private DNS gives it — as this service lists them and refuses reads of them.
+pub mod endpoint_service_zones;
+
 /// Who may associate a VPC with a private hosted zone, and the sentence a caller
 /// that may not is refused with.
 pub mod vpc_association_authority;
@@ -1254,9 +1258,12 @@ pub struct StoredZone {
 }
 
 impl StoredZone {
-    /// The `HostedZone` a SINGLE-ZONE projection reports this zone as, with a LIVE
-    /// `ResourceRecordSetCount` — what the create, the single read and the comment update
-    /// all answer with, so the three cannot disagree about one zone.
+    /// The `HostedZone` EVERY projection reports this zone as, with a LIVE
+    /// `ResourceRecordSetCount` — what the create, the single read, the comment update and
+    /// every listing row all answer with, so no two reads can disagree about one zone.
+    ///
+    /// `HostedZone` is ONE shape: the model declares no abridged row of it and no member
+    /// only one read reports, so a zone has one representation however it is read.
     ///
     /// Every member is the state the zone HOLDS, and a member is reported exactly where
     /// the zone has that state to report, so a projection never answers a default for
@@ -1287,42 +1294,13 @@ impl StoredZone {
             linked_service: linked_service::of_zone(self),
             // Read off the zone, so what the last accepted features update left, and the
             // posture of every other feature the zone has one for, is what every
-            // single-zone projection reports.
-            features: self.single_zone_features(),
+            // projection reports.
+            features: Some(self.to_hosted_zone_features()),
         }
     }
 
-    /// The `HostedZone` the ACCOUNT-WIDE listing projects this zone as.
-    ///
-    /// The same zone as [`StoredZone::to_hosted_zone`], down to the two containers a ROW
-    /// of the listing reports less of than the zone's own read: a row's `Config` carries
-    /// the zone's comment and private flag but not the tier it is in, and its `Features`
-    /// reports every zone's public-DNS fallback POSTURE — so a client enumerating the
-    /// account reads each zone's posture off the listing instead of having to tell "the
-    /// feature is off for this zone" from "this row reports no feature state at all"
-    /// ([`StoredZone::listed_features`]). The single-zone readers keep the projection they
-    /// answer with, which carries every feature status the zone holds, the guardrail set
-    /// and the tier the zone itself has.
-    pub fn to_listed_hosted_zone(&self) -> HostedZone {
-        HostedZone {
-            config: Some(self.to_listed_hosted_zone_config()),
-            features: self.listed_features(),
-            ..self.to_hosted_zone()
-        }
-    }
-
-    /// The `Config` a ROW of the account-wide listing reports for this zone: the comment
-    /// it holds and its private flag, and no tier (see
-    /// [`StoredZone::to_listed_hosted_zone`]).
-    pub fn to_listed_hosted_zone_config(&self) -> HostedZoneConfig {
-        HostedZoneConfig {
-            hosted_zone_tier: None,
-            ..self.to_hosted_zone_config()
-        }
-    }
-
-    /// The `Config` a single-zone projection reports for this zone: the comment it holds
-    /// and its private flag, plus the tier it is in.
+    /// The `Config` every projection reports for this zone: the comment it holds and its
+    /// private flag, plus the tier it is in.
     pub fn to_hosted_zone_config(&self) -> HostedZoneConfig {
         HostedZoneConfig {
             comment: self.comment.clone(),
@@ -1335,7 +1313,7 @@ impl StoredZone {
 
     /// The tier a projection reports for this zone: the tier the zone is in.
     ///
-    /// EVERY hosted zone is in a tier and every single-zone projection reports it:
+    /// EVERY hosted zone is in a tier and every projection reports it:
     /// `HostedZoneConfig$HostedZoneTier`'s own documentation is that "if you don't specify
     /// a tier when you create a hosted zone, Route 53 uses `STANDARD`. Route 53 always
     /// returns this value" — so the tier is not a member a projection leaves out, for a
@@ -1347,44 +1325,11 @@ impl StoredZone {
         self.tier.as_str()
     }
 
-    /// The `Features` the account-wide listing reports for this zone: the public-DNS
-    /// fallback posture the zone is in, plus the status of the feature something
-    /// CONFIGURED on it.
-    ///
-    /// Every zone HAS that posture, whether or not anything configured the feature on it
-    /// ([`StoredZone::public_dns_fallback_posture`]), so every listed zone carries the
-    /// container and no listed zone carries it empty. The accelerated-recovery status a ROW
-    /// carries is the status of the feature ON THAT ZONE
-    /// ([`StoredZone::accelerated_recovery_setting_status`]) — the off status until an
-    /// accepted update turns it on — so a row reports it for every zone the feature applies
-    /// to and for none of the private zones it cannot be configured on. The zone's OWN read
-    /// reports the SAME accelerated-recovery status, read off the same setting, beside the
-    /// guardrail set and the tier a row leaves out.
-    pub fn listed_features(&self) -> Option<HostedZoneFeatures> {
-        Some(HostedZoneFeatures {
-            accelerated_recovery_status: self
-                .accelerated_recovery_setting_status()
-                .map(str::to_string),
-            failure_reasons: None,
-            public_dns_fallback_status: Some(self.public_dns_fallback_posture().to_string()),
-            change_history: None,
-            change_guardrails: None,
-        })
-    }
-
-    /// The `Features` container a single-zone projection of this zone reports: the status
-    /// this zone is in for every feature of the container that applies to a zone of its kind
-    /// ([`StoredZone::to_hosted_zone_features`]).
+    /// The `Features` container's CONTENTS for a projection of this zone: the status THIS
+    /// ZONE is in for every feature of the container that applies to a zone of its kind.
     ///
     /// The container itself is reported for EVERY zone — it is "the features configuration
     /// for the hosted zone", which every zone has.
-    pub fn single_zone_features(&self) -> Option<HostedZoneFeatures> {
-        Some(self.to_hosted_zone_features())
-    }
-
-    /// The `Features` container's CONTENTS for a single-zone projection of this zone: the
-    /// status THIS ZONE is in for every feature of the container that applies to a zone of
-    /// its kind.
     ///
     /// `HostedZone$Features` carries "the features configuration for the hosted zone,
     /// including accelerated recovery settings and status information", and the configuration
@@ -1458,9 +1403,9 @@ impl StoredZone {
     /// [`AcceleratedRecovery::status`]), so a zone still moving to its setting reports the
     /// moving status without anyone advancing it. EVERY projection of a hosted zone reads it
     /// here — the create, the single read, the comment update
-    /// ([`StoredZone::to_hosted_zone_features`]) and a listing row
-    /// ([`StoredZone::listed_features`]) alike — so no two readers can disagree about the
-    /// setting the zone holds.
+    /// and a listing row
+    /// ([`StoredZone::to_hosted_zone_features`]) alike — so no two readers can disagree
+    /// about the setting the zone holds.
     pub fn accelerated_recovery_setting_status(&self) -> Option<&'static str> {
         if self.private_zone {
             return None;
@@ -1472,7 +1417,7 @@ impl StoredZone {
         )
     }
 
-    /// The change-guardrail statuses a single-zone projection reports for this zone: one
+    /// The change-guardrail statuses a projection reports for this zone: one
     /// entry per guardrail of the SERVICE's catalog that applies to a zone of this kind, in
     /// the order Route 53 publishes it ([`CHANGE_GUARDRAILS`],
     /// [`change_guardrails::applies_to_zone`]), each carrying that guardrail's status ON
@@ -1512,8 +1457,7 @@ impl StoredZone {
     /// zone has the feature turned on, the off status while it does not.
     ///
     /// Every zone HAS the feature on or off, so every zone has a posture and every
-    /// projection of a zone reports it ([`StoredZone::to_hosted_zone_features`],
-    /// [`StoredZone::listed_features`]).
+    /// projection of a zone reports it ([`StoredZone::to_hosted_zone_features`]).
     /// Derived from the zone's own state, like [`StoredZone::serve_signature`]
     /// beside it, so whatever turns the feature on moves what every read reports
     /// by itself.

@@ -501,10 +501,11 @@ const ANY_SHARE: bool = false;
 /// a resource an owning service shares through its own organization integration rather
 /// than through RAM, and a child resource that follows the parent a share names, carry no
 /// entry — because a type this catalog publishes is one a client then hands to
-/// `CreateResourceShare`, `AssociateResourceSharePermission` or `CreatePermission`, and
-/// one it will not find a managed permission published for. The two tables therefore
-/// agree: every type here is a type the library publishes a managed permission for, and
-/// every permission's `resourceType` is one of these.
+/// `CreateResourceShare`, `AssociateResourceSharePermission` or `CreatePermission`.
+/// Membership here is NOT the managed-permission library's membership, though: RAM
+/// publishes a shareable type before, or without, publishing a managed permission for it,
+/// so a type may carry no entry in that library while every permission the library does
+/// publish names a `resourceType` that is one of these.
 ///
 /// EVERY FIELD OF AN ENTRY IS PUBLISHED DATA, read off the row and derived nowhere, the
 /// way the managed-permission catalog carries each permission's own published facts. That
@@ -512,7 +513,11 @@ const ANY_SHARE: bool = false;
 /// owning service publishes for resources of the type, not a value computed from the shape
 /// of a resource's ARN, so an IP Address Manager pool and an IP Address Manager resource
 /// discovery are published REGIONAL even though a resource of either names no Region in
-/// its own ARN.
+/// its own ARN. It holds for [`ResourceTypeEntry::customer_managed_permissions`] too: one
+/// published type takes a customer managed permission and the next does not, whatever
+/// service either belongs to, so the column is read off the row rather than inferred from
+/// the service code (an IP Address Manager pool takes one; a subnet of the same service
+/// does not).
 ///
 /// ONE ENTRY PER TYPE, UNDER THE SPELLING THE OWNING SERVICE PUBLISHES. `Resource$type`
 /// is `<service-code>:<resource-code>` where the service code is the one the owning
@@ -534,6 +539,7 @@ pub const RESOURCE_TYPES: &[ResourceTypeEntry] = &[
     resource_type_entry("agent-registry:Registry", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("apigateway:Domainnames", SCOPE_REGIONAL, false, ANY_SHARE),
     resource_type_entry("apigateway:Portalproducts", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("apiportal:Products", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("appmesh:Mesh", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("appmesh-preview:Mesh", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("appsync:Apis", SCOPE_REGIONAL, true, ANY_SHARE),
@@ -547,7 +553,7 @@ pub const RESOURCE_TYPES: &[ResourceTypeEntry] = &[
     resource_type_entry("ec2:CapacityReservation", SCOPE_REGIONAL, false, ANY_SHARE),
     resource_type_entry("ec2:CoipPool", SCOPE_REGIONAL, false, ANY_SHARE),
     resource_type_entry("ec2:DedicatedHost", SCOPE_REGIONAL, false, ANY_SHARE),
-    resource_type_entry("ec2:IpamPool", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:IpamPool", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("ec2:IpamResourceDiscovery", SCOPE_REGIONAL, false, ANY_SHARE),
     resource_type_entry("ec2:LocalGatewayRouteTable", SCOPE_REGIONAL, false, ANY_SHARE),
     resource_type_entry("ec2:PlacementGroup", SCOPE_REGIONAL, false, ANY_SHARE),
@@ -569,10 +575,14 @@ pub const RESOURCE_TYPES: &[ResourceTypeEntry] = &[
     resource_type_entry("imagebuilder:ContainerRecipe", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("imagebuilder:Image", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("imagebuilder:ImageRecipe", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("kms:Key", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("license-manager:LicenseConfiguration", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("mediaconnect:DestinationEndpoint", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("mediaconnect:SourceEndpoint", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("network-firewall:ContainerAssociation", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("network-firewall:Firewall", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("network-firewall:FirewallPolicy", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("network-firewall:FirewallRulegroup", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("network-firewall:StatefulRulegroup", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("network-firewall:StatelessRulegroup", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("odb:CloudExadataInfrastructure", SCOPE_REGIONAL, true, ANY_SHARE),
@@ -580,6 +590,7 @@ pub const RESOURCE_TYPES: &[ResourceTypeEntry] = &[
     resource_type_entry("odb:OdbNetwork", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("outposts:Outpost", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("outposts:Site", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("ram:Permission", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("rds:Cluster", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("refactor-spaces:Environment", SCOPE_REGIONAL, true, ANY_SHARE),
     resource_type_entry("resource-explorer-2:View", SCOPE_REGIONAL, true, ANY_SHARE),
@@ -2603,6 +2614,35 @@ pub fn shareable_resource_arn_rejection(member: &str, arns: &[String]) -> Option
             .any(|arn| !is_shareable_resource_arn(arn))
             .then(|| NON_SHAREABLE_RESOURCE_TYPE_MESSAGE.to_string())
     })
+}
+
+/// Why a resource this call would put into a share is not one this account may share,
+/// or `None` when every entry names a resource of this account.
+///
+/// A share carries the resources of the account that owns the share: a principal gets
+/// access to what the sharing account owns, so RAM admits only a resource of that
+/// account into a share and refuses one whose ARN names another owner — another
+/// customer account, or Amazon Web Services itself for a resource it publishes — with
+/// `OperationNotPermittedException`. Ownership is read off the account field of the
+/// resource's own ARN ([`arn_account`]); an ARN that names no account places the
+/// resource with nobody, so it is left to the state question the caller's operation
+/// answers rather than refused here.
+pub fn unowned_resource_rejection(arns: &[String]) -> Option<String> {
+    let account = ::engine::emulator_account_id();
+    arns.iter()
+        .find(|arn| arn_account(arn).is_some_and(|owner| !owner.is_empty() && owner != account))
+        .map(|arn| unowned_resource_message(arn))
+}
+
+/// The message of the `OperationNotPermittedException` a call that would share a
+/// resource of another account is refused with: fixed text around the resource's ARN
+/// exactly as the request named it, which is the one thing that identifies the resource
+/// the caller must remove from the call.
+pub fn unowned_resource_message(arn: &str) -> String {
+    format!(
+        "You cannot share resources that are owned by other AWS accounts. Resource {arn} is not \
+         owned by your account. Remove the resource and try again."
+    )
 }
 
 /// Why a value this service expected to be an ARN cannot be read as one, as the

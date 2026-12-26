@@ -29,8 +29,7 @@ use service_com_amazonaws_configservice_starlingdoveservice::state::{
     CONFIG_RULES_QUOTA, CONFORMANCE_PACKS_QUOTA, CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER,
     CONFORMANCE_PACK_SERVICE_PRINCIPAL, CONFORMANCE_PACK_STACK_NAME_PREFIX,
     CONFORMANCE_PACK_STATE_CREATE_COMPLETE, CONFORMANCE_PACK_STATE_CREATE_FAILED,
-    CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS, CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
-    CONFORMANCE_PACK_STATE_UPDATE_FAILED, CONFORMANCE_PACK_TYPE_CUSTOM,
+    CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS, CONFORMANCE_PACK_TYPE_CUSTOM,
     DESCRIBE_CONFORMANCE_PACK_STATUS_PAGE_SIZE,
 };
 
@@ -630,8 +629,9 @@ async fn a_template_declaring_a_resource_the_account_cannot_create_fails_the_dep
         let redeployed = settled(case, &emulator, name).await;
         assert_eq!(
             redeployed["ConformancePackState"].as_str(),
-            // The pack is already there, so the redeploy UPDATES it.
-            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
+            // The pack is already there, and a redeploy keeps reporting the pack's
+            // creation states.
+            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
             "case {case:?}: a redeploy the account can perform completes, got {redeployed}"
         );
         assert!(
@@ -1369,8 +1369,9 @@ async fn a_pack_reports_a_stack_only_once_a_deployment_of_it_has_created_one() {
         );
 
         // The pack is still the account's to redeploy, and the deployment that IS
-        // performed is what gives it a stack.
-        tokio::time::sleep(past_the_deployment()).await;
+        // performed is what gives it a stack. The read above POLLED the pack's deployment
+        // to a terminal state, which is the same condition a further deployment of it
+        // waits on, so there is nothing left to wait for here.
         emulator
             .ok(
                 "PutConformancePack",
@@ -1380,8 +1381,9 @@ async fn a_pack_reports_a_stack_only_once_a_deployment_of_it_has_created_one() {
         let redeployed = settled(case, &emulator, name).await;
         assert_eq!(
             redeployed["ConformancePackState"].as_str(),
-            // The pack is already there, so the redeploy UPDATES it.
-            Some(CONFORMANCE_PACK_STATE_UPDATE_COMPLETE),
+            // The pack is already there, and a redeploy keeps reporting the pack's
+            // creation states.
+            Some(CONFORMANCE_PACK_STATE_CREATE_COMPLETE),
             "case {case:?}: the redeploy the account can perform completes, got {redeployed}"
         );
         let stack_arn = stack_of(case, &emulator.region, name, &redeployed);
@@ -1389,7 +1391,6 @@ async fn a_pack_reports_a_stack_only_once_a_deployment_of_it_has_created_one() {
         // And the stack a deployment created is the pack's from then on: a LATER
         // deployment that fails leaves the stack it already has standing, rather than
         // taking the pack's stack away.
-        tokio::time::sleep(past_the_deployment()).await;
         emulator
             .ok(
                 "PutConformancePack",
@@ -1403,7 +1404,7 @@ async fn a_pack_reports_a_stack_only_once_a_deployment_of_it_has_created_one() {
                 failed_again["StackArn"].as_str(),
             ),
             (
-                Some(CONFORMANCE_PACK_STATE_UPDATE_FAILED),
+                Some(CONFORMANCE_PACK_STATE_CREATE_FAILED),
                 Some(stack_arn.as_str()),
             ),
             "case {case:?}: a failed redeploy keeps the stack the pack already has, got \

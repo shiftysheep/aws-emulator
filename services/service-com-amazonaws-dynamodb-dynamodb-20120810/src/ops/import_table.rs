@@ -592,11 +592,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stream: None,
             items: ::std::collections::BTreeMap::new(),
             stored_bytes: 0,
-            // A new table has consumed none of the capacity it is provisioned for, so what
-            // stands behind its requests is everything that has gone unused since it came
-            // into being ([`crate::state::CapacityBudget::accrued_since`]).
-            write_budget: crate::state::CapacityBudget::accrued_since(table_created_at),
-            read_budget: crate::state::CapacityBudget::accrued_since(table_created_at),
+            // A new table has consumed none of the capacity it is provisioned for, so the
+            // whole burst window of it stands behind its first request
+            // ([`crate::state::CapacityBudget::new`]).
+            write_budget: crate::state::CapacityBudget::new(table_created_at),
+            read_budget: crate::state::CapacityBudget::new(table_created_at),
             key_write_budgets: crate::state::KeyWriteBudgets::default(),
             reported_counters: crate::state::MeteredCounters::new(now),
             contributor_insights: crate::state::ContributorInsights::default(),

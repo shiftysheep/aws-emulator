@@ -339,10 +339,11 @@ async fn published_core_counts_are_a_list_per_instance_type() {
     // Rows: the sizes of the fifth generation AMD EPYC compute family at which the ladder
     // changes — the widest size whose cores are each selectable, then every rung whose cores
     // are spread over the eight memory domains the host presents a guest — and the bare metal
-    // size, which IS the host and so takes any count. The widths differ (32, 48, 64, 96 and
+    // size, which IS the host and so takes any count. The widths differ (8, 32, 48, 64, 96 and
     // 192 cores), so one domain size cannot describe them all.
-    let rows: [(&str, i64, PublishedCores); 6] = [
-        ("c8a.8xlarge", 32, PublishedCores::EveryCount),
+    let rows: [(&str, i64, PublishedCores); 7] = [
+        ("c8a.2xlarge", 8, PublishedCores::EveryCount),
+        ("c8a.8xlarge", 32, PublishedCores::InDomainsOf(4)),
         ("c8a.12xlarge", 48, PublishedCores::InDomainsOf(6)),
         ("c8a.16xlarge", 64, PublishedCores::InDomainsOf(8)),
         ("c8a.24xlarge", 96, PublishedCores::InDomainsOf(12)),

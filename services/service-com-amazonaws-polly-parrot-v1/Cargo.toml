@@ -57,6 +57,10 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # body and writes each `AudioEvent` frame, whose `@eventPayload` chunk the
 # protocol's generic event serializer cannot express.
 aws-smithy-eventstream = "0.60"
+# The ID3v2 tag the `mp3` stream carries what the speech SAYS in: written with the audio
+# metadata library this workspace already reads a stored file's tags with, rather than
+# laying the tag's own framing out here.
+lofty = { version = "0.25" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

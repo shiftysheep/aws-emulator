@@ -266,21 +266,23 @@ async fn a_cluster_that_is_no_longer_active_is_refused_for_its_state_not_as_a_ba
 /// application it does not run is reported not ready with no URL at all.
 ///
 /// Rows span every `OnClusterAppUIType` the model declares against three launches: one
-/// running Spark alone, one running Hadoop and Tez, and one running neither.
+/// running Spark alone, one running Hadoop and Tez, and one naming no application at all —
+/// which installs Hadoop, the application every Amazon EMR cluster runs.
 #[tokio::test]
 async fn readiness_follows_the_applications_the_cluster_runs() {
     let emr = Emr::new();
-    let launches: [(&'static str, &[&str]); 3] = [
-        ("spark only", &["Spark"]),
-        ("hadoop and tez", &["Hadoop", "Tez"]),
-        ("no applications", &[]),
+    // (the case, the applications the launch names, the applications the cluster RUNS)
+    let launches: [(&'static str, &[&str], &[&str]); 3] = [
+        ("spark only", &["Spark"], &["Spark"]),
+        ("hadoop and tez", &["Hadoop", "Tez"], &["Hadoop", "Tez"]),
+        ("no applications", &[], &["Hadoop"]),
     ];
 
-    for (label, applications) in launches {
+    for (label, applications, installed) in launches {
         let cluster_id = running_cluster(&emr, label, applications).await;
         for (ui_type, server) in UI_TYPES {
             let case = format!("{label} / {ui_type}");
-            let serves = applications
+            let serves = installed
                 .iter()
                 .any(|installed| installed.eq_ignore_ascii_case(server));
             let out = emr

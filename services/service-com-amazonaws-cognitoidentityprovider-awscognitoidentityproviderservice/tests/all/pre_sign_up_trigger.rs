@@ -1229,3 +1229,273 @@ async fn a_function_that_verifies_an_attribute_the_registration_leaves_unset_reg
         );
     }
 }
+
+/// The error the vetoing function reports, which the refusal of a registration it blocked
+/// quotes: a sentence of the pool's own, naming nothing of this service.
+const VETO: &str = "registrations are closed for this address";
+
+/// A password that satisfies every requirement of a default pool's policy but its MINIMUM
+/// LENGTH ("Password not long enough" is the clause for
+/// `PasswordPolicyType.MinimumLength`).
+const TOO_SHORT_PASSWORD: &str = "Pw1!";
+
+/// A password that satisfies every requirement of that policy but its UPPERCASE one
+/// (`PasswordPolicyType.RequireUppercase`).
+const NO_UPPERCASE_PASSWORD: &str = "passw0rd!2024";
+
+/// What one row of the ordering table expects of the answer.
+enum Ordered {
+    /// The registration is served: the function let it through and it breaks no rule of the
+    /// pool.
+    Served,
+    /// The registration is refused, with this error code and message.
+    Refused(&'static str, String),
+}
+
+/// One row of [`the_pre_sign_up_verdict_decides_the_registration_before_the_pools_own_rules`]:
+/// what the registration proposes, what the function does with it, and what the call answers.
+struct OrderingRow {
+    case: &'static str,
+    /// Whether the registration asks for the name the pool ALREADY holds, which is the rule
+    /// `UsernameExistsException` enforces.
+    reuses_the_taken_name: bool,
+    /// The password the registration proposes, which is what the pool's policy judges.
+    password: &'static str,
+    /// Whether the function blocks this registration.
+    vetoes: bool,
+    expected: Ordered,
+}
+
+/// RULE: the pre-sign-up function EVALUATES the registration a request PROPOSES — the trigger
+/// "evaluates new users and can bypass confirmation, link a federated user profile, or block
+/// sign-up requests" (`LambdaConfigType$PreSignUp`, this service's model) — so its verdict
+/// decides the request ahead of the pool's own password policy and the names the pool already
+/// holds: a registration a function blocked is refused with that function's own
+/// `UserLambdaValidationException` whatever else the request breaks, and the policy and the
+/// uniqueness of the name are asked only of a registration the function let through.
+#[tokio::test]
+async fn the_pre_sign_up_verdict_decides_the_registration_before_the_pools_own_rules() {
+    let router = router();
+    let function_arn = create_function(&router, "pre-sign-up-ordering", EVALUATING_HANDLER).await;
+    let (user_pool_id, client_id) = pool_with_client(
+        &router,
+        "ordering",
+        json!({ "LambdaConfig": { "PreSignUp": function_arn } }),
+    )
+    .await;
+
+    // The name the pool already holds, registered by a sign-up the function let through: what
+    // the rows that REUSE it are judged against.
+    let taken = "already-registered";
+    let registered = ok(
+        &router,
+        "SignUp",
+        &json!({
+            "ClientId": client_id,
+            "Username": taken,
+            "Password": GOOD_PASSWORD,
+            "UserAttributes": [{ "Name": "email", "Value": format!("{taken}@example.test") }],
+        }),
+    )
+    .await;
+    let holder = registered["UserSub"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the first registration must mint a sub, got {registered}"))
+        .to_string();
+
+    // The rows differ along WHICH rule of the pool the registration breaks (none, the
+    // policy's minimum length, its uppercase requirement, the uniqueness of the name, the
+    // policy AND the name together) and along whether the function blocks it.
+    let rows = [
+        OrderingRow {
+            case: "a policy-breaking password the function blocks",
+            reuses_the_taken_name: false,
+            password: TOO_SHORT_PASSWORD,
+            vetoes: true,
+            expected: Ordered::Refused(
+                "UserLambdaValidationException",
+                format!("PreSignUp failed with error {VETO}."),
+            ),
+        },
+        OrderingRow {
+            case: "a password missing an uppercase character, blocked by the function",
+            reuses_the_taken_name: false,
+            password: NO_UPPERCASE_PASSWORD,
+            vetoes: true,
+            expected: Ordered::Refused(
+                "UserLambdaValidationException",
+                format!("PreSignUp failed with error {VETO}."),
+            ),
+        },
+        OrderingRow {
+            case: "a name the pool already holds, blocked by the function",
+            reuses_the_taken_name: true,
+            password: GOOD_PASSWORD,
+            vetoes: true,
+            expected: Ordered::Refused(
+                "UserLambdaValidationException",
+                format!("PreSignUp failed with error {VETO}."),
+            ),
+        },
+        OrderingRow {
+            case: "a name the pool already holds AND a policy-breaking password, blocked by \
+                   the function",
+            reuses_the_taken_name: true,
+            password: TOO_SHORT_PASSWORD,
+            vetoes: true,
+            expected: Ordered::Refused(
+                "UserLambdaValidationException",
+                format!("PreSignUp failed with error {VETO}."),
+            ),
+        },
+        OrderingRow {
+            case: "a registration breaking nothing, blocked by the function",
+            reuses_the_taken_name: false,
+            password: GOOD_PASSWORD,
+            vetoes: true,
+            expected: Ordered::Refused(
+                "UserLambdaValidationException",
+                format!("PreSignUp failed with error {VETO}."),
+            ),
+        },
+        OrderingRow {
+            case: "a too-short password the function lets through, which the policy then \
+                   judges",
+            reuses_the_taken_name: false,
+            password: TOO_SHORT_PASSWORD,
+            vetoes: false,
+            expected: Ordered::Refused(
+                "InvalidPasswordException",
+                "Password did not conform with policy: Password not long enough".to_string(),
+            ),
+        },
+        OrderingRow {
+            case: "a password missing an uppercase character, let through by the function",
+            reuses_the_taken_name: false,
+            password: NO_UPPERCASE_PASSWORD,
+            vetoes: false,
+            expected: Ordered::Refused(
+                "InvalidPasswordException",
+                "Password did not conform with policy: Password must have uppercase characters"
+                    .to_string(),
+            ),
+        },
+        OrderingRow {
+            case: "a name the pool already holds, let through by the function",
+            reuses_the_taken_name: true,
+            password: GOOD_PASSWORD,
+            vetoes: false,
+            expected: Ordered::Refused(
+                "UsernameExistsException",
+                "User already exists".to_string(),
+            ),
+        },
+        OrderingRow {
+            case: "a registration breaking nothing, let through by the function",
+            reuses_the_taken_name: false,
+            password: GOOD_PASSWORD,
+            vetoes: false,
+            expected: Ordered::Served,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let case = row.case;
+        let fresh = format!("ordering{index}");
+        let username = match row.reuses_the_taken_name {
+            true => taken.to_string(),
+            false => fresh.clone(),
+        };
+        // What the function is told about the event it must see — the stage, the pool and the
+        // very name the registration proposed, so a row that comes back as the veto is a row
+        // whose event named this registration — and, where the row vetoes, the error it
+        // reports.
+        let mut statements: Vec<(&str, &str)> = vec![
+            ("expectSource", "PreSignUp_SignUp"),
+            ("expectVersion", EVENT_VERSION),
+            ("expectPool", user_pool_id.as_str()),
+            ("expectUser", username.as_str()),
+            ("expectClient", client_id.as_str()),
+        ];
+        if row.vetoes {
+            statements.push(("raise", VETO));
+        }
+        let (status, answered) = cognito(
+            &router,
+            "SignUp",
+            &json!({
+                "ClientId": client_id,
+                "Username": username,
+                "Password": row.password,
+                "UserAttributes": [
+                    { "Name": "email", "Value": format!("{username}@example.test") },
+                ],
+                "ValidationData": validation_data(&statements),
+            }),
+        )
+        .await;
+
+        match row.expected {
+            Ordered::Served => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the registration to be served, got {status} \
+                     ({answered})"
+                );
+                let (stored_status, _) = read_back(&router, &user_pool_id, &username).await;
+                assert_eq!(
+                    stored_status, "UNCONFIRMED",
+                    "case {case:?}: expected the registered account to await its confirmation, \
+                     got {stored_status:?}"
+                );
+            }
+            Ordered::Refused(expected_code, expected_message) => {
+                let (code, message) = refusal(&answered);
+                assert_eq!(
+                    (status, code.as_str(), message.as_str()),
+                    (400, expected_code, expected_message.as_str()),
+                    "case {case:?}: expected HTTP 400 {expected_code} {expected_message:?}, got \
+                     {status} ({answered})"
+                );
+                if row.reuses_the_taken_name {
+                    // The account the pool already held is untouched: the refusal replaced
+                    // nobody.
+                    let read = ok(
+                        &router,
+                        "AdminGetUser",
+                        &json!({ "UserPoolId": user_pool_id, "Username": taken }),
+                    )
+                    .await;
+                    let stored_sub = read["UserAttributes"]
+                        .as_array()
+                        .and_then(|attributes| {
+                            attributes
+                                .iter()
+                                .find(|attribute| attribute["Name"] == json!("sub"))
+                        })
+                        .and_then(|attribute| attribute["Value"].as_str())
+                        .unwrap_or_default();
+                    assert_eq!(
+                        stored_sub, holder,
+                        "case {case:?}: expected the account the pool held to be untouched, got \
+                         {read}"
+                    );
+                } else {
+                    let (read_status, read_body) = cognito(
+                        &router,
+                        "AdminGetUser",
+                        &json!({ "UserPoolId": user_pool_id, "Username": username }),
+                    )
+                    .await;
+                    assert_eq!(
+                        refusal(&read_body).0,
+                        "UserNotFoundException",
+                        "case {case:?}: the refused registration must store nobody, got \
+                         {read_status} ({read_body})"
+                    );
+                }
+            }
+        }
+    }
+}
+

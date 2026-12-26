@@ -170,6 +170,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // WHICH api the rule would invoke is read before any store lock is taken, because
+        // resolving an `ApiId` reads the records of BOTH of API Gateway's control planes
+        // (`crate::state::cross_plane_apis`) and no handler holds two stores at once. The
+        // protocol gate itself is applied by the writer below, AFTER the domain name the path
+        // addresses has resolved: a rule is never weighed against a resource the account does
+        // not hold.
+        let target_of_another_protocol =
+            crate::state::names_an_api_of_another_protocol(&*self.engine, &actions);
+
         let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator — see the note in `create_api`.
@@ -185,17 +194,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the account does not hold is reported as the missing resource it is, before
         // anything is stored.
         //
-        // The api stage an action INVOKES is NOT resolved here: `RoutingRuleActionInvokeApi`
-        // is a reference the rule carries rather than a resource the rule is created under,
-        // and the service stores a rule whose action names an api the account does not hold
-        // rather than refusing the write — so the reference is kept exactly as the request
-        // wrote it and reported back that way.
+        // The api stage an action INVOKES is not resolved as a resource the rule is created
+        // UNDER: `RoutingRuleActionInvokeApi` is a reference the rule carries, and the service
+        // stores a rule whose action names an api the account does not hold rather than refusing
+        // the write — so the reference is kept exactly as the request wrote it and reported back
+        // that way. What IS weighed against the store is the PROTOCOL of an api the account does
+        // hold, since a rule may only invoke a REST one (see `created`).
         if let Some(domain) = store
             .domain_names
             .get_mut(&domain_name)
             .filter(|domain| domain.answers_to_requested_id(domain_name_id.as_deref()))
         {
-            return created(domain, &domain_name, &region, priority, actions, conditions);
+            return created(
+                domain,
+                &domain_name,
+                &region,
+                priority,
+                actions,
+                conditions,
+                target_of_another_protocol,
+            );
         }
         // This store holds no domain name of that name, which does not mean the ACCOUNT holds
         // none: a custom domain name is one resource of the account and API Gateway's other
@@ -208,7 +226,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &domain_name,
             domain_name_id.as_deref(),
-            |home| created(home, &domain_name, &region, priority, actions, conditions),
+            |home| {
+                created(
+                    home,
+                    &domain_name,
+                    &region,
+                    priority,
+                    actions,
+                    conditions,
+                    target_of_another_protocol,
+                )
+            },
         )
         .unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
@@ -227,7 +255,16 @@ fn created(
     priority: i32,
     actions: Vec<RoutingRuleAction>,
     conditions: Vec<RoutingRuleCondition>,
+    target_of_another_protocol: bool,
 ) -> Result<CreateRoutingRuleOutput, CreateRoutingRuleError> {
+    // A matched request is invoked on the api stage the rule's action names, and API Gateway
+    // routes it to a REST api alone (`crate::state::custom_domain_api_protocol`), so a rule
+    // naming an api of another protocol could never serve anything and is refused rather than
+    // stored.
+    if target_of_another_protocol {
+        return Err(bad_request(crate::state::ROUTING_RULE_TARGET_PROTOCOL));
+    }
+
     // Bound the growth a caller drives. `TooManyRequestsException` is the modelled
     // error for "a limit has been exceeded" and carries the limit's name.
     if home.routing_rules().len() >= crate::state::MAX_ROUTING_RULES_PER_DOMAIN {

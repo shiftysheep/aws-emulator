@@ -5,7 +5,7 @@
 //! socket rather than from a dispatched response value.
 //!
 //! THE RULE UNDER TEST: a refusal the `execute-api` data plane serves is sent as the rendered
-//! document and no byte more, whichever response type it is answered through
+//! document and whatever terminates that response type's own default body and no byte more
 //! (`crate::default_gateway_response_body_terminator` spans that rule) — under the
 //! `Content-Length` the answer announces, and the response
 //! NAMES the exception class the refusal is the wire form of in the error-type field, for every
@@ -314,7 +314,8 @@ async fn a_served_refusal_carries_its_document_and_its_class_on_the_wire() {
             api: ApiUnderTest::Open,
             path: format!("/{STAGE}/nowhere"),
             status: 403,
-            body: gateway_body("Missing Authentication Token"),
+            // The one default body this plane TERMINATES: its document and a single line feed.
+            body: format!("{}\n", gateway_body("Missing Authentication Token")),
             class: MISSING_TOKEN_EXCEPTION,
         },
         Row {

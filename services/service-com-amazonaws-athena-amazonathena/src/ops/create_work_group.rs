@@ -167,6 +167,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::tag_list_error(&tags) {
             return Err(invalid_request(message));
         }
+        // The constraints the key shape of every map the configuration's engine configuration
+        // carries declares, which no walk ahead of a handler measures
+        // (`crate::state::engine_configuration_map_key_refusal`): a key AWS refuses is the
+        // caller's own input to repair, so it is judged before anything is stored.
+        if let Some(message) = input
+            .configuration
+            .as_ref()
+            .and_then(|configuration| configuration.engine_configuration.as_ref())
+            .and_then(|engine| {
+                crate::state::engine_configuration_map_key_refusal(
+                    crate::state::WORK_GROUP_CONFIGURATION_MEMBER,
+                    engine,
+                )
+            })
+        {
+            return Err(invalid_request(message));
+        }
 
         // Stored as the caller gave it, except for the engine version: that member is
         // documented read-only on this operation, so it is resolved here rather than

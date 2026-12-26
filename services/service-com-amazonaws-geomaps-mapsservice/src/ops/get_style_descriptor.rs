@@ -7,10 +7,10 @@
 //! contour density, traffic, travel modes, buildings, POI density and
 //! categories) are projected onto it. The templates the document hands back are
 //! the routes this service's own `GetTile`, `GetSprites` and `GetGlyphs` serve,
-//! each rooted at the address this emulator's OWN listener is served at
-//! ([`crate::state::assets::reference_root`]) — and never at an authority read
-//! off the request, which is the caller's own statement about where it dialled
-//! and need not lead back here at all.
+//! each rooted at the address this emulator was REACHED at by the client that
+//! asked for the document ([`crate::state::assets::reference_root`]) — the
+//! renderer that holds the style fetches those assets next, resolving nothing
+//! but the endpoint it is already talking to.
 //!
 //! ## Shape of an operation
 //!
@@ -286,11 +286,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             poi_density: input.poi_density.clone(),
             poi_categories,
         };
-        // The document's references are addresses a CLIENT dials, so their root
-        // is the address this process is SERVED at rather than anything the
-        // request stated: the document is cached and followed later, and only
-        // this emulator's own listener answers.
-        let endpoint = assets::reference_root(ctx.endpoint().as_str());
+        // The document's references are addresses the CLIENT that fetched it
+        // dials next, so their root is the address this emulator was reached
+        // at: a renderer loads this style's sprites, glyphs and tiles from the
+        // very endpoint it read the style from.
+        let endpoint = assets::reference_root(ctx.parts(), ctx.endpoint().as_str());
         let body = assets::style_descriptor(&catalog, record, &options, &endpoint);
 
         Ok(GetStyleDescriptorOutput {

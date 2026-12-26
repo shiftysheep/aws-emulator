@@ -40,8 +40,14 @@
 //!
 //! The roles come from the REQUEST ([`passed_roles`]) rather than from a stored record, for
 //! the reason the action gate beside it reads its resource from the request: a refused call
-//! must not tell an unauthorized caller whether what it named exists. Each reference is
-//! resolved to the role's ARN through this crate's ONE reading of a role reference
+//! must not tell an unauthorized caller whether what it named exists. The ONE exception is the
+//! pair a stored task-definition revision DECLARES: a call that puts a revision to work hands
+//! Amazon ECS the roles that revision names — the registration that wrote them handed them over
+//! for the registration, and the launch hands them over again for the task — so a launch is
+//! judged on the roles it would actually run under, resolved out of the reference the request
+//! carries exactly as the action gate resolves the revision it judges
+//! ([`revision_roles`]). Each reference is resolved to the role's ARN through this crate's ONE
+//! reading of a role reference
 //! ([`crate::state::requested_role_arn`]), which is the resource a policy statement about that
 //! role names. They are judged in the order Amazon ECS acts under them — the role the resource
 //! itself is managed as, then the execution role, then the task role — so a request naming
@@ -63,6 +69,19 @@ use crate::service::read_input;
 /// Authorization Reference names it — granted on the role being handed over.
 pub const PASS_ROLE_ACTION: &str = "iam:PassRole";
 
+/// The IAM condition key naming the SERVICE a role is being handed to, which is what an
+/// `iam:PassRole` grant is narrowed by ("iam:PassedToService — the service principal of the
+/// service to which a role can be passed", IAM, *condition keys*): the way AWS's own
+/// documentation writes a pass-role grant is to allow the action on the role and condition it on
+/// the service it may be passed to, so a decision that states no value for the key refuses the
+/// grant AWS admits the call under.
+pub const PASSED_TO_SERVICE_CONDITION_KEY: &str = "iam:PassedToService";
+
+/// The keys a pass decision DECLARES it models: the service the role is handed to is a fact of
+/// WHICH member carried the reference, so the request determines it in full and a clause over it
+/// is decided rather than left unanswered.
+const PASS_ROLE_PUBLISHED_CONDITION_KEYS: &[&str] = &[PASSED_TO_SERVICE_CONDITION_KEY];
+
 /// How many DISTINCT roles ONE request has judged.
 ///
 /// A bound on the work one call costs rather than an Amazon ECS quota: a request hands over a
@@ -75,6 +94,37 @@ pub const PASS_ROLE_ACTION: &str = "iam:PassRole";
 /// decision, and a refusal among the roles judged refuses the call.
 pub const MAX_PASSED_ROLES: usize = 16;
 
+/// One role a request hands over, and the service it is handed TO — which is what narrows an
+/// `iam:PassRole` grant written the way AWS documents one
+/// ([`PASSED_TO_SERVICE_CONDITION_KEY`]).
+///
+/// The service follows from the MEMBER the reference came from rather than from any value the
+/// request chose: the roles a task runs under are handed to the principal Amazon ECS assumes
+/// them as for a task ([`crate::state::ECS_TASKS_SERVICE_PRINCIPAL`]), and a role Amazon ECS
+/// manages a resource of the account with is handed to Amazon ECS itself
+/// ([`crate::state::ECS_SERVICE_PRINCIPAL`]).
+#[derive(Debug, Clone)]
+pub struct PassedRole {
+    /// The ARN of the role being handed over, which is the resource the decision is about.
+    pub role_arn: String,
+    /// The service principal that role is handed to.
+    pub service: &'static str,
+}
+
+/// One role REFERENCE as the request spelled it, with the service it is handed to.
+struct PassedReference {
+    reference: Option<String>,
+    service: &'static str,
+}
+
+/// Tag every reference of `references` as handed to `service`.
+fn passed_to(references: Vec<Option<String>>, service: &'static str) -> Vec<PassedReference> {
+    references
+        .into_iter()
+        .map(|reference| PassedReference { reference, service })
+        .collect()
+}
+
 /// The roles the request `operation` hands Amazon ECS, as the ARNs IAM judges `iam:PassRole`
 /// against and in the order Amazon ECS acts under them — empty for an operation whose request
 /// names none, and for a body that cannot be read at all (which is the framework's own
@@ -82,37 +132,50 @@ pub const MAX_PASSED_ROLES: usize = 16;
 ///
 /// Every value is read out of the request through the SAME protocol and generated input schema
 /// the dispatch sequence will hand the handler ([`read_input`]), so this layer cannot judge a
-/// different role from the one the operation would act under.
-pub fn passed_roles(
+/// different role from the one the operation would act under. `engine` is the shared store, read
+/// for the one pair a request does not spell: the roles the task-definition revision a call puts
+/// to work DECLARES ([`revision_roles`]).
+pub fn passed_roles<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
-) -> Vec<String> {
-    resolved(references_of(operation, protocol, req))
+    region: &str,
+) -> Vec<PassedRole> {
+    resolved(references_of(engine, operation, protocol, req, region))
 }
 
 /// The role REFERENCES the request `operation` carries, in the order Amazon ECS acts under
-/// them, exactly as the request spelled them.
-fn references_of(
+/// them, exactly as the request spelled them and each with the service it is handed to.
+fn references_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
-) -> Vec<Option<String>> {
-    // The roles a LAUNCH hands over: the two its `overrides` may name — the execution role
-    // first, because Amazon ECS acts as it before the containers are given the task role —
-    // and the one the Amazon EBS volume it configures at launch is created with.
-    let launched = |overrides: Option<TaskOverride>,
-                    volumes: Option<Vec<TaskVolumeConfiguration>>| {
+    region: &str,
+) -> Vec<PassedReference> {
+    // The roles a task RUNS under, handed to the principal Amazon ECS assumes them as.
+    let run_as = |references: Vec<Option<String>>| {
+        passed_to(references, crate::state::ECS_TASKS_SERVICE_PRINCIPAL)
+    };
+    // The roles Amazon ECS MANAGES a resource of the account with, handed to Amazon ECS itself.
+    let managed_by =
+        |references: Vec<Option<String>>| passed_to(references, crate::state::ECS_SERVICE_PRINCIPAL);
+    // The roles a LAUNCH's own `overrides` may name — the execution role first, because Amazon
+    // ECS acts as it before the containers are given the task role.
+    let overridden = |overrides: Option<TaskOverride>| {
         let (execution, task) = overrides.map_or((None, None), |overrides| {
             (overrides.execution_role_arn, overrides.task_role_arn)
         });
-        let mut references = vec![execution, task];
-        references.extend(
-            configured_volumes(volumes)
-                .filter_map(|volume| volume.managed_ebs_volume)
-                .map(|volume| Some(volume.role_arn)),
-        );
-        references
+        vec![execution, task]
+    };
+    // And the one the Amazon EBS volume it configures at launch is created with, which Amazon
+    // ECS manages rather than runs as.
+    let launch_volumes = |volumes: Option<Vec<TaskVolumeConfiguration>>| {
+        configured_volumes(volumes)
+            .filter_map(|volume| volume.managed_ebs_volume)
+            .map(|volume| Some(volume.role_arn))
+            .collect::<Vec<Option<String>>>()
     };
     match operation {
         // The revision being registered declares the roles every task of it runs under, so
@@ -124,7 +187,7 @@ fn references_of(
             req,
         )
         .map_or_else(Vec::new, |input| {
-            vec![input.execution_role_arn, input.task_role_arn]
+            run_as(vec![input.execution_role_arn, input.task_role_arn])
         }),
         "RegisterDaemonTaskDefinition" => read_input::<RegisterDaemonTaskDefinitionInput>(
             protocol,
@@ -132,41 +195,77 @@ fn references_of(
             req,
         )
         .map_or_else(Vec::new, |input| {
-            vec![input.execution_role_arn, input.task_role_arn]
+            run_as(vec![input.execution_role_arn, input.task_role_arn])
         }),
-        // A launch hands over the roles its own `overrides` name and the one its volume
-        // configuration names; the ones the stored revision declares were handed over by the
-        // registration that wrote them.
+        // A launch hands over the roles its own `overrides` name, the one its volume
+        // configuration names, and the pair the revision it RUNS declares — Amazon ECS acts
+        // as the execution role and hands the containers the task role whichever of the two
+        // fixed them.
         "RunTask" => read_input::<RunTaskInput>(protocol, RUN_TASK_INPUT_SCHEMA, req)
             .map_or_else(Vec::new, |input| {
-                launched(input.overrides, input.volume_configurations)
+                let mut references = run_as(revision_roles(
+                    engine,
+                    region,
+                    Some(&input.task_definition),
+                ));
+                references.extend(run_as(overridden(input.overrides)));
+                references.extend(managed_by(launch_volumes(input.volume_configurations)));
+                references
             }),
         "StartTask" => read_input::<StartTaskInput>(protocol, START_TASK_INPUT_SCHEMA, req)
             .map_or_else(Vec::new, |input| {
-                launched(input.overrides, input.volume_configurations)
+                let mut references = run_as(revision_roles(
+                    engine,
+                    region,
+                    Some(&input.task_definition),
+                ));
+                references.extend(run_as(overridden(input.overrides)));
+                references.extend(managed_by(launch_volumes(input.volume_configurations)));
+                references
             }),
-        // A service hands over the role Amazon ECS reaches its load balancer with, and the
-        // infrastructure roles its volume and VPC Lattice configurations name.
+        // A service hands over the role Amazon ECS reaches its load balancer with, the
+        // infrastructure roles its volume and VPC Lattice configurations name, and the pair
+        // the revision its tasks run declares.
         "CreateService" => {
             read_input::<CreateServiceInput>(protocol, CREATE_SERVICE_INPUT_SCHEMA, req)
                 .map_or_else(Vec::new, |input| {
-                    let mut references = vec![input.role];
-                    references.extend(service_infrastructure_roles(
+                    let mut references = run_as(revision_roles(
+                        engine,
+                        region,
+                        input.task_definition.as_deref(),
+                    ));
+                    let mut managed = vec![input.role];
+                    managed.extend(service_infrastructure_roles(
                         input.volume_configurations,
                         input.vpc_lattice_configurations,
                     ));
+                    references.extend(managed_by(managed));
                     references
                 })
         }
         // An update hands over the same infrastructure roles for the configurations it
-        // replaces; it names no load-balancer role of its own.
+        // replaces, and the revision's pair when it moves the service onto one; it names no
+        // load-balancer role of its own.
         "UpdateService" => {
             read_input::<UpdateServiceInput>(protocol, UPDATE_SERVICE_INPUT_SCHEMA, req)
                 .map_or_else(Vec::new, |input| {
-                    service_infrastructure_roles(
+                    let mut references = run_as(revision_roles(
+                        engine,
+                        region,
+                        input.task_definition.as_deref(),
+                    ));
+                    references.extend(managed_by(service_infrastructure_roles(
                         input.volume_configurations,
                         input.vpc_lattice_configurations,
-                    )
+                    )));
+                    references
+                })
+        }
+        // A task set runs a revision of its own, so it hands over that revision's pair.
+        "CreateTaskSet" => {
+            read_input::<CreateTaskSetInput>(protocol, CREATE_TASK_SET_INPUT_SCHEMA, req)
+                .map_or_else(Vec::new, |input| {
+                    run_as(revision_roles(engine, region, Some(&input.task_definition)))
                 })
         }
         // The role Amazon ECS manages a Managed Instances provider's capacity as.
@@ -176,9 +275,9 @@ fn references_of(
             req,
         )
         .map_or_else(Vec::new, |input| {
-            vec![input
+            managed_by(vec![input
                 .managed_instances_provider
-                .map(|provider| provider.infrastructure_role_arn)]
+                .map(|provider| provider.infrastructure_role_arn)])
         }),
         "UpdateCapacityProvider" => read_input::<UpdateCapacityProviderInput>(
             protocol,
@@ -186,18 +285,22 @@ fn references_of(
             req,
         )
         .map_or_else(Vec::new, |input| {
-            vec![input
+            managed_by(vec![input
                 .managed_instances_provider
-                .map(|provider| provider.infrastructure_role_arn)]
+                .map(|provider| provider.infrastructure_role_arn)])
         }),
         // The role Amazon ECS manages a gateway's infrastructure as.
         "CreateGateway" => {
             read_input::<CreateGatewayInput>(protocol, CREATE_GATEWAY_INPUT_SCHEMA, req)
-                .map_or_else(Vec::new, |input| vec![Some(input.infrastructure_role_arn)])
+                .map_or_else(Vec::new, |input| {
+                    managed_by(vec![Some(input.infrastructure_role_arn)])
+                })
         }
         "UpdateGateway" => {
             read_input::<UpdateGatewayInput>(protocol, UPDATE_GATEWAY_INPUT_SCHEMA, req)
-                .map_or_else(Vec::new, |input| vec![input.infrastructure_role_arn])
+                .map_or_else(Vec::new, |input| {
+                    managed_by(vec![input.infrastructure_role_arn])
+                })
         }
         // A gateway service hands over all three: the infrastructure role Amazon ECS manages
         // it as, and the execution and task roles its own task runs under.
@@ -207,11 +310,12 @@ fn references_of(
             req,
         )
         .map_or_else(Vec::new, |input| {
-            vec![
-                Some(input.infrastructure_role_arn),
+            let mut references = managed_by(vec![Some(input.infrastructure_role_arn)]);
+            references.extend(run_as(vec![
                 input.execution_role_arn,
                 input.task_role_arn,
-            ]
+            ]));
+            references
         }),
         "UpdateExpressGatewayService" => read_input::<UpdateExpressGatewayServiceInput>(
             protocol,
@@ -219,11 +323,54 @@ fn references_of(
             req,
         )
         .map_or_else(Vec::new, |input| {
-            vec![input.execution_role_arn, input.task_role_arn]
+            run_as(vec![input.execution_role_arn, input.task_role_arn])
         }),
         // Every other operation of this service names no role for Amazon ECS to act under.
         _ => Vec::new(),
     }
+}
+
+/// The roles the task-definition revision a `taskDefinition` reference addresses DECLARES —
+/// its execution role first, because Amazon ECS acts as it before the containers are given the
+/// task role.
+///
+/// A call that puts a revision to work hands Amazon ECS those roles: `RunTask` runs "the task
+/// execution role that grants the Amazon ECS container agent permission to make Amazon Web
+/// Services API calls on your behalf" and gives its containers "the role that containers in
+/// this task can assume", both of which the REVISION fixed, so the caller has to be allowed to
+/// hand them over at the launch and not only at the registration that wrote them.
+///
+/// The revision is resolved out of the reference the request carries exactly as the action gate
+/// resolves the one it judges — the revision a reference SPELLS, else "the latest ACTIVE
+/// revision" of the family it names
+/// ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::referenced_revision`])
+/// — so the roles judged are the ones the task would run under. Empty for a request naming no
+/// revision of this account's at all: there is no revision for the call to act on, and the
+/// operation's own not-found refusal is what such a call earns.
+///
+/// Read under this service's own lock, which is given up before any decision is taken: only
+/// owned values leave it, the same contract every cross-store step of this crate keeps.
+fn revision_roles<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    reference: Option<&str>,
+) -> Vec<Option<String>> {
+    let Some((family, revision)) =
+        reference.and_then(crate::state::parse_task_definition_reference)
+    else {
+        return Vec::new();
+    };
+    let Some(state) = crate::state::service_state(engine) else {
+        return Vec::new();
+    };
+    let held = state.lock();
+    held.referenced_revision(region, &family, revision)
+        .map_or_else(Vec::new, |definition| {
+            vec![
+                definition.execution_role_arn.clone(),
+                definition.task_role_arn.clone(),
+            ]
+        })
 }
 
 /// The infrastructure roles a SERVICE's own configurations name: the one the Amazon EBS volume
@@ -259,25 +406,25 @@ fn configured_volumes<Volume>(
         .take(crate::state::MAX_VOLUME_CONFIGURATIONS)
 }
 
-/// The distinct role ARNs `references` name, in the order they were named and at most
-/// [`MAX_PASSED_ROLES`] of them.
+/// The distinct roles `references` name, in the order they were named and at most
+/// [`MAX_PASSED_ROLES`] of them, each with the service it is handed to.
 ///
 /// Each reference is resolved through this crate's one reading of a role reference
 /// ([`crate::state::requested_role_arn`]), which answers the ARN a value already spelling one
 /// names and the ARN of the role of that name in this account otherwise, and nothing for a
 /// member that is absent or spells nothing but whitespace — so a member naming no role hands
-/// nothing over.
-fn resolved(references: Vec<Option<String>>) -> Vec<String> {
-    let mut roles: Vec<String> = Vec::new();
-    for reference in references {
+/// nothing over. A role named twice is one decision, taken for the FIRST member that named it.
+fn resolved(references: Vec<PassedReference>) -> Vec<PassedRole> {
+    let mut roles: Vec<PassedRole> = Vec::new();
+    for PassedReference { reference, service } in references {
         if roles.len() >= MAX_PASSED_ROLES {
             break;
         }
-        let Some(role) = crate::state::requested_role_arn(reference.as_deref()) else {
+        let Some(role_arn) = crate::state::requested_role_arn(reference.as_deref()) else {
             continue;
         };
-        if !roles.iter().any(|held| held == &role) {
-            roles.push(role);
+        if !roles.iter().any(|held| held.role_arn == role_arn) {
+            roles.push(PassedRole { role_arn, service });
         }
     }
     roles
@@ -295,21 +442,49 @@ pub fn pass_role_refusal<Eng: Send + Sync + 'static>(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
+    region: &str,
 ) -> Option<AccessDeniedException> {
-    passed_roles(operation, protocol, req)
+    passed_roles(engine, operation, protocol, req, region)
         .into_iter()
-        .find_map(|role| {
-            // The hand-over's own condition key names the SERVICE each role is handed to,
-            // which is a fact of the reference rather than of the request's members, so
-            // this decision states none: a clause over a key nothing states grants nothing
-            // either way ([`super::authorization::judged_context`]).
-            super::authorization::authorize_action(engine, ctx, PASS_ROLE_ACTION, &role, &[]).err()
+        .find_map(|passed| {
+            // The hand-over's own condition key travels with the decision: the service the
+            // role is handed to is what a grant written the way AWS documents one is narrowed
+            // by ([`PASSED_TO_SERVICE_CONDITION_KEY`]), and it follows from the member that
+            // carried the reference rather than from any value the request chose.
+            super::authorization::authorize_action(
+                engine,
+                ctx,
+                PASS_ROLE_ACTION,
+                &passed.role_arn,
+                &[(
+                    PASSED_TO_SERVICE_CONDITION_KEY.to_string(),
+                    passed.service.to_string(),
+                )],
+                PASS_ROLE_PUBLISHED_CONDITION_KEYS,
+            )
+            .err()
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The roles `references` hand over, as the ARNs IAM is asked about — the test's reading
+    /// of what [`resolved`] answered, so a row states the resources and not the shape they
+    /// travel in.
+    fn judged_arns(references: Vec<PassedReference>) -> Vec<String> {
+        resolved(references)
+            .into_iter()
+            .map(|passed| passed.role_arn)
+            .collect()
+    }
+
+    /// The same references handed to the principal a task's roles go to, which is the service
+    /// every row below is about.
+    fn run_as(references: Vec<Option<String>>) -> Vec<PassedReference> {
+        passed_to(references, crate::state::ECS_TASKS_SERVICE_PRINCIPAL)
+    }
 
     /// RULE: the resource `iam:PassRole` is judged against is the ARN of the role the request
     /// handed over — the ARN itself when the member carries one, and the ARN of the role of
@@ -345,11 +520,40 @@ mod tests {
             ("a value spelling nothing but whitespace", Some("   "), None),
         ];
         for (case, carried, expected) in rows {
-            let judged = resolved(vec![carried.map(ToString::to_string)]);
+            let judged = judged_arns(run_as(vec![carried.map(ToString::to_string)]));
             let expected: Vec<String> = expected.clone().into_iter().collect();
             assert_eq!(
                 judged, expected,
                 "case {case:?}: expected {expected:?}, got {judged:?}"
+            );
+        }
+    }
+
+    /// RULE: the service a role is handed TO follows from the member that carried it — the
+    /// roles a task runs under go to the principal Amazon ECS assumes them as, and a role
+    /// Amazon ECS manages a resource of the account with goes to Amazon ECS itself — which is
+    /// what an `iam:PassRole` grant narrowed by `iam:PassedToService` is decided against.
+    #[test]
+    fn a_passed_role_carries_the_service_it_is_handed_to() {
+        // (case, the references, the service each is handed to)
+        let rows: &[(&str, &'static str)] = &[
+            ("a role a task runs under", crate::state::ECS_TASKS_SERVICE_PRINCIPAL),
+            (
+                "a role Amazon ECS manages a resource with",
+                crate::state::ECS_SERVICE_PRINCIPAL,
+            ),
+        ];
+        for (case, service) in rows {
+            let judged = resolved(passed_to(vec![Some("handed".to_string())], service));
+            assert_eq!(
+                judged.len(),
+                1,
+                "case {case:?}: expected the one role handed over, got {judged:?}"
+            );
+            assert_eq!(
+                judged[0].service, *service,
+                "case {case:?}: expected the role handed to {service:?}, got {:?}",
+                judged[0].service
             );
         }
     }
@@ -360,7 +564,7 @@ mod tests {
     #[test]
     fn one_request_has_its_distinct_roles_judged_once_and_bounded() {
         let repeated = vec![Some("one".to_string()), Some("one".to_string())];
-        let judged = resolved(repeated);
+        let judged = judged_arns(run_as(repeated));
         assert_eq!(
             judged.len(),
             1,
@@ -369,7 +573,7 @@ mod tests {
         let many: Vec<Option<String>> = (0..MAX_PASSED_ROLES * 3)
             .map(|index| Some(format!("role{index}")))
             .collect();
-        let judged = resolved(many);
+        let judged = judged_arns(run_as(many));
         assert_eq!(
             judged.len(),
             MAX_PASSED_ROLES,

@@ -59,8 +59,9 @@ const DECLARED_TYPE: &str = "REST-declared-descriptors";
 /// The phase a property of the connection's own configuration is supplied at.
 const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 
-/// The capability member a read of a connection type a REST configuration drives reports, and
-/// no listing's brief does.
+/// The capability member stating whether the connector retrieves the resources of its source,
+/// which a READ of one type publishes for a connector a REST configuration drives and a LISTING's
+/// brief publishes for every type it lists.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
@@ -164,9 +165,9 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
-/// The label it publishes for that secret: the secret of this cloud's own secret manager,
-/// which is what the caller picks rather than the words of the key's own name.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+/// The label it publishes for that secret: the secret of this cloud the caller PICKS, rather
+/// than the words of the key's own name or the shape of the identifier it names.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
 /// The prose it publishes for the base URL of a REST-reached type, which is the key a create
 /// of such a connection states the base address under.
@@ -803,11 +804,11 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// A read of a connection type a REST CONFIGURATION drives reports one flag the catalog
-/// publishes for no BRIEF: whether the connector retrieves the resources of its source. A
-/// connector the service CATALOGUES publishes no such flag, and a brief publishes it for no
-/// type at all. Every other capability member the brief and the read report is the same
-/// member with the same value.
+/// A read of a connection type a REST CONFIGURATION drives reports one flag a read of a
+/// catalogued connector does not: whether the connector retrieves the resources of its source. A
+/// LISTING's brief publishes that capability for EVERY type it lists, because a brief is the
+/// discovery document a client gates its connector choice on. Every other capability member the
+/// brief and the read report is the same member with the same value.
 ///
 /// The rows are the registered connectors of this suite, a published REST integration and the
 /// kinds of connector the service catalogues, which is what the rule divides.
@@ -834,7 +835,7 @@ async fn only_a_rest_driven_type_reports_the_resource_retrieval_flag() {
         assert_eq!(
             capabilities.get(READ_ONLY_CAPABILITY).and_then(Value::as_bool),
             rest_driven.then_some(false),
-            "case {case}: {READ_ONLY_CAPABILITY} is published for a connector a REST \
+            "case {case}: a read publishes {READ_ONLY_CAPABILITY} for a connector a REST \
              configuration drives, and this service routes to no connector's resources, got \
              {capabilities}"
         );
@@ -848,17 +849,23 @@ async fn only_a_rest_driven_type_reports_the_resource_retrieval_flag() {
             )
         });
         let listed_capabilities = &brief["Capabilities"];
-        assert!(
-            listed_capabilities.get(READ_ONLY_CAPABILITY).is_none(),
-            "case {case}: a brief must not report {READ_ONLY_CAPABILITY}, got \
+        assert_eq!(
+            listed_capabilities
+                .get(READ_ONLY_CAPABILITY)
+                .and_then(Value::as_bool),
+            Some(false),
+            "case {case}: every brief publishes {READ_ONLY_CAPABILITY}, got \
              {listed_capabilities}"
         );
-        let mut without = capabilities.clone();
-        if let Some(members) = without.as_object_mut() {
-            members.remove(READ_ONLY_CAPABILITY);
+        let mut listed_without = listed_capabilities.clone();
+        let mut read_without = capabilities.clone();
+        for document in [&mut listed_without, &mut read_without] {
+            if let Some(members) = document.as_object_mut() {
+                members.remove(READ_ONLY_CAPABILITY);
+            }
         }
         assert_eq!(
-            listed_capabilities, &without,
+            listed_without, read_without,
             "case {case}: every other capability member must agree with the read, got \
              {listed_capabilities}"
         );

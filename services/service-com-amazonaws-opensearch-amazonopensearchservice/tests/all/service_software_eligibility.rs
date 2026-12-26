@@ -34,7 +34,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    DEPLOYMENT_STATUS_COMPLETED, DEPLOYMENT_STATUS_ELIGIBLE, DEPLOYMENT_STATUS_IN_PROGRESS,
+    DEPLOYMENT_STATUS_COMPLETED, DEPLOYMENT_STATUS_ELIGIBLE, DEPLOYMENT_STATUS_PENDING_UPDATE,
     DOMAIN_NOT_AVAILABLE_FOR_UPDATE, SERVICE_SOFTWARE_RELEASES,
 };
 
@@ -245,8 +245,9 @@ async fn the_offered_release_deploys_and_the_landed_deployment_can_be_rolled_bac
         "case {case}: expected the created domain to be offered the published build"
     );
 
-    // The deployment is accepted on the read that first reported the domain quiet, and it
-    // is in flight the instant the call returns.
+    // The update is accepted on the read that first reported the domain quiet, and the
+    // instant the call returns it is scheduled onto the offered release rather than
+    // already applied.
     let started = start(&emulator, name, json!({})).await;
     assert_eq!(
         started.status, 200,
@@ -261,11 +262,11 @@ async fn the_offered_release_deploys_and_the_landed_deployment_can_be_rolled_bac
             answered["NewVersion"].as_str(),
         ),
         (
-            Some(DEPLOYMENT_STATUS_IN_PROGRESS),
+            Some(DEPLOYMENT_STATUS_PENDING_UPDATE),
             Some(running.as_str()),
             Some(offered.as_str()),
         ),
-        "case {case}: expected the deployment in flight onto the offered release, got {answered:?}"
+        "case {case}: expected the update scheduled onto the offered release, got {answered:?}"
     );
     assert_eq!(
         software(&emulator, name, case).await,

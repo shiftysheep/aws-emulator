@@ -70,6 +70,11 @@ aws-smithy-cbor = "0.62.2"
 # for is resolved in Amazon EC2, so the tests mount EC2 beside this service on the one
 # shared engine, exactly as the assembled emulator does.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# `tests/all/private_namespace_vpc_dns.rs`: what a client INSIDE the VPC resolves a Cloud Map
+# service's name to is Route 53 Resolver's reading of the private zone this service creates, so
+# the suite mounts the Resolver beside this service on the one shared engine and takes that
+# reading off the engine the way a component carrying a query takes it.
+service-com-amazonaws-route53resolver-route53resolver = { workspace = true }
 
 [lints]
 workspace = true

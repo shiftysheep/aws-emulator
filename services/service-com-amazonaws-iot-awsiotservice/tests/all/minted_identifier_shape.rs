@@ -7,10 +7,11 @@
 //! resource falls in the SHAPE CLASS that service mints that resource's id in — its width,
 //! its character class and its casing — and never in an arbitrary opaque token of some
 //! other width or casing, even where the modelled pattern would admit one. The classes are
-//! two: a registry resource (a thing, a thing group, a thing type, a mitigation action) is
-//! identified by a canonical lowercase hyphenated version-4 UUID, and a Device Defender
-//! audit task by a hyphen-free lowercase hexadecimal token of fixed width (the form
-//! `taskId` takes in AWS IoT Device Defender's own `DescribeAuditTask` /
+//! two: a THING REGISTRY resource (a thing, a thing group, a thing type, a billing group) is
+//! identified by a canonical lowercase hyphenated version-4 UUID, and what the DEVICE
+//! DEFENDER plane mints (an audit task's `taskId`, a mitigation action's `actionId`) by a
+//! hyphen-free lowercase hexadecimal token of fixed width (the form `taskId` takes in AWS
+//! IoT Device Defender's own `DescribeAuditTask` /
 //! `ListAuditTasks` examples). Each id is unique per resource and inside the modelled
 //! bound of the member that carries it.
 //!
@@ -265,7 +266,7 @@ async fn every_generated_resource_identifier_is_in_its_shape_class() {
                 } },
             }),
             member: "actionId",
-            class: ShapeClass::CanonicalUuid,
+            class: ShapeClass::LowercaseHex(32),
             max_length: 128,
         },
     ];
@@ -284,8 +285,137 @@ async fn every_generated_resource_identifier_is_in_its_shape_class() {
     }
 }
 
-/// RULE, read along the other axis: starting the SAME operation repeatedly mints a fresh id
-/// of that one shape class every time — the shape is the service's, the value is the run's.
+/// Whether `id` is in `class`, as a predicate — so a case can assert that an id of one
+/// class is NOT in the other's.
+fn in_class(id: &str, class: ShapeClass) -> bool {
+    match class {
+        ShapeClass::CanonicalUuid => {
+            let groups: Vec<&str> = id.split('-').collect();
+            groups.len() == 5
+                && groups
+                    .iter()
+                    .zip([8usize, 4, 4, 4, 12])
+                    .all(|(group, width)| {
+                        group.chars().count() == width && group.chars().all(is_lowercase_hex)
+                    })
+        }
+        ShapeClass::LowercaseHex(width) => {
+            id.chars().count() == width && id.chars().all(is_lowercase_hex)
+        }
+    }
+}
+
+/// RULE, read across the two planes at once: what the DEVICE DEFENDER plane mints is a
+/// hyphen-free lowercase hexadecimal token, and what the THING REGISTRY mints is a canonical
+/// hyphenated UUID, so no id either plane hands back is ever in the other's class — however
+/// many records are written and whichever kind of change a mitigation action defines.
+#[tokio::test]
+async fn neither_plane_mints_an_identifier_in_the_other_s_class() {
+    let emulator = Emulator::new();
+    emulator.enable_audit_check("the audit configuration").await;
+
+    // The mitigation-action rows differ along what the rule generalises over: the type of
+    // change the action defines, which is the member of `MitigationActionParams` that is set
+    // (`smithy_query(query="shape",shape="MitigationActionParams")`).
+    let action_rows = [
+        (
+            "an action that deactivates a device certificate",
+            json!({ "updateDeviceCertificateParams": { "action": "DEACTIVATE" } }),
+        ),
+        (
+            "an action that adds things to a thing group",
+            json!({ "addThingsToThingGroupParams": { "thingGroupNames": ["quarantine"] } }),
+        ),
+        (
+            "an action that publishes a finding to SNS",
+            json!({ "publishFindingToSnsParams": {
+                "topicArn": format!("arn:aws:sns:{REGION}:123456789012:defender-findings"),
+            } }),
+        ),
+        (
+            "an action that enables IoT logging",
+            json!({ "enableIoTLoggingParams": {
+                "roleArnForLogging": ROLE_ARN,
+                "logLevel": "WARN",
+            } }),
+        ),
+    ];
+
+    let mut issued: BTreeSet<String> = BTreeSet::new();
+    for (index, (case, params)) in action_rows.iter().enumerate() {
+        let action_name = format!("class-of-action-{index}");
+        let path = format!("/mitigationactions/actions/{action_name}");
+        let body = json!({ "roleArn": ROLE_ARN, "actionParams": params });
+        let action_id = emulator.minted(case, &path, Some(&body), "actionId").await;
+        assert_shape_class(case, &action_id, ShapeClass::LowercaseHex(32), 128);
+        assert!(
+            !in_class(&action_id, ShapeClass::CanonicalUuid),
+            "case {case}: expected an id OUTSIDE the registry's UUID class, got {action_id:?}"
+        );
+        assert!(
+            issued.insert(action_id.clone()),
+            "case {case}: expected an id no other record holds, got the already-issued \
+             {action_id:?}"
+        );
+
+        // ROUND TRIP: the action reads back under its name carrying exactly that id, so the
+        // form asserted here is the one the store holds and not one the response invented.
+        let (status, described) = emulator.dispatch("GET", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected DescribeMitigationAction to answer 200, got {status} body \
+             {described}"
+        );
+        assert_eq!(
+            described["actionId"].as_str(),
+            Some(action_id.as_str()),
+            "case {case}: expected the read to report the id the create minted, got {described}"
+        );
+    }
+
+    // The audit task, the other identifier this plane mints, is in the SAME class.
+    let task_id = emulator
+        .minted(
+            "the taskId an on-demand audit mints",
+            "/audit/tasks",
+            Some(&json!({ "targetCheckNames": [LOGGING_DISABLED_CHECK] })),
+            "taskId",
+        )
+        .await;
+    assert!(
+        in_class(&task_id, ShapeClass::LowercaseHex(32))
+            && !in_class(&task_id, ShapeClass::CanonicalUuid),
+        "case the taskId an on-demand audit mints: expected the Device Defender class, got \
+         {task_id:?}"
+    );
+
+    // And every registry id is in the OTHER class: a UUID, never a hyphen-free token.
+    for (case, path, member) in [
+        ("the thingId", "/things/class-of-thing", "thingId"),
+        (
+            "the thingGroupId",
+            "/thing-groups/class-of-group",
+            "thingGroupId",
+        ),
+        (
+            "the thingTypeId",
+            "/thing-types/class-of-type",
+            "thingTypeId",
+        ),
+        (
+            "the billingGroupId",
+            "/billing-groups/class-of-billing-group",
+            "billingGroupId",
+        ),
+    ] {
+        let id = emulator.minted(case, path, Some(&json!({})), member).await;
+        assert!(
+            in_class(&id, ShapeClass::CanonicalUuid)
+                && !in_class(&id, ShapeClass::LowercaseHex(32)),
+            "case {case}: expected the registry's UUID class, got {id:?}"
+        );
+    }
+}
 #[tokio::test]
 async fn a_repeated_start_mints_a_fresh_identifier_of_the_same_shape() {
     let emulator = Emulator::new();

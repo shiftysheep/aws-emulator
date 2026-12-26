@@ -794,9 +794,11 @@ impl ConnectionEntry {
     /// `ConnectionSchemaVersion` is the schema the definition needs
     /// ([`connection_schema_version`]).
     ///
-    /// `Status` is `READY`: the create writes the whole connection definition synchronously
-    /// and nothing here exchanges a token for it, so no creation of this store is still in
-    /// flight — which is the same status `CreateConnection` reports for the write.
+    /// `Status` is `READY` for a connection the service VALIDATES — a unified connection — and
+    /// absent for one of a legacy kind, which nothing validates: the create writes the whole
+    /// connection definition synchronously and nothing here exchanges a token for it, so no
+    /// creation of this store is still in flight, and that is the same status
+    /// `CreateConnection` reports for the write itself.
     /// `AuthenticationConfiguration` is the configuration the input declared, or — for a type
     /// the service authorizes with the caller's own identity, which leaves a create nothing to
     /// declare — the one the service supplies for that type
@@ -833,11 +835,16 @@ impl ConnectionEntry {
                 last_updated_time: Some(at),
                 last_updated_by,
                 // "The status of the connection. Can be one of: READY, IN_PROGRESS, or
-                // FAILED": the progress of the connection's CREATION, which
-                // `CreateConnectionStatus` reports for the write that made it. Writing a
-                // connection definition is synchronous and nothing here exchanges a token for
-                // it, so the connection is ready the moment it is stored.
-                status: Some(CONNECTION_STATUS_READY.to_string()),
+                // FAILED": the state of a connection the service VALIDATES, which is a
+                // unified connection — its creation is tracked and its credentials are
+                // verified, and `TestConnection` tests one. A connection of a LEGACY kind is
+                // validated by nothing (`TestConnection` refuses it on the kind), so the
+                // service tracks no validation state for it and a read reports NONE of the
+                // three members that carry one. The connection definition itself is written
+                // synchronously whatever its kind, which is what `CreateConnectionStatus`
+                // reports for the write that made it.
+                status: is_unified_connection_type(&input.connection_type)
+                    .then(|| CONNECTION_STATUS_READY.to_string()),
                 // `StatusReason` is "the reason for the connection status" and
                 // `LastConnectionValidationTime` "a timestamp of the time this connection was
                 // last validated": a ready connection needs no reason, and nothing here has

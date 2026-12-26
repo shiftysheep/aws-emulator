@@ -80,7 +80,7 @@ async fn certificate_in_status(
         Fixture::HeldPending => hold_pending_validations(&engine),
         Fixture::Settled => make_validation_due_now(&engine),
         Fixture::Revoked => {
-            make_validation_due_now(&engine);
+            crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &arn);
             mark_exported(&engine, &arn);
             let (status, response) = call(
                 &router,
@@ -144,11 +144,7 @@ fn fixtures() -> Vec<StatusFixture> {
         ),
         (
             "a certificate whose revocation is recorded",
-            json!({
-                "DomainName": "noop-revoked.probe-domain.net",
-                "ValidationMethod": "DNS",
-                "CertificateAuthorityArn": PRIVATE_CA_ARN,
-            }),
+            crate::certificate_revocation::revocable_request("noop-revoked.probe-domain.net", &[]),
             Fixture::Revoked,
             "REVOKED",
         ),

@@ -28,6 +28,11 @@
 //!   reading per service: the table api ([`dynamodb`]), the data-stream api
 //!   ([`kinesis`]), the stream-delivery api ([`firehose`]), the workflow api ([`states`]), the
 //!   event-bus api ([`events`]) and the key api ([`kms`]);
+//! * EVERY AWS QUERY API, whose action the `action` form names and whose fields the
+//!   integration request carries as that protocol's `application/x-www-form-urlencoded` wire
+//!   form does — one rule over the wire facts each such api's own model publishes
+//!   ([`query_api`]), rather than a reading per service: the identity api
+//!   ([`identity_management`]);
 //! * AMAZON SNS, whose actions the `action` form names and whose parameters the integration
 //!   request then carries as its own query api's wire form does ([`sns`]) — the `path` form
 //!   of a `uri` naming it addresses that api's root, which is where every action of it is
@@ -103,7 +108,10 @@
 //! naming no role of this account, an emulator with no IAM mounted, and an enumeration of
 //! the role's policies that could not be read all leave the call to be made, for the
 //! reason `::service_common::iam_role` gives. The documented "caller's identity"
-//! spelling ([`CALLER_CREDENTIALS`]) names no role to assume at all. A call whose own
+//! spelling ([`CALLER_CREDENTIALS`]) names no role to assume at all: such a call is made as the
+//! PRINCIPAL the request speaks for, so what admits it is that principal's own permissions
+//! ([`super::passed_through_caller`]), and a request that authenticated no principal leaves it
+//! to be made for the same reason. A call whose own
 //! request names NO resource of its own ([`ServiceCall::names_its_resource`]) is the same
 //! kind of missing evidence: the ARN this plane can state for it is the addressed api's
 //! type-scoped wildcard standing in for every resource of the account, which no grant
@@ -115,7 +123,9 @@
 //! with the credentials the in-process callback hands this handler, which is what a role
 //! the integration names is resolved against; an `Authorization` header (or a session
 //! token) the client presented is not carried onto a call to a destination that client did
-//! not choose, and neither it nor the signing credentials are reported or logged.
+//! not choose, and neither it nor the signing credentials are reported or logged — a
+//! passthrough is decided from the principal that credential SPEAKS FOR, which this plane
+//! already resolved, rather than by carrying the credential itself.
 //!
 //! # How the answer becomes the method response
 //!
@@ -155,10 +165,12 @@ use super::{
 mod dynamodb;
 mod events;
 mod firehose;
+mod identity_management;
 mod json_rpc;
 mod kinesis;
 mod kms;
 mod lambda;
+mod query_api;
 mod query_form;
 mod sns;
 mod sqs;
@@ -420,6 +432,9 @@ impl ObjectCall {
 /// One Amazon S3 BUCKET action, which is what the `path` form addresses when its resource
 /// path names a bucket and nothing under it (`path/{bucket}` — Amazon S3's own REST path
 /// for the bucket itself).
+///
+/// The set is the one Amazon S3's REST API binds to that path: every HTTP method of it is a
+/// call of the service, so an integration whose `httpMethod` names one addresses that call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BucketAction {
     /// `ListObjects`, the call Amazon S3's REST API binds to `GET /{Bucket}`: the bucket's
@@ -429,15 +444,26 @@ enum BucketAction {
     /// `HeadBucket`, bound to `HEAD /{Bucket}`: whether the bucket is there and reachable,
     /// with no body.
     Head,
+    /// `CreateBucket`, bound to `PUT /{Bucket}`: the bucket itself
+    /// (`smithy_query(query="operation",operation="CreateBucket")`). The call is placed on the
+    /// bucket's own path with no body, which is the request that creates it in the Region the
+    /// call is made at — the one the integration ARN names.
+    Create,
+    /// `DeleteBucket`, bound to `DELETE /{Bucket}`: the bucket is removed
+    /// (`smithy_query(query="operation",operation="DeleteBucket")`).
+    Delete,
 }
 
 impl BucketAction {
     /// The action the integration's own HTTP method names, as the PATH form carries it:
-    /// Amazon S3 binds the bucket's listing to `GET` and its head to `HEAD`.
+    /// Amazon S3 binds the bucket's listing to `GET`, its head to `HEAD`, its creation to
+    /// `PUT` and its removal to `DELETE`.
     fn of_verb(verb: &str) -> Option<Self> {
         match verb.to_ascii_uppercase().as_str() {
             "GET" => Some(Self::List),
             "HEAD" => Some(Self::Head),
+            "PUT" => Some(Self::Create),
+            "DELETE" => Some(Self::Delete),
             _ => None,
         }
     }
@@ -447,6 +473,8 @@ impl BucketAction {
         match name {
             "ListObjects" => Some(Self::List),
             "HeadBucket" => Some(Self::Head),
+            "CreateBucket" => Some(Self::Create),
+            "DeleteBucket" => Some(Self::Delete),
             _ => None,
         }
     }
@@ -456,14 +484,22 @@ impl BucketAction {
         match self {
             Self::List => "GET",
             Self::Head => "HEAD",
+            Self::Create => "PUT",
+            Self::Delete => "DELETE",
         }
     }
 
-    /// The IAM action a call of it is authorized by. Both are `s3:ListBucket`:
+    /// The IAM action a call of it is authorized by: `s3:ListBucket` for the two reads —
     /// `ListObjects` needs "the `s3:ListBucket` permission", and `HeadBucket` documents
-    /// "you must have permissions to perform the `s3:ListBucket` action".
+    /// "you must have permissions to perform the `s3:ListBucket` action" — and the action
+    /// named after the call itself for the two that change the bucket, which is how Amazon S3
+    /// publishes them (`s3:CreateBucket`, `s3:DeleteBucket`).
     fn iam_action(self) -> &'static str {
-        "s3:ListBucket"
+        match self {
+            Self::List | Self::Head => "s3:ListBucket",
+            Self::Create => "s3:CreateBucket",
+            Self::Delete => "s3:DeleteBucket",
+        }
     }
 }
 
@@ -583,7 +619,7 @@ fn addressed_call(
     default_region: &str,
     call: &MethodRequest,
 ) -> Option<Result<ServiceCall, UnservedIntegration>> {
-    if let Some(s3) = addressed_s3(integration, default_region, &call.inputs) {
+    if let Some(s3) = addressed_s3(integration, default_region, call) {
         return Some(
             s3.map_err(|reason| unanswered(&reason))
                 .and_then(|addressed| match addressed {
@@ -603,6 +639,9 @@ fn addressed_call(
     }
     if let Some(topic) = sns::addressed_topic(integration, default_region, call) {
         return Some(topic.map(ServiceCall::Topic));
+    }
+    if let Some(query) = query_api::addressed(integration, default_region, call) {
+        return Some(query.map(ServiceCall::Query));
     }
     if let Some(function) = lambda::addressed(integration, default_region, call) {
         return Some(function.map(ServiceCall::Function));
@@ -654,6 +693,9 @@ enum ServiceCall {
     JsonRpc(json_rpc::Call),
     /// An Amazon SNS topic action.
     Topic(sns::TopicCall),
+    /// One action of an AWS QUERY api, named by the `action` form of the `uri`
+    /// ([`query_api`]).
+    Query(query_api::Call),
     /// One invocation of an AWS Lambda function, named by the `path` form of the `uri`
     /// ([`lambda`]).
     Function(lambda::Call),
@@ -675,6 +717,7 @@ impl ServiceCall {
             Self::Queue(queue) => queue.region(),
             Self::JsonRpc(call) => call.region(),
             Self::Topic(topic) => topic.region(),
+            Self::Query(query) => query.region(),
             Self::Function(function) => function.region(),
         }
     }
@@ -691,6 +734,7 @@ impl ServiceCall {
             Self::Queue(queue) => queue.iam_action(),
             Self::JsonRpc(call) => call.iam_action(),
             Self::Topic(topic) => topic.iam_action(),
+            Self::Query(query) => query.iam_action(),
             Self::Function(function) => function.iam_action().to_string(),
         }
     }
@@ -704,6 +748,7 @@ impl ServiceCall {
             Self::Queue(queue) => queue.queue_arn(),
             Self::JsonRpc(call) => call.resource_arn(),
             Self::Topic(topic) => topic.topic_arn(),
+            Self::Query(query) => query.resource_arn(),
             Self::Function(function) => function.function_arn(),
         }
     }
@@ -724,6 +769,7 @@ impl ServiceCall {
             | Self::Bucket(_)
             | Self::Queue(_)
             | Self::JsonRpc(_)
+            | Self::Query(_)
             | Self::Function(_) => true,
         }
     }
@@ -749,6 +795,7 @@ impl ServiceCall {
             Self::Queue(queue) => queue.sent(),
             Self::JsonRpc(call) => call.sent().to_vec(),
             Self::Topic(topic) => topic.sent(),
+            Self::Query(query) => query.sent(),
             Self::Function(function) => function.sent().to_vec(),
         }
     }
@@ -775,6 +822,7 @@ impl ServiceCall {
             Self::Queue(queue) => queue.sent_headers(),
             Self::JsonRpc(call) => call.sent_headers(),
             Self::Topic(topic) => topic.sent_headers(),
+            Self::Query(query) => query.sent_headers(),
         }
     }
 
@@ -792,6 +840,7 @@ impl ServiceCall {
             | Self::Topic(_)
             | Self::Function(_) => true,
             Self::JsonRpc(call) => call.names_its_resource(),
+            Self::Query(query) => query.names_its_resource(),
         }
     }
 
@@ -836,6 +885,9 @@ impl ServiceCall {
             Self::Queue(queue) => WithheldCall::Refused(sqs::access_denied(queue)),
             Self::JsonRpc(call) => WithheldCall::Refused(json_rpc::access_denied(call, principal)),
             Self::Topic(topic) => WithheldCall::Refused(sns::access_denied(topic, principal)),
+            Self::Query(query) => {
+                WithheldCall::Refused(query_api::access_denied(query, principal))
+            }
             // The one backend whose call is an INVOCATION API Gateway makes rather than a
             // request it carries: a refused one runs no function, so it leaves no backend
             // answer to map ([`lambda::invocation_withheld`]).
@@ -857,6 +909,7 @@ impl ServiceCall {
             Self::Queue(queue) => sqs::answered(ctx, queue).await.map(Backend::of),
             Self::JsonRpc(json) => json_rpc::answered(ctx, json).await.map(Backend::of),
             Self::Topic(topic) => sns::answered(ctx, topic).await.map(Backend::of),
+            Self::Query(query) => query_api::answered(ctx, query).await.map(Backend::of),
             // The one backend whose answer may be a run that ERRORED, which is not mapped by
             // the status it carries ([`Backend::function_error`]).
             Self::Function(function) => lambda::answered(ctx, function, call).await,
@@ -921,15 +974,13 @@ async fn served(
     call: &MethodRequest,
     target: &ServiceCall,
 ) -> Result<Served, UnservedIntegration> {
-    let backend = match authorization(ctx, integration, target).await {
+    let backend = match authorization(ctx, integration, call, target).await {
         // A role this service could not TAKE ON is not a reading of the api's configuration:
         // it is answered through the catch-all gateway response of its class
         // ([`UNASSUMABLE_INTEGRATION_ROLE`]).
         Authorization::Unassumable(reason) => return Err(unassumable_role(&reason)),
         Authorization::Withheld => {
-            match target.withheld(&acting_principal(
-                integration.credentials.as_deref().unwrap_or_default(),
-            )) {
+            match target.withheld(&refused_principal(integration, call)) {
                 WithheldCall::Refused(answered) => Backend::of(answered),
                 WithheldCall::Unperformed(unserved) => return Err(unserved),
             }
@@ -1023,12 +1074,60 @@ fn acting_principal(role_arn: &str) -> String {
     )
 }
 
-/// What the integration's `credentials` role makes of the call `target` addresses.
+/// The identity a call this integration may not make is REFUSED as, which is whichever of the
+/// two identities its `credentials` name: a SESSION of the role it names ([`acting_principal`]),
+/// or the CALLER's own principal where the record passes the caller's identity through
+/// ([`super::passed_through_caller::acting_principal`]) — the call would have been made as that
+/// principal, so that is the one the service's refusal blames.
+fn refused_principal(integration: &GetIntegrationOutput, call: &MethodRequest) -> String {
+    let credentials = integration.credentials.as_deref();
+    if super::passed_through_caller::passes_the_caller_through(credentials) {
+        return super::passed_through_caller::acting_principal(call.signing_caller());
+    }
+    acting_principal(credentials.unwrap_or_default())
+}
+
+/// What the integration's `credentials` make of the call `target` addresses: the role it names,
+/// or the CALLER's own identity where the record passes that through.
 async fn authorization(
     ctx: &OperationContext<'_>,
     integration: &GetIntegrationOutput,
+    call: &MethodRequest,
     target: &ServiceCall,
 ) -> Authorization {
+    // An action the addressed api publishes no OPERATION for names no call, so there is
+    // nothing for a policy to be about and nothing to authorize: that api resolves the action
+    // before it authorizes anything, and a request naming none of its operations is refused by
+    // its own front door — which is the answer this stage forwards. Such a call performs
+    // nothing by construction, because no handler of that api is reached by it, so placing it
+    // withholds nothing a record was meant to withhold ([`ServiceCall::names_an_operation`]).
+    if !target.names_an_operation() {
+        return Authorization::Admitted;
+    }
+    // The CALLER's own identity passed through: the call is made as the principal this request
+    // speaks for, so that principal's own permissions are what admit it — no role is assumed,
+    // and this service's own identity decides nothing ([`super::passed_through_caller`]).
+    if super::passed_through_caller::passes_the_caller_through(integration.credentials.as_deref()) {
+        let action = target.iam_action();
+        let resource = target.resource_arn();
+        return match super::passed_through_caller::withholds(
+            call.signing_caller(),
+            &action,
+            &resource,
+            Decision::NotStated,
+        ) {
+            None => Authorization::Admitted,
+            Some(withheld) => {
+                ::tracing::warn!(
+                    %action,
+                    withheld,
+                    "the caller the integration passes through may not make this call, so it is \
+                     refused rather than made"
+                );
+                Authorization::Withheld
+            }
+        };
+    }
     let role_arn = integration
         .credentials
         .as_deref()
@@ -1037,15 +1136,6 @@ async fn authorization(
     let Some(role_arn) = role_arn else {
         return Authorization::Admitted;
     };
-    // An action the addressed api publishes no OPERATION for names no call, so there is
-    // nothing for a policy to be about and nothing to authorize: that api resolves the action
-    // before it authorizes anything, and a request naming none of its operations is refused by
-    // its own front door — which is the answer this stage forwards. Such a call performs
-    // nothing by construction, because no handler of that api is reached by it, so placing it
-    // withholds nothing a role was meant to withhold ([`ServiceCall::names_an_operation`]).
-    if !target.names_an_operation() {
-        return Authorization::Admitted;
-    }
     if ::service_common::iam_role::role_is_unassumable(
         ctx,
         target.region(),
@@ -1640,14 +1730,31 @@ fn pattern_matches(pattern: &str, value: &str) -> bool {
 fn addressed_s3(
     integration: &GetIntegrationOutput,
     default_region: &str,
-    inputs: &TemplateInputs,
+    call: &MethodRequest,
 ) -> Option<Result<S3Call, String>> {
     let uri = integration.uri.as_deref()?;
     let arn = ::service_common::arn::parse(uri)?;
     if arn.vendor != APIGATEWAY_VENDOR || arn.account != S3_SUBDOMAIN {
         return None;
     }
-    Some(resolved_s3(integration, &arn, default_region, inputs))
+    Some(resolved_s3(integration, &arn, default_region, call))
+}
+
+/// The HTTP method the call is MADE with: the integration's own `httpMethod` — "specifies the
+/// integration's HTTP method type" (`Integration$httpMethod`) — and the METHOD REQUEST's own
+/// verb where that is `ANY`.
+///
+/// `ANY` is the catch-all of the verb catalog (`crate::ops::put_method::HTTP_METHODS`): it names
+/// no one action of a backend, so an integration carrying it is one whose call follows the
+/// request, exactly as the `ANY` METHOD it is normally paired with catches whichever verb the
+/// client sent. Read in the spelling the wire carries ([`crate::ops::put_method::wire_verb`]),
+/// so the verb a stored record names and the verb a request arrived under are compared alike.
+fn integration_verb(integration: &GetIntegrationOutput, call: &MethodRequest) -> String {
+    let stated = integration.http_method.as_deref().unwrap_or_default();
+    match stated.eq_ignore_ascii_case(super::ANY_METHOD) {
+        true => call.proxy.http_method.clone(),
+        false => stated.to_string(),
+    }
 }
 
 /// The call the integration ARN `arn` names, with every `{placeholder}` of its resource
@@ -1656,21 +1763,23 @@ fn addressed_s3(
 /// The `path` form's resource is Amazon S3's own REST path, so WHAT it addresses is read
 /// off that path: `path/{bucket}/{key}` addresses the object, and `path/{bucket}` — a path
 /// naming a bucket and nothing under it — addresses the BUCKET itself, each with the
-/// action the integration's `httpMethod` names for that resource. The `action` form names
-/// the operation instead, and the operation says which of the two it is.
+/// action the integration's `httpMethod` names for that resource ([`integration_verb`]). The
+/// `action` form names the operation instead, and the operation says which of the two it is.
 fn resolved_s3(
     integration: &GetIntegrationOutput,
     arn: &::service_common::arn::Arn<'_>,
     default_region: &str,
-    inputs: &TemplateInputs,
+    call: &MethodRequest,
 ) -> Result<S3Call, String> {
+    let inputs = &call.inputs;
     let region = match arn.region.is_empty() {
         true => default_region,
         false => arn.region,
     };
     let partition = arn.partition.to_string();
     let resource = substituted(arn.resource, integration, inputs)?;
-    let verb = integration.http_method.as_deref().unwrap_or_default();
+    let verb = integration_verb(integration, call);
+    let verb = verb.as_str();
     if let Some(path) = resource.strip_prefix(PATH_FORM_PREFIX) {
         let path = path.trim_start_matches('/');
         // The bucket is the first segment; what follows it is Amazon S3's own object path.
@@ -1984,6 +2093,20 @@ mod tests {
         }
     }
 
+    /// One method request of the verb `verb`, carrying [`inputs`]: what a `uri` is resolved
+    /// against.
+    fn call_of(verb: &str) -> MethodRequest {
+        MethodRequest::simulated(
+            None,
+            None,
+            inputs(),
+            super::super::lambda_proxy::ProxyInputs {
+                http_method: verb.to_string(),
+                ..super::super::lambda_proxy::ProxyInputs::default()
+            },
+        )
+    }
+
     /// One row of the table below: the case name, the integration whose `uri` is read, and
     /// what it addresses — `None` for a configuration this stage cannot serve.
     type Row = (&'static str, GetIntegrationOutput, Option<Addressed>);
@@ -2143,8 +2266,27 @@ mod tests {
                 Some(Addressed::Bucket("shelf", BucketAction::List)),
             ),
             (
-                "a verb that names no bucket action",
+                "the path form naming a bucket alone with a PUT, read as a CreateBucket",
                 integration("arn:aws:apigateway:us-east-1:s3:path/shelf", "PUT", &[]),
+                Some(Addressed::Bucket("shelf", BucketAction::Create)),
+            ),
+            (
+                "the path form naming a bucket alone with a DELETE, read as a DeleteBucket",
+                integration("arn:aws:apigateway:us-east-1:s3:path/shelf", "DELETE", &[]),
+                Some(Addressed::Bucket("shelf", BucketAction::Delete)),
+            ),
+            (
+                "the action form naming CreateBucket",
+                integration(
+                    "arn:aws:apigateway:us-east-1:s3:action/CreateBucket&Bucket=shelf",
+                    "GET",
+                    &[],
+                ),
+                Some(Addressed::Bucket("shelf", BucketAction::Create)),
+            ),
+            (
+                "a verb that names no bucket action",
+                integration("arn:aws:apigateway:us-east-1:s3:path/shelf", "PATCH", &[]),
                 None,
             ),
             (
@@ -2155,6 +2297,12 @@ mod tests {
                     &[],
                 ),
                 None,
+            ),
+            (
+                "an integration whose httpMethod is the ANY catch-all, which follows the \
+                 request's own verb",
+                integration("arn:aws:apigateway:us-east-1:s3:path/shelf/plain.txt", "ANY", &[]),
+                Some(Addressed::Object("shelf", "plain.txt", ObjectAction::Get)),
             ),
             (
                 "a verb that names no object action",
@@ -2173,7 +2321,9 @@ mod tests {
             ),
         ];
         for (case, integration, expected) in &cases {
-            let read = addressed_s3(integration, "us-east-1", &inputs());
+            // Every row is resolved against a GET of the stage, so an integration whose own
+            // `httpMethod` is the `ANY` catch-all follows that verb.
+            let read = addressed_s3(integration, "us-east-1", &call_of("GET"));
             let read = read
                 .unwrap_or_else(|| panic!("case {case:?}: the uri names an Amazon S3 call"));
             match expected {
@@ -2212,7 +2362,7 @@ mod tests {
             ("a formed URL rather than an ARN", "https://example.test/x"),
         ];
         for (case, uri) in &cases {
-            let read = addressed_s3(&integration(uri, "GET", &[]), "us-east-1", &inputs());
+            let read = addressed_s3(&integration(uri, "GET", &[]), "us-east-1", &call_of("GET"));
             assert!(
                 read.is_none(),
                 "case {case:?}: expected the uri to name none of these calls, got {read:?}"

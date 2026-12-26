@@ -380,6 +380,11 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
         ("at the longest length", "c".repeat(longest), None),
         ("one past the longest length", "d".repeat(longest + 1), UNPARSEABLE),
         ("far past the longest length", "e".repeat(longest * 3), UNPARSEABLE),
+        // The bound the MODEL states for the member the name arrives in
+        // (`smithy_query(query="shape", shape="AccessPointName")`: len 3..255),
+        // which the general purpose routes are far inside.
+        ("at the modelled maximum", "f".repeat(255), UNPARSEABLE),
+        ("one past the modelled maximum", "g".repeat(256), UNPARSEABLE),
         ("digits and hyphens", "ap-7-9".to_string(), None),
         ("an upper-case letter", "Reports-ap".to_string(), UNPARSEABLE),
         ("an underscore", "reports_ap".to_string(), UNPARSEABLE),
@@ -437,14 +442,11 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
                 "case {case:?} on {route}: expected the fixed message, got body {}",
                 refused.body
             );
-            // What the `URI` member names is the stage's own: a segment longer
-            // than the wire can carry as a name is not read as a resource name
-            // at all, so the refusal echoes the request target; every other
-            // refusal names the resource it did read, under the service root.
-            let named = match name.chars().count() > longest {
-                true => Some(uri.as_str()),
-                false => uri.strip_prefix(API_VERSION_PREFIX),
-            };
+            // The `URI` member names the resource the caller addressed, under
+            // the service root: the path without the API-version segment and
+            // without a leading separator, whatever the length of the name
+            // segment and whichever of the name's rules it broke.
+            let named = uri.strip_prefix(API_VERSION_PREFIX);
             assert_eq!(
                 refused.text("URI").as_deref(),
                 named,

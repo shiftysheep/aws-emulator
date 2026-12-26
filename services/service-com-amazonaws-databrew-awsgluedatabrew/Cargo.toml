@@ -65,6 +65,9 @@ percent-encoding = "2.3"
 # a test staged with `PutObject` and resolves the role a test created with `CreateRole`.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# AWS KMS, mounted beside them so a test can create the real key a job's `EncryptionKeyArn`
+# names and let the create resolve it.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true

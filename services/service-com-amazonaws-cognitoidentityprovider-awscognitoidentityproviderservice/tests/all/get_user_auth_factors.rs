@@ -144,6 +144,11 @@ fn error_message(payload: &Value) -> &str {
         .unwrap_or("<no message>")
 }
 
+/// The IAM role a pool publishes its text messages as
+/// (`SmsConfigurationType.SnsCallerArn`), which a pool allowing the text-message
+/// one-time password as a first factor has to name.
+const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
+
 /// Create a pool and return its minted `UserPoolId`. `first_auth_factors` is the
 /// `Policies.SignInPolicy.AllowedFirstAuthFactors` the pool is created with, left
 /// unset when empty; a pool asked for case-insensitive usernames gets the
@@ -160,6 +165,15 @@ async fn pool(
         body.insert(
             "Policies".to_string(),
             json!({ "SignInPolicy": { "AllowedFirstAuthFactors": first_auth_factors } }),
+        );
+    }
+    // A pool may allow the text-message one-time password as a first factor only
+    // where it names the Amazon SNS caller that would send the code, so a row
+    // listing that factor is created with one.
+    if first_auth_factors.contains(&SMS_OTP) {
+        body.insert(
+            "SmsConfiguration".to_string(),
+            json!({ "SnsCallerArn": SNS_CALLER_ARN }),
         );
     }
     if !case_sensitive {

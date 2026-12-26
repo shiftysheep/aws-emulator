@@ -19,7 +19,7 @@
 //! The rows vary along what the rule generalises over:
 //!
 //! * the FORM of the certificate authority's ARN: the Region the request signs for and
-//!   another one, the owning account and another account, and an id segment that is not a
+//!   another one, and an id segment that is not a
 //!   UUID — the classification is about the resource TYPE, not about the id;
 //! * WHICH published permission the share names: the type's default, each issuance permission
 //!   of the family, and none at all, where the share is governed by the type's default;
@@ -180,9 +180,9 @@ fn rows() -> Vec<Row> {
             permission: Some(DEFAULT_CA_PERMISSION),
         },
         Row {
-            case: "a CA owned by another account",
+            case: "a CA under another issuance permission of the family",
             certificate_authority: format!(
-                "arn:aws:acm-pca:{REGION}:{OTHER_ACCOUNT}:certificate-authority/\
+                "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
                  4d5e6f7a-8b9c-4d8e-9f2a-3b4c5d6e7f80"
             ),
             principal: SERVICE_PRINCIPAL,

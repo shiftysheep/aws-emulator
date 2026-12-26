@@ -175,6 +175,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The value the filter names ONE rule by is held to the characters Config writes
+        // rule names with, before anything is resolved
+        // ([`crate::state::filter_config_rule_name_refusal`]): a value outside that set is
+        // a malformed REQUEST, stated at the position it was carried at, rather than a
+        // filter that happens to select no rule. The request boundary has already judged
+        // the member's modelled `@length` and `@pattern`, so what reaches here is a value
+        // those admit.
+        if let Some(message) = input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.config_rule_name.as_deref())
+            .and_then(crate::state::filter_config_rule_name_refusal)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;

@@ -21,7 +21,7 @@
 //! the table's floor. Its EBS volumes
 //! are attached to EBS hardware of the type's own, so a virtualized size reports the `dedicated`
 //! kind of limit and the volumes its row publishes, while the BARE METAL size holds the
-//! attachment pool of a whole host of this generation and reports the `shared` kind.
+//! attachment limit of a whole host of this generation and reports the `dedicated` kind.
 //!
 //! The `d` adds the published store: the share of the host's three devices each size holds,
 //! which is a whole device where the share is one and slices of every device where it is not.
@@ -255,9 +255,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS:
         .efa(1),
     PublishedInstanceTypeFacts::of("r9gd.metal-48xl")
         .ebs(72_000, 288_000, 72_000, 288_000)
-        // The attachment pool of a whole host of this generation, shared between the instance's
-        // EBS volumes, its interfaces and its local devices.
-        .shared_ebs_attachments(79)
+        // The volumes a whole host of this generation holds attached, which are attached to EBS
+        // hardware of the type's own rather than out of a pool shared with its other devices.
+        .dedicated_ebs_attachments(79)
         .instance_store(3, 3_800)
         .network_bandwidth(
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,

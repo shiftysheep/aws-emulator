@@ -5,19 +5,20 @@
 //!
 //! RULE under test, one level above any one response type:
 //!
-//! > The body a deployed `execute-api` stage serves for a refusal it renders ITSELF is exactly
-//! > the document that rendering produced — the endpoint appends no byte of its own to it, and
-//! > in particular no line terminator — whichever gateway response type the refusal is answered
-//! > through and whichever of the two renderings that type's body carries (the compact document
+//! > The body a deployed `execute-api` stage serves for a refusal it renders ITSELF is the
+//! > document that rendering produced followed by whatever terminates THAT gateway response
+//! > type's own default body — a single line feed for the class a request carrying no placeable
+//! > credential or route is answered through, and no byte at all for every other type,
+//! > whichever of the two renderings that type's body carries (the compact document
 //! > a response type's own default template renders, and the envelope the service serializes
 //! > itself, which carries a space after the member separator). The `content-length` the answer
-//! > announces is that document's own byte count, and an answer the integration authored is sent
-//! > the same way.
+//! > announces is that body's own byte count, and an answer the integration authored is sent
+//! > exactly as it wrote it.
 //!
 //! Why it matters: a refusal body is a requirement of the api's contract, so a client that
 //! compares it byte for byte, hashes it, or trusts the length the answer announced — and the
 //! stage's own access log, whose `$context.responseLength` is that byte count — cannot take back
-//! a byte the service never sent.
+//! a byte the service never sent, nor drop one it does send.
 //!
 //! The sibling `default_gateway_response_body_terminator` suite spans what the API DECLARES for
 //! one response type, and `gateway_response_body_ends_at_the_document` spans what about the
@@ -74,8 +75,8 @@ struct Row {
     headers: &'static [(&'static str, &'static str)],
     payload: &'static str,
     status: u16,
-    /// The body VERBATIM: the document the refusal's rendering produces, which is the whole
-    /// body — nothing follows it.
+    /// The body VERBATIM: the document the refusal's rendering produces and whatever
+    /// terminates that response type's own default body, which together are the whole body.
     document: &'static str,
 }
 
@@ -87,7 +88,9 @@ const ROWS: &[Row] = &[
         headers: &[],
         payload: "",
         status: 403,
-        document: "{\"message\":\"Missing Authentication Token\"}",
+        // The ONE class whose own default body is terminated: its document and a single line
+        // feed, where every other row below ends at its document.
+        document: "{\"message\":\"Missing Authentication Token\"}\n",
     },
     Row {
         case: "a key-required method reached with no key",
@@ -150,7 +153,7 @@ const ROWS: &[Row] = &[
 ];
 
 #[tokio::test]
-async fn a_served_refusal_body_ends_at_the_document_whatever_class_it_is() {
+async fn a_served_refusal_body_carries_the_ending_its_own_class_states() {
     let gateway = Gateway::new();
     let api = deployed_api(&gateway).await;
     for row in ROWS {

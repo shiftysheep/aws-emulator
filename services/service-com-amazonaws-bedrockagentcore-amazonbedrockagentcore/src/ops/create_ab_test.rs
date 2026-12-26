@@ -262,6 +262,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The A/B test RUNS AS the role the request names, so the role is resolved against
+        // this account's IAM before anything is written: a role that is not there, or whose
+        // trust policy does not let this service assume it, is this operation's modelled
+        // validation error and no test is stored. The reading is the tree's one reading of a
+        // caller-supplied execution role, so every plane that stores one judges a role alike;
+        // this operation only says which principal has to be admitted and how the refusal
+        // reads.
+        if ::service_common::iam_role::role_is_unassumable(
+            ctx,
+            &region,
+            &input.role_arn,
+            crate::state::AB_TEST_SERVICE_PRINCIPAL,
+        )
+        .await
+        {
+            let said = crate::state::ab_test_role_validation_failed_message();
+            return Err(CreateABTestErrorModeled::ValidationException(ValidationException {
+                message: said,
+                reason: "FieldValidationFailed".to_string(),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: crate::state::AB_TEST_ROLE_ARN_MEMBER.to_string(),
+                    message: crate::state::AB_TEST_ROLE_UNASSUMABLE.to_string(),
+                }]),
+            })
+            .into());
+        }
+
         let mut store = state.lock();
 
         // `clientToken` is an `@idempotencyToken` whose documented effect is that a

@@ -29,13 +29,12 @@
 //! # The refusals ahead of the document
 //!
 //! A schema refusal says nothing about the resource the request addressed, and S3 does not
-//! let it speak first: what a call is refused for AHEAD of its document — the resource it
-//! names not being there, the state that operation requires that resource to be in, and a
-//! payload element the published schema names that the operation does not support — is
-//! decided before the document is judged, each with its own code, status and contextual
-//! members. A client branching on "the object is gone" or "this bucket is not versioned"
-//! against "fix your XML" reads the two apart, and retry logic keyed on the first never fires
-//! for the second.
+//! let it speak first: what a call is refused for AHEAD of its document — a value the request
+//! supplies that can name nothing, the resource it names not being there, and the state that
+//! operation requires that resource to be in — is decided before the document is judged, each
+//! with its own code, status and contextual members. A client branching on "the object is gone"
+//! or "this bucket is not versioned" against "fix your XML" reads the two apart, and retry logic
+//! keyed on the first never fires for the second.
 //!
 //! So an operation may be wrapped with a JUDGE ([`ReadableDocument::ahead_of_the_document`])
 //! that answers such a refusal from the request itself. It is consulted for a request that

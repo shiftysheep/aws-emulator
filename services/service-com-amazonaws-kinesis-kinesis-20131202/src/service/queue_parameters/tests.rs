@@ -86,8 +86,7 @@ fn modelled_operations() -> Vec<(String, Vec<String>, Vec<String>)> {
 /// RULE over the whole MODEL: the operations stated as the modelled parameter error are exactly
 /// this service's queue RECORD operations — those whose input names the queue by `QueueARN` and
 /// carries either a batch of entries or a receive's `Limit` — and every one of them declares
-/// `InvalidArgumentException` while declaring no `ValidationException` at all. The DEAD-LETTER
-/// family of that surface is exactly those of them whose request shape is the dead-letter one.
+/// `InvalidArgumentException` while declaring no `ValidationException` at all.
 ///
 /// Derived from the model rather than from a second hand list, so an operation that joins the
 /// surface, or one whose declared errors change, fails here instead of silently answering an
@@ -105,13 +104,6 @@ fn the_surface_is_the_queue_record_operations_that_declare_no_validation_excepti
             "case {operation}: expected the queue record surface to be stated as the modelled \
              parameter error and nothing else, got stated={stated} for an operation whose input \
              members are {members:?}"
-        );
-        let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&operation.as_str());
-        assert_eq!(
-            dead_letter,
-            stated && operation.contains("DeadLetter"),
-            "case {operation}: expected the dead-letter family to be the queue record operations \
-             acting on dead-letter records, got dead_letter={dead_letter}"
         );
         if !stated {
             continue;
@@ -287,22 +279,34 @@ fn a_receive_parameter_outside_its_range_is_stated_with_the_interval() {
 }
 
 /// RULE: a `QueueARN` the member's own `@pattern` excludes is stated as the modelled parameter
-/// error naming the part of the queue ARN grammar it breaks on the DEAD-LETTER record operations,
-/// whose own layer reads that grammar, as far as the value can be READ as an ARN of this service
-/// naming a resource — and keeps the shared constraint envelope on the live-queue record
-/// operations and for every value no such ARN can be read out of.
+/// error naming the part of the queue ARN GRAMMAR the value breaks — over every operation of the
+/// surface alike, because every one of them reads that grammar and none of them declares the
+/// validation error the shared constraint envelope names.
+///
+/// The rows differ along which part of the grammar the value breaks: the component count, each
+/// fixed segment, the account token, the resource type (absent, another kind of this service's, and
+/// one whose type merely begins like a queue's), the name's presence and the name's charset — and
+/// the one part that is about the REQUEST rather than the value, which this layer does not hold.
 #[test]
-fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_grammar() {
-    // Each row: an ARN the member's `@pattern` excludes, and the part of the grammar a dead-letter
-    // operation names for it — `None` where the value can be read as no ARN of this service naming
-    // a resource, which keeps the shared constraint envelope on every operation of the surface.
+fn a_queue_arn_outside_its_expression_is_stated_with_the_part_of_the_grammar_it_breaks() {
+    // Each row: an ARN the member's `@pattern` excludes, and the part of the grammar the sentence
+    // names for it — `None` where the value breaks no part of the grammar this layer reads.
     let cases: &[(&str, Option<&str>)] = &[
-        ("not-an-arn", None),
-        ("arn:aws:firehose:us-west-2:000000000000:queue/q", None),
         (
-            // A resource segment naming no resource at all is as far as the value can be read.
+            // Too few components to read as an ARN at all: there is no segment to state a
+            // requirement about, so the count an ARN carries is what the sentence names.
+            "not-an-arn",
+            Some("expected at least 6 colon-separated components."),
+        ),
+        (
+            // The service is READ rather than judged, so an ARN of another service is still an ARN
+            // whose service segment can be named.
+            "arn:aws:firehose:us-west-2:000000000000:queue/q",
+            Some("service must be 'kinesis'."),
+        ),
+        (
             "arn:aws:kinesis:us-west-2:000000000000:a-queue",
-            None,
+            Some("resource must start with 'queue/'."),
         ),
         (
             "arn:aws:kinesis:us-west-2:0000000000000:queue/q",
@@ -317,6 +321,16 @@ fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_gram
             Some("resource must start with 'queue/'."),
         ),
         (
+            "arn:aws:kinesis:us-west-2:000000000000:channel/c",
+            Some("resource must start with 'queue/'."),
+        ),
+        (
+            // The resource TYPE is read as the segment it is, so one that merely begins like a
+            // queue's addresses no queue either.
+            "arn:aws:kinesis:us-west-2:000000000000:queues/q",
+            Some("resource must start with 'queue/'."),
+        ),
+        (
             "arn:aws:kinesis:us-west-2:000000000000:queue/",
             Some("missing queue name."),
         ),
@@ -324,14 +338,20 @@ fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_gram
             "arn:aws:kinesis:us-west-2:000000000000:queue/a queue",
             Some("queue name contains invalid characters."),
         ),
+        (
+            // The region a request was signed for is no part of THIS layer's reading: it holds the
+            // violations the walk found and not the request's region, so an ARN of another region
+            // is left to the handler, which knows it.
+            "arn:aws:kinesis:eu-west-3:000000000000:queue/q",
+            None,
+        ),
     ];
     let operations: Vec<(&str, Stated)> = batch_operations()
         .into_iter()
         .chain(receive_operations())
         .collect();
     for (operation, stated) in operations {
-        let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&operation);
-        for (arn, in_dead_letter) in cases {
+        for (arn, part) in cases {
             let violations = vec![violation(
                 "queueARN",
                 ViolationKind::Pattern(
@@ -340,12 +360,17 @@ fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_gram
                 Some(arn),
             )];
             let actual = stated(&violations);
-            let expected = in_dead_letter
-                .filter(|_| dead_letter)
-                .map(|reason| Refused {
-                    code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
-                    message: format!("Value for parameter QueueARN is invalid. Reason: {reason}"),
-                });
+            let expected = part.map(|reason| Refused {
+                code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
+                // The one clause that faults the queue NAME the ARN carries reproduces the
+                // submitted value; every clause faulting a segment of the ARN's structure
+                // withholds it.
+                message: if reason == "queue name contains invalid characters." {
+                    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
+                } else {
+                    format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+                },
+            });
             assert_eq!(
                 actual, expected,
                 "case {operation}/{arn}: expected {expected:?}, got {actual:?}"

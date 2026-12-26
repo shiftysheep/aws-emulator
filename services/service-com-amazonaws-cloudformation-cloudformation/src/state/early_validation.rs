@@ -302,6 +302,82 @@ pub fn named_resources(
     stack: template::StackScope<'_>,
     parameters: &BTreeMap<String, String>,
 ) -> Vec<NamedResource> {
+    resolved_declarations(template, stack, parameters)
+        .into_iter()
+        .filter(|provisioned| states_its_name(template, provisioned))
+        .filter(|provisioned| the_declaration_fixes_the_identifier(&provisioned.resource_type))
+        .filter(|provisioned| !name_in_use_is_no_obstacle(&provisioned.resource_type))
+        .map(|provisioned| NamedResource {
+            logical_id: provisioned.logical_id,
+            resource_type: provisioned.resource_type,
+            physical_resource_id: provisioned.physical_resource_id,
+            properties: provisioned.properties,
+        })
+        .collect()
+}
+
+/// Every resource `template` declares as the PRE-DEPLOYMENT PROPERTY VALIDATION judges it: the
+/// resolved property document of each of them ([`resolved_declarations`]), with every property
+/// the declaration STATES whose value this evaluation could not resolve carried as the member it
+/// still is.
+///
+/// A property whose value is an expression nothing here can evaluate yet — a cross-stack import,
+/// an attribute of a resource the operation has not created — is dropped from the resolved
+/// document, because what that document IS is the request the owning service would be asked
+/// with. The stage that judges a declaration against its type's contract asks which MEMBERS the
+/// declaration carries, though, and a property whose value has merely not landed yet is one it
+/// carries: so the member is put back, exactly as the deployment's own reading of that question
+/// puts it back ([`StoredStack::declarations_to_validate`]). The value put back is no value of
+/// this service's invention — nothing deploys this document, and every catalogue of that stage
+/// admits a value that is not text.
+pub fn declarations_to_validate(
+    template: &Template,
+    stack: template::StackScope<'_>,
+    parameters: &BTreeMap<String, String>,
+) -> Vec<StoredResource> {
+    let mut resolved = resolved_declarations(template, stack, parameters);
+    for record in resolved.iter_mut() {
+        let Some(declared) = template
+            .resources
+            .iter()
+            .find(|declared| declared.logical_id == record.logical_id)
+            .and_then(|declared| declared.properties.as_object())
+        else {
+            continue;
+        };
+        if !record.properties.is_object() {
+            record.properties = Value::Object(::serde_json::Map::new());
+        }
+        let Some(document) = record.properties.as_object_mut() else {
+            continue;
+        };
+        for property in declared.keys() {
+            document.entry(property.clone()).or_insert(Value::Null);
+        }
+    }
+    resolved
+}
+
+/// Every resource `template` declares, in the order the template reader walked the `Resources`
+/// section, each carrying the identifier its create would produce and the RESOLVED property
+/// document that create would be made with.
+///
+/// The ONE reading of "what would this template deploy" the pre-deployment stages share: the
+/// existence check asks it to learn which identifiers it would have to read back
+/// ([`named_resources`] is that filtered view) and the property validation asks it to learn
+/// which property document each declaration would be deployed with
+/// ([`super::property_validation`] judges those documents). Both have to agree with the
+/// deployment itself, so the identities and the documents are computed by the ONE naming and
+/// resolution pipeline a deployment uses ([`template::provision`] and
+/// [`template::resolve_properties`]) rather than re-derived here.
+///
+/// `stack` and `parameters` are that evaluation's scope, since a declaration's values may be
+/// built from a parameter or a pseudo parameter.
+pub fn resolved_declarations(
+    template: &Template,
+    stack: template::StackScope<'_>,
+    parameters: &BTreeMap<String, String>,
+) -> Vec<StoredResource> {
     let no_resources = BTreeMap::new();
     let no_imports = BTreeMap::new();
     // A stated name is built from the template, its parameters and the stack's own identity;
@@ -335,17 +411,6 @@ pub fn named_resources(
     };
     template::resolve_properties(template, &mut provisioned, &resolved, &mut budget);
     provisioned
-        .into_iter()
-        .filter(|provisioned| states_its_name(template, provisioned))
-        .filter(|provisioned| the_declaration_fixes_the_identifier(&provisioned.resource_type))
-        .filter(|provisioned| !name_in_use_is_no_obstacle(&provisioned.resource_type))
-        .map(|provisioned| NamedResource {
-            logical_id: provisioned.logical_id,
-            resource_type: provisioned.resource_type,
-            physical_resource_id: provisioned.physical_resource_id,
-            properties: provisioned.properties,
-        })
-        .collect()
 }
 
 /// Whether the declaration this resource came from STATES its name, through the one reading

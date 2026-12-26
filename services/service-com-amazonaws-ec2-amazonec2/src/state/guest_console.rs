@@ -121,7 +121,10 @@ pub const GUEST_CLOUD_INIT_OUTPUT_LOG: &str = "/var/log/cloud-init-output.log";
 pub const GUEST_DIRECTORIES: &[&str] = &[
     "/bin",
     "/etc",
-    "/home/ec2-user",
+    // The home of the user this guest logs in as — the ONE statement of it in this crate
+    // ([`super::guest_authorized_keys::GUEST_LOGIN_HOME`]), so the directory the machine has
+    // and the path its login user's authorized keys are installed at cannot drift.
+    super::guest_authorized_keys::GUEST_LOGIN_HOME,
     "/opt",
     "/root",
     "/run",

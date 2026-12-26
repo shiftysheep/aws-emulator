@@ -25,7 +25,7 @@ use std::time::Duration;
 use aws_smithy_types::date_time::{DateTime, Format};
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
-use super::harness::{create_code_interpreter, label};
+use super::harness::{create_code_interpreter, create_efs_access_point, label};
 
 /// The system code interpreter AWS ships; `codeInterpreterIdentifier` is modelled as a
 /// plain string, so any identifier a caller names addresses its own session set.
@@ -184,7 +184,10 @@ fn certificate(secret: &str) -> Value {
 /// the same identity with the configuration that was asked for.
 #[tokio::test]
 async fn a_started_session_round_trips_through_get_code_interpreter_session() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
+    // A session mounts a filesystem THROUGH an access point the service that owns access
+    // points holds, so the row below that mounts one needs that access point to exist.
+    let access_point = create_efs_access_point(&engine, "us-east-1", "fsap-0123456789abcdef0");
 
     // Rows differ along the code interpreter, whether `name` was supplied and how long
     // it is, the time-to-live (omitted so the modelled default applies, both published
@@ -239,7 +242,7 @@ async fn a_started_session_round_trips_through_get_code_interpreter_session() {
                         "fileSystemArn": "arn:aws:s3files:us-east-1:123456789012:file-system/fs-0123456789abcdef0",
                     }},
                     {"efsConfiguration": {
-                        "accessPointArn": "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0",
+                        "accessPointArn": access_point,
                         "mountPath": "/mnt/efs",
                         "fileSystemArn": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/fs-0123456789abcdef0",
                     }},
@@ -395,40 +398,59 @@ async fn session_status_follows_the_time_to_live_the_request_asked_for() {
     }
 }
 
-/// `clientToken` is an `@idempotencyToken` on an `@idempotent` operation: replaying one
-/// answers with the session it already started, and starts nothing new. Two starts that
-/// carry no token are two sessions.
+/// `clientToken` is an `@idempotencyToken` on an `@idempotent` operation: replaying one with
+/// the SAME request answers with the session it already started, and starts nothing new,
+/// while a token replayed with a DIFFERENT request is no replay of it at all and is refused.
+/// Two starts that carry no token are two sessions.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_session_it_already_started() {
     let (router, engine) = emulator();
 
     // `ClientToken` is len 33..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$ (source:
     // smithy_query query="operation" operation="StartCodeInterpreterSession"). Rows
-    // differ along the token's length and the body sent with the replay, which the
-    // service ignores for a token it has already seen.
-    let cases: Vec<(&str, String, Value, Value)> = vec![
+    // differ along the token's length, which members the request carries and whether the
+    // second call carries the same request as the first.
+    //  (case, token, the first request, the second request, whether the second is a replay)
+    let cases: Vec<(&str, String, Value, Value, bool)> = vec![
         (
             "shortest-token-identical-replay",
             "a".repeat(33),
             json!({"name": "first", "sessionTimeoutSeconds": 120}),
             json!({"name": "first", "sessionTimeoutSeconds": 120}),
+            true,
         ),
         (
-            "hyphenated-token-replayed-with-a-different-body",
+            "hyphenated-token-replayed-with-another-name",
             "replay-token-0123456789-abcdefghij-0".to_string(),
             json!({"name": "second", "sessionTimeoutSeconds": 300}),
-            json!({"name": "ignored on a replay", "sessionTimeoutSeconds": 600}),
+            json!({"name": "another name", "sessionTimeoutSeconds": 300}),
+            false,
+        ),
+        (
+            "token-replayed-with-another-timeout",
+            "timeout-token-0123456789-abcdefghij0".to_string(),
+            json!({"name": "third", "sessionTimeoutSeconds": 300}),
+            json!({"name": "third", "sessionTimeoutSeconds": 600}),
+            false,
+        ),
+        (
+            "token-replayed-with-a-name-where-the-first-named-none",
+            "nameless-token-0123456789-abcdefghi0".to_string(),
+            json!({"sessionTimeoutSeconds": 300}),
+            json!({"name": "added on the replay", "sessionTimeoutSeconds": 300}),
+            false,
         ),
         (
             "longest-token-replay",
             "z".repeat(256),
             json!({"sessionTimeoutSeconds": 900}),
             json!({"sessionTimeoutSeconds": 900}),
+            true,
         ),
     ];
 
     let mut expected_sessions = 0;
-    for (case, token, first_body, replay_body) in cases {
+    for (case, token, first_body, replay_body, is_a_replay) in cases {
         let mut first_request = first_body;
         first_request["clientToken"] = json!(token);
         let (status, started) = start_session(&router, CUSTOM_INTERPRETER, first_request).await;
@@ -441,21 +463,34 @@ async fn a_replayed_client_token_answers_with_the_session_it_already_started() {
         let mut replay_request = replay_body;
         replay_request["clientToken"] = json!(token);
         let (status, replayed) = start_session(&router, CUSTOM_INTERPRETER, replay_request).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from the replay, got {status} with {replayed:?}"
-        );
-        assert_eq!(
-            replayed, started,
-            "case {case:?}: expected the replay to answer with the session the token already started, got {replayed:?}"
-        );
+        if is_a_replay {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 from the replay, got {status} with {replayed:?}"
+            );
+            assert_eq!(
+                replayed, started,
+                "case {case:?}: expected the replay to answer with the session the token already started, got {replayed:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the spent token carrying another request to be \
+                 refused, got {status} with {replayed:?}"
+            );
+            assert_eq!(
+                (error_code(&replayed), text(&replayed, "reason")),
+                ("ValidationException", "IdempotentParameterMismatchException"),
+                "case {case:?}: expected the idempotency mismatch, got {replayed:?}"
+            );
+        }
         assert_eq!(
             session_count(&engine, CUSTOM_INTERPRETER),
             expected_sessions,
-            "case {case:?}: expected the replay to start no second session"
+            "case {case:?}: expected the second call to start no second session"
         );
 
-        // The configuration the replay carried is ignored: the stored session is still
+        // The configuration the second call carried is never stored: the session is still
         // the one the first call asked for.
         let session_id = text(&started, "sessionId").to_string();
         let (status, read) = get_session(&router, CUSTOM_INTERPRETER, &session_id).await;

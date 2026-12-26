@@ -263,6 +263,51 @@ pub(crate) async fn service_inventory(client: &Client) -> Vec<Value> {
     walk_pages(client, "ListServices", &json!({}), "Services", None).await
 }
 
+/// The `ServiceCode`s whose published default quotas this catalog serves WITHOUT AWS's
+/// integrated-service inventory registering the code.
+///
+/// `ListServices` enumerates the inventory AWS registers and only that, so a code
+/// outside it is not discoverable from the listing and a suite that needs one names it
+/// here. These are where the account-wide (`GlobalQuota`) rows live: AWS counts a
+/// global service's quotas once for the whole account.
+///
+/// `pub(crate)` so the suites that walk the WHOLE quota catalog share one statement of
+/// which codes that is, rather than each keeping a copy.
+pub(crate) const UNREGISTERED_QUOTA_SERVICES: &[&str] = &[
+    "budgets",
+    "cloudfront",
+    "globalaccelerator",
+    "iam",
+    "notifications-contacts",
+    "opsworks",
+    "organizations",
+    "qldb",
+    "route53",
+    "servicediscovery",
+    "workmail",
+];
+
+/// Every `ServiceCode` the quota listings resolve, in `ServiceCode` order: the
+/// inventory `ListServices` enumerates plus [`UNREGISTERED_QUOTA_SERVICES`].
+pub(crate) async fn quota_plane_services(client: &Client) -> Vec<String> {
+    let mut codes: std::collections::BTreeSet<String> = service_inventory(client)
+        .await
+        .iter()
+        .map(|service| {
+            service["ServiceCode"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case ListServices: a service without a code: {service}"))
+                .to_string()
+        })
+        .collect();
+    codes.extend(
+        UNREGISTERED_QUOTA_SERVICES
+            .iter()
+            .map(|code| (*code).to_string()),
+    );
+    codes.into_iter().collect()
+}
+
 /// Every AWS default quota of `service_code`.
 pub(crate) async fn default_quotas(client: &Client, service_code: &str) -> Vec<Value> {
     walk_pages(
@@ -324,11 +369,7 @@ pub(crate) async fn whole_default_catalog(
     client: &Client,
 ) -> std::collections::BTreeMap<String, Vec<Value>> {
     let mut catalog = std::collections::BTreeMap::new();
-    for service in service_inventory(client).await {
-        let code = service["ServiceCode"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case ListServices: a service without a code: {service}"))
-            .to_string();
+    for code in quota_plane_services(client).await {
         let quotas = default_quotas(client, &code).await;
         catalog.insert(code, quotas);
     }

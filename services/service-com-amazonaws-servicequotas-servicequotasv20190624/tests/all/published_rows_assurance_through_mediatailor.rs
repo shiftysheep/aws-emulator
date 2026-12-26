@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The default-quota catalogs of `assurance`, `cloudwatchprofiles`, `end-user-messaging`,
+//! `launchwizard`, `license-manager-linux-subscriptions`, `macie2`, `mediapackage`,
+//! `mediapackagev2`, `mediastore` and `mediatailor`, over the wire.
+//!
+//! THE RULE: `ListAWSDefaultServiceQuotas` answers a `ServiceCode` with the rows AWS publishes
+//! for THAT code — in the order the published catalog lists them, each under the `QuotaCode`
+//! AWS publishes it under and carrying that quota's own `QuotaName`, `Value`, `Unit`,
+//! `Adjustable`, `GlobalQuota`, `Period`, `UsageMetric` and `Description` — never an empty
+//! list for a code whose catalog has rows, because a code that resolves to nothing makes a
+//! quota that exists in AWS look nonexistent.
+//!
+//! The rows below span what the rule generalises over rather than one recorded response: ten
+//! service codes; a one-row catalog beside catalogs of three and four rows; per-API throttles
+//! beside counted planes beside measured ceilings; three namings of a rate (`Transactions per
+//! second (TPS) for the <Api> API`, `Rate of <Api> requests`, `Rate of <Api> API requests`);
+//! limits from 2 to 10000; rows published in `Terabytes` and in `Megabytes` beside rows
+//! published with `Unit` `None`; adjustable rows beside hard limits; rows metered by a call
+//! count beside rows metered by a resource count beside rows metered by nothing; a window of
+//! one second beside the window resource counts are published over beside rows with no window;
+//! and rows that publish a sentence beside rows whose own sentence no source available here
+//! states, which publish none.
+//!
+//! SOURCE for every expectation: AWS's published Service Quotas data for each of the ten
+//! service codes (what `aws service-quotas list-aws-default-service-quotas --service-code
+//! <code>` reports) and the recorded `ListAWSDefaultServiceQuotas` response of that code for
+//! which `QuotaCode` publishes which quota and for the name, limit, unit, adjustability,
+//! window, metric and text it states — which is where `src/state/quota_rows/<code>.rs` takes
+//! each row from. `smithy_query(query="shape", shape="ServiceQuota")` for the modelled members
+//! and for the `@length 0..350` bound asserted on every served sentence.
+//!
+//! The harness (`client`, `emulator`, `default_quotas`, `default_quotas_by_code`,
+//! `codes_publishing`, `published_row`, `pinned_sentence`, `served_facts`, `call_count`,
+//! `resource_count`) is the one `quota_workflow.rs` owns, so this suite keeps no second copy
+//! of it. Each row is read back through the listing, through the single default read and
+//! through the APPLIED read, because a code a client resolves a limit by is the key all three
+//! answer.
+
+use serde_json::{json, Value};
+
+use crate::quota_workflow::{
+    call_count, client, codes_publishing, default_quotas, default_quotas_by_code, emulator,
+    pinned_sentence, published_row, resource_count, served_facts, PublishedRow,
+    DESCRIPTION_MAX_LENGTH,
+};
+
+/// The ten catalogs this suite reads.
+const SERVICE_CODES: &[&str] = &[
+    "assurance",
+    "cloudwatchprofiles",
+    "end-user-messaging",
+    "launchwizard",
+    "license-manager-linux-subscriptions",
+    "macie2",
+    "mediapackage",
+    "mediapackagev2",
+    "mediastore",
+    "mediatailor",
+];
+
+/// The `AWS/Usage` DISPLAY names these services' usage is published under, which are the
+/// `Service` dimension of every metered row of their catalogs.
+const ASSURANCE_USAGE: &str = "Assurance";
+const CLOUDWATCH_USAGE: &str = "CloudWatch";
+const END_USER_MESSAGING_USAGE: &str = "End User Messaging";
+
+/// The rows these catalogs publish, in the order the published catalog of each code lists
+/// them.
+fn rows() -> Vec<PublishedRow> {
+    vec![
+        // assurance — per-API throttles: named for the operation they throttle, published
+        // over the one-second window the rate is measured on, metered by that operation's own
+        // call count, as quotas that cannot be raised.
+        published_row(
+            "assurance",
+            "L-E57C7FF8",
+            "Transactions per second (TPS) for the UpdateEvidence API",
+            20.0,
+        )
+        .fixed()
+        .describe("The maximum number of UpdateEvidence API requests per second per account")
+        .period(1, "SECOND")
+        .metered(call_count(ASSURANCE_USAGE, "UpdateEvidence")),
+        published_row(
+            "assurance",
+            "L-7C319118",
+            "Transactions per second (TPS) for the CreateFramework API",
+            2.0,
+        )
+        .fixed()
+        .describe("The maximum number of CreateFramework API requests per second per account")
+        .period(1, "SECOND")
+        .metered(call_count(ASSURANCE_USAGE, "CreateFramework")),
+        published_row(
+            "assurance",
+            "L-DF998DFF",
+            "Transactions per second (TPS) for the GetComment API",
+            20.0,
+        )
+        .fixed()
+        .describe("The maximum number of GetComment API requests per second per account")
+        .period(1, "SECOND")
+        .metered(call_count(ASSURANCE_USAGE, "GetComment")),
+        // cloudwatchprofiles — the same class worded the other way round, published as
+        // adjustable and metered under the CloudWatch family's usage display name.
+        published_row(
+            "cloudwatchprofiles",
+            "L-F78D421D",
+            "Rate of SelectProfileSeries requests",
+            5.0,
+        )
+        .describe(
+            "The maximum number of SelectProfileSeries requests that you can make, per second, \
+             in this account in the current region.",
+        )
+        .period(1, "SECOND")
+        .metered(call_count(CLOUDWATCH_USAGE, "SelectProfileSeries")),
+        published_row(
+            "cloudwatchprofiles",
+            "L-3ABA75C1",
+            "Rate of GetProfileLabelValues requests",
+            5.0,
+        )
+        .describe(
+            "The maximum number of GetProfileLabelValues requests that you can make, per \
+             second, in this account in the current region.",
+        )
+        .period(1, "SECOND")
+        .metered(call_count(CLOUDWATCH_USAGE, "GetProfileLabelValues")),
+        published_row(
+            "cloudwatchprofiles",
+            "L-A2AE7ACB",
+            "Rate of GetProfileSeries requests",
+            5.0,
+        )
+        .describe(
+            "The maximum number of GetProfileSeries requests that you can make, per second, in \
+             this account in the current region.",
+        )
+        .period(1, "SECOND")
+        .metered(call_count(CLOUDWATCH_USAGE, "GetProfileSeries")),
+        // end-user-messaging — counted planes: named by the resource they count, metered by
+        // that plane's resource count over the window those counts are published on, and
+        // publishing no sentence, because no source available here states the text published
+        // under either code.
+        published_row("end-user-messaging", "L-983B073D", "BrandProfiles", 25.0)
+            .period(5, "MINUTE")
+            .metered(resource_count(END_USER_MESSAGING_USAGE, "BrandProfiles")),
+        published_row(
+            "end-user-messaging",
+            "L-DFB27F64",
+            "NotifyCodeConfigurations",
+            25.0,
+        )
+        .period(5, "MINUTE")
+        .metered(resource_count(
+            END_USER_MESSAGING_USAGE,
+            "NotifyCodeConfigurations",
+        )),
+        // launchwizard — the whole published catalog of that code: four counted planes, with
+        // no window, no usage series and no published sentence.
+        published_row("launchwizard", "L-B644EE89", "Settings Set", 50.0),
+        published_row("launchwizard", "L-E64920AC", "Active deployments", 75.0),
+        published_row("launchwizard", "L-0DE2E185", "In-Progress Deployments", 10.0),
+        published_row("launchwizard", "L-067B0AC5", "Deployments", 300.0),
+        // license-manager-linux-subscriptions — a ONE-row catalog: the discovered-resource
+        // ceiling of the account, which cannot be raised and publishes its own sentence.
+        published_row(
+            "license-manager-linux-subscriptions",
+            "L-5373D1AB",
+            "Number of discovered resources",
+            5000.0,
+        )
+        .fixed()
+        .describe(
+            "The total number of resources (EC2 instances) that can be discovered and \
+             displayed.",
+        ),
+        // macie2 — measured ceilings: the monthly discovery volume is published in terabytes
+        // and adjustable, the per-file ceiling in megabytes, beside two counted ceilings.
+        published_row("macie2", "L-08803FD0", "Preventative control monitoring", 10_000.0).fixed(),
+        published_row(
+            "macie2",
+            "L-FEB8D34D",
+            "Sensitive data discovery per month per account",
+            5.0,
+        )
+        .unit("Terabytes"),
+        published_row(
+            "macie2",
+            "L-6C7B3990",
+            "Portable Document Format (.pdf) file size",
+            1024.0,
+        )
+        .unit("Megabytes")
+        .fixed(),
+        published_row("macie2", "L-A8D2158C", "Sensitive data finding occurrences", 15.0).fixed(),
+        // mediapackage — per-stream track ceilings, the account's packaging groups and the
+        // per-asset egress rate, all published as adjustable.
+        published_row("mediapackage", "L-81A8E99B", "Tracks per ingest stream (VOD)", 10.0),
+        published_row(
+            "mediapackage",
+            "L-258E8DBA",
+            "Tracks per ingest stream (Live)",
+            10.0,
+        ),
+        published_row("mediapackage", "L-66FFDBE4", "Packaging groups", 10.0),
+        published_row(
+            "mediapackage",
+            "L-1E11547D",
+            "Rate of manifest egress requests per asset",
+            1000.0,
+        ),
+        // mediapackagev2 — the account's channel groups, published as adjustable, beside
+        // three planes of a channel group or a channel that cannot be raised.
+        published_row("mediapackagev2", "L-A7040149", "Channel Groups", 3.0),
+        published_row(
+            "mediapackagev2",
+            "L-628CF433",
+            "Active harvest jobs per channel group",
+            10.0,
+        )
+        .fixed(),
+        published_row(
+            "mediapackagev2",
+            "L-305BEE26",
+            "Origin endpoints per channel",
+            10.0,
+        )
+        .fixed(),
+        published_row(
+            "mediapackagev2",
+            "L-DC0E43E8",
+            "Ingest requests per second per channel",
+            10.0,
+        )
+        .fixed(),
+        // mediastore — per-API request rates, one of them published per upload availability,
+        // all adjustable and none metered by a usage series this catalog can cite.
+        published_row(
+            "mediastore",
+            "L-CAF2EF73",
+            "Rate of PutObject API requests for chunked transfer encoding (also known as \
+             streaming upload availability)",
+            10.0,
+        ),
+        published_row("mediastore", "L-2FCDD326", "Rate of DeleteObject API requests", 100.0),
+        published_row(
+            "mediastore",
+            "L-DB1D877F",
+            "Rate of GetObject API requests for standard upload availability",
+            1000.0,
+        ),
+        published_row("mediastore", "L-97AEAA6B", "Rate of ListItems API requests", 100.0),
+        // mediatailor — the session expiration and two per-channel ceilings that cannot be
+        // raised, beside the account's adjustable source-location plane.
+        published_row("mediatailor", "L-BE3CDF89", "Session expiration", 10.0).fixed(),
+        published_row("mediatailor", "L-2290981E", "Source Locations", 100.0),
+        published_row("mediatailor", "L-7946CFE6", "Programs Per Channel", 400.0).fixed(),
+        published_row("mediatailor", "L-C13EFDBD", "Channel Manifest Requests", 50.0).fixed(),
+    ]
+}
+
+/// RULE: a code one of these services publishes answers a row carrying that quota's published
+/// facts and text — through the listing, through the single default read and through the
+/// applied read alike — and the quota is published under that one code only.
+#[tokio::test]
+async fn every_published_row_answers_its_own_code() {
+    let engine = emulator();
+
+    // Two Regions, because the catalog is published per Region while the facts pinned here
+    // are the service's rather than one Region's.
+    for region in ["us-west-2", "eu-central-1"] {
+        let caller = client(&engine, region);
+        for service_code in SERVICE_CODES {
+            let catalog = default_quotas_by_code(&caller, service_code).await;
+            for row in rows().iter().filter(|row| &row.service_code == service_code) {
+                let case = format!("{region} {service_code}/{}", row.quota_code);
+                let listed = catalog.get(row.quota_code).unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: a code this service publishes resolves to a row, got none \
+                         among {:?}",
+                        catalog.keys().collect::<Vec<_>>()
+                    )
+                });
+                let wanted = row.expected_facts();
+                assert_eq!(
+                    served_facts(listed),
+                    wanted,
+                    "case {case} in ListAWSDefaultServiceQuotas: expected {wanted}, got {listed}"
+                );
+                assert_eq!(
+                    listed["QuotaArn"],
+                    json!(format!(
+                        "arn:aws:servicequotas:{region}::{service_code}/{}",
+                        row.quota_code
+                    )),
+                    "case {case}: an AWS-default quota's ARN names the Region, the service code \
+                     and the quota code, got {listed}"
+                );
+
+                // The sentence: the text published under the code where a source states it,
+                // and NO sentence where none does — this catalog publishes a wording of its
+                // own for neither.
+                match pinned_sentence(row) {
+                    Some(sentence) => {
+                        assert_eq!(
+                            listed["Description"],
+                            json!(sentence),
+                            "case {case}: expected the text published under this code \
+                             {sentence:?}, got {listed}"
+                        );
+                        assert!(
+                            sentence.chars().count() <= DESCRIPTION_MAX_LENGTH,
+                            "case {case}: a published text fits the modelled bound, got {} \
+                             characters",
+                            sentence.chars().count()
+                        );
+                    }
+                    None => assert_eq!(
+                        listed.get("Description").cloned().unwrap_or(Value::Null),
+                        Value::Null,
+                        "case {case}: a row whose own sentence no source states publishes none, \
+                         got {listed}"
+                    ),
+                }
+
+                let carriers = codes_publishing(&catalog, row.quota_name);
+                assert_eq!(
+                    carriers,
+                    vec![&row.quota_code.to_string()],
+                    "case {case}: a quota is published under one code only, got {carriers:?}"
+                );
+
+                // The single default read answers the same record the listing carries.
+                let single = caller
+                    .ok(
+                        "GetAWSDefaultServiceQuota",
+                        json!({"ServiceCode": service_code, "QuotaCode": row.quota_code}),
+                    )
+                    .await["Quota"]
+                    .clone();
+                assert_eq!(
+                    &single, listed,
+                    "case {case}: the single default read returns the record the listing carries, \
+                     got {single}"
+                );
+
+                // And the APPLIED read resolves the same quota at the same default, because the
+                // value in force for a code with no increase behind it is that code's published
+                // default.
+                let applied = caller
+                    .ok(
+                        "GetServiceQuota",
+                        json!({"ServiceCode": service_code, "QuotaCode": row.quota_code}),
+                    )
+                    .await["Quota"]
+                    .clone();
+                assert_eq!(
+                    (
+                        applied["QuotaCode"].clone(),
+                        applied["QuotaName"].clone(),
+                        applied["Value"].clone(),
+                        applied["Unit"].clone(),
+                    ),
+                    (
+                        json!(row.quota_code),
+                        json!(row.quota_name),
+                        json!(row.value),
+                        json!(row.unit),
+                    ),
+                    "case {case}: the applied read resolves the same quota at its published \
+                     default, got {applied}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: the listing reports a service's quotas in the order the published catalog lists them,
+/// so the first row a client reads is the first quota that catalog publishes rather than
+/// whichever code happens to sort first — and the whole set is what the code publishes, with
+/// no row of a neighbouring service in it.
+#[tokio::test]
+async fn each_catalog_is_published_in_the_order_it_lists_its_rows() {
+    let engine = emulator();
+    let caller = client(&engine, "ap-south-1");
+
+    for service_code in SERVICE_CODES {
+        let published = default_quotas(&caller, service_code).await;
+        let expected: Vec<&str> = rows()
+            .iter()
+            .filter(|row| &row.service_code == service_code)
+            .map(|row| row.quota_code)
+            .collect();
+        let served: Vec<&str> = published
+            .iter()
+            .map(|quota| quota["QuotaCode"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            served, expected,
+            "case {service_code}: expected the catalog's own order, got {served:?}"
+        );
+        for quota in &published {
+            assert_eq!(
+                quota["ServiceCode"],
+                json!(service_code),
+                "case {service_code}: every row of a listing belongs to the service asked for, \
+                 got {quota}"
+            );
+        }
+    }
+}
+
+/// RULE: every row of these catalogs is published under the `L-` code AWS mints for it, since
+/// each of them is read out of the recorded listing of its service — a plane this catalog can
+/// cite no code for is published under no row rather than under a code derived from its name,
+/// which would resolve a quota AWS never published.
+#[tokio::test]
+async fn these_catalogs_publish_only_codes_aws_mints() {
+    let engine = emulator();
+    let caller = client(&engine, "us-east-1");
+
+    let mut published = 0_usize;
+    for service_code in SERVICE_CODES {
+        let catalog = default_quotas_by_code(&caller, service_code).await;
+        for (code, quota) in &catalog {
+            let case = format!("{service_code}/{code}");
+            assert!(
+                code.len() == 10
+                    && code.starts_with("L-")
+                    && code[2..]
+                        .chars()
+                        .all(|char| char.is_ascii_digit() || char.is_ascii_uppercase()),
+                "case {case}: expected the code AWS mints for the quota, got {quota}"
+            );
+            published += 1;
+        }
+    }
+    assert_eq!(
+        published,
+        rows().len(),
+        "case catalog: expected every pinned row and nothing else, got {published} rows"
+    );
+}

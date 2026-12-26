@@ -55,8 +55,11 @@
 //! themselves (`already_exists_message` and friends), so every operation words the same
 //! refusal the same way instead of spelling its own — and the modelled constraints the
 //! request boundary cannot enforce (`check_tag_keys` / `check_tag_key_characters` /
-//! `check_tag_key_list` / `check_bucket_arns`), so a handler judging one refuses in the
-//! words the boundary would have used. The namespace a tag key may not open with is BOTH:
+//! `check_tag_key_list` / `bucket_arn_violations` / `non_blank_violations`), so a handler
+//! judging one refuses in the words the boundary would have used, and a handler judging
+//! SEVERAL of them states every violation the request carries in ONE report
+//! (`check_constraints` over those readers), the way the boundary walk accumulates its own.
+//! The namespace a tag key may not open with is BOTH:
 //! a request-shape clause of `TagKey`'s pattern where a request addresses a STORED tag
 //! set, and the service's own tag policy (`RESERVED_TAG_KEYS_MESSAGE` /
 //! `names_reserved_tag_key`) where a request carries a tag set for a resource it creates.
@@ -381,6 +384,52 @@ fn violation_envelope(clauses: &[String]) -> Option<String> {
     }
 }
 
+/// ONE refusal over every constraint of a request a HANDLER judges itself, or `Ok(())`
+/// when it broke none of them.
+///
+/// A refusal states a clause per constraint the request broke, so the constraints below —
+/// the modelled expressions the request boundary's engine cannot decide, which the handlers
+/// therefore judge ([`bucket_arn_violations`] and friends) — are collected and reported
+/// TOGETHER: a request that breaks several of them at once is answered the one report the
+/// boundary would have stated for them, counted and ordered like any other
+/// ([`constraint_envelope`]), instead of the first check's report hiding every violation
+/// behind it.
+pub(crate) fn check_constraints(violations: &[Violation]) -> Result<(), String> {
+    match constraint_envelope(violations) {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
+}
+
+/// The violation the request boundary would have reported for every value of `values` that
+/// `admits` does not admit, each at the dotted path it was submitted at, stating `pattern`
+/// as the expression the value had to satisfy.
+///
+/// The whole modelled expression is ONE constraint on the value, so a value that breaks any
+/// clause of it is reported against the expression the model spells — which is what a
+/// refusal quotes back ([`reported_pattern`]).
+fn unadmitted_values<'a, I>(
+    values: I,
+    pattern: &str,
+    admits: impl Fn(&str) -> bool,
+) -> Vec<Violation>
+where
+    I: IntoIterator<Item = (String, &'a str)>,
+{
+    values
+        .into_iter()
+        .filter(|(_, value)| !admits(value))
+        .map(|(path, _)| Violation {
+            path,
+            kind: ViolationKind::Pattern(pattern.to_string()),
+            // The rejected value is the value, and this service states no value in a
+            // constraint refusal at all — see `constraint_clause`.
+            value: None,
+            sensitive: false,
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------
 // The modelled constraints the request boundary cannot enforce
 //
@@ -515,24 +564,16 @@ pub(crate) fn check_tag_keys<'a, I>(keys: I) -> Result<(), String>
 where
     I: IntoIterator<Item = (String, &'a str)>,
 {
-    let clauses: Vec<String> = keys
-        .into_iter()
-        .filter(|(_, key)| !admits_tag_key(key))
-        .filter_map(|(path, _)| {
-            constraint_clause(&Violation {
-                path,
-                kind: ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
-                // The rejected key is the value, and this service states no value in a
-                // constraint refusal at all — see `constraint_clause`.
-                value: None,
-                sensitive: false,
-            })
-        })
-        .collect();
-    match violation_envelope(&clauses) {
-        Some(message) => Err(message),
-        None => Ok(()),
-    }
+    check_constraints(&tag_key_violations(keys))
+}
+
+/// The violations [`check_tag_keys`] reports, for a handler that judges several of these
+/// constraints at once and states them in ONE report ([`check_constraints`]).
+pub(crate) fn tag_key_violations<'a, I>(keys: I) -> Vec<Violation>
+where
+    I: IntoIterator<Item = (String, &'a str)>,
+{
+    unadmitted_values(keys, TAG_KEY_PATTERN, admits_tag_key)
 }
 
 /// Refuse every tag key a request carries that the CHARACTER clause of
@@ -548,24 +589,19 @@ pub(crate) fn check_tag_key_characters<'a, I>(keys: I) -> Result<(), String>
 where
     I: IntoIterator<Item = (String, &'a str)>,
 {
-    let clauses: Vec<String> = keys
-        .into_iter()
-        .filter(|(_, key)| !admits_tag_key_characters(key))
-        .filter_map(|(path, _)| {
-            constraint_clause(&Violation {
-                path,
-                kind: ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
-                // As in `check_tag_keys`: the rejected key is the value, and this service
-                // states no value in a constraint refusal at all.
-                value: None,
-                sensitive: false,
-            })
-        })
-        .collect();
-    match violation_envelope(&clauses) {
-        Some(message) => Err(message),
-        None => Ok(()),
-    }
+    check_constraints(&tag_key_character_violations(keys))
+}
+
+/// The violations [`check_tag_key_characters`] reports, for a handler that judges several
+/// of these constraints at once and states them in ONE report ([`check_constraints`]).
+pub(crate) fn tag_key_character_violations<'a, I>(keys: I) -> Vec<Violation>
+where
+    I: IntoIterator<Item = (String, &'a str)>,
+{
+    // The clause names the WHOLE modelled expression either way: the namespace its
+    // look-ahead excludes is answered by the operation's own modelled error here, and a key
+    // written with a character the class leaves out still broke that one `@pattern`.
+    unadmitted_values(keys, TAG_KEY_PATTERN, admits_tag_key_characters)
 }
 
 /// How a request asking for a tag key in the namespace Amazon Web Services keeps for the
@@ -775,36 +811,20 @@ fn admits_bucket_arn(bucket_arn: &str) -> bool {
         .is_empty()
 }
 
-/// Refuse every destination bucket ARN of a request that [`BUCKET_ARN_PATTERN`] does not
-/// admit, each named at the dotted path it was submitted at; `Ok(())` when they all
-/// satisfy it.
+/// Every destination bucket ARN of a request that [`BUCKET_ARN_PATTERN`] does not admit, as
+/// the violation the boundary would have reported for it, each named at the dotted path it
+/// was submitted at.
 ///
 /// One refusal states every violating value, the way the boundary walk accumulates
 /// violations rather than reporting only the first, and in the words that walk would have
 /// used — this is a modelled constraint the request boundary could not apply, not a rule
-/// of this service's own.
-pub(crate) fn check_bucket_arns<'a, I>(bucket_arns: I) -> Result<(), String>
+/// of this service's own. The handler states them, with every other constraint it judges
+/// itself, through [`check_constraints`].
+pub(crate) fn bucket_arn_violations<'a, I>(bucket_arns: I) -> Vec<Violation>
 where
     I: IntoIterator<Item = (String, &'a str)>,
 {
-    let clauses: Vec<String> = bucket_arns
-        .into_iter()
-        .filter(|(_, bucket_arn)| !admits_bucket_arn(bucket_arn))
-        .filter_map(|(path, _)| {
-            constraint_clause(&Violation {
-                path,
-                kind: ViolationKind::Pattern(BUCKET_ARN_PATTERN.to_string()),
-                // The rejected ARN is the value, and this service states no value in a
-                // constraint refusal at all — see `constraint_clause`.
-                value: None,
-                sensitive: false,
-            })
-        })
-        .collect();
-    match violation_envelope(&clauses) {
-        Some(message) => Err(message),
-        None => Ok(()),
-    }
+    unadmitted_values(bucket_arns, BUCKET_ARN_PATTERN, admits_bucket_arn)
 }
 
 /// The `@pattern` of the shapes that admit any value EXCEPT a blank one — `HttpEndpointName`
@@ -859,34 +879,20 @@ fn admits_non_blank(value: &str) -> bool {
         .is_empty()
 }
 
-/// Refuse every value of a request that [`NON_BLANK_PATTERN`] does not admit, each named at
-/// the dotted path it was submitted at; `Ok(())` when they all satisfy it.
+/// Every value of a request that [`NON_BLANK_PATTERN`] does not admit, as the violation the
+/// boundary would have reported for it, each named at the dotted path it was submitted at.
 ///
 /// One refusal states every violating member, the way the boundary walk accumulates
 /// violations rather than reporting only the first, and in the words that walk would have
 /// used — this is a modelled constraint the request boundary could not apply, not a rule of
 /// this service's own. Some of these members are `@sensitive` and the clause states the
-/// value on none of them either way (see [`constraint_clause`]).
-pub(crate) fn check_non_blank<'a, I>(values: I) -> Result<(), String>
+/// value on none of them either way (see [`constraint_clause`]). The handler states them,
+/// with every other constraint it judges itself, through [`check_constraints`].
+pub(crate) fn non_blank_violations<'a, I>(values: I) -> Vec<Violation>
 where
     I: IntoIterator<Item = (String, &'a str)>,
 {
-    let clauses: Vec<String> = values
-        .into_iter()
-        .filter(|(_, value)| !admits_non_blank(value))
-        .filter_map(|(path, _)| {
-            constraint_clause(&Violation {
-                path,
-                kind: ViolationKind::Pattern(NON_BLANK_PATTERN.to_string()),
-                value: None,
-                sensitive: false,
-            })
-        })
-        .collect();
-    match violation_envelope(&clauses) {
-        Some(message) => Err(message),
-        None => Ok(()),
-    }
+    unadmitted_values(values, NON_BLANK_PATTERN, admits_non_blank)
 }
 
 /// Every member of an HTTP endpoint destination that targets a non-blank shape, each at the
@@ -1500,11 +1506,11 @@ macro_rules! authorize_operations {
     };
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut authorized = OperationRoutingTable::new();
         // EVERY operation this crate serves (one per file in `src/ops/`), because
         // authorization is a fact of the CREDENTIAL the request presented rather than of the

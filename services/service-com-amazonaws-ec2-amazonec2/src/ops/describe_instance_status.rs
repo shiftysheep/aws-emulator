@@ -291,10 +291,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
-        // "Indicates whether to include managed resources in the output"
-        // (`$IncludeManagedResources`): this emulator holds no instance managed by another
-        // Amazon Web Services service, so the whole set is the same either way.
-        let _ = input.include_managed_resources;
+        // "Indicates whether to include managed resources in the output. If this parameter
+        // is set to true, the output includes resources that are managed by Amazon Web
+        // Services services, even if managed resource visibility is set to hidden"
+        // (`$IncludeManagedResources`). What makes an instance hidden is its own
+        // `Operator.HiddenByDefault`, read through this crate's one reading of that question
+        // ([`crate::state::InstanceDetail::hidden_by_default`]), so this report and
+        // `DescribeInstances` cannot disagree about which instances a request that did not
+        // ask for managed resources sees.
+        let include_managed_resources = input.include_managed_resources == Some(true);
 
         // "When true, includes the health status for all instances. When false, includes the
         // health status for running instances only. Default: false" — so an instance that is
@@ -320,6 +325,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if instance_region(instance) != region {
+                continue;
+            }
+            // An instance ANOTHER AWS service manages is invisible to a request that did not
+            // ask for managed resources, unless the request NAMED it by id.
+            if wanted_ids.is_empty()
+                && !include_managed_resources
+                && instance.detail.hidden_by_default()
+            {
                 continue;
             }
             if !include_all && instance.state != InstanceStateName::Running {

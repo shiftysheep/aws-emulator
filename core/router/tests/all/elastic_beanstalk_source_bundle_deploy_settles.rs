@@ -196,10 +196,10 @@ async fn elasticbeanstalk(
 /// carries the CRC-32 of its content, and the CRC-32 of no bytes is zero — so nothing here
 /// hand-writes a hash the maintained crates this crate cannot reach already implement.
 ///
-/// `pub(crate)` for the leg that drives the same estate on the STARTED binary
-/// ([`crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator`]), which uploads the
-/// same bundle: a second copy of this writer would be the same code compiled into this crate's
-/// one test binary twice, which is what the binary's size budget is spent on.
+/// `pub(crate)` while the leg that drove the same estate on the STARTED binary existed
+/// ([`crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator`], now a husk): a
+/// second copy of this writer would be the same code compiled into this crate's one test
+/// binary twice, which is what the binary's size budget is spent on.
 pub(crate) fn zip_archive(names: &[&str]) -> Vec<u8> {
     let mut body = Vec::new();
     let mut directory = Vec::new();
@@ -261,7 +261,7 @@ pub(crate) fn zip_archive(names: &[&str]) -> Vec<u8> {
 /// Node.js platform documentation: the platform runs the `main` a `package.json` names, and
 /// otherwise `app.js`).
 ///
-/// `pub(crate)` for the reason [`zip_archive`] is: the started-binary leg uploads the same
+/// `pub(crate)` for the reason [`zip_archive`] is: the started-binary leg uploaded the same
 /// bundle rather than restating it.
 pub(crate) const NODE_BUNDLE: &[&str] = &["package.json", "app.js"];
 
@@ -421,10 +421,10 @@ fn template(row: &Row, application: &str, bucket: &str, key: &str) -> String {
 /// service role and the instance role plus profile the launch passes, and the environment that
 /// deploys that version — and the three references it publishes.
 ///
-/// `pub(crate)` for the reason [`zip_archive`] is: the leg that deploys the same estate on the
-/// STARTED binary ([`crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator`])
-/// builds it HERE rather than carrying a second copy of these resources into this crate's one
-/// test binary, whose link budget is what a copy is paid for out of.
+/// `pub(crate)` for the reason [`zip_archive`] is: the leg that deployed the same estate on the
+/// STARTED binary ([`crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator`], now a
+/// husk) built it HERE rather than carrying a second copy of these resources into this crate's
+/// one test binary, whose link budget is what a copy is paid for out of.
 pub(crate) fn estate_template(
     application: &str,
     bucket: &str,

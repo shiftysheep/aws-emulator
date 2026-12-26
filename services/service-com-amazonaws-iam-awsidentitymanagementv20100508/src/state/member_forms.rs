@@ -56,9 +56,37 @@ pub(super) const ENTITY_PATH_REFUSAL: &str = "The specified value for {member} i
 /// value for <member> is invalid. It must <the published form>`. A pattern nobody has such a
 /// statement for is absent and keeps the model-level clause
 /// (`tests/all/range_refusal_wording.rs` reads those back).
+/// The pattern IAM publishes for the pattern a workload identity template renders workload
+/// identifiers from: "slash-delimited segments with no leading slash, no trailing slash and no
+/// empty segment. Each segment is either a plain literal or exactly one whole placeholder,
+/// never a mix of the two, and at least one placeholder is required"
+/// (`WorkloadIdentityTemplatePathPatternType`, `smithy_query(query="shape",
+/// shape="WorkloadIdentityTemplatePathPatternType")`), spelled as the model spells it.
+///
+/// The form itself is taken by [`super::is_workload_identity_template_path_pattern`], since
+/// the two "not followed by" clauses are lookaheads the constraint walk's regex engine does
+/// not compile; the entry here is what words the refusal if that walk ever does take it.
+const WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN: &str = r"^(?=.*\{)(?:\{[A-Za-z0-9:/._-]+\}|(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)(?:/(?:\{[A-Za-z0-9:/._-]+\}|(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+))*$";
+
+/// AWS's sentence for a value outside [`WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN`]: the whole
+/// published form in prose, with the offending input member in place of `{member}` and
+/// nothing of the value. Shared with
+/// [`super::invalid_workload_identity_template_path_pattern`], which states the same sentence
+/// where the walk cannot take the form.
+pub(super) const WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_REFUSAL: &str =
+    "The specified value for {member} is invalid. It must be a relative pattern with no \
+     leading or trailing slash and no empty segment. It must contain at least one \
+     condition-key placeholder enclosed in braces, and each segment must be either one whole \
+     placeholder or a literal containing only alphanumeric characters, periods (.), \
+     underscores (_), or hyphens (-). Literal segments must not be '.' or '..'.";
+
 const PATTERN_REFUSALS: &[(&str, &str)] = &[
     (ENTITY_NAME_CHARACTER_CLASS, ENTITY_NAME_REFUSAL),
     (ENTITY_PATH_PATTERN, ENTITY_PATH_REFUSAL),
+    (
+        WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN,
+        WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_REFUSAL,
+    ),
 ];
 
 /// The members a recorded refusal shows IAM does NOT take itself, whichever form their shape

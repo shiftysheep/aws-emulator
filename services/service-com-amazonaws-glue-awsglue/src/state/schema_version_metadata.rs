@@ -375,11 +375,14 @@ impl ComAmazonawsGlueAwsglueState {
         let (schema, version) = match non_empty(version_id) {
             Some(version_id) => match self.schema_version_by_id(version_id) {
                 Some(found) => found,
-                // The id addresses a version WITHOUT naming a schema set, so what the
-                // service reports missing is the schema the id would have belonged to.
+                // The id is the WHOLE address of a version, so what no store holds under it
+                // is a VERSION: the refusal reports the version as missing and names the id
+                // the request addressed it by, rather than reporting the schema set — which
+                // the request named none of and which may well still exist, as it does for an
+                // id a version delete took out.
                 None => {
                     return Err(SchemaVersionFault::Missing(
-                        messages::SCHEMA_NOT_FOUND_FOR_VERSION_ID.to_string(),
+                        messages::schema_version_not_found_for_id(version_id),
                     ))
                 }
             },

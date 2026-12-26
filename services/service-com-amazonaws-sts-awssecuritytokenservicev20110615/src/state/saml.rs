@@ -43,14 +43,22 @@
 //! ## What the digest is computed over
 //!
 //! The reference's transforms are the enveloped-signature transform followed by a
-//! canonicalization, and canonicalizing a document that is ALREADY in canonical form is the
-//! identity — so the digest is computed over the signed element's own bytes with the
-//! `Signature` subtree removed, which is exactly the transform output for such a document.
-//! A document whose serialization is not canonical does not verify here, which is the
-//! fail-closed answer: the response is refused as one whose signature did not check out
-//! rather than federated on an unchecked signature.
+//! canonicalization, so the digest is computed over the CANONICAL FORM of the signed element
+//! with the `Signature` subtree removed ([`canonical_xml`], which holds the whole of that
+//! serialization) — the bytes a signer digests. A document that is ALREADY in canonical form
+//! serialises to its own bytes, so the element's own serialization is accepted as well: a
+//! signer that canonicalized nothing digested exactly those. A digest matching neither is a
+//! signature that did not check out, and the response is refused rather than federated on an
+//! unchecked signature.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The canonical form of an XML element, which an XML signature's digest and its `SignedInfo`
+/// are computed over. One concern, one file — it is the only thing in this service that
+/// serialises XML.
+mod canonical_xml;
+
+use canonical_xml::NamespaceRendering;
 
 /// The namespace of the SAML 2.0 protocol vocabulary, which the `Response` element is in.
 const PROTOCOL_NAMESPACE: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
@@ -857,8 +865,18 @@ fn verify_signature(
         }
     };
     let signed = transformed(text, &referenced, signature);
-    if ::ring::digest::digest(digest_algorithm, signed.as_bytes()).as_ref() != digest_value.as_slice()
-    {
+    // The digest a SIGNER computed: the canonical form of the signed element under the
+    // canonicalization the reference's transforms name, with the enveloped signature left out.
+    // The element's own serialization is accepted beside it, because a document already in
+    // canonical form serialises to exactly those bytes (see this module's documentation).
+    let canonical_rendering = reference_canonicalization(&reference, &canonicalization);
+    let canonical_signed = canonical_rendering.and_then(|(rendering, with_comments)| {
+        canonical_xml::canonical(&referenced, rendering, Some(signature), with_comments)
+    });
+    let digested = |bytes: &str| {
+        ::ring::digest::digest(digest_algorithm, bytes.as_bytes()).as_ref() == digest_value.as_slice()
+    };
+    if !digested(&signed) && !canonical_signed.as_deref().is_some_and(digested) {
         return Err(AssertionDefect::SignatureInvalid);
     }
 
@@ -869,13 +887,23 @@ fn verify_signature(
         .and_then(decode_base64)
         .ok_or(AssertionDefect::SignatureInvalid)?;
     let signed_info_bytes = text.get(signed_info.range()).unwrap_or_default();
-    let checks_out = keys.iter().find(|key| {
-        signature_checks_out(
-            &signature_method,
-            key,
-            signed_info_bytes.as_bytes(),
-            &signature_value,
+    // What the signature itself is over: the `SignedInfo` canonicalized by the algorithm it
+    // names — and, for the same reason the digest above reads both forms, its own bytes.
+    let canonical_signed_info = NamespaceRendering::of(&canonicalization).and_then(|rendering| {
+        canonical_xml::canonical(
+            &signed_info,
+            rendering,
+            None,
+            NamespaceRendering::keeps_comments(&canonicalization),
         )
+    });
+    let checks_out = keys.iter().find(|key| {
+        [Some(signed_info_bytes), canonical_signed_info.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|bytes| {
+                signature_checks_out(&signature_method, key, bytes.as_bytes(), &signature_value)
+            })
     });
     match checks_out {
         Some(key) => Ok(key.clone()),
@@ -884,8 +912,8 @@ fn verify_signature(
 }
 
 /// The transform output for the reference: the element's own bytes with the enveloping
-/// `Signature` removed, which is what canonicalizing an already-canonical document yields
-/// (see this module's documentation).
+/// `Signature` removed, which is what a document ALREADY in canonical form canonicalizes to
+/// (see this module's documentation; [`canonical_xml`] produces the canonical form itself).
 ///
 /// Every range comes from the parser's own view of the document it parsed, so a range it
 /// does not resolve reads as nothing rather than as a slice of something else: the digest
@@ -905,6 +933,40 @@ fn transformed(
     } else {
         text.get(element).unwrap_or_default().to_string()
     }
+}
+
+/// Which canonicalization the REFERENCE's transform chain ends in, and whether it keeps
+/// comments: the last canonicalization its `Transform` list names, and — for a chain that names
+/// none beside the enveloped-signature transform — the one the `SignedInfo` itself declares,
+/// which is the algorithm a signer applied.
+///
+/// `None` where neither names one this module reads, which leaves the digest to the element's
+/// own serialization.
+fn reference_canonicalization(
+    reference: &::roxmltree::Node<'_, '_>,
+    signed_info_canonicalization: &str,
+) -> Option<(NamespaceRendering, bool)> {
+    let named: Vec<String> = reference
+        .children()
+        .filter(|node| is_element(node, SIGNATURE_NAMESPACE, "Transforms"))
+        .flat_map(|transforms| {
+            transforms
+                .children()
+                .filter(|node| is_element(node, SIGNATURE_NAMESPACE, "Transform"))
+                .filter_map(|transform| transform.attribute("Algorithm").map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let algorithm = named
+        .iter()
+        .rev()
+        .find(|algorithm| NamespaceRendering::of(algorithm).is_some())
+        .cloned()
+        .unwrap_or_else(|| signed_info_canonicalization.to_string());
+    Some((
+        NamespaceRendering::of(&algorithm)?,
+        NamespaceRendering::keeps_comments(&algorithm),
+    ))
 }
 
 /// Whether `signature` is `signed` signed under `algorithm` by the key the X.509

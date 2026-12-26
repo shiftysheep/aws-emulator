@@ -12,7 +12,10 @@
 //! this registration proposes before it is stored, so the answer decides what gets stored and
 //! what this call reports: a function that bypassed the registrant's own confirmation leaves
 //! it `CONFIRMED` with no code to answer, and one that failed registers nobody
-//! ([`crate::state::lambda_triggers::pre_sign_up`]).
+//! ([`crate::state::lambda_triggers::pre_sign_up`]). What that function EVALUATES is the
+//! registration as the request PROPOSED it, so its verdict decides the request ahead of the
+//! pool's own password policy and the names the pool already holds: both are asked only of a
+//! registration the function let through ([`SignUp::store`]).
 //!
 //! A registration that leaves the account owing its confirmation also starts the SESSION that
 //! confirmation can be answered on — the `Session` "you can pass to `ConfirmSignUp`" — bounded
@@ -442,6 +445,13 @@ struct Planned {
     session_validity: ::std::time::Duration,
     /// The key that pool would hold it under.
     key: String,
+    /// The `Username` the request submitted, which is the value a pool that signs its users
+    /// in WITH an attribute holds the account's sign-in name under.
+    submitted_username: String,
+    /// Whether that pool mints the username itself, the submitted value being the value of
+    /// the attribute its users sign in with: which of the two the uniqueness of the name is
+    /// asked about ([`SignUp::store`]).
+    mints_username: bool,
     /// The account itself, as the request and the pool's own configuration decided it.
     user: crate::state::User,
     /// The instant this registration is made at, which the code it issues is issued at.
@@ -533,19 +543,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         // "The password must comply with the password requirements of your user pool"
         // (`SignUp.Password`). The member is optional — "To create a user with no
         // password, omit this parameter or submit a blank value" — so only a password
-        // that was actually proposed is checked against the policy.
+        // that was actually proposed is checked against the policy. The policy itself is
+        // applied AFTER the pool's pre-sign-up function has decided
+        // ([`SignUp::store`]), the function's verdict deciding the registration ahead of
+        // it.
         let password = input
             .password
             .as_deref()
             .filter(|password| !password.is_empty());
-        if let Some(message) = password.and_then(|password| {
-            pool.check_password(
-                password,
-                crate::state::PasswordPolicyWording::SignsUpOrChangesPassword,
-            )
-        }) {
-            return Err(invalid_password(message));
-        }
 
         // Every attribute written has to be one the pool's schema declares, and every
         // attribute that schema marks required has to be given a value: a sign-up that
@@ -670,16 +675,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
                 (username.clone(), username)
             }
         };
-        // A second user under a name the pool already holds is refused: the
-        // username itself where that is the sign-in name, and the sign-in value
-        // where an attribute is ([`UserPool::sign_in_name_holder_key`]).
-        let taken = pool.users.contains_key(&key)
-            || sign_in_attribute
-                .as_deref()
-                .is_some_and(|_| pool.sign_in_name_holder_key(&input.username).is_some());
-        if taken {
-            return Err(username_exists());
-        }
+        // A second user under a name the pool already holds is refused — the username
+        // itself where that is the sign-in name, and the sign-in value where an attribute
+        // is ([`UserPool::sign_in_name_holder_key`]) — and that question too is asked
+        // AFTER the pool's pre-sign-up function has decided ([`SignUp::store`]), which is
+        // where the whole of it lives: whether the name a holder of the sign-in value
+        // would be looked up under is one the pool mints itself travels with the plan.
+        let mints_username = sign_in_attribute.is_some();
         // This emulator holds a pool's users in memory, so the store is bounded; the
         // operation's own `LimitExceededException` is "thrown when a user exceeds the
         // limit for a requested Amazon Web Services resource" (this service's model).
@@ -795,6 +797,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
             client_id: input.client_id.clone(),
             session_validity,
             key,
+            submitted_username: input.username.clone(),
+            mints_username,
             user,
             now,
             dispatch,
@@ -803,7 +807,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
     }
 
     /// Store the account `planned` decided, as the pool's pre-sign-up function left it, and
-    /// report what that registration owes.
+    /// report what that registration owes — or the refusal the registration earns from the
+    /// pool's own password policy and from the names that pool already holds, both of which
+    /// are decided HERE, with the function's verdict already in.
+    ///
+    /// The pre-sign-up function "evaluates new users and can bypass confirmation, link a
+    /// federated user profile, or block sign-up requests"
+    /// (`LambdaConfigType$PreSignUp`), and it evaluates the registration the request
+    /// PROPOSED: so a function that blocked it blocks it whether or not the proposed
+    /// password satisfies the pool's policy and whether or not the pool already holds the
+    /// name — the function's refusal is the one this call answers, and these two are asked
+    /// only of a registration the function let through.
     ///
     /// Takes this service's lock itself, the pre-sign-up invocation having been made with it
     /// released.
@@ -820,6 +834,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
             client_id,
             session_validity,
             key,
+            submitted_username,
+            mints_username,
             mut user,
             now,
             registration,
@@ -838,10 +854,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
 
         let mut guard = state.lock();
         let pool = guard.pool_mut(&user_pool_id).ok_or_else(internal_error)?;
-        // Another registration may have taken the name while the function was being waited
-        // for, and a second user under a name the pool already holds is refused here exactly
-        // as it is before the function is asked.
-        if pool.users.contains_key(&key) {
+        // "The password must comply with the password requirements of your user pool"
+        // (`SignUp.Password`), asked of the policy as it stands now and of the password the
+        // request proposed — a registration that proposed none has nothing to check.
+        if let Some(message) = user.password.as_deref().and_then(|password| {
+            pool.check_password(
+                password,
+                crate::state::PasswordPolicyWording::SignsUpOrChangesPassword,
+            )
+        }) {
+            return Err(invalid_password(message));
+        }
+        // A second user under a name the pool already holds is refused: the username itself
+        // where that is the sign-in name, and the sign-in value where an attribute is
+        // ([`UserPool::sign_in_name_holder_key`]). Asked of the pool as it stands now, so a
+        // name another registration took while the function was being waited for is refused
+        // here too.
+        let taken = pool.users.contains_key(&key)
+            || (mints_username && pool.sign_in_name_holder_key(&submitted_username).is_some());
+        if taken {
             return Err(username_exists());
         }
         pool.users.insert(key.clone(), user);

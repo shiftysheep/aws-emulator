@@ -57,7 +57,7 @@ async fn workforce_sign_in_publishes_an_mcp_server_url_only_while_enabled() {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(
@@ -88,7 +88,7 @@ async fn workforce_sign_in_publishes_an_mcp_server_url_only_while_enabled() {
                 }),
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(
@@ -221,7 +221,7 @@ async fn a_sign_in_config_the_doc_refuses_is_refused() {
                 }),
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     let updated: UpdateAgentContextOutput = wire
@@ -302,7 +302,7 @@ async fn the_trace_and_entity_resolution_defaults_come_from_the_model() {
                     trace_analysis_config: requested.clone(),
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
         let reported = created
@@ -358,7 +358,7 @@ async fn the_trace_and_entity_resolution_defaults_come_from_the_model() {
                 }),
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(

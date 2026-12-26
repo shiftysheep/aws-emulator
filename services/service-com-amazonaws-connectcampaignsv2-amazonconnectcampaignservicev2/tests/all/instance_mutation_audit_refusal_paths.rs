@@ -95,7 +95,7 @@ fn mounted_on<Eng: Send + Sync + 'static>(engine: Eng) -> MultiServiceRouter {
     // Signature verification is the core's concern, not this service's: the header
     // [`super::common::call`] sends is a routing signal and the caller the record names.
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(engine)));
+    router.register_service(EmulatedService::with_engine(Arc::new(engine)));
     router
 }
 

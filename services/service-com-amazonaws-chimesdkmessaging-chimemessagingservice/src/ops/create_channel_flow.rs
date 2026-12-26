@@ -325,22 +325,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty.
         // The pairs go to the family's shared directory, which is the one place any
-        // tagging call reads them from.
+        // tagging call reads them from — and the channel flow is PUBLISHED there as a live
+        // resource of its kind beside them, under the same guard, because the two state one
+        // fact about one resource. The publication is what takes this ARN out of the refusal
+        // the kind carries ([`crate::state::publish_owned_resource_kinds`]): the member serving
+        // the next tagging call named by it may be a sibling that cannot read this store, and
+        // it answers an ARN of a published kind from the published set.
         //
-        // Nothing has to be released there for this ARN the way `CreateChannel` releases a
-        // withdrawal for a `ChannelId` the caller chose: a channel flow's id is MINTED
+        // Nothing has to be released for this ARN the way `CreateChannel`'s publication
+        // releases a withdrawal for a `ChannelId` the caller chose: a channel flow's id is
+        // MINTED
         // ([`crate::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState::mint_resource_id`]),
-        // so the ARN this create hands out is not one `DeleteChannelFlow` can have
-        // withdrawn.
+        // so the ARN this create hands out is not one `DeleteChannelFlow` can have withdrawn.
         let tags: Vec<(String, String)> = input
             .tags
             .unwrap_or_default()
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect();
+        let mut tag_directory = tag_directory.lock();
         if !tags.is_empty() {
-            tag_directory.lock().tag(&arn, tags);
+            tag_directory.tag(&arn, tags);
         }
+        crate::state::publish_live_resource(&mut tag_directory, &arn);
 
         Ok(CreateChannelFlowOutput {
             channel_flow_arn: Some(arn),

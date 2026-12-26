@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every malformed request is refused before the store is read, so
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in this service's other readers; so is every request that asks about an
-        // account this service cannot answer for (see [`foreign_account`]).
+        // account this service cannot answer for (see [`requested_account_id`]).
         let account_id = requested_account_id(
             &crate::state::organization_membership(&*self.engine),
             input.account_ids.as_deref(),
@@ -401,23 +401,17 @@ fn invalid_parameter(message: String) -> GetLambdaFunctionRecommendationsError {
     .into()
 }
 
-/// What this operation answers when a request asks about an account other than the one this
-/// service answers for: the real service's constant refusal, which names neither the member
-/// nor the account — it states the permission that is missing and how an organization
-/// account gets it. Worded once for the whole crate
-/// ([`crate::state::CROSS_ACCOUNT_MESSAGE`]), so one reader cannot drift from another.
-fn foreign_account() -> GetLambdaFunctionRecommendationsError {
-    invalid_parameter(crate::state::CROSS_ACCOUNT_MESSAGE.to_string())
-}
-
 /// The account whose recommendations this request asks for: the one id `accountIds` carries,
 /// or the caller's own account when it carries none.
 ///
 /// The rule is the crate's ([`crate::state::requested_account_id`]): "Only one account ID
 /// can be specified per request" (`GetLambdaFunctionRecommendations$accountIds`), an
 /// `AccountId` is a 12-digit Amazon Web Services account id (`Scope$value`), and an id that
-/// is well-formed but names an account this service answers nothing about is refused by
-/// [`foreign_account`] — the accounts it answers for are the one the emulator presents
+/// is well-formed but names an account this service answers nothing about is refused with the
+/// real service's constant refusal, which names neither the member nor the account — it states
+/// the permission that is missing and how an organization account gets it. Worded once for the
+/// whole crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]), so one reader cannot drift from
+/// another. The accounts this service answers for are the one the emulator presents
 /// (`::engine::emulator_account_id`) and the member accounts of the organization it records.
 /// This wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(
@@ -434,18 +428,24 @@ fn requested_account_id(
 /// entry name the same selection — which is why it is a set, and why it is also the value the
 /// walk's page tokens are minted for ([`crate::state::selected_identifiers`]).
 ///
-/// A request names none both by leaving `functionArns` out and by sending it EMPTY, the
-/// crate's one rule for an identifier list ([`crate::state::named_identifiers`]) — which is
+/// A request names none both by leaving `functionArns` out and by sending it EMPTY, and every
+/// step below is the crate's one rule for an identifier list
+/// ([`crate::state::requested_identifiers`]) — which is
 /// also what keeps that case apart from the distinct one of a list that names only functions
-/// this endpoint does not observe: THAT list names functions, and selects nothing.
+/// this endpoint does not observe: THAT list names functions, and selects nothing. What this
+/// reader states here is only the member's name, the ARN parser `functionArns` documents, that
+/// parser's refusal sentence and the inventory identifier an entry resolves to; this wrapper
+/// lifts the reason into this operation's error channel.
 ///
 /// Every entry has to be a Lambda function ARN — `functionArns` is "the Amazon Resource Name
 /// (ARN) of the functions for which to return recommendations" — so anything else is
 /// refused with [`INVALID_FUNCTION_ARN_MESSAGE`], and one that names another account's
-/// function with [`foreign_account`]. An
+/// function with the cross-account sentence the whole crate shares. An
 /// unqualified ARN names the `$LATEST` version and a qualified one the version its suffix
 /// carries, which is why the selection is by ARN RESOURCE part
-/// ([`crate::state::ObservedFunction::arn_resource`]) rather than by function name. An ARN of
+/// ([`crate::state::function_arn_resource`], the identity
+/// [`crate::state::ObservedFunction::arn_resource`] reports a function under) rather than by
+/// function name. An ARN of
 /// ANOTHER Region names a function this regional endpoint does not observe, so it selects
 /// nothing, exactly as an unknown function of this Region does. A list naming more functions
 /// than this service answers for in one request is refused outright
@@ -455,45 +455,23 @@ fn requested_functions(
     account_id: &str,
     region: &str,
 ) -> Result<Option<::std::collections::BTreeSet<String>>, GetLambdaFunctionRecommendationsError> {
-    let Some(function_arns) = crate::state::named_identifiers(function_arns) else {
-        return Ok(None);
-    };
-    // The model bounds this list's length nowhere, so the service does: a request may name at
-    // most the crate's ceiling ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound
-    // every reader of this service applies to the identifier list it takes, so neither the
-    // answer nor the per-identifier work that builds it can be sized by the length of the list
-    // a caller sent. Refused before anything is parsed or allocated per identifier.
-    if let Some(reason) = crate::state::too_many_identifiers("functionArns", function_arns.len())
-    {
-        return Err(invalid_parameter(reason));
-    }
-    let mut selected = ::std::collections::BTreeSet::new();
-    for arn in function_arns {
-        let Some(function) = crate::state::parse_function_arn(arn) else {
-            return Err(invalid_parameter(INVALID_FUNCTION_ARN_MESSAGE.to_string()));
-        };
-        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
-        // ([`crate::state::arn_names_other_account`]).
-        if crate::state::arn_names_other_account(function.account_id, account_id) {
-            return Err(foreign_account());
-        }
-        // An ARN whose account field is EMPTY names no account at all, so it names no function
-        // OF this account either: it selects nothing, exactly as an ARN of another Region
-        // does, rather than being refused or resolved to this account's function of the same
-        // name.
-        if function.region != region || crate::state::arn_names_no_account(function.account_id) {
-            continue;
-        }
-        selected.insert(
-            if function.function_version == crate::state::LATEST_FUNCTION_VERSION {
-                format!("function:{}", function.function_name)
-            } else {
-                format!(
-                    "function:{}:{}",
-                    function.function_name, function.function_version
+    crate::state::requested_identifiers(
+        "functionArns",
+        INVALID_FUNCTION_ARN_MESSAGE,
+        function_arns,
+        account_id,
+        region,
+        &|arn: &str| {
+            crate::state::parse_function_arn(arn).map(|function| crate::state::RequestedArn {
+                account_id: function.account_id,
+                region: function.region,
+                identifier: crate::state::function_arn_resource(
+                    function.function_name,
+                    function.function_version,
                 )
-            },
-        );
-    }
-    Ok(Some(selected))
+                .into(),
+            })
+        },
+    )
+    .map_err(invalid_parameter)
 }

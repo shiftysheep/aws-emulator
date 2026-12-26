@@ -120,6 +120,32 @@ pub fn publish_to_core_device<Eng: Send + Sync + 'static>(
         )
 }
 
+/// The fleet configuration the IoT job of a thing-GROUP deployment hands each device, or
+/// `None` when that document is longer than a `JobDocument` may be.
+///
+/// A group's deployment reaches its devices THROUGH the job, so the job carries the very
+/// document a single core device is handed in its managed shadow ([`fleet_config`]): a device
+/// reads the same deployment whichever way it reached it.
+///
+/// "The job document content" is modelled `JobDocument` (`len 0..32768`), and a deployment
+/// names as many components as its creator chose, so the rendered configuration is held to
+/// that maximum — a job carrying a document no create of the jobs plane could have stored
+/// would be a record that plane cannot report. A deployment past it is still recorded and
+/// still rolled out; its job simply carries no document, which is the state a job created
+/// from a `documentSource` is already in.
+pub fn job_document(
+    region: &str,
+    target_resource: &str,
+    deployment: &DeploymentEntry,
+) -> Option<String> {
+    let document = fleet_config(
+        deployment,
+        &configuration_arn(region, target_resource, &deployment.revision_id),
+    );
+    (document.len() <= ::service_com_amazonaws_iot_awsiotservice::state::MAX_JOB_DOCUMENT_BYTES)
+        .then_some(document)
+}
+
 /// Queue one `QUEUED` execution of `iot_job_id` for every device the thing group
 /// `thing_group_name` holds.
 ///
@@ -198,6 +224,30 @@ pub fn cancel_group_member_executions<Eng: Send + Sync + 'static>(
     executions
         .lock()
         .cancel_job_executions(iot_job_id, false, now);
+}
+
+/// Cancel the IoT job `iot_job_id` names and the executions of it a cancel reaches, in the
+/// planes that OWN them.
+///
+/// The one place the deployment surface stops a job it owns, reached from both calls that
+/// stop one: `CancelDeployment`, and the create of a NEWER revision for the same target,
+/// which "replaces the previous deployment" and therefore stops the job that was rolling the
+/// replaced revision out. The job moves to the terminal `CANCELED` status, and a job already
+/// in a terminal status keeps the one it reached — nothing that is finished is reopened or
+/// re-cancelled.
+///
+/// LOCK ORDER: this service's store is released first; then the shared jobs store and the
+/// shared execution store, as [`super::iot_job_store`] documents. A job the jobs store no
+/// longer holds still has its executions cleared of the work no device is to pick up.
+pub fn cancel_deployment_job<Eng: Send + Sync + 'static>(engine: &Eng, iot_job_id: &str, now: i64) {
+    if let Some(jobs) = super::iot_job_store(engine) {
+        if let Some(job) = jobs.lock().job_mut(iot_job_id) {
+            if !::service_common::iot_jobs::is_terminal_job_status(&job.status) {
+                job.set_status(::service_common::iot_jobs::JOB_STATUS_CANCELED, now);
+            }
+        }
+    }
+    cancel_group_member_executions(engine, iot_job_id, now);
 }
 
 /// Delete the IoT job `iot_job_id` names and the executions it created, in the planes that
@@ -409,6 +459,64 @@ mod tests {
                 ),
                 "case {case:?}: expected the deployment it delivers, got {rendered:?}"
             );
+        }
+    }
+
+    /// RULE: the document a group's job carries is that deployment's fleet configuration, and
+    /// only where it fits what a `JobDocument` may hold (`len 0..32768`) — so the jobs plane
+    /// never holds a document its own create could not have stored.
+    ///
+    /// The rows differ along what the rule generalises over: how many components the
+    /// deployment names, from none through one to a count whose rendered configuration passes
+    /// the maximum.
+    #[test]
+    fn a_groups_job_carries_the_fleet_configuration_while_it_fits() {
+        let maximum = ::service_com_amazonaws_iot_awsiotservice::state::MAX_JOB_DOCUMENT_BYTES;
+        // One component entry is tens of bytes, so a count this far past the maximum renders
+        // a document past it whatever the exact punctuation.
+        let many: Vec<(String, String)> = (0..maximum)
+            .map(|index| (format!("com.example.Component{index}"), "1.0.0".to_string()))
+            .collect();
+        let cases: [(&str, Vec<(&str, &str)>); 3] = [
+            ("no components", Vec::new()),
+            ("one component", vec![("com.example.App", "1.0.0")]),
+            (
+                "more components than the maximum can hold",
+                many.iter()
+                    .map(|(name, version)| (name.as_str(), version.as_str()))
+                    .collect(),
+            ),
+        ];
+        for (case, components) in cases {
+            let entry = deployment(
+                "d-1",
+                Some("fleet-wide"),
+                "arn:aws:iot:us-east-1:000000000000:thinggroup/Fleet",
+                "1",
+                &components,
+            );
+            let carried = job_document("us-east-1", "thinggroup/Fleet", &entry);
+            match carried {
+                Some(document) => {
+                    assert!(
+                        document.len() <= maximum,
+                        "case {case:?}: a carried document is at most {maximum} bytes, got {}",
+                        document.len()
+                    );
+                    assert_eq!(
+                        document,
+                        fleet_config(
+                            &entry,
+                            &configuration_arn("us-east-1", "thinggroup/Fleet", "1")
+                        ),
+                        "case {case:?}: expected the deployment's own fleet configuration"
+                    );
+                }
+                None => assert!(
+                    components.len() > 1,
+                    "case {case:?}: expected the fleet configuration to be carried"
+                ),
+            }
         }
     }
 }

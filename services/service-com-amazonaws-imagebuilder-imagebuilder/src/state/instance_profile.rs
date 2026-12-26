@@ -22,7 +22,7 @@
 //!
 //! * IAM ANSWERED that this account holds no profile of that name (`NoSuchEntity`) — a fact
 //!   about the ACCOUNT behind `instanceProfileName`, so the create is refused as that
-//!   parameter's value, in the words that refusal is recorded in
+//!   parameter's value, in the sentence this service states a refused parameter value in
 //!   ([`missing_instance_profile_message`]);
 //! * nothing answered the lookup at all — this emulator was assembled with no IAM to ask —
 //!   so nothing about the profile is established and the create proceeds rather than
@@ -39,19 +39,17 @@ pub const INSTANCE_PROFILE_NAME_MEMBER: &str = "instanceProfileName";
 /// Why a create or an update naming an instance profile this account holds none of is
 /// refused.
 ///
-/// This class is recorded in the rendering naming the MEMBER and then the requirement its value
-/// had to satisfy — `Invalid parameter value for <member>: <requirement>`
-/// ([`::service_common::validation_message::invalid_parameter_value`]) — rather than in the
-/// sentence this service states a requirement of the REQUEST in
-/// ([`::service_common::validation_message::parameter_value_mismatch`], the rendering a modelled
-/// constraint, a document the request carried or an opaque token earns): what this value broke is
-/// a requirement about the ACCOUNT, that it already hold the instance profile the value names, so
-/// it is stated in the rendering that class is recorded with. The member
+/// RECORDED, on the wire, in the SENTENCE this service states a refused parameter value in —
+/// `The value supplied for parameter '<member>' is not valid. <requirement>`
+/// ([`::service_common::validation_message::parameter_value_mismatch`]) — the same rendering every
+/// other value this service will not act on earns, the topic a configuration names included
+/// ([`super::missing_sns_topic_message`]), so one refused parameter value of this service is
+/// worded one way whichever requirement it broke. The member
 /// the value arrived in is the only variable part: nothing of the name the request carried,
 /// and no id, ARN or timestamp, appears in it, and the value itself is WITHHELD.
 #[must_use]
 pub fn missing_instance_profile_message(member: &str) -> String {
-    ::service_common::validation_message::invalid_parameter_value(
+    ::service_common::validation_message::parameter_value_mismatch(
         member,
         MISSING_INSTANCE_PROFILE_REQUIREMENT,
     )
@@ -120,9 +118,9 @@ mod tests {
     use super::*;
 
     /// RULE: the refusal of a name this account holds no instance profile under names the
-    /// member the value arrived in in the rendering this class is recorded with — `Invalid
-    /// parameter value for <member>: ` — then the requirement that value had to satisfy, the
-    /// member being the only variable part.
+    /// member the value arrived in in the sentence this service states a refused parameter value
+    /// in — `The value supplied for parameter '<member>' is not valid. ` — then the requirement
+    /// that value had to satisfy, the member being the only variable part.
     #[test]
     fn the_member_is_the_only_variable_part_of_the_refusal() {
         // The member a request carries such a value in is read from the request, so the
@@ -135,7 +133,8 @@ mod tests {
         for (case, member) in rows {
             let stated = missing_instance_profile_message(member);
             let expected = format!(
-                "Invalid parameter value for {member}: {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
+                "The value supplied for parameter '{member}' is not valid. \
+                 {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
             );
             assert_eq!(
                 stated, expected,
@@ -144,8 +143,8 @@ mod tests {
             // A client recovers the refused member by splitting the fixed opening off the
             // front and the requirement off the back.
             let named = stated
-                .strip_prefix("Invalid parameter value for ")
-                .and_then(|rest| rest.split_once(": "))
+                .strip_prefix("The value supplied for parameter '")
+                .and_then(|rest| rest.split_once("' is not valid. "))
                 .map(|(named, _)| named);
             assert_eq!(
                 named,
@@ -156,12 +155,11 @@ mod tests {
         }
     }
 
-    /// RULE, the other half: the rendering follows the CLASS that established the refusal rather
-    /// than the member — a requirement about the ACCOUNT, that it already hold the profile the
-    /// value names, is recorded in the `Invalid parameter value for <member>: ` rendering, while a
-    /// requirement of the REQUEST, such as the expression the member's own value had to match, is
-    /// recorded in this service's parameter-value SENTENCE. So two classes of the SAME member are
-    /// stated in different openings.
+    /// RULE, the other half: this service states every refused parameter value in ONE sentence,
+    /// whichever requirement the value missed — a requirement about the ACCOUNT, that it already
+    /// hold the profile or the topic the value names, and a requirement of the REQUEST, such as the
+    /// expression the member's own value had to match, open alike. What differs between two classes
+    /// of the SAME member is the requirement the sentence states, not its opening.
     #[test]
     fn the_rendering_follows_the_class_and_not_the_member() {
         let member = INSTANCE_PROFILE_NAME_MEMBER;
@@ -182,7 +180,7 @@ mod tests {
             (
                 "the instance profile the account has to already hold",
                 &absent_profile,
-                "Invalid parameter value for ",
+                "The value supplied for parameter '",
             ),
             (
                 "a value the member's own expression does not admit",

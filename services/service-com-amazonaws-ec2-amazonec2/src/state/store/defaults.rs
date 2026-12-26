@@ -346,9 +346,13 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             vpc_endpoint_services: BTreeMap::new(),
             vpc_endpoints: BTreeMap::new(),
             vpc_endpoint_moves: BTreeMap::new(),
+            // Nothing has created an interface endpoint, so no service has a private hosted zone
+            // in any VPC of this account.
+            vpc_endpoint_private_dns_zones: BTreeMap::new(),
             vpc_endpoint_client_tokens: HashMap::new(),
             vpc_endpoint_service_client_tokens: HashMap::new(),
             vpc_endpoint_service_private_dns_verified_at: BTreeMap::new(),
+            vpc_endpoint_service_permissions: BTreeMap::new(),
             vpc_endpoint_connection_notifications: BTreeMap::new(),
             vpc_endpoint_associations: BTreeMap::new(),
             customer_gateways: BTreeMap::new(),

@@ -3,25 +3,25 @@
 //! What `ApplyPendingMaintenanceAction` answers a `ResourceIdentifier` that names no resource of
 //! the account.
 //!
-//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is reported by what
-//! the value ADDRESSES. An ARN of THIS SERVICE naming a resource this endpoint does not hold is
-//! reported as that absent resource: the modelled `ResourceNotFoundFault`
-//! (`smithy_query(query="operation",
-//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") and the fixed text
-//! `Resource not found: ` followed by the resource identifier the ARN carries, whichever RDS
-//! resource TYPE the ARN names. EVERY OTHER value is
-//! judged as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the fixed
-//! text `Unknown resource: ` followed by the value the member carried, WHOLE and in the caller's
-//! own spelling — another vendor's ARN, an ARN carrying no resource identifier at all and a value
-//! that is no ARN at all alike,
-//! since none of them addresses a resource of this service whose absence there would be to report.
+//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is answered by
+//! whether it ADDRESSES a resource at all. An Amazon RDS resource ARN
+//! (`arn:<partition>:rds:<region>:<account>:<resource-type>:<identifier>`) addressed one, so a
+//! store holding no such record answers the operation's modelled `ResourceNotFoundFault`
+//! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
+//! httpError 404 with awsQueryError code `ResourceNotFoundFault`, "The specified resource ID was
+//! not found") carrying `Resource not found: ` and the resource IDENTIFIER the ARN spelled —
+//! whichever RDS resource type, partition, Region or account it names. A value that is no Amazon
+//! RDS resource ARN — another vendor's ARN, an ARN carrying no resource identifier, an ARN whose
+//! account field is no account, a bare name — addressed no resource, so no lookup could be made
+//! from it: it is refused as the PARAMETER VALUE it is, HTTP 400 with the Query API's
+//! `InvalidParameterValue` and `Invalid resource name: ` followed by the value the member carried,
+//! WHOLE and in the caller's own spelling.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources, over the fields AROUND that type (partition, Region, account, the length and case of
 //! the identifier) and over the forms that are no ARN of this service at all. Every row asserts
-//! both halves of the sentence it earns — for a parameter value, that it echoes the value whole and
-//! never shrinks to the bare identifier an ARN carries. The second test holds the
+//! both halves of the sentence it earns — that a lookup miss names the identifier and never the
+//! whole value, and that a parameter refusal echoes the value whole. The second test holds the
 //! value fixed and varies everything AROUND the call: what
 //! the store holds, how often the call is repeated, and whether a resolving value is still served
 //! afterwards.//!
@@ -49,10 +49,10 @@ use crate::db_instances::{
 /// either.
 pub(crate) const ACCOUNT: &str = "000000000000";
 
-/// The code and the fixed half of the sentence a value that resolves to no resource is refused
-/// with, written out here rather than read off the crate under test.
+/// The code and the fixed half of the sentence a value that addresses no resource of this service
+/// at all is refused with, written out here rather than read off the crate under test.
 pub(crate) const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
-pub(crate) const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
+pub(crate) const INVALID_RESOURCE_NAME: &str = "Invalid resource name: ";
 
 /// The modelled fault an ARN naming an absent RESOURCE of this service is reported as, and its
 /// sentence, written
@@ -104,73 +104,73 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
     "snapshot",
 ];
 
-/// Assert that `resource` is refused as its own FORM earns, and answer the body it was refused
-/// with: an ARN of this service naming a resource this endpoint does not hold as that absent
-/// resource, every other value as the parameter value it carries.
+/// Assert the refusal `resource` earns, and answer the body it was refused with: the modelled
+/// not-found fault naming the resource the value ADDRESSED when the value is an Amazon RDS
+/// resource ARN, and the parameter refusal echoing the value whole when it is not.
 ///
-/// `identifier` is the resource identifier the value carries inside it, when it is an ARN: the
-/// parameter sentence must NOT shrink to it, while the absent-resource sentence is exactly it.
+/// Which of the two a value earns is read HERE, off the value's own fields
+/// ([`addressed_resource`]), rather than from the crate under test. `identifier` is the resource
+/// identifier the caller expects the value to address, when it expects one: it must agree with
+/// what the value itself spells.
 pub(crate) async fn assert_reported(
     router: &MultiServiceRouter,
     case: &str,
     resource: &str,
     identifier: Option<&str>,
 ) -> String {
+    let addressed = addressed_resource(resource);
+    if let Some(expected) = identifier {
+        assert_eq!(
+            addressed,
+            Some(expected),
+            "case {case:?}: a row naming {expected:?} must carry a value that addresses it, and \
+             {resource:?} addresses {addressed:?}"
+        );
+    }
     let answered = apply(router, resource).await;
-    if let Some(addressed) = addressed_resource(resource) {
-        let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
-        let message = text(&body, "Message");
-        assert_eq!(
-            message,
-            format!("{RESOURCE_NOT_FOUND}{addressed}"),
-            "case {case:?}: expected the absent resource {addressed:?} to be named, got \
-             {message:?}"
-        );
-        if let Some(identifier) = identifier {
+    let body = match addressed {
+        // The value parsed as an ARN of this service, so the resource it named is what is
+        // missing: the modelled fault, reporting the identifier the ARN carried.
+        Some(addressed) => {
+            let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
+            let message = text(&body, "Message");
             assert_eq!(
-                addressed, identifier,
-                "case {case:?}: expected {resource:?} to address the resource {identifier:?}"
+                message,
+                format!("{RESOURCE_NOT_FOUND}{addressed}"),
+                "case {case:?}: expected the fault to name the resource {addressed:?}, got \
+                 {message:?}"
             );
+            // The sentence names the resource, never the whole value the caller sent.
+            assert_ne!(
+                message,
+                format!("{RESOURCE_NOT_FOUND}{resource}"),
+                "case {case:?}: expected the identifier and not the whole value, got {message:?}"
+            );
+            assert!(
+                !body.contains(INVALID_PARAMETER_VALUE),
+                "case {case:?}: expected the modelled not-found fault and not a parameter \
+                 refusal, got {body}"
+            );
+            body
         }
-        assert_ne!(
-            message,
-            format!("{UNKNOWN_RESOURCE}{resource}"),
-            "case {case:?}: expected the absent-resource sentence and not the parameter one, \
-             got {message:?}"
-        );
-        let fault_type = text(&body, "Type");
-        assert_eq!(
-            fault_type, "Sender",
-            "case {case:?}: expected a Sender fault, got {fault_type:?} in {body}"
-        );
-        return body;
-    }
-    let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
-    let message = text(&body, "Message");
-    assert_eq!(
-        message,
-        format!("{UNKNOWN_RESOURCE}{resource}"),
-        "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
-    );
-    if let Some(identifier) = identifier {
-        assert_ne!(
-            message,
-            format!("{UNKNOWN_RESOURCE}{identifier}"),
-            "case {case:?}: expected the whole value and not the identifier \
-             {identifier:?}, got {message:?}"
-        );
-        assert_ne!(
-            message,
-            format!("{RESOURCE_NOT_FOUND}{identifier}"),
-            "case {case:?}: expected the parameter refusal and not the not-found sentence, \
-             got {message:?}"
-        );
-    }
-    assert!(
-        !body.contains(RESOURCE_NOT_FOUND_FAULT),
-        "case {case:?}: expected the parameter refusal and not the modelled not-found \
-         fault, got {body}"
-    );
+        // The value addressed no resource of this service at all, so no lookup could be made
+        // from it: the parameter value the caller has to correct, echoed whole.
+        None => {
+            let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
+            let message = text(&body, "Message");
+            assert_eq!(
+                message,
+                format!("{INVALID_RESOURCE_NAME}{resource}"),
+                "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
+            );
+            assert!(
+                !body.contains(RESOURCE_NOT_FOUND_FAULT),
+                "case {case:?}: expected the parameter refusal and not the modelled not-found \
+                 fault, got {body}"
+            );
+            body
+        }
+    };
     let fault_type = text(&body, "Type");
     assert_eq!(
         fault_type, "Sender",
@@ -359,7 +359,7 @@ async fn an_identifier_that_names_no_resource_is_refused_by_what_it_addresses() 
         }
     }
     // Each stored resource's identifier under the OTHER maintained type, which names no resource of
-    // that type and is refused for the value it is.
+    // that type and is reported as that type's own miss.
     rows.push((
         "the stored instance's identifier under the cluster resource type".to_string(),
         own_arn("cluster", STORED),
@@ -370,7 +370,8 @@ async fn an_identifier_that_names_no_resource_is_refused_by_what_it_addresses() 
         own_arn("db", STORED_CLUSTER),
         Some(STORED_CLUSTER.to_string()),
     ));
-    // And the forms that address no maintained resource at all, judged the same way.
+    // And the forms that address no resource of this service at all, which no lookup can be made
+    // from and which are judged as the values they are.
     rows.extend([
         (
             "another vendor's ARN, which is no ARN of this service".to_string(),

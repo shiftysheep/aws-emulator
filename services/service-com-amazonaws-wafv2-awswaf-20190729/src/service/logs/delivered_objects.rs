@@ -100,14 +100,31 @@ fn gzipped(records: &[String]) -> Option<Vec<u8>> {
     encoder.finish().ok()
 }
 
-/// The prefix every log file of one web ACL is delivered under:
-/// `AWSLogs/<account-id>/WAFLogs/<region>/<web-acl-name>/`, with a trailing separator.
+/// The prefix every log file of one web ACL is delivered under: the key prefix the
+/// destination addressed, then `AWSLogs/<account-id>/WAFLogs/<region>/<web-acl-name>/`, with
+/// a trailing separator.
+///
+/// `key_prefix` is the place inside the bucket the destination named
+/// (`destinations::Addressed::Bucket`), empty for a destination that named the bucket alone:
+/// WAF's own layout then starts at the bucket's root, and a destination that named a prefix
+/// has that whole layout nested under it, which is how several web ACLs share one logging
+/// bucket.
 ///
 /// The one place this layout is written, for both readers of it: the delivery that writes the
 /// keys ([`log_file_key`]) and the suites that assert what a destination bucket holds.
-pub(super) fn log_file_prefix(account_id: &str, region: &str, web_acl_name: &str) -> String {
+pub(super) fn log_file_prefix(
+    key_prefix: &str,
+    account_id: &str,
+    region: &str,
+    web_acl_name: &str,
+) -> String {
+    let under = if key_prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{key_prefix}/")
+    };
     format!(
-        "{LOG_FILE_ROOT_SEGMENT}/{account_id}/{LOG_FILE_SERVICE_SEGMENT}/{region}/\
+        "{under}{LOG_FILE_ROOT_SEGMENT}/{account_id}/{LOG_FILE_SERVICE_SEGMENT}/{region}/\
          {web_acl_name}/"
     )
 }
@@ -120,6 +137,7 @@ pub(super) fn log_file_prefix(account_id: &str, region: &str, web_acl_name: &str
 /// (the maintained calendar crate, never by slicing a rendered stamp); `unique` is what
 /// tells two files of the same minute apart ([`unique_field`]).
 pub(super) fn log_file_key(
+    key_prefix: &str,
     account_id: &str,
     region: &str,
     web_acl_name: &str,
@@ -131,7 +149,7 @@ pub(super) fn log_file_key(
         .naive_utc();
     let minute_path = at.format("%Y/%m/%d/%H/%M");
     let minute = at.format("%Y%m%dT%H%MZ");
-    let prefix = log_file_prefix(account_id, region, web_acl_name);
+    let prefix = log_file_prefix(key_prefix, account_id, region, web_acl_name);
     format!(
         "{prefix}{minute_path}/\
          {account_id}_{LOG_FILE_NAME_SERVICE_FIELD}_{region}_{web_acl_name}_{minute}_{unique}\
@@ -166,15 +184,17 @@ mod tests {
             .timestamp_millis()
     }
 
-    /// RULE: the key is the published layout — the log-file prefix down to the web ACL, the
-    /// MINUTE the records belong to as a path, and a file name carrying the account, WAF,
-    /// the Region, the web ACL and that minute.
+    /// RULE: the key is the published layout, nested under the key prefix the destination
+    /// addressed — that prefix, then the log-file prefix down to the web ACL, the MINUTE
+    /// the records belong to as a path, and a file name carrying the account, WAF, the
+    /// Region, the web ACL and that minute.
     #[test]
     fn a_log_file_key_carries_the_published_layout() {
-        // (case, account, region, web acl name, the key)
+        // (case, the destination's key prefix, account, region, web acl name, the key)
         let rows = [
             (
                 "a REGIONAL web acl",
+                "",
                 "000000000000",
                 "us-west-2",
                 "guard",
@@ -183,6 +203,7 @@ mod tests {
             ),
             (
                 "another account, Region and name",
+                "",
                 "123456789012",
                 "eu-central-1",
                 "edge-acl",
@@ -192,21 +213,40 @@ mod tests {
             (
                 "a CLOUDFRONT-scoped web acl, whose files land under the distribution \
                  Region segment",
+                "",
                 "000000000000",
                 "cloudfront",
                 "global-acl",
                 "AWSLogs/000000000000/WAFLogs/cloudfront/global-acl/2026/10/28/19/50/\
                  000000000000_waflogs_cloudfront_global-acl_20261028T1950Z_abcdef01.log.gz",
             ),
+            (
+                "a destination addressing one key prefix of the bucket",
+                "edge-traffic",
+                "000000000000",
+                "us-west-2",
+                "guard",
+                "edge-traffic/AWSLogs/000000000000/WAFLogs/us-west-2/guard/2026/10/28/19/50/\
+                 000000000000_waflogs_us-west-2_guard_20261028T1950Z_abcdef01.log.gz",
+            ),
+            (
+                "a destination addressing a nested key prefix",
+                "team/edge/traffic",
+                "000000000000",
+                "us-west-2",
+                "guard",
+                "team/edge/traffic/AWSLogs/000000000000/WAFLogs/us-west-2/guard/2026/10/28/\
+                 19/50/000000000000_waflogs_us-west-2_guard_20261028T1950Z_abcdef01.log.gz",
+            ),
         ];
-        for (case, account, region, name, expected) in rows {
-            let actual = log_file_key(account, region, name, at_millis(), "abcdef01");
+        for (case, key_prefix, account, region, name, expected) in rows {
+            let actual = log_file_key(key_prefix, account, region, name, at_millis(), "abcdef01");
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
             assert!(
-                actual.starts_with(&log_file_prefix(account, region, name)),
+                actual.starts_with(&log_file_prefix(key_prefix, account, region, name)),
                 "case {case:?}: expected the key under the log-file prefix, got {actual:?}"
             );
         }

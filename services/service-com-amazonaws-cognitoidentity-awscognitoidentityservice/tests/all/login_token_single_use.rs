@@ -65,6 +65,7 @@ const REFUSED_STATUS: u16 = 400;
 /// AWS's fixed sentences, spelled as literals so the wire-visible text is pinned by the test:
 /// each is fixed text, with no part taken from the request or from stored state.
 const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
+const NO_PUBLIC_PROVIDER: &str = "Please provide a valid public provider";
 const UNMATCHED_LOGINS: &str = "Logins don't match. Please include at least one valid login \
                                 for this identity or identity pool.";
 
@@ -447,8 +448,8 @@ async fn a_refused_exchange_leaves_the_token_exchangeable() {
                         DEVELOPER_PROVIDER: "backend-user",
                     }),
                     None,
-                    "NotAuthorizedException",
-                    NOT_A_COGNITO_TOKEN,
+                    "InvalidParameterException",
+                    NO_PUBLIC_PROVIDER,
                 ),
             };
             let case = format!("{row}, refused for {}", refused.case());

@@ -82,6 +82,12 @@ unicode-normalization = "0.1"
 # lengths and the offset it carries — by the maintained implementation rather than by
 # arithmetic written here.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The published time-zone database, which is what the local time the off-peak window's
+# documented default is stated in is READ from: "if you don't specify a window start time,
+# it defaults to 10:00 P.M. local time", and the local time of the place a Region is in —
+# its offset from UTC and the dates that offset changes on — is published data rather than
+# a number to restate here (`service::domain_configuration::off_peak_window`).
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # Snowball stemming, so a language analyzer and a `stemmer`/`snowball` token filter fold
 # a term's inflected forms together the way the engine's own stemmer does.
 rust-stemmers = "1.2"
@@ -199,6 +205,14 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` in the single integration-test target's
 # root, so a suite is picked up by being added rather than by being listed.
 automod = { workspace = true }
+# The published time-zone database and the calendar it states its offsets in, which is how a
+# suite states the off-peak window a domain that named none is given: the documented default
+# is "10:00 P.M. local time" of the place the domain's Region is in, so the expectation is
+# that hour read as a UTC time of day at the instant of the case, from the same published
+# data a client would read it from (`crate::domain_lifecycle::window_start_in`). TEST-ONLY
+# beside the crate's own copies above.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # The Amazon SNS and Amazon SQS services, mounted beside this one on ONE shared engine by
 # the alerting suite: a monitor trigger's notification is published to an SNS topic and
 # read back off the SQS queue subscribed to it, so what the suite asserts is where a client

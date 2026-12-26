@@ -121,7 +121,7 @@ async fn poll<Eng: Send + Sync + 'static>(
         // key's and the clock's together, so it is taken wherever a due outcome is
         // materialised rather than only where a caller reaches it.
         super::encryption::fail_due_runs_the_key_refuses(&**engine, super::now());
-        let (task, role_arn, execution_data) = {
+        let (task, role_arn) = {
             let mut store = state.lock();
             store.settle(super::now());
             let task = store.job_tasks.get(execution_arn).cloned();
@@ -133,16 +133,7 @@ async fn poll<Eng: Send + Sync + 'static>(
                 .as_ref()
                 .and_then(|arn| store.state_machines.get(arn))
                 .map_or_else(String::new, |machine| machine.role_arn.clone());
-            // Whether the state machine has execution DATA included in what it reports,
-            // read through the store's own one answer to that question
-            // ([`super::ComAmazonawsSfnAwsstepfunctionsState::logs_execution_data`]):
-            // it is what decides whether the cause this service WRITES for a failed job
-            // carries the documents that job's own report carried
-            // ([`integration::jobs::RunAJob::outcome_of`]).
-            let execution_data = machine_arn
-                .as_deref()
-                .is_some_and(|arn| store.logs_execution_data(arn));
-            (task, role_arn, execution_data)
+            (task, role_arn)
         };
         // The stop every job this store has closed is owed, made here with no store
         // locked: the settle above may have closed THIS job — because its task ran out
@@ -200,7 +191,7 @@ async fn poll<Eng: Send + Sync + 'static>(
         }
         let reported = integration::call_api(callback, &task.region, &call, &request).await;
         let outcome = match reported {
-            Ok(report) => match task.job.outcome_of(&report, task.parsed_output, execution_data) {
+            Ok(report) => match task.job.outcome_of(&report, task.parsed_output) {
                 // The job is still doing its work, so the task is not finished and
                 // the execution is still running: nothing is written.
                 None => continue,

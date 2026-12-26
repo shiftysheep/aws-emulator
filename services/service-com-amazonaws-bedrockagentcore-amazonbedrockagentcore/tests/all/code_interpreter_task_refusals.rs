@@ -20,10 +20,11 @@
 //!   task, so a call the caller addressed by that id does not echo it back;
 //! * a task tool whose `taskId` was never issued reports the fixed reason
 //!   `Task not found: <taskId>`, whose only variable part is the id the REQUEST carried;
-//! * a `stopTask` that DID cancel a task answers `isError` false with the fixed text
-//!   `Successfully canceled a command execution task`, and the task then reports `taskStatus`
-//!   `canceled` with both streams empty and NO `exitCode` — its command was never performed,
-//!   so nothing wrote to a stream and nothing exited.
+//! * a `stopTask` that DID stop a task answers `isError` false with the fixed text
+//!   `Successfully canceled a command execution task`, and the task then reports the status a
+//!   command the runtime KILLED ends with — RECORDED: `failed` with `exitCode` 137, which is
+//!   128 plus `SIGKILL`'s signal number — with both streams empty, because the command it
+//!   carried never wrote anything.
 //!
 //! `TaskStatus`'s values are `submitted | working | completed | canceled | failed` (source:
 //! `smithy_query(query="shape", shape="TaskStatus")`), and the rows below span every status
@@ -144,9 +145,9 @@ async fn poll_until(
     }
 }
 
-/// RULE: a `stopTask` that cancels a task answers the tool plane's fixed success sentence,
-/// and the cancelled task then reports `canceled` with no exit status, because its command
-/// was never performed.
+/// RULE: a `stopTask` that stops a task answers the tool plane's fixed success sentence,
+/// and the stopped task then reports the status a killed command ends with — `failed` with
+/// exit code 137 — because the stop ended it.
 #[tokio::test]
 async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     let (router, engine) = emulator();
@@ -170,7 +171,7 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     .await;
     assert!(
         !is_error(&stopped),
-        "a stop that cancelled a task is not an error result, got {stopped}"
+        "a stop that stopped a task is not an error result, got {stopped}"
     );
     assert_eq!(
         text_of(&stopped),
@@ -180,18 +181,13 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     );
     assert_eq!(
         structured_text(&stopped, "taskStatus"),
-        "canceled",
-        "expected the status the task now stands in, got {stopped}"
+        "failed",
+        "expected the status a killed command ends in, got {stopped}"
     );
     assert_eq!(
-        structured(&stopped, "exitCode"),
-        &Value::Null,
-        "a cancelled task's command never ran, so there is no exit status, got {stopped}"
-    );
-    assert_eq!(
-        structured(&stopped, "executionTime"),
-        &Value::Null,
-        "a cancelled task's command never ran, so no time was spent on it, got {stopped}"
+        structured(&stopped, "exitCode").as_i64(),
+        Some(137),
+        "a stopped task's command was killed, so it exited 137, got {stopped}"
     );
     assert_eq!(
         (
@@ -199,7 +195,7 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
             structured_text(&stopped, "stderr")
         ),
         (String::new(), String::new()),
-        "a cancelled task's command wrote to neither stream, got {stopped}"
+        "a stopped task's command wrote to neither stream, got {stopped}"
     );
     assert_eq!(
         structured(&stopped, "taskId"),
@@ -209,35 +205,32 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     );
 
     // A later read of the same task agrees with the stop: the status, the two empty streams
-    // and the absent exit status are the task's own, not the stop call's wording.
+    // and the exit status of a killed command are the task's own, not the stop call's
+    // wording.
     let read_back = tool(
         &router,
-        "read-the-cancelled-task",
+        "read-the-stopped-task",
         &session,
         "getTask",
         json!({"taskId": task_id.clone()}),
     )
     .await;
-    assert!(
-        !is_error(&read_back),
-        "a read of a cancelled task is not an error result, got {read_back}"
-    );
     assert_eq!(
         (
             structured_text(&read_back, "taskStatus"),
             structured_text(&read_back, "stdout"),
             structured_text(&read_back, "stderr"),
-            structured(&read_back, "exitCode").clone(),
+            structured(&read_back, "exitCode").as_i64(),
             structured(&read_back, "taskId").clone(),
         ),
         (
-            "canceled".to_string(),
+            "failed".to_string(),
             String::new(),
             String::new(),
-            Value::Null,
+            Some(137),
             Value::Null
         ),
-        "expected the cancelled task's own report, got {read_back}"
+        "expected the stopped task's own report, got {read_back}"
     );
 }
 
@@ -291,9 +284,9 @@ async fn a_stop_of_a_settled_task_names_the_status_it_is_in() {
         );
     }
 
-    // A task an earlier stop cancelled is in the same position: the second stop has nothing
-    // left to cancel.
-    let case = "a task already cancelled";
+    // A task an earlier stop ENDED is in the same position: the second stop has nothing
+    // left to stop, and the status it names is the one the first stop left the task in.
+    let case = "a task an earlier stop ended";
     let task_id = submit(&router, case, &session, "echo twice").await;
     hold_task(&engine, &session, &task_id);
     let first = tool(
@@ -306,7 +299,7 @@ async fn a_stop_of_a_settled_task_names_the_status_it_is_in() {
     .await;
     assert!(
         !is_error(&first),
-        "case {case:?}: the first stop cancels the task, got {first}"
+        "case {case:?}: the first stop ends the task, got {first}"
     );
     let second = tool(
         &router,
@@ -319,8 +312,8 @@ async fn a_stop_of_a_settled_task_names_the_status_it_is_in() {
     assert_eq!(
         text_of(&second),
         "Error executing tool stop_task: Task cannot be canceled (current status: \
-         TaskStatus.CANCELED)",
-        "case {case:?}: expected the fixed reason naming the cancelled status, got {:?}",
+         TaskStatus.FAILED)",
+        "case {case:?}: expected the fixed reason naming the status the stop left, got {:?}",
         text_of(&second)
     );
     assert!(

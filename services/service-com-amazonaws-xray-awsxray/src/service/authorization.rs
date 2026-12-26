@@ -342,10 +342,34 @@ pub fn authorize_action<Eng: Send + Sync + 'static>(
     action: &str,
     addressed: &Addressed,
 ) -> Result<(), Denial> {
+    decided(&caller(engine, ctx), action, addressed)
+}
+
+/// The same decision for a request whose principal is named by something other than a SigV4
+/// credential scope: the IAM identity `identity_arn`, whose own identity-based policies are
+/// what it may do.
+///
+/// A request presenting a long-term API key as a bearer credential is such a request — the
+/// account issued that key to an IAM USER ([`crate::service::otlp_traces`]), so the principal
+/// is that user rather than whatever an access key id would resolve to. Everything past
+/// resolving the principal is shared with [`authorize_action`], so the two cannot decide the
+/// same `(action, resource)` differently. Such a credential belongs to no session, so nothing
+/// scoped it beyond the policies and the boundary in force on the identity itself.
+pub fn authorize_action_as_identity<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identity_arn: &str,
+    action: &str,
+    addressed: &Addressed,
+) -> Result<(), Denial> {
+    decided(&identity(engine, identity_arn), action, addressed)
+}
+
+/// IAM's decision about `action` on `addressed` for `caller`: `Ok(())` where it is permitted,
+/// the refusal otherwise — the one body both forms above reach it through.
+fn decided(caller: &Caller, action: &str, addressed: &Addressed) -> Result<(), Denial> {
     let resource = addressed.resource.as_str();
     let stated = addressed.stated.as_deref();
     let action = action.to_string();
-    let caller = caller(engine, ctx);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no such
     // element, so the decision below rests on the action and the resource.
@@ -500,6 +524,25 @@ impl Caller {
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
     }
+}
+
+/// The IAM identity `identity_arn` as a caller, with the identity-based policies in force on
+/// it — the principal of a request whose credential names an IAM USER rather than resolving
+/// through an access key id ([`authorize_action_as_identity`]).
+fn identity<Eng: Send + Sync + 'static>(engine: &Eng, identity_arn: &str) -> Caller {
+    let mut caller = Caller {
+        arn: identity_arn.to_string(),
+        principals: vec![identity_arn.to_string()],
+        documents: Vec::new(),
+        boundary: None,
+        account_credential: false,
+        unreadable_attachment: false,
+    };
+    if let Some(iam) = iam_store::service_state(engine) {
+        let store = iam.lock();
+        caller.read_policies_of(&store, identity_arn);
+    }
+    caller
 }
 
 /// The principal this request speaks for, with the identity-based policies in force on it.

@@ -90,6 +90,10 @@ pub fn alerts_resource_not_found_message(arn: &str) -> String {
         // A function's own reads word a miss with the sentence below, so an
         // alerts read of a function ARN that holds none words it the same way.
         Some(("function", function_id)) => function_not_found_message(function_id),
+        // A source location's own reads word a miss with the sentence below, so
+        // an alerts read of a source-location ARN that holds none words it the
+        // same way.
+        Some(("sourceLocation", name)) => source_location_not_found_message(name),
         _ => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }

@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            require_mac_instance, require_service_state, tags_from_specifications,
+            require_looked_up_mac_instance, require_service_state, tags_from_specifications,
             MacModificationTaskSpec, MAC_MODIFICATION_TASK_TAGGABLE_RESOURCE,
             MAC_MODIFICATION_TASK_TYPE_SIP_MODIFICATION, MAX_CLIENT_TOKEN_CHARS,
         };
@@ -220,10 +220,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in NOW, not the one it was left in by an earlier call.
         store.materialize_due_transitions();
 
-        // "The ID of the Amazon EC2 Mac instance" (`InstanceId`), resolved through the one
-        // reader both Mac task creates share, so neither accepts an instance the other
-        // refuses.
-        require_mac_instance(&store, &region, &input.instance_id)?;
+        // "The ID of the Amazon EC2 Mac instance" (`InstanceId`), resolved through the reader
+        // this create was recorded taking: a value outside the form EC2 issues is malformed,
+        // and an id inside that form the account holds no instance under is reported as the
+        // instance that does not exist ([`require_looked_up_mac_instance`]). What it then
+        // requires OF the instance is what both Mac task creates require, so neither accepts
+        // an instance the other refuses.
+        require_looked_up_mac_instance(&store, &region, &input.instance_id)?;
 
         // DryRun sits AFTER every parameter has been validated and the instance resolved,
         // and BEFORE the first write: the flag asks whether the request WOULD have worked,

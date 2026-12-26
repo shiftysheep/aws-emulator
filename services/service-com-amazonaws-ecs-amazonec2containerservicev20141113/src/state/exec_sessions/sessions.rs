@@ -360,6 +360,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .map(|arn| arn.region.to_string())
             .unwrap_or_default();
         let mut environment: BTreeMap<String, String> = BTreeMap::new();
+        // The HOME directory of the user the container runs as, which the container runtime puts
+        // in the environment of a session inside it exactly as it does for the container's own
+        // program ([`super::super::container_runtime::HOME_VARIABLE`]).
+        environment.insert(
+            super::super::container_runtime::HOME_VARIABLE.to_string(),
+            ContainerProcess::of(Some(stored), task).home_directory().to_string(),
+        );
         // The session runs INSIDE the container, so it reads what that container is at the
         // TASK METADATA ENDPOINT the container's own program reads it at
         // ([`super::super::task_metadata_endpoint`]).
@@ -413,6 +420,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             container_arn: session.container_arn.clone(),
             task_arn: session.task_arn.clone(),
             environment,
+            // The IMAGE the container runs, so the files that image provides are under the
+            // session's filesystem exactly as they are under the container's own program's
+            // ([`super::super::container_servers::image_release_files`]).
+            image: container.running_image().map(str::to_string),
             mounts: super::super::container_volumes::mount_requests(definition, stored, task),
             working_directory: super::super::container_runtime::container_working_directory(
                 stored,
@@ -468,6 +479,9 @@ pub(in crate::state) struct ExecSessionParts {
     task_arn: String,
     /// The environment that container's definition and the launch's override give it.
     environment: BTreeMap<String, String>,
+    /// The IMAGE the container runs, whose own files are under the session's filesystem
+    /// ([`super::super::container_filesystem::ContainerFilesystem::providing`]).
+    image: Option<String>,
     /// The volumes mounted into it, resolved where the session is started.
     mounts: Vec<MountRequest>,
     /// `ContainerDefinition$workingDirectory`.
@@ -540,6 +554,13 @@ pub fn exec_session_shell<Eng: Send + Sync + 'static>(
         parts.layer.clone(),
         parts.working_directory.as_deref(),
         super::super::container_volumes::mounted_volumes(engine, &state, &parts.mounts),
+    )
+    .providing(
+        parts
+            .image
+            .as_deref()
+            .map(super::super::container_servers::image_release_files)
+            .unwrap_or_default(),
     );
     // Where the lines the session writes are collected: an exec session's output goes to the
     // CLIENT that typed the command rather than to the container's log driver, which delivers

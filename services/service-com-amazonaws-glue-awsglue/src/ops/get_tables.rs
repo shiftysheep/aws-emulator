@@ -636,16 +636,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // asked anything: the key material of the tables on the page travels out with it.
         let (table_list, next_token, encryptions) = {
             let store = state.lock();
-            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
-                return Err(GetTablesErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::database_not_found(
-                            &input.database_name,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A database addressed by a RESOURCE LINK holds no tables of its own: the tables
+            // this listing enumerates are the TARGET's, followed exactly one hop
+            // ([`crate::state::resource_links`]), and a link whose target this catalog does
+            // not hold lists nothing — it is refused, naming that target.
+            let database = match store.database_through_link(
+                &region,
+                &catalog_id,
+                &input.database_name,
+            ) {
+                Ok(database) => database,
+                Err(fault) => {
+                    return Err(GetTablesErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
 
             // The tables of a FEDERATED database are held by the source that database
@@ -673,9 +682,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into_iter()
                 .filter(|table| !federated_only || table.federated_table.is_some())
                 .filter(|table| {
-                    permissions.as_ref().is_none_or(|held| {
-                        held.may_describe_table(&input.database_name, &table.name)
-                    })
+                    // The grants are held on the table itself, so they are read against the
+                    // database that HOLDS it — which, for a listing through a resource link,
+                    // is the target the link points at and not the name the request addressed.
+                    permissions
+                        .as_ref()
+                        .is_none_or(|held| held.may_describe_table(&database.name, &table.name))
                 })
                 .collect();
 

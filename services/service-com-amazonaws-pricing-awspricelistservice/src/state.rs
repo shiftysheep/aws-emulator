@@ -35,6 +35,7 @@ mod instance_shapes;
 mod offer_json;
 
 use instance_shapes::instance_shape_attributes;
+pub(crate) use instance_shapes::published_size_hundredths;
 use offer_json::{attributes_object, PublishedObject};
 
 /// The `FormatVersion` this catalog is published in.
@@ -2931,7 +2932,7 @@ fn ec2_products() -> Vec<Product> {
         let Some(region) = region(plan.region_code) else {
             continue;
         };
-        for instance in planned_instance_types(plan) {
+        for instance in published_instance_order(planned_instance_types(plan)) {
             // The attributes of the instance's own hardware, which every SKU of that type
             // publishes whatever platform, tenancy or capacity status it prices.
             let shape = instance_shape_attributes(instance);
@@ -3037,6 +3038,27 @@ fn planned_instance_types(plan: &ComputePlan) -> Vec<&'static InstanceTypeSeed> 
             .filter_map(|name| instance_type_seed(name))
             .collect(),
     }
+}
+
+/// The instance types a Region's compute products are PUBLISHED in the order of: the
+/// smallest instance first and climbing, measured by the normalized size the API
+/// publishes for the size in a type's name, and between two types of the same size by the
+/// type's own name.
+///
+/// The catalog publishes one order per service, and this is the order its compute
+/// instances hold in it — so every selection a price lookup makes over them, be it one
+/// family's sizes, a Region's whole fleet or anything between, is published
+/// smallest-first, and a page of it opens at the smallest instance the selection holds.
+fn published_instance_order(
+    mut instance_types: Vec<&'static InstanceTypeSeed>,
+) -> Vec<&'static InstanceTypeSeed> {
+    instance_types.sort_by_key(|seed| {
+        (
+            published_size_hundredths(seed.instance_type),
+            seed.instance_type,
+        )
+    });
+    instance_types
 }
 
 /// The `Storage` product of one EBS volume type in one Region: the volume itself,

@@ -43,12 +43,13 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 /// The application every environment below is launched under.
 const APPLICATION: &str = "own-address-app";
 
-/// What this emulator answers a client at an address it SERVES whose environment
-/// runs no application: the status a proxy answers for a request it has no upstream
-/// for (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`) — an answer
-/// FOR that environment, as opposed to the 404 an address serving no environment
-/// of this service is given.
-const NO_APPLICATION_STATUS: u16 = 502;
+/// What this emulator answers a client at an address it SERVES whose environment's
+/// launch named no application version: such an environment runs the SAMPLE
+/// APPLICATION (`CreateEnvironmentMessage$VersionLabel`: "Default: If not
+/// specified, Elastic Beanstalk attempts to deploy the sample application") — an
+/// answer FOR that environment, as opposed to the 404 an address serving no
+/// environment of this service is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// The configuration-option namespace and option that say whether an environment
 /// sits behind a load balancer, from Elastic Beanstalk's published
@@ -167,7 +168,7 @@ async fn assert_is_an_own_address(emulator: &Emulator, case: &str, member: &str,
     assert_published_address(case, member, value);
     let (status, body) = emulator.dialled_published(case, member, value, "/").await;
     assert_eq!(
-        status, NO_APPLICATION_STATUS,
+        status, SAMPLE_APPLICATION_STATUS,
         "case {case:?}: dialling the published {member} {value:?} must be answered for the \
          environment that published it, got {status} and body {body:?}"
     );

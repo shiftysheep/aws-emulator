@@ -398,7 +398,7 @@ async fn the_refusal_names_nothing_from_the_request() {
         &router,
         &json!({
             "name": "another-share-nobody-should-see",
-            "resourceArns": [FOREIGN_RESOURCE],
+            "resourceArns": [LOCAL_RESOURCE_TWO],
             "clientToken": token,
         }),
     )
@@ -420,7 +420,7 @@ async fn the_refusal_names_nothing_from_the_request() {
         "another-share-nobody-should-see",
         arn.as_str(),
         LOCAL_RESOURCE,
-        FOREIGN_RESOURCE,
+        LOCAL_RESOURCE_TWO,
         "clientToken",
     ] {
         assert!(

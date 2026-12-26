@@ -347,7 +347,7 @@ const JOB_CASES: &[JobCase] = &[
         ],
         binary_document: None,
         source: "en",
-        targets: &["fr", "de", "ja"],
+        targets: &["fr", "de", "it"],
         terminology: None,
         trailing_delimiter: true,
         expected_status: "COMPLETED",

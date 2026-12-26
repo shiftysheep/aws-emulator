@@ -12,8 +12,10 @@
 //!   (`crate::service::published_character_classes`);
 //! * the clauses about DIFFERENT members are stated as the front door's own table of them is
 //!   walked, which is neither the input shape's member order nor the paths sorted, and the
-//!   clauses about ONE member state the BOUND the value broke before the expression that
-//!   bound measures it for (`crate::service::stated_clause_order`);
+//!   clauses about ONE member state that member's own order — for every member but the one
+//!   the front door states a bound first at, the EXPRESSION the value has to match before
+//!   each `@length` bound that measures it, the floor and the ceiling alike
+//!   (`crate::service::stated_clause_order`);
 //! * the value half of a clause is the value the request carried, quoted WHOLE however long
 //!   it was, and a value with no text rendering — a blob's bytes — is stated as no value at
 //!   all (`crate::service::stated_value_half`);
@@ -79,6 +81,13 @@ fn rows(key_id: &str) -> Vec<Row> {
     // characters outside the class the front door holds a store's id to, so it breaks that
     // maximum and the class at once.
     let long_non_ascii_id = "\u{f6}".repeat(65);
+    // A cluster id one character SHORT of what `CloudHsmClusterIdType` admits
+    // (`smithy_query(query="shape",shape="CloudHsmClusterIdType")`: `@length(19..24)`,
+    // `@pattern("^cluster-[2-7a-zA-Z]{11,16}$")`), and one character PAST it: each carries too
+    // few or too many characters behind `cluster-` for the expression as well, so each breaks
+    // one bound and the expression at once.
+    let short_cluster = "cluster-bcdefghjkm".to_string();
+    let long_cluster = "cluster-bcdefghjkmnpqrstu".to_string();
     vec![
         Row {
             // TWO members at once: the blob's bound and the enumerated member's value set.
@@ -248,6 +257,55 @@ fn rows(key_id: &str) -> Vec<Row> {
                     Some("cluster-0189"),
                     "cloudHsmClusterId",
                     "Member must have length greater than or equal to 19",
+                ),
+            ],
+        },
+        Row {
+            // The SAME member at the operation that creates a store, carrying every other
+            // member such a create needs — each inside its own shape's bounds, from the one
+            // CloudHSM-create fixture this crate's suites share — so the clauses the row
+            // earns are the cluster id's own: the expression leads here too, with the floor
+            // the value fell under behind it.
+            case: "a created store's cluster id outside its expression and below its minimum",
+            operation: "CreateCustomKeyStore",
+            request: super::create_custom_key_store::cloud_hsm_request(
+                "a store below the cluster id's floor",
+                &short_cluster,
+            ),
+            clauses: vec![
+                clause(
+                    Some(&short_cluster),
+                    "cloudHsmClusterId",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
+                ),
+                clause(
+                    Some(&short_cluster),
+                    "cloudHsmClusterId",
+                    "Member must have length greater than or equal to 19",
+                ),
+            ],
+        },
+        Row {
+            // ... and the CEILING of that same member falls behind the expression as well,
+            // which is what shows the order is the member's and not the bound's.
+            case: "a created store's cluster id outside its expression and past its maximum",
+            operation: "CreateCustomKeyStore",
+            request: super::create_custom_key_store::cloud_hsm_request(
+                "a store past the cluster id's ceiling",
+                &long_cluster,
+            ),
+            clauses: vec![
+                clause(
+                    Some(&long_cluster),
+                    "cloudHsmClusterId",
+                    "Member must satisfy regular expression pattern: \
+                     cluster-[2-7a-zA-Z]{11,16}",
+                ),
+                clause(
+                    Some(&long_cluster),
+                    "cloudHsmClusterId",
+                    "Member must have length less than or equal to 24",
                 ),
             ],
         },

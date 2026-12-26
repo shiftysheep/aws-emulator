@@ -58,8 +58,9 @@ const CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
 
 /// The descriptors of the OAuth2 configuration whose requiredness is decided by the GRANT the
 /// connection is authorized by: the authorization-code leg's own values, the scopes and the
-/// prompt the provider shows, and the client application a create presents — each due of a
-/// create that states the connector's grant and of no other.
+/// prompt the provider shows, the client application a create presents, and the tokens the
+/// provider's own token endpoint returns — each due of a create that states the connector's
+/// grant and of no other.
 const CONDITIONAL_ON_THE_GRANT: &[&str] = &[
     "AuthorizationCodeUrl",
     "AuthorizationCode",
@@ -70,6 +71,8 @@ const CONDITIONAL_ON_THE_GRANT: &[&str] = &[
     "UserManagedClientApplicationClientSecret",
     "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
     "AWSManagedClientApplicationReference",
+    "ACCESS_TOKEN",
+    "REFRESH_TOKEN",
 ];
 
 /// The grants a descriptor states it is required for, as the answer carries them.
@@ -160,21 +163,24 @@ async fn a_conditional_oauth2_credential_names_the_connectors_own_grant() {
                 row.connection_type
             );
         }
-        // A credential that IS a grant's own token is due of that grant whichever connector
-        // carries it, because the condition names the token rather than the connector.
-        for (key, token_grant) in [
-            ("REFRESH_TOKEN", "REFRESH_TOKEN"),
-            ("JWT_TOKEN", "JWT_BEARER"),
-        ] {
-            let descriptor = &oauth2[key];
-            assert_eq!(
-                grants_required_for(descriptor),
-                vec![token_grant.to_string()],
-                "case {case:?}: {key} is due of the {token_grant} grant, got {descriptor}"
-            );
-        }
-        // And the provider's token endpoint is addressed by every grant that obtains a token,
-        // so it names them all whatever the connector's own grant is.
+        // The refresh token comes back from the SAME exchange the access token does, so it is
+        // due of the creates that state the grant that exchange uses — this connector's own
+        // grant. A token the CALLER presents instead of running that exchange is due of the
+        // grant that presents it, whichever connector carries it.
+        assert_eq!(
+            grants_required_for(&oauth2["REFRESH_TOKEN"]),
+            vec![grant.to_string()],
+            "case {case:?}: REFRESH_TOKEN is due of a create that states {grant}, got {}",
+            oauth2["REFRESH_TOKEN"]
+        );
+        assert_eq!(
+            grants_required_for(&oauth2["JWT_TOKEN"]),
+            vec!["JWT_BEARER".to_string()],
+            "case {case:?}: JWT_TOKEN is due of the JWT_BEARER grant, got {}",
+            oauth2["JWT_TOKEN"]
+        );
+        // And the provider's token endpoint is addressed by every grant the type admits, which
+        // for a connector whose catalog records its own grant is that grant alone.
         let admitted_grants: Vec<String> = oauth2["OAuth2GrantType"]["AllowedValues"]
             .as_array()
             .map(|values| {
@@ -241,10 +247,11 @@ struct FormRow {
     rejects: &'static [&'static str],
 }
 
-/// The rows: two connectors whose own token-endpoint form the catalog publishes, one whose
-/// address is one of two the connector publishes, and two matched against the form every
-/// address of this document takes — one whose address the caller writes and one the service
-/// supplies.
+/// The rows: three connectors whose own token-endpoint form the catalog publishes — one per
+/// subscription, one per workspace and one per environment of the product — and one matched
+/// against the form every address of this document takes. Each of them is an endpoint the
+/// CREATE writes: an endpoint the catalog publishes the address of is the service's own to
+/// supply, so it carries no form for a caller to match.
 const FORM_ROWS: &[FormRow] = &[
     FormRow {
         case: "a provider with one token endpoint per subscription",
@@ -254,6 +261,16 @@ const FORM_ROWS: &[FormRow] = &[
         rejects: &[
             "https://api.domo.com/oauth/token",
             "https://example.com/identity/oauth/token",
+        ],
+    },
+    FormRow {
+        case: "a provider with one token endpoint per workspace",
+        connection_type: "DATABRICKS",
+        requires: "Entry must be the /oidc/v1/token endpoint of a Databricks workspace.",
+        admits: &["https://my-workspace.cloud.databricks.com/oidc/v1/token"],
+        rejects: &[
+            "https://123-ABC-456.mktorest.com/identity/oauth/token",
+            "https://my-workspace.cloud.databricks.com/oidc/v2/token",
         ],
     },
     FormRow {
@@ -271,19 +288,12 @@ const FORM_ROWS: &[FormRow] = &[
     },
     FormRow {
         case: "a connector with no form of its own, matched against the generic address form",
-        connection_type: "ADOBEANALYTICS",
+        connection_type: "WORKDAYLDQ",
         requires: "Entry must be in valid url format",
         admits: &[
-            "https://ims-na1.adobelogin.com/ims/token/v3",
+            "https://wd2-impl-services1.workday.com/ccx/oauth2/token",
             "https://example.com/token",
         ],
-        rejects: &["not-an-address"],
-    },
-    FormRow {
-        case: "a connector whose token endpoint the service itself supplies",
-        connection_type: "SALESFORCE",
-        requires: "Entry must be in valid url format",
-        admits: &["https://login.salesforce.com/services/oauth2/token"],
         rejects: &["not-an-address"],
     },
 ];
@@ -355,17 +365,17 @@ async fn a_connectors_own_token_endpoint_form_is_published_for_it() {
     // And two connectors whose own forms the catalog records are matched against different
     // patterns, so neither is answered with the other's.
     let marketo = describe(&router, "MARKETO").await;
-    let domo = describe(&router, "DOMO").await;
+    let workspace = describe(&router, "DATABRICKS").await;
     let form = |read: &Value| {
         read["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]["Validations"].clone()
     };
     assert_ne!(
         form(&marketo),
-        form(&domo),
+        form(&workspace),
         "two connectors the catalog records a token-endpoint form of its own for publish their \
          own form, got {} and {}",
         form(&marketo),
-        form(&domo)
+        form(&workspace)
     );
 }
 

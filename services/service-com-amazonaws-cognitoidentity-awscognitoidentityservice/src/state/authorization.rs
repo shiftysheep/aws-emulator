@@ -25,13 +25,16 @@
 //!    session credential, and from IAM's own `access_keys` map (the map `iam:GetUser`
 //!    resolves a caller through) for a long-term key, so the principal a refusal blames is
 //!    the one the caller reads back for the credentials it signed with;
-//! 2. **what it may do** — the identity-based policy documents the IAM store holds for
-//!    that principal: its inline policies and the default versions of the managed policies
-//!    attached to it, read out of the IAM service's OWN store so this service sees exactly
-//!    what IAM's handlers wrote;
+//! 2. **what it may do** — the identity-based policy documents in force on that principal,
+//!    read through IAM's OWN collection of them ([`iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State::principal_policies`]):
+//!    its inline policies, the default version of each managed policy attached to it — an
+//!    entry of AWS's published catalog included — and, for a user, the policies in force on
+//!    the groups it belongs to, so this service sees exactly what IAM's own gate sees;
 //! 3. **the decision** — [`::service_common::iam_authorization`], the shared evaluation of
 //!    those documents against `(action, resource)`, so this service and every other one
-//!    handed the same documents answer alike.
+//!    handed the same documents answer alike. In IAM's order: an explicit `Deny` in a
+//!    document that CAN be read refuses the request whatever else the principal carries, and
+//!    only then is a GRANT needed.
 //!
 //! Only the store LOOKUPS live here; the decision does not. That is the same split
 //! CloudWatch RUM's, AWS Transfer Family's and Data Exports' own gates make, and the
@@ -45,13 +48,16 @@
 //!   nor IAM holds a record for resolves to [`sts_store::ambient_identity`], the account's
 //!   own identity, which is not a principal the IAM store holds policies for — the same
 //!   position AWS account root credentials are in. Such a request is allowed.
-//! * **A principal holding an attachment this emulator cannot read.** An AWS-managed
-//!   policy is owned by AWS, not by the account, so the IAM store holds no document for it
-//!   ([`iam_store::AWS_MANAGED_POLICY_ACCOUNT`]). A principal with such a policy attached
-//!   is allowed: this service cannot see what that document grants, and refusing on
-//!   evidence it does not have would deny access AWS permits. An attachment naming a
-//!   CUSTOMER-managed policy the account does not hold grants nothing, because the account
-//!   is the authority on its own policies.
+//! * **A principal holding an attachment this emulator cannot read.** An attachment naming
+//!   an entry of AWS's published catalog this emulator does not carry resolves to no
+//!   document at all, which IAM's own collection reports as uncarried. A principal with such
+//!   an attachment is allowed where the documents that ARE held neither grant nor deny: this
+//!   service cannot see what that document grants, and refusing on evidence it does not have
+//!   would deny access AWS permits. An explicit `Deny` in a document that IS held still
+//!   refuses, because no grant overturns one — the same reading IAM's own gate takes of the
+//!   same attachment ([`iam_store::authorization::decision_with_unreadable_grant`]). An
+//!   attachment naming a CUSTOMER-managed policy the account does not hold grants nothing,
+//!   because the account is the authority on its own policies.
 //!
 //! An expired session credential speaks for nobody: it carries no document and no
 //! principal spelling, so every action it asks for is refused.
@@ -142,8 +148,13 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// Whether the identity-based decision cannot refuse this caller: the account's own
-    /// credential, or a principal carrying a grant this emulator cannot read.
+    /// Whether nothing the identity-based decision found can refuse this caller once no
+    /// readable document DENIES the action: the account's own credential, which holds no IAM
+    /// policies, or a principal carrying a grant this emulator cannot read.
+    ///
+    /// It lifts the DEFAULT deny of a request no readable statement allows, and nothing else:
+    /// an explicit `Deny` in a document that IS held is decided before this is asked (see the
+    /// module docs).
     fn identity_is_unbounded(&self) -> bool {
         self.account_credential || self.unreadable_attachment
     }
@@ -186,17 +197,28 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         .is_none()
         .then(|| empty_identity_pool_arn(&super::request_region(ctx.parts())));
     let resource = resource.or(fallback.as_deref()).unwrap_or_default();
-    if !caller.identity_is_unbounded() {
-        let request = iam::Request::new(&action, resource, &[]);
-        let said = iam::identity_decision(&caller.documents, &request);
-        if !iam::is_allowed(said, Decision::NotStated) {
-            return Some(not_authorized(
-                &caller.arn,
-                &action,
-                resource,
-                said == Decision::Denied,
-            ));
-        }
+    // The decision is taken FIRST, over the documents the IAM store holds for the principal, so
+    // an explicit `Deny` in a document that CAN be read refuses the request whatever else the
+    // principal carries — a grant this emulator cannot read only lifts the DEFAULT deny of a
+    // request no readable statement allows (see the module docs).
+    let request = iam::Request::new(&action, resource, &[]);
+    let said = iam::identity_decision(&caller.documents, &request);
+    // The decision IAM's own gate comes to for the same documents and the same unreadable
+    // grant, called rather than written again
+    // ([`iam_store::authorization::decision_with_unreadable_grant`]): a grant whose text this
+    // emulator does not hold lifts the DEFAULT deny of a call no readable statement allows, and
+    // an explicit `Deny` stays a deny, because no grant overturns one.
+    let decided = iam_store::authorization::decision_with_unreadable_grant(
+        said,
+        caller.identity_is_unbounded(),
+    );
+    if !iam::is_allowed(decided, Decision::NotStated) {
+        return Some(not_authorized(
+            &caller.arn,
+            &action,
+            resource,
+            said == Decision::Denied,
+        ));
     }
     // The grant is in force, and the credential presented may still be one this API is not
     // called with at all.
@@ -313,46 +335,30 @@ pub fn caller<Eng: Send + Sync + 'static>(
             caller.arn = user.arn.clone();
         }
     }
-    // The documents in force on the principal: its inline policies and the default
-    // versions of the managed policies attached to it, whichever kind of principal it is.
-    let (inline, attached) = if let Some(role_name) = assumed_role_name(&caller.arn) {
-        let role_key = iam_store::name_key(role_name);
-        (
-            inline_documents(&store.role_inline_policies, &role_key),
-            store.role_attached_policies.get(&role_key),
-        )
-    } else if let Some(user_name) = iam_user_name(&caller.arn) {
-        let user_key = iam_store::name_key(user_name);
-        (
-            inline_documents(&store.user_inline_policies, &user_key),
-            store.user_attached_policies.get(&user_key),
-        )
+    // The documents in force on the principal, read through IAM's OWN collection of them
+    // (`principal_policies`): its inline policies, the DEFAULT version of each managed policy
+    // attached to it — an entry of AWS's published catalog included, since such a policy's
+    // document is AWS's rather than this account's — and, for a user, the policies in force on
+    // the groups it belongs to. One reading, so what this service decides about a principal and
+    // what IAM's own gate decides about it cannot disagree.
+    let identity_arn = if let Some(role_name) = assumed_role_name(&caller.arn) {
+        store
+            .roles
+            .get(&iam_store::name_key(role_name))
+            .map(|role| role.arn.clone())
     } else {
-        (Vec::new(), None)
+        iam_user_name(&caller.arn).map(|_| caller.arn.clone())
     };
-    caller.documents.extend(inline);
-    for attachment in attached.into_iter().flatten() {
-        match store
-            .policy_by_arn(attachment)
-            .and_then(default_version_document)
-        {
-            Some(document) => caller.documents.push(document),
-            // Only an AWS-MANAGED policy is a grant this emulator cannot read (see the
-            // module docs).
-            None if is_aws_managed_policy(attachment) => caller.unreadable_attachment = true,
-            None => {}
-        }
+    if let Some(policies) = identity_arn
+        .as_deref()
+        .and_then(|arn| store.principal_policies(arn))
+    {
+        caller.documents = policies.documents;
+        // An attachment the collection resolved no document for is an entry of AWS's own
+        // catalog this emulator does not carry: a grant it cannot read (see the module docs).
+        caller.unreadable_attachment = !policies.uncarried.is_empty();
     }
     caller
-}
-
-/// Whether `arn` names an AWS-MANAGED policy: one whose account segment is IAM's own
-/// `aws`, so it belongs to AWS rather than to this account and the IAM store holds no
-/// document for it. Read through IAM's own ARN parser and constant, so this service and
-/// IAM agree on what an AWS-managed policy ARN is.
-fn is_aws_managed_policy(arn: &str) -> bool {
-    iam_store::parse_policy_arn(arn)
-        .is_some_and(|policy| policy.account == iam_store::AWS_MANAGED_POLICY_ACCOUNT)
 }
 
 /// The role name an STS assumed-role session ARN names.
@@ -392,42 +398,6 @@ fn arn_resource<'a>(arn: &'a str, service: &str) -> Option<&'a str> {
         return None;
     };
     (named == service).then_some(resource)
-}
-
-/// The inline policy documents one entity holds, from the IAM store's `<entity> -> <policy
-/// name> -> policy` map.
-fn inline_documents(
-    policies: &::std::collections::BTreeMap<
-        String,
-        ::std::collections::BTreeMap<String, iam_store::InlinePolicy>,
-    >,
-    entity_key: &str,
-) -> Vec<String> {
-    policies
-        .get(entity_key)
-        .map(|held| {
-            held.values()
-                .map(|policy| policy.policy_document.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The document of a managed policy's DEFAULT version — the one in force on every entity it
-/// is attached to. `None` when the store holds no document for it.
-fn default_version_document(managed: &iam_store::ManagedPolicy) -> Option<String> {
-    let default = managed.policy.default_version_id.as_deref();
-    managed
-        .versions
-        .values()
-        .find(|version| default.is_some() && version.version_id.as_deref() == default)
-        .or_else(|| {
-            managed
-                .versions
-                .values()
-                .find(|version| version.is_default_version)
-        })
-        .and_then(|version| version.document.clone())
 }
 
 #[cfg(test)]

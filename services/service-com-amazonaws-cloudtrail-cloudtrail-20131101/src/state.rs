@@ -499,16 +499,20 @@ impl TrailRecord {
         self.home_region == region || (include_shadow_trails && self.is_multi_region_trail)
     }
 
-    /// Whether a call made in `region` can ADDRESS this trail at all, in either form
-    /// of its identifier.
+    /// Whether a call made in `region` can READ this trail, in either form of its
+    /// identifier.
     ///
     /// A trail lives in the Region it was created in. Only a multi-Region trail — one
     /// "that applies to all Amazon Web Services Regions" — reaches beyond it, through
     /// the shadow copy it has in every other Region; a single-Region trail is no part
-    /// of another Region's CloudTrail, so from there an identifier naming it names
+    /// of another Region's CloudTrail, so from there an identifier naming it reports
     /// nothing, whether that identifier is a bare name or the trail's own ARN. It is
     /// [`Self::visible_from`] with shadow trails included, the same reading
     /// `DescribeTrails` lists a Region's trails by.
+    ///
+    /// An operation that CHANGES a trail resolves it the other way, across the account,
+    /// so a trail homed elsewhere is refused with its home Region rather than reported
+    /// absent ([`ComAmazonawsCloudtrailCloudtrail20131101State::home_region_elsewhere`]).
     pub fn addressable_from(&self, region: &str) -> bool {
         self.visible_from(region, true)
     }
@@ -2694,21 +2698,17 @@ impl AddressedTrail<'_> {
 
 /// What a mutating operation found for the identifier it was given.
 ///
-/// The three failing variants are what keeps `TrailNotFoundException` (the
-/// identifier addresses no trail this Region's CloudTrail holds) apart from
-/// `InvalidHomeRegionException` (the trail is addressable here, as a multi-Region
-/// trail's shadow copy, but is driven only from the Region it was created in).
+/// The two failing variants are what keeps `TrailNotFoundException` (the account
+/// holds no trail the identifier names) apart from `InvalidHomeRegionException` (the
+/// account holds it, in another Region, and a trail is driven only from the Region it
+/// was created in).
 pub enum TrailForMutation<'a> {
     /// The trail, homed in the caller's own Region.
     Found(&'a mut TrailRecord),
-    /// The identifier pinned a Region other than the caller's — the home-Region ARN
-    /// of a MULTI-Region trail, which is how a shadow trail is addressed. Carries the
-    /// Region it pinned, which the refusal states as the trail's home Region (see
-    /// [`invalid_home_region_message`]).
-    AddressedInAnotherRegion { addressed: String },
-    /// A MULTI-Region trail of this name is homed in another Region, so what the bare
-    /// name addresses here is its shadow copy. Carries that Region, which the refusal
-    /// states (see [`invalid_home_region_message`]).
+    /// The trail the identifier names is homed in another Region — pinned by a trail
+    /// ARN from there, or found under a bare name the caller's own Region holds no
+    /// trail for. Carries that Region, which the refusal states as the Region the call
+    /// has to be made again in (see [`invalid_home_region_message`]).
     HomedInAnotherRegion { home_region: String },
     /// No trail of this name that a call made here can address. Carries the name the
     /// identifier resolved to and the Region it addressed, which the not-found refusal
@@ -2783,10 +2783,11 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
         request_region: &str,
     ) -> Result<AddressedTrail<'_>, IdentifierRejection> {
         let key = self.addressed_key(identifier, request_region)?;
-        // A trail is part of one Region's CloudTrail — its home Region — plus, for a
+        // A trail is READ in one Region's CloudTrail — its home Region — plus, for a
         // multi-Region trail, every Region its shadow copy reaches
-        // ([`TrailRecord::addressable_from`]). A call made elsewhere addresses no
-        // trail at all, so a single-Region trail's own ARN names nothing from there.
+        // ([`TrailRecord::addressable_from`]). A read made elsewhere reports no
+        // trail at all, so a single-Region trail's own ARN names nothing from there;
+        // a WRITE resolves the account instead ([`Self::home_region_elsewhere`]).
         let record = self
             .trails
             .get(&key)
@@ -2803,21 +2804,32 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             .collect()
     }
 
-    /// Every Region holding a MULTI-Region trail of this name, in Region order — the
-    /// trails of that name whose shadow copy a call made in any other Region reaches
-    /// ([`TrailRecord::addressable_from`]).
+    /// The Region an operation that CHANGES the trail an identifier names has to be
+    /// called in, when that is NOT the Region the call was made in.
     ///
-    /// What a bare name addresses outside the Region it was sent from: a shadow trail,
-    /// which exists but cannot be driven from there (`InvalidHomeRegionException`),
-    /// where a single-Region trail of that name is not addressable from there at all
-    /// and so is refused as a trail that does not exist.
-    pub fn shadow_home_regions_of(&self, name: &str) -> Vec<String> {
-        self.trails
-            .range((name.to_string(), String::new())..)
-            .take_while(|((stored, _), _)| stored == name)
-            .filter(|(_, record)| record.is_multi_region_trail)
-            .map(|((_, region), _)| region.clone())
-            .collect()
+    /// A trail is created in one Region — its home Region — and "must be called from
+    /// the Region in which the trail was created; otherwise, an
+    /// InvalidHomeRegionException exception is thrown" (the model doc of the trail
+    /// writes). So a write resolves the trail the identifier names across the ACCOUNT,
+    /// whether or not the trail applies to more than its own Region, and a trail homed
+    /// elsewhere is refused with the Region to call again in
+    /// ([`invalid_home_region_message`]) rather than as a trail that does not exist.
+    ///
+    /// `None` is a trail homed right here, or no trail at all — which is the not-found
+    /// refusal. A trail ARN pins a Region, so it names the trail stored in THAT Region
+    /// and nothing when that Region holds none; a bare name is written without one, so
+    /// it names the trail of that name wherever the account homes it.
+    pub fn home_region_elsewhere(&self, key: &TrailKey, request_region: &str) -> Option<String> {
+        let (name, addressed) = key;
+        if addressed != request_region {
+            return self.trails.contains_key(key).then(|| addressed.clone());
+        }
+        if self.trails.contains_key(key) {
+            return None;
+        }
+        self.home_regions_of(name)
+            .into_iter()
+            .find(|region| region != request_region)
     }
 
     /// Resolve a caller-supplied identifier for an operation that CHANGES the
@@ -2827,38 +2839,20 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
         identifier: &str,
         request_region: &str,
     ) -> Result<TrailForMutation<'_>, IdentifierRejection> {
-        let (name, addressed) = self.addressed_key(identifier, request_region)?;
-        if addressed != request_region {
-            // An identifier that pins another Region addresses THAT Region's trail,
-            // which a call made here reaches only as the shadow copy of a multi-Region
-            // trail; a single-Region trail there is no part of this Region's
-            // CloudTrail, so the identifier names no trail at all
-            // ([`TrailRecord::addressable_from`]).
-            let shadow = self
-                .trails
-                .get(&(name.clone(), addressed.clone()))
-                .is_some_and(|record| record.is_multi_region_trail);
-            return Ok(if shadow {
-                TrailForMutation::AddressedInAnotherRegion { addressed }
-            } else {
-                TrailForMutation::Absent {
-                    name,
-                    addressed_region: addressed,
-                }
-            });
+        let key = self.addressed_key(identifier, request_region)?;
+        // Where the trail this identifier names is homed, read BEFORE the mutable
+        // borrow below so the lookup that follows is the only one. A trail the account
+        // homes in another Region is driven from there
+        // ([`Self::home_region_elsewhere`]).
+        if let Some(home_region) = self.home_region_elsewhere(&key, request_region) {
+            return Ok(TrailForMutation::HomedInAnotherRegion { home_region });
         }
-        // Read where the name lives BEFORE taking the mutable borrow, so the
-        // lookup below is the only one. Only a multi-Region trail of that name casts
-        // a shadow into this Region for a bare name to address.
-        let elsewhere = self.shadow_home_regions_of(&name);
+        let (name, addressed) = key;
         match self.trails.get_mut(&(name.clone(), addressed.clone())) {
             Some(record) => Ok(TrailForMutation::Found(record)),
-            None => Ok(match elsewhere.into_iter().next() {
-                Some(home_region) => TrailForMutation::HomedInAnotherRegion { home_region },
-                None => TrailForMutation::Absent {
-                    name,
-                    addressed_region: addressed,
-                },
+            None => Ok(TrailForMutation::Absent {
+                name,
+                addressed_region: addressed,
             }),
         }
     }

@@ -595,8 +595,9 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
 async fn a_record_the_schema_does_hold_is_written_whatever_form_its_declared_values_take() {
     // The control for the rules above, over the same class: every declared feature in the
     // member its `CollectionType` states is accepted and read back, in either group and in
-    // both spellings an event time takes. Nothing here must be refused, so these rows are
-    // what keeps the refusals above from being "refuse everything".
+    // the event-time spelling each group's declared `FeatureType` for that feature fixes.
+    // Nothing here must be refused, so these rows are what keeps the refusals above from
+    // being "refuse everything".
     //
     // (case, the group, the record, the identifier it is stored under)
     let rows: Vec<(&str, &str, Value, &str)> = vec![
@@ -642,13 +643,13 @@ async fn a_record_the_schema_does_hold_is_written_whatever_form_its_declared_val
             "A4",
         ),
         (
-            // …and the ISO-8601 spelling of the same instant is read by that same rule,
-            // never parsed into the feature's declared type.
-            "a Fractional event-time feature as an ISO-8601 string",
+            // …including a fractional number of seconds, which is a value of the
+            // `Fractional` type that feature is declared with.
+            "a Fractional event-time feature in fractional epoch seconds",
             OTHER_GROUP,
             json!([
                 feature(OTHER_IDENTIFIER_FEATURE, "A5"),
-                feature(OTHER_EVENT_TIME_FEATURE, EVENT_TIME),
+                feature(OTHER_EVENT_TIME_FEATURE, "2051222400.5"),
                 feature("weight", "70.5")
             ]),
             "A5",

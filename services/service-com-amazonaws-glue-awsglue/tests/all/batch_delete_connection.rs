@@ -579,6 +579,205 @@ async fn a_miss_entry_echoes_the_requested_name_and_names_no_catalog() {
     }
 }
 
+/// A batch in which EVERY entry names a connection the catalog does not hold is still a
+/// 200 whose `Errors` map reports each name on its own: the per-entry sentence is built
+/// from THAT entry's name, so a request carrying many misses carries as many distinct
+/// sentences, each the delete's fixed text plus its own name, and the body as a whole
+/// names no account.
+///
+/// The rows differ along how many names the all-absent request carries, over the member's
+/// published range: one name, a few, and the maximum of 25
+/// (`DeleteConnectionNameList`, length 0..25, from
+/// `smithy_query(query="shape",shape="DeleteConnectionNameList")`), with the empty list —
+/// the range's other bound, which reports nothing at all — served by the table above.
+#[tokio::test]
+async fn every_entry_of_an_all_absent_batch_is_worded_from_its_own_name() {
+    // (case, how many absent names the one request carries)
+    for (case, count) in [
+        ("one absent name", 1usize),
+        ("three absent names", 3),
+        ("25 absent names, the member's upper bound", MAX_NAMES),
+    ] {
+        let router = emulator();
+        // A connection the batch never names, so the catalog is not empty: a miss is a
+        // miss of THAT name and not of an empty catalog.
+        given_connection(&router, "bystander").await;
+        let requested: Vec<String> = (0..count).map(|at| format!("gone-{at:02}")).collect();
+
+        let (succeeded, errors) = batch_delete(&router, case, &requested).await;
+        assert!(
+            succeeded.is_empty(),
+            "case {case:?}: nothing was held, so Succeeded must be empty, got {succeeded:?}"
+        );
+        let mut expected_names = requested.clone();
+        expected_names.sort();
+        let reported: Vec<String> = errors.keys().cloned().collect();
+        assert_eq!(
+            reported, expected_names,
+            "case {case:?}: every requested name must be reported under Errors, got \
+             {reported:?}"
+        );
+        for (name, (code, message)) in &errors {
+            assert_eq!(
+                code, MISS_ERROR_CODE,
+                "case {case:?}: entry {name:?} must carry this batch's per-entry code, got \
+                 {code:?}"
+            );
+            assert_eq!(
+                message,
+                &expected_miss(name),
+                "case {case:?}: entry {name:?} must carry the connection-miss wording {:?}, \
+                 got {message:?}",
+                expected_miss(name)
+            );
+            assert!(
+                !message.contains(ACCOUNT_ID),
+                "case {case:?}: entry {name:?} must not name the account whose catalog was \
+                 searched, got {message:?}"
+            );
+        }
+        // Each sentence is built from its OWN entry's name, so no two entries of one
+        // response share a sentence.
+        let distinct: std::collections::BTreeSet<&String> =
+            errors.values().map(|(_, message)| message).collect();
+        assert_eq!(
+            distinct.len(),
+            errors.len(),
+            "case {case:?}: each entry must be worded from its own name, got {errors:?}"
+        );
+        assert!(
+            is_stored(&router, "bystander").await,
+            "case {case:?}: a batch of misses must delete nothing"
+        );
+    }
+}
+
+/// One batch composition an absent name can travel in: the connections the catalog holds
+/// beforehand, and the names the request carries (`name` among them).
+struct Composition {
+    case: &'static str,
+    held: Vec<String>,
+    requested: Vec<String>,
+}
+
+/// The compositions `name` is asked for in: alone, interleaved with names the catalog
+/// holds, and at either end of a request filled to the member's published maximum of 25.
+fn compositions(name: &str) -> Vec<Composition> {
+    let filler: Vec<String> = (0..MAX_NAMES - 1)
+        .map(|at| format!("filler-{at:02}"))
+        .collect();
+    let mut first_of_max = vec![name.to_string()];
+    first_of_max.extend(filler.iter().cloned());
+    let mut last_of_max = filler;
+    last_of_max.push(name.to_string());
+    vec![
+        Composition {
+            case: "the name alone",
+            held: Vec::new(),
+            requested: vec![name.to_string()],
+        },
+        Composition {
+            case: "interleaved between two names the catalog holds",
+            held: vec!["held-before".to_string(), "held-after".to_string()],
+            requested: vec![
+                "held-before".to_string(),
+                name.to_string(),
+                "held-after".to_string(),
+            ],
+        },
+        Composition {
+            case: "the first entry of a request filled to the maximum",
+            held: Vec::new(),
+            requested: first_of_max,
+        },
+        Composition {
+            case: "the last entry of a request filled to the maximum",
+            held: Vec::new(),
+            requested: last_of_max,
+        },
+    ]
+}
+
+/// The per-entry sentence is a function of THAT entry's own name alone: one absent name
+/// earns the identical `ErrorMessage` whether it travels alone, interleaved with names the
+/// catalog holds, or at either end of a request filled to the member's maximum — so the
+/// sentence depends on nothing of the batch around it and on nothing of the deployment
+/// serving it. The only account id or catalog id that can appear in such an entry is one the
+/// REQUEST itself put in the name.
+///
+/// The rows differ along the form of the absent name, over what the member admits
+/// (`DeleteConnectionNameList` length 0..25 over `NameString` length 1..255, from
+/// `smithy_query(query="shape",shape="DeleteConnectionNameList,NameString")`): a plain name,
+/// a name that EMBEDS this account's own id, and a name that is itself the
+/// single-connection read's account-qualified sentence — each crossed with the four batch
+/// compositions above.
+#[tokio::test]
+async fn a_miss_entry_is_worded_from_its_own_name_whatever_the_batch_carries() {
+    // (case, the name the catalog holds no connection under)
+    let absent_names: Vec<(&str, String)> = vec![
+        ("a plain absent name", "absent-plain".to_string()),
+        (
+            "a name that embeds this account's own id",
+            format!("conn-{ACCOUNT_ID}"),
+        ),
+        (
+            "a name that is the read's account-qualified sentence",
+            format!("Connection with name shadow in account {ACCOUNT_ID} is not found"),
+        ),
+    ];
+
+    for (name_case, name) in &absent_names {
+        let mut sentences: Vec<String> = Vec::new();
+        for composition in compositions(name) {
+            let case = format!("{name_case} / {}", composition.case);
+            let router = emulator();
+            for held in &composition.held {
+                given_connection(&router, held).await;
+            }
+
+            let (succeeded, errors) = batch_delete(&router, &case, &composition.requested).await;
+            let mut got_succeeded = succeeded.clone();
+            got_succeeded.sort();
+            let mut expected_succeeded = composition.held.clone();
+            expected_succeeded.sort();
+            assert_eq!(
+                got_succeeded, expected_succeeded,
+                "case {case:?}: only the names the catalog held can be deleted, got \
+                 {succeeded:?}"
+            );
+
+            let (code, message) = errors
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: the absent name must be reported under Errors, got {errors:?}"));
+            assert_eq!(
+                code, MISS_ERROR_CODE,
+                "case {case:?}: the entry must carry this batch's per-entry code, got {code:?}"
+            );
+            assert_eq!(
+                message,
+                expected_miss(name),
+                "case {case:?}: expected the connection-miss wording {:?}, got {message:?}",
+                expected_miss(name)
+            );
+            // The ONE variable part is the name the entry asked for, echoed exactly as sent:
+            // whatever an account id looks like in it came in with the request.
+            assert_eq!(
+                message.strip_prefix("Connection not found "),
+                Some(name.as_str()),
+                "case {case:?}: the fixed text must be followed by the requested name alone, \
+                 got {message:?}"
+            );
+            sentences.push(message);
+        }
+        assert!(
+            sentences.windows(2).all(|pair| pair[0] == pair[1]),
+            "case {name_case:?}: the per-entry sentence must not depend on what else the \
+             batch carries, got {sentences:?}"
+        );
+    }
+}
+
 /// A `CatalogId` naming ANOTHER account is refused as unauthorized, before any entry is
 /// looked up: nothing of this account's catalog is deleted and no per-entry miss is
 /// reported for a catalog the caller holds no grant on.

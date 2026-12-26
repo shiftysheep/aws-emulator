@@ -70,6 +70,32 @@ const ACCEPTED: &str = "A";
 /// `TA105`: the interchange note code for an interchange with no error.
 const NO_INTERCHANGE_ERROR: &str = "000";
 
+/// Whether the acknowledgment document `content` reports an ERROR in what it acknowledges.
+///
+/// The acknowledgment codes an X12 acknowledgment carries say whether the content was taken:
+/// `TA104` of a technical acknowledgment, and `AK501` / `AK901` of a functional one.
+/// [`ACCEPTED`] is the code that reports no error at all — every other code X12 defines there
+/// reports content accepted with errors, partially accepted or rejected — so a document whose
+/// every code is that one detected none.
+///
+/// Read off the DOCUMENT that was written, with the delimiters it was written with
+/// (`(element, component, segment)`), so an acknowledgment reporting a rejection cannot be
+/// announced as a clean one.
+pub(crate) fn error_code_detected(content: &str, delimiters: (char, char, char)) -> bool {
+    let (element, _component, segment) = delimiters;
+    content.split(segment).any(|written| {
+        let mut elements = written.trim().split(element);
+        let position = match elements.next().unwrap_or_default() {
+            "TA1" => 4,
+            "AK5" | "AK9" => 1,
+            _ => return false,
+        };
+        elements
+            .nth(position - 1)
+            .is_some_and(|code| code != ACCEPTED)
+    })
+}
+
 /// `ISA14`: an acknowledgment does not itself ask to be acknowledged.
 const NO_ACKNOWLEDGMENT_REQUESTED: &str = "0";
 

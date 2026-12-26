@@ -168,6 +168,11 @@ use super::types::*;
 // the request boundary states does.
 use ::aws_smithy_schema_server::constraints::path;
 
+// One constraint of the request this handler judges itself, as the request boundary reports
+// one: the handler collects them so a request breaking several is answered ONE report
+// (`crate::service::check_constraints`).
+use ::smithy_server_runtime::Violation;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -267,51 +272,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::service::RESERVED_TAG_KEYS_MESSAGE.to_string(),
                 ));
             }
-
-            // What a key may be WRITTEN with is still the request's shape: the boundary
-            // would have stated that clause itself had its engine been able to compile the
-            // whole expression, so the refusal is the one it would have worded
-            // (`crate::service::check_tag_key_characters`).
-            crate::service::check_tag_key_characters(tags.iter().enumerate().map(
-                |(index, tag)| {
-                    (
-                        path::join(&[
-                            path::member("Tags"),
-                            path::element(index + 1),
-                            path::member("Key"),
-                        ]),
-                        tag.key.as_str(),
-                    )
-                },
-            ))
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
         }
 
-        // Every member the model constrains to a NON-BLANK value is judged against that
-        // pattern here, for the same reason the tag keys are: the boundary's engine has no
-        // form for the look-ahead that states it, so a blank value would otherwise be
-        // stored as an HTTP endpoint's name (`crate::service::check_non_blank`).
-        crate::service::check_non_blank(crate::service::non_blank_http_endpoint_members(
-            HTTP_ENDPOINT_DESTINATION_MEMBER,
-            input
-                .http_endpoint_destination_configuration
-                .as_ref()
-                .map(|config| &config.endpoint_configuration),
-            input
-                .http_endpoint_destination_configuration
-                .as_ref()
-                .and_then(|config| config.request_configuration.as_ref()),
+        // What a tag key may be WRITTEN with is still the request's shape, and so are the
+        // members the model constrains to a NON-BLANK value and every destination
+        // `BucketARN`: the boundary would have stated each of those clauses itself had its
+        // engine been able to compile the expression that states it. So they are judged here
+        // — and, because one refusal states a clause per constraint the request broke, they
+        // are stated in the ONE report that boundary would have worded
+        // (`crate::service::check_constraints`) rather than the first of them hiding the
+        // rest: a blank endpoint name, a bucket named by a value of another shape and a tag
+        // key written with a character the class leaves out are three violations of one
+        // request, and a caller cannot correct a request whose report names only the first.
+        crate::service::check_constraints(&in_declared_member_order(
+            configuration_violations(&input),
+            tag_key_violations(&input),
         ))
         .map_err(crate::scaffolded::Scaffolded::validation)?;
-
-        // Every `BucketARN` the create names is judged against the modelled pattern the
-        // request boundary could not apply, at the member it was submitted at and in the
-        // words that boundary would have used (`crate::service::check_bucket_arns`): a
-        // destination's bucket is named by an Amazon S3 bucket ARN and by nothing else, so
-        // a value of another shape — or an ARN of another service — names no bucket this
-        // stream could ever deliver to.
-        crate::service::check_bucket_arns(bucket_arns(&input))
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // `DeliveryStreamType` defaults to `DirectPut`: "Provider applications access the
         // Firehose stream directly." It is read before the destination below, because the
@@ -957,6 +934,80 @@ fn bucket_arns<'a>(input: &'a CreateDeliveryStreamInput) -> Vec<(String, &'a str
     }
 
     found
+}
+
+/// Every constraint of the destination configuration this handler judges itself, in the
+/// order the destination's own shape declares the members they sit at: the members the model
+/// constrains to a non-blank value — an HTTP endpoint's name and the attribute names of its
+/// request configuration, which that shape declares ahead of its `S3Configuration` — and
+/// then every `BucketARN` the create names ([`bucket_arns`] walks the destinations in the
+/// input shape's own declaration order).
+fn configuration_violations(input: &CreateDeliveryStreamInput) -> Vec<Violation> {
+    crate::service::non_blank_violations(crate::service::non_blank_http_endpoint_members(
+        HTTP_ENDPOINT_DESTINATION_MEMBER,
+        input
+            .http_endpoint_destination_configuration
+            .as_ref()
+            .map(|config| &config.endpoint_configuration),
+        input
+            .http_endpoint_destination_configuration
+            .as_ref()
+            .and_then(|config| config.request_configuration.as_ref()),
+    ))
+    .into_iter()
+    .chain(crate::service::bucket_arn_violations(bucket_arns(input)))
+    .collect()
+}
+
+/// Every tag key of the create the modelled character class does not admit, each at the
+/// dotted path it was submitted at. The namespace the same expression's look-ahead excludes
+/// is this create's own tag policy and is answered before this
+/// (`crate::service::RESERVED_TAG_KEYS_MESSAGE`).
+fn tag_key_violations(input: &CreateDeliveryStreamInput) -> Vec<Violation> {
+    let tags = input.tags.as_deref().unwrap_or_default();
+    crate::service::tag_key_character_violations(tags.iter().enumerate().map(|(index, tag)| {
+        (
+            path::join(&[
+                path::member("Tags"),
+                path::element(index + 1),
+                path::member("Key"),
+            ]),
+            tag.key.as_str(),
+        )
+    }))
+}
+
+/// The destination configurations this operation's input declares BEHIND its tag set.
+///
+/// `smithy_query(query="operation", operation="CreateDeliveryStream")` lists the input's
+/// members in declaration order, and `Tags` sits in the middle of the destinations: the six
+/// destination configurations ahead of it (the Amazon S3 pair, Redshift, Elasticsearch,
+/// Amazon OpenSearch Service and Splunk, then the HTTP endpoint) are declared first, and
+/// these three behind it. Spelled as the model declares them, because [`at`] is what
+/// re-cases a path.
+const DESTINATIONS_DECLARED_AFTER_TAGS: [&str; 3] = [
+    "AmazonOpenSearchServerlessDestinationConfiguration",
+    "SnowflakeDestinationConfiguration",
+    "IcebergDestinationConfiguration",
+];
+
+/// The `configuration` and `tags` violations of one request in the order the input shape
+/// declares the members they sit at — the order the request boundary's own walk reports
+/// violations in, which is what a refusal keeps among the clauses of one constraint class
+/// (`crate::service::clause_order`).
+fn in_declared_member_order(configuration: Vec<Violation>, tags: Vec<Violation>) -> Vec<Violation> {
+    let (behind, ahead): (Vec<Violation>, Vec<Violation>) = configuration
+        .into_iter()
+        .partition(|violation| declared_after_tags(&violation.path));
+    ahead.into_iter().chain(tags).chain(behind).collect()
+}
+
+/// Whether `path` sits at a member this operation's input declares behind its tag set.
+fn declared_after_tags(path: &str) -> bool {
+    let member = path.split('.').next().unwrap_or_default();
+    DESTINATIONS_DECLARED_AFTER_TAGS
+        .iter()
+        .any(|declared| member == at(&[declared]))
 }
 
 /// The two members one Amazon S3 destination may be supplied at, as the model spells

@@ -256,20 +256,83 @@ async fn a_channel_is_tagged_in_every_lifecycle_status() {
     );
 }
 
+/// A create assigning more tags than a resource of this service may carry is refused, and leaves
+/// no channel behind — the per-resource ceiling every tagged resource of this service is held
+/// to, applied to the create that assigns a channel's tags; a create AT the ceiling is served and
+/// the channel reports every pair it carried.
+#[tokio::test]
+async fn a_create_past_the_per_resource_tag_ceiling_is_refused_and_creates_no_channel() {
+    let emulator = Emulator::new();
+    let source = on_demand_stream(&emulator, "dependents-ceiling-source").await;
+
+    // The ceiling every tagged resource of this service carries: "A set of up to 50 key-value
+    // pairs" (`CreateStreamInput$Tags`, `RegisterStreamConsumerInput$Tags`), which the `TagMap`
+    // `@length` of 1..200 the boundary walk enforces does not bound.
+    let ceiling = 50usize;
+    let tags_of = |count: usize| -> Value {
+        let mut map = serde_json::Map::new();
+        for index in 0..count {
+            map.insert(format!("fill-{index:03}"), json!(format!("v{index}")));
+        }
+        Value::Object(map)
+    };
+
+    // One past the ceiling, well past it, and at the `TagMap` maximum the walk still admits.
+    for count in [ceiling + 1, ceiling + 25, 200] {
+        let name = format!("dependents-ceiling-{count}");
+        let mut body = create_body(&name, &source);
+        body["Tags"] = tags_of(count);
+        let (status, response) = emulator.call("CreateChannel", &body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {count} tags: expected the modelled refusal, got {status} with body {response}"
+        );
+        assert!(
+            error_message(&response).ends_with(&format!(
+                "because a given resource cannot have more than {ceiling} tags associated with \
+                 it."
+            )),
+            "case {count} tags: expected the sentence this service states the ceiling in, got \
+             {response}"
+        );
+        let (status, described) = emulator
+            .call(
+                "DescribeChannel",
+                &json!({ "ChannelARN": channel_arn(REGION, &name) }),
+            )
+            .await;
+        assert_ne!(
+            status, 200,
+            "case {count} tags: a refused create must leave no channel behind, got {described}"
+        );
+    }
+
+    // The contrast at the ceiling itself: the create is served and every pair is read back.
+    let name = "dependents-ceiling-at";
+    let mut body = create_body(name, &source);
+    body["Tags"] = tags_of(ceiling);
+    emulator.ok(name, "CreateChannel", &body).await;
+    let arn = held_channel_arn(&emulator, REGION, name);
+    assert_eq!(
+        listed_tags(&emulator, name, &arn).await.len(),
+        ceiling,
+        "case {ceiling} tags: expected every pair the create assigned"
+    );
+}
+
 /// An ARN naming no resource is refused in the sentence for the KIND it names, so a
-/// `channel/` ARN is never reported as a missing stream.
+/// `channel/` ARN is never reported as a missing stream — while an ARN of another Region names
+/// no resource of this ENDPOINT, which is the other error class entirely
+/// ([`crate::resource_policy_region_targeting`] walks it).
 #[tokio::test]
 async fn an_arn_naming_no_resource_is_refused_for_the_kind_it_names() {
     let emulator = Emulator::new();
     // (case, the ARN the call addresses)
-    let rows: [(&str, String); 3] = [
+    let rows: [(&str, String); 2] = [
         (
             "a channel nothing created",
             channel_arn(REGION, "dependents-no-such-channel"),
-        ),
-        (
-            "a channel of another region",
-            channel_arn("eu-west-1", "dependents-elsewhere"),
         ),
         (
             "a stream nothing created",
@@ -298,6 +361,33 @@ async fn an_arn_naming_no_resource_is_refused_for_the_kind_it_names() {
                  got {response}"
             );
         }
+    }
+
+    // The contrast: an ARN of ANOTHER Region, which this endpoint cannot address a resource by
+    // at all.
+    let elsewhere = channel_arn("eu-west-1", "dependents-elsewhere");
+    for operation in ["TagResource", "UntagResource", "ListTagsForResource"] {
+        let mut body = json!({ "ResourceARN": elsewhere });
+        match operation {
+            "TagResource" => body["Tags"] = tag_map(&[("k", "v")]),
+            "UntagResource" => body["TagKeys"] = json!(["k"]),
+            _ => {}
+        }
+        let (status, response) = emulator.call(operation, &body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "InvalidArgumentException"),
+            "case a channel of another region/{operation}: expected the modelled refusal, got \
+             {status} with body {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!(
+                "The region specified in the ARN '{elsewhere}' does not match the endpoint region"
+            ),
+            "case a channel of another region/{operation}: expected the Region sentence, got \
+             {response}"
+        );
     }
 }
 

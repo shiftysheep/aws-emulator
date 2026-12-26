@@ -16,8 +16,8 @@
 //!    configuration", and "omitting it disables all of them, as with the other fields"),
 //!    while `arn` and `createdAt` stay with the singleton across every later put.
 //! 3. `tags` are added or updated rather than replaced, the way every other tagging path
-//!    of this service applies them, and a configuration carrying none reports no `tags`
-//!    member at all (`Tags` is `@length(min: 1, max: 50)`).
+//!    of this service applies them, and a configuration carrying none reports an EMPTY
+//!    `tags` map rather than dropping the member.
 //!
 //! Every table spans the class rather than the one request a recording carried: the rows
 //! differ in how many sources are configured, in which source values they name, in how
@@ -342,10 +342,11 @@ async fn read_reports_the_configuration_the_last_put_persisted() {
             "case {case:?}: the read reported {:?}, the put reported {:?}",
             read.body["discoveryConfiguration"], written.body["discoveryConfiguration"]
         );
-        assert!(
-            read.body["tags"].is_null(),
-            "case {case:?}: a configuration carrying no tags must report no tags member, \
-             got {:?}",
+        assert_eq!(
+            read.body["tags"],
+            serde_json::json!({}),
+            "case {case:?}: a configuration carrying no tags must report an empty tags \
+             map, got {:?}",
             read.body["tags"]
         );
 

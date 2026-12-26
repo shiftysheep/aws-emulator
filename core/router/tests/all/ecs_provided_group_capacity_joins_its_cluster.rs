@@ -7,5 +7,7 @@
 //! CloudFormation and costs this binary nothing:
 //! `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/
 //! provider_group_capacity_joins_its_cluster.rs`. The CloudFormation-declared estate over the
-//! same capacity is already covered by `ecs_capacity_provider_stack_is_usable_for_run_task.rs`
-//! and `ecs_cfn_asg_capacity_provider_runs_a_task.rs` beside this file.
+//! same capacity is covered by
+//! [`crate::ecs_capacity_provider_estate_on_a_started_emulator`], which drives it over the
+//! STARTED binary, and by the CloudFormation crate's own table over how such an estate is
+//! declared (`ecs_capacity_provider_stack_registers_its_container_instance.rs`).

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateGovernedTerms
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateGovernedTerms`'s real behaviour. Implement it here — this is
+//! Takes restricted ("governed") glossary terms back off an asset — this is
 //! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateGovernedTerms::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this call settles
+//!
+//! What the call changes is the governed terms held on the ASSET, by the rule
+//! [`crate::state::governed_terms_after_disassociation`] states — the mirror image of the
+//! association rule, so the two cannot disagree about one asset. Removing is a SET
+//! DIFFERENCE, so naming a term the asset does not carry takes nothing away and repeating the
+//! call leaves the asset exactly as the first one did; what is left is read back through
+//! `GetAsset` and through the asset's catalog record.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +152,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateGovernedTerms` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateGovernedTermsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateGovernedTerms"))
+        let _ = ctx;
+        use crate::state::{
+            designation_policy_denied_message, governed_terms_after_disassociation,
+            not_permitted_message, now_ms, transfer_in_progress_message, GovernedTermRefusal,
+            ResourceKind,
+        };
+
+        // `entityType` targets an enum SHAPE, whose member set the request walk does not
+        // check, so the members the model declares are checked here rather than taken: a
+        // type this service governs no entity of is bad input, and this operation models
+        // `ValidationException` for exactly that.
+        if !GOVERNED_ENTITY_TYPE_VALUES.contains(&input.entity_type.as_str()) {
+            return Err(DisassociateGovernedTermsErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "entityType must be one of {}",
+                        GOVERNED_ENTITY_TYPE_VALUES.join(", ")
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateGovernedTermsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, as it does for every domain-scoped call: a permission
+        // is held ON a domain, so a caller holds none on an identifier this store serves no
+        // domain for, and the request is denied before any resource is resolved rather than
+        // reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DisassociateGovernedTermsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            DisassociateGovernedTermsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        // `GovernedEntityType` has ASSET as its only member, so the entity is looked up in
+        // this domain's assets, by the same identifier `GetAsset` reads one by.
+        let asset = domain.assets.get(&input.entity_identifier).ok_or_else(|| {
+            DisassociateGovernedTermsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Asset.not_found_message(),
+                },
+            )
+        })?;
+        // "While a transfer is in progress, requests that change the asset or its listing
+        // fail with a ConflictException" (smithy_query query="doc"
+        // shape="UpdateAssetOwner"): taking a term off changes the asset, so it waits for
+        // the transfer the clock owes to land.
+        if asset.transfer_in_progress() {
+            return Err(DisassociateGovernedTermsErrorModeled::ConflictException(
+                ConflictException {
+                    message: transfer_in_progress_message(
+                        &asset.id,
+                        "disassociated from a restricted glossary term",
+                    ),
+                },
+            )
+            .into());
+        }
+        // Every term named is resolved against the domain BEFORE anything is written, by the
+        // rule `crate::state::governed_terms_after_disassociation` states, so a refused call
+        // leaves the asset carrying exactly what it carried.
+        let kept =
+            governed_terms_after_disassociation(domain, asset, &input.governed_glossary_terms)
+                .map_err(|refusal| match refusal {
+                    GovernedTermRefusal::TermNotFound => {
+                        DisassociateGovernedTermsErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: ResourceKind::GlossaryTerm.not_found_message(),
+                            },
+                        )
+                    }
+                    // The same denial the association of a term outside the restricted
+                    // vocabulary is due, so one rule answers both calls
+                    // (`crate::state::designation_policy_denied_message`).
+                    GovernedTermRefusal::NotPermitted => {
+                        DisassociateGovernedTermsErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: designation_policy_denied_message(Self::NAME),
+                            },
+                        )
+                    }
+                    GovernedTermRefusal::Invalid(message) => {
+                        DisassociateGovernedTermsErrorModeled::ValidationException(
+                            ValidationException { message },
+                        )
+                    }
+                })?;
+
+        // The asset was proved present above, but the lookup is answered rather than
+        // assumed: the terms are written onto the record that is actually stored, so a 200
+        // can never report a disassociation this call did not persist.
+        let Some(stored) = store
+            .live_domain_mut(&input.domain_identifier)
+            .and_then(|domain| domain.assets.get_mut(&input.entity_identifier))
+        else {
+            return Err(DisassociateGovernedTermsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the asset is no longer in the DataZone store".to_string(),
+                },
+            )
+            .into());
+        };
+        stored.governed_glossary_terms = kept;
+        // The operation's output has no members at all (smithy_query
+        // operation="DisassociateGovernedTerms"): what the call changed is read back through
+        // `GetAsset` and through the asset's catalog record.
+        Ok(DisassociateGovernedTermsOutput {})
     }
 }

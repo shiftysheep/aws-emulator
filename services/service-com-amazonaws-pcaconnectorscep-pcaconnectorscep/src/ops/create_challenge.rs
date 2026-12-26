@@ -7,8 +7,8 @@
 //!
 //! A connector in any other `ConnectorStatus` cannot authenticate a certificate request with
 //! a password, so it has none to hand out: the call is refused 400 `ValidationException` with
-//! the sentence this service words a not-active reference with
-//! ([`crate::state::resources_not_active_message`]). A connector of the other
+//! the payload this service answers a resource that is not in the state that lets it be used
+//! with ([`crate::state::resources_not_active`]). A connector of the other
 //! `ConnectorType` holds its challenge passwords in its mobile device management rather than
 //! here, so that call is refused the same way, with the sentence this service words a
 //! connector of the wrong type with ([`crate::state::challenge_connector_type_message`]):
@@ -289,14 +289,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A connector that is not yet serving cannot authenticate a certificate request
         // with a challenge password, so it cannot hand one out either. The refusal is the
-        // sentence this service words a not-active reference with
-        // (`crate::state::resources_not_active_message`), over the connector the request
-        // named.
+        // whole payload this service answers a resource that is not in the state that lets it
+        // be used with (`crate::state::resources_not_active`) — its sentence and its
+        // `Reason` — over the connector the request named.
         if !connector.is_active() {
-            return Err(CreateChallengeErrorModeled::ValidationException(ValidationException {
-                message: crate::state::resources_not_active_message(&connector_arn),
-                reason: Some(crate::state::REASON_INVALID_STATE.to_string()),
-            })
+            return Err(CreateChallengeErrorModeled::ValidationException(
+                crate::state::resources_not_active(&connector_arn),
+            )
             .into());
         }
 

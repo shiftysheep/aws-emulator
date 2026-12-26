@@ -168,12 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If the caller has no publisher association for the registry record, the request
         // fails with AccessDeniedException" — which is the answer for an association that is
         // not there at all and for one another account created alike, since the decision is
-        // the association owner's to make.
+        // the association owner's to make. The refusal is this service's one authorization
+        // sentence ([`crate::state::ACCESS_DENIED`]): fixed text that discloses neither the
+        // record it was asked about nor whether an association for it exists, so the 403 is no
+        // oracle for which records are associated.
         let Some(association) = state.associations.get_mut(&input.record_arn) else {
             return Err(
                 UpdatePublisherAssociationApprovalStatusErrorModeled::AccessDeniedException(
                     AccessDeniedException {
-                        message: Some(crate::state::no_association_message(&input.record_arn)),
+                        message: Some(crate::state::ACCESS_DENIED.to_string()),
                     },
                 )
                 .into(),

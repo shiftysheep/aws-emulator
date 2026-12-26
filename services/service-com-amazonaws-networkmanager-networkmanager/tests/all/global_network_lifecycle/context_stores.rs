@@ -1850,6 +1850,89 @@ async fn a_deleted_context_store_stays_readable_and_is_refused_for_its_state() {
     }
 }
 
+/// A context store in the terminal state is a RECORD and not an absence, so the listing of
+/// one global network reports EVERY record it holds with the state computed for that record:
+/// a store that was deleted and replaced is reported beside its replacement — each deleted
+/// one terminal, the live one `AVAILABLE` — and every one of them reads back under its own id
+/// in the state the listing gave it.
+///
+/// The rows span what the rule generalises over: HOW MANY deletes preceded the store the
+/// global network holds now. A global network holds a single LIVE store at a time, so each
+/// delete leaves one more terminal record behind and frees the slot for the next create —
+/// which is what makes the listing's content about the records held and not about the one
+/// store the quota counts.
+#[tokio::test]
+async fn the_listing_reports_every_deleted_store_beside_the_live_one_with_each_state() {
+    let emulator = Emulator::new();
+
+    for deletes in [1usize, 2, 3] {
+        let case = format!("{deletes} deleted store(s) before the live one");
+        let case = case.as_str();
+        let network = emulator.create_global_network(case).await;
+
+        // Every generation: a store created in the same global network, deleted, and left to
+        // settle into the terminal state — the wait is on what the read reports, never on a
+        // span.
+        let mut expected: Vec<(String, String)> = Vec::new();
+        for generation in 0..deletes {
+            let asked = json!({ "Description": format!("generation-{generation}") });
+            let (status, created) = create(&emulator, &network, asked).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the create of generation {generation} expected 200, got {status} with {created}"
+            );
+            let id = id_of(case, &created);
+            await_available(&emulator, case, &id).await;
+            let (status, removed) = delete(&emulator, &id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the delete of generation {generation} expected 200, got {status} with {removed}"
+            );
+            await_deleted(&emulator, case, &id).await;
+            expected.push((id, CONTEXT_STORE_STATE_DELETED.to_string()));
+        }
+
+        // The store the global network holds NOW: the deletes freed the slot, so this create
+        // is served and mints a store of its own.
+        let (status, created) = create(&emulator, &network, json!({ "Description": "live" })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create after the deletes expected 200, got {status} with {created}"
+        );
+        let live = id_of(case, &created);
+        assert!(
+            !expected.iter().any(|(id, _)| id == &live),
+            "case {case:?}: the create after the deletes must mint a store of its own, got {created}"
+        );
+        await_available(&emulator, case, &live).await;
+        expected.push((live, STATE_AVAILABLE.to_string()));
+        // The listing walks the stores in their id order, which is the order a reader can
+        // rely on whatever order the records were minted in.
+        expected.sort();
+
+        let (status, listed) = list_stores(&emulator, &format!("globalNetworkId={network}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListContextStores expected 200, got {status} with {listed}"
+        );
+        assert_eq!(
+            states_of_stores(&listed),
+            expected,
+            "case {case:?}: the listing must report every record with its own state, got {listed}"
+        );
+
+        // Each record the listing reported answers the read addressed at it in that same
+        // state, so no reader of this service disagrees about what the global network holds.
+        for (id, state) in &expected {
+            let read = state_now(&emulator, case, id).await;
+            assert_eq!(
+                &read, state,
+                "case {case:?}: GetContextStore on {id} expected {state}, got {read:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn one_client_token_holds_a_single_context_store_and_the_quota_bounds_the_rest() {
     let emulator = Emulator::new();
@@ -2065,6 +2148,29 @@ fn ids_of_stores(body: &Value) -> Vec<String> {
                         .as_str()
                         .unwrap_or_default()
                         .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `ContextStoreId` and `State` of every store a `ListContextStores` response reports, in
+/// the order it reports them: what a client reconciling its inventory per global network reads
+/// out of the listing.
+fn states_of_stores(body: &Value) -> Vec<(String, String)> {
+    body["ContextStores"]
+        .as_array()
+        .map(|stores| {
+            stores
+                .iter()
+                .map(|store| {
+                    (
+                        store["ContextStoreId"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        store["State"].as_str().unwrap_or_default().to_string(),
+                    )
                 })
                 .collect()
         })

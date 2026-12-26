@@ -354,24 +354,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse an end of the path whose value names no resource a path can be analyzed between:
-/// HTTP 400 `InvalidParameterValue`, worded as the service words it — the value, the member
-/// that carried it, and the catalog of types that member accepts.
+/// HTTP 400 `InvalidParameterValue`, worded as the service words it — the RESOURCE TYPE the
+/// value named, the end of the path that named it, and the catalog of types that end accepts.
 ///
-/// The member's name is taken from the request, since either end can be the one that names an
-/// unsupported kind, and the catalog is
-/// [`crate::state::NETWORK_INSIGHTS_ENDPOINT_TYPES`] itself — the one this crate both screens
-/// an end against and derives that end's ARN from — so the sentence cannot list a type this
-/// operation would refuse. The echo of the value is bounded by the one reader every refusal of
-/// this crate quotes a caller-chosen id through.
+/// Recorded behaviour: the sentence is fixed text whose variable parts are the offending
+/// resource type and which END of the path carried it (`source` or `destination`, the member's
+/// own name read as the end of the path it names) — never the value itself, which the service
+/// names only by the type it resolves to. A value that names no resource type at all has no type
+/// to state, so that value is the subject instead.
+///
+/// The type is read the way the rest of this crate reads one: the resource part of an ARN
+/// ([`crate::state::arn_resource_type`]), else the kind the id's own prefix names
+/// ([`crate::service::addressed_resources::resource_type_of`]) — so a load balancer's ARN is
+/// named a `loadbalancer` and a VPC id a `vpc`, as each is spelled in its own ARN. The catalog is
+/// [`crate::state::NETWORK_INSIGHTS_ENDPOINT_TYPES`] itself — the one this crate both screens an
+/// end against and derives that end's ARN from — so the sentence cannot list a type this
+/// operation would refuse. The echo of a value that names no type is bounded by the one reader
+/// every refusal of this crate quotes a caller-chosen id through.
 fn unsupported_endpoint_type(member: &str, value: &str) -> CreateNetworkInsightsPathError {
     let supported: Vec<&str> = crate::state::NETWORK_INSIGHTS_ENDPOINT_TYPES
         .iter()
         .map(|(resource_type, _)| *resource_type)
         .collect();
+    let end = member.to_ascii_lowercase();
+    let named = crate::state::named_resource_type(value)
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::state::echoed_resource_id(value));
     crate::state::invalid_parameter_value(format!(
-        "{value} is not a supported {member} type. Supported {member} types include: \
-         [{supported}]",
-        value = crate::state::echoed_resource_id(value),
+        "{named} is not a valid resource type for a path {end}. Retry the request using one of \
+         the following {end} types: [{supported}]",
         supported = supported.join(", "),
     ))
 }

@@ -68,6 +68,30 @@ pub fn router_with_kms() -> Harness {
     }
 }
 
+/// [`router`], with the OTHER API version of this service — ConnectCampaigns
+/// (2021-01-30) — mounted beside this one (2024-04-23) on the SAME engine, as
+/// `core/router/src/lib.rs` assembles them.
+///
+/// The two versions share everything a router used to resolve a service by: the
+/// `aws.auth#sigv4` name `connect-campaigns`, the `arnNamespace` and the endpoint host
+/// family. Which of them answers a request is therefore decided by the route the
+/// request addresses, and that is a question only a router holding BOTH can answer — so
+/// a case about it mounts the other version here rather than reaching for the assembled
+/// emulator.
+pub fn router_with_the_other_api_version() -> Harness {
+    let harness = router();
+    let mut router = harness.router;
+    router.register_service(
+        service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::EmulatedService::new(
+            Arc::clone(&harness.engine),
+        ),
+    );
+    Harness {
+        router,
+        engine: harness.engine,
+    }
+}
+
 /// The router under test together with the engine it was built over.
 ///
 /// It DEREFS to the router, so a case drives its requests through it exactly as it
@@ -221,6 +245,18 @@ pub fn error_code(response: &Value) -> &str {
         .get("__type")
         .and_then(Value::as_str)
         .unwrap_or("<no __type>")
+}
+
+/// The SHAPE a failure names: [`error_code`] without the Smithy namespace restJson1
+/// qualifies `__type` with.
+///
+/// Here beside [`error_code`] so a suite that has to tell two declared errors apart
+/// compares against ONE name rather than a suffix two shape names could share —
+/// `ConflictException` and `InvalidCampaignStateException`, both of which this
+/// service's campaign operations declare at HTTP 409, are exactly that case.
+pub fn error_shape(response: &Value) -> &str {
+    let code = error_code(response);
+    code.split('#').next_back().unwrap_or(code)
 }
 
 /// The error message a failure response carries (restJson1 puts it in `message`).

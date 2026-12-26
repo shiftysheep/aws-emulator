@@ -55,9 +55,13 @@
 //! a value each builds, and a definition — bounded only at the modelled 1 MiB —
 //! chooses both. [`Budget`] is what bounds that product, as the members are built
 //! rather than after: one allowance of what a state's document may carry, spent by
-//! every member the template renders, and one count of the expressions it may
-//! evaluate — the two the other query language's payload template is bounded by
-//! ([`super::asl::MAX_PAYLOAD_BYTES`], [`super::asl::MAX_TEMPLATE_PATHS`]).
+//! every member the template renders ([`super::asl::MAX_PAYLOAD_BYTES`], the figure the
+//! other query language's payload template is bounded by too), and one count of the
+//! expressions it may EVALUATE ([`MAX_TEMPLATE_EXPRESSIONS`]) — which is a ceiling on
+//! running a caller's own code inside the engine, an arena allocation each, rather than
+//! on what the template is allowed to declare: the other language's template evaluates
+//! its own members without one, because evaluating a path or an intrinsic allocates no
+//! engine of any kind.
 //!
 //! One allowance covers one TEMPLATE or FIELD: the state's `Assign` and the `Output`
 //! those assignments feed share one, and each of the other members a state can carry
@@ -207,10 +211,20 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             bytes: super::asl::MAX_PAYLOAD_BYTES,
-            expressions: super::asl::MAX_TEMPLATE_PATHS,
+            expressions: MAX_TEMPLATE_EXPRESSIONS,
         }
     }
 }
+
+/// The most expressions ONE template or field may have EVALUATED.
+///
+/// Emulator bound, NOT an AWS quota, and a bound on the ENGINE rather than on the
+/// template: every expression is a caller's own code run inside the interpreter, with an
+/// arena of its own, so the count multiplies what one visit to a state allocates there.
+/// The other query language's payload template carries no such count — a path or an
+/// intrinsic is evaluated in this process, bounded by the bytes it builds and by the
+/// run's own work allowance — so this figure is stated here rather than shared with it.
+pub const MAX_TEMPLATE_EXPRESSIONS: usize = 64;
 
 impl Budget {
     /// The allowance one template or field gets.
@@ -232,7 +246,7 @@ impl Budget {
     pub fn for_variables() -> Self {
         Self {
             bytes: super::asl::MAX_EXECUTION_VARIABLE_BYTES,
-            expressions: super::asl::MAX_TEMPLATE_PATHS,
+            expressions: MAX_TEMPLATE_EXPRESSIONS,
         }
     }
 
@@ -258,8 +272,8 @@ impl Budget {
     fn charge(&mut self) -> Result<usize, Refusal> {
         let Some(left) = self.expressions.checked_sub(1) else {
             return Err(Refusal::NotEvaluated(format!(
-                "this template carries more than the {} expressions this service evaluates",
-                super::asl::MAX_TEMPLATE_PATHS
+                "this template carries more than the {MAX_TEMPLATE_EXPRESSIONS} expressions this \
+                 service evaluates"
             )));
         };
         self.expressions = left;

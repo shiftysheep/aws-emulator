@@ -24,6 +24,12 @@
 //! * and NOTHING is stored either way: `DescribeConfigurationSet` reports the set's event
 //!   destinations exactly as they were.
 //!
+//! What the role may DO once taken on — the records the publish puts on the stream — is the
+//! other half of reaching that stream, and is held to the same reading in
+//! `ses_firehose_event_destination_role_access.rs`; every role here that is expected to carry
+//! the destination therefore holds the put as well, so each row below is decided by the half
+//! of the rule it is about.
+//!
 //! Every other answer establishes nothing and so refuses nothing — in particular a role this
 //! emulator's IAM holds no record for at all, because an event-publishing role is routinely
 //! provisioned out of band.
@@ -43,160 +49,39 @@
 //! Every role and every stream here is made through its OWN service's operations over the
 //! in-process callback, so what the pre-flight reads is what those services really hold.
 
-use std::sync::Arc;
-
-use service_com_amazonaws_ses_simpleemailservice::EmulatedService;
-use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    account, call, create_event_destination, described_event_destinations, element,
-    error_envelope, field, update_event_destination, Destination, REGION,
+    account, allow_assume, allow_on, create_delivery_stream, create_event_destination, create_role,
+    described_event_destinations, element, emulator_with_firehose, error_envelope,
+    given_configuration_set, put_role_policy, stream_arn, stream_not_found_message, trust,
+    unassumable_role_message, update_event_destination, Destination,
+    INVALID_FIREHOSE_DESTINATION, SES_SERVICE_PRINCIPAL,
 };
 
 /// The event types every destination below matches.
 const EVENT_TYPES: &[&str] = &["send"];
 
-/// The Query API code of `InvalidFirehoseDestinationException`, which is the error both halves
-/// of the rule are reported with.
-const INVALID_FIREHOSE_DESTINATION: &str = "InvalidFirehoseDestination";
+/// The grant a role holds over the stream a destination names, so each row here is decided by
+/// the trust document or by the stream rather than by the role's permissions — the half
+/// `ses_firehose_event_destination_role_access.rs` is about.
+const PUT_RECORD_ACTIONS: &[&str] = &["firehose:PutRecord", "firehose:PutRecordBatch"];
 
-/// The service principal Amazon SES publishes a configuration set's events as, which is the
-/// principal a role's trust policy has to admit for this service to act as that role.
-const SES_SERVICE_PRINCIPAL: &str = "ses.amazonaws.com";
-
-/// A router holding this service beside the services that own what a Firehose event
-/// destination names — IAM for the role it publishes under, Amazon Data Firehose for the
-/// delivery stream, and Amazon S3 for the bucket that stream delivers to — over ONE shared
-/// engine.
-fn emulator_with_firehose() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // Verifying signatures is the emulator's concern, not this service's; the awsQuery calls
-    // this suite makes sign nothing, so the check is off and the scope header is read for
-    // routing only.
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    router.register_service(
-        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_firehose_firehose_20150804::EmulatedService::new(Arc::clone(&engine)),
-    );
-    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router
-}
-
-/// The in-process callback into `router`, which every peer-service client below is built over.
-fn callback(router: &MultiServiceRouter) -> EmbeddedEmulator {
-    EmbeddedEmulator::from_router(router.clone())
-}
-
-/// A trust policy carrying `statements`, as the document IAM stores for a role.
-fn trust(statements: &str) -> String {
-    format!("{{\"Version\":\"2012-10-17\",\"Statement\":[{statements}]}}")
-}
-
-/// One statement granting `service` the assume of the role.
-fn allow_assume(service: &str) -> String {
-    format!(
-        "{{\"Effect\":\"Allow\",\"Principal\":{{\"Service\":\"{service}\"}},\
-         \"Action\":\"sts:AssumeRole\"}}"
-    )
-}
-
-/// Create the role `name` with `document` as its trust policy, through IAM's own `CreateRole`,
-/// and answer the ARN IAM minted for it.
-async fn create_role(router: &MultiServiceRouter, case: &str, name: &str, document: &str) -> String {
-    let created = ::service_common::iam_client::iam_client_through(&callback(router), REGION)
-        .create_role()
-        .role_name(name)
-        .assume_role_policy_document(document)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: creating the role {name}: {error:?}"));
-    let arn = created
-        .role()
-        .map(|role| role.arn().to_string())
-        .unwrap_or_default();
-    assert!(
-        arn.ends_with(&format!(":role/{name}")),
-        "case {case:?}: CreateRole must answer the ARN it minted, got {arn:?}"
-    );
-    arn
-}
-
-/// The ARN of the Amazon Data Firehose delivery stream `name` of this account in [`REGION`],
-/// which is the published form of a delivery stream ARN
-/// (`arn:<partition>:firehose:<region>:<account>:deliverystream/<name>`).
-fn stream_arn(name: &str) -> String {
-    format!("arn:aws:firehose:{REGION}:{}:deliverystream/{name}", account())
-}
-
-/// Create the delivery stream `name` through Amazon Data Firehose's own
-/// `CreateDeliveryStream`, delivering to a bucket this suite creates through Amazon S3 under
-/// the role `delivery_role`, and answer the ARN Firehose minted for it.
-async fn create_stream(
+/// Let the role `role_name` put records on `stream` through IAM's own `PutRolePolicy`.
+async fn given_stream_access(
     router: &MultiServiceRouter,
     case: &str,
-    name: &str,
-    delivery_role: &str,
-) -> String {
-    let bucket = format!("{name}-objects");
-    ::service_common::s3_client::s3_client(&callback(router), REGION)
-        .create_bucket()
-        .bucket(&bucket)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: creating the bucket {bucket}: {error:?}"));
-    let destination = ::aws_sdk_firehose::types::ExtendedS3DestinationConfiguration::builder()
-        .role_arn(delivery_role)
-        .bucket_arn(format!("arn:aws:s3:::{bucket}"))
-        .build()
-        .unwrap_or_else(|error| panic!("case {case:?}: the S3 destination builds: {error:?}"));
-    let created = ::service_common::firehose_client::firehose_client(&callback(router), REGION)
-        .create_delivery_stream()
-        .delivery_stream_name(name)
-        .delivery_stream_type(::aws_sdk_firehose::types::DeliveryStreamType::DirectPut)
-        .extended_s3_destination_configuration(destination)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: creating the stream {name}: {error:?}"));
-    let arn = created.delivery_stream_arn().unwrap_or_default().to_string();
-    assert_eq!(
-        arn,
-        stream_arn(name),
-        "case {case:?}: Amazon Data Firehose must mint the published form of the stream's ARN"
-    );
-    arn
-}
-
-/// `CreateConfigurationSet`.
-async fn given_configuration_set(router: &MultiServiceRouter, case: &str, name: &str) {
-    let (status, body) = call(
+    role_name: &str,
+    stream: &str,
+) {
+    put_role_policy(
         router,
-        "CreateConfigurationSet",
-        &[field("ConfigurationSet.Name", name)],
+        case,
+        role_name,
+        "publish-to-the-stream",
+        &allow_on(PUT_RECORD_ACTIONS, &[stream]),
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the configuration set {name}: expected 200, got {status} with {body}"
-    );
-}
-
-/// The refusal Amazon SES words for a role it could not assume.
-fn unassumable_role_message(role_arn: &str) -> String {
-    format!("Could not assume IAM role <{role_arn}>.")
-}
-
-/// The refusal Amazon SES words for a delivery stream Amazon Data Firehose holds nothing
-/// under.
-fn stream_not_found_message(arn: &str) -> String {
-    format!("Kinesis Firehose Stream <{arn}> not found.")
 }
 
 /// What this account's IAM holds for the role a row's destination names.
@@ -361,18 +246,17 @@ async fn given_target(router: &MultiServiceRouter, row: &Row) -> (String, String
     .await;
     let publishing_role = match row.role.document() {
         Some(document) => {
-            create_role(
-                router,
-                row.case,
-                &format!("{}-publishing", row.slug),
-                &document,
-            )
-            .await
+            let name = format!("{}-publishing", row.slug);
+            let arn = create_role(router, row.case, &name, &document).await;
+            // Every HELD role here may put records on the stream its destination names, so
+            // what decides the row is its trust document and the stream, not its permissions.
+            given_stream_access(router, row.case, &name, &stream_arn(row.stream)).await;
+            arn
         }
         None => format!("arn:aws:iam::{}:role/{}-never-created", account(), row.slug),
     };
     let stream = if row.stream_held {
-        create_stream(router, row.case, row.stream, &delivery_role).await
+        create_delivery_stream(router, row.case, row.stream, &delivery_role).await
     } else {
         stream_arn(row.stream)
     };
@@ -481,7 +365,7 @@ async fn an_updated_firehose_destination_is_held_to_the_same_reading() {
         &trust(&allow_assume("firehose.amazonaws.com")),
     )
     .await;
-    let live = create_stream(
+    let live = create_delivery_stream(
         &router,
         "the update fixtures",
         "ses-events-update-live",
@@ -489,6 +373,7 @@ async fn an_updated_firehose_destination_is_held_to_the_same_reading() {
     )
     .await;
     let ghost = stream_arn("ses-events-update-ghost");
+    given_stream_access(&router, "the update fixtures", "update-trusting", &live).await;
 
     let (status, body) = create_event_destination(
         &router,
@@ -587,6 +472,7 @@ async fn the_same_write_is_served_once_amazon_data_firehose_holds_the_stream() {
     )
     .await;
     let arn = stream_arn("ses-events-restored");
+    given_stream_access(&router, case, "restore-publishing", &arn).await;
 
     let (status, body) = create_event_destination(
         &router,
@@ -607,7 +493,7 @@ async fn the_same_write_is_served_once_amazon_data_firehose_holds_the_stream() {
         "case {case:?}: expected the first call to be refused, got {status} with {body}"
     );
 
-    let minted = create_stream(&router, case, "ses-events-restored", &delivery_role).await;
+    let minted = create_delivery_stream(&router, case, "ses-events-restored", &delivery_role).await;
     assert_eq!(
         minted, arn,
         "case {case:?}: Amazon Data Firehose must mint the ARN the refused call named"

@@ -330,6 +330,7 @@ mod partition_column_statistics;
 mod partition_predicate;
 mod policy_documents;
 mod registered_connection_types;
+mod resource_links;
 mod runtime_sdk;
 mod schema_compatibility;
 mod schema_compatibility_json;
@@ -351,6 +352,9 @@ mod table_rows;
 mod tagged_resources;
 mod triggers;
 mod usage_profile_limits;
+/// The elastic network interfaces a job run or an interactive session holds in the subnet its
+/// connections name, placed in and released from Amazon EC2's own inventory.
+mod vpc_interfaces;
 mod workflow_runs;
 mod workflows;
 
@@ -418,6 +422,7 @@ pub use partition_column_statistics::*;
 pub use partition_predicate::*;
 pub use policy_documents::*;
 pub use registered_connection_types::*;
+pub use resource_links::*;
 pub use runtime_sdk::*;
 pub use schema_compatibility::*;
 pub use schema_compatibility_json::*;
@@ -439,6 +444,7 @@ pub use table_rows::*;
 pub use tagged_resources::*;
 pub use triggers::*;
 pub use usage_profile_limits::*;
+pub use vpc_interfaces::*;
 pub use workflow_runs::*;
 pub use workflows::*;
 
@@ -532,6 +538,7 @@ use crate::ops::types::{
     UpdateMLTransformInput,
     UpdateUsageProfileInput,
     UpdateWorkflowInput,
+    UpgradeAnalysisMetadata,
     UsageProfileDefinition,
     Workflow, WorkflowGraph,
     WorkflowRun,
@@ -1751,6 +1758,17 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// interpreter of their own; the handles of the ones that have ended are dropped whenever
     /// another is recorded ([`Self::record_handed_off_execution`]).
     pub handed_off_executions: Vec<::tokio::task::JoinHandle<()>>,
+    /// The elastic network interfaces this service holds in a connection's subnet for a job run
+    /// or an interactive session that is still in flight ([`vpc_interfaces`]), keyed by the
+    /// holder they place.
+    ///
+    /// The interfaces live in the account's own EC2 inventory and this keeps only their ids, so
+    /// a read of the account's network goes to EC2 rather than to a second copy here. Bounded
+    /// ([`MAX_INTERFACE_HOLDERS`] holders, [`MAX_CONNECTION_INTERFACES`] interfaces each), and a
+    /// holder is dropped from it the moment its run or session has ENDED, which is when the
+    /// interfaces it held go back
+    /// ([`ComAmazonawsGlueAwsglueState::release_ended_network_interfaces`]).
+    pub held_network_interfaces: BTreeMap<InterfaceHolder, Vec<HeldInterface>>,
 }
 
 impl ComAmazonawsGlueAwsglueState {

@@ -169,6 +169,25 @@ fn draft_summary(
     }
 }
 
+/// How a policy's working draft is summarised in the UNFILTERED listing: [`draft_summary`],
+/// dated by the LATEST VERSION cut from that draft where the policy has cut one.
+///
+/// RECORDED behaviour: the listing of every policy reports each one as of its newest REVISION —
+/// the instant the latest version was cut — while a read of the draft and the listing SCOPED to
+/// one policy's ARN report the draft's own last write, which cutting a version is not (the
+/// version freezes a copy and leaves the draft as it was). A client that lists to find a policy
+/// therefore learns when that policy last produced a version, and one that reads it learns when
+/// its draft was last written; the two instants are the same for a policy that has cut none.
+fn latest_revision_dated_summary(
+    policy: &crate::state::AutomatedReasoningPolicyRecord,
+) -> AutomatedReasoningPolicySummary {
+    let mut summary = draft_summary(policy);
+    if let Some(latest) = policy.versions.values().next_back() {
+        summary.updated_at = crate::state::date_time(latest.created_at);
+    }
+    summary
+}
+
 /// How one NUMBERED version is summarised: the snapshot it froze, under its own versioned
 /// ARN, with the policy's `policyId` — a version is a revision of that one policy. Nothing
 /// rewrites a version, so the instant it was cut is also its last update.
@@ -271,7 +290,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             // No filter: the working draft of every policy of this region, and no numbered
-            // version of any of them.
+            // version of any of them — each dated by the latest version cut from it
+            // ([`latest_revision_dated_summary`]).
             None => store
                 .automated_reasoning_policies
                 .values()
@@ -279,7 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|policy| {
                     (
                         crate::state::listing_cursor(policy.created_at, &policy.arn),
-                        draft_summary(policy),
+                        latest_revision_dated_summary(policy),
                     )
                 })
                 .collect(),

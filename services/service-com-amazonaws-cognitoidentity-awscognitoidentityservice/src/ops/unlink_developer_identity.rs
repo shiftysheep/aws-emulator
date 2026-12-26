@@ -6,7 +6,8 @@
 //! dropped, so the identifier resolves nothing and "will be considered [a] new
 //! [identity] next time [it is] seen". The identity record itself survives, losing the
 //! developer provider only once no identifier of it is left; an identity reached through
-//! no login at all is what makes it inaccessible.
+//! no login at all is what makes it inaccessible, and such an identity is a DISABLED one,
+//! whose every later read projects the sentinel in place of the providers taken off it.
 //!
 //! This is the ONE operation that detaches a developer login, and what it asks for is a
 //! STATE: a pool that holds no such mapping — because an earlier call of it already
@@ -378,14 +379,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UnlinkDeveloperId
         // identifiers with an identity ID", so one going is not the provider going. The
         // identity is never deleted — removing its developer user identifier along with its
         // federated logins leaves it reachable through nothing, which is what "the Cognito
-        // identity becomes inaccessible" is.
-        //
-        // The DISABLED login projection of [`crate::state::Identity`] is the PUBLIC-provider
-        // unlink's: it is that operation, and only that operation, whose recorded end state
-        // projects the sentinel in place of the providers it removed. This operation detaches
-        // one developer user identifier of a pool, so the identity it leaves without logins
-        // keeps the projection it has — the flag is not set here until the developer path's
-        // own end state is recorded.
+        // identity becomes inaccessible" is, and an identity an unlink left linked to nothing
+        // is a DISABLED one: every later read of it projects the sentinel in place of the
+        // providers that were taken off it ([`crate::state::Identity::projected_logins`]),
+        // which is how a client tells an identity an unlink orphaned from one that was never
+        // linked to anything, and no login resolves to it any more — so the developer user
+        // this call detached is a new identity the next time it signs in.
         let identifiers_left = store
             .logins_of_identity(
                 &input.identity_pool_id,
@@ -402,6 +401,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UnlinkDeveloperId
             // The mapping this call removed is a change to the identity, recorded with the
             // instant it happened.
             identity.last_modified_date = now;
+            if identity.logins.is_empty() {
+                identity.disabled = true;
+                // The record states which call last took this identity's logins off it, and
+                // this is that call: a read of an identity an UNLINK left linked to nothing
+                // projects the disabled marker alone, where a merge's own end state projects
+                // the marker and the pool's region. An identity THIS call left linked to
+                // nothing stands for itself, whatever merge once gave its logins away
+                // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::canonical_identity`]).
+                identity.merged_away = false;
+                identity.merged_into = None;
+            }
         }
 
         Ok(UnlinkDeveloperIdentityOutput)

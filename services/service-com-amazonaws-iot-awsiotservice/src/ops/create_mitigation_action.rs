@@ -262,12 +262,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let action_arn = crate::state::mitigation_action_arn(&region, &input.action_name);
-        // The record's identity is minted by the store, so the id it carries is one no
-        // other mitigation action this account holds is using
-        // ([`crate::state::ComAmazonawsIotAwsiotserviceState::mint_mitigation_action_id`]) —
-        // the uniqueness `actionId` promises, established the way every other identifier
-        // this plane mints establishes it.
-        let action_id = store.mint_mitigation_action_id();
+        // The record's identity is minted by the store: a hyphen-free lowercase hexadecimal
+        // token of the width the DEVICE DEFENDER plane mints its identifiers at — the form
+        // its audit `taskId` takes, and not the hyphenated UUID the thing registry publishes
+        // a resource id in — which no other mitigation action this account holds is using
+        // ([`crate::state::ComAmazonawsIotAwsiotserviceState::mint_mitigation_action_id`]),
+        // the uniqueness `actionId` promises. An id can only be minted from the system
+        // random source, so a source that cannot be read creates no action.
+        let action_id = store.mint_mitigation_action_id().ok_or_else(|| {
+            CreateMitigationActionErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("a mitigation action id could not be minted".to_string()),
+                },
+            )
+        })?;
         let action = crate::state::RegisteredMitigationAction::new(
             input.action_name,
             action_id,

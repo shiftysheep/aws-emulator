@@ -91,7 +91,8 @@ struct Product {
 /// `…/report/report-EoPCqoQjoEEMygkU:1` disclose a whole entry each,
 /// `…/report/report-G1t3WuRDBH148xiD:1` discloses a title whose separator is U+00A0 and a
 /// `periodStart` of `2025-07-01T00:00:00Z`, `…/report/report-7g5j2DTVeNXWx7St:1` a
-/// `periodStart` of `2024-11-01T00:00:00.000Z`, `…/report/report-AHwka8cgwSd8kbj5:2` a whole
+/// `periodStart` of `2024-11-01T00:00:00.000Z`, `…/report/report-DqUA3nN9SgiaZDRm:1` a whole
+/// entry for a further product of the class, `…/report/report-AHwka8cgwSd8kbj5:2` a whole
 /// entry at a second published version starting `2023-12-01T00:00:00.000Z`,
 /// and `…/report/report-0c1IXmudeXuTlHJJ:3` a
 /// third published version starting `2025-10-01T00:00:00Z`. A report the recording keys but
@@ -135,6 +136,16 @@ const PRODUCTS: &[Product] = &[
         versions: &[1, 2],
         period_start: "2023-12-01T00:00:00.000Z",
         period_end: "2024-01-01T00:00:00.000Z",
+    },
+    Product {
+        // The entry keyed `…/report/report-DqUA3nN9SgiaZDRm:1` discloses a whole entry of the
+        // class for a product no other row names.
+        id: "report-DqUA3nN9SgiaZDRm",
+        product: "AWS Launch Wizard",
+        separator: ' ',
+        versions: &[1],
+        period_start: "2024-11-01T00:00:00.000Z",
+        period_end: "2025-01-01T00:00:00.000Z",
     },
     Product {
         id: "report-EoPCqoQjoEEMygkU",

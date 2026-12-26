@@ -16,15 +16,16 @@
 //!   points at the requested granularity is refused, so no number a request carries can size a
 //!   response — and the ceiling ITSELF is served, because the bound is on the response rather
 //!   than on the request's shape;
-//! * every other window is a series of one data point per period that BEGINS inside it, the
-//!   first at `startTime`;
+//! * every other window is a series of one data point per period from `startTime` up to and
+//!   INCLUDING `endTime`, so a window of whole periods ends ON `endTime`;
 //! * and each refusal is the SAME sentence at all three readers, so a client reading two of them
 //!   with one bad window reads one wording rather than a sentence per operation.
 //!
 //! Each case is driven at all three readers, over a TABLE spanning what the rule generalises
 //! over — the sign of the granularity, the direction and length of the window, whether the
 //! window divides into whole periods, and the data-point ceiling with the point either side of
-//! it. The per-operation suites
+//! it. The reported window is CLOSED at both ends, so a window of N whole periods is N + 1 data
+//! points. The per-operation suites
 //! (`tests/all/ec2_recommendation_projected_metrics.rs`,
 //! `tests/all/ecs_service_recommendation_projected_metrics.rs`,
 //! `tests/all/rds_database_recommendation_projected_metrics.rs`) pin what each reader PROJECTS
@@ -222,21 +223,21 @@ async fn every_projected_metrics_reader_answers_one_window_rule() {
         (
             "one data point past the ceiling",
             60,
-            60 * (ceiling + 1),
-            Expected::Refused(past_the_data_point_ceiling(60 * (ceiling + 1), 60)),
+            60 * ceiling,
+            Expected::Refused(past_the_data_point_ceiling(60 * ceiling, 60)),
         ),
         (
             "one second-by-second data point past the ceiling",
             1,
-            ceiling + 1,
-            Expected::Refused(past_the_data_point_ceiling(ceiling + 1, 1)),
+            ceiling,
+            Expected::Refused(past_the_data_point_ceiling(ceiling, 1)),
         ),
-        ("the smallest granularity there is", 1, 10, Expected::Series(10)),
+        ("the smallest granularity there is", 1, 10, Expected::Series(11)),
         (
             "one hour at an hourly granularity",
             3_600,
             3_600,
-            Expected::Series(1),
+            Expected::Series(2),
         ),
         (
             "a window shorter than one period",
@@ -254,12 +255,12 @@ async fn every_projected_metrics_reader_answers_one_window_rule() {
             "an hour of five-minute points",
             300,
             3_600,
-            Expected::Series(12),
+            Expected::Series(13),
         ),
         (
             "the ceiling itself",
             60,
-            60 * ceiling,
+            60 * (ceiling - 1),
             Expected::Series(MAX_PROJECTED_METRIC_DATA_POINTS),
         ),
     ];
@@ -299,8 +300,8 @@ async fn every_projected_metrics_reader_answers_one_window_rule() {
                     );
                     answers.push(status.to_string());
                     // The Amazon EC2 reader's instance is one the harness analysed, so its
-                    // answer carries the series the rule built: one data point per period that
-                    // begins inside the window, the first at `startTime`.
+                    // answer carries the series the rule built: one data point per period from
+                    // `startTime` up to and including `endTime`.
                     if operation == "GetEC2RecommendationProjectedMetrics" {
                         let reported = first_reported_series(&response).unwrap_or_else(|| {
                             panic!("case {case:?}: expected a projected series, got {response}")
@@ -322,9 +323,15 @@ async fn every_projected_metrics_reader_answers_one_window_rule() {
                              {WINDOW_START}, got {reported:?}"
                         );
                         assert!(
-                            reported.last() < Some(&((WINDOW_START + length) as f64)),
-                            "case {case:?}: every data point begins inside the window, got \
-                             {reported:?}"
+                            reported.last() <= Some(&((WINDOW_START + length) as f64)),
+                            "case {case:?}: no data point falls past endTime, got {reported:?}"
+                        );
+                        assert!(
+                            reported
+                                .last()
+                                .is_some_and(|last| last + period as f64
+                                    > (WINDOW_START + length) as f64),
+                            "case {case:?}: the series runs up to endTime, got {reported:?}"
                         );
                     }
                 }

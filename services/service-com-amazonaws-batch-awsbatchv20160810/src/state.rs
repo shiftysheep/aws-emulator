@@ -110,6 +110,7 @@ mod container_run;
 mod described_collections;
 mod ec2_capacity;
 mod ecs_cluster;
+mod ecs_job_properties;
 mod ecs_task;
 mod eks_cluster;
 mod kubernetes_versions;
@@ -146,6 +147,7 @@ pub use container_run::*;
 pub use described_collections::*;
 pub use ec2_capacity::*;
 pub use ecs_cluster::*;
+pub use ecs_job_properties::*;
 pub use ecs_task::*;
 pub use eks_cluster::*;
 pub use kubernetes_versions::*;
@@ -198,11 +200,29 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// leaving `CREATING`, a compute environment or job queue leaving `UPDATING`, and
 /// each move a submitted job makes.
 ///
-/// A span chosen by this emulator (AWS documents no duration for it), inside the
-/// 250–750 ms band the project fixes for a transition the clock owes. It is never
-/// zero, so a caller that reads straight after a create still observes `CREATING`,
-/// and a caller that terminates straight after a submit still observes `SUBMITTED`.
-pub const JOB_PHASE_MILLIS: i64 = 500;
+/// A span chosen by this emulator (AWS documents no duration for it), inside the seconds-wide
+/// band this project fixes for a transition the clock owes. It is never zero, so a caller that
+/// reads straight after a create still observes `CREATING`, and a caller that terminates
+/// straight after a submit still observes `SUBMITTED`.
+///
+/// What SIZES it is the CLIENT that reads the statuses it divides. A job walks a LADDER of
+/// these moves — `SUBMITTED` to `RUNNABLE` to `STARTING` to `RUNNING` and on to its terminal
+/// status — and every one of those statuses is one a client learns the progress of its own
+/// submission from, by polling `DescribeJobs` at a cadence of ITS choosing rather than at this
+/// store's. A span of milliseconds is therefore a status no such client can observe at all:
+/// the whole ladder falls due between one of its reads and the next, and a job that queued,
+/// was placed and ran is reported as having gone straight from `SUBMITTED` to a terminal
+/// status. So the span is the order of the gap between two of those reads, like the span this
+/// service spends provisioning the capacity a queue's jobs wait for
+/// ([`ec2_capacity::CAPACITY_STEP_MILLIS`]), which is sized by the same client reading the
+/// same way.
+///
+/// It is held BELOW the span the service that runs a job's container keeps a standalone task
+/// whose container has finished running for (the Amazon ECS crate's `CONTAINER_WORK_SPAN`):
+/// the job's end is its CONTAINER's exit, floored at one span of this clock so `RUNNING` is
+/// observable, and a span at or above that one would leave every such job ending exactly where
+/// the task stops itself — indistinguishable from a job that waited the compute plane out.
+pub const JOB_PHASE_MILLIS: i64 = 2_000;
 
 /// What this emulator will store for one caller, and the answer past it.
 ///
@@ -1581,6 +1601,10 @@ pub struct Job {
     /// `eksPropertiesOverride` applied over it ([`job_overrides`]), and `None` for a job whose
     /// definition declares none.
     pub eks_properties: Option<EksProperties>,
+    /// The Amazon ECS task this job runs as: the `ecsProperties` of the definition it was
+    /// submitted against, and `None` for a job whose definition describes its work some other
+    /// way ([`ecs_job_properties`]).
+    pub ecs_properties: Option<EcsProperties>,
     pub retry_strategy: Option<RetryStrategy>,
     pub timeout: Option<JobTimeout>,
     pub depends_on: Option<Vec<JobDependency>>,
@@ -4069,6 +4093,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             }
         }
         self.record_job_state_change(id, at);
+        // A child that moved has moved what its array's parent reports with it, and nothing
+        // else ever puts that parent on the due index (`array_jobs`).
+        self.owe_array_parent_a_look(id);
     }
 
     /// Whether the queue `arn` dispatches its `RUNNABLE` jobs by job priority before
@@ -4211,6 +4238,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             end_open_attempt(job, reason, ended_at);
         }
         self.record_job_state_change(id, ended_at);
+        // The END of a child moves what its array's parent reports too, and the parent is never
+        // placed, so nothing else puts it on the due index (`array_jobs`): without it the
+        // terminal status an array reaches when its last child ends would wait for whoever
+        // called next.
+        self.owe_array_parent_a_look(id);
         // The job can consume nothing more, so what it HELD of each consumable resource goes
         // back ([`consumable_claims`]).
         self.release_consumable_claims(id);

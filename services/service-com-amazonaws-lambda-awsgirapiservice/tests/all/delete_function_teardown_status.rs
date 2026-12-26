@@ -20,9 +20,10 @@
 //! function is configured for durable execution at all, along WHICH member of `DurableConfig`
 //! configures it (its key, its retention period at the published ceiling and its execution
 //! timeout at both published bounds, plus a configuration naming no member of its own — the
-//! member catalog is `smithy_query(query="shape", shape="DurableConfig")`), along WHEN the
-//! configuration arrived (at `CreateFunction` and through a later
-//! `UpdateFunctionConfiguration`), along how many versions the function has published, along
+//! member catalog is `smithy_query(query="shape", shape="DurableConfig")`), along whether a
+//! later `UpdateFunctionConfiguration` CHANGED that configuration — durability itself is
+//! settled at creation, so an update changes the configuration of a function that already has
+//! one — along how many versions the function has published, along
 //! WHAT the delete removes (the whole function or one published version) and along the
 //! documented `FunctionName` form the delete addresses it by.
 //!
@@ -69,7 +70,7 @@ struct Row {
     /// start.
     created_durable: Option<Value>,
     /// The `DurableConfig` a later `UpdateFunctionConfiguration` carries, for a row whose
-    /// configuration became durable afterwards.
+    /// durable configuration was CHANGED after the function was created with one.
     updated_durable: Option<Value>,
     /// How many versions are published before the delete.
     versions: usize,
@@ -156,9 +157,9 @@ fn rows() -> Vec<Row> {
             expected: ACCEPTED,
         },
         Row {
-            case: "durable execution the function's configuration was UPDATED to carry",
+            case: "durable execution the function's configuration was UPDATED to change",
             function: "teardown-durable-updated",
-            created_durable: None,
+            created_durable: Some(json!({ "ExecutionTimeout": 600 })),
             updated_durable: Some(json!({ "ExecutionTimeout": 900 })),
             versions: 0,
             qualifier: None,

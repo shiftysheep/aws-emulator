@@ -199,7 +199,8 @@ struct ModifyCase {
     network: &'static [&'static str],
     /// The address types it must then support.
     address_types: &'static [&'static str],
-    /// The Regions it must then be offered from.
+    /// The Regions BESIDE the one hosting it that it must then be offered from — the host Region
+    /// is always among them, so no row names it.
     regions: &'static [&'static str],
     /// The private DNS name it must then carry.
     private_dns_name: Option<&'static str>,
@@ -380,10 +381,13 @@ async fn each_modification_is_applied_to_the_stored_configuration_and_read_back(
                 .iter()
                 .map(|address_type| (*address_type).to_string())
                 .collect(),
-            supported_regions: row
-                .regions
-                .iter()
-                .map(|region| (*region).to_string())
+            supported_regions: std::iter::once(REGION.to_string())
+                .chain(
+                    row.regions
+                        .iter()
+                        .filter(|region| **region != REGION)
+                        .map(|region| (*region).to_string()),
+                )
                 .collect(),
             private_dns_name: row.private_dns_name.map(str::to_string),
             // "If you set or modify the private DNS name, you must prove that you own the

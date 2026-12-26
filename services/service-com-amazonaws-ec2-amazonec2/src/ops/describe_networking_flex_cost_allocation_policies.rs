@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeNetworkingFlexCostAllocationPolicies
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeNetworkingFlexCostAllocationPolicies`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeNetworkingFlexCostAllocationPolicies::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the Networking Flexible Cost Allocation policies the store holds, narrowed by the
+//! ids and the `Filters` the request names and cut into `MaxResults`-sized pages in
+//! `FcaPolicyId` order. A pure read: a policy's stored view is reported as
+//! `CreateNetworkingFlexCostAllocationPolicy` minted it, so nothing here changes what a later
+//! caller sees. This is the ONLY file to touch for this operation.
+//!
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +145,271 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeNetworkingFlexCostAllocationPolicies` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeNetworkingFlexCostAllocationPoliciesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::state::{
+            CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
+            MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS,
+        };
+
+        // A policy is a resource of the ACCOUNT and carries no Region member of its own, so
+        // nothing here depends on the Region the request was signed for; `ctx` carries request
+        // metadata only, and the store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // Matching cost is filters x values x value length x stored policies, and the model
+        // bounds none of them (`FilterList` and `Filter$Values` carry no `@length`), so every
+        // request-controlled factor is capped HERE, before any work proportional to it is done
+        // and before the store is locked — the same ceilings every other describe of this
+        // crate enforces, from `crate::state`.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > MAX_FILTERS {
+            return Err(crate::state::invalid_parameter_value(format!(
+                "The request carries {} filters, above the maximum of {MAX_FILTERS}",
+                filters.len()
+            )));
+        }
+        // A filter name this operation does not answer is refused whether or not any policy
+        // would have matched it, so an unsupported filter can never read as "no results".
+        let mut compiled: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            if !is_documented_filter(name) {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "The filter '{name}' is invalid"
+                )));
+            }
+            let values: &[String] = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(crate::state::filter_limit_exceeded());
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so a value's size is bounded
+            // here too.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            compiled.push(CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "The IDs of the flex cost allocation policies to describe" (`FcaPolicyIds`): every
+        // entry is resolved against the store, so the list is capped the way every other EC2
+        // read of this crate caps a resource-id list.
+        let requested: &[String] = input.fca_policy_ids.as_deref().unwrap_or_default();
+        if requested.len() > MAX_RESOURCE_IDS {
+            return Err(crate::state::invalid_parameter_value(format!(
+                "FcaPolicyIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
+                requested.len()
+            )));
+        }
+
+        // "The token for the next page of results" (`NextToken`) — a token this service did
+        // not mint is refused rather than read as an id, and it is refused before the store is
+        // read, so whether a bogus token is caught never depends on what the store holds.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_page_token(token)
+                    .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // Something that is not a policy id at all is refused as malformed before there is
+        // anything to look up — one id space and one reading of it, shared with every other
+        // operation that names a policy by id (`crate::state`).
+        for fca_policy_id in requested {
+            if !crate::state::flex_cost_allocation_policy_id_is_well_formed(fca_policy_id) {
+                return Err(crate::state::invalid_flex_cost_allocation_policy_id(
+                    fca_policy_id,
+                ));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated: the flag asks whether the
+        // request WOULD have succeeded, so one that would have been refused is refused with
+        // that reason instead.
+        if input.dry_run == Some(true) {
+            return Err(crate::state::dry_run_operation());
+        }
+
+        let state = crate::state::require_service_state(&*self.engine)?;
+        let store = state.lock();
+
+        // "Describes one or more of your flex cost allocation policies": an id the account
+        // holds no policy for is an error, not an absent row — the answer every other
+        // operation naming that id gives.
+        for fca_policy_id in requested {
+            if store.flex_cost_allocation_policy(fca_policy_id).is_none() {
+                return Err(crate::state::flex_cost_allocation_policy_id_not_found(
+                    fca_policy_id,
+                ));
+            }
+        }
+        let wanted: ::std::collections::BTreeSet<&str> =
+            requested.iter().map(String::as_str).collect();
+
+        // Every policy unless the request narrows it: the ids named, and then every filter
+        // must hold ("if you specify multiple filters, the filters are joined with an AND" —
+        // `Filter`).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeNetworkingFlexCostAllocationPolicies"))
+        // Every comparison is charged to ONE budget, so the product of stored policies,
+        // filters, values and value length is bounded however the caller combines them — which
+        // is also what bounds how long this holds the store's lock.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<&FlexCostAllocationPolicyDescription> = Vec::new();
+        for record in store.flex_cost_allocation_policies.values() {
+            if budget.exhausted() {
+                break;
+            }
+            let policy = &record.view;
+            if !wanted.is_empty()
+                && !wanted.contains(policy.fca_policy_id.as_deref().unwrap_or_default())
+            {
+                continue;
+            }
+            if crate::state::matches_every_filter(&compiled, &mut budget, &|name| {
+                filter_values(policy, name)
+            }) {
+                selected.push(policy);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                     comparisons to evaluate; narrow them or page with MaxResults"
+                ),
+            ));
+        }
+
+        // Page in `FcaPolicyId` order, which the cursor below names a position in. The store
+        // is an ordered map keyed by that id, so its iteration order already satisfies this
+        // sort; doing it here establishes the invariant the cursor depends on at the point of
+        // use.
+        selected.sort_by(|left, right| left.fca_policy_id.cmp(&right.fca_policy_id));
+
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => selected.partition_point(|policy| {
+                policy.fca_policy_id.as_deref().unwrap_or_default() < cursor
+            }),
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // "The maximum number of results to return in a single call. The range is 5 to 1000
+        // … Default: 100" (`MaxResults`): a request that names no page size gets the default
+        // the member publishes. The clamp is applied anyway, so a page size of zero — which
+        // would mint a token for a page that carried nothing and leave a paging client in a
+        // loop that never advances — stays unreachable however the request is read.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(DEFAULT_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+
+        // "This value is null when there are no more results to return" (`NextToken`): a
+        // token only when a policy follows this page.
+        let next_token = page
+            .get(limit)
+            .and_then(|policy| policy.fca_policy_id.as_deref())
+            .map(crate::state::encode_page_token);
+
+        Ok(DescribeNetworkingFlexCostAllocationPoliciesOutput {
+            // Present even when it holds nothing: an account with no policy is an answer, and
+            // `flexCostAllocationPolicies` is the member that carries it. The stored views
+            // themselves, so every member the create set is reported as it was stored rather
+            // than rebuilt here.
+            flex_cost_allocation_policies: Some(
+                page.iter()
+                    .take(limit)
+                    .map(|policy| (*policy).clone())
+                    .collect(),
+            ),
+            next_token,
+        })
+    }
+}
+
+/// The largest page this read serves: the ceiling
+/// `DescribeFlexCostAllocationPoliciesMaxResults` publishes (`range 5..1000`,
+/// `smithy_query(query="operation",operation="DescribeNetworkingFlexCostAllocationPolicies")`).
+const MAX_PAGE_SIZE: usize = 1000;
+
+/// The page a request that names no `MaxResults` gets: "Default: 100"
+/// (`DescribeNetworkingFlexCostAllocationPoliciesRequest$MaxResults`).
+const DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The filter names this operation documents, from
+/// `DescribeNetworkingFlexCostAllocationPoliciesRequest$Filters`:
+///
+/// ```text
+/// smithy_query(query="doc",shape="DescribeNetworkingFlexCostAllocationPoliciesRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+///
+/// Beside them, the tag filter family every EC2 describe of a taggable resource answers whether
+/// or not its own `Filters` member enumerates it — a policy carries tags
+/// (`FlexCostAllocationPolicyDescription$Tags`) — which the crate's one resolver
+/// ([`crate::state::is_tag_filter_name`]) accepts and reads. Every entry must be answered by
+/// [`filter_values`].
+const FLEX_COST_ALLOCATION_POLICY_FILTERS: [&str; 4] = [
+    "fca-policy-id",
+    "managed-by",
+    "network-resource-type",
+    "showback-enabled",
+];
+
+/// Is `name` a filter this operation answers? "Filter names are case-sensitive"
+/// (`Filter$Name`), so the comparison is exact — and the tag filter family is resolved by the
+/// crate's one resolver, where a `tag:` prefix with no key names no tag and so is as
+/// undocumented as any other misspelling.
+fn is_documented_filter(name: &str) -> bool {
+    crate::state::is_tag_filter_name(name) || FLEX_COST_ALLOCATION_POLICY_FILTERS.contains(&name)
+}
+
+/// The values the EC2 filter `name` compares against this policy, as
+/// [`crate::state::matches_every_filter`] — the ONE AND/OR evaluator every filtered describe of
+/// this crate delegates to — asks for them.
+///
+/// A filter naming an attribute this policy carries no value for compares against NO values, so
+/// it selects nothing. A flag is compared as the word the wire carries it as, which is what the
+/// caller was shown. `name` is a name [`is_documented_filter`] resolved.
+fn filter_values<'a>(
+    policy: &'a FlexCostAllocationPolicyDescription,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    // The tag filter family, read off the policy's own tags by the crate's one reader of it,
+    // so every describe that answers it reads a tag list the same way.
+    if let Some(values) =
+        crate::state::tag_filter_values(name, policy.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
+
+    let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
+        value.map(Cow::Borrowed).into_iter().collect()
+    };
+    match name {
+        "fca-policy-id" => text(policy.fca_policy_id.as_deref()),
+        "managed-by" => text(policy.managed_by.as_deref()),
+        "network-resource-type" => text(policy.network_resource_type.as_deref()),
+        "showback-enabled" => policy
+            .show_back_enabled
+            .map(|enabled| Cow::Borrowed(if enabled { "true" } else { "false" }))
+            .into_iter()
+            .collect(),
+        // Unreachable: `is_documented_filter` has already refused every other name. An
+        // undefined name compares against nothing, so it could never widen a result even if
+        // that check were bypassed.
+        _ => Vec::new(),
     }
 }

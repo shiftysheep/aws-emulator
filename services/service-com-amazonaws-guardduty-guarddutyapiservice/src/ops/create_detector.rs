@@ -231,71 +231,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = state.tick_millis();
         let id = state.mint_id();
-        let mut detector = crate::state::Detector {
-            id: id.clone(),
-            region: region.clone(),
-            status: if input.enable {
-                crate::state::ENABLED.to_string()
-            } else {
-                crate::state::DISABLED.to_string()
-            },
-            // GuardDuty reads the account's data through its own service-linked
-            // role; the account id and partition come from `engine::emulator_arn`.
-            service_role: ::engine::emulator_arn("iam", "", GUARDDUTY_SERVICE_LINKED_ROLE),
-            // Malware Protection reads through its OWN service-linked role, under
-            // its own service principal.
-            malware_protection_service_role: ::engine::emulator_arn(
-                "iam",
-                "",
-                MALWARE_PROTECTION_SERVICE_LINKED_ROLE,
-            ),
-            finding_publishing_frequency: Some(
-                input
-                    .finding_publishing_frequency
-                    .clone()
-                    .unwrap_or_else(|| DEFAULT_FINDING_PUBLISHING_FREQUENCY.to_string()),
-            ),
-            features: crate::state::default_features_for(now, input.features.as_ref()),
-            tags: input
-                .tags
-                .as_ref()
-                .map(|tags| {
-                    tags.iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect::<std::collections::BTreeMap<_, _>>()
-                })
-                .unwrap_or_default(),
-            created_at_millis: now,
-            updated_at_millis: now,
-            findings: std::collections::BTreeMap::new(),
-            filters: std::collections::BTreeMap::new(),
-            publishing_destinations: std::collections::BTreeMap::new(),
-            threat_intel_sets: std::collections::BTreeMap::new(),
-            investigations: std::collections::BTreeMap::new(),
-            trusted_entity_sets: std::collections::BTreeMap::new(),
-            threat_entity_sets: std::collections::BTreeMap::new(),
-            ip_sets: std::collections::BTreeMap::new(),
-            // Malware Protection scans every eligible resource and retains no
-            // snapshot until `UpdateMalwareScanSettings` says otherwise.
-            malware_scan_settings: crate::state::MalwareScanSettings::default(),
-            // A new detector administers nobody: `CreateMembers` is what records a
-            // member account against it.
-            members: std::collections::BTreeMap::new(),
-            // And nobody administers it: an invitation is delivered to this
-            // account by another account's `InviteMembers`, and accepting one is
-            // what establishes the administrator relationship.
-            received_invitations: std::collections::BTreeMap::new(),
-            administrator: None,
-            // Nothing is auto-enabled for the organization's accounts until an
-            // `UpdateOrganizationConfiguration` says so.
-            organization: crate::state::OrganizationConfiguration::default(),
-        };
+        // What a detector IS comes from the one constructor both paths that give a
+        // Region its detector share ([`crate::state::Detector::enabled`]); what the
+        // REQUEST states is written over it here.
+        let mut detector = crate::state::Detector::enabled(id.clone(), region.clone(), now);
+        if !input.enable {
+            detector.status = crate::state::DISABLED.to_string();
+        }
+        if let Some(frequency) = input.finding_publishing_frequency.as_ref() {
+            detector.finding_publishing_frequency = Some(frequency.clone());
+        }
+        detector.features = crate::state::default_features_for(now, input.features.as_ref());
+        detector.tags = input
+            .tags
+            .as_ref()
+            .map(|tags| {
+                tags.iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
         // The deprecated `DataSources` view is applied first so an explicit
         // `Features` entry for the same switch wins.
         crate::state::apply_data_sources(&mut detector, input.data_sources.as_ref(), now);
         crate::state::apply_feature_configurations(&mut detector, input.features.as_ref(), now);
 
         state.detectors.insert(id.clone(), detector);
+        // This create is how the account enables GuardDuty in this Region, so the
+        // Region is recorded as one a detector was enabled in: it keeps the store
+        // partition it now occupies even after a delete
+        // ([`crate::state::record_account_detector`]).
+        state.record_account_detector(&region, &id);
         if let Some(token) = token.as_deref() {
             // Recorded through the state helper, which keeps the idempotency store
             // bounded: the token is request-chosen.
@@ -310,25 +276,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The resource portion of GuardDuty's service-linked role, the value `ServiceRole`
-/// reports.
-const GUARDDUTY_SERVICE_LINKED_ROLE: &str =
-    "role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty";
-
-/// The resource portion of the Malware Protection service-linked role, the value
-/// `DataSources.MalwareProtection.ServiceRole` reports. Malware Protection runs
-/// under its own service principal (`malware-protection.guardduty.amazonaws.com`),
-/// so this is a different role from [`GUARDDUTY_SERVICE_LINKED_ROLE`] — the model
-/// calls it "The GuardDuty Malware Protection service role"
-/// (`smithy_query(shape="MalwareProtectionConfigurationResult")`).
-const MALWARE_PROTECTION_SERVICE_LINKED_ROLE: &str = "role/aws-service-role/malware-protection.guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDutyMalwareProtection";
-
-/// The publishing frequency a detector gets when the request names none. AWS
-/// documents SIX_HOURS as the cadence a new detector exports findings on; the
-/// member's three legal values come from
-/// `smithy_query(shape="FindingPublishingFrequency")`.
-const DEFAULT_FINDING_PUBLISHING_FREQUENCY: &str = "SIX_HOURS";
 
 /// Refuse the request the way GuardDuty does: HTTP 400 under the
 /// `InvalidInputException` class, in both the body's `__type` and its `type`

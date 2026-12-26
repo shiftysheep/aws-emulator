@@ -61,11 +61,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
         crate::ops::invoke_endpoint_with_bidirectional_stream::BidirectionalStreamEntry<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             bidirectional_stream:
                 crate::ops::invoke_endpoint_with_bidirectional_stream::BidirectionalStreamEntry::new(

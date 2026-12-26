@@ -41,7 +41,7 @@
 //! expression exactly as written; only the rendering drops them.
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
-use ::service_common::unapplied_patterns::unapplied_violations;
+use ::service_common::unapplied_patterns::{unapplied_violations_under, NestedBodyShapes};
 use ::service_common::validation::unanchored;
 use ::service_common::validation_message::{envelope_over, stated_clauses};
 use ::smithy_server_runtime::{Refusal, ServerHttpProtocol, Violation};
@@ -57,7 +57,11 @@ macro_rules! unapplied_by_key {
         match $key {
             $(
                 stringify!($operation) => {
-                    unapplied_violations::<crate::ops::$module::$operation<Eng>>($protocol, $req)
+                    unapplied_violations_under::<crate::ops::$module::$operation<Eng>>(
+                        $protocol,
+                        $req,
+                        nested_body_shapes($key),
+                    )
                 }
             )+
             _ => ::std::vec::Vec::new(),
@@ -148,6 +152,40 @@ pub fn refused_values<Eng: Send + Sync + 'static>(
         update_studio_session_mapping::UpdateStudioSessionMapping,
     )
 }
+
+/// The structures a request body of this service carries BELOW the input's own members,
+/// keyed by the operation whose input nests them.
+///
+/// A member schema carries its member's name and type rather than its target shape's
+/// members, so the positions INSIDE a structure a body nests are out of reach of a walk over
+/// the input schema alone and the shapes themselves are named here
+/// ([`NestedBodyShapes`]); the member names and the expressions are the model's, exactly as
+/// they are for a top-level member.
+///
+/// Source: `smithy_query(query="shape", shape="InstanceGroupConfig,
+/// InstanceGroupModifyConfig")` — the element of the list an instance-group ADDITION carries
+/// and the element of the list an instance-group MODIFICATION carries each declare string
+/// members against `XmlStringMaxLen256`, whose expression the boundary cannot compile, and a
+/// call naming a value outside it — the bid price of a group being added, the id of a group
+/// being changed — is recorded refused in the counted envelope at the position the validating
+/// walk reports (`instanceGroups.<n>.member.<member>`) rather than served, or answered for a
+/// cluster or a group the service resolves none of. Every other operation's input is reached
+/// by the walk over its own schema.
+fn nested_body_shapes(key: &str) -> NestedBodyShapes {
+    match key {
+        "AddInstanceGroups" => INSTANCE_GROUP_ADDITIONS,
+        "ModifyInstanceGroups" => INSTANCE_GROUP_MODIFICATIONS,
+        _ => &[],
+    }
+}
+
+/// The structure an instance-group addition names each group it adds by, and the structure a
+/// modification names each group it changes by, at the member path the request carries the
+/// list of them on.
+const INSTANCE_GROUP_ADDITIONS: NestedBodyShapes =
+    &[("InstanceGroups", &crate::ops::types::InstanceGroupConfig::SCHEMA)];
+const INSTANCE_GROUP_MODIFICATIONS: NestedBodyShapes =
+    &[("InstanceGroups", &crate::ops::types::InstanceGroupModifyConfig::SCHEMA)];
 
 /// The sentence a refusal of `violations` states: the framework's counted envelope over the
 /// framework's own clauses, with each `@pattern` requirement quoting the expression the way

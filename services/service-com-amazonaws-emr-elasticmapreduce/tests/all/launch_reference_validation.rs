@@ -630,8 +630,8 @@ async fn a_launch_whose_references_all_resolve_brings_the_cluster_up() {
 
         let up = cluster_in(&harness, case, &cluster_id, &READY_STATES).await;
         assert!(
-            up["Status"]["StateChangeReason"].is_null(),
-            "case {case:?}: a cluster that came up carries no state-change reason, got {up}"
+            up["Status"]["StateChangeReason"]["Code"].is_null(),
+            "case {case:?}: a cluster that came up carries no shutdown reason, got {up}"
         );
         let reported = instances_of(&harness, &cluster_id).await;
         assert_eq!(

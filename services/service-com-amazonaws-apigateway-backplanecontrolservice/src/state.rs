@@ -4727,6 +4727,11 @@ pub mod vpc_endpoints;
 /// the certificate a custom domain name would present is resolved against; see that module.
 pub mod acm_certificate_state;
 
+/// The CERTIFICATE MANAGER certificate a stage presents to its integration endpoint — what
+/// such a value is resolved against, and the reference the stage then holds on it as the
+/// service that owns the certificate has to see it; see that module.
+pub mod stage_client_certificate;
+
 /// WHERE a custom domain name's mutual-TLS truststore is, and what API Gateway reports about
 /// the certificate authorities in it — the `truststoreWarnings` a record carries once its
 /// truststore has been processed; see that module.
@@ -4846,6 +4851,11 @@ pub use execute_api_published_names::*;
 /// The references other records hold on ONE stage, and their reclamation when that stage is
 /// removed; re-exported whole, so a handler still reaches each name as `crate::state::…`.
 mod stage_references;
+
+/// The release of the web ACL WAF holds in front of a stage when that stage is removed;
+/// re-exported whole, so a handler still reaches each name as `crate::state::…`.
+mod stage_web_acl_release;
+pub use stage_web_acl_release::*;
 
 /// One `position`/`limit` PAGE of a collection of this control plane, and the cursor a page
 /// hands back for the walk to carry on after; re-exported whole, so a handler still reaches

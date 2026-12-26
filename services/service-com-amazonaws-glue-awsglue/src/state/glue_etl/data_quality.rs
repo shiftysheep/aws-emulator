@@ -36,7 +36,12 @@
 //!   (`PublishDataQualityResultV2`, "AWS Glue Data Quality uses this operation to publish a
 //!   data quality result"), so `GetDataQualityResultV2` reports what the run evaluated; a run
 //!   that turns it OFF publishes nothing at all, and the result store holds nothing for it —
-//!   the result is withheld, and the script still has it as the frame.
+//!   the result is withheld, and the script still has it as the frame. The publish states the
+//!   JOB and the RUN the evaluation was made in as its dimensions, read off the arguments the
+//!   service put on the script's command line ([`crate::state::JOB_NAME_ARGUMENT`],
+//!   [`crate::state::JOB_RUN_ID_ARGUMENT`]), which is what makes the published result a result
+//!   OF that run for every read of the result store
+//!   ([`crate::state::PublishedDataQualityResultEntry::job_name`]).
 //! * `dataQualityEvaluationContext` names the result, which is the `EvaluationContext` a
 //!   published result carries.
 //! * `resultsS3Prefix`, where stated, is where the result document is written as an object.
@@ -508,14 +513,18 @@ PUBLISHING_OPTIONS = (
 # performed and nothing it computes, so it is accepted and nothing else is.
 HONOURED_ADDITIONAL_OPTIONS = ("performanceTuning.caching",)
 
-# The job argument the SERVICE supplies on a script's command line, which names the job a run
-# belongs to: the label a published result carries for where it was evaluated.
+# The job arguments the SERVICE supplies on a script's command line, which name the job a run
+# belongs to and the run itself: the labels a published result carries for where it was
+# evaluated.
 JOB_NAME_ARGUMENT = "JOB_NAME"
+JOB_RUN_ID_ARGUMENT = "JOB_RUN_ID"
 
-# What a published result is labelled with when the script was given no job name: the context
-# the evaluation itself names.
+# The dimensions a published result identifies WHERE it was evaluated by: the job and the run,
+# which the service reads back under these same names, and — for a script the service named
+# neither to — the evaluation context the evaluation itself states.
 EVALUATION_CONTEXT_LABEL = "EvaluationContext"
 JOB_NAME_LABEL = "JobName"
+JOB_RUN_ID_LABEL = "JobRunId"
 
 
 def _truthy(value, absent):
@@ -538,11 +547,21 @@ def _refuse_unhonoured(given, honoured, what):
 
 def _job_name():
     """The job this run belongs to, off the command line the service supplied."""
+    return _argument(JOB_NAME_ARGUMENT)
+
+
+def _job_run_id():
+    """The run this evaluation is being made in, off that same command line."""
+    return _argument(JOB_RUN_ID_ARGUMENT)
+
+
+def _argument(name):
+    """The value of the job argument `name`, or empty text when the line carries none."""
     arguments = list(sys.argv)
     for index, token in enumerate(arguments):
-        if token == "--" + JOB_NAME_ARGUMENT and index + 1 < len(arguments):
+        if token == "--" + name and index + 1 < len(arguments):
             return arguments[index + 1]
-        if token.startswith("--" + JOB_NAME_ARGUMENT + "="):
+        if token.startswith("--" + name + "="):
             return token.split("=", 1)[1]
     return ""
 
@@ -653,11 +672,21 @@ def _publish(context, results):
     The client is the one the RUNTIME supplies the guest: its transport is this emulator's own
     in-process callback, signed as the role the run is performed as, so the publish is
     authorized exactly as any other client's would be.
+
+    The dimensions identify WHERE the evaluation ran, which for a Glue ETL run is the job and
+    the run it was made in: a reader of the result store then finds the result under the run
+    that published it. A script the service supplied neither of those names its evaluation
+    context instead, so a publish always states at least one dimension.
     """
     job_name = _job_name()
-    dimensions = (
-        {JOB_NAME_LABEL: job_name} if job_name else {EVALUATION_CONTEXT_LABEL: context or "-"}
-    )
+    run_id = _job_run_id()
+    dimensions = {}
+    if job_name:
+        dimensions[JOB_NAME_LABEL] = job_name
+    if run_id:
+        dimensions[JOB_RUN_ID_LABEL] = run_id
+    if not dimensions:
+        dimensions[EVALUATION_CONTEXT_LABEL] = context or "-"
     boto3.client("glue").publish_data_quality_result_v2(
         ClientToken=_client_token(),
         EvaluationContext=context or "-",

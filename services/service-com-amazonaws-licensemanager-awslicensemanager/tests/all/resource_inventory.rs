@@ -596,9 +596,10 @@ async fn a_paged_walk_reports_every_resource_once() {
     for page_size in [1, 2, 5] {
         let mut walked: Vec<String> = Vec::new();
         let mut next: Option<String> = None;
-        // One page more than the walk can need, so a cursor that failed to advance is a
+        let mut ended = false;
+        // Two pages more than the walk can need, so a cursor that failed to advance is a
         // failed assertion rather than a hanging test.
-        for _ in 0..=launched.len() {
+        for _ in 0..=launched.len() + 1 {
             let mut request = json!({ "MaxResults": page_size });
             if let Some(token) = &next {
                 request["NextToken"] = json!(token);
@@ -619,18 +620,28 @@ async fn a_paged_walk_reports_every_resource_once() {
                 ids.len() <= page_size,
                 "case page size {page_size}: expected at most {page_size} entries, got {ids:?}"
             );
+            let reported = ids.len();
             walked.extend(ids);
+            // Every successful page hands back the position the walk reached, whether or
+            // not any resource is left; the walk ends at a page shorter than the size it
+            // asked for.
             next = page
                 .get("NextToken")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            if next.is_none() {
+            assert!(
+                next.is_some(),
+                "case page size {page_size}: expected the walk's position, got {page}"
+            );
+            if reported < page_size {
+                ended = true;
                 break;
             }
         }
         assert!(
-            next.is_none(),
-            "case page size {page_size}: expected the walk to end, it still offers {next:?}"
+            ended,
+            "case page size {page_size}: expected the walk to end at a short page, it walked \
+             {walked:?}"
         );
         assert_eq!(
             walked, launched,
@@ -923,4 +934,138 @@ async fn an_inventory_no_owner_answers_for_is_a_failed_dependency() {
         code, "InvalidParameterValueException",
         "case a page size outside the range: expected InvalidParameterValueException, got {code}"
     );
+}
+
+/// Every successful read names the position its walk reached, whatever page it served.
+///
+/// The token is this read's CURSOR rather than a flag that more resources remain, so the
+/// rows span the inventory's size against the page asked for — nothing at all, fewer
+/// resources than a page, exactly a page, more than a page — a request that names no page
+/// size, and a scope that selects no resource. In every one of them the answer carries a
+/// `NextToken`, and presenting it reports only what the page it came with did not.
+#[tokio::test]
+async fn every_successful_page_names_the_walks_position() {
+    let rows: Vec<(&str, i32, Value)> = vec![
+        ("an inventory that holds nothing", 0, json!({})),
+        (
+            "an inventory that holds nothing, under a page size",
+            0,
+            json!({ "MaxResults": MAX_PAGE_SIZE }),
+        ),
+        ("a page bounded below the inventory", 3, json!({ "MaxResults": 2 })),
+        (
+            "a page exactly the size of the inventory",
+            3,
+            json!({ "MaxResults": 3 }),
+        ),
+        (
+            "a page above the inventory",
+            3,
+            json!({ "MaxResults": MAX_PAGE_SIZE }),
+        ),
+        ("no page size at all", 3, json!({})),
+        (
+            "a scope that selects no resource",
+            3,
+            json!({ "Filters": [filter("resource_id", "EQUALS", "i-00000000000000000")] }),
+        ),
+    ];
+
+    for (case, fleet_size, request) in rows {
+        let fleet = Fleet::new();
+        let row = &IMAGES[0];
+        let image_id = fleet.publish_image(row);
+        if fleet_size > 0 {
+            fleet.launch(&image_id, row.instance_type, fleet_size).await;
+        }
+
+        let (status, page) = fleet.inventory(&request).await;
+        assert_eq!(status, 200, "case {case}: expected a page, got {page}");
+        let position = page
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !position.is_empty(),
+            "case {case}: expected the walk's position, got {page}"
+        );
+        let reported = page_ids(case, &page);
+
+        // The position is one this read resumes from: the page after it reports what the
+        // first page did not, and never a resource the first page already reported.
+        let mut resumed = request.clone();
+        resumed["NextToken"] = json!(position);
+        let (status, after) = fleet.inventory(&resumed).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the page after the position, got {after}"
+        );
+        for id in page_ids(case, &after) {
+            assert!(
+                !reported.contains(&id),
+                "case {case}: expected the resumed page to report nothing of {reported:?}, got {id}"
+            );
+        }
+        assert!(
+            after
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.is_empty()),
+            "case {case}: expected the resumed page to name its position too, got {after}"
+        );
+    }
+}
+
+/// A filter name this operation does not scope on is refused in the one sentence this
+/// service states an unsupported filter key in, which names the rejected filter and
+/// nothing else.
+///
+/// The rows span the name: one no list of this service scopes on, a documented name in
+/// another case, a name documented for another member of the record, a tag filter naming
+/// no key, and the empty name.
+#[tokio::test]
+async fn an_unsupported_filter_name_is_refused_as_an_invalid_filter_key() {
+    let fleet = Fleet::new();
+    let row = &IMAGES[0];
+    let image_id = fleet.publish_image(row);
+    fleet.launch(&image_id, row.instance_type, 1).await;
+
+    for name in [
+        "bogus_name",
+        "Account_Id",
+        "ACCOUNT_ID",
+        "resource_type",
+        "tag:",
+        "",
+    ] {
+        let (status, reply) = fleet
+            .inventory(&json!({ "Filters": [filter(name, "EQUALS", "anything")] }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case a filter named {name:?}: expected a refusal, got {reply}"
+        );
+        let code = error_code(&reply);
+        assert_eq!(
+            code, "InvalidParameterValueException",
+            "case a filter named {name:?}: expected InvalidParameterValueException, got {code}"
+        );
+        let stated = message(&reply);
+        assert_eq!(
+            stated,
+            format!("Invalid filter key: {name}"),
+            "case a filter named {name:?}: unexpected message {stated:?}"
+        );
+    }
+}
+
+/// The resource ids one page reports, in the order it reports them.
+fn page_ids(case: &str, page: &Value) -> Vec<String> {
+    page.get("ResourceInventoryList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case}: expected a ResourceInventoryList in {page}"))
+        .iter()
+        .map(|entry| member(entry, "ResourceId"))
+        .collect()
 }

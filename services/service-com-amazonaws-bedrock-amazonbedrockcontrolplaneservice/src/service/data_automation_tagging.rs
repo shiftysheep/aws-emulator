@@ -53,10 +53,10 @@ pub struct DataAutomationTagging<Eng: Send + Sync + 'static> {
     data_automation: bda::EmulatedService<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> DataAutomationTagging<Eng> {
+impl DataAutomationTagging<::engine::InMemoryEngine> {
     /// Build the Bedrock Data Automation service this front door serves, from the shared
     /// engine.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             data_automation: bda::EmulatedService::new(engine),
         }
@@ -96,7 +96,7 @@ impl<Eng: Send + Sync + 'static> DataAutomationTagging<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> ErasedOperation for DataAutomationTagging<Eng> {
+impl ErasedOperation for DataAutomationTagging<::engine::InMemoryEngine> {
     fn run<'r>(
         &'r self,
         _svc: &'r dyn Service,

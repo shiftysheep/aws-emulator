@@ -127,11 +127,9 @@ fn missing_state() -> DeletePaymentSessionError {
     .into()
 }
 
-/// The wire name of the input member a mismatched user is reported against.
-const USER_ID_MEMBER: &str = "userId";
-
-/// The modelled `ResourceNotFoundException` for a session this manager holds none of,
-/// worded by the store ([`crate::state::payment_session_not_found_message`]).
+/// The modelled `ResourceNotFoundException` for a session this manager holds none of for the
+/// user the request named, worded by the store
+/// ([`crate::state::payment_session_not_found_message`]).
 fn not_found(message: String) -> DeletePaymentSessionError {
     DeletePaymentSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
@@ -197,34 +195,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // `userId` is documented as "the user ID making the delete request. Must match the
-        // session's userId", so the session is RESOLVED before anything is removed and the
-        // request's user is checked against the one the session belongs to: a delete for
-        // another user's session removes nothing. The member is optional, so a request that
-        // names no user disagrees with none.
-        let acts_for_another_user = {
-            let held = store
-                .resolve_payment_session(&input.payment_manager_arn, &input.payment_session_id)
-                .map_err(not_found)?;
-            !held.acts_for(input.user_id.as_deref())
-        };
-        if acts_for_another_user {
-            return Err(DeletePaymentSessionErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::PAYMENT_SESSION_USER_MISMATCH_MESSAGE.to_string(),
-                    // `ValidationExceptionReason`'s value for a member that fails a rule
-                    // the service states (source: smithy_query query="shape"
-                    // shape="ValidationExceptionReason").
-                    reason: "FieldValidationFailed".to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: USER_ID_MEMBER.to_string(),
-                        message: crate::state::PAYMENT_SESSION_USER_MISMATCH_MESSAGE.to_string(),
-                    }]),
-                },
-            )
-            .into());
-        }
+        // session's userId", so the session is addressed WITHIN the user it belongs to: a
+        // delete naming another user's session removes nothing and is refused as the
+        // not-found it is, which discloses nothing of the session to a caller outside its
+        // scope. The member is optional, so a request that names no user is scoped to the
+        // manager alone.
         store
-            .remove_payment_session(&input.payment_manager_arn, &input.payment_session_id)
+            .remove_payment_session(
+                &input.payment_manager_arn,
+                &input.payment_session_id,
+                input.user_id.as_deref(),
+            )
             .map_err(not_found)?;
 
         Ok(DeletePaymentSessionOutput {

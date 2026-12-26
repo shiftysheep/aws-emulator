@@ -46,7 +46,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_batch_awsbatchv20160810::state::limits;
+use service_com_amazonaws_batch_awsbatchv20160810::state::{limits, JOB_PHASE_MILLIS};
 
 use super::query_wire::{form_encode, opt_element, outputs_of};
 
@@ -82,6 +82,31 @@ const TERMINAL: &[&str] = &["SUCCEEDED", "FAILED"];
 /// never off this test's own clock: those instants are the ones the job's transitions fell due
 /// at, so a loaded host does not move them.
 const WAIT_FOR_CAPACITY_MILLIS: i64 = 3_000;
+
+/// What the JOB PLANE itself owes a job of this shape, whatever capacity it is placed on: the
+/// moves the clock owes it to reach `RUNNING` and the span its run is floored at, one
+/// [`JOB_PHASE_MILLIS`] apiece.
+///
+/// BOTH legs of the contrast below pay it — it is what every submitted job costs before any
+/// capacity is provisioned for it — so it is what a WAIT for capacity is measured on top of,
+/// rather than the lifetime being compared against the provisioning on its own.
+fn job_plane_millis() -> i64 {
+    JOB_PHASE_MILLIS.saturating_mul(4)
+}
+
+/// How many of a once-a-second client's reads can find a job that waited for NO capacity at
+/// the front of its queue.
+///
+/// Such a job is `RUNNABLE` — which is where the snapshot reports it — only for the one
+/// placement span the job plane owes it ([`JOB_PHASE_MILLIS`]), so a client reading every
+/// [`SNAPSHOT_POLL_INTERVAL`] can catch that window once per interval of it, plus the one read
+/// that may land on its edge. A job really held for the provisioning is outstanding for several
+/// times as long and is found by more reads than this.
+fn reads_inside_the_placement_span() -> usize {
+    let span = u64::try_from(JOB_PHASE_MILLIS).unwrap_or(500);
+    let interval = u64::try_from(SNAPSHOT_POLL_INTERVAL.as_millis()).unwrap_or(1_000).max(1);
+    usize::try_from(span / interval).unwrap_or(1) + 1
+}
 
 /// The emulator with the services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in the other suites
@@ -647,6 +672,7 @@ const ROWS: &[Row] = &[
 async fn how_long_a_job_waits_in_its_queue_is_decided_by_the_capacity_behind_it() {
     let router = build_router();
 
+
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let environment = format!("ce-capacity-{index}");
@@ -751,16 +777,20 @@ async fn how_long_a_job_waits_in_its_queue_is_decided_by_the_capacity_behind_it(
             );
         } else {
             assert!(
-                watched.reads_listing_the_job <= 1,
-                "case {case:?}: capacity that is already running holds no job in its queue, yet \
-                 {} read(s) one second apart found it there; the job settled as {}",
+        watched.reads_listing_the_job <= reads_inside_the_placement_span(),
+                "case {case:?}: capacity that is already running holds no job in its queue for \
+                 longer than the one placement span the job plane owes it, so at most {} read(s) \
+                 one second apart can find it there, yet {} did; the job settled as {}",
+                reads_inside_the_placement_span(),
                 watched.reads_listing_the_job,
                 watched.settled
             );
             assert!(
-                lifetime < WAIT_FOR_CAPACITY_MILLIS,
-                "case {case:?}: capacity that is already running holds a job for nothing, yet \
+                lifetime.saturating_sub(job_plane_millis()) < WAIT_FOR_CAPACITY_MILLIS,
+                "case {case:?}: capacity that is already running holds a job for none of the \
+                 provisioning, so its life is the {} ms the job plane owes it either way, yet \
                  the service reports {lifetime} ms between its createdAt and its stoppedAt in {}",
+                job_plane_millis(),
                 watched.settled
             );
             let reported = described_environment(&router, case, &environment_arn).await;

@@ -43,7 +43,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
     array, assert_uuid_body, call, documents_with_locations, emulator, emulator_on, member, ok,
-    strings,
+    scope_documents_as_reported, strings,
 };
 
 /// How long a poll for a status the clock owes keeps looking before it gives up.
@@ -390,8 +390,9 @@ async fn a_started_job_runs_the_threat_models_configuration() {
             "case {case:?}: expected the job to carry the threat model's reportDestination, \
              got {job}"
         );
-        let scope_docs =
-            documents_with_locations(&model.get("scopeDocs").cloned().unwrap_or_else(empty_list));
+        let scope_docs = scope_documents_as_reported(
+            &model.get("scopeDocs").cloned().unwrap_or_else(empty_list),
+        );
         assert_eq!(
             job.get("scopeDocs"),
             Some(&scope_docs),

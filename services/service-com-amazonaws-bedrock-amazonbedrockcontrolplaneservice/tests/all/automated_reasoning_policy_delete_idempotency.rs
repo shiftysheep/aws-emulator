@@ -541,10 +541,11 @@ async fn an_arn_this_account_never_held_is_still_refused() {
 // 3. The artifact gate is about what the policy STILL holds.
 // ---------------------------------------------------------------------------------------
 
-/// The one sentence Amazon Bedrock refuses an unforced delete of a policy that still holds an
-/// artifact with, for the artifact `kind` that is in the way.
-fn artifact_in_the_way(kind: &str) -> String {
-    format!("There are {kind} that have not been deleted.")
+/// The sentence Amazon Bedrock refuses an unforced delete of a policy that still holds an
+/// artifact with, for the artifact kind that is in the way: worded per kind, so a policy
+/// still holding versions carries a sentence of its own.
+fn artifact_in_the_way(sentence: &str) -> String {
+    sentence.to_string()
 }
 
 #[tokio::test]
@@ -561,17 +562,25 @@ async fn an_unforced_delete_is_refused_until_the_artifact_in_the_way_is_itself_d
     }
 
     let rows: [(&str, Artifact, &str); 3] = [
-        ("a policy version", Artifact::Version, "policy version"),
-        ("a test case", Artifact::TestCase, "test case"),
+        (
+            "a policy version",
+            Artifact::Version,
+            "Cannot delete policy with existing versions.",
+        ),
+        (
+            "a test case",
+            Artifact::TestCase,
+            "There are test cases that have not been deleted.",
+        ),
         (
             "a build workflow",
             Artifact::BuildWorkflow,
-            "build workflow",
+            "There are build workflow that have not been deleted.",
         ),
     ];
 
     let emu = emulator();
-    for (index, (case, artifact, kind)) in rows.iter().enumerate() {
+    for (index, (case, artifact, sentence)) in rows.iter().enumerate() {
         let (policy_arn, hash) = policy(&emu, &format!("artifact policy {index}")).await;
         // The artifact of this row, and the request that clears it again.
         let clear: String = match artifact {
@@ -610,7 +619,7 @@ async fn an_unforced_delete_is_refused_until_the_artifact_in_the_way_is_itself_d
                 &delete_policy(&emu, &policy_arn, unforced).await,
                 400,
                 "ValidationException",
-                &artifact_in_the_way(kind),
+                &artifact_in_the_way(sentence),
             );
             let read = get_policy(&emu, &policy_arn).await;
             assert_eq!(

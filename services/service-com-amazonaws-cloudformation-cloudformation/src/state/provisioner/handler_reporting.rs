@@ -292,6 +292,23 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::CodeStarConnections::Connection` provider maps none of that endpoint's own
+        // input-constraint refusals — a declared provider type outside the value set it admits is
+        // one — so the plugin reports it under the same class for a service that failed. Recorded
+        // behaviour, read from the reason of the failed resource of a stack declaring such a
+        // connection (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__codestar-connections.deploy-cfn-codestarconnections-connection-\
+        // invalid-provider-type-rejected`, whose reason closes `HandlerErrorCode:
+        // GeneralServiceException`), and decided — as everywhere here — by the CODE that endpoint
+        // answered rather than by its message, so every refusal it answers under that code is
+        // reported this way whichever property earned it. Its refusals carrying another code keep
+        // the class their own codes fall in, the missing-connection exception of its own read and
+        // delete among them.
+        if matches!(self, Self::CodeStarConnectionsConnection)
+            && code == codestarconnections_resources::CODESTARCONNECTIONS_VALIDATION_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::DevOpsAgent::Association` provider maps none of the DevOps Agent control
         // plane's own validation refusals either — a configuration naming a role that service
         // will not assume is one — so the plugin reports it under the same class for a service
@@ -321,6 +338,24 @@ impl Provisioner {
             && code == super::provisioning::apigateway_definitions::READ_FAILED
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
+        // Each of the four Amazon Transcribe CUSTOM-INPUT providers maps that service's own
+        // CONFLICT exception onto the plugin's already-exists class: a name of the family the
+        // account already holds is the one collision those creates answer, and what the provider
+        // reports for it is its own account of a resource that is already there
+        // ([`transcribe_resources`] words it, and cites the recorded reasons it is read from)
+        // under the class a client reads as a name to change rather than as a resource in a
+        // state that will clear. The class is stated HERE rather than carried as the refusal's
+        // own code because that code is also what decides whether CloudFormation replaces the
+        // handler's sentence with its own report of the stack holding the name
+        // ([`super::provisioning::already_managed_reason`]), which those recorded resources do
+        // not carry. Decided — as everywhere here — by the CODE that service answered rather
+        // than by its message, so every refusal it answers under that code is reported this way;
+        // its other refusals keep the class their own codes fall in.
+        if matches!(self, Self::TranscribeResource(_))
+            && code == transcribe_resources::TRANSCRIBE_CONFLICT
+        {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
         }
         // The `AWS::ApiGatewayV2::VpcLink` provider maps none of API Gateway v2's own
         // refusals of the create it makes: a link whose declared security groups belong to a
@@ -489,19 +524,26 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
         }
-        // The `AWS::AppFlow::ConnectorProfile` provider maps none of Amazon AppFlow's
-        // CONNECTOR-ENDPOINT exceptions: a connection test that service could not complete is
-        // the connector failing rather than the declaration being wrong, and the plugin reports
-        // an exception it has no mapping for under its class for a service that failed. Recorded
-        // behaviour, read from the reason of the failed resource of a stack whose profile
-        // declares a Data API role that service's connector cannot take on (in the behavioral
-        // corpus `simparity-behavioral-aws-v1`, check `appflow__cloudformation.deploy-appflow-\
-        // connector-profile-redshift-bad-data-api-role-update-rejected-and-rolled-back`, whose
-        // reason closes `HandlerErrorCode: GeneralServiceException`), and decided — as everywhere
-        // here — by the CODE that service answered rather than by its message. Its refusals of
-        // the request itself keep the class their own codes fall in.
-        if matches!(self, Self::AppFlowConnectorProfile)
-            && code == APPFLOW_CONNECTOR_SERVER_EXCEPTION
+        // The `AWS::AppFlow::ConnectorProfile` and `AWS::AppFlow::Connector` providers map none
+        // of Amazon AppFlow's CONNECTOR-ENDPOINT exceptions: a connection test that service
+        // could not complete, and a connector whose own function declines to publish what it is,
+        // are the connector failing rather than the declaration being wrong, and the plugin
+        // reports an exception it has no mapping for under its class for a service that failed.
+        // Recorded behaviour, read from the reason of the failed resource of a stack whose
+        // profile declares a Data API role that service's connector cannot take on (in the
+        // behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `appflow__cloudformation.deploy-appflow-connector-profile-redshift-bad-data-api-role-\
+        // update-rejected-and-rolled-back`, whose reason closes `HandlerErrorCode:
+        // GeneralServiceException`) and from the reason of the failed connector of a stack whose
+        // provisioning Lambda declines the registration in its configuration answer (the same
+        // corpus, check `appflow__cloudformation.deploy-appflow-custom-connector-lambda-\
+        // reporting-failure-rejected`, whose failure is reported with the same class), and
+        // decided — as everywhere here — by the CODE that service answered rather than by its
+        // message. Their refusals of the request itself keep the class their own codes fall in.
+        if matches!(
+            self,
+            Self::AppFlowConnectorProfile | Self::AppFlowConnector
+        ) && code == APPFLOW_CONNECTOR_SERVER_EXCEPTION
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }

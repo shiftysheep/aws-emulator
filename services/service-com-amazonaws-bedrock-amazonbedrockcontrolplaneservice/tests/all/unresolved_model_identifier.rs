@@ -18,15 +18,12 @@
 //! * every other spelling — a bare model id, a bare model name, an ARN of a resource type
 //!   that operation does not resolve the member against — is a value this service cannot
 //!   read as the model the operation addresses, which is an INPUT fault: 400
-//!   `ValidationException` carrying the sentence Amazon Bedrock states for that class on the
-//!   API that read the member — the FIXED [`INVALID_MODEL_IDENTIFIER`] on most of them, and
-//!   the same sentence NAMING the identifier on the surfaces recorded naming it, the
-//!   evaluation job's create among them
-//!   (`crate::state::invalid_model_identifier_message`).
+//!   `ValidationException` carrying the FIXED sentence Amazon Bedrock states for that class,
+//!   [`INVALID_MODEL_IDENTIFIER`], on every API that reads such a member
+//!   (`crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE`).
 //!
 //! Neither sentence quotes the caller's value except where the resource it reports absent
-//! IS that ARN or the API that read it is recorded naming the identifier, and none of them
-//! is emulator prose about the account or the region.
+//! IS that ARN, and none of them is emulator prose about the account or the region.
 //!
 //! `CreateModelCustomizationJob` adds one reading in front of its own resolution: a
 //! customization runs on a TRAINING VARIANT of a published model, which Amazon Bedrock
@@ -356,7 +353,7 @@ fn cases() -> Vec<Case> {
             identifier: "acme.not-a-model-v1".to_string(),
             status: 400,
             code: "ValidationException",
-            message: bedrock::state::named_invalid_model_identifier_message("acme.not-a-model-v1"),
+            message: INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateEvaluationJob by a foundation-model ARN no row carries",
@@ -381,7 +378,7 @@ fn cases() -> Vec<Case> {
             identifier: retired.to_string(),
             status: 400,
             code: "ValidationException",
-            message: bedrock::state::named_invalid_model_identifier_message(retired),
+            message: INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateModelInvocationJob by a base model offered no longer",
@@ -465,6 +462,42 @@ async fn an_identifier_that_resolves_to_no_model_is_refused_as_the_spelling_it_i
             message(&reply)
         );
     }
+}
+
+/// The sentence stated for a value this service cannot READ as a model is FIXED: it quotes no
+/// part of the request, so it is the same text whichever API read the member and whatever the
+/// caller sent. Asserted over every row of the table that is such a reading — five operations
+/// and every spelling the rule spans — rather than over a chosen one, because the sentence
+/// belongs to the class of failure and not to the surface that met it.
+#[tokio::test]
+async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surface() {
+    let emu = emulator();
+    let mut readings = 0;
+    for case in cases() {
+        if case.code != "ValidationException" {
+            continue;
+        }
+        readings += 1;
+        let request = (case.request)(&case.identifier);
+        let reply = emu
+            .call(request.method, &request.path, request.body.clone())
+            .await;
+        let stated = message(&reply);
+        assert_eq!(
+            stated, INVALID_MODEL_IDENTIFIER,
+            "case {:?} ({}): expected the fixed sentence {INVALID_MODEL_IDENTIFIER:?}, got {stated:?}",
+            case.case, case.identifier
+        );
+        assert!(
+            !stated.contains(case.identifier.as_str()),
+            "case {:?}: the fixed sentence quotes no part of the request, got {stated:?}",
+            case.case
+        );
+    }
+    assert!(
+        readings >= 5,
+        "the table must span several surfaces reading an unresolvable identifier, got {readings}"
+    );
 }
 
 /// No refusal of this class carries emulator prose about the account or the region: the

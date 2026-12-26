@@ -92,17 +92,24 @@ struct BuiltinEvaluator {
 /// The catalog itself, in the order the service DECLARES it — which is the order a page of
 /// the listing reports and resumes through, and which is not ascending `evaluatorId` order.
 ///
-/// The leading entries are the catalog order the behavioural recording this catalog was
-/// implemented against reports (`Correctness`, then `Faithfulness`, then the further
-/// response-quality metrics it names); the entries after them continue the grouping that
-/// order shows — the response-quality metrics together, then the metrics about what the
-/// agent DID — which is this emulator's statement of the rest of the sequence, as the model
-/// declares no order at all.
+/// The leading entries are the catalog order the behavioural recordings this catalog is
+/// implemented against report (`Correctness`, `Faithfulness`, `Helpfulness`,
+/// `ResponseRelevance`, `Conciseness`, …): each of those entries carries the published
+/// `Builtin.<Name>` token at the position the service publishes it at, and the published
+/// description sentence for it, and is marked below with that fact. The entries after them
+/// continue the grouping that order shows — the response-quality metrics together, then the
+/// metrics about what the agent DID — which is this emulator's statement of the rest of the
+/// sequence, as the model declares no order and no membership at all
+/// (`smithy_query(query="operation",operation="ListEvaluators")` documents only that both the
+/// service's own and the account's evaluators are listed, and
+/// `smithy_query(query="shape",shape="EvaluatorId")` only the `Builtin.<name>` form of their
+/// ids).
 ///
 /// Response-quality metrics evaluate ONE agent interaction, so they publish at `TRACE`; an
-/// evaluator about a tool call publishes at `TOOL_CALL`, and one about whether the agent got
-/// where the conversation was going publishes at `SESSION`.
-const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
+/// evaluator about a tool call publishes at `TOOL_CALL`, and one about what the agent did
+/// over a whole conversation — whether it reached the goal, which tools it walked through —
+/// publishes at `SESSION`.
+const BUILTIN_EVALUATORS: [BuiltinEvaluator; 13] = [
     BuiltinEvaluator {
         name: "Correctness",
         level: EVALUATOR_LEVEL_TRACE,
@@ -127,8 +134,16 @@ const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
     BuiltinEvaluator {
         name: "ResponseRelevance",
         level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response addresses \
-                      the request it answers",
+        // The published text of this entry, as the recorded catalog words it.
+        description: "Response Quality Metric. Evaluates whether the response appropriately \
+                      addresses the user's query",
+    },
+    BuiltinEvaluator {
+        name: "Conciseness",
+        level: EVALUATOR_LEVEL_TRACE,
+        // The published entry at this position, id and text, as the recorded catalog words it.
+        description: "Response Quality Metric. Evaluates whether the response is appropriately \
+                      brief without missing key information",
     },
     BuiltinEvaluator {
         name: "Relevance",
@@ -165,6 +180,21 @@ const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
         level: EVALUATOR_LEVEL_SESSION,
         description: "Agent Behavior Metric. Evaluates whether the agent reached the goal the \
                       session set out to reach",
+    },
+    BuiltinEvaluator {
+        // Published: a recorded batch evaluation of the AgentCore data plane runs this id,
+        // so the catalog a client discovers it through offers it.
+        name: "GoalSuccessRate",
+        level: EVALUATOR_LEVEL_SESSION,
+        description: "Agent Behavior Metric. Evaluates how often the agent reached the goal \
+                      across the sessions it was measured over",
+    },
+    BuiltinEvaluator {
+        // Published for the same reason as the entry above it.
+        name: "TrajectoryExactOrderMatch",
+        level: EVALUATOR_LEVEL_SESSION,
+        description: "Agent Behavior Metric. Evaluates whether the agent called exactly the \
+                      expected tools in exactly the expected order",
     },
 ];
 

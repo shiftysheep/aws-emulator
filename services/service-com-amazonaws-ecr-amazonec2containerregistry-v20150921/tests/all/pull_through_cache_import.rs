@@ -195,6 +195,48 @@ fn single_image(case: &str, answer: &Value) -> Value {
     images[0].clone()
 }
 
+/// The PLATFORM image of the artifact a cached tag addresses: its digest and its manifest
+/// document.
+///
+/// An upstream release published for several platforms is cached as the image INDEX its
+/// publisher publishes, which states nothing about an image itself — it lists the image
+/// manifests a client selects its own platform from — so what carries the configuration and
+/// the filesystem layers is the CHILD, which the cache repository holds as an image of its
+/// own. A single-platform release is cached as that one image manifest, and is its own
+/// platform image.
+async fn platform_image(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    repository: &str,
+    digest: &str,
+    document: &Value,
+) -> (String, Value) {
+    let Some(child) = document["manifests"][0]["digest"].as_str() else {
+        return (digest.to_string(), document.clone());
+    };
+    let answer = call(
+        router,
+        "BatchGetImage",
+        &json!({"repositoryName": repository, "imageIds": [{"imageDigest": child}]}),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected the cache repository to hold the index's child {child}, got \
+         {} with {:?}",
+        answer.status, answer.body
+    );
+    let image = single_image(case, &answer.body);
+    let manifest = at(&image, "/imageManifest")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let parsed: Value = serde_json::from_str(&manifest).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the child manifest to be JSON ({error}): {manifest}")
+    });
+    (child.to_string(), parsed)
+}
+
 #[tokio::test]
 async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_repository() {
     for row in rows() {
@@ -307,8 +349,11 @@ async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_rep
 
         // What the cached manifest REFERENCES is in the repository: the registry holds the
         // blob its configuration descriptor addresses, under the digest and the size the
-        // descriptor states.
-        let config_digest = at(&document, "/config/digest")
+        // descriptor states. For a multi-platform release that descriptor is the PLATFORM
+        // image's, since an index describes no configuration of its own.
+        let (_platform_digest, platform) =
+            platform_image(&router, case, &repository, &digest, &document).await;
+        let config_digest = at(&platform, "/config/digest")
             .as_str()
             .unwrap_or_default()
             .to_string();
@@ -327,7 +372,7 @@ async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_rep
         );
         assert_eq!(
             at(&availability, "/layers/0/layerSize"),
-            at(&document, "/config/size"),
+            at(&platform, "/config/size"),
             "case {case:?}: expected the stored blob's size to be the one the manifest \
              states, got {availability:?}"
         );
@@ -361,18 +406,29 @@ async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_rep
             &json!({"repositoryName": repository}),
         )
         .await;
+        let tagged: Vec<&Value> = images["imageDetails"]
+            .as_array()
+            .map(|held| {
+                held.iter()
+                    .filter(|detail| detail["imageTags"] == json!([row.tag]))
+                    .collect()
+            })
+            .unwrap_or_default();
         assert_eq!(
-            at(&images, "/imageDetails/0/imageDigest"),
-            json!(digest.clone()),
-            "case {case:?}: expected the cached image to be reported by DescribeImages, got \
-             {images:?}"
-        );
-        assert_eq!(
-            at(&images, "/imageDetails/0/imageTags"),
-            json!([row.tag]),
-            "case {case:?}: expected the cached image to carry the tag it was cached under, \
+            tagged.len(),
+            1,
+            "case {case:?}: expected exactly one image to carry the tag it was cached under, \
              got {images:?}"
         );
+        assert_eq!(
+            tagged[0]["imageDigest"],
+            json!(digest.clone()),
+            "case {case:?}: expected the cached artifact to be reported by DescribeImages, \
+             got {images:?}"
+        );
+        // Every image the cache repository holds: the artifact the tag addresses and, for a
+        // multi-platform release, the platform images its index lists.
+        let held = images["imageDetails"].as_array().map(Vec::len);
 
         // A second read of the same reference answers the same image: the import happened
         // once, and reading it again mints nothing new.
@@ -397,8 +453,9 @@ async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_rep
         .await;
         assert_eq!(
             still["imageDetails"].as_array().map(Vec::len),
-            Some(1),
-            "case {case:?}: expected the repository to hold the one cached image, got {still:?}"
+            held,
+            "case {case:?}: expected the repository to hold what the one import cached and \
+             nothing further, got {still:?}"
         );
     }
 }
@@ -702,7 +759,9 @@ fn has_ended(answer: &Value) -> bool {
 ///
 /// Every row of [`rows`] is exercised, so the rule is asserted for each upstream registry,
 /// prefix spelling, path depth and tag the import table spans; the scan is started by the
-/// TAG that was mirrored, the way a client that pulled a tag through the cache scans it.
+/// PLATFORM image of what was mirrored ([`platform_image`]), which for a single-platform
+/// release is the artifact the tag addresses and for a multi-platform one is the image a
+/// client selects out of its index.
 #[tokio::test]
 async fn a_basic_scan_of_a_cached_image_is_accepted_and_completes() {
     let router = emulator();
@@ -725,9 +784,15 @@ async fn a_basic_scan_of_a_cached_image_is_accepted_and_completes() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let document: Value = serde_json::from_str(&manifest).unwrap_or_else(|error| {
+        let artifact: Value = serde_json::from_str(&manifest).unwrap_or_else(|error| {
             panic!("case {case:?}: expected the cached manifest to be JSON ({error}): {manifest}")
         });
+        let cached_digest = at(&image, "/imageId/imageDigest")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let (platform_digest, document) =
+            platform_image(&router, case, &repository, &cached_digest, &artifact).await;
 
         // The cached image carries the filesystem layers of the image that was cached, and
         // the repository holds every one of them: available for download under the digest
@@ -788,7 +853,7 @@ async fn a_basic_scan_of_a_cached_image_is_accepted_and_completes() {
             );
         }
 
-        let image_id = json!({"imageTag": row.tag});
+        let image_id = json!({"imageDigest": platform_digest});
         let scan = ok(
             &router,
             case,
@@ -807,9 +872,10 @@ async fn a_basic_scan_of_a_cached_image_is_accepted_and_completes() {
             "case {case:?}: expected the start to report the cache repository, got {scan:?}"
         );
         assert_eq!(
-            at(&scan, "/imageId/imageTag"),
-            json!(row.tag),
-            "case {case:?}: expected the start to report the tag it was asked for, got {scan:?}"
+            at(&scan, "/imageId/imageDigest"),
+            image_id["imageDigest"],
+            "case {case:?}: expected the start to report the image it was asked for, got \
+             {scan:?}"
         );
         started.push((case, repository, image_id));
     }

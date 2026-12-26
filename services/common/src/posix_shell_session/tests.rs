@@ -4887,9 +4887,90 @@ fn a_dot_component_names_the_directory_it_stands_in() {
     }
 }
 
-/// RULE, the other side of the one above: a `..` component is not resolved here, so a source
-/// written with one names a path the tree holds nothing at — the copy fails in the utility's own
-/// wording and writes nothing, rather than landing somewhere this reading chose for it.
+/// RULE: dispatching the utility a PATH names is a level of this module's own recursion, so a
+/// command line is held to the same depth of it however many of its words name one — a run of
+/// path-spelled `command` words is answered as a command that could not run once the depth is
+/// spent, rather than driving the dispatcher into itself once per word.
+///
+/// The rows differ along how many of those words the one command line carries: none, one, a run
+/// inside the depth this session allows, the last run that fits inside it, the first run past
+/// it, and a run of as many words as the line can hold.
+#[test]
+fn a_run_of_path_spelled_command_words_is_dispatched_under_a_bounded_depth() {
+    let allowed = SessionConfig::default().bounds.substitution_depth;
+    let could_not_run = SessionConfig::default().statuses.could_not_run;
+    // (case, how many words of the line name this utility by a path)
+    let rows: Vec<(&str, usize)> = vec![
+        ("no path-spelled word at all", 0),
+        ("one path-spelled word", 1),
+        ("a run inside the depth allowed", 3),
+        ("the last run that fits inside it", allowed),
+        ("the first run past it", allowed + 1),
+        ("as many words as one line holds", 900),
+    ];
+
+    for (case, words) in rows {
+        let mut line = String::new();
+        for _ in 0..words {
+            line.push_str("/bin/command ");
+        }
+        line.push_str("echo reached");
+        let mut held = session();
+        let status = held.run(&line);
+        // Each path-spelled word is one dispatch of the utility the path names, so the run
+        // reaches the `echo` it ends with exactly while those dispatches fit in the depth.
+        let reaches = words <= allowed;
+        if reaches {
+            assert_eq!(
+                status, 0,
+                "case {case:?}: a run inside the depth must run the command it names, got \
+                 {status} and {:?}",
+                held.errors()
+            );
+            assert_eq!(
+                held.output(),
+                ["reached"],
+                "case {case:?}: expected the command the run names to have written, got {:?}",
+                held.output()
+            );
+        } else {
+            assert_eq!(
+                status, could_not_run,
+                "case {case:?}: a run past the depth must answer as a command that could not \
+                 run, got {status} and {:?}",
+                held.errors()
+            );
+            assert!(
+                held.output().is_empty(),
+                "case {case:?}: a run past the depth runs nothing, so it writes nothing, got \
+                 {:?}",
+                held.output()
+            );
+        }
+    }
+}
+
+/// RULE, the other side of the one above: the depth a path dispatch spends is RELEASED when the
+/// command ends, so a program of many such commands performs every one of them — the bound is on
+/// the dispatches running inside one another, not on how many a program makes.
+#[test]
+fn the_depth_a_path_dispatch_spends_is_released_when_its_command_ends() {
+    let mut held = session();
+    for round in 1..=6 {
+        let status = held.run("/bin/command /bin/command echo again");
+        assert_eq!(
+            status, 0,
+            "round {round}: every command of the program must run, got {status} and {:?}",
+            held.errors()
+        );
+    }
+    assert_eq!(
+        held.output().len(),
+        6,
+        "expected one line written per command, got {:?}",
+        held.output()
+    );
+}
 #[test]
 fn a_dot_dot_component_names_a_path_the_tree_holds_nothing_at() {
     let mut held = pathname_tree();

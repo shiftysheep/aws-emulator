@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAttachedFile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteAttachedFile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteAttachedFile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes the attached file the request names along with the content held for it, so the
+//! record is gone from [`crate::state`] and nothing is served at the target published for it:
+//! a later read of that file reports the modelled not-found, and a request to its published
+//! download URL names an object the store no longer holds.
 //!
 //! ## Shape of an operation
 //!
@@ -145,20 +141,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteAttachedFile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAttachedFileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteAttachedFile"))
+        // An `InstanceId` label this service could never read as an identifier is refused
+        // ahead of any lookup, in the one wording the instance plane states for it.
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(DeleteAttachedFileErrorModeled::InvalidRequestException(refusal).into());
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteAttachedFileErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let mut store = state.lock();
+
+        // The instance is the CONTAINER the file lives in, so one this account does not hold
+        // keeps this service's fixed not-found sentence, while the file this delete ADDRESSES
+        // is named when the resource holds none under that identifier — so deleting a file
+        // twice reports the second time that it is gone rather than reporting a delete of
+        // nothing as a success.
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(DeleteAttachedFileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+        if instance
+            .attached_file_of_resource(&input.file_id, &input.associated_resource_arn)
+            .is_none()
+        {
+            return Err(DeleteAttachedFileErrorModeled::ResourceNotFoundException(
+                crate::state::attached_file_not_found(&input.file_id),
+            )
+            .into());
+        }
+        // The record carries the content held for this file, so removing it withdraws both: the
+        // file resource and the object its published targets addressed.
+        instance.attached_files.remove(&input.file_id);
+
+        Ok(DeleteAttachedFileOutput {})
     }
 }

@@ -323,6 +323,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
+        // This create asks Amazon EC2 for the placement and then for one endpoint per subnet;
+        // every one of those asks comes out of the ONE budget this request has for waiting on
+        // the rest of this emulator (`crate::state::peer_answers::Budget`), so the caller is
+        // answered after that one bound however many subnets it named.
+        let peers = crate::state::peer_answers::Budget::new();
         let subnet_ids: Vec<String> = subnet_mappings
             .iter()
             .map(|mapping| mapping.subnet_id.clone())
@@ -333,7 +338,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or a subnet this account does not hold is refused rather than served with a
         // firewall nothing can route to (see `crate::state::firewall_endpoints`). The VPC is
         // answered first, a subnet being a resource of the VPC it sits in.
-        let resolved = match endpoints::resolve(ctx, &region, Some(&vpc_id), &subnet_ids).await {
+        let resolved = match endpoints::resolve(ctx, &peers, &region, Some(&vpc_id), &subnet_ids)
+            .await
+        {
             endpoints::Placement::VpcUnreachable => {
                 return Err(CreateFirewallErrorModeled::InvalidRequestException(
                     InvalidRequestException {
@@ -380,7 +387,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let endpoint_service_id = endpoints::new_endpoint_service_id();
         let service_name = endpoints::endpoint_service_name(&region, &endpoint_service_id);
         let mut instantiated =
-            endpoints::instantiate_all(ctx, &region, &vpc_id, &service_name, &subnet_ids).await;
+            endpoints::instantiate_all(ctx, &peers, &region, &vpc_id, &service_name, &subnet_ids)
+                .await;
 
         let stored = Self::store(
             &*self.engine,
@@ -396,7 +404,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // Whatever the store answered, an endpoint no attachment took is one nothing uses:
         // it is deleted again rather than left behind in EC2.
-        endpoints::remove(ctx, &region, instantiated.into_values().collect()).await;
+        endpoints::remove(ctx, &peers, &region, instantiated.into_values().collect()).await;
         stored
     }
 }

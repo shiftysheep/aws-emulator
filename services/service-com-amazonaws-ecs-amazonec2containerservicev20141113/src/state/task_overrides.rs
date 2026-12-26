@@ -89,7 +89,7 @@ pub fn container_total_above_task_message(member: &str) -> String {
 /// task definition's accelerators: `ResourceRequirement$value` — "When the type is
 /// `InferenceAccelerator`, the `value` matches the `deviceName` for an `InferenceAccelerator`
 /// specified in a task definition."
-const RESOURCE_TYPE_INFERENCE_ACCELERATOR: &str = "InferenceAccelerator";
+pub const RESOURCE_TYPE_INFERENCE_ACCELERATOR: &str = "InferenceAccelerator";
 
 /// How many `inferenceAcceleratorOverrides` entries one placement may state.
 ///
@@ -314,6 +314,15 @@ pub fn task_override_violation(
             entry.cpu.unwrap_or(container.cpu),
             entry.memory.or(container.memory),
             entry.memory_reservation.or(container.memory_reservation),
+        ) {
+            return Some(message);
+        }
+        // And the DEVICES the override reserves for the container have to be an amount their
+        // own kind of resource takes, exactly as the registration's did
+        // ([`resource_requirement_violation`]): the overridden entries are what the container
+        // would run with.
+        if let Some(message) = resource_requirement_violation(
+            entry.resource_requirements.as_deref().unwrap_or_default(),
         ) {
             return Some(message);
         }

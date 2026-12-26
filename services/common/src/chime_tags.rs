@@ -86,6 +86,49 @@ pub const CHIME_TAGGABLE_RESOURCE_TYPES: &[&str] = &[
 /// this API can tag, and names no value of the request.
 pub const INVALID_TAGGED_RESOURCE: &str = "Invalid resource";
 
+/// The tag-key PREFIX reserved for the tags the platform itself sets on a resource, which
+/// no end user writes or removes: a key carrying it names a SYSTEM tag.
+///
+/// Not a constraint of any Chime model — every family model declares `TagKey` as a plain
+/// bounded string — but the account-wide tagging rule every AWS service enforces on the keys
+/// a caller supplies, so it is stated once for the family here rather than per member.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// The sentence a tagging call that would mutate a tag in the reserved namespace is refused
+/// with, beside the family's `BadRequest` code and HTTP 400.
+///
+/// Fixed text with no variable part: the refusal says the CALLER may not mutate system tags
+/// at all, and names neither the key it refused nor the resource.
+pub const SYSTEM_TAG_MUTATION_REFUSED: &str =
+    "Caller is an end user and not allowed to mutate system tags";
+
+/// Whether `key` names a SYSTEM tag — one in the namespace [`RESERVED_TAG_KEY_PREFIX`]
+/// reserves.
+///
+/// The prefix is matched WITHOUT regard to ASCII case: what is reserved is the namespace,
+/// not one casing of it, so no spelling of it reaches the directory. A key that merely
+/// CARRIES the prefix further along (`team:aws:owner`) is an ordinary key — the namespace is
+/// where a key BEGINS.
+#[must_use]
+pub fn names_system_tag_key(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
+}
+
+/// Whether `keys` asks for a SYSTEM tag to be written or removed, so the whole request is
+/// refused with [`SYSTEM_TAG_MUTATION_REFUSED`] before anything is written.
+///
+/// ANY key in the reserved namespace refuses the request as a WHOLE: a tagging call is
+/// all-or-nothing, so an ordinary key sent beside a reserved one is not applied either, which
+/// is why this is asked of the whole list before the directory is touched.
+#[must_use]
+pub fn mutates_a_system_tag<'a, I>(keys: I) -> bool
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    keys.into_iter().any(names_system_tag_key)
+}
+
 /// Whether `resource_arn` NAMES a taggable resource of this family: an ARN of the family's
 /// namespace whose resource field is a type the family tags
 /// ([`CHIME_TAGGABLE_RESOURCE_TYPES`]) carrying an id under it.
@@ -667,6 +710,68 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect()
+    }
+
+    /// RULE: a tag key BEGINNING with the reserved prefix, however it is cased, names a
+    /// system tag no caller may mutate, and a list carrying one anywhere refuses the whole
+    /// request; a key that merely carries the prefix further along is ordinary.
+    ///
+    /// The rows span what the rule generalises over: the casing of the prefix, the prefix
+    /// alone, where in the key the prefix sits, a key shorter than the prefix, and the
+    /// position of a reserved key in a list beside ordinary ones.
+    #[test]
+    fn the_reserved_namespace_is_the_prefix_a_key_begins_with() {
+        // (case, the key, whether it names a system tag)
+        let rows: &[(&str, &str, bool)] = &[
+            ("the prefix alone", "aws:", true),
+            ("a reserved key", "aws:costcenter", true),
+            ("the prefix upper-cased", "AWS:costcenter", true),
+            ("the prefix mixed-cased", "aWs:costcenter", true),
+            ("the prefix without its colon", "aws", false),
+            ("a key shorter than the prefix", "aw", false),
+            ("the empty key", "", false),
+            ("the prefix inside the key", "team:aws:owner", false),
+            ("the prefix after one character", "_aws:owner", false),
+            ("an ordinary key opening with the letters", "awsome", false),
+            ("an ordinary key", "team", false),
+        ];
+        for (case, key, expected) in rows {
+            let actual = names_system_tag_key(key);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // And the list-level question, which is what a tagging call asks: any reserved key
+        // among the keys refuses the whole call, wherever in the list it sits.
+        let lists: &[(&str, Vec<&str>, bool)] = &[
+            ("no keys at all", vec![], false),
+            ("ordinary keys only", vec!["team", "env"], false),
+            ("a reserved key alone", vec!["aws:costcenter"], true),
+            (
+                "a reserved key after an ordinary one",
+                vec!["team", "aws:costcenter"],
+                true,
+            ),
+            (
+                "a reserved key before an ordinary one",
+                vec!["AWS:costcenter", "team"],
+                true,
+            ),
+            (
+                "an ordinary key carrying the prefix further along",
+                vec!["team:aws:owner"],
+                false,
+            ),
+        ];
+        for (case, keys, expected) in lists {
+            let actual = mutates_a_system_tag(keys.iter().copied());
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     #[test]

@@ -144,21 +144,25 @@ async fn a_batch_delete_entry_is_worded_apart_from_the_single_partition_refusal(
         );
         assert_eq!(
             message,
-            messages::BATCH_PARTITION_NOT_FOUND,
-            "case {case:?}: expected the batch's own sentence, got {message:?}"
+            messages::PARTITION_NOT_FOUND_ON_DELETE,
+            "case {case:?}: expected the delete's own sentence, got {message:?}"
         );
         assert_ne!(
             message,
             messages::PARTITION_NOT_FOUND,
-            "case {case:?}: the entry must not reuse the single-partition sentence"
+            "case {case:?}: the entry must not reuse the partition read's sentence"
         );
         assert!(
             absent.iter().all(|value| !message.contains(value)),
             "case {case:?}: the sentence carries no part of the request, got {message:?}"
         );
 
-        // The SINGLE-partition surfaces answer the same absence in their own words.
-        for operation in ["DeletePartition", "GetPartition"] {
+        // The single-partition surfaces answer the same absence in the words of their own
+        // operation: a DELETE says the delete's sentence, a READ says the read's.
+        for (operation, expected) in [
+            ("DeletePartition", messages::PARTITION_NOT_FOUND_ON_DELETE),
+            ("GetPartition", messages::PARTITION_NOT_FOUND),
+        ] {
             let (status, body) = call(
                 &router,
                 operation,
@@ -175,8 +179,8 @@ async fn a_batch_delete_entry_is_worded_apart_from_the_single_partition_refusal(
             );
             assert_eq!(
                 error_message(&body),
-                messages::PARTITION_NOT_FOUND,
-                "case {case:?}: {operation} must answer the single-partition sentence, got {body}"
+                expected,
+                "case {case:?}: {operation} must answer its own sentence, got {body}"
             );
         }
     }
@@ -204,7 +208,7 @@ async fn a_batch_delete_entry_is_worded_apart_from_the_single_partition_refusal(
     );
     assert_eq!(
         entry_detail("mixed batch", &reported[0]).1,
-        messages::BATCH_PARTITION_NOT_FOUND,
+        messages::PARTITION_NOT_FOUND_ON_DELETE,
         "the mixed batch reports the same per-entry sentence, got {answer}"
     );
     let (status, gone) = call(
@@ -408,8 +412,8 @@ async fn either_half_of_the_pair_reports_the_batchs_own_sentence() {
 #[test]
 fn the_per_entry_sentences_are_worded_as_glue_words_them() {
     assert_eq!(
-        messages::BATCH_PARTITION_NOT_FOUND, "Partition not found",
-        "unexpected BatchDeletePartition per-entry wording"
+        messages::PARTITION_NOT_FOUND_ON_DELETE, "Partition not found",
+        "unexpected partition delete wording"
     );
     assert_eq!(
         messages::BATCH_STOP_JOB_RUN_NOT_FOUND, "Job Run not found.",

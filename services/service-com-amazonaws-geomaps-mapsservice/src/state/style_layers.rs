@@ -154,7 +154,7 @@ pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     // Land use: the surfaces everything else is drawn on.
     layer("landuse_glacier", LANDUSE_LAYER, Area, Always, 2),
     layer("landuse_desert", LANDUSE_LAYER, Area, Always, 0),
-    layer("landuse_beach", LANDUSE_LAYER, Area, Always, 10),
+    layer("landuse_beach", LANDUSE_LAYER, Area, Always, 9),
     layer("landuse_greenspace", LANDUSE_LAYER, Area, Always, 6),
     layer("landuse_urban", LANDUSE_LAYER, Area, Always, 3),
     layer("landuse_misc", LANDUSE_LAYER, Area, Always, 9),
@@ -895,6 +895,13 @@ pub struct PublishedLayer {
     pub kinds: &'static [&'static str],
     /// The clauses its filter carries before the class clause.
     pub clauses: &'static [PublishedClause],
+    /// The zoom the release states the layer is drawn FROM where its own
+    /// definition states one even though it is the BOTTOM of the zoom range: a
+    /// published document writes `minzoom` for such a layer, and writes none
+    /// for a layer that simply has no lower bound. `None` leaves the
+    /// catalogue entry's own lowest zoom to decide, which is written only
+    /// where it is above the bottom of the range.
+    pub min_zoom: Option<u32>,
     /// The zoom it is drawn UP TO, where its own definition bounds it, and
     /// `None` for a layer bounded by the rule in [`max_zoom`] instead.
     pub max_zoom: Option<u32>,
@@ -908,6 +915,7 @@ const fn published(
     id: &'static str,
     kinds: &'static [&'static str],
     clauses: &'static [PublishedClause],
+    min_zoom: Option<u32>,
     max_zoom: Option<u32>,
     opacity: Option<PublishedOpacity>,
 ) -> PublishedLayer {
@@ -915,6 +923,7 @@ const fn published(
         id,
         kinds,
         clauses,
+        min_zoom,
         max_zoom,
         opacity,
     }
@@ -927,15 +936,28 @@ const fn published(
 /// zooms and carries its own opacity, which is what keeps the classes a reader
 /// must tell apart from collapsing into one surface.
 pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
-    // The arid cover: drawn from the bottom of the zoom range and faded out
-    // over the half zoom before the detailed surfaces take over, so the
-    // generalized cover leaves rather than disappears.
+    // The arid cover: drawn from the bottom of the zoom range — which this
+    // layer's own definition STATES, so the document writes `minzoom: 0` for it
+    // — and faded out over the half zoom before the detailed surfaces take
+    // over, so the generalized cover leaves rather than disappears.
     published(
         "landuse_desert",
         &["desert"],
         &[],
+        Some(0),
         None,
         Some(PublishedOpacity::ZoomRamp(COVER_FADE_OUT)),
+    ),
+    // The shore: drawn from the zoom the coastline is carried in detail at, and
+    // faded IN over the half zoom after it rather than appearing between two
+    // frames.
+    published(
+        "landuse_beach",
+        &["beach"],
+        &[],
+        None,
+        None,
+        Some(PublishedOpacity::ZoomRamp(SHORE_FADE_IN)),
     ),
     // The built-up cover: the one surface drawn OVER the ground rather than
     // instead of it, which is why it is translucent, and bounded where the
@@ -944,12 +966,13 @@ pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
         "landuse_urban",
         &["urban", "urban_area"],
         &[],
+        None,
         Some(9),
         Some(PublishedOpacity::Flat(0.7)),
     ),
     // Green space is the densest land-cover family there is, so below the zoom
     // its full detail is carried the release draws only the features the tiles
-    // rank highest.
+    // rank highest — and the surface itself deepens as the map closes in on it.
     published(
         "landuse_greenspace",
         GREENSPACE_KINDS,
@@ -960,19 +983,74 @@ pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
         }],
         None,
         None,
+        Some(PublishedOpacity::ZoomRamp(GREENSPACE_FADE_IN)),
     ),
     // The working ground: the classes a reader groups as neither green nor
-    // built, which this layer's id does not state.
+    // built, which this layer's id does not state, drawn in from the zoom the
+    // generalized cover is replaced at.
     published(
         "landuse_misc",
         &["industrial", "harbour", "commercial", "military"],
         &[],
         None,
         None,
+        Some(PublishedOpacity::ZoomRamp(WORKING_GROUND_FADE_IN)),
+    ),
+    // The institutional grounds: a hospital, a university and a school campus,
+    // which this layer's id states as neither class nor qualifier — and the
+    // same grounds drawn where they are carried OVER another surface.
+    published(
+        "landuse_public-complex",
+        PUBLIC_COMPLEX_KINDS,
+        &[],
+        None,
+        None,
+        None,
+    ),
+    published(
+        "landuse_public-complex-above",
+        PUBLIC_COMPLEX_KINDS,
+        &[],
+        None,
+        None,
+        None,
+    ),
+    // The sub-national boundary: the release draws the regions of a country and
+    // the groupings ABOVE them from one layer, so its filter selects both
+    // classes — and the alignments a political view claims, and the mask drawn
+    // over them, draw the same two classes.
+    published("admin_region", REGION_KINDS, &[], None, None, None),
+    published(
+        "admin_region-disputed",
+        REGION_KINDS,
+        &[],
+        None,
+        None,
+        None,
+    ),
+    published(
+        "admin_region-disputed-mask",
+        REGION_KINDS,
+        &[],
+        None,
+        None,
+        None,
     ),
 ];
 
-/// The classes the published green-space surface selects.
+/// The classes the published institutional-grounds surfaces select. Neither
+/// word of their ids names a class: `public` and `complex` say what the layer
+/// is FOR, and the grounds it draws are the campuses below.
+const PUBLIC_COMPLEX_KINDS: &[&str] = &["hospital", "university", "school"];
+
+/// The classes the published sub-national boundary layers select: a region and
+/// the grouping of regions above it, which the release draws from one layer.
+const REGION_KINDS: &[&str] = &["region", "macroregion"];
+
+/// The classes the published green-space surface selects, in the ORDER the
+/// release's own list carries them: a membership list is published content, so
+/// the values stand where the release writes them rather than being re-sorted
+/// — which is why `water_park` precedes `village_green` here.
 const GREENSPACE_KINDS: &[&str] = &[
     "allotments",
     "cemetery",
@@ -989,8 +1067,8 @@ const GREENSPACE_KINDS: &[&str] = &[
     "protected_area",
     "sports_centre",
     "theme_park",
-    "village_green",
     "water_park",
+    "village_green",
     "wood",
     "zoo",
 ];
@@ -1008,6 +1086,18 @@ const COVER_FADE_OUT: &[(f64, f64)] = &[
     (DETAILED_LAND_USE_ZOOM as f64, 0.0),
 ];
 
+/// The opacity stops the published surfaces that are faded IN are drawn over:
+/// each comes in over the band the release states for it, so a surface arrives
+/// as the map closes in on it instead of appearing between two frames.
+///
+/// One list per surface, because a release states the band per layer: the shore
+/// comes in over the half zoom after the zoom it is drawn from, the working
+/// ground over the half zoom the generalized cover is replaced in, and green
+/// space deepens across the whole band between the two.
+const SHORE_FADE_IN: &[(f64, f64)] = &[(9.0, 0.0), (9.5, 1.0)];
+const WORKING_GROUND_FADE_IN: &[(f64, f64)] = &[(3.0, 0.0), (3.5, 0.8)];
+const GREENSPACE_FADE_IN: &[(f64, f64)] = &[(3.5, 0.4), (6.0, 0.7)];
+
 /// The definition the published documents state for the layer `id`, or `None`
 /// for a layer whose definition the derivations below read off its id.
 pub fn published_definition(id: &str) -> Option<&'static PublishedLayer> {
@@ -1022,6 +1112,20 @@ pub fn published_clauses(spec: &StyleLayerSpec) -> &'static [PublishedClause] {
 /// How opaque `spec` is drawn, where its own published definition states it.
 pub fn published_opacity(spec: &StyleLayerSpec) -> Option<PublishedOpacity> {
     published_definition(spec.id).and_then(|entry| entry.opacity)
+}
+
+/// The zoom a published document states `spec` is drawn FROM, and `None` for a
+/// layer it states no lowest zoom for.
+///
+/// A layer whose own definition states the zoom ([`PublishedLayer::min_zoom`])
+/// is written with it whatever it is, the bottom of the range included. Every
+/// other layer states the catalogue entry's own lowest zoom, and states nothing
+/// where that is the bottom of the range — which is MapLibre's own default, and
+/// so what a release omits for a layer with no lower bound of its own.
+pub fn published_min_zoom(spec: &StyleLayerSpec) -> Option<u32> {
+    published_definition(spec.id)
+        .and_then(|entry| entry.min_zoom)
+        .or_else(|| (spec.min_zoom > 0).then_some(spec.min_zoom))
 }
 
 /// The feature classes one published layer selects, as the `kind` values of the

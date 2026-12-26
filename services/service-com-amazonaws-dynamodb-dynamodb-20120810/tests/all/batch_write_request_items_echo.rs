@@ -4,14 +4,18 @@
 //! of that member and over the datatypes its write requests can carry.
 //!
 //! ONE RULE, driven over tables of inputs rather than one recorded request: every clause this
-//! service states about that member quotes the map the request submitted in the OBJECT
+//! service states about that member's own VALUE quotes the map the request submitted in the
+//! OBJECT
 //! rendering of its write requests — `{<key>=[WriteRequest(putRequest=PutRequest(item={<attribute>=
 //! AttributeValue(<frame>)}, workloadProfileName=null), deleteRequest=null), …]}`, the entries in
 //! name order and each entry's requests in the order the request listed them — at the lowerCamel
 //! member path the request validator builds for it, `requestItems`. The rendering is a fact of
 //! the MEMBER rather than of the constraint, so the form its KEYS must take (`Map keys must
-//! satisfy constraint: [ … ]`) and the bound declared on its VALUES (`Map value must satisfy
-//! constraint: [ … ]`) quote one and the same rendering of one submitted map. The batched READ's
+//! satisfy constraint: [ … ]`) and EITHER END of the bound declared on its VALUES (`Map value
+//! must satisfy constraint: [ … ]`) quote one and the same rendering of one submitted map — a
+//! list past the CEILING those values declare and a list below their FLOOR alike, which is what
+//! the ceiling rows read back. The batched
+//! READ's
 //! map of the same name carries a different value shape and is echoed as the JSON the request
 //! carried, which is the contrast the last test reads back side by side.
 //!
@@ -53,22 +57,26 @@ const MOST_REQUESTS: usize = 25;
 const SHORTEST_KEY: usize = 3;
 const LONGEST_KEY: usize = 255;
 
-/// Which constraint of the member a row breaks, and so which sentence its clause states around
-/// the one rendering both of them quote.
+/// Which constraint of the member a row breaks, and so which sentence its clause states.
 #[derive(Clone, Copy, Debug)]
 enum Broken {
     /// The form the map's KEYS must take.
     KeyForm,
-    /// The bound declared on the map's VALUES.
-    ValueBound,
+    /// The FLOOR declared on the map's VALUES, which a list carrying no write at all breaks.
+    ValueFloor,
+    /// The CEILING declared on them, which a list past the most it may carry breaks — reported
+    /// by quoting the map, exactly as the floor is.
+    ValueCeiling,
 }
 
 impl Broken {
-    /// The WHOLE message a map that broke this constraint earns, quoting `rendered`.
+    /// The WHOLE message a map that broke this constraint earns, quoting `rendered` where the
+    /// clause quotes the map at all.
     fn message(self, rendered: &str) -> String {
         match self {
             Self::KeyForm => map_key_refusal(rendered),
-            Self::ValueBound => map_value_refusal(rendered),
+            Self::ValueFloor => map_value_refusal(rendered),
+            Self::ValueCeiling => map_value_refusal(rendered),
         }
     }
 }
@@ -342,14 +350,19 @@ async fn both_constraints_of_the_member_quote_one_rendering_of_the_submitted_map
         (
             "one entry one request past the maximum, its items of three datatypes",
             json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)}),
-            Broken::ValueBound,
+            Broken::ValueCeiling,
         ),
         (
             "one entry past the maximum with deletes addressing numeric keys",
             json!({TABLE: (0..MOST_REQUESTS + 1)
                 .map(|at| delete(json!({"pk": {"N": at.to_string()}})))
                 .collect::<Vec<Value>>()}),
-            Broken::ValueBound,
+            Broken::ValueCeiling,
+        ),
+        (
+            "one entry carrying no write at all",
+            json!({TABLE: Vec::<Value>::new()}),
+            Broken::ValueFloor,
         ),
         (
             "a key that names no table, its one item of three datatypes",

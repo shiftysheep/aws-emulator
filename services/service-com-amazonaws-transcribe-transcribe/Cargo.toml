@@ -60,6 +60,12 @@ hex = { workspace = true }
 # the data a model is trained from, and a vocabulary's and a filter's content is stored
 # in object storage by calling S3 in process and fetched back by its reported location.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The SPEAKING service, mounted beside transcribe in the suite over a synchronous
+# transcription of audio this emulator spoke
+# (`tests/all/sync_transcription_of_spoken_media.rs`): the two services meet in the audio
+# and nowhere else, so only a suite where one produces the media the other reads can
+# assert that an emulated speak-then-transcribe workflow keeps its words.
+service-com-amazonaws-polly-parrot-v1 = { workspace = true }
 
 [lints]
 workspace = true

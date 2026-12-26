@@ -59,3 +59,14 @@ Model citations (dynamodb-20120810): CreateTable.LocalSecondaryIndexes -> LocalS
 3. Cause 2: run check dynamodb.legacy-expected-exists-value-comparator-matrix — PutItem with Expected={'attr': {'Exists': true}} (no Value). Assert 400 ValidationException with message exactly '1 validation error detected: One or more parameter values were invalid: Value must be provided when Exists is true for Attribute: attr'.
 4. Still in cause 2, repeat for the remaining invalid legacy-Expected shapes on each of PutItem, UpdateItem and DeleteItem — {'Exists': false, 'Value': v}, {'Exists': true|false, 'ComparisonOperator': 'EQ', 'AttributeValueList': [v]}, {'Value': v, 'ComparisonOperator': 'EQ', 'AttributeValueList': [v]} and {} — and assert each carries the '1 validation error detected: ' prefix ahead of its 'One or more parameter values were invalid: <clause> for Attribute: <name>' body, with the attribute name taken from the request.
 5. Both causes must pass before closing.
+
+## Later contradiction (cause 2 only)
+The wire corpus simparity-wire-aws-v1 records the EXPECTATION arms of this family — the
+`Value`/`Exists` combinations — WITHOUT the `1 validation error detected: ` preamble (fixture
+dynamodb-delete-item-request-member-type-mismatches-rejected step task#11 and eight further steps).
+That recording was closed as
+`issues/things-that-now-work/20261225T043803Z-dynamodb-item-and-statement-refusals-report-the-wrong.md`,
+which states those arms bare while leaving the preamble on the clauses about the COMPARISON an entry
+names (`ComparisonOperator`/`AttributeValueList`), which this report's steps 3 and 4 also cover. The
+two corpora disagree about the expectation arms and the emulator serves the wire form; whoever
+reopens either side must settle both at once rather than flipping the arm back.

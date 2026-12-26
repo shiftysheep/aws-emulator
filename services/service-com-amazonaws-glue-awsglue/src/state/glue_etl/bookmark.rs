@@ -14,7 +14,9 @@
 //! This module holds that point for ONE run: the document the service stored for the job is
 //! handed in before the script runs ([`super::super::job_script`] supplies it), the reader
 //! consults it as it lists a path ([`super::table_data`]), and what the script's own commit
-//! leaves is what the run answers with for the service to store against the job. Nothing
+//! leaves is what the run answers with for the service to store against the job. The document
+//! is keyed by the transformation context each read names, which is what the state is keyed
+//! by. Nothing
 //! here persists anything itself: the bookmark a client reads through `GetJobBookmark` and
 //! drops through `ResetJobBookmark` is the service's own record, so a reset leaves the next
 //! run with no point to resume from and it reads every object again.
@@ -36,8 +38,10 @@ ENABLE = "job-bookmark-enable"
 PAUSE = "job-bookmark-pause"
 DISABLE = "job-bookmark-disable"
 
-# The member of the stored document holding one resume point per transformation context.
-CONTEXTS = "contexts"
+# The stored document holds ONE resume point per transformation context, keyed by that
+# context: "the job bookmark state is keyed by the transformation context", so the context a
+# read names is the key its point is stored under. What a point holds is this emulator's own
+# encoding of where that context's reads reached (see `commit`).
 
 # How many transformation contexts ONE bookmark holds. The bounds that decide what a RUN may
 # spend are the interpreter's, in host code; this keeps a script from asking this emulator to
@@ -75,7 +79,7 @@ def _points(stored):
         return {}
     document = json.loads(stored)
     held = {}
-    for context, point in (document.get(CONTEXTS) or {}).items():
+    for context, point in (document or {}).items():
         held[str(context)] = (int(point.get("modified") or 0), str(point.get("key") or ""))
     return held
 
@@ -133,12 +137,10 @@ def commit():
             "this commit would hold %d" % (MAX_CONTEXTS, len(held))
         )
     _run["committed"] = json.dumps(
-        {
-            CONTEXTS: dict(
-                (context, {"modified": at[0], "key": at[1]})
-                for context, at in held.items()
-            )
-        },
+        dict(
+            (context, {"modified": at[0], "key": at[1]})
+            for context, at in held.items()
+        ),
         sort_keys=True,
     )
     return None

@@ -1178,13 +1178,47 @@ pub(crate) fn front_door_refusal() -> RenderedRefusal {
 /// what API Gateway sends: the bodies the service serializes itself carry a space after the
 /// separator ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]),
 /// while the ones its GATEWAY-RESPONSE template renders carry none, so a client comparing or
-/// hashing the payload sees the bytes the service sends. Every one of these bodies ENDS AT THE
-/// DOCUMENT — the endpoint appends no byte of its own to what it rendered — and so does a body
-/// an api's own `responseTemplates` renders ([`refusal_rendering`], which sends that rendering
-/// exactly as the template wrote it).
+/// hashing the payload sees the bytes the service sends. These bodies end AT THE DOCUMENT —
+/// the endpoint appends no byte of its own to what it rendered — for every response type but
+/// the one whose own default body is TERMINATED ([`DEFAULT_BODY_TERMINATOR`]), and so does a
+/// body an api's own `responseTemplates` renders ([`refusal_rendering`], which sends that
+/// rendering exactly as the template wrote it).
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
+    let mut body = rendered_default_body(refusal);
+    body.extend_from_slice(default_body_terminator(refusal.response_type));
+    body
+}
+
+/// The byte that TERMINATES the default body of [`MISSING_AUTHENTICATION_TOKEN_TYPE`]: a
+/// single line feed, which API Gateway sends after that response type's own rendered document
+/// and after no other's.
+///
+/// Recorded behaviour of the `execute-api` data plane, which no Smithy model covers: the
+/// gateway-response SURFACE is modelled (`smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#GatewayResponseType")` lists the types, and
+/// `PutGatewayResponse$statusCode` the status a developer may choose) while none of the
+/// bodies is. The recordings show the body of that one type as its document followed by one
+/// `0x0A`, whichever address the request arrived on and however the refusal was reached, and
+/// every OTHER type's default body — and every body a developer's own `responseTemplates`
+/// renders, that type's included — ending at its document.
+pub(super) const DEFAULT_BODY_TERMINATOR: &[u8] = b"\n";
+
+/// What the default body of `response_type` is terminated with: [`DEFAULT_BODY_TERMINATOR`]
+/// for the one type whose body carries a terminator, and nothing for every other — which is
+/// what makes the `Content-Length` the answer announces, and the `$context.responseLength` the
+/// stage's own access log reports, that body's own byte count either way.
+pub(super) fn default_body_terminator(response_type: &str) -> &'static [u8] {
+    match response_type == MISSING_AUTHENTICATION_TOKEN_TYPE {
+        true => DEFAULT_BODY_TERMINATOR,
+        false => b"",
+    }
+}
+
+/// The DOCUMENT API Gateway's own default rendering of `refusal` produces, ahead of whatever
+/// terminates that response type's body ([`default_body_terminator`]).
+fn rendered_default_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // A refusal the endpoint states with a TEXT media type ([`EDGE_REFUSAL_CONTENT_TYPE`])
     // carries the SENTENCE itself: the body a response declares a media type for has to be
     // readable as that type, so a JSON envelope under `text` would be a body no client could

@@ -10,10 +10,8 @@
 //! The rule under test: **a health check is a connection to the target on the group's
 //! EFFECTIVE health-check port, so it is answered only on a port something behind the
 //! registration is LISTENING on.** The ports behind a registration naming an INSTANCE of the
-//! account are the ones this emulator is told about: the port the registration itself names —
-//! "the port on which the target is listening" (`TargetDescription$Port`), which is the target
-//! group's own port where the registration takes it — and the ports the GUEST of that instance
-//! is listening on, the server its own user data installed and started, which is the very fact
+//! account are the ones this emulator is told about: the ports the GUEST of that instance
+//! is listening on, the servers its own user data installed and started, which is the very fact
 //! a `forward` of a client's request to such a target is served from. A check pointed at any
 //! other port is answered by nothing, so it fails, and the registration reaches the
 //! `unhealthy` its group's `UnhealthyThresholdCount` consecutive failures take.
@@ -368,6 +366,17 @@ const SERVER_ON_80: &str = "#!/bin/bash\nmkdir -p /var/www/html\nyum install -y 
                             echo ASG-HEALTH-PORT-GUEST > /var/www/html/index.html\n\
                             systemctl enable --now httpd\n";
 
+/// A guest that serves a directory of its own with the interpreter's own HTTP server module, on
+/// the port the rows whose checks go to the port their registration names receive traffic on.
+const SERVER_ON_22: &str = "#!/bin/bash\nmkdir -p /srv/site\n\
+                            echo ASG-HEALTH-PORT-GUEST > /srv/site/index.html\n\
+                            python3 -m http.server 22 --directory /srv/site\n";
+
+/// The same program on the other such row's traffic port.
+const SERVER_ON_8080: &str = "#!/bin/bash\nmkdir -p /srv/site\n\
+                              echo ASG-HEALTH-PORT-GUEST > /srv/site/index.html\n\
+                              python3 -m http.server 8080 --directory /srv/site\n";
+
 /// One row: a group whose single instance is registered into a target group whose checks go to
 /// the port the row names, and the verdict that port implies.
 struct Row {
@@ -391,8 +400,8 @@ struct Row {
 }
 
 /// The rows span the three forms the effective health-check port takes, the port it reaches
-/// against the one the registration names, and whether a server of the guest is listening
-/// there.
+/// against the port the guest of the instance serves, and whether a server of that guest is
+/// listening there.
 const ROWS: [Row; 5] = [
     Row {
         case: "the recorded configuration: the checks go to a port of their own that nothing \
@@ -408,7 +417,7 @@ const ROWS: [Row; 5] = [
         case: "the member names no health-check port, so the checks go to the port the \
                registration names",
         slug: "default",
-        user_data: "",
+        user_data: SERVER_ON_22,
         traffic_port: "22",
         health_check_port: None,
         checked_port: "22",
@@ -417,7 +426,7 @@ const ROWS: [Row; 5] = [
     Row {
         case: "the modelled traffic-port default names the port the registration names",
         slug: "trafficport",
-        user_data: "",
+        user_data: SERVER_ON_8080,
         traffic_port: "8080",
         health_check_port: Some("traffic-port"),
         checked_port: "8080",

@@ -670,21 +670,13 @@ async fn create_domain_name(emulator: &MultiServiceRouter, case: &str, domain: &
 
 #[tokio::test]
 async fn a_page_size_outside_the_modelled_window_is_served_rather_than_refused() {
-    let emulator = emulator();
+    let emulator = crate::api_lifecycle::emulator_with_rest_apis();
     let case = "the routing rules of one domain name";
     let domain = create_domain_name(&emulator, case, "paged.example.com").await;
-    let api_id = create_api(&emulator, case, HTTP_PROTOCOL_TYPE, "paged-api").await;
-    let (status, stage) = call(
-        &emulator,
-        "POST",
-        &format!("/v2/apis/{api_id}/stages"),
-        Some(json!({ "stageName": "prod" })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: expected 201 from CreateStage, got {status} {stage}"
-    );
+    // A matched request is routed to a REST api alone, so the api the rules of this domain name
+    // name is one of API Gateway's other control plane's.
+    let api_id = crate::api_lifecycle::routing_rule_target_api(&emulator, "paged-api", &["prod"])
+        .await;
 
     // The window the model declares for this member is 1..100; the rows span both of its
     // bounds, the values below and above them, and a request naming no page size at all.

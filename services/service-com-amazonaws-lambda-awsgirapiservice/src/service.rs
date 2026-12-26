@@ -192,6 +192,10 @@ pub mod public_access;
 /// header.
 mod published_patterns;
 
+/// WHICH SigV4 presentation this API endpoint authenticates a request by, and the refusal of
+/// one that presents its credential in the query alone; see the module's own header.
+pub mod query_signed_request;
+
 /// Whether the regional endpoint a request reached serves this account AT ALL, decided ahead of
 /// every operation this service's API front door serves; see the module's own header.
 pub mod region_admission;
@@ -537,6 +541,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// See [`Self::function_urls_anonymous`]: the mounting that serves the URLs whose
     /// `AuthType` is `AWS_IAM`.
     function_urls_aws_iam: function_url::FunctionUrlPlane<Eng>,
+    /// Answers the request that presented its SigV4 credential in the QUERY alone, which this
+    /// API endpoint reads no authentication of ([`query_signed_request`]). One dispatch for
+    /// every modelled operation alike, because the decision is a fact of the endpoint the
+    /// request reached rather than of the operation it named.
+    query_signed: query_signed_request::QuerySignedRequests,
     /// The same modelled operations the generated table holds, each wrapped in
     /// [`StatedPerOperation`] so a refused request QUOTES the value it refused rather
     /// than the framework's shortened rendering of it, and each behind the endpoint's own
@@ -546,11 +555,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         // The table every modelled operation of this service is served through: the AUDIT
         // table, so each control-plane call it serves is recorded in the account's event
         // history where CloudTrail's `LookupEvents` reads it (see [`management_events`]) —
@@ -693,6 +705,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 Arc::clone(&engine),
             ),
             function_urls_aws_iam: function_url::FunctionUrlPlane::aws_iam(Arc::clone(&engine)),
+            query_signed: query_signed_request::QuerySignedRequests,
             stated,
         }
     }
@@ -1274,6 +1287,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // resolved NOTHING for, so no configured url is ever served by it.
         if self.function_urls_anonymous.addressed(req) {
             return Some(&self.function_urls_anonymous as &dyn ErasedOperation);
+        }
+        // Every surface this service hands PRESIGNED URLs out for is served above, so what
+        // remains is the modelled API — which AWS authenticates by the `Authorization` header
+        // alone. A request that presented its credential in the QUERY alone presented this
+        // endpoint nothing it reads, so it is answered as carrying no authentication token at
+        // all, ahead of any routing key and before any resource is looked up (see
+        // [`query_signed_request`]). The signature itself is still the emulator's to verify:
+        // the front door reads a request's auth schemes off the MODELLED operation its routing
+        // key names, which this never stands in for.
+        if query_signed_request::presents_its_credential_in_the_query_alone(req) {
+            return Some(&self.query_signed as &dyn ErasedOperation);
         }
         // And `InvokeWithResponseStream`: its output binds a `@streaming` union, which
         // the generated routing-table entry declines (that entry is still what the router

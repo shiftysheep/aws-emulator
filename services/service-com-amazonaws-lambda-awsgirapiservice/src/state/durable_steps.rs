@@ -65,6 +65,9 @@ const ID_MEMBER: &str = "id";
 const PARENT_ID_MEMBER: &str = "parentId";
 /// See [`TYPE_MEMBER`].
 const NAME_MEMBER: &str = "name";
+/// See [`TYPE_MEMBER`]: the further categorization of the operation, which
+/// `OperationUpdate$SubType` carries and `Event$SubType` reports.
+const SUB_TYPE_MEMBER: &str = "subType";
 /// See [`TYPE_MEMBER`].
 const ATTEMPT_MEMBER: &str = "attempt";
 /// See [`TYPE_MEMBER`].
@@ -117,6 +120,20 @@ pub const EXECUTION_TYPE: &str = "EXECUTION";
 /// The `OperationType` of the invocation of ANOTHER function a durable handler runs through
 /// `context.invoke(…)` ([`super::execution::durable_sdk_guest`]); see [`STEP_TYPE`].
 pub const CHAINED_INVOKE_TYPE: &str = "CHAINED_INVOKE";
+
+/// The `OperationSubType` the durable programming model names a CHILD CONTEXT's operation
+/// with: the operation of the model the handler called to open it
+/// (`DurableContext.run_in_child_context`).
+///
+/// `OperationUpdate$SubType` is "the subtype of the operation, providing additional
+/// categorization" and `Event$SubType` reports it back, so the subtype is how a reader of a
+/// history tells WHICH operation of the programming model an operation of a given `Type` was
+/// — and a context is opened by exactly one of them.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-history-reports-failed-child-context-error`, where the events of each
+/// context a handler ran carry this subtype beside the context's own name.
+pub const RUN_IN_CHILD_CONTEXT_SUB_TYPE: &str = "RunInChildContext";
 
 /// The `OperationAction` values a checkpoint carries (`smithy_query(query="shape",
 /// shape="OperationAction")`: `START`, `SUCCEED`, `FAIL`, `RETRY`, `CANCEL`).
@@ -251,6 +268,11 @@ pub const MAX_CHECKPOINT_BYTES: usize = MAX_STEP_PAYLOAD_BYTES + MAX_ERROR_BYTES
 /// what a read reports it as.
 const MAX_STEP_NAME_BYTES: usize = 256;
 
+/// The longest an operation's SUBTYPE is kept, in bytes: the model's own `OperationSubType`
+/// length (`smithy_query(query="shape", shape="Event")`, `Event$SubType`:
+/// `@length(min: 1, max: 32)`), which is what a read reports it as.
+const MAX_SUB_TYPE_BYTES: usize = 32;
+
 /// `text` cut to at most `ceiling` bytes, and whether it had to be cut.
 ///
 /// The cut is taken on a character boundary, so what is kept is still text — the same reading
@@ -289,6 +311,10 @@ pub struct Checkpoint {
     pub parent_id: Option<String>,
     /// The operation's customer-provided name, which `Event$Name` reports.
     pub name: Option<String>,
+    /// The operation's further categorization, which `OperationUpdate$SubType` carries and
+    /// `Event$SubType` reports — the operation of the programming model the handler took,
+    /// where the operation is one that names itself ([`RUN_IN_CHILD_CONTEXT_SUB_TYPE`]).
+    pub sub_type: Option<String>,
     /// Which attempt of the operation this checkpoint is of, which
     /// `RetryDetails$CurrentAttempt` reports.
     pub attempt: i32,
@@ -422,6 +448,7 @@ impl Checkpoint {
             id: text(ID_MEMBER),
             parent_id: text(PARENT_ID_MEMBER),
             name: text(NAME_MEMBER),
+            sub_type: text(SUB_TYPE_MEMBER),
             attempt: whole(ATTEMPT_MEMBER).unwrap_or_default().max(0),
             next_attempt_delay_seconds: whole(NEXT_ATTEMPT_DELAY_MEMBER)
                 .filter(|seconds| *seconds >= 0),
@@ -489,6 +516,14 @@ pub fn append_checkpoint(
         .name
         .clone()
         .map(|name| clipped(name, MAX_STEP_NAME_BYTES).0);
+    // …and the further categorization the operation carried, which is the operation's own fact
+    // rather than one of this event: `Event$SubType` reports what
+    // `OperationUpdate$SubType` carried, kept at the width that member declares
+    // (`@length(min: 1, max: 32)`).
+    event.sub_type = checkpoint
+        .sub_type
+        .clone()
+        .map(|sub_type| clipped(sub_type, MAX_SUB_TYPE_BYTES).0);
     // "The JSON response payload from the step operation": what the operation's own work
     // produced, held to what one checkpoint may carry of it and reported as `Truncated` when
     // that ceiling cut it.

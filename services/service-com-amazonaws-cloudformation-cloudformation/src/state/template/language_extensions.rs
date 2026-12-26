@@ -65,6 +65,14 @@ pub fn process_with_parameters(body: &str, supplied: &BTreeMap<String, String>) 
     // that expansion reads a parameter (see
     // [`expand_with_parameters`](crate::state::sam::expand_with_parameters)).
     crate::state::sam::expand_with_parameters(&mut document, &parameters.values);
+    // ...and the Secrets Manager transform's expansion, which reads that section the same way
+    // (`crate::state::hosted_rotation::expand`): the hosted rotation function a schedule asks
+    // for becomes the resources that function is. A declaration it cannot expand is reported
+    // as the failure of the transform it is, rather than deployed with the property dropped.
+    match crate::state::hosted_rotation::expand(&mut document) {
+        Ok(_) => {}
+        Err(failure) => return Processed::Unavailable(failure),
+    }
     if let Some(sections) = document.as_object_mut() {
         // The processed template is what CloudFormation deploys, and the transforms it
         // declared have been applied by then: the member does not survive into it.

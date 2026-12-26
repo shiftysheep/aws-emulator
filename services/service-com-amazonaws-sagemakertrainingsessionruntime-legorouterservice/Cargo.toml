@@ -43,6 +43,11 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 # Declares one module per `tests/all/<suite>.rs`, so the crate's integration tests are
 # one target rooted at `tests/all/main.rs` with nothing to declare per suite.
 automod = { workspace = true }
+# Mounted BESIDE this service in `tests/all/`: SageMaker's control plane, which creates and
+# stops the training sessions this runtime serves and publishes their state into the shared
+# directory it reads — so the suites that read that hand-off drive both planes over one
+# engine here rather than in the router's own test target.
+service-com-amazonaws-sagemaker-sagemaker = { workspace = true }
 # A suite decodes the token ids a sampling operation served, the way a client of this
 # emulator reads them.
 tiktoken-rs = "0.12"

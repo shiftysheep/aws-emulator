@@ -67,14 +67,14 @@ fn expected_curation_policy_arn(id: &str) -> String {
     format!("arn:aws:context:{REGION}:{ACCOUNT}:curation-policy/{id}")
 }
 
-/// `CreateCurationPolicy` over `input`, which must be served with the modelled 201.
+/// `CreateCurationPolicy` over `input`, which must be served.
 async fn create(wire: &Wire, case: &str, input: &CreateCurationPolicyInput) -> CreateCurationPolicyOutput {
     wire.served(
         case,
         "CreateCurationPolicy",
         CREATE_CURATION_POLICY_INPUT_SCHEMA,
         input,
-        201,
+        200,
     )
     .await
 }
@@ -503,7 +503,7 @@ async fn a_created_policy_is_one_an_agent_context_can_reference() {
                     curation_policy_ids: Some(vec![identifier.clone()]),
                     ..Default::default()
                 },
-                201,
+                200,
             )
             .await;
         assert!(

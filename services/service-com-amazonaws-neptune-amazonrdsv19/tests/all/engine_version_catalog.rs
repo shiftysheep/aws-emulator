@@ -12,8 +12,7 @@
 //! member the model states is "not currently supported" IS refused. Every member of a record is
 //! that row's own or derived from the release it names: the family of its line, the product and
 //! the RELEASE in its description, the log types the release can export, the capabilities of
-//! that release, and an upgrade chain naming the next release of its line and the first release
-//! of the next line.
+//! that release, and an upgrade chain naming every later release the catalogue publishes.
 //!
 //! The same catalogue answers which family a version belongs to, so a cluster created on a
 //! published version reports the family this report publishes for it.
@@ -252,11 +251,11 @@ async fn every_member_of_a_record_is_read_out_of_the_published_catalogue() {
 }
 
 #[tokio::test]
-async fn the_upgrade_chain_names_the_next_release_and_the_next_line() {
-    // The chain is the step this control plane performs: the NEXT release of the line and the
-    // FIRST release of the line published after it. Asserted over every published row, so the
-    // table spans a release inside a line, a line's last release, and the engine's own latest
-    // release, which has no step left at all.
+async fn the_upgrade_chain_names_every_later_published_release() {
+    // The chain names every release published after the version: a later release of the line it
+    // runs (a minor upgrade) and every release of a line published after it (a major upgrade).
+    // Asserted over every published row, so the table spans a release inside a line, a line's
+    // last release, and the engine's own latest release, which has nothing after it at all.
     let neptune = Neptune::new();
     let listed = report(&neptune, "the whole report", &[]).await;
     let published = every_version();
@@ -265,17 +264,11 @@ async fn the_upgrade_chain_names_the_next_release_and_the_next_line() {
         let row = state::engine_versions()
             .find(|row| row.version == record.version)
             .expect("every reported record is a published row");
-        let later: Vec<&state::EngineVersion> = state::engine_versions()
+        let expected: Vec<String> = state::engine_versions()
             .skip_while(|candidate| candidate.version != row.version)
             .skip(1)
+            .map(|candidate| candidate.version.to_string())
             .collect();
-        let mut expected: Vec<String> = Vec::new();
-        if let Some(next_minor) = later.iter().find(|target| target.line == row.line) {
-            expected.push(next_minor.version.to_string());
-        }
-        if let Some(next_major) = later.iter().find(|target| target.line != row.line) {
-            expected.push(next_major.version.to_string());
-        }
         let named: Vec<String> = record
             .upgrade_targets
             .iter()
@@ -283,8 +276,7 @@ async fn the_upgrade_chain_names_the_next_release_and_the_next_line() {
             .collect();
         assert_eq!(
             named, expected,
-            "case {:?}: expected the next release of the line and the first of the next line \
-             {expected:?}, got {named:?}",
+            "case {:?}: expected every later published release {expected:?}, got {named:?}",
             record.version
         );
 

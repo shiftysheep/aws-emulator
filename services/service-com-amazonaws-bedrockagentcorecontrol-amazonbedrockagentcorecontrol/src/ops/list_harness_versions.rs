@@ -163,11 +163,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let store = state.lock();
 
+        // The resource the PATH addresses is resolved before this operation judges
+        // any other value the request carries: a version is addressed only through
+        // its harness, so a listing for a harness that does not exist is the
+        // modelled 404 — never an empty page, which would say the harness is there
+        // and holds no version, and never a refusal about some other part of the
+        // request.
+        let harness = store.harnesses.get(&input.harness_id).ok_or_else(|| {
+            ListHarnessVersionsErrorModeled::ResourceNotFoundException(
+                crate::state::harness_not_found(&input.harness_id),
+            )
+        })?;
+
         // The token is opaque on the wire: it carries the version key the previous
-        // page ended on, and the next page starts strictly after it. It is read
-        // BEFORE the harness the page is OF is resolved: a continuation token this
-        // service never issued is a fault of the REQUEST, which this control plane
-        // reports whether or not the resource the page would be of exists.
+        // page ended on, and the next page starts strictly after it. A continuation
+        // token this service never issued is a fault of the REQUEST, judged once the
+        // harness the page is OF has been resolved: a cursor only means anything
+        // inside a listing that exists.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -176,15 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?),
         };
-
-        // A version is addressed only through its harness, so a listing for a
-        // harness that does not exist is the modelled 404 — never an empty page,
-        // which would say the harness is there and holds no version.
-        let harness = store.harnesses.get(&input.harness_id).ok_or_else(|| {
-            ListHarnessVersionsErrorModeled::ResourceNotFoundException(
-                crate::state::harness_not_found(&input.harness_id),
-            )
-        })?;
 
         // `maxResults` has the modeled range 1..100; absent, a page holds that same
         // documented maximum. The page walk is `crate::state`'s, so every listing of

@@ -2491,6 +2491,27 @@ pub fn invalid_transit_gateway_id_not_found<E>(transit_gateway_id: &str) -> Scaf
     )
 }
 
+/// Refuse a request that named a transit gateway id no transit gateway of the account has, in
+/// the wording that names the id's own RESOURCE KIND: HTTP 400
+/// `InvalidTransitGatewayID.NotFound`, `The transit-gateway ID '<id>' does not exist`.
+///
+/// The same code as [`invalid_transit_gateway_id_not_found`] in the template this service words
+/// an unresolvable id of any kind with ([`id_not_found_message`]), with the kind spelled as the
+/// `ResourceType` enum spells it ([`RESOURCE_TYPE_TRANSIT_GATEWAY`]). EC2's per-operation
+/// validators do not agree about how they word a gateway that is not there, and which sentence
+/// an operation answers is a fact of that operation, recorded by its caller:
+/// `CreateVpnConcentrator` is recorded answering THIS one, while the operations that act on the
+/// gateway itself are recorded answering [`invalid_transit_gateway_id_not_found`]. So an
+/// operation words the refusal through the one it was recorded answering, and neither wording is
+/// generalised to the other's operations.
+pub fn transit_gateway_id_does_not_exist<E>(transit_gateway_id: &str) -> Scaffolded<E> {
+    id_not_found(
+        INVALID_TRANSIT_GATEWAY_ID_NOT_FOUND,
+        &format!("{RESOURCE_TYPE_TRANSIT_GATEWAY} ID"),
+        transit_gateway_id,
+    )
+}
+
 /// Refuse a ROUTE whose transit gateway target names no transit gateway of the account: HTTP
 /// 400 `InvalidTransitGatewayID.NotFound`, worded the way a route's targets are worded.
 ///

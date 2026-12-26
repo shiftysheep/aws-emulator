@@ -7,8 +7,8 @@
 //! Five rules, each over a TABLE spanning what it generalises over rather than one request:
 //!
 //! 1. a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//!    invalid-token sentence ALONE: the `Key` member's own key-schema clause is not borrowed
-//!    behind it, and nothing of the token is named;
+//!    invalid-token sentence, with the `Key` member's own key-schema clause behind it on the
+//!    read that DETAILS a mismatch and nothing of the token named either way;
 //! 2. the collection a duplicate-member refusal names is rendered by the SURFACE that admitted
 //!    the set: the batched write names a string collection's members BARE, every other surface
 //!    double-quotes them, and the binary wording is the same on both;
@@ -118,7 +118,7 @@ async fn refusal(
 }
 
 /// RULE 1: the invalid-token sentence is the refusal of a token that is no key of the
-/// schema being paged, with the key schema's own mismatch behind it only where the read
+/// schema being paged, with the key schema's own mismatch behind it where the read
 /// DETAILS a mismatch against that schema.
 #[tokio::test]
 async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
@@ -134,19 +134,19 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
             "an attribute the schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a declared key attribute left out",
             None,
             json!({"pk": {"S": "one"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a key attribute carrying another type",
@@ -166,7 +166,7 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
             Some(INDEX),
             json!({"gpk": {"S": "g"}, "gsk": {"N": "2"}, "pk": {"S": "one"},
                    "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
     ];
 

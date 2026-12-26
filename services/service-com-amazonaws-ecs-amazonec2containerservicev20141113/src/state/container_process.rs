@@ -75,6 +75,15 @@ const DEFAULT_USER: (i64, &str) = (0, "root");
 /// The group of that same default.
 const DEFAULT_GROUP: (i64, &str) = (0, "root");
 
+/// The home directory of the SUPERUSER, which every distribution's own user database gives
+/// root: the directory a container running as root runs with in its environment
+/// ([`ContainerProcess::home_directory`]).
+const SUPERUSER_HOME_DIRECTORY: &str = "/root";
+
+/// The home directory a process whose user the image's user database holds no entry for runs
+/// with: the root of the filesystem, since there is no home of that user's own to read.
+const NO_HOME_DIRECTORY: &str = "/";
+
 /// How many bytes of a filesystem one block of `df`'s default report is: the utility "writes
 /// ... the amount of space in 1024-byte units", which is also what its `-k` option asks for.
 const DF_BLOCK_BYTES: u64 = 1024;
@@ -292,6 +301,35 @@ impl ContainerProcess {
             return Some((Some(id), Some(name.to_string())));
         };
         identity_of(user.split(':').next().unwrap_or_default())
+    }
+
+    /// The USER ID this process acts as: the id the `user` member names, and the superuser's
+    /// for a container no member narrows ([`DEFAULT_USER`]).
+    ///
+    /// `None` for a member naming the user by NAME: "if specifying a UID or GID, you must
+    /// specify it as a positive integer", so a half written as anything else is a name whose id
+    /// is in the image's own user database, which this emulator holds none of — and no id is
+    /// invented for it. The one reading of that question, which the PERMISSIONS on the
+    /// container's own filesystem are decided against ([`super::container_filesystem`]).
+    pub(super) fn user_id(&self) -> Option<i64> {
+        self.user_identity()?.0
+    }
+
+    /// The HOME DIRECTORY this process runs with, which the container runtime puts in its
+    /// environment: the home directory of the user the container runs as.
+    ///
+    /// The superuser's home is `/root`, which is the home directory every distribution's own
+    /// user database gives root, so a container nothing narrows and one narrowed to root run
+    /// with it. A container narrowed to another user runs with the root of the filesystem
+    /// instead: the runtime reads the home out of the image's own user database, and for a user
+    /// that database holds no entry for there is no home to read — which is what this emulator
+    /// holds for every image, so nothing more specific is invented for one.
+    pub(super) fn home_directory(&self) -> &'static str {
+        match self.user_identity() {
+            Some((Some(id), _)) if id == DEFAULT_USER.0 => SUPERUSER_HOME_DIRECTORY,
+            Some((None, Some(name))) if name == DEFAULT_USER.1 => SUPERUSER_HOME_DIRECTORY,
+            _ => NO_HOME_DIRECTORY,
+        }
     }
 
     /// The group id and group name of this process, read the same way off the half of `user`

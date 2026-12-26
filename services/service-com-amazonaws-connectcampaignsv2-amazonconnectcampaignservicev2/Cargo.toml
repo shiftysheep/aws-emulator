@@ -46,6 +46,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # One module per `tests/all/<name>.rs`, so a suite is a file and nothing to declare.
 automod = { workspace = true }
+# The OTHER API version of this service (ConnectCampaigns 2021-01-30): the two versions
+# share one SigV4 signing name and are told apart by their disjoint route spaces, so the
+# suite that pins that split mounts both versions on one engine.
+service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # RFC 3986 percent-encoding, so a suite can put a whole ARN in the single path segment

@@ -28,7 +28,7 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     published_cluster_parameter_at_any_level, published_db_parameter, published_spec_for_family,
-    ClusterParameterSpec, PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_USER,
+    ClusterParameterSpec, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -95,13 +95,16 @@ fn published(level: Level, family: &str, name: &str) -> Option<ClusterParameterS
     spec.map(|spec| published_spec_for_family(family, spec))
 }
 
-/// The `Source` a report carries for the published parameter `name` at `level`: the source the
-/// value that level's catalogue publishes comes from. A cluster catalogue names no value the
-/// managed service supplies, so every entry of one is the engine's own.
-fn source_of_the_published_value(level: Level, name: &str) -> &'static str {
+/// The `Source` a report carries for the published parameter `name` of `family` at `level`:
+/// the source the value that level's catalogue publishes comes from — the managed service for
+/// an entry bounding a facility that service runs around the engine, the engine's own build
+/// for a setting the build settles
+/// (`crate::static_catalog_member_presence::cluster_source`, which owns that answer at the
+/// cluster level).
+fn source_of_the_published_value(level: Level, family: &str, name: &str) -> &'static str {
     match level {
         Level::Instance => published_source(name),
-        Level::Cluster => PARAMETER_SOURCE_ENGINE_DEFAULT,
+        Level::Cluster => crate::static_catalog_member_presence::cluster_source(family, name),
     }
 }
 
@@ -194,7 +197,7 @@ async fn each_written_value_is_reported_as_the_caller_sent_it() {
             family,
         )
         .await;
-        let published_source = source_of_the_published_value(level, name);
+        let published_source = source_of_the_published_value(level, family, name);
 
         for value in values {
             let case = format!("{case}, after writing {value:?}");
@@ -256,7 +259,7 @@ async fn only_a_reset_takes_the_callers_value_away() {
     let spec = published(Level::Instance, family, name)
         .unwrap_or_else(|| panic!("{family} must publish a record for {name}"));
     let published_value = spec.default_value;
-    let published_source = source_of_the_published_value(Level::Instance, name);
+    let published_source = source_of_the_published_value(Level::Instance, family, name);
 
     for (index, written) in [published_value, "minimal"].into_iter().enumerate() {
         let case = format!("a setting of {written:?} on {family} {name}");

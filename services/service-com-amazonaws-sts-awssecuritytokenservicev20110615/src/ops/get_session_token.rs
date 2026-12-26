@@ -287,6 +287,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 failed.message(),
             ));
         }
+        // A code the device emits is a ONE-TIME pass code, so validating it SPENDS it: a
+        // second request replaying the same code is refused and mints nothing
+        // (`crate::state::spend_presented_pass_code`).
+        if let Some(failed) = crate::state::spend_presented_pass_code(
+            &mut registry,
+            input.serial_number.as_deref(),
+            input.token_code.as_deref(),
+            now,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                failed.message(),
+            ));
+        }
 
         let duration_seconds = input
             .duration_seconds

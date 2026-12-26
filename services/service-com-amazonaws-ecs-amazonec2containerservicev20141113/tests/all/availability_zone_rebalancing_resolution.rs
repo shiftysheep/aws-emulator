@@ -12,12 +12,14 @@
 //! > to the existing service's AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! So an update that names no value leaves the value the service already reports standing:
-//! every service HAS one, because the create resolves it for the record whether or not the
-//! request named it, so the existing service's value is what the update defaults to and the
-//! closing sentence's `DISABLED` is what a record carrying no value at all would read as. An
-//! update that names a value sets it, whatever the service carried, and a further update that
-//! names none changes nothing.
+//! Every service this emulator holds HAS a value — the create resolves one for the record it
+//! writes — so an update that names no value defaults to the existing service's value and
+//! leaves it exactly where it stood, whether a request stated it or the create defaulted it;
+//! the closing sentence's never-set case is a service from before the member existed, which no
+//! create of this emulator can leave behind. The RECORDED updates of services created without
+//! the member report the value the create resolved, which is what these rows assert. An update
+//! that names a value sets it, whatever the service carried, and a further update that names
+//! none changes nothing from then on.
 //!
 //! The rows span what the rule generalises over: which call names the member (neither, the
 //! create only, the update only, both), each value of the enum
@@ -25,7 +27,8 @@
 //! on each of those calls, and the member the update carries instead when it names no
 //! rebalancing (an unrelated scaling member, and an update that carries nothing but the
 //! service it addresses) — because an update that names none leaves the service's value
-//! alone whatever else the update asks for.
+//! alone whatever else the update asks for. A second test drives the same rule over a RUN of
+//! updates, so a value that is re-defaulted on some later update cannot pass either.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so a value not computed from the stored record cannot pass.
@@ -65,7 +68,8 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither call names the member: the update leaves the create's value standing",
+        case: "neither call names the member: the update defaults to the value the create \
+                resolved",
         created_with: None,
         updated_with: None,
         update_also: None,
@@ -156,7 +160,7 @@ fn reported(document: &Value, case: &str) -> String {
 }
 
 /// RULE: an update that names no `availabilityZoneRebalancing` leaves the value the service
-/// already reports standing — whether a request set it or the create resolved it — and that
+/// carries standing — the one a request set on it, or the one its create resolved — and that
 /// value is what every later read reports.
 #[tokio::test]
 async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_reports() {
@@ -231,6 +235,124 @@ async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_reports
             "case {case:?}: expected a repeated update to keep {:?}, got {repeated:?} in \
              {again}",
             row.expect_updated
+        );
+    }
+}
+
+/// RULE, over a RUN of updates: an update that names no `availabilityZoneRebalancing` defaults
+/// to the existing service's value, so however many such updates a service is given it keeps
+/// the value it carries — the one its create resolved until a request names another, and that
+/// one from then on.
+///
+/// The rows span what the create left (nothing, so the create's own default, and each value of
+/// the enum stated outright) and the number of updates that name none (one, and a run of them),
+/// with an update that NAMES a value in the middle of the run: the value it sets is what the
+/// updates after it keep, so neither a reader that re-defaults the member on every update nor
+/// one that ignores the request's value passes a row.
+#[tokio::test]
+async fn a_run_of_updates_that_name_no_rebalancing_moves_the_value_not_at_all() {
+    let router = service();
+    create_cluster(&router, CLUSTER, "setup").await;
+    register_definition(&router, FAMILY, "setup").await;
+
+    // (what the create names, what the create leaves the service reporting, what the update in
+    // the middle of the run names and so what the updates after it report).
+    let rows: [(Option<&str>, &str, &str); 6] = [
+        (None, ENABLED, DISABLED),
+        (None, ENABLED, ENABLED),
+        (Some(ENABLED), ENABLED, DISABLED),
+        (Some(ENABLED), ENABLED, ENABLED),
+        (Some(DISABLED), DISABLED, ENABLED),
+        (Some(DISABLED), DISABLED, DISABLED),
+    ];
+
+    for (index, (created_with, expect_created, then_named)) in rows.iter().enumerate() {
+        let case = format!(
+            "a create naming {created_with:?}, an update naming {then_named:?} inside the run"
+        );
+        let service_name = format!("rebalancerun{index}");
+        let mut request = json!({
+            "cluster": CLUSTER,
+            "serviceName": service_name,
+            "taskDefinition": FAMILY,
+            // These rows are about the stored record, so no row asks for a task.
+            "desiredCount": 0,
+            "launchType": "EC2",
+        });
+        if let Some(requested) = created_with {
+            request["availabilityZoneRebalancing"] = json!(requested);
+        }
+        let created = ok(&router, "CreateService", request, &case).await;
+        let on_create = reported(&created["service"], &case);
+        assert_eq!(
+            on_create, *expect_created,
+            "case {case:?}: expected the create to report availabilityZoneRebalancing \
+             {expect_created:?}, got {on_create:?} in {created}"
+        );
+
+        // A run of updates that name none, each leaving the value the create resolved.
+        for pass in 0..3 {
+            let updated = ok(
+                &router,
+                "UpdateService",
+                json!({ "cluster": CLUSTER, "service": service_name, "desiredCount": 0 }),
+                &case,
+            )
+            .await;
+            let on_update = reported(&updated["service"], &case);
+            assert_eq!(
+                on_update, *expect_created,
+                "case {case:?}: update {pass} named no value, so it must leave \
+                 {expect_created:?}, got {on_update:?} in {updated}"
+            );
+            let read = reported(&describe(&router, &service_name, &case).await, &case);
+            assert_eq!(
+                read, *expect_created,
+                "case {case:?}: the read after update {pass} must report {expect_created:?}, \
+                 got {read:?}"
+            );
+        }
+
+        // One update NAMES a value, which is what changes it...
+        let named = ok(
+            &router,
+            "UpdateService",
+            json!({
+                "cluster": CLUSTER,
+                "service": service_name,
+                "availabilityZoneRebalancing": then_named,
+            }),
+            &case,
+        )
+        .await;
+        let on_named = reported(&named["service"], &case);
+        assert_eq!(
+            on_named, *then_named,
+            "case {case:?}: an update naming {then_named:?} must report it, got {on_named:?} \
+             in {named}"
+        );
+
+        // ... and the updates after it keep that value, however many name none.
+        for pass in 0..3 {
+            let updated = ok(
+                &router,
+                "UpdateService",
+                json!({ "cluster": CLUSTER, "service": service_name, "desiredCount": 0 }),
+                &case,
+            )
+            .await;
+            let on_update = reported(&updated["service"], &case);
+            assert_eq!(
+                on_update, *then_named,
+                "case {case:?}: update {pass} after the one that named a value must leave \
+                 {then_named:?}, got {on_update:?} in {updated}"
+            );
+        }
+        let settled = reported(&describe(&router, &service_name, &case).await, &case);
+        assert_eq!(
+            settled, *then_named,
+            "case {case:?}: the record must hold {then_named:?} at the end of the run, got \
+             {settled:?}"
         );
     }
 }

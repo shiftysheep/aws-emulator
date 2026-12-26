@@ -29,6 +29,11 @@
 //!   constraint is stated the way AppFlow states it: the framework's own envelope and
 //!   clause, with a `@pattern` requirement quoted as the expression the SERVICE validates
 //!   against. See "How this service words a refusal" below.
+//! - `override_protocol` — EDITED HERE. The model's own `restJson1`, with the one reading of
+//!   a request body this service makes itself: a `string` member the body carries as a JSON
+//!   number or boolean states the text that scalar was written with (see
+//!   [`body_scalar_text`]). Everything else about the protocol — its identity, its routing
+//!   and every response it renders — is the generated entry's.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -69,10 +74,18 @@
 //! a service-level seam cannot express: it is served through the per-operation layer in
 //! [`cancel_flow_executions_boundary`].
 
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema::Schema;
+use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// How a `string` member of a request BODY is read when the body carries it as a JSON number
+/// or boolean: as the text that scalar was written with. Applied at the protocol seam below,
+/// which is where the reading has to happen; that module states the whole rule.
+mod body_scalar_text;
 
 /// How a `CancelFlowExecutions` request is judged before its handler runs: the modelled
 /// bounds on the values it carries are not applied ahead of the lookup and the
@@ -133,11 +146,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     judged_operations: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             judged_operations: cancel_flow_executions_boundary::judged_operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
@@ -151,6 +164,94 @@ pub fn emulated_service(
     engine: Arc<::engine::InMemoryEngine>,
 ) -> EmulatedService<::engine::InMemoryEngine> {
     EmulatedService::new(engine)
+}
+
+/// The protocol this service answers modelled requests in: the model's own, with the one
+/// reading of a request body this service makes itself ([`body_scalar_text`]).
+///
+/// Implemented on the service itself because the model-derived protocol it delegates to is
+/// owned by the generated entry and reached by reference (`self.entry.protocol()`), and
+/// [`Service::override_protocol`] hands back a borrow of `&self` — so there is one protocol
+/// instance, the generated one, and no second routing table to drift from the model.
+impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
+    type Request = RtRequest;
+    type Response = RtResponse;
+
+    fn protocol_id(&self) -> &aws_smithy_schema::ShapeId {
+        self.entry.protocol().protocol_id()
+    }
+
+    fn routing_key<'a>(&self, request: &'a RtRequest) -> Result<&'a str, ProtocolError> {
+        self.entry.protocol().routing_key(request)
+    }
+
+    fn deserialize_input<'a>(
+        &self,
+        request: &'a RtRequest,
+        input_schema: &Schema,
+    ) -> Result<Box<dyn aws_smithy_schema::serde::ShapeDeserializer + 'a>, ProtocolError> {
+        // The model's own codec, with the one reading of a body member this service makes
+        // itself: a `string` member carried as a JSON number or boolean states the text that
+        // scalar was written with ([`body_scalar_text`]). Every other member is read and
+        // judged exactly as the model declares it.
+        let inner = self
+            .entry
+            .protocol()
+            .deserialize_input(request, input_schema)?;
+        Ok(body_scalar_text::reading(inner))
+    }
+
+    fn serialize_output(
+        &self,
+        output: &dyn aws_smithy_schema::serde::SerializableStruct,
+        output_schema: &Schema,
+        operation_name: &str,
+        success_status: u16,
+    ) -> Result<RtResponse, ProtocolError> {
+        self.entry.protocol().serialize_output(
+            output,
+            output_schema,
+            operation_name,
+            success_status,
+        )
+    }
+
+    fn serialize_error(
+        &self,
+        error: &dyn aws_smithy_schema::serde::SerializableStruct,
+        error_schema: &Schema,
+        error_code: &str,
+        http_status: u16,
+    ) -> Result<RtResponse, ProtocolError> {
+        self.entry
+            .protocol()
+            .serialize_error(error, error_schema, error_code, http_status)
+    }
+
+    fn serialize_event_stream_message(
+        &self,
+        event_type: &str,
+        is_exception: bool,
+        event: &dyn aws_smithy_schema::serde::SerializableStruct,
+        event_schema: &Schema,
+    ) -> Result<RtResponse, ProtocolError> {
+        self.entry.protocol().serialize_event_stream_message(
+            event_type,
+            is_exception,
+            event,
+            event_schema,
+        )
+    }
+}
+
+/// `ServerProtocol` requires `Debug`; the generated entry is not `Debug`, so this names the
+/// protocol being served rather than the service's internals.
+impl<Eng: Send + Sync + 'static> std::fmt::Debug for EmulatedService<Eng> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmulatedService")
+            .field("protocol", &self.entry.protocol().protocol_id())
+            .finish()
+    }
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -193,6 +294,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // requirement quoted as the expression the service validates against; see "How
         // this service words a refusal" at the top of this file.
         ::service_common::validation_message::aws_validation_refusal_with(refusal, stated_pattern)
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // Every modelled request of this service is read, and every response it answers
+        // rendered, by the protocol returned here: the model's own, with the one reading of a
+        // request body this service makes itself — a `string` member the body carries as a
+        // JSON number or boolean states the text that scalar was written with (see
+        // [`body_scalar_text`]).
+        Some(self)
     }
 
     fn override_routing_error(

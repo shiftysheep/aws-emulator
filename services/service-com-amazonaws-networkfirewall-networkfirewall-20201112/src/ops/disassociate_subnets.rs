@@ -192,10 +192,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::firewall_endpoints`): the endpoints the attachments this call
         // removes were carrying are deleted THERE once the record no longer holds them, so
         // nothing is left in the caller's VPC for a route to reach. The Region is the one
-        // the request is signed for, exactly as the association names it.
+        // the request is signed for, exactly as the association names it. The delete is
+        // awaited on the one budget this request has for waiting on the rest of this
+        // emulator (`crate::state::peer_answers::Budget`).
         let region = crate::state::request_region(ctx);
         let (detached, removed) = self.detach(&input)?;
-        crate::state::firewall_endpoints::remove(ctx, &region, removed).await;
+        let peers = crate::state::peer_answers::Budget::new();
+        crate::state::firewall_endpoints::remove(ctx, &peers, &region, removed).await;
         Ok(detached)
     }
 }

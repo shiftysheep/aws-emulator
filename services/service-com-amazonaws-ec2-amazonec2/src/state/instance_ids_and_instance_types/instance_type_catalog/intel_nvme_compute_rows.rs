@@ -34,8 +34,8 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // are attached to EBS hardware of the type's own rather than out of the pool shared with
     // its interfaces and its devices, so every virtualized size reports the `dedicated` kind of
     // limit — 32 volumes up to the `12xlarge`, then 48 and 64 as the size grows and 128 from
-    // the `32xlarge` up — while each bare metal size shares its host's one pool between every
-    // device and reports that pool, which is the published figure of its own width. Its local store is ONE device of the share of the host's storage
+    // the `32xlarge` up — and each bare metal size reports that same kind of limit with the
+    // published figure of its own width. Its local store is ONE device of the share of the host's storage
     // the size holds up to the 3,800 GB device this hardware carries, and whole or halved
     // devices of that size above it, so the `96xlarge` and the bare metal size of the same
     // width hold six of them. The network performance is the host's ladder, up to 12.5 Gigabit
@@ -228,7 +228,10 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .instance_store(2, 2_850)
-        .interfaces(20)
+        // The published interface count of this width of the host, which is the one the
+        // `16xlarge` carries: the host's ladder stops climbing here rather than at the width
+        // above.
+        .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("40 Gigabit")
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -324,7 +327,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
         .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
-        .shared_ebs_attachments(HALF_HOST_BARE_METAL_EBS_ATTACHMENTS)
+        .dedicated_ebs_attachments(HALF_HOST_BARE_METAL_EBS_ATTACHMENTS)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
@@ -351,7 +354,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
         .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(80_000, 480_000, 80_000, 480_000)
-        .shared_ebs_attachments(79)
+        .dedicated_ebs_attachments(79)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
@@ -413,9 +416,8 @@ pub(super) const XEON6_WHOLE_HOST_CORE_STEP: i32 = XEON6_HALF_HOST_CORE_STEP * 2
 pub(super) const TWICE_THE_CORE_GROUP: i32 = 2;
 
 /// The attachments the bare metal size of HALF this host publishes
-/// (`EbsInfo$MaximumEbsAttachments`): the pool its guest shares between its volumes, its
-/// interfaces and its local devices, as "Instance volume limits" publishes it for that size — a
-/// figure of the type rather than a share of the pool its devices leave.
+/// (`EbsInfo$MaximumEbsAttachments`): the volumes it holds attached, as "Instance volume limits"
+/// publishes it for that size — a figure of the type rather than a share of a pool.
 pub(super) const HALF_HOST_BARE_METAL_EBS_ATTACHMENTS: i32 = 64;
 
 /// The network performance ceiling, in Gbps, the two smallest sizes reach: the figure behind the

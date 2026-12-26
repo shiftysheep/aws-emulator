@@ -6,15 +6,21 @@
 //! way whichever of `ListTagsForResource`, `TagResource` and `UntagResource` serves it — this
 //! store first, for an ARN of a resource type this service mints, and then the family's
 //! shared directory, for an ARN whose OWNING member reports it names none of its live
-//! resources — and of the owner's record only the CLASS is mapped, onto the error shape and
-//! so the status THIS model declares for it, with the `Code` a client branches on and the
-//! sentence carried through unchanged.
+//! resources — and whatever it decides is answered through an error shape the SERVING
+//! operation's own error list declares, with the `Code` a client branches on and the sentence
+//! carried through unchanged.
+//!
+//! Those three operations declare `BadRequestException` (400) and `ForbiddenException` (403)
+//! and no 404 shape of any name, so an absence — this store's own, or one an owning member
+//! published in the not-found class of ITS model — is answered through the one absence shape
+//! they do declare, the modelled `BadRequestException`.
 //!
 //! The table spans what the rule generalises over: which of the two steps decides (this
 //! store's own miss, and a published record), every class a published record can carry
-//! (invalid request, forbidden, not found), and an ARN both steps have something to say
-//! about — against each of the three routes, so no route can answer one ARN differently from
-//! its two siblings.
+//! (invalid request, forbidden, not found), which `Code` and sentence the owner put in it,
+//! the resource kind of the ARN, and an ARN both steps have something to say about — against
+//! each of the three routes, so no route can answer one ARN differently from its two
+//! siblings.
 
 use std::sync::Arc;
 
@@ -27,6 +33,46 @@ use smithy_server_runtime::MultiServiceRouter;
 // The restJson1 label/query encoder this binary's other suites already state: one copy for
 // the whole test target, so two suites cannot encode an ARN differently.
 use super::channel_messaging::encode;
+// The answer every suite in this binary reads a refusal out of, and the ONE reader of the
+// error SHAPE the restJson1 `x-amzn-errortype` header names.
+use super::channel_membership::Reply;
+use super::channel_resource_refusals::error_shape;
+
+/// The error shapes `ListTagsForResource` and `UntagResource` declare, in the order the
+/// model lists them.
+///
+/// Source: `smithy_query(query="operation",operation="ListTagsForResource,UntagResource")`.
+/// Neither list holds a shape whose status is 404, which is what makes the absence shape
+/// below the only one either can report an absent resource through.
+const READ_AND_UNTAG_ERROR_SHAPES: &[&str] = &[
+    "BadRequestException",
+    "ForbiddenException",
+    "ServiceFailureException",
+    "ServiceUnavailableException",
+    "ThrottledClientException",
+    "UnauthorizedClientException",
+];
+
+/// The error shapes `TagResource` declares: the six above and the resource-limit refusal a
+/// write past the tag maximum earns.
+///
+/// Source: `smithy_query(query="operation",operation="TagResource")` — again with no 404
+/// shape in the list.
+const TAG_ERROR_SHAPES: &[&str] = &[
+    "BadRequestException",
+    "ForbiddenException",
+    "ResourceLimitExceededException",
+    "ServiceFailureException",
+    "ServiceUnavailableException",
+    "ThrottledClientException",
+    "UnauthorizedClientException",
+];
+
+/// The shape an absence is answered through on all three routes: the only client-error shape
+/// they declare for an input that names no resource.
+const ABSENCE_SHAPE: &str = "BadRequestException";
+/// The shape a permanently revoked resource is answered through.
+const FORBIDDEN_SHAPE: &str = "ForbiddenException";
 
 /// The `AppInstanceArn` the ARNs below hang off.
 const APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1";
@@ -54,7 +100,7 @@ impl Emulator {
         Self { router, engine }
     }
 
-    async fn call(&self, method: &str, uri: &str, body: Option<&Value>) -> (u16, Value) {
+    async fn call(&self, method: &str, uri: &str, body: Option<&Value>) -> Reply {
         let bytes = match body {
             Some(value) => Bytes::from(serde_json::to_vec(value).expect("serialize the request")),
             None => Bytes::new(),
@@ -74,16 +120,30 @@ impl Emulator {
             .expect("build the request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
         let body = if response.body().is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(response.body()).unwrap_or(Value::Null)
         };
-        (status, body)
+        Reply {
+            status,
+            error_type,
+            body,
+        }
     }
 
-    /// What each of the three tagging routes answers for `resource_arn`.
-    async fn tagging_answers(&self, resource_arn: &str) -> Vec<(&'static str, u16, Value)> {
+    /// What each of the three tagging routes answers for `resource_arn`, beside the error
+    /// shapes THAT route's own error list declares.
+    async fn tagging_answers(
+        &self,
+        resource_arn: &str,
+    ) -> Vec<(&'static str, &'static [&'static str], Reply)> {
         let listed = self
             .call("GET", &format!("/tags?arn={}", encode(resource_arn)), None)
             .await;
@@ -105,9 +165,13 @@ impl Emulator {
             )
             .await;
         vec![
-            ("ListTagsForResource", listed.0, listed.1),
-            ("TagResource", tagged.0, tagged.1),
-            ("UntagResource", untagged.0, untagged.1),
+            (
+                "ListTagsForResource",
+                READ_AND_UNTAG_ERROR_SHAPES,
+                listed,
+            ),
+            ("TagResource", TAG_ERROR_SHAPES, tagged),
+            ("UntagResource", READ_AND_UNTAG_ERROR_SHAPES, untagged),
         ]
     }
 
@@ -137,8 +201,10 @@ struct Case {
     /// The record the owning member published for it, or `None` for a row the first step
     /// decides on its own.
     published: Option<Withdrawal>,
-    /// The HTTP status the shape this model declares for the class carries.
+    /// The HTTP status the shape the serving operation declares for the class carries.
     status: u16,
+    /// The error SHAPE the answer names, which every route of the row has to declare.
+    shape: &'static str,
     /// The `Code` member of the refusal.
     code: &'static str,
     /// The `Message` member of the refusal.
@@ -153,6 +219,9 @@ const ABSENT_CHANNEL: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/
 const SIBLINGS_RESOURCE: &str = "arn:aws:chime:us-east-1:111122223333:media-pipeline/mp1";
 /// A second one, so two rows of the table can publish different classes at once.
 const SIBLINGS_OTHER_RESOURCE: &str = "arn:aws:chime:us-east-1:111122223333:media-pipeline/mp2";
+/// An ARN of a THIRD member's resource kind, so a row spans an owner other than the one the
+/// rows above borrow their kind from.
+const SIBLINGS_OTHER_KIND: &str = "arn:aws:chime:us-east-1:111122223333:vc/vc1";
 
 #[tokio::test]
 async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
@@ -162,6 +231,7 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
             resource_arn: ABSENT_CHANNEL,
             published: None,
             status: 400,
+            shape: ABSENCE_SHAPE,
             code: "NotFound",
             message: format!("resource {ABSENT_CHANNEL} does not exist"),
         },
@@ -174,6 +244,7 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
                 format!("resource {SIBLINGS_RESOURCE} does not exist"),
             )),
             status: 400,
+            shape: ABSENCE_SHAPE,
             code: "NotFound",
             message: format!("resource {SIBLINGS_RESOURCE} does not exist"),
         },
@@ -186,10 +257,14 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
                 format!("access to {SIBLINGS_RESOURCE} is forbidden"),
             )),
             status: 403,
+            shape: FORBIDDEN_SHAPE,
             code: "Forbidden",
             message: format!("access to {SIBLINGS_RESOURCE} is forbidden"),
         },
         Case {
+            // The class the Chime SDK Media Pipelines member publishes for every ARN of its
+            // kinds: a 404 shape in ITS model, and none of the three routes here declares
+            // one, so the absence is answered through the shape they do declare.
             case: "the owner published the not-found class",
             resource_arn: SIBLINGS_OTHER_RESOURCE,
             published: Some(Withdrawal::new(
@@ -197,9 +272,27 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
                 "NotFound",
                 format!("resource {SIBLINGS_OTHER_RESOURCE} was not found"),
             )),
-            status: 404,
+            status: 400,
+            shape: ABSENCE_SHAPE,
             code: "NotFound",
             message: format!("resource {SIBLINGS_OTHER_RESOURCE} was not found"),
+        },
+        Case {
+            // The same class from an owner of another kind, carrying another `Code` of the
+            // family's error-code space (`smithy_query(query="shape",shape="ErrorCode")`:
+            // `BadRequest`, `NotFound`, `Unprocessable`, …) and another sentence: the shape
+            // is this model's, both of those are the owner's.
+            case: "the not-found class of another owner, with its own code and sentence",
+            resource_arn: SIBLINGS_OTHER_KIND,
+            published: Some(Withdrawal::new(
+                WithdrawnClass::NotFound,
+                "Unprocessable",
+                format!("{SIBLINGS_OTHER_KIND} names nothing this account holds"),
+            )),
+            status: 400,
+            shape: ABSENCE_SHAPE,
+            code: "Unprocessable",
+            message: format!("{SIBLINGS_OTHER_KIND} names nothing this account holds"),
         },
         Case {
             case: "this store's own miss outranks a record published for the same ARN",
@@ -210,6 +303,7 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
                 format!("access to {ABSENT_CHANNEL} is forbidden"),
             )),
             status: 400,
+            shape: ABSENCE_SHAPE,
             code: "NotFound",
             message: format!("resource {ABSENT_CHANNEL} does not exist"),
         },
@@ -220,6 +314,7 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
         resource_arn,
         published,
         status: expected_status,
+        shape: expected_shape,
         code: expected_code,
         message: expected_message,
     } in rows
@@ -229,21 +324,30 @@ async fn the_three_tagging_routes_refuse_one_arn_the_one_way() {
             emulator.publish_refusal(resource_arn, refusal);
         }
 
-        for (operation, status, body) in emulator.tagging_answers(resource_arn).await {
+        for (operation, declared_shapes, reply) in emulator.tagging_answers(resource_arn).await {
+            let shape = error_shape(&reply).to_string();
+            assert!(
+                declared_shapes.contains(&shape.as_str()),
+                "case {case:?} ({operation}): expected one of the error shapes this operation \
+                 declares ({declared_shapes:?}), got {shape:?} with status {}",
+                reply.status
+            );
             assert_eq!(
                 (
-                    status,
-                    string_member(&body, "Code"),
-                    string_member(&body, "Message")
+                    reply.status,
+                    shape.clone(),
+                    string_member(&reply.body, "Code"),
+                    string_member(&reply.body, "Message")
                 ),
                 (
                     expected_status,
+                    expected_shape.to_string(),
                     Some(expected_code.to_string()),
                     Some(expected_message.clone())
                 ),
                 "case {case:?} ({operation}): expected the one refusal this ARN earns \
-                 ({expected_status} {expected_code:?} {expected_message:?}), got {status} \
-                 {body:?}"
+                 ({expected_status} {expected_shape} {expected_code:?} {expected_message:?}), \
+                 got {reply:?}"
             );
         }
     }

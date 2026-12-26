@@ -18,15 +18,21 @@
 //! * an association that has not settled yet reports a `statusMessage` saying what it
 //!   is waiting for, and reports none once it has settled.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ram_amazonresourcesharing::state::{
-    ASSOCIATION_READY_AFTER_MILLIS, MAX_TAGS_PER_SHARE,
-};
+use service_com_amazonaws_ram_amazonresourcesharing::state::MAX_TAGS_PER_SHARE;
 
 // Every suite in this crate calls the service the one way: through `tests/all/harness.rs`.
 use super::harness::*;
+
+/// How long a poll for an owed association move keeps looking. Nothing sleeps
+/// server-side, so the move is materialised by the first read at or after the instant
+/// it fell due; this deadline is generous enough that a loaded host still reaches it.
+const SETTLE_POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long that poll waits between reads.
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The configuration a share created without an explicit one reports.
 ///
@@ -859,9 +865,9 @@ async fn a_pending_principal_association_reports_what_it_is_waiting_for() {
     let case = "association wait";
 
     // The rule generalises over WHAT an association is waiting for, so the rows
-    // differ along the association type and the form of the entity: a resource
-    // inside and outside the owning account, an account id that is and is not the
-    // owner's, an ARN of a role in another account, a service principal name, an
+    // differ along the association type and the form of the entity: two resources of
+    // the owning account, an account id that is and is not the owner's, an ARN of a
+    // role in another account, a service principal name, an
     // organizational unit and a source. Every PRINCIPAL association is invited and
     // so reports the wait; a resource or a source association names no principal and
     // reports nothing.
@@ -871,9 +877,12 @@ async fn a_pending_principal_association_reports_what_it_is_waiting_for() {
             entity: LOCAL_RESOURCE,
             waits_for_invitation: false,
         },
+        // A second resource of the owning account, so the row carries more than one
+        // resource; a resource of ANOTHER account never reaches a share, because RAM
+        // refuses to share what this account does not own.
         WaitCase {
             association_type: "RESOURCE",
-            entity: FOREIGN_RESOURCE,
+            entity: LOCAL_RESOURCE_TWO,
             waits_for_invitation: false,
         },
         WaitCase {
@@ -1001,9 +1010,26 @@ async fn a_pending_principal_association_reports_what_it_is_waiting_for() {
     check(&router, case, &arn, &cases, false).await;
 
     // Nothing sleeps server-side; the move is materialised by the first call at or
-    // after the instant it fell due.
-    std::thread::sleep(Duration::from_millis(
-        u64::try_from(ASSOCIATION_READY_AFTER_MILLIS).unwrap_or_default() + 100,
-    ));
+    // after the instant it fell due, so each read is repeated until it reports the move
+    // rather than waiting a fixed time for it — or a generous deadline passes and the
+    // assertions below report what was reported instead.
+    let give_up_at = Instant::now() + SETTLE_POLL_DEADLINE;
+    for association_type in ["RESOURCE", "PRINCIPAL", "SOURCE"] {
+        loop {
+            let (status, found) = get_associations(
+                &router,
+                &json!({ "associationType": association_type, "resourceShareArns": [arn] }),
+            )
+            .await;
+            let settled = status == 200
+                && associations_of(case, &found).iter().all(|association| {
+                    association.get("status").and_then(Value::as_str) == Some("ASSOCIATED")
+                });
+            if settled || Instant::now() >= give_up_at {
+                break;
+            }
+            std::thread::sleep(SETTLE_POLL_INTERVAL);
+        }
+    }
     check(&router, case, &arn, &cases, true).await;
 }

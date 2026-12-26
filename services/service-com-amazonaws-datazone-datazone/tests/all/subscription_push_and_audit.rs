@@ -31,7 +31,7 @@
 //! subscription was created by ([`attribute_subscription_to`]), because this emulator
 //! authenticates every caller as one user. Nothing is ASSERTED from a store.
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 use crate::subscription_request_decisions::publish_asset_listing;
 use serde_json::{json, Value};
 use service_com_amazonaws_datazone_datazone::state::{
@@ -86,6 +86,16 @@ async fn catalog(
     let consumer = dz.project(&domain, "consumer").await;
     let (_, listing) = publish_asset_listing(dz, &domain, &producer, asset_type).await;
     attribute_project_to(engine, &domain, &producer, ANOTHER_OWNER);
+    // The producing project is somebody else's now, so the ask awaits a decision; the
+    // calling identity still holds a non-owner MEMBERSHIP in it, which is who a decision
+    // over what the project publishes is taken by.
+    dz.add_member(
+        &domain,
+        &producer,
+        CALLER_USER_PROFILE_ID,
+        DESIGNATION_PROJECT_CONTRIBUTOR,
+    )
+    .await;
     Catalog {
         domain,
         consumer,

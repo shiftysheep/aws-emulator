@@ -84,7 +84,7 @@ const KINESIS_DATA_FIREHOSE: &str = "kinesis-data-firehose";
 const CLOUD_WATCH_LOGS: &str = "cloud-watch-logs";
 
 /// The error code a per-resource flow-log failure carries.
-const UNSUCCESSFUL_CODE: &str = "400";
+pub(crate) const UNSUCCESSFUL_CODE: &str = "400";
 
 /// EC2 and the three services that own a flow-log destination, over ONE shared engine, exactly
 /// as the assembled router mounts them.
@@ -190,12 +190,24 @@ impl Emulator {
     }
 
     async fn bucket_request(&self, method: &str, name: &str) -> (u16, String) {
+        self.s3_request(method, &format!("/{name}"), Bytes::new())
+            .await
+    }
+
+    /// One request to Amazon S3's own (REST) wire, path style — the bucket or one of its
+    /// subresources (`/<bucket>?encryption`), with `payload` as the body.
+    pub(crate) async fn s3_request(
+        &self,
+        method: &str,
+        path: &str,
+        payload: Bytes,
+    ) -> (u16, String) {
         let request = http::Request::builder()
             .method(method)
-            .uri(format!("/{name}"))
+            .uri(path)
             .header("host", format!("s3.{REGION}.amazonaws.com"))
             .header("authorization", Self::authorization("s3"))
-            .body(Bytes::new())
+            .body(payload)
             .expect("a valid request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
@@ -254,7 +266,7 @@ impl Emulator {
 
     /// Every flow log `DescribeFlowLogs` reports for the monitored resource `resource_id`, by
     /// `flowLogId` — the read a client audits its flow-log coverage with.
-    async fn described_for_resource(&self, case: &str, resource_id: &str) -> Vec<String> {
+    pub(crate) async fn described_for_resource(&self, case: &str, resource_id: &str) -> Vec<String> {
         let (status, body) = self
             .ec2_call(
                 "DescribeFlowLogs",
@@ -323,7 +335,7 @@ impl Emulator {
 
 /// The `unsuccessful` items of a `CreateFlowLogs` answer, as
 /// `(error.code, error.message, resourceId)` triples in the order the answer reported them.
-fn unsuccessful_items(case: &str, body: &str) -> Vec<(String, String, String)> {
+pub(crate) fn unsuccessful_items(case: &str, body: &str) -> Vec<(String, String, String)> {
     let document = wire::document(case, body);
     let root = document.root_element();
     let Some(set) = wire::child(root, "unsuccessful") else {
@@ -349,7 +361,7 @@ fn unsuccessful_items(case: &str, body: &str) -> Vec<(String, String, String)> {
 }
 
 /// The ids of the `flowLogIdSet` a `CreateFlowLogs` answer carries.
-fn created_ids(case: &str, body: &str) -> Vec<String> {
+pub(crate) fn created_ids(case: &str, body: &str) -> Vec<String> {
     let document = wire::document(case, body);
     let root = document.root_element();
     wire::set_items(root, "flowLogIdSet")

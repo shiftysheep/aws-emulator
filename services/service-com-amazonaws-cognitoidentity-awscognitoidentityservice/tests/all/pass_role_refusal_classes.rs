@@ -11,9 +11,11 @@
 //! * a WELL-FORMED IAM role ARN whose account is not this one is a pass this account may not
 //!   make — `AccessDeniedException`, the AWS-common code, with the fixed pass-role sentence,
 //!   which a caller acts on in IAM;
-//! * a value that names NO IAM role at all reaches no role to pass — `NotAuthorizedException`
-//!   stating that access to the role the request named is forbidden, quoting the value back,
-//!   which a caller acts on in the request.
+//! * a value that names NO IAM role of this account at all reaches no role to pass —
+//!   `NotAuthorizedException` stating that access to the role the request named is forbidden,
+//!   quoting the value back, which a caller acts on in the request. A value whose ACCOUNT
+//!   field is EMPTY is one of those: IAM holds a role under an account and a name, so a value
+//!   naming no account reaches no role of this one.
 //!
 //! Either way the write is refused before anything is stored, so the pool keeps the role
 //! configuration it had — read back through `GetIdentityPoolRoles`, which is what a client
@@ -22,9 +24,9 @@
 //! The rows span what the rule generalises over: WHICH of the two classes the value falls
 //! in, HOW it falls in it (another account's role at the account root and under a path; a
 //! value that is no ARN, an ARN of another vendor, an IAM ARN naming another entity type, an
-//! IAM ARN carrying a Region, a role ARN with no role name, an empty value), WHICH key of
-//! the `Roles` map carries it, and the state the pool is in when the write arrives (one with
-//! no roles configured, and one already carrying both).
+//! IAM ARN carrying a Region, a role ARN naming no account, a role ARN with no role name, an
+//! empty value), WHICH key of the `Roles` map carries it, and the state the pool is in when
+//! the write arrives (one with no roles configured, and one already carrying both).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_cognitoidentity_awscognitoidentityservice::scaffolded::ACCESS_DENIED_STATUS;
@@ -116,6 +118,18 @@ fn rows() -> Vec<(&'static str, String, bool)> {
         (
             "an account field that is not an account id",
             "arn:aws:iam::1234:role/pool-auth".to_string(),
+            false,
+        ),
+        (
+            // IAM holds a role under an account and a name, so a value whose account field is
+            // EMPTY names a role of no account — and so none of this one's.
+            "a role ARN naming no account",
+            "arn:aws:iam:::role/pool-auth".to_string(),
+            false,
+        ),
+        (
+            "a role ARN naming no account, under a path",
+            "arn:aws:iam:::role/service-role/pool-auth".to_string(),
             false,
         ),
         (
@@ -272,10 +286,8 @@ async fn a_role_of_this_account_is_stored_and_read_back() {
             own_role("service-role/pool-auth"),
         ),
         (
-            // An IAM ARN's account field is optional in several modelled patterns, and a
-            // value naming no account names no OTHER account either.
-            "a role ARN naming no account",
-            "arn:aws:iam:::role/pool-auth".to_string(),
+            "a role name at the length a role name may reach",
+            own_role(&"r".repeat(64)),
         ),
     ];
 

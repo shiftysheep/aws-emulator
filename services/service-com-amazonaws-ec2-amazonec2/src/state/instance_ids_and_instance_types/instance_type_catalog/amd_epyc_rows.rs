@@ -34,8 +34,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // tracking applies the shorter established-TCP idle timeout the newest hardware publishes.
     // Its EBS figures are the ladder's rows of "Amazon EBS optimized instance types": the
     // sizes below the `8xlarge` publish a baseline they burst above, up to 10,000 Mbps and
-    // 40,000 IOPS, and the bandwidth is dedicated from that size up, reaching 40,000 Mbps and
-    // 240,000 IOPS on the size that holds the whole host. Those volumes are attached to EBS
+    // 40,000 IOPS, and the bandwidth is dedicated from that size up, reaching the
+    // [`TURIN_WHOLE_HOST_EBS_MBPS`] and 240,000 IOPS of a whole host on the `48xlarge` and on
+    // the bare metal size of that width, which IS that host. Those volumes are attached to EBS
     // hardware of the type's own rather than out of the pool shared with its interfaces, so
     // the limit every virtualized size reports is the EBS devices' own and is of the
     // `dedicated` kind — 32 volumes up to the `12xlarge`, then 48, 64 and 128 as the size
@@ -68,28 +69,37 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // ladder derives.
     //
     // Its published core counts ("Optimize CPU options") are every count up to the type's own
-    // on the sizes up to the `8xlarge`; a wider virtualized size holds its cores in the EIGHT
+    // on the sizes up to the `2xlarge`; a wider virtualized size holds its cores in the EIGHT
     // memory domains this host presents a guest, so the counts it publishes are every count up
     // to the cores of one of its own domains and the multiples of them above that
     // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]), exactly as the generation before
-    // it publishes them — while a bare metal size, which IS its host rather than a share of one,
-    // takes any count.
+    // it publishes them from the same width up — while a bare metal size, which IS its host
+    // rather than a share of one, takes any count.
     //
-    // The one row whose two bandwidth columns name different figures once the share is
-    // dedicated is the whole-host `48xlarge`: its sustained column names 60,000 Mbps and its
-    // maximum column the 40,000 Mbps its EBS card reaches, while the bare metal size of the same
-    // width names 40,000 in both. The two columns of a row are two published figures rather than
-    // one derived from the other, so each is held and reported as published; clamping either to
-    // the other would report a figure AWS does not.
+    // The ENA queue figures are this adapter's, published per size beside those counts: an
+    // interface is given its own vCPUs' worth of queues by default up to the eight a size that
+    // shares the host is handed, the [`WIDEST_VIRTUALIZED_ENA_QUEUES`] from the `12xlarge` up —
+    // the bare metal size that holds half the host included, its guest driving that adapter
+    // directly — and the whole adapter's [`TURIN_WHOLE_HOST_ENA_QUEUES`] on the two sizes that
+    // hold a whole host; one card holds four queues for each of the size's vCPUs, which its
+    // published interfaces are given together, up to the
+    // [`WHOLE_HOST_ENA_QUEUES_PER_CARD`] of a whole host; one interface may be given up to the
+    // power of two its vCPUs reach, capped at the [`WHOLE_HOST_ENA_QUEUES_PER_INTERFACE`] of
+    // that card; and no size takes an interface beyond the ones it publishes once those queues
+    // are configured. A bare metal size's queue count IS configurable, the guest driving the
+    // adapter rather than a hypervisor handing it queues, which is the one answer of this class
+    // its missing hypervisor does not change.
     PublishedInstanceTypeFacts::of("c8a.medium")
         .threads_per_core(1)
-        .ebs(315, 2_500, 10_000, 40_000)
+        .ebs(325, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network("Up to 12.5 Gigabit")
         .interfaces(2)
         .ipv4_per_interface(4)
+        .ena_queue_limits(2, 1)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
         .secondary_network(false)
@@ -97,15 +107,18 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8a.large")
         .threads_per_core(1)
-        .ebs(630, 3_600, 10_000, 40_000)
+        .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network("Up to 12.5 Gigabit")
         .interfaces(3)
         .ipv4_per_interface(20)
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
+        .nitro_enclaves(true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
@@ -118,6 +131,8 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("Up to 12.5 Gigabit")
         .interfaces(4)
         .ipv4_per_interface(20)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
         .secondary_network(false)
@@ -132,6 +147,8 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("Up to 15 Gigabit")
         .interfaces(4)
         .ipv4_per_interface(40)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
         .secondary_network(false)
@@ -146,6 +163,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("Up to 15 Gigabit")
         .interfaces(8)
         .ipv4_per_interface(40)
+        .cores_in_complexes_of(2)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
         .secondary_network(false)
@@ -160,6 +180,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("15 Gigabit")
         .interfaces(10)
         .ipv4_per_interface(40)
+        .cores_in_complexes_of(4)
+        .ena_queue_limits(128, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
         .secondary_network(false)
@@ -175,6 +198,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .interfaces(12)
         .ipv4_per_interface(64)
         .cores_in_complexes_of(6)
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .ena_queue_limits(192, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(false)
         .secondary_network(false)
@@ -190,6 +216,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .cores_in_complexes_of(8)
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .ena_queue_limits(256, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(true)
         .secondary_network(false)
@@ -205,6 +234,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .cores_in_complexes_of(12)
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .ena_queue_limits(384, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(true)
         .secondary_network(false)
@@ -212,7 +244,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8a.48xlarge")
         .threads_per_core(1)
-        .ebs(60_000, 240_000, 40_000, 240_000)
+        .ebs(
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+        )
         .dedicated_ebs_attachments(128)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -220,6 +257,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .cores_in_complexes_of(24)
+        .ena_queues(TURIN_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(
+            WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(1)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .ena_srd(true)
@@ -235,25 +278,45 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("40 Gigabit")
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .ena_queue_limits(384, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .flexible_ena_queues(true)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .ena_srd(true)
+        .auto_recovery(true)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8a.metal-48xl")
         .threads_per_core(1)
-        .ebs(40_000, 240_000, 40_000, 240_000)
+        .ebs(
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+        )
         .ebs_attachments(79)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network("75 Gigabit")
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(TURIN_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(
+            WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .flexible_ena_queues(true)
         .efa(1)
         .processor("AMD", TURIN_SUSTAINED_GHZ)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .ena_srd(true)
+        .auto_recovery(true)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
@@ -268,9 +331,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // Its EBS figures are that host's rows of "Amazon EBS optimized instance types": the sizes
     // below the `8xlarge` publish a baseline they burst above, up to 10,000 Mbps and 40,000
     // IOPS, and the bandwidth is dedicated from that size up — 15,000, 20,000 and 30,000 Mbps
-    // at 60,000, 80,000 and 120,000 IOPS — reaching the 60,000 Mbps and 240,000 IOPS of the
-    // size that holds the whole host, whose MAXIMUM column names the 40,000 Mbps its EBS card
-    // reaches while the bare metal size of that width names 40,000 in both columns. Those
+    // at 60,000, 80,000 and 120,000 IOPS — reaching the [`TURIN_WHOLE_HOST_EBS_MBPS`] and
+    // 240,000 IOPS of a whole host, which the virtualized size of that width and the bare metal
+    // size that IS the host publish alike. Those
     // volumes are attached to EBS hardware of the type's own rather than out of the pool
     // shared with its interfaces, so every virtualized size reports the `dedicated` kind of
     // limit, in the steps "Instance volume limits" publishes for the family — 32 volumes up to
@@ -313,7 +376,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // takes as well.
     //
     // Its published core counts ("Optimize CPU options") are every count up to the type's own
-    // on the sizes up to the `8xlarge`; a wider virtualized size holds its cores in the EIGHT
+    // on the sizes up to the `2xlarge`; a wider virtualized size holds its cores in the EIGHT
     // memory domains this host presents a guest, so the counts it publishes are every count up
     // to the cores of one of its own domains and the multiples of them above that
     // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]), exactly as the compute optimized
@@ -327,7 +390,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // another host on a user-initiated reboot needs the hypervisor it has none of.
     PublishedInstanceTypeFacts::of("m8a.medium")
         .threads_per_core(1)
-        .ebs(315, 2_500, 10_000, 40_000)
+        .ebs(325, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -344,7 +407,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("m8a.large")
         .threads_per_core(1)
-        .ebs(630, 3_600, 10_000, 40_000)
+        .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -403,6 +466,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("Up to 15 Gigabit")
         .interfaces(8)
         .ipv4_per_interface(40)
+        .cores_in_complexes_of(2)
         .ena_queue_limits(64, 16)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .flexible_ena_queues(true)
@@ -420,6 +484,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("15 Gigabit")
         .interfaces(10)
         .ipv4_per_interface(40)
+        .cores_in_complexes_of(4)
         .ena_queue_limits(128, 32)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .flexible_ena_queues(true)
@@ -487,7 +552,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("m8a.48xlarge")
         .threads_per_core(1)
-        .ebs(60_000, 240_000, 40_000, 240_000)
+        .ebs(
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+        )
         .dedicated_ebs_attachments(128)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -531,7 +601,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("m8a.metal-48xl")
         .threads_per_core(1)
-        .ebs(40_000, 240_000, 40_000, 240_000)
+        .ebs(
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+            TURIN_WHOLE_HOST_EBS_MBPS,
+            240_000,
+        )
         .ebs_attachments(79)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -1175,28 +1250,38 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // baseline to the family's ceiling — 2,085 Mbps and 11,800 IOPS below the `large`, then
     // 2,780 Mbps and 15,700 IOPS. Its EBS volumes come out of the pool shared with its
     // interfaces and publish 27 attachments at every size, and its hardware carries no local
-    // PTP clock. Its whole ladder shares one host's adapter, so every size publishes the same
-    // network column and the same ceiling ([`T3A_ADAPTER_PEAK_GBPS`]) over its own step of the
-    // published baseline ladder, which doubles from 32 Megabit at the `nano`. The cores of an
-    // EPYC are configured two at a time. The `large` size takes 12 private addresses per
-    // interface rather than the 10 its step of the size ladder publishes.
+    // PTP clock — but an instance of it IS carried over to another host on a user-initiated
+    // reboot, which its generation alone would not give it. Its whole ladder shares one host's
+    // adapter, so every size publishes the same
+    // network column, the same ceiling ([`T3A_ADAPTER_PEAK_GBPS`]) over its own step of the
+    // published baseline ladder, which doubles from 32 Megabit at the `nano`, and the same
+    // [`FIRST_EPYC_ENA_QUEUES_PER_INTERFACE`] queues per interface as every other family on that
+    // host. The cores of an
+    // EPYC are configured two at a time. The two narrowest sizes carry a published EBS baseline
+    // of their own rather than the halving the sizes above them follow, and the `small` takes
+    // two interfaces where the ladder's step publishes three; the `large` size takes 12 private
+    // addresses per interface rather than the 10 its step of the size ladder publishes.
     PublishedInstanceTypeFacts::of("t3a.nano")
         .cores_in_steps_of(2)
-        .ebs(43, 250, 2_085, 11_800)
+        .ebs(45, 250, 2_085, 11_800)
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(0.032, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .interfaces(2)
         .ipv4_per_interface(2)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.micro")
         .cores_in_steps_of(2)
-        .ebs(87, 500, 2_085, 11_800)
+        .ebs(90, 500, 2_085, 11_800)
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(0.064, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .interfaces(2)
         .ipv4_per_interface(2)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.small")
         .cores_in_steps_of(2)
@@ -1204,7 +1289,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(0.128, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .interfaces(2)
         .ipv4_per_interface(4)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.medium")
         .cores_in_steps_of(2)
@@ -1212,7 +1300,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(0.256, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .ipv4_per_interface(6)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.large")
         .cores_in_steps_of(2)
@@ -1220,7 +1310,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(0.512, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .ipv4_per_interface(12)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.xlarge")
         .cores_in_steps_of(2)
@@ -1228,8 +1320,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(1.024, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .interfaces(4)
         .ipv4_per_interface(15)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.2xlarge")
         .cores_in_steps_of(2)
@@ -1237,8 +1331,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs_attachments(27)
         .network(T3A_NETWORK_PERFORMANCE)
         .network_bandwidth(2.048, T3A_ADAPTER_PEAK_GBPS)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .interfaces(4)
         .ipv4_per_interface(15)
+        .host_features(true, false)
         .processor("AMD", 2.2),
     // R5ad — memory optimized on the same 1st generation AMD EPYC (7571) at the sustained
     // [`FIRST_EPYC_SUSTAINED_GHZ`] its specification page publishes, with local NVMe devices. Its
@@ -1912,6 +2008,18 @@ const TURIN_SUSTAINED_GHZ: f64 = 4.5;
 /// by default: the count its adapter hands an interface once the host is not shared, which is
 /// twice the [`WIDEST_VIRTUALIZED_ENA_QUEUES`] of the sizes that share one.
 const TURIN_WHOLE_HOST_ENA_QUEUES: i32 = 32;
+
+/// The EBS bandwidth, in Mbps, a WHOLE host of that generation carries, which the size that
+/// holds all of it both sustains and reaches: the top rung of the family's published "Amazon EBS
+/// optimized instance types" ladder, reported for the virtualized size of that width and for the
+/// bare metal size that IS the host alike.
+///
+/// Both of that width's columns name this one figure. The recorded catalog of the compute
+/// optimized family shows the whole-host size's MAXIMUM column diverging from the 40,000 its EBS
+/// card was taken to reach, and the bare metal size of the same width diverging in both columns
+/// while its IOPS pair matches — which is the host's own sustained figure in both, the bare metal
+/// size being that host rather than a share of it.
+const TURIN_WHOLE_HOST_EBS_MBPS: i32 = 60_000;
 
 /// The sustained frequency, in GHz, of the 4th generation AMD EPYC host, on the same terms as
 /// [`MILAN_SUSTAINED_GHZ`]: the all-core turbo its specification page publishes.

@@ -355,40 +355,48 @@ fn the_vpc_resolver_answers_the_names_of_its_own_zone() {
 }
 
 /// RULE: a host this emulator SERVES one of its own endpoints at is answered, by the VPC's own
-/// resolver too, with the address those endpoints are served at — never with a server failure,
-/// which is what a workload handed such an endpoint would otherwise be told about a host this
-/// process really answers at.
+/// resolver too, with the address that interface is reached at FROM INSIDE THE VPC — a globally
+/// routable address, never one of the loopback interface, which from any VPC is the querying
+/// client's own machine, and never a server failure, which is what a workload handed such an
+/// endpoint would otherwise be told about a host this process really answers at.
 ///
 /// The rows differ along what is asked: the served address written as a literal, the name the
-/// standard reserves for that interface and a name under its zone, a type such a host holds no
-/// record of, and what sits outside the class — an address nothing of this process answers at,
-/// and an ordinary public name.
+/// standard reserves for that interface, a name under its zone and a name a service announced an
+/// endpoint under, a type such a host holds no record of, and what sits outside the class — an
+/// address nothing of this process answers at, and an ordinary public name.
 #[test]
 fn the_vpc_resolver_answers_a_host_this_emulator_serves_its_endpoints_at() {
     let engine = ::engine::InMemoryEngine::new();
     let attachment = two_subnet_attachment(&engine);
-    let served = ::std::net::Ipv4Addr::LOCALHOST.to_string();
-    let rows: [(&str, &str, TYPE, RCODE, Option<&str>); 6] = [
+    let reached = ::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string();
+    let rows: [(&str, &str, TYPE, RCODE, Option<&str>); 7] = [
         (
             "the served address written as a literal",
             "127.0.0.1",
             TYPE::A,
             RCODE::NoError,
-            Some(served.as_str()),
+            Some(reached.as_str()),
         ),
         (
             "the name the standard reserves for that interface",
             "localhost",
             TYPE::A,
             RCODE::NoError,
-            Some(served.as_str()),
+            Some(reached.as_str()),
         ),
         (
             "a name under that zone",
             "endpoint.localhost",
             TYPE::A,
             RCODE::NoError,
-            Some(served.as_str()),
+            Some(reached.as_str()),
+        ),
+        (
+            "a name a service announced an endpoint under",
+            "a1b2c3d4.lambda-url.us-east-1.localhost",
+            TYPE::A,
+            RCODE::NoError,
+            Some(reached.as_str()),
         ),
         (
             "a type such a host holds no record of",
@@ -441,6 +449,17 @@ fn the_vpc_resolver_answers_a_host_this_emulator_serves_its_endpoints_at() {
             rendered, expected,
             "case {case:?}: expected the answers {expected:?}, got {rendered:?}"
         );
+        // No address a client of the VPC is answered is one of its own machine's: a loopback
+        // address reaches nothing of this emulator from inside any VPC.
+        for value in &rendered {
+            let Ok(address) = value.parse::<::std::net::IpAddr>() else {
+                continue;
+            };
+            assert!(
+                !address.is_loopback(),
+                "case {case:?}: expected no loopback address, got {address:?}"
+            );
+        }
     }
 }
 

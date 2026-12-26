@@ -16,7 +16,7 @@
 //!   parse text;
 //! * a body-bearing request that carries no body at all has a null PAYLOAD, so it is
 //!   refused as `MalformedXML` (400) naming the payload member — not a member nested
-//!   inside it;
+//!   inside it — and stating that member's value as the `null` document it is;
 //! * an error message is the service's own: the sentence the model states for the shape
 //!   where the shape has one, and the sentence CloudFront builds from the request where
 //!   it builds one — never an internal identifier appended to it.
@@ -556,8 +556,11 @@ async fn an_absent_payload_is_malformed_xml_naming_the_payload_member() {
                 answer.error_code(),
                 answer.raw
             );
+            // The value the request gave the payload member IS the absent document, so the
+            // clause states it as `null`; a member missing from a document the request DID
+            // carry states no value at all.
             let expected = format!(
-                "1 validation error detected: Value at '{payload}' failed to satisfy \
+                "1 validation error detected: Value null at '{payload}' failed to satisfy \
                  constraint: Member must not be null"
             );
             assert_eq!(

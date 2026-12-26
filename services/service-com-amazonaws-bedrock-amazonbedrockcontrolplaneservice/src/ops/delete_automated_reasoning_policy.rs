@@ -203,15 +203,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A revision a guardrail's Automated Reasoning policy configuration names is in use
-        // by that guardrail — the case `ResourceInUseException` documents — so it is refused
-        // whatever `force` asked for: `force` governs the policy's OWN artifacts, and a
-        // guardrail is not one of them.
-        if let Some(guardrail) = referencing_guardrail(&store, &input.policy_arn) {
-            return Err(in_use(format!(
-                "automated reasoning policy {} is referenced by guardrail {guardrail}, so it \
-                 cannot be deleted",
-                input.policy_arn
-            )));
+        // by that guardrail — the case `ResourceInUseException` documents — so an UNFORCED
+        // delete of it is refused. `force` is "whether to force delete the automated
+        // reasoning policy even if it has active resources … When true, Amazon Bedrock will
+        // delete the policy and all its artifacts without validation"
+        // (`smithy_query(query="doc",shape="DeleteAutomatedReasoningPolicyRequest",member="force")`),
+        // so a forced delete takes the policy whatever is still pointing at it: the
+        // validations this call makes against the state the policy is in are the ones `force`
+        // turns off, and a guardrail referencing it is one of them.
+        if !input.force {
+            if let Some(guardrail) = referencing_guardrail(&store, &input.policy_arn) {
+                return Err(in_use(format!(
+                    "automated reasoning policy {} is referenced by guardrail {guardrail}, so \
+                     it cannot be deleted",
+                    input.policy_arn
+                )));
+            }
         }
 
         match version {
@@ -304,11 +311,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// The kinds `force` itself lists — "policy version, test case, test result" — plus the
 /// build workflows those results were produced by, which hang off the policy the same way.
-/// ONE kind, because the refusal names one
-/// ([`crate::state::automated_reasoning_policy_artifact_not_deleted_message`]), and the kinds
-/// are walked in the order a caller must clear them: deleting a build workflow takes the test
-/// results it produced with it, and a test can only be deleted once no run of it is left, so
-/// the workflow is named before the results and the results before the tests.
+/// Each kind is named in the words the refusal for THAT kind states it in
+/// ([`crate::state::automated_reasoning_policy_artifact_not_deleted_message`]), which is why
+/// the test cases are named in the plural and the build workflows in the singular. ONE kind,
+/// because the refusal names one, and the kinds are walked in the order a caller must clear
+/// them: deleting a build workflow takes the test results it produced with it, and a test can
+/// only be deleted once no run of it is left, so the workflow is named before the results and
+/// the results before the tests.
 ///
 /// Every kind is therefore asked about rather than only the first that can be reported: a run
 /// is addressed THROUGH the build workflow it belongs to, so today a policy holding a run
@@ -339,8 +348,11 @@ fn held_artifact(
     [
         (build_workflows, "build workflow"),
         (test_results, "test result"),
-        (test_cases, "test case"),
-        (versions, "policy version"),
+        (test_cases, "test cases"),
+        (
+            versions,
+            crate::state::AUTOMATED_REASONING_POLICY_VERSION_ARTIFACT,
+        ),
     ]
     .into_iter()
     .find_map(|(held, kind)| held.then_some(kind))

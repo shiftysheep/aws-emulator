@@ -11,25 +11,25 @@
 
 use super::*;
 
-/// "Ref returns the report group name"; `Fn::GetAtt`: `Arn`. This is the type
-/// `super::super::provisioning` creates in CodeBuild itself, which then answers with the report
-/// group's own ARN — the same ARN this computes, since both are built from the one account id this
-/// emulator mints and the group's name, which is how CodeBuild keys a report group
-/// (`report_group_arn` in its own state module).
+/// `Ref` returns the report group's ARN, and `Fn::GetAtt`: `Arn`, the same value. This is the
+/// type `super::super::provisioning` creates in CodeBuild itself, which then answers with the
+/// report group's own ARN — the same ARN this computes, since both are built from the one
+/// account id this emulator mints and the group's name, which is what CodeBuild forms a report
+/// group's ARN over (`report_group_arn` in its own state module). That ARN is the identifier
+/// every CodeBuild call on a report group takes (`BatchGetReportGroups(reportGroupArns)`,
+/// `PutResourcePolicy(resourceArn)`), which is why it is this resource's physical id.
 pub(super) fn report_group_return_values(
     region: &str,
     name: &str,
     mut attributes: BTreeMap<String, String>,
 ) -> (String, BTreeMap<String, String>) {
-    attributes.insert(
-        "Arn".to_string(),
-        ::emulator_server::emulator_arn(
-            CODEBUILD_ARN_NAMESPACE,
-            region,
-            &format!("report-group/{name}"),
-        ),
+    let arn = ::emulator_server::emulator_arn(
+        CODEBUILD_ARN_NAMESPACE,
+        region,
+        &format!("{CODEBUILD_REPORT_GROUP_ARN_PATH}{name}"),
     );
-    (name.to_string(), attributes)
+    attributes.insert("Arn".to_string(), arn.clone());
+    (arn, attributes)
 }
 
 /// "Ref returns the project name"; `Fn::GetAtt`: `Arn`. The same position the report group above

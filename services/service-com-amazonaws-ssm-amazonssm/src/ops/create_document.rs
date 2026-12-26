@@ -15,7 +15,10 @@
 //! version, the description, the parameters, the platform types and the Sha256 hash. That
 //! same read is what holds the body to the schema it declares, so a body missing a member
 //! its schema version makes mandatory is refused `InvalidDocumentContent` and no document
-//! is minted for it.
+//! is minted for it. A document whose `Requires` names a schema document is held to that
+//! document's schema as well ([`crate::state::configuration_content_rejection`]): a content
+//! the schema rejects is refused `InvalidDocumentContent` carrying the validator's own report
+//! and mints nothing.
 //! The document is minted `Creating`, which is the status this call's own response
 //! reports, and the clock owes its move to `Active` from the instant the create completes
 //! ([`crate::state::document_active_due`]), so a read that comes after it reports a
@@ -333,6 +336,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let region = crate::state::request_region(ctx.parts());
+
+        // "When a user creates an AppConfig configuration in an SSM document, the user must
+        // also specify a required document for validation purposes" (`Requires`): the schema
+        // document a configuration requires is the schema Systems Manager holds the
+        // configuration's content to, so the content is validated against it before any
+        // version is minted and a content it rejects is refused with the validator's own
+        // report ([`crate::state::configuration_content_rejection`]).
+        //
+        // The schemas are read off the store under a SHORT read of its own, and the
+        // evaluation runs with NO guard held and on a blocking thread, so the critical
+        // section this create takes below does not span it.
+        let required_schemas = {
+            let store = state.lock();
+            crate::state::required_configuration_schemas(
+                &store,
+                &region,
+                input.requires.as_deref(),
+            )
+        };
+        if let Some(report) = crate::state::configuration_content_rejection(
+            input.content.clone(),
+            document_format.clone(),
+            required_schemas,
+        )
+        .await
+        {
+            return Err(CreateDocumentErrorModeled::InvalidDocumentContent(
+                InvalidDocumentContent {
+                    message: Some(report),
+                },
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // A read of this store reports what the clock already owes, so a transition due

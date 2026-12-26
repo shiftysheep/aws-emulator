@@ -74,37 +74,46 @@ pub fn sprite_url_template(
     )
 }
 
-/// The root every reference a style document hands back is written under, on a
-/// process served at `served_base` (the base `OperationContext::endpoint`
-/// reports).
+/// The root every reference a style document hands back is written under, for
+/// the request `parts` that asked for the document on a process served at
+/// `served_base` (the base `OperationContext::endpoint` reports).
 ///
 /// A reference in a published document is an address the CLIENT dials, and the
-/// document is CACHED, forwarded and re-read, so the authority it names is the
-/// one THIS PROCESS's own listener answers on
-/// ([`addressing::served_endpoint_authority`], read off the base this process
-/// reports for itself) — never one read off the request that asked for the
-/// document. A `Host` field, an absolute-form URI or a forwarded field is the
-/// caller's own statement about where it dialled: taking it would make one run
-/// announce as many authorities as its callers sent, and would send a client
-/// that follows the reference to whatever address the caller named, which need
-/// not be one this emulator answers on at all. The address this emulator serves
-/// at is a property of the PROCESS, so the reference leads back to the very
-/// listener that served the document.
+/// client that dials it is the renderer that fetched the document: it holds the
+/// style and then fetches this style's sprites, glyphs and tiles from the
+/// references in it, resolving nothing but the endpoint it is already talking
+/// to. So the authority it names is the one THIS REQUEST reached this emulator
+/// at — the whole of [`addressing::announced_emulator_base`]'s reading, the one
+/// a plane served at this emulator's FRONT DOOR announces an address by, and
+/// the one that module names this file to be migrated onto:
+///
+/// * what a forwarding FRONT END states the client dialled IT at, over the
+///   scheme it states, because that is the only statement of the client's own
+///   address that survives the hop;
+/// * otherwise the address the request itself states;
+/// * otherwise — for a caller that resolved one of AWS's OWN endpoint hosts
+///   onto this deployment, whose host is no address of this deployment to
+///   publish — the port of this emulator's front door it dialled that host at,
+///   under the address this process is served at;
+/// * and behind all of them the served base itself, for a caller that stated
+///   nothing about where it arrived.
+///
+/// An address this process reports for ITSELF cannot lead that reading: it is
+/// the address of one socket, and a client that reached this emulator through
+/// any other (a published port forwarded to it, a front end, an endpoint it was
+/// configured with) cannot dial it — so a document rooted there hands that
+/// renderer a sprite sheet it never loads. Only a value SHAPED like a host is
+/// taken, and a host naming some SERVICE is never taken at all: it is an
+/// endpoint of AWS's own rather than of this deployment, so no caller can make
+/// the document point out of the emulated environment, and no name in a zone
+/// AWS serves is ever composed here.
 ///
 /// A process served on no endpoint (an in-process call with no socket behind
-/// it) has no address of its own to publish, so the base it reports for itself
-/// is written whole — a host nothing resolves, which is the truth about such a
-/// deployment.
-///
-/// The scheme is the one every listener of this process presents
-/// ([`addressing::ANNOUNCED_SCHEME`]).
-pub fn reference_root(served_base: &str) -> String {
-    let authority = addressing::served_endpoint_authority(served_base).unwrap_or_else(|| {
-        addressing::url_authority(served_base)
-            .trim_end_matches('/')
-            .to_string()
-    });
-    format!("{}://{authority}", addressing::ANNOUNCED_SCHEME)
+/// it) that states no address of its own has no address to publish, so the base
+/// it reports for itself is written whole — a host nothing resolves, which is
+/// the truth about such a deployment.
+pub fn reference_root(parts: &http::request::Parts, served_base: &str) -> String {
+    addressing::announced_emulator_base(parts, served_base)
 }
 
 /// The `ETag` for a response body: a quoted 128-bit prefix of its SHA-256
@@ -550,11 +559,10 @@ fn requested_features(options: &StyleOptions) -> Vec<&'static str> {
 /// the request's feature knobs.
 ///
 /// `endpoint` is the root every reference in the document is written under: the
-/// address this emulator's own listener is served at, read off the base this
-/// process reports for itself by [`reference_root`]. It is never an authority
-/// the request stated — a reference in a published document is an address the
-/// client dials, so a client that caches the document, forwards it or hands it
-/// to another renderer keeps references that still lead back to this emulator.
+/// address this emulator is reached at by the client that asked for it, as
+/// [`reference_root`] reads it. A reference in a published document is an
+/// address that client dials next for this style's sprites, glyphs and tiles,
+/// so it leads back to the listener that served the document.
 pub fn style_descriptor(
     state: &ComAmazonawsGeomapsMapsserviceState,
     record: &StyleRecord,
@@ -856,8 +864,10 @@ fn layer_object(
     layer.insert("type".to_string(), spec.role.layer_type().into());
     layer.insert("source".to_string(), source.into());
     layer.insert("source-layer".to_string(), spec.source_layer.into());
-    if spec.min_zoom > 0 {
-        layer.insert("minzoom".to_string(), spec.min_zoom.into());
+    // The lowest zoom the release states the layer is drawn from, which it
+    // writes even where that is the bottom of the zoom range.
+    if let Some(min_zoom) = style_layers::published_min_zoom(spec) {
+        layer.insert("minzoom".to_string(), min_zoom.into());
     }
     // A layer the published release draws only up to a zoom states that zoom
     // itself, so a renderer stops drawing it where the detailed drawing of the
@@ -1568,14 +1578,18 @@ fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[St
             let mut point = GeometryWriter::new();
             point.move_to(extent / 2 + lane, extent / 2);
             let mut point_attributes = attributes(POINT_ROLE, class, None);
-            point_attributes.push((
-                "category",
-                // The `category` attribute of a `places` feature, so a style's
-                // category filter has something to filter on. Drawn from the
-                // GENERATED `PoiCategory` list, not a copy of it, so a category the
-                // model adds appears in tiles without this file being edited.
-                TagValue::Str(POI_CATEGORY_VALUES[index % POI_CATEGORY_VALUES.len()].to_string()),
-            ));
+            // The `category` attribute of a `places` feature, so a style's
+            // category filter has something to filter on. Drawn from the
+            // GENERATED `PoiCategory` list, not a copy of it, so a category the
+            // model adds appears in tiles without this file being edited — and
+            // read with `get` over the generated length, so a model that
+            // declared no category at all leaves the attribute off the feature
+            // instead of dividing by an empty list.
+            if let Some(category) = POI_CATEGORY_VALUES
+                .get(index % POI_CATEGORY_VALUES.len().max(1))
+            {
+                point_attributes.push(("category", TagValue::Str((*category).to_string())));
+            }
             builder.add_feature(
                 feature_id(coord, index, slot + SLOTS_PER_CLASS - 1),
                 GeomType::Point,
@@ -1826,10 +1840,10 @@ pub struct SpriteFile {
 /// Matched against the exact set the modeled
 /// `GetSpritesRequest$FileName` pattern (`^sprites(@2x)?\.(png|json)$`) admits,
 /// rather than by looking at the extension alone, so a name the model refuses
-/// is refused here too. The name does NOT decide the media type: both files are
-/// served as objects of the asset bucket, under the stored media type that
-/// bucket reports for every object of it
-/// ([`crate::state::AssetDeliveryRecord::content_type`]).
+/// is refused here too. The kind it resolves to decides the media type as well
+/// as the body: the two paired files are two different documents, and each is
+/// announced as the document it is
+/// ([`crate::state::AssetDeliveryRecord::sprite_content_type`]).
 pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
     let (kind, pixel_ratio) = match file_name {
         "sprites.png" => (SpriteFileKind::Sheet, 1),
@@ -1847,10 +1861,10 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 
 /// The `.pbf` bytes of one glyph range of one font stack.
 ///
-/// A range is handed back as an object of the asset bucket, so the media type it
-/// is delivered with is that bucket's stored one
-/// ([`crate::state::AssetDeliveryRecord::content_type`]) and not the protobuf's:
-/// the format is carried by these bytes.
+/// A range is handed back as an object of the asset bucket, and the media type
+/// it is delivered with is the one the catalog states for this document
+/// ([`crate::state::AssetDeliveryRecord::glyph_content_type`]): the protobuf
+/// these bytes encode.
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }
@@ -2301,14 +2315,21 @@ pub fn parse_positions(
         }
         numbers.push(value);
     }
-    if numbers.len() % 2 != 0 {
-        return Err(FieldFault::new(
-            field,
-            "FieldValidationFailed",
-            format!("{field} must hold complete longitude,latitude pairs"),
-        ));
+    // The values come in pairs, read two at a time off the parsed list: a value
+    // that ends mid-pair is refused where its second number is missing, so
+    // nothing here reads a position that is not there.
+    let mut positions: Vec<Position> = Vec::with_capacity(numbers.len() / 2);
+    let mut values = numbers.iter();
+    while let Some(lon) = values.next() {
+        let Some(lat) = values.next() else {
+            return Err(FieldFault::new(
+                field,
+                "FieldValidationFailed",
+                format!("{field} must hold complete longitude,latitude pairs"),
+            ));
+        };
+        positions.push((*lon, *lat));
     }
-    let positions: Vec<Position> = numbers.chunks(2).map(|pair| (pair[0], pair[1])).collect();
     if positions.len() < minimum_pairs {
         return Err(FieldFault::new(
             field,

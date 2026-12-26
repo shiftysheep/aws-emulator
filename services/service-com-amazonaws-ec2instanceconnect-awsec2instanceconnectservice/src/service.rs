@@ -68,14 +68,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     modelled_refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            modelled_refusals: modelled_refusal::modelled_refusal_table::<Eng>(),
+            modelled_refusals: modelled_refusal::modelled_refusal_table::<
+                ::engine::InMemoryEngine,
+            >(),
         }
     }
 }

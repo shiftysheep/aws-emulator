@@ -21,6 +21,10 @@
 //! suite pins the same envelope for the other bounds of the same two documents,
 //! so the rule is shown to hold for every one of them rather than for the
 //! matchers alone.
+//!
+//! What a refused request leaves in the store, read back through the operations a
+//! client reads a rule with, is `sampling_rule_refused_write_keeps_state.rs`,
+//! which reuses the catalog below.
 
 use serde_json::{json, Value};
 
@@ -34,24 +38,24 @@ use super::xray_wire::{recorded_sampling_rule, Xray};
 /// (`smithy_query(query="shape",shape="SamplingRule,SamplingRuleUpdate")`) —
 /// `ResourceARN` 0..500, `ServiceName` 0..64, `ServiceType` 0..64, `Host` 0..64,
 /// `HTTPMethod` 0..10, `URLPath` 0..128.
-struct Matcher {
-    member: &'static str,
-    max: usize,
+pub(crate) struct Matcher {
+    pub(crate) member: &'static str,
+    pub(crate) max: usize,
     /// How a violation path spells the member (the walk lowercases a member's
     /// first character).
-    reported_as: &'static str,
+    pub(crate) reported_as: &'static str,
     /// What a value of this matcher opens with, so the value is one the member's
     /// own CLASS admits: a `ResourceARN` has to be ARN syntax, a `URLPath` a
     /// path. Everything after it is padding.
-    opens_with: &'static str,
+    pub(crate) opens_with: &'static str,
     /// Whether a value PAST this matcher's declared maximum is served rather than
     /// refused: the recorded wire applies every matcher's maximum but the service
     /// name's (see the module docs).
-    served_past_its_maximum: bool,
+    pub(crate) served_past_its_maximum: bool,
 }
 
 /// The six matchers, as the model declares them.
-const MATCHERS: &[Matcher] = &[
+pub(crate) const MATCHERS: &[Matcher] = &[
     Matcher {
         member: "ResourceARN",
         max: 500,
@@ -98,7 +102,7 @@ const MATCHERS: &[Matcher] = &[
 
 /// A value for `matcher` exactly `length` characters long: what the member opens
 /// with, padded out with a character every one of them admits.
-fn value_of(matcher: &Matcher, length: usize) -> String {
+pub(crate) fn value_of(matcher: &Matcher, length: usize) -> String {
     let mut value = matcher.opens_with.to_string();
     value.truncate(length);
     while value.chars().count() < length {
@@ -109,7 +113,7 @@ fn value_of(matcher: &Matcher, length: usize) -> String {
 
 /// A `CreateSamplingRule` body for `name` with every matcher wildcarded, except
 /// the one `member` names, which carries `value`.
-fn create_body(name: &str, member: &str, value: &str) -> Value {
+pub(crate) fn create_body(name: &str, member: &str, value: &str) -> Value {
     let mut rule = json!({
         "RuleName": name,
         "ResourceARN": "*",
@@ -131,7 +135,7 @@ fn create_body(name: &str, member: &str, value: &str) -> Value {
 /// The one-clause message the validation envelope carries for a value past a
 /// `@length` maximum: the framework's own sentence, over the member path the walk
 /// reports and the maximum the model declares.
-fn over_the_maximum(submitted: &str, path: &str, max: usize) -> String {
+pub(crate) fn over_the_maximum(submitted: &str, path: &str, max: usize) -> String {
     format!(
         "1 validation error detected: Value '{submitted}' at '{path}' failed to satisfy \
          constraint: Member must have length less than or equal to {max}"

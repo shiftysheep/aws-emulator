@@ -80,11 +80,13 @@ const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 
-/// What this emulator answers a request it SERVES for an environment that runs no
-/// application: the status a proxy answers for a request it has no upstream for
-/// (`src/service/environment_plane.rs`) — an answer FOR an environment of this
-/// store, as against the 404 a host no environment of it answers at is given.
-const NO_APPLICATION_STATUS: u16 = 502;
+/// What this emulator answers a request it SERVES for an environment whose launch
+/// named no application version: such an environment runs the SAMPLE APPLICATION
+/// (`CreateEnvironmentMessage$VersionLabel`: "Default: If not specified, Elastic
+/// Beanstalk attempts to deploy the sample application") — an answer FOR an
+/// environment of this store, as against the 404 a host no environment of it
+/// answers at is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// One drawn launch, and the environment it stands up.
 struct Launch {
@@ -379,12 +381,12 @@ async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
             // And it is REACHED as published: a real connection, to the socket the
             // value names where it carries one and to the one this emulator serves
             // the plane on for a host a client resolved here, is answered by this
-            // emulator — which for an environment that deploys no application is
-            // the plane's own answer for a request it has no upstream for. The dial
+            // emulator — which for an environment whose launch named no application
+            // version is the sample application's own answer. The dial
             // is the one `dialled_published_address.rs` owns.
             let (status, body) = emulator.dialled_published(case, member, value, "/").await;
             assert_eq!(
-                status, NO_APPLICATION_STATUS,
+                status, SAMPLE_APPLICATION_STATUS,
                 "case {case}: a request stating the published {member} {value:?} must be answered \
                  for the environment that published it, got {status} and body {body}"
             );

@@ -335,6 +335,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             )
             .into());
         }
+        // The `Logins` of this operation are PUBLIC providers' — "when using
+        // graph.facebook.com and www.amazon.com, supply the access_token returned from the
+        // provider's authflow[;] for accounts.google.com, an Amazon Cognito user pool provider,
+        // or any other OpenID Connect provider, always include the id_token"
+        // (`smithy_query(query="doc",shape="GetOpenIdTokenInput",member="Logins")`) — while the
+        // pool's own `DeveloperProviderName` is the "domain" its back end's users are presented
+        // under, through the DEVELOPER surface alone. An entry keyed by that name therefore
+        // names no public provider at all, which is the bad input parameter it is
+        // ([`crate::state::IdentityPool::logins_key_the_developer_provider`], the one
+        // classification every operation whose `Logins` are a provider's makes) — decided
+        // before any token is read, anything is linked and any token is minted, so such a call
+        // leaves the pool's identities as they were.
+        if pool.logins_key_the_developer_provider(&logins) {
+            return Err(GetOpenIdTokenErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::NO_PUBLIC_PROVIDER_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &logins) {
             return Err(GetOpenIdTokenErrorModeled::NotAuthorizedException(
                 NotAuthorizedException {
@@ -510,12 +530,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             .collect();
         presented_logins.sort();
         let authenticated_by = crate::state::login_methods(&presented_logins);
+        // The PRINCIPAL TAGS this issue carries, which the token states as its own tags claim
+        // and the exchange that redeems it attaches as the session's tags. This call carries no
+        // `PrincipalTags` member of its own, so they are the ones the POOL maps for the
+        // providers the presented logins were made under, read out of those tokens' own claims —
+        // the same reading the enhanced flow's vend makes for the same logins
+        // (`crate::state::session_tags`), so one exchange and one token of one login carry one
+        // set of principal tags. A pool that maps none carries none rather than an empty map.
+        let mapped_tags = store.requested_session_tags(&identity_pool_id, &logins);
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
         // failure of this service, not a token.
         let Some(token) = crate::state::open_id_token(
             &identity_pool_id,
             &identity_id,
             &authenticated_by,
+            &mapped_tags,
             issuer,
             now,
             expiration,
@@ -531,14 +560,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // What the clock has already expired is forgotten here, and the store is kept
         // inside this emulator's own ceiling on outstanding tokens; then this issuance is
         // recorded, which is what lets the service say later which identity the token it
-        // handed out names. This call carries no `PrincipalTags` member of its own, so the
-        // tags the issuance records are the ones the POOL maps for the providers the
-        // presented logins were made under, read out of those tokens' own claims — the same
-        // reading the enhanced flow's vend makes for the same logins
-        // (`crate::state::session_tags`), so one exchange and one token of one login carry
-        // one set of principal tags. A pool that maps none records none rather than an empty
-        // map.
-        let mapped_tags = store.requested_session_tags(&identity_pool_id, &logins);
+        // handed out names — and which tags it was minted with, the very pairs its own claim
+        // set states.
         let issued = crate::state::IssuedOpenIdToken {
             identity_id: identity_id.clone(),
             identity_pool_id,

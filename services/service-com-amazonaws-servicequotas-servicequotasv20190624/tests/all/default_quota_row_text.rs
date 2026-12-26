@@ -36,16 +36,16 @@ use crate::quota_workflow::{
 ///
 /// The rows differ along what the rule generalises over — catalog size and the KIND of
 /// quota a service publishes: a service of counted resource quotas (`kafka`), one of
-/// metered request rates (`kms`), a large catalog (`apigateway`), one whose quotas are
-/// all account-wide (`iam`), a small one (`signin`) and one whose every row is published
-/// under an AWS-minted code (`access-analyzer`).
+/// metered request rates (`kms`), a large catalog (`apigateway`), one whose rows carry a
+/// per-resource plane (`wafv2`), a small one (`signin`) and one whose every row is
+/// published under an AWS-minted code (`access-analyzer`).
 const LABELLED_SERVICES: &[&str] = &[
     "access-analyzer",
     "apigateway",
-    "iam",
     "kafka",
     "kms",
     "signin",
+    "wafv2",
 ];
 
 /// One published default-quota row: `(ServiceCode, QuotaCode, QuotaName, Value,

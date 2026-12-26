@@ -110,6 +110,35 @@ pub const MAX_REMEMBERED_APPLICATION_CLIENT_TOKENS: usize = MAX_STORED_APPLICATI
 pub const MAX_REMEMBERED_ASSOCIATION_CLIENT_TOKENS: usize =
     MAX_STORED_DATA_INTEGRATION_ASSOCIATIONS;
 
+/// Remember, in `index` and under the ceiling `ceiling`, that the create carrying
+/// `token` minted the resource `minted`.
+///
+/// The ONE implementation of the bound every `ClientToken` index of this service is
+/// written through, so the indexes cannot drift apart: each key is caller-supplied, so
+/// no index may grow one request at a time. It refuses nothing — at the ceiling the
+/// entries whose minted resource is no longer stored are dropped first (they can only
+/// resolve to nothing), and if that frees no room the token is simply not remembered
+/// rather than the create refused, since a forgotten token makes a replay create a fresh
+/// resource, which the store's own ceiling already bounds.
+///
+/// `is_stored` answers whether a remembered resource is still held by the store this
+/// index points into. It is a function rather than the store itself so that this one
+/// body serves stores holding records of different types.
+fn remember_minted_resource(
+    index: &mut BTreeMap<String, String>,
+    ceiling: usize,
+    is_stored: &dyn Fn(&str) -> bool,
+    token: String,
+    minted: String,
+) {
+    if index.len() >= ceiling {
+        index.retain(|_, remembered| is_stored(remembered));
+    }
+    if index.len() < ceiling {
+        index.insert(token, minted);
+    }
+}
+
 /// The resource type name AppIntegrations calls an event integration in the text of a
 /// `ResourceNotFoundException` — the Smithy shape name of the resource
 /// (`smithy_query(query="operation", operation="GetEventIntegration")`: the resource is
@@ -262,6 +291,11 @@ pub fn client_token_minted_other_resource(
 /// of them model. A name already in use is a property of the request that no retry
 /// changes, unlike the resource-state conflict the update's `ConflictException`
 /// reports ("verify the application's current state and retry the request").
+///
+/// The PREDICATE that decides the breach is shared with the sentence:
+/// [`ComAmazonawsAppintegrationsAmazonappintegrationserviceState::application_pair_taken`]
+/// is the one place that says which pairs collide, so the create and the rename cannot
+/// come to disagree about which pairs may coexist.
 pub const APPLICATION_NAME_ALREADY_IN_USE: &str =
     "Application name is invalid. Name already in use.";
 
@@ -273,6 +307,11 @@ pub const APPLICATION_NAME_ALREADY_IN_USE: &str =
 /// carries it; the error each operation reports it as is the one its own model declares
 /// (`CreateDataIntegration` declares the duplicate-resource error, `UpdateDataIntegration`
 /// does not and reports the invalid-request one).
+///
+/// The PREDICATE that decides the breach is shared with the sentence:
+/// [`ComAmazonawsAppintegrationsAmazonappintegrationserviceState::data_integration_name_taken`]
+/// is the one place that says which names collide, so the create and the rename cannot
+/// come to disagree about which names may coexist.
 pub fn data_integration_name_already_exists(name: &str) -> String {
     format!("A data integration named {name} already exists.")
 }
@@ -1219,6 +1258,31 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
             .map(|record| record.id.clone())
     }
 
+    /// Whether another application already holds the (`namespace`, `name`) pair — the
+    /// pair an application's identity is — and so whether taking it would breach that
+    /// uniqueness invariant.
+    ///
+    /// The ONE place this service decides what makes two application identities collide,
+    /// shared by both operations that can breach it, so neither can come to admit a pair
+    /// the other refuses: `CreateApplication` asks with `except_id` `None`, since a create
+    /// competes with every stored application, and `UpdateApplication` asks with the id of
+    /// the application being renamed, which holds its own pair and so must not count as a
+    /// collision with itself. The sentence both answer the breach with is
+    /// [`APPLICATION_NAME_ALREADY_IN_USE`]; the modelled error each reports it as stays
+    /// with the call site, since the two operations model different error sets.
+    pub fn application_pair_taken(
+        &self,
+        namespace: &str,
+        name: &str,
+        except_id: Option<&str>,
+    ) -> bool {
+        self.applications.values().any(|record| {
+            record.namespace == namespace
+                && record.name == name
+                && Some(record.id.as_str()) != except_id
+        })
+    }
+
     /// Whether the store can hold another application, which is what
     /// `CreateApplication` checks BEFORE it mints one: past
     /// [`MAX_STORED_APPLICATIONS`] it refuses with the quota error that operation
@@ -1232,19 +1296,21 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     ///
     /// Bounded exactly as [`Self::remember_client_token`] is, and for the same reason:
     /// the key is caller-supplied, so the index it is written into cannot be allowed to
-    /// grow one request at a time.
+    /// grow one request at a time. Both go through [`remember_minted_resource`], which
+    /// is that one bound.
     pub fn remember_application_client_token(&mut self, token: String, id: String) {
-        if self.application_idempotency.len() >= MAX_REMEMBERED_APPLICATION_CLIENT_TOKENS {
-            let Self {
-                applications,
-                application_idempotency,
-                ..
-            } = self;
-            application_idempotency.retain(|_, minted| applications.contains_key(minted));
-        }
-        if self.application_idempotency.len() < MAX_REMEMBERED_APPLICATION_CLIENT_TOKENS {
-            self.application_idempotency.insert(token, id);
-        }
+        let Self {
+            applications,
+            application_idempotency,
+            ..
+        } = self;
+        remember_minted_resource(
+            application_idempotency,
+            MAX_REMEMBERED_APPLICATION_CLIENT_TOKENS,
+            &|minted| applications.contains_key(minted),
+            token,
+            id,
+        );
     }
 
     /// The id of the data integration `identifier` names, or `None` when this account
@@ -1267,6 +1333,24 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
             .values()
             .find(|record| record.arn == identifier)
             .map(|record| record.id.clone())
+    }
+
+    /// Whether another data integration already holds `name` — the name a DataIntegration
+    /// is identified by within the account — and so whether taking it would breach that
+    /// uniqueness invariant.
+    ///
+    /// The ONE place this service decides what makes two data-integration names collide,
+    /// shared by both operations that can breach it, exactly as
+    /// [`Self::application_pair_taken`] is: `CreateDataIntegration` asks with `except_id`
+    /// `None`, and `UpdateDataIntegration` asks with the id of the integration being
+    /// renamed, which already holds its own name. The sentence both answer the breach with
+    /// is [`data_integration_name_already_exists`]; the modelled error each reports it as
+    /// stays with the call site, since the create models the duplicate-resource error and
+    /// the update does not.
+    pub fn data_integration_name_taken(&self, name: &str, except_id: Option<&str>) -> bool {
+        self.data_integrations
+            .values()
+            .any(|record| record.name == name && Some(record.id.as_str()) != except_id)
     }
 
     /// Whether the store can hold another event integration, which is what
@@ -1348,6 +1432,14 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
         before - self.application_associations.len()
     }
 
+    /// Whether the event integration `name` is associated with any client, which is what
+    /// `DeleteEventIntegration` refuses a delete on, for the same reason as
+    /// [`Self::has_data_integration_associations`]: a resource something still depends on
+    /// is not deletable.
+    pub fn has_event_integration_associations(&self, name: &str) -> bool {
+        self.event_integration_associations_of(name).next().is_some()
+    }
+
     /// Whether the data integration `integration_id` has ever been associated, which is
     /// what `CreateDataIntegrationAssociation` refuses a second association on and
     /// `DeleteDataIntegration` refuses a delete on.
@@ -1376,48 +1468,44 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     ///
     /// Bounded exactly as [`Self::remember_client_token`] is, and for the same reason:
     /// the key is caller-supplied, so the index it is written into cannot be allowed to
-    /// grow one request at a time.
+    /// grow one request at a time. Both go through [`remember_minted_resource`], which
+    /// is that one bound.
     pub fn remember_association_client_token(&mut self, token: String, id: String) {
-        if self.data_integration_association_idempotency.len()
-            >= MAX_REMEMBERED_ASSOCIATION_CLIENT_TOKENS
-        {
-            let Self {
-                data_integration_associations,
-                data_integration_association_idempotency,
-                ..
-            } = self;
-            data_integration_association_idempotency
-                .retain(|_, minted| data_integration_associations.contains_key(minted));
-        }
-        if self.data_integration_association_idempotency.len()
-            < MAX_REMEMBERED_ASSOCIATION_CLIENT_TOKENS
-        {
-            self.data_integration_association_idempotency
-                .insert(token, id);
-        }
+        let Self {
+            data_integration_associations,
+            data_integration_association_idempotency,
+            ..
+        } = self;
+        remember_minted_resource(
+            data_integration_association_idempotency,
+            MAX_REMEMBERED_ASSOCIATION_CLIENT_TOKENS,
+            &|minted| data_integration_associations.contains_key(minted),
+            token,
+            id,
+        );
     }
 
     /// Remember that the create carrying `token` minted the data integration `id`, so a
     /// retry under that token answers with the resource it already made.
     ///
-    /// Bounded, and it refuses nothing: entries whose integration is no longer stored
-    /// are dropped first (they can only resolve to nothing), and past
-    /// [`MAX_REMEMBERED_CLIENT_TOKENS`] the token is simply not remembered — a
-    /// forgotten token makes a replay create a fresh resource, which
+    /// Bounded by [`remember_minted_resource`], and it refuses nothing: entries whose
+    /// integration is no longer stored are dropped first (they can only resolve to
+    /// nothing), and past [`MAX_REMEMBERED_CLIENT_TOKENS`] the token is simply not
+    /// remembered — a forgotten token makes a replay create a fresh resource, which
     /// [`Self::has_room_for_another_data_integration`] already bounds.
     pub fn remember_client_token(&mut self, token: String, id: String) {
-        if self.data_integration_idempotency.len() >= MAX_REMEMBERED_CLIENT_TOKENS {
-            let Self {
-                data_integrations,
-                data_integration_idempotency,
-                ..
-            } = self;
-            data_integration_idempotency
-                .retain(|_, minted| data_integrations.contains_key(minted));
-        }
-        if self.data_integration_idempotency.len() < MAX_REMEMBERED_CLIENT_TOKENS {
-            self.data_integration_idempotency.insert(token, id);
-        }
+        let Self {
+            data_integrations,
+            data_integration_idempotency,
+            ..
+        } = self;
+        remember_minted_resource(
+            data_integration_idempotency,
+            MAX_REMEMBERED_CLIENT_TOKENS,
+            &|minted| data_integrations.contains_key(minted),
+            token,
+            id,
+        );
     }
 
     /// Remember that the create carrying `token` minted the event integration `name`,
@@ -1428,19 +1516,21 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// boundary already enforces), so the index it is written into cannot be allowed to
     /// grow one request at a time. Entries whose integration is no longer stored are
     /// dropped first, and past [`MAX_REMEMBERED_EVENT_CLIENT_TOKENS`] the token is
-    /// simply not remembered rather than the create refused.
+    /// simply not remembered rather than the create refused — all of it the one bound
+    /// [`remember_minted_resource`] holds.
     pub fn remember_event_client_token(&mut self, token: String, name: String) {
-        if self.idempotency.len() >= MAX_REMEMBERED_EVENT_CLIENT_TOKENS {
-            let Self {
-                event_integrations,
-                idempotency,
-                ..
-            } = self;
-            idempotency.retain(|_, minted| event_integrations.contains_key(minted));
-        }
-        if self.idempotency.len() < MAX_REMEMBERED_EVENT_CLIENT_TOKENS {
-            self.idempotency.insert(token, name);
-        }
+        let Self {
+            event_integrations,
+            idempotency,
+            ..
+        } = self;
+        remember_minted_resource(
+            idempotency,
+            MAX_REMEMBERED_EVENT_CLIENT_TOKENS,
+            &|minted| event_integrations.contains_key(minted),
+            token,
+            name,
+        );
     }
 
     /// Which stored record an arbitrary `resourceArn` addresses: the taggable store that
@@ -1767,6 +1857,82 @@ mod tests {
     //! ceiling, however many distinct `ClientToken`s a caller cycles through.
 
     use super::*;
+
+    /// RULE: EVERY `ClientToken` index of this service is written through the one bound
+    /// [`remember_minted_resource`] holds — at the ceiling the entries whose minted
+    /// resource is no longer stored are dropped, and the token is then remembered in the
+    /// room that freed. The rows are the four indexes, each with its own ceiling and its
+    /// own store: the eviction branch of the shared body, which a wire test cannot reach
+    /// because filling an index to its ceiling takes as many creates as the store itself
+    /// holds.
+    #[test]
+    fn every_index_evicts_the_entries_whose_resource_is_gone_at_its_ceiling() {
+        type State = ComAmazonawsAppintegrationsAmazonappintegrationserviceState;
+        /// One index's write, as the create that owns it calls it.
+        type Remember = fn(&mut State, String, String);
+        /// The same index, read back.
+        type Index = fn(&State) -> &BTreeMap<String, String>;
+
+        let rows: [(&str, usize, Remember, Index); 4] = [
+            (
+                "the application index",
+                MAX_REMEMBERED_APPLICATION_CLIENT_TOKENS,
+                State::remember_application_client_token,
+                |state| &state.application_idempotency,
+            ),
+            (
+                "the event integration index",
+                MAX_REMEMBERED_EVENT_CLIENT_TOKENS,
+                State::remember_event_client_token,
+                |state| &state.idempotency,
+            ),
+            (
+                "the data integration index",
+                MAX_REMEMBERED_CLIENT_TOKENS,
+                State::remember_client_token,
+                |state| &state.data_integration_idempotency,
+            ),
+            (
+                "the association index",
+                MAX_REMEMBERED_ASSOCIATION_CLIENT_TOKENS,
+                State::remember_association_client_token,
+                |state| &state.data_integration_association_idempotency,
+            ),
+        ];
+
+        for (case, ceiling, remember, index) in rows {
+            let mut state = State::default();
+            // A create/delete loop: nothing the tokens minted is in the store by the
+            // time the next token arrives, which is the shape that would grow an
+            // unbounded index. One more than the ceiling, so the eviction runs.
+            for entry in 0..=ceiling {
+                remember(&mut state, format!("token-{entry}"), format!("minted-{entry}"));
+                assert!(
+                    index(&state).len() <= ceiling,
+                    "case {case} at entry {entry}: expected at most {ceiling} remembered \
+                     tokens, got {}",
+                    index(&state).len()
+                );
+            }
+            assert_eq!(
+                index(&state).len(),
+                1,
+                "case {case}: expected the eviction at the ceiling to have dropped every \
+                 entry whose resource is gone, leaving the newest token alone, got {} \
+                 entries",
+                index(&state).len()
+            );
+            let newest = format!("token-{ceiling}");
+            let minted = format!("minted-{ceiling}");
+            assert_eq!(
+                index(&state).get(&newest).map(String::as_str),
+                Some(minted.as_str()),
+                "case {case}: expected the token the eviction made room for to be \
+                 remembered as {minted}, got {:?}",
+                index(&state).get(&newest)
+            );
+        }
+    }
 
     /// RULE: remembering a token is bounded. Every entry a caller can add is for a
     /// resource it created; once the index is full of entries whose resource is gone,

@@ -375,6 +375,10 @@ impl Requested {
     /// * a traffic shift and a cutover cannot be asked for together
     ///   (`crate::state::TRAFFIC_SPLIT_AND_CUTOVER_TOGETHER`): the cutover carries the
     ///   whole of the read traffic itself, so the two moves contradict each other;
+    /// * the retention ACTION ends a period that does not begin until cutover completes, so
+    ///   a request asking for a cutover cannot carry it: that request is refused by naming
+    ///   the premature union member
+    ///   (`crate::state::retention_action_with_cutover`), ahead of the generic rule below;
     /// * a retention ACTION ends the period and with it the upgrade, so no other setting
     ///   may be asked for beside it (`crate::state::ONE_CLONE_SETTING_ONLY`).
     ///
@@ -421,9 +425,19 @@ impl Requested {
         if traffic_split.is_some() && cutover.is_some() {
             return Err(crate::state::TRAFFIC_SPLIT_AND_CUTOVER_TOGETHER.to_string());
         }
+        // The retention ACTION is a move on a cutover that has ALREADY completed: it "ends
+        // the retention period now", and that period does not start until cutover completes.
+        // A request asking for the cutover itself therefore cannot carry it, and what the
+        // service reports is the union member that is premature rather than the request's
+        // shape — so this rule is stated ahead of the generic one below.
+        if retention_action.is_some() && cutover.is_some() {
+            return Err(crate::state::retention_action_with_cutover(
+                crate::state::RETENTION_ACTION,
+            ));
+        }
         // A retention ACTION "ends the retention period now" and with it the upgrade, so
         // there is nothing left for another setting of the same request to move.
-        if retention_action.is_some() && (traffic_split.is_some() || cutover.is_some()) {
+        if retention_action.is_some() && traffic_split.is_some() {
             return Err(crate::state::ONE_CLONE_SETTING_ONLY.to_string());
         }
         Ok(Self {

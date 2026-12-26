@@ -157,6 +157,17 @@ async fn resume_pass(
             let Some(stack) = store.resolve_mut(region, &resumption.stack_id) else {
                 continue;
             };
+            // A resource this pass created whose owning service does not report it ready
+            // yet — a custom resource withheld behind another one — holds the operation
+            // open in turn. Recorded BEFORE the events below, exactly as the deployment's
+            // own first walk records them ahead of its own
+            // ([`crate::ops::create_stack`]): a wait the stack is holding is what WITHHOLDS
+            // the transition that would report the resource created, so a walk planned
+            // before the wait was written down would report the resource as having come up
+            // at the instant the walk reached it — whatever the service, or the provider,
+            // then answered — and nothing would be left to rewrite into the failure where
+            // that answer says the work was not carried out.
+            stack.record_stabilisations(&materialised.stabilising, now);
             stack.schedule_resource_events(&materialised.transitions);
             // What this pass applied is also what the ROLLBACK of this operation has to put
             // back: a resource the operation's own walk WITHHELD is deployed here, and a plan
@@ -171,10 +182,6 @@ async fn resume_pass(
             // beside the ones the operation's first walk superseded
             // ([`super::Materialised::superseded`]).
             stack.hold_superseded_resources(materialised.superseded);
-            // A resource this pass created whose owning service does not report it ready
-            // yet — a custom resource withheld behind another one — holds the operation
-            // open in turn.
-            stack.record_stabilisations(&materialised.stabilising, now);
             let mut taken: Option<Vec<StoredResource>> = None;
             for barrier in &resumption.resumed {
                 match failure_of(&materialised.transitions, &barrier.logical_id) {

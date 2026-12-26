@@ -517,13 +517,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !tags.is_empty() {
             tag_directory.tag(&arn, tags);
         }
-        // The channel ARN carries the `ChannelId` the caller may choose, so this create can
-        // mint an ARN an earlier `DeleteChannel` WITHDREW in the shared directory. The
-        // channel that ARN names exists again, so the withdrawal is released here — without
-        // that, a tagging call naming a live channel would keep earning the refusal its
-        // deleted namesake earned, from this service and from every sibling that serves the
-        // family's shared tagging routes.
-        tag_directory.readmit(&arn);
+        // The channel is PUBLISHED as a live resource of its kind in the same directory: the
+        // member serving the next tagging call named by this ARN may be a sibling that cannot
+        // read this store, and the kind this service states as it is mounted
+        // ([`crate::state::publish_owned_resource_kinds`]) has that sibling refuse every ARN of
+        // the kind — so the ARNs this service HOLDS are what the publication takes back out of
+        // that refusal. The publication also RELEASES the withdrawal an earlier
+        // `DeleteChannel` recorded: the channel ARN carries the `ChannelId` the caller may
+        // choose, so this create can mint an ARN that delete withdrew, and the channel it names
+        // exists again — without that, a tagging call naming a live channel would keep earning
+        // the refusal its deleted namesake earned, from this service and from every sibling
+        // that serves the family's shared tagging routes.
+        crate::state::publish_live_resource(&mut tag_directory, &arn);
 
         Ok(CreateChannelOutput {
             channel_arn: Some(arn),

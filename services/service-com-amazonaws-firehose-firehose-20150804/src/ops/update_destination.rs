@@ -237,34 +237,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly one type.
         let update = sole_update(&input)?;
 
-        // Every `BucketARN` the update names is judged against the modelled pattern the
-        // request boundary could not apply, in the words that boundary would have used
-        // (`crate::service::check_bucket_arns`) — the same gate the create path applies,
-        // because it is the same modelled shape whichever operation takes it.
+        // Every `BucketARN` the update names, and every member the model constrains to a
+        // NON-BLANK value, are judged against the modelled patterns the request boundary
+        // could not apply, in the words that boundary would have used — the same gate the
+        // create path applies, because they are the same modelled shapes whichever operation
+        // takes them. One refusal states a clause per constraint the request broke, so both
+        // are stated in the ONE report that boundary would have worded
+        // (`crate::service::check_constraints`) rather than the bucket gate hiding a blank
+        // endpoint name behind it, and the clauses are collected in the order the
+        // destination update's own shape declares the members they sit at: it declares its
+        // endpoint and request configurations ahead of the Amazon S3 update that carries the
+        // bucket.
         let named_buckets = bucket_arns(&input);
-        crate::service::check_bucket_arns(
-            named_buckets
-                .iter()
-                .map(|(path, bucket_arn)| (path.clone(), *bucket_arn)),
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation)?;
-
-        // And every member the model constrains to a NON-BLANK value is judged against
-        // that pattern, for the same reason: the boundary's engine has no form for the
-        // look-ahead that states it, so a blank value would otherwise be stored as an HTTP
-        // endpoint's name (`crate::service::check_non_blank`).
-        crate::service::check_non_blank(crate::service::non_blank_http_endpoint_members(
-            HTTP_ENDPOINT_DESTINATION_MEMBER,
-            input
-                .http_endpoint_destination_update
-                .as_ref()
-                .and_then(|update| update.endpoint_configuration.as_ref()),
-            input
-                .http_endpoint_destination_update
-                .as_ref()
-                .and_then(|update| update.request_configuration.as_ref()),
-        ))
-        .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let violations: Vec<::smithy_server_runtime::Violation> =
+            crate::service::non_blank_violations(crate::service::non_blank_http_endpoint_members(
+                HTTP_ENDPOINT_DESTINATION_MEMBER,
+                input
+                    .http_endpoint_destination_update
+                    .as_ref()
+                    .and_then(|update| update.endpoint_configuration.as_ref()),
+                input
+                    .http_endpoint_destination_update
+                    .as_ref()
+                    .and_then(|update| update.request_configuration.as_ref()),
+            ))
+            .into_iter()
+            .chain(crate::service::bucket_arn_violations(
+                named_buckets
+                    .iter()
+                    .map(|(path, bucket_arn)| (path.clone(), *bucket_arn)),
+            ))
+            .collect();
+        crate::service::check_constraints(&violations)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // And the data processors it carries must each carry the parameters their type
         // cannot run without, and a value inside the bounds Firehose puts on it, exactly as on

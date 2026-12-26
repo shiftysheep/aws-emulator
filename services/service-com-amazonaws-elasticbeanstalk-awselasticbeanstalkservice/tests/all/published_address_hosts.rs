@@ -53,13 +53,13 @@ const BUNDLE_KEY: &str = "bundles/app.zip";
 const LAUNCH_DOCUMENT: &[u8] = b"<!doctype html><title>launched</title><p>the launch answers\n";
 
 /// The status line this emulator answers a client at an address it serves for an
-/// environment running no application: the status a proxy answers for a request
-/// it has no upstream for, which is where this emulator's environment plane
-/// renders that case (`src/service/environment_plane.rs`,
-/// `NO_APPLICATION_STATUS`). An answer from this emulator, which is what the rule
-/// is about, and not the one an address serving no environment of this service at
-/// all would get.
-const NO_APPLICATION_STATUS_LINE: &str = "HTTP/1.1 502";
+/// environment whose launch named no application version: such an environment runs
+/// the SAMPLE APPLICATION (`CreateEnvironmentMessage$VersionLabel`: "Default: If
+/// not specified, Elastic Beanstalk attempts to deploy the sample application"),
+/// so that application answers. An answer from this emulator, which is what the
+/// rule is about, and not the one an address serving no environment of this
+/// service at all would get.
+const SAMPLE_APPLICATION_STATUS_LINE: &str = "HTTP/1.1 200";
 
 /// One launch, and what a client dialling the address it publishes must then be
 /// served.
@@ -303,12 +303,12 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
                     "case {case:?}: a client resolving the published {member} must be served the \
                      deployed application, got {answered:?}"
                 ),
-                // Nothing is deployed behind this address, so what answers is
-                // this emulator's own answer for an address it SERVES whose
-                // environment runs no application — not the status an address
+                // No version of the client's own is deployed behind this address,
+                // so what answers is the sample application this emulator SERVES
+                // for such an environment — not the status an address
                 // serving no environment of this service would get.
                 None => assert!(
-                    answered.starts_with(NO_APPLICATION_STATUS_LINE),
+                    answered.starts_with(SAMPLE_APPLICATION_STATUS_LINE),
                     "case {case:?}: a client resolving the published {member} must be answered by \
                      this emulator for an address it serves, got {answered:?}"
                 ),

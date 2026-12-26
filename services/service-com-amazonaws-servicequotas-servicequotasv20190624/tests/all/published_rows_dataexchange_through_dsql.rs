@@ -295,6 +295,65 @@ const ROWS: &[Row] = &[
             None,
         )
     },
+    // The revision planes of the two remaining data-set kinds: the Amazon API Gateway API
+    // kind, whose own sentence the recorded listing states, and the Amazon Redshift datashare
+    // kind, whose own sentence it states none of, so that row carries the wording of the same
+    // revisions-per-data-set-kind class and only the bound is asserted on its sentence. Both
+    // are published at the limit stated under their own code.
+    row(
+        "dataexchange",
+        "L-237CFF3D",
+        "Revisions per Amazon API Gateway API data set",
+        20.0,
+        "None",
+        true,
+        Some(
+            "The maximum number of revisions that a single Amazon API Gateway API data set \
+             can contain.",
+        ),
+    ),
+    Row {
+        catalog_worded: true,
+        ..row(
+            "dataexchange",
+            "L-A8722A7A",
+            "Revisions per Amazon Redshift datashare data set",
+            20.0,
+            "None",
+            true,
+            None,
+        )
+    },
+    // The CONCURRENCY planes of the two remaining job kinds — the jobs that export REVISIONS
+    // to Amazon S3, a different plane from the jobs that export assets there, and the jobs
+    // that import assets from Amazon Redshift datashares — each published as fixed like the
+    // rest of that class and at the limit stated under its own code. Neither row's own
+    // sentence is among the data available here, so each carries the class's wording and only
+    // the bound is asserted on it.
+    Row {
+        catalog_worded: true,
+        ..row(
+            "dataexchange",
+            "L-09B749AD",
+            "Concurrent in progress jobs to export revisions to Amazon S3",
+            5.0,
+            "None",
+            false,
+            None,
+        )
+    },
+    Row {
+        catalog_worded: true,
+        ..row(
+            "dataexchange",
+            "L-9D7AE86C",
+            "Concurrent in progress jobs to import assets from Amazon Redshift datashares",
+            10.0,
+            "None",
+            false,
+            None,
+        )
+    },
     // Two more planes of the job-CONCURRENCY class, published as fixed like the rest of it:
     // the jobs that export assets to Amazon S3, whose sentence spells the counted job status
     // out in full, and the jobs that delete data grants, whose sentence abbreviates it — each
@@ -514,21 +573,18 @@ const ROWS: &[Row] = &[
         true,
         Some("The maximum number of objects that you can define per pipeline."),
     ),
-    // The whole-object row of the UTF-8 byte-size class carries the sentence of that class
-    // — the form its two field rows are published in — because the sentence published under
-    // its own code is not among the data available here, so only the bound is asserted on it.
-    Row {
-        catalog_worded: true,
-        ..row(
-            "datapipeline",
-            "L-A7452F9F",
-            "Number of UTF8 bytes per object",
-            15_360.0,
-            "None",
-            false,
-            None,
-        )
-    },
+    // The whole-object row of the UTF-8 byte-size class carries the sentence the recorded
+    // listing states under its own code, which qualifies the part it measures: the bytes
+    // counted for an object are the ones its FIELD NAMES take up as well.
+    row(
+        "datapipeline",
+        "L-A7452F9F",
+        "Number of UTF8 bytes per object",
+        15_360.0,
+        "None",
+        false,
+        Some("The maximum number of UTF8 bytes per object (including field names)."),
+    ),
     row(
         "datapipeline",
         "L-69A30F0F",

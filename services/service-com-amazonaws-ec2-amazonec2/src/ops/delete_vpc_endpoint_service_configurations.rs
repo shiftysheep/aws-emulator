@@ -346,4 +346,8 @@ fn remove_endpoint_service(
     // A verification the clock still owed this service's private DNS name is owed no longer:
     // the name went with the service.
     store.forget_vpc_endpoint_service_private_dns_verification(service_id);
+    // And a permission to connect to this service is a permission to connect to nothing once
+    // the service is gone, so the grants go with it too — through the one removal path, which
+    // gives their bytes back on the terms they were taken on.
+    store.forget_vpc_endpoint_service_permissions(service_id);
 }

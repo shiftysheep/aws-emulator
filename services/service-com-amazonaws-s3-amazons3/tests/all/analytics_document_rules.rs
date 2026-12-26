@@ -905,8 +905,10 @@ async fn a_put_reports_the_first_check_its_request_fails() {
     );
 }
 
-/// Neither the read nor the delete judges the id it names: an id of ANY shape the bucket
-/// carries nothing under is the plain not-there refusal on both.
+/// A READ never judges the id it names, and a DELETE judges only the LENGTH of it: an id of any
+/// spelling inside the published bound that the bucket carries nothing under is the plain
+/// not-there refusal on both, where a delete naming an id longer than the bound is refused against
+/// the id itself — recorded behaviour, which a read does not share.
 ///
 /// The rows differ along what the PUT's id rule generalises over — each kind of character
 /// outside its class, and a length one past the published maximum and far past it — plus an
@@ -917,36 +919,43 @@ async fn a_read_and_a_delete_never_judge_the_id_they_name() {
     let name = "analytics-unjudged-ids";
     bucket(&router, name).await;
 
-    let rows: Vec<(&str, String)> = vec![
+    // (the case, the id, whether the DELETE answers the id itself rather than the configuration).
+    let rows: Vec<(&str, String, bool)> = vec![
         (
             "an id the rule admits, never recorded",
             "export7".to_string(),
+            false,
         ),
-        ("an id spelled with a tilde", MALFORMED_ID.to_string()),
-        ("an id spelled with a colon", "has:colon".to_string()),
+        ("an id spelled with a tilde", MALFORMED_ID.to_string(), false),
+        ("an id spelled with a colon", "has:colon".to_string(), false),
         (
             "an id spelled with a percent-encoded space",
             "has%20space".to_string(),
+            false,
         ),
         (
             "an id spelled with a percent-encoded slash",
             "has%2Fslash".to_string(),
+            false,
         ),
         (
             "an id spelled with a percent-encoded non-ASCII letter",
             "caf%C3%A9".to_string(),
+            false,
         ),
         (
             "an id one character past the published maximum",
             "x".repeat(MAX_CONFIGURATION_ID_CHARS + 1),
+            true,
         ),
         (
             "an id far past the published maximum",
             "x".repeat(MAX_CONFIGURATION_ID_CHARS * 4),
+            true,
         ),
     ];
 
-    for (case, id) in rows {
+    for (case, id, delete_names_the_id) in rows {
         let read = get_analytics(&router, name, &id).await;
         answered(
             case,
@@ -963,13 +972,22 @@ async fn a_read_and_a_delete_never_judge_the_id_they_name() {
             "",
         )
         .await;
-        answered(
-            case,
-            &deleted,
-            NO_SUCH_CONFIGURATION_STATUS,
-            NO_SUCH_CONFIGURATION_CODE,
-            NO_SUCH_CONFIGURATION_MESSAGE,
-        );
+        match delete_names_the_id {
+            true => answered(
+                case,
+                &deleted,
+                400,
+                "InvalidConfigurationId",
+                "The specified configuration id is invalid.",
+            ),
+            false => answered(
+                case,
+                &deleted,
+                NO_SUCH_CONFIGURATION_STATUS,
+                NO_SUCH_CONFIGURATION_CODE,
+                NO_SUCH_CONFIGURATION_MESSAGE,
+            ),
+        }
     }
 }
 

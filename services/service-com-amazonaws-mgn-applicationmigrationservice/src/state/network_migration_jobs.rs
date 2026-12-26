@@ -253,13 +253,14 @@ impl NetworkMigrationMappingJob {
         }
     }
 
-    /// Where this run has got to at `now`: the steps of the MAPPING stage's own pipeline
-    /// ([`MAPPING_JOB_STEPS`]), each with the status its share of the run's span gives it,
-    /// derived from this job's stored instants and segments by the one component every
-    /// stage's progress is built by ([`network_migration_job_progress`]).
+    /// Where this run has got to at `now`: the steps the MAPPING stage runs for a run
+    /// translating this run's segments ([`mapping_job_steps`]), each with the status its
+    /// share of the run's span gives it, derived from this job's stored instants and
+    /// segments by the one component every stage's progress is built by
+    /// ([`network_migration_job_progress`]).
     pub fn progress(&self, now: SystemTime) -> NetworkMigrationJobProgress {
         network_migration_job_progress(
-            &MAPPING_JOB_STEPS,
+            &mapping_job_steps(self.segments.len()),
             self.created_at,
             self.completes_at,
             self.segments.len(),

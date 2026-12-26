@@ -25,6 +25,12 @@
 //! sit in it, how many message attributes each admitted record carries (none, one, two —
 //! which is what the attribute digest is computed over), and therefore whether the queue
 //! published an attribute digest for it at all.
+//!
+//! A second rule has its own table: the records a client produces AFTER the pipe came up are
+//! decided exactly as a waiting batch was, and the admitted record's delivery is what ends the
+//! `WaitTimeSeconds` of a consumer whose `ReceiveMessage` was already open on the target when
+//! it was produced — which is how a client watches a pipe, and the one way of watching neither
+//! the table above nor `tests/all/pipe_filter_body_format.rs` drives.
 
 use std::time::Duration;
 
@@ -366,6 +372,308 @@ async fn run_row(row: &Row) {
                 )
             });
         assert_envelope(case, payload, record, published, &source_arn);
+    }
+}
+
+/// How long one `ReceiveMessage` of the waiting consumer below asks the target queue to hold
+/// its call open for: "the duration (in seconds) for which the call waits for a message to
+/// arrive in the queue before returning" (`ReceiveMessage$WaitTimeSeconds`), which is what a
+/// client watching a pipe's target uses instead of asking again in a tight loop.
+///
+/// Far above the span a pipe needs to poll a record and deliver it, so a poll that answers
+/// nothing is a pipe that delivered nothing rather than a host that was slow.
+const LONG_POLL_SECONDS: i64 = 20;
+
+/// The `VisibilityTimeout` the source queue of the waiting rows is created with: a record the
+/// pipe has taken is hidden from every other consumer for this long, so a record that
+/// reappears on that source is one the pipe did not finish with.
+const SOURCE_VISIBILITY: &str = "60";
+
+/// One row of the waiting-consumer table: the patterns the pipe filters by and the records
+/// sent once the consumer is already waiting on the target.
+struct Waiting {
+    /// The case, which also names the row's pipe and queues.
+    case: &'static str,
+    /// The patterns `FilterCriteria.Filters` carries, in order.
+    patterns: &'static [&'static str],
+    /// What the row sends to its source, in send order, once the consumer is waiting.
+    records: &'static [Record],
+}
+
+/// RULE: a pipe carrying `FilterCriteria` polls its source with no client action for as long
+/// as it rests RUNNING, so a record sent AFTER the pipe came up is admitted or dropped exactly
+/// as one waiting before it was — and the admitted record's delivery is what ENDS the
+/// `WaitTimeSeconds` of a consumer that was already long-polling the target when it was sent,
+/// while the dropped record reaches that consumer never and is consumed from the source all
+/// the same.
+///
+/// `one_polled_batch_delivers_the_admitted_records_as_their_own_envelopes` above decides ONE
+/// batch that was waiting on the source before the pipe started, collected by a consumer that
+/// asks again and again. What is new here is the way a client actually watches a pipe: the
+/// pipe is created with no `DesiredState` at all, left to reach RUNNING on its own, the
+/// consumer's call is open on the target BEFORE anything is sent, and the records are produced
+/// while it waits — so a delivery has to wake a waiting call rather than be found by the next
+/// one.
+///
+/// The rows differ along what the rule generalises over: whether the dropped record is sent
+/// before or after the admitted one, whether the row sends a dropped record at all, and how
+/// many patterns are ORed to admit it.
+#[tokio::test]
+async fn a_consumer_already_long_polling_the_target_is_handed_the_admitted_record() {
+    let rows = [
+        Waiting {
+            case: "waiting-dropped-then-admitted",
+            patterns: &[WANTED_PATTERN],
+            records: &[
+                Record {
+                    label: "the dropped record",
+                    body: r#"{"kind": "unwanted", "marker": "suppressed"}"#,
+                    attributes: &[Attribute {
+                        name: "probe",
+                        data_type: "String",
+                        value: "attr-bad",
+                    }],
+                    admitted: false,
+                },
+                Record {
+                    label: "the admitted record",
+                    body: r#"{"kind": "wanted", "marker": "control"}"#,
+                    attributes: &[Attribute {
+                        name: "probe",
+                        data_type: "String",
+                        value: "attr-good",
+                    }],
+                    admitted: true,
+                },
+            ],
+        },
+        Waiting {
+            case: "waiting-admitted-then-dropped",
+            patterns: &[WANTED_PATTERN],
+            records: &[
+                Record {
+                    label: "the admitted record",
+                    body: r#"{"kind": "wanted", "marker": "leading"}"#,
+                    attributes: &[],
+                    admitted: true,
+                },
+                Record {
+                    label: "the dropped record",
+                    body: r#"{"kind": "other", "marker": "trailing"}"#,
+                    attributes: &[Attribute {
+                        name: "probe",
+                        data_type: "String",
+                        value: "attr-bad",
+                    }],
+                    admitted: false,
+                },
+            ],
+        },
+        Waiting {
+            case: "waiting-admitted-by-the-second-pattern",
+            patterns: &[WANTED_PATTERN, r#"{"body": {"kind": ["also-wanted"]}}"#],
+            records: &[Record {
+                label: "the record the second pattern admits",
+                body: r#"{"kind": "also-wanted", "marker": "ored"}"#,
+                attributes: &[Attribute {
+                    name: "probe",
+                    data_type: "String",
+                    value: "attr-ored",
+                }],
+                admitted: true,
+            }],
+        },
+    ];
+
+    for row in &rows {
+        run_waiting_row(row).await;
+    }
+}
+
+/// Keep that table honest: every row of it is driven by this one body.
+async fn run_waiting_row(row: &Waiting) {
+    let case = row.case;
+    let router = emulator();
+    let (source_url, source_arn) = given_source_queue(&router, case, &format!("{case}-src")).await;
+    let (target_url, target_arn) = given_queue(&router, &format!("{case}-tgt")).await;
+    let role = given_role(&router, case, &source_arn, &target_arn).await;
+
+    // No `DesiredState` at all: a pipe a client creates without naming one comes up and polls,
+    // which is the configuration a client filtering at the pipe writes.
+    let filters: Vec<Value> = row
+        .patterns
+        .iter()
+        .map(|pattern| json!({ "Pattern": pattern }))
+        .collect();
+    let created = call(
+        &router,
+        "POST",
+        &format!("/v1/pipes/{case}"),
+        Some(json!({
+            "Source": source_arn,
+            "Target": target_arn,
+            "RoleArn": role,
+            "SourceParameters": {
+                "SqsQueueParameters": { "BatchSize": 10 },
+                "FilterCriteria": { "Filters": filters },
+            },
+        })),
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: CreatePipe answered {} {}",
+        created.status, created.body
+    );
+    let resting = wait_for_state(&router, case, "RUNNING", BUDGET).await;
+    assert_eq!(
+        resting, "RUNNING",
+        "case {case:?}: expected the pipe to reach RUNNING on its own, it reported {resting}"
+    );
+
+    let admitted: Vec<&Record> = row.records.iter().filter(|record| record.admitted).collect();
+    // The consumer's call is open on the target BEFORE the first send: the collector is polled
+    // first, so its `ReceiveMessage` is already waiting when the records are produced.
+    let (mut delivered, published) = ::tokio::join!(
+        long_polled_messages(&router, case, &target_url, admitted.len(), BUDGET),
+        async {
+            let mut published = Vec::with_capacity(row.records.len());
+            for record in row.records {
+                published.push(send(&router, &source_url, case, record).await);
+            }
+            published
+        }
+    );
+    // Nothing beyond the admitted records: the quiet window is what makes a dropped record's
+    // absence an answer rather than a race.
+    delivered.extend(messages_during(&router, &target_url, QUIET).await);
+    assert_eq!(
+        delivered.len(),
+        admitted.len(),
+        "case {case:?}: expected the {} admitted record(s) handed to the waiting consumer and \
+         nothing else, got {delivered:?}",
+        admitted.len()
+    );
+
+    // Each delivery is the envelope of the record it was made for, which is what says the
+    // waiting consumer was handed the RECORD and not something else.
+    for (record, published) in row.records.iter().zip(published.iter()) {
+        let payload = delivered
+            .iter()
+            .filter_map(|message| message["Body"].as_str())
+            .find(|body| {
+                serde_json::from_str::<Value>(body)
+                    .ok()
+                    .and_then(|envelope| {
+                        envelope
+                            .get("body")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .is_some_and(|body| body == record.body)
+            });
+        match (record.admitted, payload) {
+            (true, Some(payload)) => {
+                assert_envelope(case, payload, record, published, &source_arn);
+            }
+            (true, None) => panic!(
+                "case {case:?}: expected the waiting consumer to be handed {}, got {delivered:?}",
+                record.label
+            ),
+            (false, Some(payload)) => panic!(
+                "case {case:?}: expected {} never to reach the target, it carried {payload:?}",
+                record.label
+            ),
+            (false, None) => {}
+        }
+    }
+
+    // Admitted or dropped, every record the pipe polled is consumed from the source.
+    let held = wait_for_counted(&router, &source_url, &HELD_ATTRIBUTES, 0, BUDGET).await;
+    assert_eq!(
+        held, 0,
+        "case {case:?}: expected every record of the batch consumed from the source, \
+         got {held} still held"
+    );
+}
+
+/// A queue called `name` carrying [`SOURCE_VISIBILITY`], answered with its url and the ARN a
+/// pipe names it by — the source a client that must not see a record twice creates.
+async fn given_source_queue(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> (String, String) {
+    let (status, created) = sqs(
+        router,
+        "CreateQueue",
+        &json!({
+            "QueueName": name,
+            "Attributes": { "VisibilityTimeout": SOURCE_VISIBILITY },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateQueue answered {status} {created}"
+    );
+    let url = created["QueueUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no QueueUrl in {created}"))
+        .to_string();
+    let (status, attributes) = sqs(
+        router,
+        "GetQueueAttributes",
+        &json!({ "QueueUrl": url, "AttributeNames": ["QueueArn"] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetQueueAttributes answered {status} {attributes}"
+    );
+    let arn = attributes["Attributes"]["QueueArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no QueueArn in {attributes}"))
+        .to_string();
+    (url, arn)
+}
+
+/// Every message handed to a consumer that LONG-POLLS `url`, until there are at least `want`
+/// of them or `budget` has elapsed.
+///
+/// Each call holds itself open for [`LONG_POLL_SECONDS`] and answers as soon as the queue has
+/// something, so nothing here sleeps between calls: what ends a call is the delivery, or the
+/// wait the call itself asked for.
+async fn long_polled_messages(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    want: usize,
+    budget: Duration,
+) -> Vec<Value> {
+    let deadline = std::time::Instant::now() + budget;
+    let mut collected: Vec<Value> = Vec::new();
+    loop {
+        let (status, body) = sqs(
+            router,
+            "ReceiveMessage",
+            &json!({
+                "QueueUrl": url,
+                "MaxNumberOfMessages": 10,
+                "MessageAttributeNames": ["All"],
+                "WaitTimeSeconds": LONG_POLL_SECONDS,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the waiting ReceiveMessage answered {status} {body}"
+        );
+        collected.extend(body["Messages"].as_array().cloned().unwrap_or_default());
+        if collected.len() >= want || std::time::Instant::now() >= deadline {
+            return collected;
+        }
     }
 }
 

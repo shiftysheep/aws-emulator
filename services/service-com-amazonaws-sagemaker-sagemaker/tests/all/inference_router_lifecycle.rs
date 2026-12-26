@@ -831,3 +831,113 @@ async fn describing_a_router_the_account_does_not_hold_is_refused_as_not_found()
         );
     }
 }
+
+/// RULE: a create naming a router this account already holds in the Region signed for is
+/// refused with the modelled `ResourceAlreadyExists`, worded around the `InferenceRouterName`
+/// the REQUEST carried and never around an identifier the handler resolved from it; and the
+/// name that decides the collision is the one the request sent, which "is case sensitive"
+/// (`CreateInferenceRouter$InferenceRouterName`), so a name differing only in case names
+/// another router and is created.
+///
+/// The rows differ along the name's shape across the modelled `@length 1..63` /
+/// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$` (smithy_query query="operation"
+/// operation="CreateInferenceRouter"): the shortest name, a digit-leading one, a mixed-case
+/// one, one carrying the pattern's internal dashes, and the 63-character maximum.
+#[tokio::test]
+async fn the_name_collision_refusal_is_worded_around_the_requested_name() {
+    let emulator = Emulator::new();
+    let destination = serving_endpoint(&emulator, "collision", false).await;
+    let rows: Vec<(&str, String)> = vec![
+        ("the shortest name", "r".to_string()),
+        ("a digit-leading name", "9router".to_string()),
+        ("a mixed-case name", "Router-Probe-7".to_string()),
+        ("a dash-separated name", "a--b-c".to_string()),
+        ("the 63-character maximum", format!("r{}", "o".repeat(62))),
+    ];
+
+    for (case, name) in &rows {
+        let created = emulator
+            .ok(
+                "CreateInferenceRouter",
+                &json!({
+                    "InferenceRouterName": name,
+                    "RoutingTargets": [
+                        routing_target("first", std::slice::from_ref(&destination), false),
+                    ],
+                }),
+            )
+            .await;
+        let minted = str_field(&created, "InferenceRouterArn");
+        assert_eq!(
+            minted,
+            router_arn("us-east-1", name),
+            "case {case}: expected {}, got {minted}",
+            router_arn("us-east-1", name)
+        );
+
+        let (status, refused) = emulator
+            .call(
+                "CreateInferenceRouter",
+                &json!({
+                    "InferenceRouterName": name,
+                    "RoutingTargets": [
+                        routing_target("second", std::slice::from_ref(&destination), false),
+                    ],
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ResourceAlreadyExists"),
+            "case {case}: expected a 400 ResourceAlreadyExists, got {status} with {refused}"
+        );
+        let reported = message(&refused);
+        let expected = format!("An inference router named {name} already exists.");
+        assert_eq!(
+            reported, expected,
+            "case {case}: expected {expected:?}, got {reported:?}"
+        );
+        assert!(
+            !reported.contains("arn:"),
+            "case {case}: the refusal names the requested name, not a resolved ARN, got \
+             {reported:?}"
+        );
+    }
+
+    // "The name is case sensitive": the same letters in another case are another router, so
+    // the create succeeds and mints its own ARN rather than being refused as a collision.
+    let other_case = "ROUTER-probe-7";
+    let created = emulator
+        .ok(
+            "CreateInferenceRouter",
+            &json!({
+                "InferenceRouterName": other_case,
+                "RoutingTargets": [
+                    routing_target("first", std::slice::from_ref(&destination), false),
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        str_field(&created, "InferenceRouterArn"),
+        router_arn("us-east-1", other_case),
+        "case a name differing only in case: expected its own router, got {created}"
+    );
+
+    // Every router the table stored survived the refusal that followed it, with the targets
+    // the accepted create carried.
+    for (case, name) in &rows {
+        let described = emulator
+            .ok(
+                "DescribeInferenceRouter",
+                &json!({ "InferenceRouterName": name }),
+            )
+            .await;
+        let reported = reported_targets(&described);
+        assert_eq!(
+            reported.first().map(|(target, _)| target.as_str()),
+            Some("first"),
+            "case {case}: the stored router must survive the refusal, got {reported:?}"
+        );
+    }
+}

@@ -24,7 +24,7 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::ops::put_integrati
 };
 
 use crate::method_integration::{get_integration, put_integration, resource_with_a_method};
-use crate::method_response::response_header;
+use crate::method_response::{put_method_response, response_header};
 use crate::rest_api_lifecycle::{assert_failure, create_api, Answer, Gateway};
 
 /// `PutIntegrationResponse` for `status` on the integration of the `verb` method of
@@ -131,6 +131,48 @@ fn integration_header(name: &str) -> String {
 /// [`integration_header`].
 fn integration_body(expression: &str) -> String {
     format!("{INTEGRATION_RESPONSE_BODY_PREFIX}{expression}")
+}
+
+/// Declare the method response headers `keys` names — by their
+/// `method.response.header.{name}` mapping expressions — on the method response `status` of
+/// the `verb` method of `resource`, so an integration response of that status may MAP onto
+/// them: a `responseParameters` key names a header of the method response it maps to, and only
+/// the headers that response declares (`MethodResponse$responseParameters`) are there to be
+/// named.
+async fn declaring_method_response(
+    gateway: &Gateway,
+    api: &str,
+    resource: &str,
+    verb: &str,
+    status: &str,
+    keys: &[String],
+) {
+    let declared: serde_json::Map<String, Value> =
+        keys.iter().map(|key| (key.clone(), json!(true))).collect();
+    let created = put_method_response(
+        gateway,
+        api,
+        resource,
+        verb,
+        status,
+        json!({ "responseParameters": Value::Object(declared) }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case PutMethodResponse({verb}/{status}) declaring {keys:?}: expected 201, got {} with \
+         {:?}",
+        created.status, created.body
+    );
+}
+
+/// The method response headers a `PutIntegrationResponse` request MAPS onto, as the mapping
+/// expressions its `responseParameters` keys spell them.
+fn mapped_response_headers(request: &Value) -> Vec<String> {
+    request["responseParameters"]
+        .as_object()
+        .map(|mapped| mapped.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 #[tokio::test]
@@ -242,6 +284,12 @@ async fn an_integration_response_put_on_an_integration_is_persisted_and_read_bac
 
     for (case, path_part, verb, status, request, expected) in &cases {
         let resource = resource_with_an_integration(&gateway, &api, &root, path_part, verb).await;
+        // Every header the row MAPS is declared on the method response of the same status
+        // first: a `responseParameters` key names a header that response declares.
+        let mapped = mapped_response_headers(request);
+        if !mapped.is_empty() {
+            declaring_method_response(&gateway, &api, &resource, verb, status, &mapped).await;
+        }
         let created =
             put_integration_response(&gateway, &api, &resource, verb, status, request.clone())
                 .await;
@@ -478,6 +526,17 @@ async fn a_response_parameter_maps_a_method_response_header_from_a_documented_va
         // most one response of an integration.
         let status = format!("2{index:02}");
         let key = response_header("X-Custom");
+        // The method response of that status declares the header the mapping names, which is
+        // what makes the mapping one this record may carry at all.
+        declaring_method_response(
+            &gateway,
+            &api,
+            &resource,
+            "GET",
+            &status,
+            ::std::slice::from_ref(&key),
+        )
+        .await;
         let created = put_integration_response(
             &gateway,
             &api,
@@ -542,6 +601,12 @@ async fn a_status_code_that_already_names_a_response_is_replaced_by_the_last_wri
         ),
     ];
     for (case, request) in &seconds {
+        // The header a row MAPS is declared on the method response of the same status first;
+        // see the round-trip suite above.
+        let mapped = mapped_response_headers(request);
+        if !mapped.is_empty() {
+            declaring_method_response(&gateway, &api, &resource, "GET", "200", &mapped).await;
+        }
         let answer =
             put_integration_response(&gateway, &api, &resource, "GET", "200", request.clone())
                 .await;
@@ -759,5 +824,278 @@ async fn putting_the_integration_again_clears_the_responses_that_hung_off_the_ol
         read.body, again.body,
         "case the put on the replacing integration: expected the stored response, got {:?} after {:?}",
         read.body, again.body
+    );
+}
+
+/// The sentence API Gateway refuses a mapping expression whose PARAMETER is not there to map
+/// with: the fixed validation-result frame with no warnings and the one finding, inside which
+/// the expression the request named appears.
+fn undeclared_parameter_sentence(key: &str) -> String {
+    format!(
+        "Invalid mapping expression specified: Validation Result: warnings : [], errors : \
+         [Invalid mapping expression parameter specified: {key}]"
+    )
+}
+
+/// `UpdateMethodResponse` adding one declared header to the method response `status`.
+async fn declare_one_more_header(
+    gateway: &Gateway,
+    api: &str,
+    resource: &str,
+    verb: &str,
+    status: &str,
+    key: &str,
+) -> Answer {
+    gateway
+        .call(
+            "PATCH",
+            &format!("/restapis/{api}/resources/{resource}/methods/{verb}/responses/{status}"),
+            Some(json!({
+                "patchOperations": [
+                    { "op": "add", "path": format!("/responseParameters/{key}"), "value": "true" }
+                ]
+            })),
+        )
+        .await
+}
+
+/// `UpdateIntegrationResponse` adding one `responseParameters` mapping to the integration
+/// response `status`.
+async fn patch_one_mapping(
+    gateway: &Gateway,
+    api: &str,
+    resource: &str,
+    verb: &str,
+    status: &str,
+    key: &str,
+    value: &str,
+) -> Answer {
+    gateway
+        .call(
+            "PATCH",
+            &format!(
+                "/restapis/{api}/resources/{resource}/methods/{verb}/integration/responses/{status}"
+            ),
+            Some(json!({
+                "patchOperations": [
+                    { "op": "add", "path": format!("/responseParameters/{key}"), "value": value }
+                ]
+            })),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_response_parameter_may_only_name_a_header_its_method_response_declares() {
+    // RULE: `responseParameters` maps "response parameters that are passed to the method
+    // response from the back end", whose "key is a method response header parameter name"
+    // (`PutIntegrationResponseRequest$responseParameters`), and the method response a record
+    // keyed by a status code maps to is that status's own ("the status code that is used to
+    // map the integration response to an existing MethodResponse",
+    // `IntegrationResponse$statusCode`) — so a key may only name a header THAT response
+    // declares (`MethodResponse$responseParameters`, whose keys are the same mapping
+    // expressions). A key naming any other header is refused `BadRequestException` with the
+    // validation result API Gateway states a mapping expression whose parameter is not there
+    // to map in, and nothing is stored.
+    let gateway = Gateway::new();
+    let (api, root) = create_api(&gateway, "integration-response-declared-headers").await;
+    let resource = resource_with_an_integration(&gateway, &api, &root, "pets", "GET").await;
+
+    let required = response_header("X-Required");
+    let optional = response_header("X-Optional");
+    let elsewhere = response_header("X-Elsewhere");
+    let undeclared = response_header("X-Undeclared");
+
+    // One method response declaring a REQUIRED and an OPTIONAL header, one declaring a header
+    // of its own on another status, and one declaring none at all. A fourth status (302)
+    // carries no method response, so it declares none either.
+    declaring_method_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "200",
+        ::std::slice::from_ref(&required),
+    )
+    .await;
+    let optional_declared = put_method_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "201",
+        json!({ "responseParameters": { optional.clone(): false } }),
+    )
+    .await;
+    assert_eq!(
+        optional_declared.status, 201,
+        "setup PutMethodResponse(201) declaring an optional header: expected 201, got {} with \
+         {:?}",
+        optional_declared.status, optional_declared.body
+    );
+    declaring_method_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "404",
+        ::std::slice::from_ref(&elsewhere),
+    )
+    .await;
+    let bare = put_method_response(&gateway, &api, &resource, "GET", "500", json!({})).await;
+    assert_eq!(
+        bare.status, 201,
+        "setup PutMethodResponse(500) declaring nothing: expected 201, got {} with {:?}",
+        bare.status, bare.body
+    );
+
+    // The REFUSED rows run first, because each asserts that nothing was stored for the status
+    // it named. They vary over what the key names: a header no method response of the method
+    // declares, one another status's response declares, one where the response of that status
+    // declares none at all, and one where the method carries no response for the status.
+    let refused: Vec<(&str, &str, &String)> = vec![
+        (
+            "a header no method response of the method declares",
+            "200",
+            &undeclared,
+        ),
+        (
+            "a header another status's method response declares",
+            "200",
+            &elsewhere,
+        ),
+        (
+            "a header the method response of that status declares none of",
+            "500",
+            &required,
+        ),
+        (
+            "a header where the method carries no response for the status at all",
+            "302",
+            &required,
+        ),
+    ];
+    for (case, status, key) in &refused {
+        let answer = put_integration_response(
+            &gateway,
+            &api,
+            &resource,
+            "GET",
+            status,
+            json!({ "responseParameters": { (*key).clone(): "'mapped'" } }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400 from PutIntegrationResponse, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.body["__type"].as_str(),
+            Some("BadRequestException"),
+            "case {case}: expected BadRequestException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body["message"].as_str(),
+            Some(undeclared_parameter_sentence(key).as_str()),
+            "case {case}: expected the validation result naming {key}, got {:?}",
+            answer.body["message"]
+        );
+        // Nothing was stored, so the response the request named is still absent.
+        assert_failure(
+            &get_integration_response(&gateway, &api, &resource, "GET", status).await,
+            404,
+            "NotFoundException",
+            &format!("{case} / GetIntegrationResponse after the refusal"),
+        );
+    }
+
+    // The ACCEPTED rows: a header the method response of that status declares, whether it
+    // declares it required or optional.
+    let accepted: Vec<(&str, &str, &String)> = vec![
+        ("a header declared required", "200", &required),
+        ("a header declared optional", "201", &optional),
+    ];
+    for (case, status, key) in &accepted {
+        let created = put_integration_response(
+            &gateway,
+            &api,
+            &resource,
+            "GET",
+            status,
+            json!({ "responseParameters": { (*key).clone(): "'mapped'" } }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case}: expected 201 from PutIntegrationResponse, got {} with {:?}",
+            created.status, created.body
+        );
+        let read = get_integration_response(&gateway, &api, &resource, "GET", status).await;
+        assert_eq!(
+            read.body["responseParameters"],
+            json!({ (*key).clone(): "'mapped'" }),
+            "case {case}: expected the stored mapping, got {:?}",
+            read.body["responseParameters"]
+        );
+    }
+
+    // Once the method response DECLARES the header, the very request that was refused is
+    // accepted: what decides is the declaration, not the request.
+    let declared_now =
+        declare_one_more_header(&gateway, &api, &resource, "GET", "200", &undeclared).await;
+    assert_eq!(
+        declared_now.status, 201,
+        "case UpdateMethodResponse declaring the header: expected 201, got {} with {:?}",
+        declared_now.status, declared_now.body
+    );
+    let accepted_now = put_integration_response(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "200",
+        json!({ "responseParameters": { undeclared.clone(): "'mapped'" } }),
+    )
+    .await;
+    assert_eq!(
+        accepted_now.status, 201,
+        "case the same put once the header is declared: expected 201, got {} with {:?}",
+        accepted_now.status, accepted_now.body
+    );
+
+    // And a PATCH of the same member is held to the same rule: `UpdateIntegrationResponse`
+    // writes the mapping `PutIntegrationResponse` writes.
+    let patched = patch_one_mapping(
+        &gateway,
+        &api,
+        &resource,
+        "GET",
+        "200",
+        &elsewhere,
+        "'mapped'",
+    )
+    .await;
+    assert_eq!(
+        patched.status, 400,
+        "case UpdateIntegrationResponse adding an undeclared mapping: expected 400, got {} with \
+         {:?}",
+        patched.status, patched.body
+    );
+    assert_eq!(
+        patched.body["message"].as_str(),
+        Some(undeclared_parameter_sentence(&elsewhere).as_str()),
+        "case UpdateIntegrationResponse adding an undeclared mapping: expected the validation \
+         result naming {elsewhere}, got {:?}",
+        patched.body["message"]
+    );
+    let after = get_integration_response(&gateway, &api, &resource, "GET", "200").await;
+    assert_eq!(
+        after.body["responseParameters"],
+        json!({ undeclared.clone(): "'mapped'" }),
+        "case UpdateIntegrationResponse adding an undeclared mapping: the stored mappings must \
+         be the ones the accepted write left, got {:?}",
+        after.body["responseParameters"]
     );
 }

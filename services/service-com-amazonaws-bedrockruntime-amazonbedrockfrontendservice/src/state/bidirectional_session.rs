@@ -52,11 +52,13 @@
 //! # Wording
 //!
 //! A session that breaks an ordering rule ends with ONE in-band
-//! `validationException` and no event after it. Two of those sentences are Amazon
+//! `validationException` and no event after it. Four of those sentences are Amazon
 //! Bedrock's own fixed text, reproduced here:
-//! [`FIRST_EVENT_MUST_BE_SESSION_START`], and the `Error(s)` envelope naming the
+//! [`FIRST_EVENT_MUST_BE_SESSION_START`], the `Error(s)` envelope naming the
 //! content a client sent input into without opening it
-//! ([`Clause::NoOpenContent`]). The envelope is prefixed with the id the session
+//! ([`Clause::NoOpenContent`]), and the two sentences an audio configuration outside
+//! what this plane serves earns ([`audio_configuration`]). The envelope is prefixed with
+//! the id the session
 //! was answered under, which is a per-run value. The remaining clauses are this
 //! emulator's own words for the same envelope, written in the form of the one
 //! clause above, because no fixed sentence for them is published.
@@ -64,6 +66,10 @@
 use serde_json::{json, Value};
 
 use super::count_text_tokens;
+
+/// The voices this plane's speech line answers in and the audio format it carries, which
+/// the configurations a session's events declare are held to.
+pub mod audio_configuration;
 
 /// The most request-stream frames one bidirectional call may carry.
 ///
@@ -182,6 +188,13 @@ pub enum Clause {
     ContentStillOpen(String),
     /// The chunk was not a readable event of this protocol at all.
     Unreadable(String),
+    /// An event declared an audio configuration naming a format this plane does not
+    /// carry, spelled out as the request sent it
+    /// ([`audio_configuration::invalid_audio_format_clause`]).
+    InvalidAudioFormat(String),
+    /// `audioOutputConfiguration.voiceId` asked for a voice this plane does not answer
+    /// in ([`audio_configuration::invalid_voice_id_sentence`]).
+    InvalidVoiceId(String),
 }
 
 impl Clause {
@@ -210,7 +223,23 @@ impl Clause {
                 format!("Content is still open for content name: {content_name}")
             }
             Self::Unreadable(detail) => format!("Unreadable event: {detail}"),
+            Self::InvalidAudioFormat(descriptor) => {
+                audio_configuration::invalid_audio_format_clause(descriptor)
+            }
+            Self::InvalidVoiceId(voice_id) => {
+                audio_configuration::invalid_voice_id_sentence(voice_id)
+            }
         }
+    }
+
+    /// Whether this clause is stated INSIDE the numbered `Error(s)` envelope.
+    ///
+    /// Every clause about the session's own order is: the envelope numbers the errors of
+    /// the event that broke it. An unserved voice id is not — Amazon Bedrock states that
+    /// one as the whole message, behind the request id alone — so the envelope is a
+    /// property of the clause rather than of the refusal.
+    fn enveloped(&self) -> bool {
+        !matches!(self, Self::InvalidVoiceId(_))
     }
 }
 
@@ -221,10 +250,12 @@ impl Clause {
 /// one value of the sentence that is per-run rather than part of it.
 #[must_use]
 pub fn stream_refusal_message(session_id: &str, clause: &Clause) -> String {
-    format!(
-        "RequestId={session_id} : Error(s):\nError 1 : {}",
-        clause.stated()
-    )
+    let stated = clause.stated();
+    if clause.enveloped() {
+        format!("RequestId={session_id} : Error(s):\nError 1 : {stated}")
+    } else {
+        format!("RequestId={session_id} : {stated}")
+    }
 }
 
 /// What serving a session produced: the events to frame on the response stream,
@@ -306,41 +337,59 @@ pub fn serve_session(session_id: &str, model_id: &str, events: &[SessionEvent]) 
             }
             _ if !open => Some(Clause::NoOpenSession(event.name.clone())),
             "promptStart" => {
-                let prompt_name = event.string("promptName").unwrap_or_default().to_string();
-                if prompts.iter().any(|prompt| prompt.name == prompt_name) {
-                    Some(Clause::PromptAlreadyOpen(prompt_name))
+                // The audio the prompt asks to be answered in: a configuration naming a
+                // format this plane does not carry, or a voice it does not answer in, is
+                // refused before the prompt is opened, so nothing of the session it
+                // configures is served.
+                if let Some(clause) =
+                    audio_configuration::fault(event.body.get("audioOutputConfiguration"))
+                {
+                    Some(clause)
                 } else {
-                    prompts.push(OpenPrompt {
-                        name: prompt_name,
-                        contents: Vec::new(),
-                    });
-                    None
+                    let prompt_name = event.string("promptName").unwrap_or_default().to_string();
+                    if prompts.iter().any(|prompt| prompt.name == prompt_name) {
+                        Some(Clause::PromptAlreadyOpen(prompt_name))
+                    } else {
+                        prompts.push(OpenPrompt {
+                            name: prompt_name,
+                            contents: Vec::new(),
+                        });
+                        None
+                    }
                 }
             }
             "contentStart" => {
-                let prompt_name = event.string("promptName").unwrap_or_default().to_string();
-                let content_name = event.string("contentName").unwrap_or_default().to_string();
-                let role = event.string("role").unwrap_or(ROLE_USER).to_string();
-                match prompts
-                    .iter_mut()
-                    .find(|prompt| prompt.name == prompt_name)
+                // The audio the content carries is held to the same format: one audio
+                // format is served, whichever direction a configuration describes.
+                if let Some(clause) =
+                    audio_configuration::fault(event.body.get("audioInputConfiguration"))
                 {
-                    None => Some(Clause::NoOpenPrompt(prompt_name)),
-                    Some(prompt) => {
-                        if prompt
-                            .contents
-                            .iter()
-                            .any(|content| content.name == content_name)
-                        {
-                            Some(Clause::ContentAlreadyOpen(content_name))
-                        } else {
-                            prompt.contents.push(OpenContent {
-                                name: content_name,
-                                role,
-                                text: String::new(),
-                                carried_input: false,
-                            });
-                            None
+                    Some(clause)
+                } else {
+                    let prompt_name = event.string("promptName").unwrap_or_default().to_string();
+                    let content_name = event.string("contentName").unwrap_or_default().to_string();
+                    let role = event.string("role").unwrap_or(ROLE_USER).to_string();
+                    match prompts
+                        .iter_mut()
+                        .find(|prompt| prompt.name == prompt_name)
+                    {
+                        None => Some(Clause::NoOpenPrompt(prompt_name)),
+                        Some(prompt) => {
+                            if prompt
+                                .contents
+                                .iter()
+                                .any(|content| content.name == content_name)
+                            {
+                                Some(Clause::ContentAlreadyOpen(content_name))
+                            } else {
+                                prompt.contents.push(OpenContent {
+                                    name: content_name,
+                                    role,
+                                    text: String::new(),
+                                    carried_input: false,
+                                });
+                                None
+                            }
                         }
                     }
                 }

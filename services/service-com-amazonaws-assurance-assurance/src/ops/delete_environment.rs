@@ -2,10 +2,11 @@
 
 //! @op DeleteEnvironment
 //! IMPLEMENTED: removes the environment the request names from the store in
-//! [`crate::state`], with the projects and custom frameworks held under it, so every later
-//! read of it — by ARN, by its bare id or by its portal domain — reports the modelled
-//! `ResourceNotFoundException`. An environment the store does not hold is that same
-//! not-found rather than a confirmed deletion.
+//! [`crate::state`], with the custom frameworks held under it, so every later read of it —
+//! by ARN, by its bare id or by its portal domain — reports the modelled
+//! `ResourceNotFoundException`. An environment that still holds projects is refused with the
+//! modelled `ConflictException` and left exactly as it was; an environment the store does not
+//! hold is that same not-found rather than a confirmed deletion.
 //!
 //! ## Shape of an operation
 //!
@@ -149,10 +150,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
+        // A project is the environment's child, and the delete REFUSES rather than taking the
+        // children with it: an environment that still holds projects is answered as a conflict
+        // with the state it is in, before anything is removed, so a caller told it may not
+        // delete the environment keeps both the environment and every project under it. The
+        // custom frameworks an environment holds carry no such condition.
+        let environment = store.environment(&input.environment_arn).ok_or_else(|| {
+            DeleteEnvironmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        if !environment.projects.is_empty() {
+            return Err(DeleteEnvironmentErrorModeled::ConflictException(ConflictException {
+                message: crate::state::environment_has_projects_message(),
+            })
+            .into());
+        }
+
         // The environment is REMOVED, with everything it holds: an environment is the root
-        // resource of this service, so its projects and its custom frameworks have no owner
-        // left to be read through once it is gone. The removal is what every later read of it
-        // resolves against, so a reader needs no notion of a deleted record.
+        // resource of this service, so its custom frameworks have no owner left to be read
+        // through once it is gone. The removal is what every later read of it resolves
+        // against, so a reader needs no notion of a deleted record.
         //
         // A reference the store does not resolve is the modelled not-found rather than a
         // confirmed deletion: `@idempotent` describes the STATE a repeat leaves behind — still

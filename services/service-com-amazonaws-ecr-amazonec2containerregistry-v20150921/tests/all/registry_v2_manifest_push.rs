@@ -257,7 +257,11 @@ async fn a_manifest_put_stores_the_image_every_reader_of_the_repository_reports(
         );
         assert_eq!(
             pushed.header("location"),
-            format!("/v2/{}/manifests/{digest}", row.repository),
+            format!(
+                "https://{}/v2/{}/manifests/{digest}",
+                registry_host_in(REGION),
+                row.repository
+            ),
             "case {case:?}: the push must name the stored manifest's own address, got {:?}",
             pushed.header("location")
         );
@@ -375,7 +379,7 @@ async fn a_refused_manifest_push_stores_nothing() {
             body: manifest.clone(),
             authorized: true,
             status: 400,
-            code: "DIGEST_INVALID",
+            code: "MANIFEST_INVALID",
         },
         Refused {
             case: "an empty body, which is no manifest at all",
@@ -399,7 +403,9 @@ async fn a_refused_manifest_push_stores_nothing() {
             body: manifest.clone(),
             authorized: false,
             status: 401,
-            code: "UNAUTHORIZED",
+            // ECR refuses a credential in its own plain sentence rather than in the registry
+            // API's error document, so no code is stated.
+            code: "",
         },
     ];
 

@@ -689,7 +689,7 @@ pub fn communication_time_violation(
 // hold — and no read project — an ARN the model's own shape forbids.
 //
 // `ChannelSubtypeConfig` is the union-borne case that rule settles with NO check here,
-// which is why no helper for it stands beside the ones above: every member of the four
+// which is why no helper for it stands beside the ones above: every member of the five
 // `outboundMode` unions, and of the `PacingStrategy` union one level deeper, is a
 // STRUCTURE carrying no constraint trait on the union member itself, so the centralized
 // walk descends to every leaf behind them — the bandwidth-allocation, target-rate and
@@ -938,7 +938,7 @@ pub const ATTRIBUTE_NAME_PATTERN: &str = r"^[a-zA-Z0-9\-_]+$";
 ///
 /// `@sensitive` is one of those rules, and it is restated here for the reason the bounds
 /// are: the `Attributes` map an attribute key belongs to is marked
-/// (`smithy_query(query="shape", shape="Attributes")`, where the four members carrying
+/// (`smithy_query(query="shape", shape="Attributes")`, where the five members carrying
 /// it are marked too), and a map's KEYS are text that map holds just as its values are —
 /// which is the framework's own rule for a collection holding sensitive text
 /// (`holds_sensitive_values` in `vendor/smithy-schema-server/src/constraints.rs`). With
@@ -1095,9 +1095,14 @@ fn string_key_violation(schema: &::aws_smithy_schema::Schema, key: &str) -> Opti
 /// every one of them is a key `AttributeName` admits.
 ///
 /// The one place a map key whose shape declares a `@length` and a `@pattern` is
-/// enforced, shared by every such map this service accepts — a telephony request's
-/// `attributes` and the `templateParameters` of its SMS, email and WhatsApp siblings,
-/// all four keyed by `AttributeName`. A map key never reaches the boundary walk, so
+/// enforced, shared by every such map this service accepts — one per member of
+/// `ChannelSubtypeParameters`: a telephony request's `attributes`, the
+/// `templateParameters` of its SMS, email and WhatsApp siblings, and the task block's
+/// own `attributes`, all five keyed by `AttributeName`. The other two maps the task
+/// block carries are NOT of this class: the keys of `references` and
+/// `segmentAttributes` declare a `@length` alone, so they are weighed by
+/// [`reference_keys_violation`] and [`segment_attribute_keys_violation`] beside this.
+/// A map key never reaches the boundary walk, so
 /// without this a request could name an attribute the key shape forbids and still be
 /// taken; [`map_keys_violation`] turns what this finds into the refusal, so it reads
 /// exactly like the enum-keyed and tag-keyed refusals beside it — and, for the

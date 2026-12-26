@@ -648,8 +648,18 @@ async fn a_resource_policy_deny_refuses_exactly_the_actions_it_names() {
             &["PutRecords"],
         ),
         (
-            "every action of this service",
-            json!("kinesis:*"),
+            // A statement naming every action these calls make, one by one: a resource policy
+            // of this service may not name a wildcard action at all, which its own crate's
+            // suites pin, so a statement that is to cover every call names each action.
+            "every action these calls make, named one by one",
+            json!([
+                "kinesis:PutRecord",
+                "kinesis:PutRecords",
+                "kinesis:GetShardIterator",
+                "kinesis:GetRecords",
+                "kinesis:ListShards",
+                "kinesis:DescribeStreamSummary",
+            ]),
             &[
                 "PutRecord",
                 "PutRecords",

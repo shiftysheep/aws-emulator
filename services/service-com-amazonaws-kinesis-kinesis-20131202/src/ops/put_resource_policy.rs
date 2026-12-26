@@ -16,11 +16,15 @@
 //!
 //! An ARN this account and region hold no resource under is the modelled
 //! `ResourceNotFoundException` ("If you receive a ResourceNotFoundException, check to see if
-//! you passed a valid stream or consumer resource"), and a `Policy` that is no policy
-//! document — one the IAM JSON policy language cannot read, or larger than this emulator
-//! retains — is the modelled `InvalidArgumentException`. A resource that is held in a state
-//! the operation is not available in is the modelled `ResourceInUseException`, raised BEFORE
-//! the policy store is written
+//! you passed a valid stream or consumer resource"), one naming a Region other than the
+//! endpoint's is refused for that Region ahead of every lookup
+//! ([`crate::state::arn_region_refusal`]), and a `Policy` that is no document this service can
+//! enforce on one of its own resources — one the IAM JSON policy language cannot read, one
+//! larger than this emulator retains, or one whose statements name an element this API requires
+//! or forbids, an action it cannot grant or a resource other than the one being policed
+//! ([`crate::state::resource_policy_refusal`]) — is the modelled `InvalidArgumentException`. A
+//! resource that is held in a state the operation is not available in is the modelled
+//! `ResourceInUseException`, raised BEFORE the policy store is written
 //! ([`crate::state::ComAmazonawsKinesisKinesis20131202State::resource_policy_readiness`]), so
 //! nothing is attached to a resource AWS would have left unpoliced.
 //!
@@ -202,128 +206,42 @@ fn resource_in_use(message: String) -> PutResourcePolicyError {
     .into()
 }
 
-/// The service prefix every action a Kinesis resource policy may grant carries.
-///
-/// A resource-based policy of this service governs access to one of ITS resources, and the
-/// actions that can be exercised on a data stream, a consumer or a channel are Amazon Kinesis
-/// Data Streams' own — so a statement naming another service's action describes a grant this
-/// service could never enforce, whatever resource the document names. `*` is not such a
-/// statement: it names no service at all.
-const KINESIS_ACTION_PREFIX: &str = "kinesis:";
-
-/// How this service reports a statement whose `Action` names another service's actions: fixed
-/// text around the statement it rejected, named as that statement names itself.
-fn foreign_service_action_message(position: &str) -> String {
-    format!(
-        "Policy validation error: Resource policy contains invalid statement at {position}: \
-         Action field includes AWS services that are inconsistent with specified vendor"
-    )
-}
-
-/// `Some(position)` for the first statement of `document` naming an action outside
-/// [`KINESIS_ACTION_PREFIX`], and `None` for a document whose every statement names this
-/// service's actions alone.
-///
-/// A statement is named by its own `Sid` — "an optional identifier that you provide for the
-/// policy statement", which is what identifies one statement of a document to its author — and,
-/// where it declares none, by its place in the document counted from one.
-///
-/// The statements and the actions each one names are read through the ONE reading of a policy
-/// document this tree holds ([`::service_common::iam_policy::statement_actions`]), so which
-/// values an `Action` names is decided identically wherever a policy is judged; WHICH of them
-/// this service may grant is its own catalogue, which is the question answered here.
-///
-/// An action's service prefix is compared without regard to case, which is how the policy
-/// language reads the name of an action.
-fn foreign_service_statement(document: &::serde_json::Value) -> Option<String> {
-    ::service_common::iam_policy::statement_actions(document)
-        .into_iter()
-        .enumerate()
-        .find(|(_, (_, actions))| {
-            actions.iter().any(|action| {
-                action != ::service_common::iam_policy::ANY_ACTION
-                    && !action
-                        .to_ascii_lowercase()
-                        .starts_with(KINESIS_ACTION_PREFIX)
-            })
-        })
-        .map(|(index, (sid, _))| sid.unwrap_or_else(|| (index + 1).to_string()))
-}
-
-/// Check the request's `Policy` is a policy document this service can store and report
-/// back: bounded in size, and a document in the IAM JSON policy language whose every
-/// statement states an effect, "the identity of the principal and the actions allowed on this
-/// resource" (`PutResourcePolicyInput$Policy`) — which is exactly the grammar of a
-/// resource-based policy ([`::service_common::iam_policy::resource_policy_defect_of`]), read
-/// there so two services handed one document cannot disagree about whether it is a policy.
-///
-/// Beside the grammar, the actions each statement names have to be ones this service can
-/// enforce on one of its own resources ([`foreign_service_statement`]): a statement naming
-/// another service's action is refused with the position of that statement, and nothing is
-/// attached.
+/// Check the request's `Policy` is a policy document this service can attach to the resource
+/// `resource_arn` names: bounded in size, and a document this service's policy-document
+/// validation accepts ([`crate::state::resource_policy_refusal`]) — the elements a statement of
+/// a resource policy of this service must declare, the one it may not, and what its statements
+/// may SAY about the actions it grants and the resource it governs — read there so the one
+/// validator answers for every caller that attaches a document.
 ///
 /// The size is checked BEFORE the document is parsed, so an oversized one is refused without
 /// being walked.
-fn check_policy_document(policy: &str) -> Result<(), PutResourcePolicyError> {
+fn check_policy_document(
+    policy: &str,
+    resource_arn: &str,
+) -> Result<(), PutResourcePolicyError> {
     if policy.len() > crate::state::MAX_RESOURCE_POLICY_BYTES {
         return Err(invalid_argument(crate::state::policy_too_large_message(
             policy.len(),
         )));
     }
-    let invalid_json =
-        || invalid_argument(crate::state::POLICY_INVALID_JSON_MESSAGE.to_string());
-    // Parsed ONCE here and both readings taken off the parsed value, so a document is not
-    // walked twice to be refused.
-    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(policy) else {
-        return Err(invalid_json());
-    };
-    // WHICH clause of the language the document broke is stated as the SERVICE states it: the
-    // one clause whose refusal names a value names the effect the rejected statement
-    // declared, and every other clause is the one fixed sentence its policy-document
-    // validation states — the reading that rejected the document, the offending bytes and the
-    // offset are details of that reading, not of this API, so a text that is no JSON and one
-    // that is JSON the policy language cannot read are refused alike.
-    match ::service_common::iam_policy::resource_policy_defect_of(&document) {
-        None => {}
-        Some(::service_common::iam_policy::PolicyDefect::MissingEffect) => {
-            return Err(
-                ::service_common::iam_policy::undefined_effect_of(&document).map_or_else(
-                    invalid_json,
-                    |effect| {
-                        invalid_argument(crate::state::policy_invalid_effect_message(&effect))
-                    },
-                ),
-            )
-        }
-        Some(_) => return Err(invalid_json()),
-    }
-    // The document IS a policy; what it SAYS is judged next, against the actions this service
-    // can enforce on one of its own resources.
-    match foreign_service_statement(&document) {
+    match crate::state::resource_policy_refusal(policy, resource_arn) {
         None => Ok(()),
-        Some(position) => Err(invalid_argument(foreign_service_action_message(&position))),
+        Some(stated) => Err(invalid_argument(stated)),
     }
 }
 
 /// Attach the request's policy to the resource its ARN names, or answer the modelled refusal
 /// that stands in the way. The whole write lives here so the caller holds the store's lock
 /// for exactly this long.
+///
+/// The IDENTIFIER has already been judged by the caller, which holds no lock to judge it under
+/// ([`identifier_refusal`]): what is left here is the resource's own state and the write.
 fn apply_attachment(
     store: &mut crate::state::ComAmazonawsKinesisKinesis20131202State,
     region: &str,
     now: ::std::time::SystemTime,
     input: &PutResourcePolicyInput,
 ) -> Result<(), PutResourcePolicyError> {
-    // An identifier that is no ARN of any resource this service holds is refused by its
-    // FORMAT, ahead of every lookup ([`crate::state::resource_arn_format_refusal`]): the member
-    // is modelled `^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel|queue)/\S+$`, which admits
-    // strings that address no resource at all, and the caller having built a bad ARN is a
-    // different answer from "no such resource" — only a well-formed ARN names a resource once
-    // that resource is created.
-    if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str()) {
-        return Err(invalid_argument(stated));
-    }
-
     // The resource has to be AVAILABLE for the attach before anything is written: a resource
     // held in a state this operation is not available in is refused rather than policed, so
     // the store a refused call leaves behind is the store it found.
@@ -361,6 +279,28 @@ fn apply_attachment(
     // named by a list of one — written as the principal it names.
     *slot = Some(crate::state::stored_resource_policy(&input.policy));
     Ok(())
+}
+
+/// The modelled refusal the request's `ResourceARN` earns before anything is looked up under it,
+/// and `None` for an identifier this request can address a resource by.
+///
+/// TWO requirements, both about the identifier alone and neither about the store, so both are
+/// read before the store is reached at all:
+///
+/// * an identifier that is no ARN of any resource this service holds is refused by its FORMAT
+///   ([`crate::state::resource_arn_format_refusal`]): the member is modelled
+///   `^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel|queue)/\S+$`, which admits strings that
+///   address no resource at all, and the caller having built a bad ARN is a different answer
+///   from "no such resource" — only a well-formed ARN names a resource once that resource is
+///   created;
+/// * an ARN of another Region addresses no resource this request could reach, since a Kinesis
+///   resource "is also scoped by Amazon Web Services Region" and an endpoint serves one Region
+///   ([`crate::state::arn_region_refusal`]), so it is refused for its Region rather than
+///   resolved inside this endpoint's own and reported missing.
+fn identifier_refusal(region: &str, resource_arn: &str) -> Option<PutResourcePolicyError> {
+    crate::state::resource_arn_format_refusal(resource_arn)
+        .or_else(|| crate::state::arn_region_refusal(region, resource_arn))
+        .map(invalid_argument)
 }
 
 /// The `PutResourcePolicy` operation.
@@ -414,9 +354,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // The IDENTIFIER the request addresses a resource by is judged first: both of its
+        // requirements are about the value and the endpoint alone ([`identifier_refusal`]), so an
+        // ARN this request cannot address a resource by is answered for THAT, whatever document
+        // it carried.
+        if let Some(refusal) = identifier_refusal(&region, input.resource_arn.as_str()) {
+            audit(&akid, &region, "refused");
+            return Err(refusal);
+        }
+
         // The document is checked before the store is reached, so a refused request takes no
         // lock and leaves nothing behind.
-        if let Err(refusal) = check_policy_document(&input.policy) {
+        if let Err(refusal) = check_policy_document(&input.policy, input.resource_arn.as_str()) {
             audit(&akid, &region, "refused");
             return Err(refusal);
         }

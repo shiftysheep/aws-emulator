@@ -13,9 +13,9 @@
 //! (`smithy_query(query="shape",shape="com.amazonaws.acm#ValidationConfiguration,com.amazonaws.acm#DnsValidationChallenge")`)
 //! — and it is the SAME record the certificate's own detail reports for that name at
 //! `DomainValidationOptions[*].ResourceRecord`, so the two surfaces cannot hand a client two
-//! different records. The configuration the request merely ASKED for publishes no record at
-//! any point, so a client that keeps polling reaches the challenge through the configuration
-//! actually in force. The sibling suites
+//! different records. The configuration the request merely ASKED for carries that same
+//! record from the first read on, so a client reaches the challenge whichever configuration
+//! it reads. The sibling suites
 //! [`crate::dns_validation_challenge_publication`] and
 //! [`crate::dns_validation_challenge_record`] hold the rule against a store whose owed
 //! transitions are held out, while this one drives the CLIENT's own shape — a bounded poll
@@ -120,9 +120,9 @@ fn summary_for<'a>(case: &str, list: &'a [Value], domain: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"))
 }
 
-/// Whether every name in `names` is reachable from one poll: a summary of its own carrying
-/// the record under its challenge, and the same CNAME on the certificate's detail — the
-/// predicate the poll waits on.
+/// Whether every name in `names` is reachable from one poll: a summary of its own whose
+/// configuration IN EFFECT carries the record under its challenge, and the same CNAME on the
+/// certificate's detail — the predicate the poll waits on.
 fn every_name_reaches_its_record(
     list: &[Value],
     described: &BTreeMap<String, Value>,
@@ -136,7 +136,7 @@ fn every_name_reaches_its_record(
                     .as_str()
                     .is_some_and(|reported| reported.eq_ignore_ascii_case(name))
             })
-            .any(|summary| find_resource_record(summary).is_some());
+            .any(|summary| find_resource_record(&summary[ACTIVE_CONFIGURATION_MEMBER]).is_some());
         let has_record = described
             .get(*name)
             .is_some_and(|entry| find_resource_record(&entry["ResourceRecord"]).is_some());
@@ -267,12 +267,14 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
                 .unwrap_or_else(|| {
                     panic!("case {row}: the polled challenge carries no record: {summary}")
                 });
-            // The configuration that was merely REQUESTED names the arm and publishes
-            // nothing through it, however long a client polls.
-            assert!(
-                find_resource_record(&summary[CONFIGURATION_MEMBER]).is_none(),
-                "case {row}: no record is published under the requested configuration, got \
-                 {summary}"
+            // The configuration that was merely REQUESTED names the same arm and carries no
+            // record in it: the method is what the request stated, and the record is evidence
+            // ACM minted for it.
+            assert_eq!(
+                summary[CONFIGURATION_MEMBER]["ValidationChallenge"],
+                json!({ "DnsValidationChallenge": {} }),
+                "case {row}: the requested configuration names the DNS arm and carries no \
+                 record, got {summary}"
             );
             assert_resource_record(&row, listed, &json!(name));
             assert_eq!(

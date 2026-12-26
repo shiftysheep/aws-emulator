@@ -2,9 +2,9 @@
 
 //! Retired: the cases this suite drove — a call whose input declares the idempotency token, with
 //! the member stated — live beside the complement they belong with, in
-//! `crate::a_call_omitting_the_idempotency_token_is_served`, which drives the whole rule over
+//! `crate::an_idempotency_token_is_required`, which drives the whole rule over
 //! every call whose input declares the member: the three creates and the rotation of a webhook
-//! credential, over the payloads a create can carry, over a bus that is there and one that is
+//! credential, over a bus that is there and one that is
 //! not, and over the calls the rule does not reach.
 //!
 //! `crate::idempotency_token_value_boundary` keeps the values the member may carry while it IS

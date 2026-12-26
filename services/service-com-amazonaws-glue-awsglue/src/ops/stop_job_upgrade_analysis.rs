@@ -157,9 +157,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
-        // The assessment this job was owed is materialised first, so a stop submitted for the
-        // analysis the clock had already begun addresses it ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
-        store.begin_due_job_upgrade_analyses(&region, now);
+        // The assessment is settled first, so a stop submitted for the analysis the clock had
+        // already moved on addresses it
+        // ([`crate::state::JobEntry::settle_due_upgrade_analysis`]).
+        store.settle_due_job_upgrade_analyses(&region, now);
         let Some(job) = store.job_upgrade_analyses_mut(&region, &input.job_name) else {
             return Err(StopJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {

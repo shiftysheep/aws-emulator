@@ -821,12 +821,6 @@ fn locate<'store>(
         .map_err(identifier_error)?;
     match located {
         crate::state::TrailForMutation::Found(record) => Ok(record),
-        crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => Err(
-            UpdateTrailErrorModeled::InvalidHomeRegionException(InvalidHomeRegionException {
-                message: Some(crate::state::invalid_home_region_message(region, &addressed)),
-            })
-            .into(),
-        ),
         crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => Err(
             UpdateTrailErrorModeled::InvalidHomeRegionException(InvalidHomeRegionException {
                 message: Some(crate::state::invalid_home_region_message(

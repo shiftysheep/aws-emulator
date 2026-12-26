@@ -105,6 +105,19 @@ pub fn deprecated_permission_not_attachable_message(arn: &str) -> String {
     )
 }
 
+/// The message of the `OperationNotPermittedException` a write of a new version of a
+/// DEPRECATED customer managed permission is refused with.
+///
+/// Deprecation is the owner's statement that the permission is no longer one to govern a
+/// share with — it "can't be associated with new resource shares"
+/// (`ResourceSharePermissionDetail$status`) — and a new version is a policy only a new
+/// association would be governed by, so RAM writes none while the permission carries that
+/// status. The sentence is fixed text around the one value that says what was refused:
+/// the permission the request named.
+pub fn deprecated_permission_not_versionable_message(arn: &str) -> String {
+    format!("Cannot create a new version for deprecated permission {arn}.")
+}
+
 /// The message of the `OperationNotPermittedException` `UpdatePermission` renders when
 /// the permission it names is one Amazon Web Services manages.
 ///

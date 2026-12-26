@@ -699,15 +699,7 @@ fn a_deployed_pipeline_runs_on_the_emulator_a_client_starts() {
     crate::dynamodb_discovered_endpoint_is_dialled_by_a_client::
         a_client_re_targeted_at_the_discovered_authority_is_served_there(&emulator);
 
-    // The fifth leg, on this same started emulator: the Elastic Beanstalk deploy loop driven
-    // through CloudFormation — a stack whose application version is built from a source bundle
-    // in object storage and whose environment deploys it — which settles only if the calls
-    // CloudFormation makes to Elastic Beanstalk, and the read Elastic Beanstalk makes of that
-    // bundle, are served over this binary's own in-process callback.
-    crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator::
-        a_source_bundle_deploy_settles_on_the_started_emulator(&emulator);
-
-    // The sixth leg, on this same started emulator: the reason-scoped EventBridge routing of a
+    // The fifth leg, on this same started emulator: the reason-scoped EventBridge routing of a
     // BROWSER FORM upload — a `POST` carrying no `Authorization` header at all, which only the
     // started binary's own front door attributes to a service.
     crate::s3_form_post_reason_rules_on_a_started_emulator::

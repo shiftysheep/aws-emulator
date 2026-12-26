@@ -5,13 +5,13 @@
 //! (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
 //! RULE under test: the CNAME a DNS-validated name is proved by is ONE record reported by
-//! both surfaces that describe that name — the certificate's own detail, at
+//! every surface that describes that name — the certificate's own detail, at
 //! `DomainValidationOptions[*].ResourceRecord`, from the first read after the call that
-//! minted the validation, and the `DNS` arm of the validation configuration currently IN
-//! EFFECT, `DnsValidationChallenge$ResourceRecord`, from the instant the configuration the
-//! request asked for becomes it — while the validation goes on standing at
-//! `PENDING_VALIDATION`. So a client reading either surface is handed the same CNAME, and
-//! the two cannot disagree about it.
+//! minted the validation, and the `DNS` arm of each validation configuration the summary
+//! reports, `DnsValidationChallenge$ResourceRecord`, the requested one from that same first
+//! read and the one IN EFFECT from the instant the configuration the request asked for
+//! becomes it — while the validation goes on standing at `PENDING_VALIDATION`. So a client
+//! reading any of those surfaces is handed the same CNAME, and they cannot disagree about it.
 //!
 //! The rows span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, how the method
@@ -66,18 +66,20 @@ fn configuration(case: &str, list: &[Value], domain: &str, member: &str) -> Valu
 
 /// The `DnsValidationChallenge` the configuration IN EFFECT publishes for `domain`, from a
 /// whole list — asserting on the way that the configuration merely REQUESTED names the same
-/// arm and publishes no record through it.
+/// arm and carries none of the record, since the method is what the request stated and the
+/// record is evidence ACM minted for it.
 fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
     let requested = configuration(case, list, domain, CONFIGURATION_MEMBER);
-    let withheld = &requested["ValidationChallenge"]["DnsValidationChallenge"];
-    assert!(
-        withheld.is_object() && withheld["ResourceRecord"].is_null(),
-        "case {case}: the requested configuration names the DNS arm and publishes no record, \
-         got {requested}"
+    let active = configuration(case, list, domain, ACTIVE_CONFIGURATION_MEMBER)
+        ["ValidationChallenge"]["DnsValidationChallenge"]
+        .clone();
+    assert_eq!(
+        requested["ValidationChallenge"]["DnsValidationChallenge"],
+        json!({}),
+        "case {case}: the requested configuration names the DNS arm and carries no record in \
+         it, got {requested}"
     );
-    configuration(case, list, domain, ACTIVE_CONFIGURATION_MEMBER)["ValidationChallenge"]
-        ["DnsValidationChallenge"]
-        .clone()
+    active
 }
 
 /// Every summary of one certificate, walked one page at a time, so a challenge that is

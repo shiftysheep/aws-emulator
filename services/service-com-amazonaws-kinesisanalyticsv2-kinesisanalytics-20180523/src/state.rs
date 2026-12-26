@@ -57,6 +57,9 @@ mod test_wire;
 mod owed_savepoint_objects;
 pub use owed_savepoint_objects::*;
 
+mod system_snapshots;
+pub use system_snapshots::*;
+
 mod service_execution_role;
 pub use service_execution_role::*;
 
@@ -1315,8 +1318,20 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// The version and the runtime recorded are the application's as it stands now, so the
     /// `SnapshotDetails` a reader gets is about the application that was snapshotted and
     /// not about whatever it is later updated to.
+    ///
+    /// Writes nothing once the application holds as many snapshots as it retains
+    /// ([`MAX_SNAPSHOTS_PER_APPLICATION`]) — the second line of defence behind the handler's
+    /// own check, which refuses such a create with the modelled quota error, so the map this
+    /// writer keys by a caller-supplied name cannot grow past the ceiling the field documents.
+    /// A name the application already holds a snapshot under replaces that record rather than
+    /// adding one, so it is written whatever the count.
     pub fn begin_snapshot(&mut self, application: &str, snapshot_name: &str, now: DateTime) {
         if let Some(app) = self.applications.get_mut(application) {
+            if app.snapshots.len() >= MAX_SNAPSHOTS_PER_APPLICATION
+                && !app.snapshots.contains_key(snapshot_name)
+            {
+                return;
+            }
             app.snapshots.insert(
                 snapshot_name.to_string(),
                 Snapshot {

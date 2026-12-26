@@ -13,9 +13,9 @@
 //!
 //! A name under API Gateway's own zone resolves to nothing on the machine this emulator runs
 //! on, so each domain name is given a socket of the EMULATOR's own
-//! ([`crate::state::domain_name_transport`]), and the name the record publishes
-//! ([`crate::state::published_regional_endpoint_host`]) stands for the `host:port` that socket
-//! answers on. This module is the handler the core hands each connection accepted there:
+//! ([`crate::state::domain_name_transport`]), and the `host:port` that socket answers on is what
+//! the record publishes ([`crate::state::DomainName::api_gateway_domain_name`]). This module is
+//! the handler the core hands each connection accepted there:
 //!
 //! 1. encryption is negotiated in band, because the address is published for `https` callers
 //!    and the handshake's first bytes have to be read by this socket to tell a TLS client

@@ -80,10 +80,9 @@ pub const SCALAR_FUNCTIONS: [&str; 37] = [
     "isipv6insubnet",
 ];
 
-/// The functions whose value is computed over the value of ONE SUBJECT — the text they measure,
-/// search, re-case, cut or trim, and the address they validate or place in a subnet: a record
-/// carrying no value for that subject gives them nothing to compute over, so they answer
-/// nothing for it ([`call`]).
+/// The functions whose value is COMPUTED FROM the text of ONE SUBJECT — the text they measure,
+/// search, re-case, cut, trim or substitute in: a record carrying no value for that subject
+/// gives them nothing to compute from, so they answer nothing for it ([`call`]).
 ///
 /// The functions the query language documents as REPORTING ON ABSENCE are not among them and
 /// answer for a record that carries nothing: `isPresent` ("returns true if the field exists"),
@@ -92,7 +91,14 @@ pub const SCALAR_FUNCTIONS: [&str; 37] = [
 /// computed over SEVERAL operands rather than one subject (`concat`, `greatest`, `least`),
 /// which read whatever each operand holds; the arithmetic and datetime functions already answer
 /// nothing where their operand is no number and no instant.
-const READS_A_SUBJECT: [&str; 17] = [
+///
+/// The IP-address functions are not among them either: each of them JUDGES whatever the field
+/// carries rather than computing a value from it, so each answers its verdict for every record,
+/// the false verdict included — nothing is not a valid address and stands in no subnet, which is
+/// the same zero an empty string and a number are judged with (recorded: an event whose document
+/// omits the field is reported with the address test's column reading zero, and a grouping by
+/// such a test buckets that event with the other events it judges false).
+const READS_A_SUBJECT: [&str; 11] = [
     // Strings.
     "strlen",
     "strcontains",
@@ -105,13 +111,6 @@ const READS_A_SUBJECT: [&str; 17] = [
     "trim",
     "ltrim",
     "rtrim",
-    // IP addresses.
-    "isvalidip",
-    "isvalidipv4",
-    "isvalidipv6",
-    "isipinsubnet",
-    "isipv4insubnet",
-    "isipv6insubnet",
 ];
 
 /// Evaluate one scalar function call against `record`.
@@ -124,10 +123,12 @@ const READS_A_SUBJECT: [&str; 17] = [
 /// a call is computed first; an argument the record carries no value for evaluates to nothing,
 /// which is the empty text a string function reads and no number an arithmetic one does.
 ///
-/// A function computing over the value of ONE SUBJECT ([`READS_A_SUBJECT`]) answers nothing at
-/// all for a record that carries no value for it: there is nothing to measure, search, case,
-/// cut or validate, so the projection that names the call defines no cell on that record rather
-/// than one computed over text the record never held.
+/// A function computing a value FROM the text of ONE SUBJECT ([`READS_A_SUBJECT`]) answers
+/// nothing at all for a record that carries no value for it: there is nothing to measure,
+/// search, case, cut or substitute in, so the projection that names the call defines no cell on
+/// that record rather than one computed over text the record never held. A function that JUDGES
+/// what a field carries — the tests of absence and the IP-address tests — answers its verdict
+/// for such a record instead, because absence is an answer to the question it asks.
 pub(super) fn call(
     name: &str,
     args: &[Expr],
@@ -135,7 +136,7 @@ pub(super) fn call(
     record: &Record,
     budget: &Budget,
 ) -> Value {
-    // The subject, evaluated ONCE for the functions computed over one — a call whose subject is
+    // The subject, evaluated ONCE for the functions computed FROM one — a call whose subject is
     // nothing answers nothing, and every other function reads its arguments as it always has.
     let subject = READS_A_SUBJECT.contains(&name).then(|| {
         args.first()
@@ -355,6 +356,10 @@ pub(super) fn call(
         "tomillis" => instant_of(&value(0))
             .map_or(Value::Null, |millis| Value::Number(millis as f64)),
         // ---- IP addresses ----
+        // Each of these JUDGES the value a field carries, so each answers a verdict for every
+        // record: a record carrying nothing under the field carries no address, which is the
+        // same false verdict text that is no address is judged with ([`READS_A_SUBJECT`]).
+        //
         // "isValidIp — Returns true if the field is a valid IPv4 or IPv6 address", and the two
         // version-specific spellings ask the same question of one version.
         "isvalidip" => Value::Bool(address_of(&text(0)).is_some()),

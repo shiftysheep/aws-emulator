@@ -269,13 +269,14 @@ async fn the_dispatched_mail_is_reported_for_every_email_validated_name() {
                 "case {case:?}: ListCertificateDomainValidations must report the same \
                  mailboxes for {name} as DescribeCertificate, got {from_list}"
             );
-            // The configuration that was merely REQUESTED names no address ACM used.
+            // The configuration that was merely REQUESTED names the method the request
+            // stated and none of the addresses ACM then wrote to.
             assert_eq!(
-                from_list["RequestedValidationConfiguration"]["ValidationChallenge"]
-                    ["EmailValidationChallenge"]["ValidationEmails"]
-                    .as_array()
-                    .map(Vec::len),
-                Some(0),
+                reported_mailboxes(
+                    &from_list["RequestedValidationConfiguration"]["ValidationChallenge"]
+                        ["EmailValidationChallenge"]
+                ),
+                None,
                 "case {case:?}: the requested configuration names no mailbox for {name}, got \
                  {from_list}"
             );

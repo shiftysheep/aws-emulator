@@ -318,10 +318,10 @@ impl Table {
                 NumberKey::try_parse(text).map_err(|fault| number_rejection(text, fault))?,
             ),
             (_, actual) => {
-                return Err(RequestError::Validation(format!(
-                    "{INVALID_PARAMETER_CLAUSE}: Type mismatch for key {attribute} expected: \
-                     {declared} actual: {}",
-                    attribute_value_type(actual)
+                return Err(RequestError::Validation(key_type_mismatch(
+                    attribute,
+                    declared,
+                    attribute_value_type(actual),
                 )))
             }
         };
@@ -573,22 +573,25 @@ impl Table {
     /// declares — in which case it earns the invalid-token sentence
     /// ([`START_KEY_INVALID_MESSAGE`]).
     ///
-    /// That last case — a declared key attribute stated in another TYPE than the schema
-    /// declares — is the one defect a read may tell FURTHER, and which read does is its own
-    /// ([`StartKeyMismatchDetail`]): the read that details a mismatch states the key-element
-    /// mismatch it found as the reason BEHIND that sentence ([`start_key_invalid_message`]
-    /// joins the two halves), while the read that states the token invalid for every token it
-    /// cannot place keeps the sentence alone. A cursor read through a secondary INDEX details
-    /// that case with the index it was pointed at and the two types beside the element
-    /// ([`Self::index_key_of_start_key`]); the table's own order has no index for such a
-    /// sentence to name, so a cursor of it states the mismatch without one.
+    /// A token that states a KEY ELEMENT the schema does not match is the defect a read may
+    /// tell FURTHER, and which read does is its own ([`StartKeyMismatchDetail`]): the read
+    /// that details a mismatch states the key-element mismatch it found as the reason BEHIND
+    /// that sentence ([`start_key_invalid_message`] joins the two halves), while the read that
+    /// states the token invalid for every token it cannot place keeps the sentence alone. Every
+    /// token that states an element at all and is not that key states such an element — one
+    /// naming an attribute the schema declares no key for (a spare attribute beside the key
+    /// included), one SHORT of a declared element, and one carrying every declared key
+    /// attribute with one of them in another TYPE than the schema declares
+    /// ([`Self::start_key_mismatches_the_schema`]). A cursor read through a secondary INDEX
+    /// details the mistyped case with the index it was pointed at and the two types beside the
+    /// element ([`Self::index_key_of_start_key`]); the table's own order has no index for such
+    /// a sentence to name, so a cursor of it states the mismatch without one.
     ///
-    /// A token that does not carry the schema's key attributes AT ALL is no key of that schema
-    /// to begin with rather than a mismatch against it — one that LEAVES a declared key
-    /// attribute OUT, one naming an attribute the schema declares no key for, one carrying a
-    /// spare attribute beside the key, and one carrying no attribute at all — so each keeps
-    /// the invalid-token sentence alone whichever read carries it
-    /// ([`Self::start_key_mismatches_the_schema`]).
+    /// A token carrying NO attribute at all states no element for the schema to match, so it
+    /// keeps the invalid-token sentence alone whichever read carries it, as does a cursor that
+    /// IS that key and falls outside the range being read. So does an INDEX cursor SHORT of an
+    /// element either schema declares, that cursor being a key of both schemas at once
+    /// ([`Self::index_cursor`]).
     ///
     /// A clause about a VALUE the token carried is stated BARE, out of the
     /// `<N> validation error(s) detected: ` envelope: a resume token is a member only a
@@ -616,41 +619,46 @@ impl Table {
             .map_err(unenveloped)
     }
 
-    /// Whether `key` carries EVERY key attribute this table's schema declares and states one
-    /// of them in another TYPE than the `AttributeDefinitions` declare for it — which is the
-    /// one cursor defect a read may state the mismatch of
-    /// ([`Self::key_of_start_key`]).
+    /// Whether `key` states a KEY ELEMENT the schema being paged does not match — the cursor
+    /// defect a read may state the mismatch of ([`Self::key_of_start_key`]).
     ///
-    /// A token that does not carry that schema's elements at all is no key of it to BEGIN
-    /// with rather than a mismatch against it, so there is no element mismatch to detail: a
-    /// token that leaves a declared key attribute out, one naming an attribute the schema
-    /// declares no key for, one carrying a spare attribute beside the key and one carrying no
-    /// attribute at all are each the invalid token they are and nothing further. That is the
-    /// same line an INDEX cursor is read along ([`Self::index_cursor`]): the SHAPE of the
-    /// token earns the invalid-token sentence, and only a mistyped element it does carry is
-    /// told further. An element whose value
+    /// A token that STATES an element at all and is not that schema's key states such an
+    /// element: one naming an element the schema declares no key for (a spare attribute beside
+    /// the key included), one SHORT of an element it declares, and one naming only its key
+    /// attributes while stating one of them in another TYPE than the `AttributeDefinitions`
+    /// declare for it are each matched against the schema's elements and found not to be them.
+    ///
+    /// A token carrying NO attribute at all states no element for the schema to match, so it is
+    /// the invalid token it is and nothing further, whichever read carries it — as is a cursor
+    /// that IS that key and falls outside the range being read, and an INDEX cursor short of an
+    /// element either schema declares ([`Self::index_cursor`]). An element whose value
     /// breaks one of the documented rules for the SETS it holds is left to that rule, which is
     /// stated for a value this service accepts nowhere whatever schema it was stated against
-    /// ([`check_collection_rules`], asked over the whole token here as the walk asks it).
+    /// ([`check_collection_rules`], asked over the whole token here as the walk asks it); so is
+    /// an element whose value breaks one of the rules a KEY value is held to, which the walk
+    /// below reaches for a token of the right shape ([`Self::key_value`]).
     fn start_key_mismatches_the_schema(&self, key: &Item) -> bool {
-        let names_a_key_attribute_only = !key.is_empty()
-            && key.keys().all(|name| {
-                name == self.partition_key_name() || Some(name.as_str()) == self.sort_key_name()
-            });
-        if !names_a_key_attribute_only
+        if key.is_empty()
             || key
                 .values()
                 .any(|value| check_collection_rules(value).is_err())
         {
             return false;
         }
+        // An element the schema declares no key for is an element it does not match, whether
+        // it stands alone or beside the key attributes the schema does declare.
+        if key.keys().any(|name| {
+            name != self.partition_key_name() && Some(name.as_str()) != self.sort_key_name()
+        }) {
+            return true;
+        }
         let mut mistyped = false;
         for element in &self.key_schema {
             let name = element.attribute_name.as_str();
-            // A declared element the token does not carry leaves it no key of this schema at
-            // all, which is not a mismatch against it.
+            // A declared element the token is SHORT of is an element of the schema the token's
+            // own elements are matched against and do not match.
             let Some(value) = key.get(name) else {
-                return false;
+                return true;
             };
             mistyped |= self
                 .declared_type(name)
@@ -761,12 +769,18 @@ impl Table {
     /// The one walk over the key schema both `Key` and `Item` are read through:
     /// each declared key attribute is taken from `supplied` and encoded, and
     /// `source` decides only how a missing or wrongly-typed element is WORDED.
+    ///
+    /// The TYPES the map carries are settled against the schema's elements IN ORDER before
+    /// the walk reports any element the map gives no value for
+    /// ([`Self::check_carried_key_types`]), because that is the order the service answers the
+    /// two defects in.
     fn key_from(
         &self,
         supplied: &Item,
         source: KeySource,
         empty_element: EmptyStartKeyElement<'_>,
     ) -> Result<ItemKey, KeyRefusal> {
+        self.check_carried_key_types(supplied, source)?;
         let mut partition = None;
         let mut sort = None;
         for element in &self.key_schema {
@@ -803,6 +817,72 @@ impl Table {
                 .ok_or_else(|| KeyRefusal::Request(source.mismatch()))?,
             sort,
         })
+    }
+
+    /// Hold the key values the map CARRIES to the types the schema declares, by pairing them
+    /// with the schema's elements IN ORDER, before anything is said about an element the map
+    /// gives no value for.
+    ///
+    /// A primary key is an ORDERED pair of values — a partition key and, where the schema
+    /// declares one, a sort key — so the key values a map carries are read in the order the
+    /// schema declares its elements in, and the n-th value read is the n-th element's. A map
+    /// that leaves one of the declared attributes out therefore hands the element it leaves
+    /// out nothing, and hands the element BEFORE it a value read for another attribute: that
+    /// value is held to the type the element it was read for is declared with, so an item
+    /// giving a value only for the SORT key is told the PARTITION key's declared type does
+    /// not match the type that value carries. A map that gives no value for any declared key
+    /// attribute at all pairs nothing.
+    ///
+    /// The pairing can only be shifted by a map SHORT of a declared key attribute, so a map
+    /// carrying every one of them is left to the walk: each element is then paired with its
+    /// own value, which that walk already holds to the same rule, in the order it holds every
+    /// other rule about a key value in. A map that gives no value for ANY declared key
+    /// attribute pairs nothing, and the walk reports the element the map carries no value
+    /// for, naming it ([`KeySource::absent`]) — which is also what it reports once a pairing
+    /// whose types agree has been settled.
+    ///
+    /// The shape this is read off: a table whose `KeySchema` is `pk` (`HASH`) and `sk`
+    /// (`RANGE`) with `AttributeDefinitions` `pk` `S` and `sk` `N`, written with an item
+    /// carrying `sk` alone. The service answers that the PARTITION key's declared type does
+    /// not match the type the sort key's value carries (`expected: S actual: N`), naming an
+    /// attribute the item does not carry at all — which is what a per-name lookup cannot
+    /// produce and this pairing does.
+    fn check_carried_key_types(&self, supplied: &Item, source: KeySource) -> Result<(), KeyRefusal> {
+        // The pairing is only shifted where the map is short of a declared attribute, and a
+        // key schema carries at most two elements, so the common case is settled by counting
+        // rather than by collecting what it carries.
+        let carried = self
+            .key_schema
+            .iter()
+            .filter(|element| supplied.contains_key(&element.attribute_name))
+            .count();
+        if carried == self.key_schema.len() {
+            return Ok(());
+        }
+        let values = self
+            .key_schema
+            .iter()
+            .filter_map(|element| supplied.get(&element.attribute_name));
+        for (element, value) in self.key_schema.iter().zip(values) {
+            let name = element.attribute_name.as_str();
+            let actual = attribute_value_type(value);
+            let Some(declared) = self.declared_type(name) else {
+                continue;
+            };
+            if declared == actual {
+                continue;
+            }
+            // Worded the way the member the value was read out of words a mistyped element:
+            // the members that name the key as a WHOLE state the one mismatch sentence, and
+            // the members that carry an ITEM state the two types
+            // ([`KeySource::hides_the_type_mismatch`]).
+            return Err(KeyRefusal::Schema(if source.hides_the_type_mismatch() {
+                source.mismatch()
+            } else {
+                RequestError::Validation(key_type_mismatch(name, declared, actual))
+            }));
+        }
+        Ok(())
     }
 
     /// WHICH side decided the refusal [`Self::key_value`] raised for one key attribute.
@@ -1267,10 +1347,14 @@ impl Table {
     /// The place in `index`'s order an `ExclusiveStartKey` resumes a read from.
     ///
     /// A resume token is read back through the two schemas the read reported it from, so
-    /// a map that names an attribute neither declares, or leaves one of them out, is the
-    /// INVALID RESUME TOKEN it is ([`START_KEY_INVALID_MESSAGE`]) — as a base-table token
-    /// is ([`Self::key_of_start_key`]). An index cursor carries both schemas' key
-    /// attributes, so one it does not carry in full is not that cursor at all.
+    /// a map that leaves one of their key attributes out is the INVALID RESUME TOKEN it is
+    /// ([`START_KEY_INVALID_MESSAGE`]) — as a base-table token is
+    /// ([`Self::key_of_start_key`]). An index cursor carries both schemas' key
+    /// attributes, so one it does not carry in full is not that cursor at all. A map that
+    /// NAMES an attribute neither schema declares a key for states a key element the order
+    /// being paged does not match, which the read that details a mismatch tells behind that
+    /// sentence and the read that states every token it cannot place invalid does not
+    /// ([`StartKeyMismatchDetail`]).
     ///
     /// A token that names one of the INDEX's own key attributes in another type than the
     /// table declares for it is a different defect, and it is decided BEFORE the shape above:
@@ -1324,7 +1408,20 @@ impl Table {
             .chain(self.key_schema.iter())
             .map(|element| element.attribute_name.as_str())
             .collect();
-        if key.len() != named.len() || key.keys().any(|name| !named.contains(name.as_str())) {
+        // An attribute NEITHER schema declares a key for is a key element the order being
+        // paged does not match, which the read that details a mismatch tells behind the
+        // sentence ([`Self::key_of_start_key`] states the line the two shapes run along).
+        if key.keys().any(|name| !named.contains(name.as_str())) {
+            return Err(match detail {
+                StartKeyMismatchDetail::NamesTheMismatch => RequestError::Validation(
+                    start_key_invalid_message(KEY_SCHEMA_MISMATCH_MESSAGE),
+                ),
+                StartKeyMismatchDetail::InvalidToken => KeySource::StartKey.mismatch(),
+            });
+        }
+        // A cursor SHORT of an element either schema declares is no cursor of this index at
+        // all, whichever read carries it.
+        if key.len() != named.len() {
             return Err(KeySource::StartKey.mismatch());
         }
         // Each value is held to the documented rules for the SETS it holds before it is
@@ -2127,7 +2224,7 @@ impl Table {
             .filter(|units| *units > 0)
     }
 
-    /// Take `units` out of the credit the global secondary index `name` has accrued at its own
+    /// Take `units` out of the credit the global secondary index `name` holds at its own
     /// rate, by the same rule the table's budget is spent from.
     fn admit_index_read(
         &mut self,
@@ -2247,9 +2344,10 @@ impl Table {
     /// ([`CapacityBudget::spend`]) and throttle what comes after it until the refill has put
     /// a unit back. The SIZE of one draw exempts it from nothing, but neither is a write
     /// refused FOR its size: a draw larger than one second of the rate
-    /// ([`draw_past_the_rate`]) is one the credit a table has accrued was never going to
-    /// cover, so it is served while the table has not already lent that much ahead of
-    /// its own refill ([`table_lending_allowance`]) and charged the units it consumed, which
+    /// ([`draw_past_the_rate`]) is one the credit of a table provisioned for a few units a
+    /// second was never going to cover, so it is served while the table has not already been
+    /// lent one such draw ahead of its own refill ([`table_lending_allowance`]) and charged the
+    /// units it consumed, which
     /// leaves the credit in deficit until the rate repays it. That is what lets a client write
     /// a large item to a table it has just created and then write it again — transactionally,
     /// at twice the units — while a stream of such writes runs the lending out and is refused
@@ -2359,15 +2457,15 @@ impl Table {
             .filter(|units| *units > 0)
     }
 
-    /// Whether the credit the global secondary index `name` has accrued at its own rate
+    /// Whether the credit the global secondary index `name` holds at its own rate
     /// admits a write of `units`, WITHOUT taking any of it.
     ///
     /// The index's credit answers exactly the question the table's does
     /// ([`Self::admit_one_item_write`]): a write arriving while the index still holds capacity
     /// is served and charged what it consumed, and one whose own draw is larger than a second
-    /// of the index's rate is served while the index has not already lent that much ahead of
-    /// its refill ([`table_lending_allowance`]) — so no legal write is refused for its size on
-    /// an index either.
+    /// of the index's rate is served while the index has not already been lent one such draw
+    /// ahead of its refill ([`table_lending_allowance`]) — so no legal write is refused for its
+    /// size on an index either.
     fn index_write_admits(
         &self,
         name: &str,
@@ -2386,7 +2484,7 @@ impl Table {
                         BURST_CAPACITY_WINDOW,
                         0.0,
                         now,
-                        table_lending_allowance(rate, units),
+                        table_lending_allowance(units),
                     )
                 } else {
                     index
@@ -2458,20 +2556,20 @@ impl Table {
             // nothing left is refused whatever its own draw comes to — which is how the READ
             // side holds a read past that credit too ([`CapacityBudget::take_if_any`]).
             //
-            // A draw larger than one second of the rate is the case the accrued credit cannot
+            // A draw larger than one second of the rate is the case the banked credit cannot
             // decide, because refusing it would mean an item of that size could not be written
-            // to a freshly created table at all: it is served while the table has not already
-            // LENT that much ahead of its own refill ([`table_lending_allowance`]) and
-            // charged the units it consumed, which leaves the credit in deficit — so what such
-            // a draw costs the writes after it is the capacity it took, and a stream of them
-            // runs the lending out and is refused from then on.
+            // to a table provisioned for a few units a second at all: it is served while the
+            // table has not already been LENT one such draw ahead of its own refill
+            // ([`table_lending_allowance`]) and charged the units it consumed, which leaves the
+            // credit in deficit — so what such a draw costs the writes after it is the capacity
+            // it took, and a stream of them runs the lending out and is refused from then on.
             let admitted = if past_the_rate {
                 self.write_budget.covers_borrowing(
                     rate,
                     BURST_CAPACITY_WINDOW,
                     0.0,
                     now,
-                    table_lending_allowance(rate, total),
+                    table_lending_allowance(total),
                 )
             } else {
                 table_has_capacity
@@ -2480,7 +2578,7 @@ impl Table {
                 return Err(throttle);
             }
         }
-        // ...and the credit each GLOBAL secondary index the write fans out to has accrued at
+        // ...and the credit each GLOBAL secondary index the write fans out to holds at
         // ITS own rate, because that index is provisioned separately from the table: an
         // under-provisioned index turns the write down while the table still has capacity,
         // and an index provisioned like its table serves what it was provisioned for instead
@@ -2760,7 +2858,7 @@ impl Table {
     /// covers the whole draw, exactly as a single item write's admission asks
     /// ([`Self::admit_item_write`]) — and a draw larger than one second of the rate
     /// ([`draw_past_the_rate`]) is answered there the same way too: served while the table has
-    /// not already lent that much ahead of its own refill
+    /// not already been lent one such draw ahead of its own refill
     /// ([`table_lending_allowance`]), which is all `units` is asked, so a bound the caller can
     /// settle before the writes land is enough.
     pub fn write_admits(&mut self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
@@ -2773,7 +2871,7 @@ impl Table {
                 BURST_CAPACITY_WINDOW,
                 0.0,
                 now,
-                table_lending_allowance(rate, units),
+                table_lending_allowance(units),
             )
         } else {
             self.write_budget

@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
 
-use crate::control_catalog::{drain, Emulator};
+use crate::control_catalog::{drain, error_code, Emulator};
 use crate::control_mappings::{MAPPINGS_KEY, MAPPINGS_PATH, MAPPING_TYPES, RELATION_TYPES};
 
 /// The `MappingType` each member of the modeled `Mapping` union is reported under, and
@@ -230,15 +230,33 @@ async fn a_mapping_target_resolves_through_the_operation_that_owns_it() {
                          {RELATION_TYPES:?}"
                     );
                     let arn = details["ControlArn"].as_str().unwrap_or_default();
-                    let read = emulator
-                        .ok(GET_CONTROL_PATH, &format!(r#"{{"ControlArn":"{arn}"}}"#))
-                        .await;
-                    assert_eq!(
-                        read["Arn"].as_str(),
-                        Some(arn),
-                        "case {case}: GetControl must read the RELATED_CONTROL target {arn}, \
-                         got {read:?}"
-                    );
+                    // A control the catalog publishes a record of reads back through
+                    // `GetControl`. For a control the catalog publishes the relation for
+                    // without this emulator holding that record, `GetControl` is the
+                    // operation that reports a record, so it answers its modelled 404 —
+                    // the relation, reported from both sides below, is the content this
+                    // emulator does hold for that ARN.
+                    if catalog.controls.contains_key(arn) {
+                        let read = emulator
+                            .ok(GET_CONTROL_PATH, &format!(r#"{{"ControlArn":"{arn}"}}"#))
+                            .await;
+                        assert_eq!(
+                            read["Arn"].as_str(),
+                            Some(arn),
+                            "case {case}: GetControl must read the RELATED_CONTROL target \
+                             {arn}, got {read:?}"
+                        );
+                    } else {
+                        let (status, body) = emulator
+                            .post(GET_CONTROL_PATH, &format!(r#"{{"ControlArn":"{arn}"}}"#))
+                            .await;
+                        assert_eq!(
+                            (status, error_code(&body).as_str()),
+                            (404, "ResourceNotFoundException"),
+                            "case {case}: expected GetControl to report no record for the \
+                             RELATED_CONTROL target {arn}, got {status} {body:?}"
+                        );
+                    }
 
                     // A relation holds between two controls, so the control on the other
                     // side reports it too: a client filtering on either ARN has to see it.

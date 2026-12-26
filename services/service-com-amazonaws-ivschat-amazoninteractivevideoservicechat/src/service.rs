@@ -144,11 +144,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated_refusals: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             // EVERY operation the model binds is in that table, implemented or still
             // scaffolded: a declared constraint is a property of the INPUT SHAPE and the

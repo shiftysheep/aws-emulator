@@ -21,7 +21,9 @@
 //!    `RollbackToPrimaryCluster` puts the domain back onto the cluster it came from.
 //! 6. `UpdateClone` takes one setting per request — the retention PERIOD riding with the
 //!    cutover onto the cloned cluster it is the period of — and only against a domain that
-//!    has an upgrade in progress.
+//!    has an upgrade in progress; and the retention ACTION, which ends a period that does
+//!    not begin until cutover completes, is refused by naming that member when a request
+//!    asks for a cutover and carries the action at the same time.
 //! 7. `DescribeDomainChangeProgress` answers about the change a `ChangeId` names, the
 //!    most recent one when it names none, and refuses with AWS's constant sentence every
 //!    read that resolves to no change-progress record at all.
@@ -65,6 +67,23 @@ const SHIFT_WITH_CUTOVER: &str =
 /// See [`NO_SETTING`]: a setting asked for beside the action that ends the retention period.
 const ONE_SETTING_ONLY: &str =
     "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions";
+
+/// The whole sentence a request carrying the retention ACTION together with a cutover is
+/// refused with: the action ends a period that does not begin until cutover completes
+/// (`RetentionOptions$RetentionAction`, "Valid only after cutover completes"), so the
+/// refusal names the premature union member rather than the request's shape. Fixed text
+/// whose one variable part is that member name, spelled out here so the wording is the
+/// expectation.
+const ACTION_WITH_CUTOVER: &str =
+    "RetentionAction is only valid post-cutover; it cannot be provided with a cutover.";
+
+/// The two values `RetentionAction` declares
+/// (`smithy_query(query="shape",shape="RetentionAction")`).
+const RETENTION_ACTIONS: [&str; 2] = ["RollbackToPrimaryCluster", "DeletePrimaryCluster"];
+
+/// The two values `CutoverTarget` declares
+/// (`smithy_query(query="shape",shape="CutoverTarget")`).
+const CUTOVER_TARGETS: [&str; 2] = ["ClonedCluster", "PrimaryCluster"];
 
 /// The whole sentence a progress read is refused with when it resolves to no
 /// change-progress record — a constant with no variable part, spelled out here rather than
@@ -828,13 +847,17 @@ async fn update_clone_takes_exactly_one_setting_of_an_upgrade_in_progress() {
             }),
             SHIFT_WITH_CUTOVER,
         ),
+        // The retention ACTION beside the cutover whose completion the period it ends waits
+        // on: a rule of its own, stated at the premature member. Every combination of the
+        // published cutover targets and retention actions is driven by the test that
+        // follows this one.
         (
             "a cutover and a retention action",
             json!({
                 "CutoverOptions": {"Target": "ClonedCluster"},
                 "RetentionOptions": {"RetentionAction": "DeletePrimaryCluster"}
             }),
-            ONE_SETTING_ONLY,
+            ACTION_WITH_CUTOVER,
         ),
         (
             "a traffic shift and a retention action",
@@ -895,6 +918,122 @@ async fn update_clone_takes_exactly_one_setting_of_an_upgrade_in_progress() {
         still_waiting.text("refusals", "/ChangeProgressStatus/ConfigChangeStatus"),
         "PendingUserInput",
         "a refused request leaves the upgrade where it was"
+    );
+}
+
+/// RULE 6: the retention ACTION ends a period that does not begin until cutover completes,
+/// so a request asking for a cutover may not carry it — and such a request is refused by
+/// naming that premature member, not the shape of the request.
+///
+/// The rows span what the rule generalises over: every combination of the targets
+/// `CutoverTarget` publishes and the actions `RetentionAction` publishes, none of which
+/// changes the sentence. The same cutover WITHOUT the action is accepted, and the action on
+/// its own is accepted once that cutover has completed — so the refusal is about WHEN the
+/// action was asked for, not about naming two option blocks.
+#[tokio::test]
+async fn a_retention_action_cannot_be_asked_for_with_a_cutover() {
+    let router = router();
+    let name = "clone-action-with-cutover";
+    create(&router, name, Some("7.10")).await;
+    let started = upgrade(
+        &router,
+        &cloned_upgrade_body(name, "OpenSearch_1.3", Some(RETENTION_HOURS)),
+    )
+    .await;
+    let upgrade_change = started.text("the upgrade starts", "/ChangeProgressDetails/ChangeId");
+    poll_until(
+        "the clone becomes ready",
+        || progress(&router, name, Some(&upgrade_change)),
+        |answer| {
+            answer
+                .body
+                .pointer("/ChangeProgressStatus/ConfigChangeStatus")
+                == Some(&json!("PendingUserInput"))
+        },
+    )
+    .await;
+
+    for target in CUTOVER_TARGETS {
+        for action in RETENTION_ACTIONS {
+            let label = format!("a cutover to {target} carrying {action}");
+            let refused = update_clone(
+                &router,
+                name,
+                &json!({
+                    "CutoverOptions": {"Target": target},
+                    "RetentionOptions": {"RetentionAction": action}
+                }),
+            )
+            .await;
+            assert_eq!(
+                refused.status, 400,
+                "case {label:?}: expected 400, got {} {}",
+                refused.status, refused.body
+            );
+            assert!(
+                refused.error_type.contains("ValidationException"),
+                "case {label:?}: expected a ValidationException, got {:?}",
+                refused.error_type
+            );
+            assert_eq!(
+                refused.text(&label, "/message"),
+                ACTION_WITH_CUTOVER,
+                "case {label:?}: expected {ACTION_WITH_CUTOVER:?}, got {}",
+                refused.body
+            );
+        }
+    }
+
+    // None of those refusals moved the upgrade: it is still waiting on the caller, so the
+    // cutover they asked for is still there to be made.
+    let waiting = progress(&router, name, Some(&upgrade_change)).await;
+    assert_eq!(
+        waiting.text(
+            "a refused action leaves the upgrade alone",
+            "/ChangeProgressStatus/ConfigChangeStatus"
+        ),
+        "PendingUserInput",
+        "a refused request leaves the upgrade where it was, got {}",
+        waiting.body
+    );
+
+    // The cutover on its own is accepted, and once it has completed so is the action those
+    // refusals called premature.
+    let cutover = update_clone(
+        &router,
+        name,
+        &json!({"CutoverOptions": {"Target": "ClonedCluster"}}),
+    )
+    .await;
+    assert_eq!(
+        cutover.status, 200,
+        "case \"the cutover without the action\": expected 200, got {} {}",
+        cutover.status, cutover.body
+    );
+    poll_until(
+        "the cutover completes",
+        || progress(&router, name, None),
+        |answer| {
+            answer
+                .body
+                .pointer("/ChangeProgressStatus/ConfigChangeStatus")
+                == Some(&json!("Completed"))
+        },
+    )
+    .await;
+    // Each of those actions is accepted post-cutover in its own right (rule 5); here one of
+    // them is enough to show the refusals above were about the cutover in the same request.
+    let action = RETENTION_ACTIONS[0];
+    let ended = update_clone(
+        &router,
+        name,
+        &json!({"RetentionOptions": {"RetentionAction": action}}),
+    )
+    .await;
+    assert_eq!(
+        ended.status, 200,
+        "case \"{action} once the cutover completed\": expected 200, got {} {}",
+        ended.status, ended.body
     );
 }
 

@@ -52,6 +52,10 @@ struct UpdateRow {
     created: Value,
     updated: Value,
     schema_version: i64,
+    /// Whether the service VALIDATES a connection of the kind the row's UPDATE states — a
+    /// unified connection — which is what decides whether the updated definition reports a
+    /// validation state at all (`Connection$Status`).
+    validated: bool,
 }
 
 fn update_rows() -> Vec<UpdateRow> {
@@ -78,6 +82,7 @@ fn update_rows() -> Vec<UpdateRow> {
                 },
             }),
             schema_version: 1,
+            validated: false,
         },
         UpdateRow {
             case: "the optional members the update omits are cleared",
@@ -96,6 +101,7 @@ fn update_rows() -> Vec<UpdateRow> {
                 "ConnectionProperties": { "KAFKA_BOOTSTRAP_SERVERS": "broker.internal:9094" },
             }),
             schema_version: 1,
+            validated: false,
         },
         UpdateRow {
             case: "per-environment property maps the update adds raise the schema version",
@@ -114,6 +120,7 @@ fn update_rows() -> Vec<UpdateRow> {
                 "PythonProperties": { "API_VERSION": "60.0" },
             }),
             schema_version: 2,
+            validated: true,
         },
         UpdateRow {
             case: "per-environment property maps the update omits drop the schema version",
@@ -135,6 +142,7 @@ fn update_rows() -> Vec<UpdateRow> {
                 "ConnectionProperties": { "JDBC_CONNECTION_URL": "jdbc:awsathena://there" },
             }),
             schema_version: 1,
+            validated: false,
         },
         UpdateRow {
             case: "the connection type, requirements and authentication are all rewritten",
@@ -165,6 +173,7 @@ fn update_rows() -> Vec<UpdateRow> {
                 },
             }),
             schema_version: 1,
+            validated: false,
         },
     ]
 }
@@ -336,13 +345,21 @@ async fn an_update_replaces_the_whole_stored_connection_definition() {
              {after}",
             row.case
         );
-        // The connection's own status is reported after the update as after the create: the
-        // definition is written synchronously, so it is ready. Nothing connected to the data
-        // source, so no validation outcome is reported beside it.
+        // The connection's own validation state after the update is the one its kind implies:
+        // the service validates a unified connection and nothing validates a legacy one, so a
+        // read reports a state for the first and none at all for the second. Nothing connected
+        // to the data source either way, so no validation outcome is reported beside it.
+        let expected_status = row.validated.then_some("READY");
         assert_eq!(
             after.get("Status").and_then(Value::as_str),
-            Some("READY"),
-            "case {:?}: a written connection definition is ready, got {after}",
+            expected_status,
+            "case {:?}: expected Status {expected_status:?}, got {after}",
+            row.case
+        );
+        assert_eq!(
+            after.get("Status").and_then(Value::as_str),
+            before.get("Status").and_then(Value::as_str),
+            "case {:?}: and the one the created connection carried, got {after}",
             row.case
         );
         for member in ["StatusReason", "LastConnectionValidationTime"] {

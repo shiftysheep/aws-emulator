@@ -1175,22 +1175,19 @@ async fn an_over_nested_statement_is_refused() {
 #[tokio::test]
 async fn a_revoked_certificate_is_reported_and_filtered_as_revoked() {
     let (router, engine) = router_with_engine();
-    // Two issued private certificates — exportable by provenance; only the first is
-    // revoked, so the other is the control the filter must leave out.
+    // Two issued PUBLIC certificates that opted in to export — the type and the opt-in
+    // `RevokeCertificate` applies to; only the first is revoked, so the other is the
+    // control the filter must leave out.
     let mut arns = Vec::new();
     for domain in ["revoked.example.com", "live.example.com"] {
         let arn = request_certificate(
             &router,
-            &json!({
-                "DomainName": domain,
-                "CertificateAuthorityArn": PRIVATE_CA_ARN,
-                "ValidationMethod": "DNS",
-            }),
+            &crate::certificate_revocation::revocable_request(domain, &[]),
         )
         .await;
+        crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &arn);
         arns.push(arn);
     }
-    make_validation_due_now(&engine);
     // The one fact `RevokeCertificate` requires of a certificate, which
     // `ExportCertificate` sets in production (see `mark_exported`).
     mark_exported(&engine, &arns[0]);

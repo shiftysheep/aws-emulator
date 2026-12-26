@@ -101,7 +101,8 @@ impl Record {
     /// Each member the call states replaces what the record carries; a member it does not state
     /// leaves that part as it was. The two expiration members are one definition, so a call
     /// that states either replaces BOTH — which is what keeps a record from ever stating both
-    /// alternatives or neither.
+    /// alternatives or neither — and the definition ANSWERS the flag either way: a suppression
+    /// that expires at an instant is definitely not indefinite.
     fn apply(&mut self, stated: &Value) {
         let stated = object(stated);
         if EXPIRATION_MEMBERS
@@ -110,10 +111,14 @@ impl Record {
         {
             for member in EXPIRATION_MEMBERS {
                 self.members.remove(member);
-                if let Some(value) = stated.get(member) {
-                    self.members.insert(member.to_string(), value.clone());
-                }
             }
+            let date = stated.get(EXPIRATION_MEMBERS[0]);
+            if let Some(date) = date {
+                self.members
+                    .insert(EXPIRATION_MEMBERS[0].to_string(), date.clone());
+            }
+            self.members
+                .insert(EXPIRATION_MEMBERS[1].to_string(), json!(date.is_none()));
         }
         if let Some(description) = stated.get(DESCRIPTION) {
             self.members

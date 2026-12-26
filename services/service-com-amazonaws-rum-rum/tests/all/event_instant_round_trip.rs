@@ -38,6 +38,14 @@
 //! is reported at its own instant, each is selected by a window covering that instant alone,
 //! none of them is selected by a window covering only the moment of the flush, and all of
 //! them carry the ONE `log_stream` instant of the delivery that carried them.
+//!
+//! One table closes the gap those leave: they all deliver instants decades from any run's
+//! clock, where the two instants of the document could not be confused, while the ordinary
+//! web client uploads SECONDS after the interaction it reports. Its rows differ in that
+//! distance alone — one second to an hour — and each is reported at the instant it was
+//! supplied at, is selected by a window covering that instant, and is selected by NO window
+//! that begins at the first instant its delivery can have been received at, however little
+//! the two instants differ by.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -988,6 +996,149 @@ async fn one_flush_reports_every_buffered_event_at_its_own_instant() {
         "case \"the moment of the flush\": a window covering only the moment the batch was \
          uploaded must report nothing, got {at_the_flush:?}"
     );
+}
+
+/// One event whose occurrence instant sits only SECONDS before the moment its batch is
+/// received — the case the two tables above leave open, since every instant they deliver
+/// sits decades from any run's clock.
+///
+/// A client that uploads a handful of seconds after the interaction it reports is the
+/// ordinary web client, and it is the case where the two instants of the document are nearly
+/// the same number: a document stamped from the receipt clock still looks plausible beside
+/// one carrying the instant the client supplied. The rows differ in that distance alone —
+/// one second, a few seconds, a minute and a half, an hour — because the distance is what a
+/// receipt-stamped document would be wrong by, and the rule holds however small it is.
+struct NearReceipt {
+    case: &'static str,
+    /// How far BEFORE the delivery the client says the event occurred, in whole seconds.
+    /// One second is the smallest distance a document reporting the receipt instant at
+    /// whole-second resolution can be told apart at.
+    seconds_before: i64,
+}
+
+/// The distances a row's occurrence instant sits before the delivery that carries it.
+fn near_receipt() -> Vec<NearReceipt> {
+    vec![
+        NearReceipt {
+            case: "one second before the delivery",
+            seconds_before: 1,
+        },
+        NearReceipt {
+            case: "a few seconds before the delivery",
+            seconds_before: 5,
+        },
+        NearReceipt {
+            case: "a minute and a half before the delivery",
+            seconds_before: 90,
+        },
+        NearReceipt {
+            case: "an hour before the delivery",
+            seconds_before: 3_600,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn an_instant_seconds_before_the_delivery_is_still_the_instant_reported() {
+    let emulator = Emulator::new();
+    let batch_id = "77777777-2222-4333-8444-555555555555";
+    for (index, row) in near_receipt().iter().enumerate() {
+        // One monitor per row, so each window selects from that row's event alone.
+        let monitor = format!("near-receipt-{index}");
+        let monitor_id = emulator.create_monitor(&monitor).await;
+        let id = event_id(index);
+        // The reading taken BEFORE the delivery is both what this row's occurrence instant
+        // is measured back from and the first instant the delivery can have been received
+        // at, so the case needs no second reading to place the two apart and does not
+        // depend on how long anything takes.
+        let received_from = now_seconds();
+        let supplied_seconds = received_from - row.seconds_before;
+        let supplied_millis = supplied_seconds.saturating_mul(MILLIS_PER_SECOND);
+        deliver(
+            &emulator,
+            row.case,
+            &monitor_id,
+            batch(
+                batch_id,
+                &monitor,
+                &monitor_id,
+                vec![event_at(&id, &json!(supplied_seconds))],
+            ),
+        )
+        .await;
+        let received_to = now_seconds();
+
+        let reported = collected(&emulator, row.case, &monitor, window_covering(supplied_millis)).await;
+        assert_eq!(
+            reported.len(),
+            1,
+            "case {:?}: the window covering the supplied instant must report the one \
+             accepted event, got {reported:?}",
+            row.case
+        );
+        let document = &reported[0];
+        assert_eq!(
+            document["event_id"].as_str(),
+            Some(id.as_str()),
+            "case {:?}: expected the accepted event to be reported, got {document}",
+            row.case
+        );
+        assert_eq!(
+            document["event_timestamp"].as_i64(),
+            Some(supplied_millis),
+            "case {:?}: expected event_timestamp to be the supplied instant as \
+             {supplied_millis} milliseconds since the epoch, got {:?}",
+            row.case,
+            document["event_timestamp"]
+        );
+        // The receipt instant is the service's own and is bracketed EXACTLY by the two
+        // readings around the delivery: all three come from the one clock, and the stamp is
+        // taken between them and reported at whole-second resolution, which is monotone. No
+        // slack is given here, because the distance a row places its own instant at is
+        // seconds rather than decades.
+        let receipt = log_stream_seconds(row.case, document);
+        assert!(
+            (received_from..=received_to).contains(&receipt),
+            "case {:?}: expected the log_stream instant to be the moment the batch was \
+             received, inside {received_from}..={received_to}, got {receipt} ({})",
+            row.case,
+            document["log_stream"]
+        );
+        assert_ne!(
+            receipt, supplied_seconds,
+            "case {:?}: the log_stream instant is the moment of RECEIPT, so it must not be \
+             the instant the client supplied {} seconds earlier, got {}",
+            row.case,
+            row.seconds_before,
+            document["log_stream"]
+        );
+        assert_eq!(
+            document["batch_id"].as_str(),
+            Some(batch_id),
+            "case {:?}: expected the document to carry the BatchId the call delivered, got \
+             {document}",
+            row.case
+        );
+
+        // And the window that begins at the first instant this delivery can have been
+        // received at reports NOTHING: it covers every instant the receipt clock can have
+        // read (`Before` is omitted, so the window runs to the moment the query is
+        // performed) and none of the instant the client supplied, so an event re-dated to
+        // its upload would be reported here and one carrying its own instant is not.
+        let at_the_upload = collected(
+            &emulator,
+            row.case,
+            &monitor,
+            json!({"After": received_from.saturating_mul(MILLIS_PER_SECOND)}),
+        )
+        .await;
+        assert!(
+            at_the_upload.is_empty(),
+            "case {:?}: a window covering the moment the batch was uploaded, and no earlier \
+             instant, must report nothing, got {at_the_upload:?}",
+            row.case
+        );
+    }
 }
 
 #[test]

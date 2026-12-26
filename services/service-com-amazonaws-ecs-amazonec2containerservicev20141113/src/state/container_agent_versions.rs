@@ -167,6 +167,100 @@ pub fn published_agent_catalog(
     catalog
 }
 
+/// How many publications one memo holds the catalogue of at once ([`AgentCatalogMemo`]).
+///
+/// THIS NUMBER IS THE EMULATOR'S: the publication an account resolves is ONE, and it changes
+/// only when the image catalogue it is rendered from does, so a handful of entries spans every
+/// publication a process reads while leaving the memo a fixed size. The entry read LAST is the
+/// one kept when a further publication arrives.
+const MAX_MEMOISED_CATALOGS: usize = 16;
+
+/// The catalogue of each publication already read, so one publication is read ONCE however many
+/// passes ask for it.
+///
+/// A pass that materialises the registrations the clock owes
+/// ([`super::ec2_capacity::settle_ec2_capacity`]) runs on every reporting call of this service
+/// and on every wake-up of its clock, and the catalogue it reads the agent facts out of is
+/// rendered from the WHOLE published image catalogue of the Amazon EC2 service — hundreds of
+/// parameters over hundreds of images, built under that service's own lock. Rendering it once
+/// per pass would make every pass of this service cost that rendering and hold the other
+/// service's lock for it, so every call of THAT service queues behind this one's clock; the
+/// publication itself changes only when the image catalogue changes, so it is read once per
+/// publication instead.
+///
+/// The key is a FINGERPRINT of the publication's own members
+/// ([`super::ec2_capacity::agent_publication_fingerprint`]), so an entry answers for exactly the
+/// publication it was read from: a catalogue is never served for a publication that has since
+/// changed, and the memo holds no reference to any store.
+#[derive(Debug)]
+pub struct AgentCatalogMemo {
+    /// The catalogues held, each under the fingerprint of the publication it was read from, the
+    /// most recently read last.
+    held: ::std::sync::Mutex<Vec<(u64, ::std::sync::Arc<PublishedAgentCatalog>)>>,
+}
+
+impl AgentCatalogMemo {
+    /// An empty memo, which reads every publication it is first asked about.
+    pub const fn new() -> Self {
+        Self {
+            held: ::std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The catalogue of the publication `fingerprint` identifies, reading it through `read` only
+    /// where this memo does not already hold that publication's.
+    ///
+    /// `read` is called at most once per publication, and not at all for one already held.
+    pub fn catalog_of(
+        &self,
+        fingerprint: u64,
+        read: impl FnOnce() -> BTreeMap<String, ec2::PublicSsmParameterValue>,
+    ) -> ::std::sync::Arc<PublishedAgentCatalog> {
+        if let Some(held) = self.held_catalog(fingerprint) {
+            return held;
+        }
+        let catalog = ::std::sync::Arc::new(published_agent_catalog(&read()));
+        if let Ok(mut held) = self.held.lock() {
+            held.retain(|(key, _)| *key != fingerprint);
+            held.push((fingerprint, ::std::sync::Arc::clone(&catalog)));
+            while held.len() > MAX_MEMOISED_CATALOGS {
+                held.remove(0);
+            }
+        }
+        catalog
+    }
+
+    /// The catalogue held for `fingerprint`, moved to the end as the one read LAST — `None`
+    /// where this memo holds none for it.
+    fn held_catalog(&self, fingerprint: u64) -> Option<::std::sync::Arc<PublishedAgentCatalog>> {
+        let mut held = self.held.lock().ok()?;
+        let at = held.iter().position(|(key, _)| *key == fingerprint)?;
+        let entry = held.remove(at);
+        let catalog = ::std::sync::Arc::clone(&entry.1);
+        held.push(entry);
+        Some(catalog)
+    }
+}
+
+impl Default for AgentCatalogMemo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The ONE memo the passes of this service share, so a publication read for one pass is not read
+/// again for the next.
+static PUBLISHED_AGENT_CATALOGS: AgentCatalogMemo = AgentCatalogMemo::new();
+
+/// The catalogue of the publication `fingerprint` identifies, read through `read` only where no
+/// earlier pass has already read that same publication ([`AgentCatalogMemo`]).
+pub fn memoised_agent_catalog(
+    fingerprint: u64,
+    read: impl FnOnce() -> BTreeMap<String, ec2::PublicSsmParameterValue>,
+) -> ::std::sync::Arc<PublishedAgentCatalog> {
+    PUBLISHED_AGENT_CATALOGS.catalog_of(fingerprint, read)
+}
+
 /// Whether the agent release `version_info` carries is newer than `than`.
 fn is_newer_agent_version(version_info: &VersionInfo, than: &str) -> bool {
     match (
@@ -408,5 +502,100 @@ mod tests {
                 "case {case:?}: expected no update to be available once the update landed"
             );
         }
+    }
+
+    /// RULE: the catalogue of ONE publication is read once however many passes ask for it, and a
+    /// publication that has CHANGED is read again — so a pass is never served the catalogue of a
+    /// publication that no longer stands, and a pass never costs a reading of one already read.
+    #[test]
+    fn one_publication_is_read_once_and_a_changed_one_is_read_again() {
+        /// The publication of one ECS-optimized hierarchy: `image` with `agent_version`
+        /// published about it.
+        fn publication(
+            image: &str,
+            agent_version: &str,
+        ) -> BTreeMap<String, ec2::PublicSsmParameterValue> {
+            [
+                (
+                    "/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id",
+                    published(image),
+                ),
+                (
+                    "/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/ecs_agent_version",
+                    published(agent_version),
+                ),
+            ]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect()
+        }
+
+        let memo = AgentCatalogMemo::new();
+        let reads = ::std::cell::Cell::new(0usize);
+        let image = "ami-00000000000000001";
+        // The rows are the passes one process makes, in order: the first over a publication, a
+        // second over the very same one, one over a publication that has changed, one back over
+        // the first, and one over a publication that publishes no agent release at all.
+        let rows: [(&str, u64, &str, usize, Option<&str>); 5] = [
+            ("the first pass over a publication", 1, "1.90.0", 1, Some("1.90.0")),
+            ("a second pass over the same publication", 1, "1.90.0", 1, Some("1.90.0")),
+            ("a pass over a publication that has changed", 2, "1.97.0", 2, Some("1.97.0")),
+            ("a pass back over the earlier publication", 1, "1.90.0", 2, Some("1.90.0")),
+            ("a pass over a publication with no agent release", 3, "", 3, None),
+        ];
+        for (case, fingerprint, agent_version, expected_reads, expected) in rows {
+            let catalog = memo.catalog_of(fingerprint, || {
+                reads.set(reads.get() + 1);
+                match agent_version.is_empty() {
+                    true => BTreeMap::new(),
+                    false => publication(image, agent_version),
+                }
+            });
+            assert_eq!(
+                reads.get(),
+                expected_reads,
+                "case {case:?}: expected the publication to have been read {expected_reads} \
+                 times by now, got {}",
+                reads.get(),
+            );
+            let reported = catalog
+                .reported_version_info(Some(image))
+                .and_then(|reported| reported.agent_version);
+            assert_eq!(
+                reported.as_deref(),
+                expected,
+                "case {case:?}: expected the agent release {expected:?}, got {reported:?}"
+            );
+        }
+
+        // And the memo is BOUNDED: a publication dropped to make room for the ones read since is
+        // read again rather than answered from an entry that is no longer there.
+        for further in 0..MAX_MEMOISED_CATALOGS {
+            let fingerprint = 100 + further as u64;
+            memo.catalog_of(fingerprint, || {
+                reads.set(reads.get() + 1);
+                publication(image, "1.50.0")
+            });
+        }
+        let case = "a publication dropped to make room for later ones";
+        let before = reads.get();
+        let catalog = memo.catalog_of(1, || {
+            reads.set(reads.get() + 1);
+            publication(image, "1.90.0")
+        });
+        assert_eq!(
+            reads.get(),
+            before + 1,
+            "case {case:?}: expected it to be read again, got {} reads against {before}",
+            reads.get(),
+        );
+        let reported = catalog
+            .reported_version_info(Some(image))
+            .and_then(|reported| reported.agent_version);
+        assert_eq!(
+            reported.as_deref(),
+            Some("1.90.0"),
+            "case {case:?}: expected the publication's own agent release, got {reported:?}"
+        );
     }
 }

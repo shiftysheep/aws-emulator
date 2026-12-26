@@ -51,29 +51,57 @@ impl NetworkMigrationJobStep {
     }
 }
 
-/// The steps a MAPPING run is made of, in the order it runs them.
+/// The step a MAPPING run opens with, whatever it has to translate: the stage PREPARES the
+/// source network before it maps anything out of it.
 ///
 /// The names, their order and which of them works on segments are the SERVICE's own, read
 /// off the mapping progress its wire carries: the model declares no shape for this member
 /// at all (see `crate::ops::types::network_migration_mapping_job_details_types`), so there
 /// is nothing to derive them from — a run's steps are what the stage does, not a function
-/// of the request. The stage prepares the source network, TRANSLATES its constructs into
-/// the run's segments — the one step of this stage that works on them, so the only one the
-/// segment counters belong to — links those segments to one another, validates what it
-/// linked and saves it.
-pub const MAPPING_JOB_STEPS: [NetworkMigrationJobStep; 5] = [
-    NetworkMigrationJobStep::fixed("Preparing", false),
+/// of the request, and a step it did not run is no part of the progress it reports.
+const MAPPING_JOB_OPENING_STEP: NetworkMigrationJobStep =
+    NetworkMigrationJobStep::fixed("Preparing", false);
+
+/// The steps a MAPPING run runs ON the segments it translates, in the order it runs them:
+/// it TRANSLATES the source network's constructs into the run's segments — the one step of
+/// this stage that works on each of them, so the only one the segment counters belong to —
+/// links those segments to one another and validates what it linked.
+///
+/// A run with nothing to translate runs none of them: there is no segment to translate, to
+/// link or to validate, so no such step is part of the work that run did.
+const MAPPING_JOB_SEGMENT_STEPS: [NetworkMigrationJobStep; 3] = [
     NetworkMigrationJobStep::fixed("Translating", true),
     NetworkMigrationJobStep::fixed("Linking Segments", false),
     NetworkMigrationJobStep::fixed("Validating", false),
-    NetworkMigrationJobStep::fixed("Saving", false),
 ];
+
+/// The step a MAPPING run ends on, whatever it translated: the stage SAVES what it mapped.
+const MAPPING_JOB_CLOSING_STEP: NetworkMigrationJobStep =
+    NetworkMigrationJobStep::fixed("Saving", false);
+
+/// The steps a MAPPING run translating `segment_count` segments is made of, in the order it
+/// runs them: the stage's own opening and closing steps always
+/// ([`MAPPING_JOB_OPENING_STEP`], [`MAPPING_JOB_CLOSING_STEP`]), and the steps that work on
+/// the run's segments ([`MAPPING_JOB_SEGMENT_STEPS`]) only for a run that HAS segments to
+/// work on.
+///
+/// A run's progress reports the work the run did, so a run that translated nothing reports
+/// neither the steps that would have done it nor counters for segments there were none of.
+pub fn mapping_job_steps(segment_count: usize) -> Vec<NetworkMigrationJobStep> {
+    let mut steps = Vec::with_capacity(MAPPING_JOB_SEGMENT_STEPS.len() + 2);
+    steps.push(MAPPING_JOB_OPENING_STEP);
+    if segment_count > 0 {
+        steps.extend(MAPPING_JOB_SEGMENT_STEPS.iter().cloned());
+    }
+    steps.push(MAPPING_JOB_CLOSING_STEP);
+    steps
+}
 
 /// The steps every CODE-GENERATION run begins with, whatever it generates: the stage
 /// prepares, loads the segments the execution's mapping translated — the step the segment
 /// counters belong to — and splits them over the code it is about to generate. Read off
 /// the code-generation progress this service's wire carries, exactly as
-/// [`MAPPING_JOB_STEPS`] is.
+/// [`mapping_job_steps`] is.
 const CODE_GENERATION_JOB_LEADING_STEPS: [NetworkMigrationJobStep; 3] = [
     NetworkMigrationJobStep::fixed("Preparing", false),
     NetworkMigrationJobStep::fixed("Loading Segments", true),
@@ -261,18 +289,31 @@ mod tests {
     }
 
     /// A run's progress reports as many steps as it says it has, and the segment counters
-    /// on the steps that work on segments alone.
+    /// on the steps that work on segments alone — and a mapping run reports the steps that
+    /// work on segments only when it HAS segments to work on.
     #[test]
     fn a_runs_progress_counts_the_steps_it_reports() {
         let started_at = SystemTime::now();
         let duration = Duration::from_secs(3);
         // The rows span the pipelines a job of this service runs, with the step count each
         // is known to have independently of what the progress says.
-        for (case, steps, count) in [
-            ("a mapping run", MAPPING_JOB_STEPS.to_vec(), 5),
+        for (case, steps, segments, count) in [
+            (
+                "a mapping run that translated segments",
+                mapping_job_steps(2),
+                2usize,
+                5,
+            ),
+            (
+                "a mapping run that translated nothing",
+                mapping_job_steps(0),
+                0,
+                2,
+            ),
             (
                 "a code-generation run of one format",
                 code_generation_job_steps(&["LZA".to_string()]),
+                2,
                 6,
             ),
         ] {
@@ -280,7 +321,7 @@ mod tests {
                 &steps,
                 started_at,
                 started_at + duration,
-                2,
+                segments,
                 started_at + duration,
             );
             let reported = progress.steps.clone().unwrap_or_default();

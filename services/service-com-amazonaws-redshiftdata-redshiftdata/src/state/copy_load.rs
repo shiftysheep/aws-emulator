@@ -459,15 +459,41 @@ fn source_bucket(statement: &CopyStatement) -> String {
         .unwrap_or_default()
 }
 
-/// One text a load error records, cut to the width the system table declares
-/// for it: `STL_LOAD_ERRORS` reports a rejected row's line and field as
-/// `char(1024)`, so nothing larger than that is kept for one.
+/// One text a load error records, as `STL_LOAD_ERRORS` holds it: rendered
+/// BYTE-WISE, with one `.` dot for every byte outside ASCII, and cut to the
+/// width the system table declares for it.
+///
+/// The log reports a rejected row's line and its field as `char(1024)`, a type
+/// that holds one byte per position: a character the source encoded in more
+/// than one byte is rendered as one dot PER BYTE, so what the log spells out is
+/// the length in BYTES of the text the row was rejected over — which is the
+/// length a character column's byte-counted declaration refused it against —
+/// rather than its length in characters. Nothing past that width is kept.
 fn recorded_text(value: &str) -> String {
-    value.chars().take(RECORDED_TEXT_LENGTH).collect()
+    let mut recorded = String::new();
+    for character in value.chars() {
+        if recorded.len() >= RECORDED_TEXT_LENGTH {
+            break;
+        }
+        if character.is_ascii() {
+            recorded.push(character);
+            continue;
+        }
+        for _ in 0..character.len_utf8() {
+            recorded.push(DOTTED_BYTE);
+        }
+    }
+    // Every character written above is one byte, so the cut is at a character
+    // boundary wherever it falls.
+    recorded.truncate(RECORDED_TEXT_LENGTH);
+    recorded
 }
 
 /// That declared width.
 const RECORDED_TEXT_LENGTH: usize = 1_024;
+
+/// What one byte outside ASCII is rendered as.
+const DOTTED_BYTE: char = '.';
 
 /// The `url`s a manifest lists, each with whether the load fails if it is not
 /// there.
@@ -1186,4 +1212,68 @@ fn insert(
         );
     }
     Ok(inserted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the text a load error records is rendered byte-wise, every byte
+    /// outside ASCII as its own dot, so the recorded text spells out the BYTE
+    /// count of what the row was rejected over.
+    ///
+    /// The rows span the byte lengths UTF-8 encodes a character in — one, two,
+    /// three and four — ASCII beside them, a value of nothing but ASCII, and the
+    /// width the system table's column declares.
+    #[test]
+    fn a_recorded_text_renders_one_dot_per_byte_outside_ascii() {
+        let cases = [
+            // ASCII is one byte per character and is kept as itself.
+            ("abc", "abc"),
+            ("", ""),
+            ("a,b|c 1", "a,b|c 1"),
+            // Two bytes each, then an ASCII character.
+            ("\u{e9}\u{e9}\u{e9}\u{e9}a", "........a"),
+            ("\u{e9}", ".."),
+            // Three bytes each.
+            ("\u{65e5}\u{672c}", "......"),
+            ("a\u{20ac}b", "a...b"),
+            // Four bytes.
+            ("\u{1f600}", "...."),
+            // A blank tail is ASCII and survives as written.
+            ("ab  ", "ab  "),
+        ];
+        for (value, expected) in cases {
+            let recorded = recorded_text(value);
+            assert_eq!(
+                recorded, expected,
+                "case {value:?}: expected {expected:?}, got {recorded:?}"
+            );
+        }
+    }
+
+    /// RULE, at the width the system table declares: the recorded text is cut to
+    /// that many positions, which are BYTES.
+    #[test]
+    fn a_recorded_text_is_cut_to_the_declared_width() {
+        let cases = [
+            ("a".repeat(RECORDED_TEXT_LENGTH), RECORDED_TEXT_LENGTH),
+            ("a".repeat(RECORDED_TEXT_LENGTH + 1), RECORDED_TEXT_LENGTH),
+            (
+                "\u{e9}".repeat(RECORDED_TEXT_LENGTH),
+                RECORDED_TEXT_LENGTH,
+            ),
+            ("a".repeat(RECORDED_TEXT_LENGTH - 1), RECORDED_TEXT_LENGTH - 1),
+        ];
+        for (value, expected) in cases {
+            let recorded = recorded_text(&value);
+            assert_eq!(
+                recorded.len(),
+                expected,
+                "case of {} characters: expected {expected} positions, got {}",
+                value.chars().count(),
+                recorded.len()
+            );
+        }
+    }
 }

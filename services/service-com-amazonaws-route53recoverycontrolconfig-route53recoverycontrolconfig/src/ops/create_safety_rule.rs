@@ -22,6 +22,11 @@
 //! [`crate::state::MAX_TAG_KEY_LENGTH`] characters — and a request past either is
 //! `ValidationException` (400), refused before anything is stored.
 //!
+//! The safety-rule store is bounded at [`crate::state::MAX_SAFETY_RULES`], and a create
+//! that would pass that ceiling is refused for how many rules the account already holds
+//! rather than for anything the request says: `ServiceQuotaExceededException` (402), the
+//! class the other creates of this service answer their own ceiling in.
+//!
 //! `RuleConfig$Type` names how the rule's controls are evaluated and its type is enumerated
 //! by the model, so a value outside the declared set is `ValidationException` (400) as well,
 //! decided by the gate every enumerated input member of this service passes
@@ -101,6 +106,9 @@
 //!   might have used parameters together incorrectly.
 //! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below):
 //!   403 response - You do not have sufficient access to perform this action.
+//! * `ServiceQuotaExceededException` (HTTP 402) — widened in through `extra_errors` (see
+//!   below): 402 response - You attempted to create more resources than the service allows
+//!   based on service quotas.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -118,7 +126,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53recoverycontrolc
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.route53recoverycontrolconfig#CreateSafetyRule",
-    extra_errors = ["AccessDeniedException"]
+    extra_errors = ["AccessDeniedException", "ServiceQuotaExceededException"]
 )]
 #[derive(Debug)]
 pub enum CreateSafetyRuleErrorModeled {
@@ -130,6 +138,13 @@ pub enum CreateSafetyRuleErrorModeled {
     // surface.
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
+    // Widened in for the same reason: this SERVICE models the shape, and a create refused
+    // because the per-kind store is at its ceiling is refused for how many resources the
+    // account already holds rather than for anything the request says, which is the class
+    // the three other creates answer that condition in. This operation's own error list
+    // omits the shape, so it is widened in here rather than letting this create answer the
+    // same condition differently from the rest of the surface.
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
 }
 
@@ -148,11 +163,22 @@ impl From<CreateSafetyRuleErrorModeled> for CreateSafetyRuleError {
     }
 }
 
-/// This operation's refusal of its own input: every rule it enforces over the request and
-/// the stored tree is `ValidationException` (400), the client error the model declares for
-/// it.
+/// This operation's refusal of its own input: every rule it enforces over what the request
+/// SAYS, read against the stored tree, is `ValidationException` (400), the client error the
+/// model declares for it. A refusal that is not about the request at all — the store having
+/// no room left — is [`quota_exceeded`] instead.
 fn invalid(message: String) -> CreateSafetyRuleError {
     CreateSafetyRuleErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// This operation's refusal of a create the per-kind store has no room for: a limit on how
+/// many resources the account may HOLD rather than on what the request says, which is this
+/// service's `ServiceQuotaExceededException` (402) in every create of it.
+fn quota_exceeded(message: String) -> CreateSafetyRuleError {
+    CreateSafetyRuleErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message,
+    })
+    .into()
 }
 
 /// This operation's refusal of one ARN the request carries, in the shape each class of
@@ -382,9 +408,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // The store is bounded, so a repeated create cannot grow it without limit.
+        // The store is bounded, so a repeated create cannot grow it without limit. The
+        // refusal is about how many safety rules the account already holds and not about
+        // anything this request says, so it is answered in the service's quota class — the
+        // one the three other creates answer their own ceiling in — rather than as invalid
+        // input.
         if guard.safety_rules_full() {
-            return Err(invalid(format!(
+            return Err(quota_exceeded(format!(
                 "this account may hold at most {} safety rules",
                 crate::state::MAX_SAFETY_RULES
             )));

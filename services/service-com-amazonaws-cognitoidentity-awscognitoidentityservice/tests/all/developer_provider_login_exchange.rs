@@ -12,13 +12,16 @@
 //! Cognito will refer to your users … a placeholder that allows your backend and the Cognito
 //! service to communicate about the developer provider"
 //! (`smithy_query(query="doc",shape="CreateIdentityPoolInput",member="DeveloperProviderName")`),
-//! which issues no token at all. So an entry keyed by that name carries a developer user
-//! IDENTIFIER where a token has to be, and the exchange is refused with the modelled
-//! `NotAuthorizedException` carrying AWS's fixed sentence `Invalid login token. Not a Cognito
-//! token.` and vends nothing — whichever identity the pool has registered that identifier
-//! under, and whatever else the request asks for: like every other presented-login refusal,
+//! whose users the account's own back end presents through the DEVELOPER surface alone. So an
+//! entry keyed by that name names no PUBLIC provider at all, and the exchange is refused with
+//! the modelled `InvalidParameterException` carrying AWS's fixed sentence `Please provide a
+//! valid public provider` and vends nothing — whichever identity the pool has registered that
+//! identifier under, whatever value the entry carries, and whatever else the request asks for:
+//! like every other presented-login refusal,
 //! it is decided BEFORE the request's role-selection parameters (`CustomRoleArn`) and before
-//! the pool's own role configuration.
+//! the pool's own role configuration. The narrower `Invalid login token. Not a Cognito token.`
+//! stays reserved for a value presented under THIS service's own provider name that no issuance
+//! of the pool resolves.
 //!
 //! A developer-authenticated identity reaches this exchange the documented way instead: with
 //! the `Token` its `GetOpenIdTokenForDeveloperIdentity` mint handed back, presented under this
@@ -70,6 +73,7 @@ const REFUSED_STATUS: u16 = 400;
 /// AWS's fixed sentences, spelled as literals so the wire-visible text is pinned by the test.
 /// Each is fixed text: no part of it is taken from the request or from stored state.
 const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
+const NO_PUBLIC_PROVIDER: &str = "Please provide a valid public provider";
 const CUSTOM_ROLE_ARN_UNSUPPORTED: &str =
     "Only SAML providers and providers with RoleMappings support custom role ARN.";
 
@@ -289,8 +293,8 @@ async fn a_developer_provider_entry_buys_no_credential_at_the_exchange() {
                     &case,
                     status,
                     &body,
-                    "NotAuthorizedException",
-                    NOT_A_COGNITO_TOKEN,
+                    "InvalidParameterException",
+                    NO_PUBLIC_PROVIDER,
                 );
             }
         }
@@ -356,24 +360,24 @@ async fn the_developer_provider_entry_is_decided_before_the_role_the_vend_would_
             identity_id.as_str(),
             json!({developer_provider: "ordering-user"}),
             Some(custom_role_arn.as_str()),
-            "NotAuthorizedException",
-            NOT_A_COGNITO_TOKEN,
+            "InvalidParameterException",
+            NO_PUBLIC_PROVIDER,
         ),
         (
             "a developer-provider entry against a pool that configures no role",
             bare_identity.as_str(),
             json!({developer_provider: "ordering-user"}),
             None,
-            "NotAuthorizedException",
-            NOT_A_COGNITO_TOKEN,
+            "InvalidParameterException",
+            NO_PUBLIC_PROVIDER,
         ),
         (
             "a developer-provider entry against that pool, beside the same CustomRoleArn",
             bare_identity.as_str(),
             json!({developer_provider: "ordering-user"}),
             Some(custom_role_arn.as_str()),
-            "NotAuthorizedException",
-            NOT_A_COGNITO_TOKEN,
+            "InvalidParameterException",
+            NO_PUBLIC_PROVIDER,
         ),
         (
             "the same identifier under this service's own provider key, beside that \
@@ -456,8 +460,8 @@ async fn a_refused_developer_provider_entry_leaves_the_registration_alone() {
             &format!("attempt {attempt}"),
             status,
             &body,
-            "NotAuthorizedException",
-            NOT_A_COGNITO_TOKEN,
+            "InvalidParameterException",
+            NO_PUBLIC_PROVIDER,
         );
     }
 

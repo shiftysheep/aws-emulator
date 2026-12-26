@@ -94,8 +94,9 @@ const NO_AUTHORIZER_DECISION: &str = "{\"message\":null}";
 
 /// The body the `4xx` control carries: the same member, rendered by that gateway response's
 /// own default template, which is COMPACT — so the two serializations are told apart here
-/// rather than assumed — and ends at that document.
-const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
+/// rather than assumed — followed by the single line feed that terminates this one response
+/// type's own default body.
+const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
 
 /// The body the function returns for a call it serves, which is what an admitted,
 /// well-answered call is served and therefore what no refusal may carry.

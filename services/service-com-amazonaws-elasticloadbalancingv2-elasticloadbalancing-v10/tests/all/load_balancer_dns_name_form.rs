@@ -114,22 +114,25 @@ pub(crate) fn published_host(engine: &Arc<engine::InMemoryEngine>, published: &s
 /// Whether a load balancer of `scheme` publishes as its `DNSName` the NAME Elastic Load
 /// Balancing's form gives it rather than the address this emulator serves it at.
 ///
-/// NO load balancer does: a client handed that value opens a connection to it, and a name this
-/// emulator minted over a zone of its own is resolved by nothing on the machine such a client
-/// runs on, whichever `LoadBalancerSchemeEnum` value the create named — a client inside the
-/// emulated network dials the emulator's own address as readily as one outside it. The question
-/// is still ASKED, by every suite that reads a published value, so the answer lives in one place
-/// rather than being assumed at each of them; it is written out here rather than read from the
-/// service, so the suites assert the rule and not the implementation.
+/// An INTERNAL one does: its nodes "have only private IP addresses", so it "can route requests
+/// only from clients with access to the VPC for the load balancer"
+/// (`CreateLoadBalancerInput$Scheme`) — every client of it is one inside the emulated network,
+/// which this emulator serves and resolves names for, so the member carries a host name with no
+/// port exactly as it is documented. A load balancer of any other scheme is handed to clients
+/// outside this process, which open a connection to the value they are handed and resolve no name
+/// this emulator minted, so it publishes the `host:port` it is served at. The question is ASKED
+/// by every suite that reads a published value, so the answer lives in one place rather than
+/// being assumed at each of them; it is written out here rather than read from the service, so
+/// the suites assert the rule and not the implementation.
 ///
 /// `pub(crate)` so every suite reading a published value tells the two apart one way.
-pub(crate) fn publishes_its_name(_scheme: Option<&str>) -> bool {
-    false
+pub(crate) fn publishes_its_name(scheme: Option<&str>) -> bool {
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("internal"))
 }
 
 /// The address a client DIALS to reach the load balancer that published `published`: the value
-/// itself, since every load balancer of this emulator publishes the `host:port` it is served at
-/// — and the address the store holds for it otherwise, which is the fallback for a load
+/// itself where the load balancer published the `host:port` it is served at, and the address the
+/// store holds for it where it published its NAME instead — which is also the fallback for a load
 /// balancer no socket could be opened for.
 ///
 /// Read off the one store the control plane writes, so it is the address the create really

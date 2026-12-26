@@ -382,6 +382,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let target = target.to_string();
             drop(store);
             record_serving_material(&*self.engine, &target, material);
+            // The replacement key is key material this caller handed over, so it is taken
+            // into custody exactly as the first one was: encrypted under the account's
+            // managed key for this service, reported in event history as a call made for
+            // this caller ([`crate::state::hold_imported_private_key`]).
+            crate::state::hold_imported_private_key(
+                &*self.engine,
+                &state,
+                &region,
+                &target,
+                &input.private_key,
+                now,
+            );
             return Ok(ImportCertificateOutput {
                 certificate_arn: Some(target),
             });
@@ -445,6 +457,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.certificates.insert(arn.clone(), certificate);
         drop(store);
         record_serving_material(&*self.engine, &arn, material);
+        // The key this caller handed over is held encrypted under the account's Amazon Web
+        // Services managed key for this service, under an encryption context naming the
+        // certificate it belongs to, and the call that encrypted it is reported in the
+        // account's event history ([`crate::state::hold_imported_private_key`]).
+        crate::state::hold_imported_private_key(
+            &*self.engine,
+            &state,
+            &region,
+            &arn,
+            &input.private_key,
+            now,
+        );
 
         Ok(ImportCertificateOutput {
             certificate_arn: Some(arn),
@@ -739,6 +763,10 @@ impl ImportedCertificate {
             // own, held for the service that PRESENTS the certificate in the shared
             // material directory rather than on this record.
             private_key: None,
+            // The import's own key is encrypted under the account's Amazon Web Services
+            // managed key for this service once the record is stored
+            // (`crate::state::hold_imported_private_key`), which is what writes this member.
+            encrypted_private_key: None,
             issuance_key_pair: None,
             tags,
             // An imported certificate is not one ACM issued from an Amazon N2 root

@@ -888,6 +888,13 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
         if let Some(refusal) = crate::state::consumer_arn_format_refusal(&input.consumer_arn) {
             return error_response(svc.definition().protocol(), &invalid_argument(refusal));
         }
+        // And an ARN of another Region addresses no consumer this request could reach: a
+        // Kinesis resource "is also scoped by Amazon Web Services Region", so the ARN's own
+        // region segment is compared to the endpoint's ahead of every lookup
+        // ([`crate::state::arn_region_refusal`]).
+        if let Some(refusal) = crate::state::arn_region_refusal(region, &input.consumer_arn) {
+            return error_response(svc.definition().protocol(), &invalid_argument(refusal));
+        }
 
         // The stream's own CMK decides whether its data plane serves this read at all, so the
         // key is resolved against KMS first — exactly as the pull reader resolves it

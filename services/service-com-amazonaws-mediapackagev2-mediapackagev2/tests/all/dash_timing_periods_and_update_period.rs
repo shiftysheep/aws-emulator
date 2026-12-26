@@ -328,11 +328,16 @@ fn update_period_cases() -> Vec<Case> {
             expected: stored(1),
         },
         Case {
-            label: "no minimum update period at all: the rule constrains nothing".to_string(),
+            label: "no minimum update period at all: the rule constrains nothing, and the \
+                    service applies its own period"
+                .to_string(),
             body: one_dash_manifest(json!({"MinBufferTimeSeconds": 2})),
+            // What the service applies to a manifest that named no period; the applied
+            // settings of the DASH family are the subject of
+            // `crate::dash_manifest_service_applied_settings`, which pins each of them.
             expected: Expected::Stored(vec![(
                 "/DashManifests/0/MinUpdatePeriodSeconds".to_string(),
-                Value::Null,
+                json!(2),
             )]),
         },
         Case {

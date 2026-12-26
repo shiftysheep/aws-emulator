@@ -8,7 +8,10 @@
 //! `paymentInstrumentId` it is addressed by ([`mint_payment_instrument_id`]).
 //! `ListPaymentInstruments` reports the instruments a manager owns, narrowed by the
 //! connector and the user a request names, so an instrument that was never created is never
-//! listed.
+//! listed. `DeletePaymentInstrument` takes one OUT OF USE without removing the record: the
+//! delete is documented as "a soft delete operation that preserves the record for audit and
+//! compliance purposes", so the instrument stays readable and listable and reports
+//! [`PAYMENT_INSTRUMENT_STATUS_DELETED`] from the delete on.
 //!
 //! An instrument belongs to a payment MANAGER, which the AgentCore CONTROL plane owns, so
 //! the pre-condition every call of this plane keeps is the sessions' own
@@ -64,6 +67,14 @@ pub const PAYMENT_INSTRUMENT_STATUS_INITIATED: &str = "INITIATED";
 /// enum.
 pub const PAYMENT_INSTRUMENT_STATUS_ACTIVE: &str = "ACTIVE";
 
+/// `PaymentInstrumentStatus` for an instrument a delete has taken out of use, from the same
+/// enum: `DeletePaymentInstrument` is "a soft delete operation that preserves the record for
+/// audit and compliance purposes" and its answer is documented as "the status of the
+/// instrument after deletion. Always DELETED for successful soft delete" (source:
+/// smithy_query query="doc" shape="DeletePaymentInstrumentResponse" member="status"), so the
+/// record stays and reports this status from the delete on.
+pub const PAYMENT_INSTRUMENT_STATUS_DELETED: &str = "DELETED";
+
 /// How long a created payment instrument stays `INITIATED` before it is `ACTIVE`.
 ///
 /// AWS publishes no duration for the linking of the account an instrument is created
@@ -117,6 +128,19 @@ pub const PAYMENT_INSTRUMENT_NOT_FOUND_PREFIX: &str = "Payment instrument not fo
 /// The fixed text [`payment_instrument_not_found`] states after it: the clause that scopes
 /// the refusal to the user and the payment manager the request named.
 pub const PAYMENT_INSTRUMENT_NOT_FOUND_SUFFIX: &str = " for the given user and manager.";
+
+/// How the DELETE of a payment instrument words one the manager holds none of: the same
+/// prefix as the lookups above, and the instrument id the request carried as the last thing
+/// the sentence states.
+///
+/// RECORDED: `DeletePaymentInstrument` states the instrument it could not find and stops
+/// there, where the balance read and the payment scope the sentence with
+/// [`PAYMENT_INSTRUMENT_NOT_FOUND_SUFFIX`]. Both are fixed text around the one variable part,
+/// which is the `paymentInstrumentId` the REQUEST named.
+#[must_use]
+pub fn payment_instrument_not_found_deleting(payment_instrument_id: &str) -> String {
+    format!("{PAYMENT_INSTRUMENT_NOT_FOUND_PREFIX}{payment_instrument_id}")
+}
 
 /// The balance of a token this emulator holds for a wallet nothing has moved funds into or
 /// out of, in that token's smallest denomination.
@@ -182,6 +206,11 @@ pub struct PaymentInstrumentRecord {
     pub created_at: SystemTime,
     /// When this instrument was last changed by a call: its creation instant until one does.
     pub updated_at: SystemTime,
+    /// When a delete took this instrument out of use, and `None` for one no delete has
+    /// reached. The delete is a SOFT one — the record is kept "for audit and compliance
+    /// purposes" — so what it changes is this instant, and the instrument reports `DELETED`
+    /// from it on ([`PaymentInstrumentRecord::status_as_of`]).
+    pub deleted_at: Option<SystemTime>,
     /// The value [`ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::next_seq`] handed
     /// this instrument: its eviction order, and what keeps two instruments created in the
     /// same millisecond apart.
@@ -214,6 +243,8 @@ impl PaymentInstrumentRecord {
             // Nothing has changed this instrument yet, so the last instant it changed is the
             // instant it came into being.
             updated_at: created_at,
+            // Nothing has deleted it either.
+            deleted_at: None,
             seq,
         }
     }
@@ -224,14 +255,24 @@ impl PaymentInstrumentRecord {
         self.created_at.checked_add(PAYMENT_INSTRUMENT_LINKING_SPAN)
     }
 
-    /// This instrument's `PaymentInstrumentStatus` at `now`: `INITIATED` until its linking is
-    /// complete, `ACTIVE` from then on. Read off stored state and the clock, so a report of
-    /// the instrument states the transition that was already due without writing anything.
+    /// This instrument's `PaymentInstrumentStatus` at `now`: `DELETED` once a delete has
+    /// reached it, else `INITIATED` until its linking is complete and `ACTIVE` from then on.
+    /// Read off stored state and the clock, so a report of the instrument states the
+    /// transition that was already due without writing anything.
     pub fn status_as_of(&self, now: SystemTime) -> &'static str {
+        if self.deleted_at.is_some() {
+            return PAYMENT_INSTRUMENT_STATUS_DELETED;
+        }
         match self.active_at() {
             Some(active_at) if now >= active_at => PAYMENT_INSTRUMENT_STATUS_ACTIVE,
             _ => PAYMENT_INSTRUMENT_STATUS_INITIATED,
         }
+    }
+
+    /// Whether this instrument is one a payment may still be drawn on: a soft-deleted
+    /// instrument is kept for the record and is not one of them.
+    pub fn is_live(&self) -> bool {
+        self.deleted_at.is_none()
     }
 
     /// This instrument as the modelled `PaymentInstrument`, which is what the create answers
@@ -463,5 +504,42 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             .collect();
         instruments.sort_by_key(|held| std::cmp::Reverse(held.order_key()));
         instruments
+    }
+
+    /// SOFT-delete the payment instrument a delete addressed — the record is kept, and
+    /// reports `DELETED` from `now` on — and hand back the status it then carries, or the
+    /// sentence naming it as the missing resource
+    /// ([`payment_instrument_not_found_deleting`]).
+    ///
+    /// The instrument is addressed WITHIN the manager that owns it, the connector it draws on
+    /// and the user it belongs to, because each of those members "must match the instrument's"
+    /// own (source: smithy_query query="doc" shape="DeletePaymentInstrumentRequest",
+    /// members `paymentManagerArn`, `paymentConnectorId`, `userId`): an id read under another
+    /// manager, against another connector, or for another user addresses no instrument of
+    /// this request rather than that one. The user member is optional, so a request naming no
+    /// user is scoped to the manager and the connector alone.
+    ///
+    /// A second delete of the same instrument finds it already deleted and answers the same
+    /// status, so the call is the idempotent one the model declares it to be.
+    pub fn delete_payment_instrument(
+        &mut self,
+        payment_manager_arn: &str,
+        payment_instrument_id: &str,
+        payment_connector_id: &str,
+        user_id: Option<&str>,
+        now: SystemTime,
+    ) -> Result<&'static str, String> {
+        let held = self
+            .payment_instruments
+            .get_mut(payment_instrument_id)
+            .filter(|held| held.owned_by(payment_manager_arn))
+            .filter(|held| held.drawn_on(Some(payment_connector_id)))
+            .filter(|held| held.acts_for(user_id))
+            .ok_or_else(|| payment_instrument_not_found_deleting(payment_instrument_id))?;
+        if held.is_live() {
+            held.deleted_at = Some(now);
+            held.updated_at = now;
+        }
+        Ok(held.status_as_of(now))
     }
 }

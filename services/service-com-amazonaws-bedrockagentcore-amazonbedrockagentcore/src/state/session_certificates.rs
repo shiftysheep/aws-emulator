@@ -114,6 +114,26 @@ pub fn browser_tool_certificates<Eng: Send + Sync + 'static>(
         .collect()
 }
 
+/// The secret each certificate of `certificates` references, in the list's own order.
+///
+/// A `Certificate` holds exactly one thing — the location of the material, which is a Secrets
+/// Manager secret ARN — so this list is what makes two certificate lists the SAME list, which
+/// is what a replayed idempotency token is judged by
+/// ([`super::CodeInterpreterSessionRecord::started_as_asked`]).
+#[must_use]
+pub fn certificate_secret_arns(certificates: Option<&Vec<Certificate>>) -> Vec<String> {
+    certificates
+        .map(|held| {
+            held.iter()
+                .map(|certificate| {
+                    let CertificateLocation::secretsManager(location) = &certificate.location;
+                    location.secret_arn.clone()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -182,8 +182,37 @@ pub async fn cognito(router: &MultiServiceRouter, operation: &str, body: &Value)
 /// creating request was signed for, and its id names that region, so a suite
 /// about which pools a policy store can reference seeds each one in the region it
 /// is supposed to live in.
+///
+/// Addressed at that service's own published AWS host, which is the caller that
+/// resolves AWS's hostnames; [`cognito_at`] is the same call for a suite that
+/// chooses which endpoint of this emulator the request reaches.
 pub async fn cognito_in(
     router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    cognito_at(
+        router,
+        &format!("cognito-idp.{region}.amazonaws.com"),
+        region,
+        operation,
+        body,
+    )
+    .await
+}
+
+/// The same call ADDRESSED at `endpoint` — the `host[:port]` the client dialled —
+/// signed for `region`, requiring success, and returning the parsed body.
+///
+/// Which address a request reached this emulator at is part of what a user pool
+/// stores: the URLs a pool publishes for a client to fetch later have to lead back
+/// to the emulator that client reached, so a suite about those URLs chooses the
+/// endpoint each pool is created through. Every request this test crate sends to
+/// the user-pool service is shaped here, once.
+pub async fn cognito_at(
+    router: &MultiServiceRouter,
+    endpoint: &str,
     region: &str,
     operation: &str,
     body: &Value,
@@ -191,7 +220,7 @@ pub async fn cognito_in(
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", format!("cognito-idp.{region}.amazonaws.com"))
+        .header("host", endpoint)
         .header("content-type", "application/x-amz-json-1.1")
         .header(
             "x-amz-target",
@@ -400,8 +429,32 @@ pub async fn user_pool(router: &MultiServiceRouter, name: &str) -> String {
 /// store's own region, so the region a pool is seeded in is part of what a suite
 /// chooses.
 pub async fn user_pool_in(router: &MultiServiceRouter, region: &str, name: &str) -> String {
-    cognito_in(
+    user_pool_at(
         router,
+        &format!("cognito-idp.{region}.amazonaws.com"),
+        region,
+        name,
+    )
+    .await
+}
+
+/// The same, created through a request ADDRESSED at `endpoint` — the `host[:port]`
+/// a client dialled this emulator at ([`cognito_at`]).
+///
+/// The endpoint is part of what the pool stores: it is the address the pool
+/// publishes its OpenID Connect documents on, and so the authority every URL a
+/// reader of that pool reports has to carry. A suite about those URLs chooses the
+/// endpoint each pool is created through; every other suite takes the published
+/// AWS host through [`user_pool_in`].
+pub async fn user_pool_at(
+    router: &MultiServiceRouter,
+    endpoint: &str,
+    region: &str,
+    name: &str,
+) -> String {
+    cognito_at(
+        router,
+        endpoint,
         region,
         "CreateUserPool",
         &json!({ "PoolName": name }),

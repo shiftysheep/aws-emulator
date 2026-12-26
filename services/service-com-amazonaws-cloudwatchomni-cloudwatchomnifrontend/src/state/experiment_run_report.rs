@@ -76,14 +76,14 @@ pub const RUN_QUOTA: usize = 10_000;
 /// test more cases than that; the bound on what one run holds is that same number.
 pub const CASES_PER_RUN_QUOTA: usize = 100_000;
 
-/// The whole text a report into a run that has already ended carries.
+/// The whole text a call made against a run that has already ended carries.
 ///
 /// `PutExperimentRunResults`: "Fails with a ConflictException (RUN_TERMINAL) for a run that has
-/// ended". FIXED text carrying the error code, what the run's state is and what it means for
-/// the call; nothing of the request appears in it, so every such refusal reads the same way.
-pub const RUN_TERMINAL: &str =
-    "RUN_TERMINAL: the run has ended and takes no more results. Report the remaining cases \
-     under a new runId";
+/// ended"; `ExperimentRunStatus`: "COMPLETED and DID_NOT_FINISH are terminal; STOPPING occurs
+/// only for hosted runs" — so the one refusal covers a run that has ended AND one that is
+/// ending, which is what the text states. FIXED text carrying the error code and the state the
+/// run is in; nothing of the request appears in it, so every such refusal reads the same way.
+pub const RUN_TERMINAL: &str = "RUN_TERMINAL: the run has ended or is ending";
 
 /// The whole text a report under the id of a DELETED run carries.
 ///
@@ -234,6 +234,16 @@ pub fn reported_run_rejection(info: &ReportedRunInfo, target: &ExperimentTarget)
     if info.evaluators.as_ref().is_none_or(Vec::is_empty) {
         return Some(RUN_EVALUATORS_REQUIRED.to_string());
     }
+    // "The rule and every reported case can name only these evaluators": the case half is
+    // judged per report ([`results_rejection`]), the rule half as the rule is taken up, which
+    // is the call that declares it.
+    if let Some(rule) = &info.rule {
+        if let Some(reason) =
+            rule_evaluator_rejection(rule, info.evaluators.as_deref().unwrap_or_default())
+        {
+            return Some(reason);
+        }
+    }
     if let Some(run_target) = &info.target {
         if !same_target_kind(run_target, target) {
             return Some(RUN_TARGET_KIND_MISMATCH.to_string());
@@ -265,6 +275,62 @@ fn same_target_kind(run_target: &TargetConfig, target: &ExperimentTarget) -> boo
             TargetDefinition::httpsEndpoint(_)
         ) | (TargetConfig::Custom(_), TargetDefinition::Custom(_))
     )
+}
+
+/// The message a rule naming an evaluator the run does not declare carries: the member of the
+/// rule that named it, and the evaluator id it named — both read off the request, with the rest
+/// fixed.
+///
+/// `ReportedRunInfo$evaluators`: "The rule and every reported case can name only these
+/// evaluators", so the refusal states WHICH member of the rule named an evaluator the run has
+/// not got, the way this service's other member-level refusals do
+/// ([`result_item_rejection`]).
+fn rule_evaluator_unknown_message(member: &str, evaluator_id: &str) -> String {
+    format!(
+        "RULE_EVALUATOR_UNKNOWN: run.rule.{member} names evaluator '{evaluator_id}', which is \
+         not one of the run's evaluators"
+    )
+}
+
+/// Why `rule` may not be the rule of a run scored with `evaluators`, or `None` when it may.
+///
+/// Every place a rule can name an evaluator is checked, because the rule that holds for one is
+/// the rule for all of them: a case criterion names the evaluator whose score it judges
+/// (`EvaluatorCriterion$evaluatorId`, "Must be one of the run's evaluators"), and an
+/// `evaluatorAverage` gate names the evaluator whose average it measures. A metric that names
+/// no evaluator has none to check.
+///
+/// The ids the run declares are collected ONCE and each name is then resolved against that set,
+/// so the work is the sum of what the request carries rather than the product of its rule and
+/// its evaluator list.
+fn rule_evaluator_rejection(
+    rule: &ExperimentRule,
+    evaluators: &[ExperimentEvaluator],
+) -> Option<String> {
+    let declared: ::std::collections::HashSet<&str> = evaluators
+        .iter()
+        .map(|evaluator| evaluator.evaluator_id.as_str())
+        .collect();
+    for (index, criterion) in rule.case_criteria.iter().flatten().enumerate() {
+        let CaseCriterion::Evaluator(criterion) = criterion;
+        if !declared.contains(criterion.evaluator_id.as_str()) {
+            return Some(rule_evaluator_unknown_message(
+                &format!("caseCriteria[{index}].evaluator"),
+                &criterion.evaluator_id,
+            ));
+        }
+    }
+    for (index, gate) in rule.gates.iter().enumerate() {
+        if let RunMetric::evaluatorAverage(measured) = &gate.metric {
+            if !declared.contains(measured.evaluator_id.as_str()) {
+                return Some(rule_evaluator_unknown_message(
+                    &format!("gates[{index}].metric.evaluatorAverage"),
+                    &measured.evaluator_id,
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Whether a gate can only be checked against a CONTROL run: one bounded against the control

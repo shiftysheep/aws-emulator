@@ -980,6 +980,10 @@ async fn a_data_protection_findings_destination_log_group_must_exist() {
     let document = |group: &str| {
         let identifiers = json!(["arn:aws:dataprotection::aws:data-identifier/EmailAddress"]);
         json!({
+            // The one version a data protection policy document states
+            // (`PutDataProtectionPolicy$policyDocument`), so this case is decided by the
+            // findings destination and nothing else.
+            "Version": "2021-06-01",
             "Statement": [
                 {
                     "DataIdentifier": identifiers,

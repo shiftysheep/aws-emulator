@@ -105,7 +105,6 @@ fn registration(
         "ValidationEndpointConfiguration": {
             "RequestMethod": "GET",
             "RequestPath": "/v1/ping",
-            "ResponseConfiguration": { "ResultPath": "$.status" },
         },
     });
     if !entity_configurations.is_empty() {

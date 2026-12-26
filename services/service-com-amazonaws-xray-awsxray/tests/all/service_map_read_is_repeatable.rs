@@ -26,14 +26,22 @@
 //! is ever a node `Name` or one of a node's `Names` aliases, however often that
 //! daemon reports and however often the map is read.
 //!
+//! A watching client does not always re-ask the SAME bounds: it keeps its
+//! `StartTime` and moves its `EndTime` on with the clock, so each read asks
+//! about a window that reaches a little further ahead than the last one did.
+//! That is the third rule here, and it follows from the same derivation: a
+//! window reaching further ahead holds every instant the shorter one held, so
+//! every node the earlier read carried is carried again, unchanged member for
+//! member, and still no reporting source among them.
+//!
 //! The rows differ along what the rules generalise over: WHICH window is asked
 //! about relative to the recorded instants (the shape a client polls with, a
 //! tight one, one starting exactly on a segment's instant, the widest this read
 //! serves, one holding no recorded instant at all), HOW MANY times it is read,
-//! WHAT the account does between two reads (nothing, more telemetry from each
-//! reporter member), and the FORM of the accepted segment (complete, in
-//! progress, carrying an `http` block, carrying a downstream call) with its
-//! instant at each edge of the window.
+//! HOW FAR its `EndTime` moves between two reads, WHAT the account does between
+//! two reads (nothing, more telemetry from each reporter member), and the FORM
+//! of the accepted segment (complete, in progress, carrying an `http` block,
+//! carrying a downstream call) with its instant at each edge of the window.
 
 use std::collections::BTreeSet;
 
@@ -277,6 +285,138 @@ async fn the_map_of_one_window_is_the_same_on_every_read_of_it() {
                     );
                 }
             }
+            for host in TELEMETRY_ONLY_VALUES {
+                assert!(
+                    !names.contains(host),
+                    "case {case:?}: read {read} must never carry a telemetry-only reporting \
+                     source, expected {host:?} absent, got {names:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The node the map `services` reports for the service `name` — looked up the
+/// way a client looks its own service up, by the node's `Name` or by one of the
+/// aliases its `Names` list carries.
+///
+/// Fails the case when the map carries no such node, which is the answer a
+/// watcher of that service cannot go on from.
+fn node_named(case: &str, services: &[Value], name: &str) -> Value {
+    services
+        .iter()
+        .find(|service| {
+            service.get("Name").and_then(Value::as_str) == Some(name)
+                || array(service, "Names")
+                    .iter()
+                    .any(|alias| alias.as_str() == Some(name))
+        })
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the map must carry a node for the service {name:?}, got {:?}",
+                reported_names(services)
+            )
+        })
+}
+
+/// One case of the advancing-window table: how far the window's `EndTime` moves
+/// between two reads of it, how many reads the watch makes, and what the account
+/// does in between.
+struct AdvancingWatch {
+    case: &'static str,
+    /// How much further ahead each read's `EndTime` reaches than the last one's.
+    step: f64,
+    reads: usize,
+    /// The reporting source a daemon uploads from between two reads, for a case
+    /// whose rule is that an upload cannot change what the map carries; `None`
+    /// for a watch with nothing happening in between.
+    between: Option<Vec<(&'static str, &'static str)>>,
+}
+
+#[tokio::test]
+async fn a_watch_whose_window_end_advances_keeps_carrying_the_service_it_held() {
+    let xray = Xray::new();
+    let base = now() - 1.5;
+    let traced = "probe-advancing-traced";
+
+    // One service that reported a segment carrying the recorded request, and a
+    // daemon reporting counters under each spelling of a source's identity.
+    let mut document = root_document(
+        "a10000000000000f",
+        &trace_id(936),
+        traced,
+        base,
+        Some(base + 0.9),
+    );
+    document["http"] = json!({
+        "request": {"method": "GET", "url": "https://example.invalid/traced"},
+        "response": {"status": 200},
+    });
+    accept_segment("the advancing-window fixture", &xray, &document).await;
+    for source in &telemetry_sources() {
+        put_telemetry("the advancing-window fixture", &xray, source, base).await;
+    }
+
+    // The watch starts on the window a client polls with and moves its end on;
+    // the rows span how far one read's end is from the last one's, up to a read
+    // whose window is the widest this read serves.
+    let start = base - 600.0;
+    let first_end = base + 300.0;
+    let rows: Vec<AdvancingWatch> = vec![
+        AdvancingWatch {
+            case: "an end a second further ahead on every read",
+            step: 1.0,
+            reads: 10,
+            between: None,
+        },
+        AdvancingWatch {
+            case: "an end a quarter of a minute further ahead, as a poll advances it",
+            step: 15.0,
+            reads: 8,
+            between: None,
+        },
+        AdvancingWatch {
+            case: "an end five minutes further ahead while a daemon keeps reporting",
+            step: 300.0,
+            reads: 6,
+            between: Some(vec![("Hostname", "probe-telonly-host")]),
+        },
+        AdvancingWatch {
+            case: "an end advanced in one step to the widest window this read serves",
+            step: WIDEST_WINDOW_SECONDS - (first_end - start),
+            reads: 1,
+            between: None,
+        },
+    ];
+
+    for AdvancingWatch {
+        case,
+        step,
+        reads,
+        between,
+    } in rows
+    {
+        let first = walked_services(case, &xray, start, first_end).await;
+        let first_node = node_named(case, &first, traced);
+        let mut end = first_end;
+        for read in 1..=reads {
+            if let Some(source) = between.as_deref() {
+                put_telemetry(case, &xray, source, base).await;
+            }
+            end += step;
+            let again = walked_services(case, &xray, start, end).await;
+            // The window reaches further ahead than the first read's did and
+            // holds every instant that one held, so the node it carried is
+            // carried again — and carried IDENTICALLY, because a map is derived
+            // from the stored documents and reading one changes none of them.
+            assert_eq!(
+                node_named(case, &again, traced),
+                first_node,
+                "case {case:?}: read {read}, over [{start}, {end}), must carry the node its first \
+                 read carried for {traced:?}"
+            );
+            let names = reported_names(&again);
             for host in TELEMETRY_ONLY_VALUES {
                 assert!(
                     !names.contains(host),

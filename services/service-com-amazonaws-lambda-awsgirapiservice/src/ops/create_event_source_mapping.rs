@@ -148,7 +148,10 @@
 //! [`crate::state::takes_starting_position`],
 //! [`crate::state::starting_position_unsupported_for_source_message`] and
 //! [`crate::state::starting_position_timestamp_refusal`]). In each case no mapping is created,
-//! rather than one reporting a setting no poller of its source could ever apply.
+//! rather than one reporting a setting no poller of its source could ever apply. A request
+//! asking for the position that reads from a stated INSTANT and stating none is refused with
+//! the sentence Lambda words that by, which names the one thing such a request has to add (see
+//! [`crate::state::ABSENT_STARTING_POSITION_TIMESTAMP_MESSAGE`]).
 //!
 //! A mapping on a QUEUE is also held to the queue's own configuration: a queue hands a
 //! message to one consumer for the length of its `VisibilityTimeout` and makes it visible
@@ -581,7 +584,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster for your event source"), so one mapping names exactly one of them.
         let event_source_arn = input.event_source_arn.clone().filter(|arn| !arn.is_empty());
         let self_managed = input.self_managed_event_source.is_some();
-        if event_source_arn.is_some() == self_managed {
+        // A request carrying NEITHER member names no event source at all, which is the same
+        // thing a value naming no pollable resource gets wrong: Lambda does not recognize the
+        // source. So it is refused with the sentence every such refusal opens with
+        // (`crate::state::UNRECOGNIZED_EVENT_SOURCE_MESSAGE`) and nothing more, because there
+        // is no value to state an expected format or an unsupported ARN about.
+        if event_source_arn.is_none() && !self_managed {
+            return Err(invalid_parameter(
+                crate::state::UNRECOGNIZED_EVENT_SOURCE_MESSAGE.to_string(),
+            ));
+        }
+        // A request carrying BOTH names two sources for one mapping, which is a different
+        // fault: each is recognized, and what the request never said is which of them the
+        // mapping polls.
+        if event_source_arn.is_some() && self_managed {
             return Err(invalid_parameter(
                 "Exactly one of EventSourceArn and SelfManagedEventSource must be specified \
                  to name the event source of the mapping"
@@ -828,11 +844,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             if position == crate::state::STARTING_POSITION_AT_TIMESTAMP {
                 // "With StartingPosition set to AT_TIMESTAMP, the time from which to start
-                // reading. StartingPositionTimestamp cannot be in the future."
+                // reading. StartingPositionTimestamp cannot be in the future." A request
+                // asking for that position and stating no instant has asked to read from
+                // nowhere, which Lambda words as the one thing it has to add
+                // (`crate::state::ABSENT_STARTING_POSITION_TIMESTAMP_MESSAGE`) rather than as
+                // the request-validation envelope over a member the model leaves optional.
                 let Some(timestamp) = input.starting_position_timestamp else {
-                    return Err(invalid_parameter(absent_required_member(
-                        crate::state::STARTING_POSITION_TIMESTAMP_MEMBER,
-                    )));
+                    return Err(invalid_parameter(
+                        crate::state::ABSENT_STARTING_POSITION_TIMESTAMP_MESSAGE.to_string(),
+                    ));
                 };
                 if timestamp.as_secs_f64() > ::aws_smithy_types::DateTime::from(now).as_secs_f64() {
                     return Err(invalid_parameter(

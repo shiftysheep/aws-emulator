@@ -64,57 +64,6 @@ use super::{
     JOB_STATUS_IN_PROGRESS, JOB_STATUS_QUEUED, JOB_STATUS_SUCCEEDED, TERMINAL_JOB_STATUSES,
 };
 
-/// The temporary credentials a job's worker reads and writes the pipeline's artifacts
-/// with, minted in the emulator's own credential store so the emulator accepts the calls
-/// a worker signs with them.
-///
-/// `JobData$artifactCredentials` / `ThirdPartyJobData$artifactCredentials` are "temporary
-/// credentials that are issued by Amazon Web Services Secure Token Service" that "can be
-/// used to access input and output artifacts in the S3 bucket used to store artifact for
-/// the pipeline", and `GetJobDetails` documents that CodePipeline "returns temporary
-/// credentials for the S3 bucket used to store artifacts for the pipeline, if the action
-/// requires access to that S3 bucket for input or output artifacts" — so a worker that is
-/// handed a job carrying artifacts is handed credentials for them, and one whose action
-/// touches no artifact is not.
-///
-/// Neither the id nor the secrets are chosen here: the credential store mints them, which
-/// is what makes a request signed with them one this emulator serves. `None` when the
-/// store minted a credential without the secrets a caller would have to sign with, in
-/// which case the credential is released again and the job is handed out without them
-/// rather than with material nothing can use.
-///
-/// Two limits of what this emulator can mint, stated rather than hidden: the credential
-/// store holds no policies, so the session carries no scope of its own — it is not
-/// confined to the artifact objects the way the STS session AWS issues is, because the
-/// permissions such a session CAPS are the pipeline role's own and this emulator's IAM
-/// store holds no document for a role a declaration merely names, so a session scoped to
-/// the artifacts would be a credential that may read nothing at all rather than exactly
-/// its artifacts — and nothing revokes it at the instant a job finishes. Its life is
-/// bounded instead: [`super::ARTIFACT_CREDENTIAL_LIFETIME`] after it was vended the store
-/// releases it
-/// ([`super::ComAmazonawsCodepipelineCodepipeline20150709State::due_artifact_credentials`]),
-/// and a job's credentials are minted once, so a worker polling in a loop leaves nothing
-/// behind.
-pub fn mint_artifact_credentials(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> Option<crate::ops::types::AWSSessionCredentials> {
-    use ::emulator_server::aws_credentials::{AWS_SESSION, SECRET_ACCESS_KEY, SESSION_TOKEN};
-
-    let minted = ctx.credential_store().create(&AWS_SESSION);
-    let (Some(secret_access_key), Some(session_token)) = (
-        minted.secret(SECRET_ACCESS_KEY).map(str::to_string),
-        minted.secret(SESSION_TOKEN).map(str::to_string),
-    ) else {
-        let _ = ctx.credential_store().delete(&minted.id);
-        return None;
-    };
-    Some(crate::ops::types::AWSSessionCredentials {
-        access_key_id: minted.id,
-        secret_access_key,
-        session_token,
-    })
-}
-
 /// The artifact-store session the job workers of the execution `execution_id` are served
 /// with: the one that execution already holds, or a freshly minted one recorded against it
 /// and against the jobs it has queued.
@@ -129,6 +78,13 @@ pub fn mint_artifact_credentials(
 /// handler is invoked with, which no poll ever reports and which therefore could never be
 /// served by a poll minting one.
 ///
+/// What the session may DO is the artifacts of that execution's worker jobs and nothing
+/// else of the bucket holding them: it is minted scoped to them
+/// ([`super::artifact_session`]), because "temporary credentials … to access input and
+/// output artifacts in the S3 bucket used to store artifact for the pipeline"
+/// (`AWSSessionCredentials`) are a capability for those artifacts rather than for the
+/// store they sit in.
+///
 /// It is minted ONCE and reported unchanged afterwards, so a worker polling or re-reading
 /// in a loop is served the same session rather than a fresh one per call; an execution
 /// whose session the clock has ended
@@ -136,23 +92,37 @@ pub fn mint_artifact_credentials(
 /// holds none again, which is what lets "a long-running job can call `GetJobDetails` again
 /// to obtain new credentials" produce a working session.
 ///
-/// `None` for an execution this store no longer holds and for one the credential store
-/// would mint nothing usable for — in which case the credential it had minted is released
-/// rather than left behind ([`mint_artifact_credentials`]).
-pub fn vend_artifact_credentials(
+/// `None` for an execution this store no longer holds, for one whose declaration hands no
+/// artifact-touching job to a worker (there is nothing to scope a session to), and for one
+/// no scoped session can be recorded for at all — in which case the credential it had
+/// minted is released rather than left behind
+/// ([`super::artifact_session::forget`]): a credential this emulator cannot confine to the
+/// artifacts is not handed to a worker.
+pub fn vend_artifact_credentials<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     state: &::engine::ServiceState<State>,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     execution_id: &str,
     now: SystemTime,
 ) -> Option<crate::ops::types::AWSSessionCredentials> {
-    {
+    // WHAT the session is to be scoped to, read off the execution and the declaration it
+    // pinned, before the guard is given up: the mint reaches another service's store, so it
+    // is performed holding none of this one's.
+    let scope = {
         let store = state.lock();
         let record = store.executions.get(execution_id)?;
         if let Some(held) = &record.artifact_credentials {
             return Some(held.clone());
         }
-    }
-    let credentials = mint_artifact_credentials(ctx)?;
+        super::artifact_session::execution_scope(&store, execution_id)?
+    };
+    let credentials = super::artifact_session::vend(
+        engine,
+        ctx.credential_store(),
+        now,
+        execution_id,
+        &scope,
+    )?;
     let recorded = state.lock().set_artifact_credentials(
         execution_id,
         credentials.clone(),
@@ -161,7 +131,11 @@ pub fn vend_artifact_credentials(
     if recorded {
         Some(credentials)
     } else {
-        let _ = ctx.credential_store().delete(&credentials.access_key_id);
+        super::artifact_session::forget(
+            engine,
+            ctx.credential_store(),
+            &credentials.access_key_id,
+        );
         None
     }
 }
@@ -208,19 +182,35 @@ fn hands_a_job_to_a_worker(declaration: &crate::ops::types::PipelineDeclaration)
         .stages
         .iter()
         .flat_map(|stage| stage.actions.iter())
-        .any(|action| {
-            let handed_over = action.action_type_id.owner == super::ACTION_OWNER_CUSTOM
-                || action.action_type_id.provider == super::driver::PROVIDER_LAMBDA;
-            let touches_artifacts = action
-                .input_artifacts
-                .as_ref()
-                .is_some_and(|artifacts| !artifacts.is_empty())
-                || action
-                    .output_artifacts
-                    .as_ref()
-                    .is_some_and(|artifacts| !artifacts.is_empty());
-            handed_over && touches_artifacts
-        })
+        .any(|action| is_handed_to_a_worker(action) && touches_artifacts(action))
+}
+
+/// Whether CodePipeline hands `action`'s job to a worker rather than performing its work
+/// itself: an action whose `ActionOwner` is `Custom`, whose job a worker polls for
+/// ("`PollForJobs` is valid only for action types with `Custom` in the owner field"), and
+/// one backed by a function this service invokes WITH the job.
+///
+/// The ONE reading of that, so the executions a session is vended for
+/// ([`executions_awaiting_artifact_credentials`]) and the artifacts that session is scoped
+/// to ([`super::artifact_session::execution_scope`]) cannot disagree about which actions
+/// are performed by a worker.
+pub(super) fn is_handed_to_a_worker(action: &crate::ops::types::ActionDeclaration) -> bool {
+    action.action_type_id.owner == super::ACTION_OWNER_CUSTOM
+        || action.action_type_id.provider == super::driver::PROVIDER_LAMBDA
+}
+
+/// Whether `action` reads or writes an artifact at all, which is what decides whether its
+/// worker is served artifact-store credentials ("if the action requires access to that S3
+/// bucket for input or output artifacts", `GetJobDetails`).
+fn touches_artifacts(action: &crate::ops::types::ActionDeclaration) -> bool {
+    action
+        .input_artifacts
+        .as_ref()
+        .is_some_and(|artifacts| !artifacts.is_empty())
+        || action
+            .output_artifacts
+            .as_ref()
+            .is_some_and(|artifacts| !artifacts.is_empty())
 }
 
 /// The `ActionExecutionStatus` an action reaches when its worker reports success, from

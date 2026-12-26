@@ -13,8 +13,9 @@
 //! create persisted, and returns a continuation token only when records remain, which
 //! resumes that same listing exactly once; the listing writes nothing. Here that means
 //! `ListCertificates` reports every certificate of the account as the modelled
-//! `Certificate` — `certificateArn`, `certificateId`, `status`, `creationDate` and, only
-//! for a certificate whose mode is not the default one, `certificateMode` — and no
+//! `Certificate` served with `certificateArn`, `certificateId`, `status` and
+//! `creationDate` — no `certificateMode`, which is what the reader of ONE certificate
+//! reports, and no
 //! certificate material — ordered by creation date, ascending
 //! when `ascendingOrder` is true and descending otherwise
 //! (`smithy_query(query="operation",operation="ListCertificates")`), with at most
@@ -453,8 +454,7 @@ async fn each_entry_is_the_stored_record_and_carries_no_certificate_material() {
         assert_eq!(
             entry.get("certificateMode"),
             None,
-            "case {label:?}: a certificate in the default mode has no mode to report in a \
-             listing, got {entry:?}"
+            "case {label:?}: a listing's item is served with no certificateMode, got {entry:?}"
         );
         assert_eq!(
             entry.get("creationDate").and_then(Value::as_f64),
@@ -685,16 +685,13 @@ async fn listing_certificates_changes_nothing_a_later_caller_sees() {
     }
 }
 
-/// RULE: a listing reports a certificate's `certificateMode` only where the certificate
-/// is in a mode a registration had to ask for — `SNI_ONLY`, the mode of a certificate
-/// "registered without an issuer CA", whose devices "must send the SNI extension when
-/// connecting" — and reports no mode at all for one in `DEFAULT` mode, whose devices
-/// "aren't required to send" it and which is what a certificate IoT generated itself is
-/// (`smithy_query(query="shape",shape="Certificate")`, member `certificateMode`). The
-/// single-certificate reader is the other way round: its contract is the whole record, so
-/// it reports the stored mode whichever one it is.
+/// RULE: a listing's item is served with a certificate's identity, status and creation date
+/// and never with its `certificateMode`, whichever mode the certificate is in — the mode is
+/// what the reader of ONE certificate reports
+/// (`certificateDescription.certificateMode`), so a client that enumerates the members of a
+/// listed item sees the four an item carries and nothing the single-certificate reader owns.
 #[tokio::test]
-async fn a_listing_reports_a_certificate_mode_only_where_it_is_not_the_default_mode() {
+async fn a_listing_reports_no_certificate_mode_whichever_mode_the_certificate_is_in() {
     let emulator = Emulator::new();
     let now = SystemTime::now();
     let generated = emulator.issue(true).await.certificate_id;
@@ -703,25 +700,22 @@ async fn a_listing_reports_a_certificate_mode_only_where_it_is_not_the_default_m
     // (`smithy_query(query="shape",shape="CertificateMode")`: DEFAULT, SNI_ONLY), with the
     // default mode in both the forms it is reached by — a certificate this service
     // generated, and a record registered in that mode.
-    // (case, certificateId, the stored mode, the mode a listing reports)
-    let rows: [(&str, String, &str, Option<&str>); 3] = [
+    // (case, certificateId, the stored mode)
+    let rows: [(&str, String, &str); 3] = [
         (
             "a certificate this service generated",
             generated,
             CERTIFICATE_MODE_DEFAULT,
-            None,
         ),
         (
             "a certificate registered in the default mode",
             emulator.record_certificate_in_mode(1, CERTIFICATE_MODE_DEFAULT, now),
             CERTIFICATE_MODE_DEFAULT,
-            None,
         ),
         (
             "a certificate registered without an issuer CA",
             emulator.record_certificate_in_mode(2, CERTIFICATE_MODE_SNI_ONLY, now),
             CERTIFICATE_MODE_SNI_ONLY,
-            Some(CERTIFICATE_MODE_SNI_ONLY),
         ),
     ];
 
@@ -737,7 +731,7 @@ async fn a_listing_reports_a_certificate_mode_only_where_it_is_not_the_default_m
         .unwrap_or_else(|| panic!("the listing must report a certificates list, got {page:?}"))
         .clone();
 
-    for (case, certificate_id, stored_mode, listed_mode) in &rows {
+    for (case, certificate_id, stored_mode) in &rows {
         let entry = entries
             .iter()
             .find(|entry| {
@@ -745,10 +739,9 @@ async fn a_listing_reports_a_certificate_mode_only_where_it_is_not_the_default_m
             })
             .unwrap_or_else(|| panic!("case {case:?}: the listing must report it, got {page:?}"));
         assert_eq!(
-            entry.get("certificateMode").and_then(Value::as_str),
-            *listed_mode,
-            "case {case:?}: expected the listing to report certificateMode \
-             {listed_mode:?}, got {entry:?}"
+            entry.get("certificateMode"),
+            None,
+            "case {case:?}: expected the listing to report no certificateMode, got {entry:?}"
         );
         let read = emulator.describe(certificate_id).await;
         assert_eq!(

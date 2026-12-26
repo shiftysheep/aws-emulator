@@ -393,6 +393,10 @@ pub(super) const NIST_SP_800_53_R5: &str = "NIST-SP-800-53-r5";
 pub(super) const NIST_SP_800_171_R2: &str = "NIST-SP-800-171-r2";
 pub(super) const NIST_CSF_V1_1: &str = "NIST-CSF-v1.1";
 pub(super) const PCI_DSS_V4_0: &str = "PCI-DSS-v4.0";
+// The 4.0.1 edition, which the standard issues as a revision of the 4.0 edition and
+// numbers its requirements the same way: a control the catalog cross-walks into both is
+// published against each, under that edition's own designator.
+pub(super) const PCI_DSS_V4_0_1: &str = "PCI-DSS-v4.0.1";
 pub(super) const PCI_DSS_V3_2_1: &str = "PCI-DSS-v3.2.1";
 pub(super) const CIS_AWS_BENCHMARK_V3_0: &str = "CIS-AWS-Benchmark-v3.0";
 // The same benchmark read at the 1.2 edition, which numbers its recommendations in its
@@ -425,6 +429,7 @@ pub(super) const PUBLISHED_FRAMEWORKS: &[&str] = &[
     NIST_SP_800_171_R2,
     NIST_CSF_V1_1,
     PCI_DSS_V4_0,
+    PCI_DSS_V4_0_1,
     PCI_DSS_V3_2_1,
     CIS_AWS_BENCHMARK_V3_0,
     CIS_AWS_BENCHMARK_V1_2,

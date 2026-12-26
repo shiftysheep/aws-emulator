@@ -42,9 +42,10 @@
 //!   shape the RATE of a rollout, its abort criteria and its per-device timeout, not
 //!   whether an execution exists: every target is given its execution at once, which is
 //!   the end state of a completed rollout. The timeout IS carried onto the executions,
-//!   where a device reads it; the rollout config is retained because `GetOTAUpdate`
-//!   reports it, and the abort config is accepted and not retained (no reader of an OTA
-//!   update reports it).
+//!   where a device reads it; the rollout config and the pre-signed URL config are
+//!   retained BOTH on the update, which `GetOTAUpdate` reports them from, and on the job
+//!   this update deploys, which `DescribeJob` reports them from; the abort config is
+//!   accepted and not retained (no reader of an OTA update reports it).
 //! * `roleArn` names an IAM role this emulator neither assumes nor resolves, and no
 //!   reader of an OTA update reports it, so it is accepted and not retained.
 //!
@@ -440,6 +441,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::iot_jobs::TARGET_SELECTION_SNAPSHOT.to_string()
             })),
             in_progress_timeout_minutes,
+            // The configuration the UPDATE was created with reaches the job it deploys:
+            // `awsJobExecutionsRolloutConfig` and `awsJobPresignedUrlConfig` describe the
+            // rollout and the download URLs of this very job, so the record keeps them as
+            // stated and every reader of the job reports them back
+            // (`crate::state::job_rollout_configuration`).
+            rollout_rate: crate::state::stored_aws_job_rollout_rate(
+                ota_update.aws_job_executions_rollout_config.as_ref(),
+            ),
+            presigned_url: crate::state::stored_aws_job_presigned_url(
+                ota_update.aws_job_presigned_url_config.as_ref(),
+            ),
             // An OTA update names no substitution parameters: `CreateOTAUpdate` models
             // no `documentParameters`, so the job it deploys carries none.
             ..crate::state::RegisteredJob::in_progress(

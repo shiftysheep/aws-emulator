@@ -29,8 +29,9 @@
 //!   The `createSnapshot` outcomes of the same run supply the negative.
 //!
 //! What only this suite reaches, beside the per-state routing
-//! (`ec2_instance_state_changes_reach_their_own_rules.rs`) and the per-result routing
-//! (`ec2_snapshot_notification_reaches_its_queue.rs`) of the same publications: a pattern with
+//! (`ec2_instance_state_changes_reach_their_own_rules.rs`) and the per-result reporting of the
+//! same publications, which the EC2 crate's own
+//! `tests/all/snapshot_notifications.rs` spans: a pattern with
 //! TWO clauses inside `detail`, the instance-scoped shape of each pattern, the envelope
 //! members a consumer reads an event's provenance from (`account`, `region`, the single
 //! `resources` entry, a `time` stamped in UTC), the queue DEPTH a rule that received nothing

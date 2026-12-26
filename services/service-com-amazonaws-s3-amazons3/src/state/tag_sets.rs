@@ -39,6 +39,12 @@ pub enum TagSetRejectionCause {
     /// that prefix is published ([`RESERVED_TAG_KEY_PREFIX`]): the key names a SYSTEM tag,
     /// which a caller may therefore not write.
     ReservedKeyPrefix { key: String },
+    /// A key in that namespace the resource ALREADY carries that the set does not state at all:
+    /// the write would DELETE a system tag, which the published restrictions forbid a requester
+    /// as much as adding or updating one — and which S3 states its own sentence for
+    /// ([`SYSTEM_TAGS_NOT_REMOVED_BY_REQUESTER_MESSAGE`]), because what the caller has to
+    /// change is the set it left the key out of rather than a key it stated.
+    RemovedReservedKey { key: String },
     /// A key begins with that prefix in another CASE: the namespace is reserved whatever case
     /// a key spells it in ([`names_a_reserved_tag_key`]), and such a key is not even the
     /// spelling a system tag of it would carry — so what it breaks is the spelling rule rather
@@ -113,6 +119,12 @@ impl std::fmt::Display for TagSetRejection {
             TagSetRejectionCause::ReservedKeyPrefix { .. } => {
                 write!(f, "{reserved_key_prefix_message}")
             }
+            // ...and the sentence it states for the DELETION of one, which is the other
+            // mutation that reservation forbids: the same fixed text about system tags and the
+            // requester, stated for what the write would take away.
+            TagSetRejectionCause::RemovedReservedKey { .. } => {
+                write!(f, "{SYSTEM_TAGS_NOT_REMOVED_BY_REQUESTER_MESSAGE}")
+            }
             // A key that carries the reserved prefix in another CASE breaks the spelling rule
             // rather than the reservation on AWS's own tags, and ONE sentence states that
             // rule — the same on every path, because the rule is the key's and not the
@@ -172,6 +184,17 @@ pub(super) const RESERVED_TAG_KEY_PREFIX_MESSAGE: &str = "Your TagKey cannot be 
 pub(crate) const SYSTEM_TAGS_NOT_BY_REQUESTER_MESSAGE: &str =
     "System tags cannot be added/updated by requester";
 
+/// The `<Message>` S3 sends for the DELETION of a system tag: a replacement tag set that leaves
+/// out a key the resource carries in the reserved namespace would take that tag away, which the
+/// published restrictions forbid a requester as much as adding or updating one ("you can't edit,
+/// delete, or add tags with the `aws:` prefix").
+///
+/// Fixed text, stated about the TAGS rather than about a key — as its sibling above is, and for
+/// the same reason: the set states no key for the refusal to name, so the key the write would
+/// have removed is a member of the error document instead.
+pub(crate) const SYSTEM_TAGS_NOT_REMOVED_BY_REQUESTER_MESSAGE: &str =
+    "System tags cannot be removed by requester";
+
 /// The `<Message>` S3 sends for a tag key that carries the reserved prefix in a case other
 /// than the one it is published in.
 ///
@@ -214,6 +237,7 @@ impl TagSetRejection {
             | TagSetRejectionCause::ValueTooLong { .. }
             | TagSetRejectionCause::DuplicateKey { .. }
             | TagSetRejectionCause::ReservedKeyPrefix { .. }
+            | TagSetRejectionCause::RemovedReservedKey { .. }
             | TagSetRejectionCause::MisCasedReservedKeyPrefix { .. }
             | TagSetRejectionCause::DisallowedCharacter { .. } => INVALID_TAG_CODE,
         }
@@ -257,6 +281,7 @@ impl TagSetRejection {
             | TagSetRejectionCause::KeyTooLong { .. }
             | TagSetRejectionCause::DuplicateKey { .. }
             | TagSetRejectionCause::ReservedKeyPrefix { .. }
+            | TagSetRejectionCause::RemovedReservedKey { .. }
             | TagSetRejectionCause::MisCasedReservedKeyPrefix { .. } => false,
         };
         refused_value
@@ -300,14 +325,15 @@ pub const TAG_REJECTION_STATUS: u16 = 400;
 /// before the reservation so the key the refusal NAMES is one within those bounds.
 ///
 /// The reservation is the one rule of the set that depends on WHO stated the key: a tag in
-/// that namespace is AWS's own, so a requester may not ADD or UPDATE one, while the AWS
+/// that namespace is AWS's own, so a requester may not ADD, UPDATE or DELETE one, while the AWS
 /// services that own such a tag set it from inside AWS through no public API
 /// ([`TagKeyOrigin`]). A requester's set that carries such a key with the value the resource
 /// ALREADY holds for it neither adds nor updates it — which is why `in_force`, the tag set
 /// this one replaces, is part of the rule: a read-modify-write of a resource AWS has tagged
 /// itself states those tags back unchanged, and refusing it would leave such a resource's
-/// own tags unwritable. Every other restriction here is the set's own and holds whichever
-/// path it arrived on.
+/// own tags unwritable. The same set is what says which of those tags a replacement would take
+/// AWAY, which is the deletion half of that reservation. Every other restriction here is the
+/// set's own and holds whichever path it arrived on.
 pub fn validate_tag_set(
     tags: &[ResourceTag],
     limits: TagSetLimits,
@@ -400,6 +426,23 @@ pub fn validate_tag_set(
             );
         }
     }
+    // ...and last the other half of that same reservation: a tag in the reserved namespace the
+    // resource ALREADY carries that this set does not state is one the write would DELETE, and
+    // "you can't edit, delete, or add tags with the `aws:` prefix" — a replacement that leaves
+    // such a key out is therefore refused exactly as one that states a new value for it is, and
+    // the resource keeps the tags AWS set on it. Judged after the set's own restrictions, so a
+    // set that is invalid in itself is refused on that first, and only for a key a REQUESTER
+    // states the set of: the services that own such a tag replace a tag set from inside AWS.
+    if origin == TagKeyOrigin::Caller {
+        if let Some(removed) = in_force
+            .iter()
+            .filter(|held| names_a_reserved_tag_key(&held.key))
+            .find(|held| !tags.iter().any(|stated| stated.key == held.key))
+        {
+            let key = removed.key.clone();
+            return refuse_tag(TagSetRejectionCause::RemovedReservedKey { key }, removed);
+        }
+    }
     Ok(())
 }
 
@@ -409,10 +452,10 @@ pub fn validate_tag_set(
 /// What the reservation on [`RESERVED_TAG_KEY_PREFIX`] forbids a requester is adding a tag
 /// in that namespace and updating one; a value identical to the one in force does neither.
 ///
-/// It decides what a set the request CARRIES may hold, and nothing about a key the set
-/// omits: whether replacing a tag set with one that leaves out a key in that namespace is
-/// the deletion the reservation also forbids is a separate rule of this surface, which this
-/// emulator has no recorded answer for and which no caller here states.
+/// It decides what a set the request CARRIES may hold, and the key a set OMITS is judged beside
+/// it, by the same reservation: leaving out a key in that namespace is the DELETION the
+/// published restrictions forbid a requester as well ([`validate_tag_set`] refuses it with the
+/// one sentence S3 states for that reservation).
 pub(super) fn carries_tag_unchanged(in_force: &[ResourceTag], tag: &ResourceTag) -> bool {
     in_force
         .iter()
@@ -459,4 +502,106 @@ pub fn tag_set_from_header(
             .collect();
     validate_tag_set(&tags, limits, origin, in_force)?;
     Ok(tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One tag, as a set states it.
+    fn tag(key: &str, value: &str) -> ResourceTag {
+        ResourceTag {
+            key: key.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    /// RULE: a tag in the namespace AWS keeps for itself is AWS's own, so a REQUESTER's set may
+    /// neither add, update nor delete one — "you can't edit, delete, or add tags with the `aws:`
+    /// prefix" — while a set that states such a tag back unchanged mutates none of them and is
+    /// admitted, and a set arriving from inside AWS is held to none of it.
+    ///
+    /// The rows span what the rule generalises over: which of the three mutations the set would
+    /// make, how many system tags are in force and which of them the set leaves out, whether a
+    /// tag of the requester's own travels beside them, and both origins a set can arrive on.
+    #[test]
+    fn a_requester_may_not_add_update_or_delete_a_tag_aws_keeps_for_itself() {
+        let in_force = [
+            tag("aws:cloudformation:stack-name", "a-stack"),
+            tag("aws:cloudformation:logical-id", "Store"),
+            tag("owner", "data"),
+        ];
+        // (case, the set the write carries, the origin it arrives on, the cause it is refused
+        // with — `None` for a set the restriction admits).
+        let rows: &[(&str, Vec<ResourceTag>, TagKeyOrigin, Option<&str>)] = &[
+            (
+                "a requester's set stating them back unchanged",
+                in_force.to_vec(),
+                TagKeyOrigin::Caller,
+                None,
+            ),
+            (
+                "a requester's set stating them back beside a new tag of its own",
+                vec![
+                    in_force[0].clone(),
+                    in_force[1].clone(),
+                    tag("owner", "search"),
+                    tag("tier", "cold"),
+                ],
+                TagKeyOrigin::Caller,
+                None,
+            ),
+            (
+                "a requester's set that leaves one of them out",
+                vec![in_force[0].clone(), tag("owner", "data")],
+                TagKeyOrigin::Caller,
+                Some(SYSTEM_TAGS_NOT_REMOVED_BY_REQUESTER_MESSAGE),
+            ),
+            (
+                "a requester's set that leaves every one of them out",
+                vec![tag("owner", "data")],
+                TagKeyOrigin::Caller,
+                Some(SYSTEM_TAGS_NOT_REMOVED_BY_REQUESTER_MESSAGE),
+            ),
+            (
+                "a requester's set that states one of them with another value",
+                vec![
+                    tag("aws:cloudformation:stack-name", "another-stack"),
+                    in_force[1].clone(),
+                ],
+                TagKeyOrigin::Caller,
+                Some(SYSTEM_TAGS_NOT_BY_REQUESTER_MESSAGE),
+            ),
+            (
+                "a requester's set that adds one of its own in that namespace",
+                vec![
+                    in_force[0].clone(),
+                    in_force[1].clone(),
+                    tag("aws:cloudformation:stack-id", "arn:aws:cloudformation:::stack/x"),
+                ],
+                TagKeyOrigin::Caller,
+                Some(SYSTEM_TAGS_NOT_BY_REQUESTER_MESSAGE),
+            ),
+            (
+                // The services that own such a tag write it from inside AWS, which is the path
+                // the tags in force arrived on in the first place.
+                "a set from inside AWS that replaces every one of them",
+                vec![tag("aws:cloudformation:stack-name", "another-stack")],
+                TagKeyOrigin::Service,
+                None,
+            ),
+        ];
+        for (case, tags, origin, refused) in rows {
+            let answered = validate_tag_set(tags, BUCKET_TAG_SET_LIMITS, *origin, &in_force);
+            let reported = answered
+                .as_ref()
+                .err()
+                .map(|rejection| (rejection.code().to_string(), rejection.to_string()));
+            let wanted = refused.map(|message| (INVALID_TAG_CODE.to_string(), message.to_string()));
+            assert_eq!(
+                reported, wanted,
+                "case {case:?}: expected the refusal {wanted:?}, got {reported:?}"
+            );
+        }
+    }
 }

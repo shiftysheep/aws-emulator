@@ -2046,11 +2046,11 @@ type Dispatch<Eng> = stated_request_id::StatedRequestIdOperation<
     >,
 >;
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Each dispatch is built from the SAME shared engine, so the policies the decision
         // reads and the state the operation serves from are the one store. The two
         // event-stream routes below are the operations the audited table cannot serve, so

@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteCapacityProviderSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteCapacityProviderSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Deletes one SESSION of a capacity provider: the compute AgentCore provisioned for that
+//! session is given up, and the session reports that it is being deprovisioned.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteCapacityProviderSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this operation decides, in the order AWS decides it:
+//!
+//! * IAM — the identity-based policies in force on the calling principal decide whether it may
+//!   delete a session of the capacity provider the request addresses
+//!   ([`crate::state::authorize`]), before this service resolves anything the request named;
+//! * the PROVIDER — a capacity provider is created through the CONTROL plane, so the
+//!   `capacityProviderId` is resolved against the component that owns it, and a request naming
+//!   no provider of this account is answered with the modelled `ResourceNotFoundException`
+//!   (404) that component words for a missing provider
+//!   ([`control_plane::state::capacity_provider_not_found`]);
+//! * the SESSION — a session comes into being when a capacity-provider-backed agent runtime is
+//!   first invoked under a `runtimeSessionId`, so a `sessionId` that provider is running no
+//!   session under addresses nothing and is refused `ResourceNotFoundException` (404) naming
+//!   that id ([`crate::state::capacity_provider_session_not_found`]);
+//! * the DEPROVISIONING — the managed instance the session ran on is terminated in the
+//!   account's own Amazon EC2 store and the session reports `Deprovisioning`
+//!   ([`crate::state::deprovision_capacity_provider_session`]). The operation is
+//!   `@idempotent`, so a repeat of the delete answers the same status and terminates nothing
+//!   twice.
 //!
 //! ## Shape of an operation
 //!
@@ -98,6 +111,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control_plane;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -170,18 +185,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteCapacityProviderSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteCapacityProviderSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteCapacityProviderSession"))
+        let region = crate::state::request_region(ctx.parts());
+        let capacity_provider_arn =
+            control_plane::state::capacity_provider_arn(&region, &input.capacity_provider_id);
+        // IAM decides FIRST, before anything the request named is resolved or written: the
+        // resource this call addresses is the capacity provider its id names, built from the
+        // request alone.
+        crate::state::authorize(&*self.engine, ctx, Self::NAME, &capacity_provider_arn)
+            .map_err(DeleteCapacityProviderSessionErrorModeled::AccessDeniedException)?;
+
+        let now = ::std::time::SystemTime::now();
+        // The provider itself, read off the component that OWNS capacity providers — and
+        // released before this service's own store is taken, which is the lock order every
+        // reader of that store keeps. Reading it materialises the provider removals the clock
+        // has already made due, which were owed at this instant whether or not anybody called.
+        let held = {
+            let Some(control) = control_plane::state::service_state(&*self.engine) else {
+                return Err(DeleteCapacityProviderSessionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(crate::state::RUNTIME_STORE_UNAVAILABLE.to_string()),
+                    },
+                )
+                .into());
+            };
+            let mut store = control.lock();
+            store.expire_deleted_capacity_providers(now);
+            store
+                .capacity_providers
+                .contains_key(&input.capacity_provider_id)
+        };
+        if !held {
+            let missing = control_plane::state::capacity_provider_not_found(
+                &input.capacity_provider_id,
+            );
+            return Err(DeleteCapacityProviderSessionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: missing.message,
+                },
+            )
+            .into());
+        }
+
+        // Deleting the session is what this operation DOES: the compute it ran on is given up
+        // and the session reports that it is being deprovisioned from now on.
+        match crate::state::deprovision_capacity_provider_session(
+            &*self.engine,
+            &input.capacity_provider_id,
+            &input.session_id,
+        ) {
+            crate::state::SessionDeprovisioned::Accepted {
+                capacity_provider_arn,
+                status,
+            } => Ok(DeleteCapacityProviderSessionOutput {
+                // The provider's own ARN as the component that owns it minted it, read off
+                // the session record rather than composed here.
+                capacity_provider_arn,
+                // "The unique identifier of the deleted capacity provider session", which is
+                // the id the request addressed it by.
+                session_id: input.session_id,
+                status: status.to_string(),
+            }),
+            crate::state::SessionDeprovisioned::NoSuchSession => Err(
+                DeleteCapacityProviderSessionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::capacity_provider_session_not_found(
+                            &input.session_id,
+                        )),
+                    },
+                )
+                .into(),
+            ),
+            crate::state::SessionDeprovisioned::StoreUnavailable => Err(
+                DeleteCapacityProviderSessionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the shared engine does not carry this service's state".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            ),
+        }
     }
 }

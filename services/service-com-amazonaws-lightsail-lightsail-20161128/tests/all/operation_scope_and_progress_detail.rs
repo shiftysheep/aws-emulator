@@ -215,14 +215,11 @@ async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names()
                 json!({"bucketName": row.name, "bundleId": row.bundle_id}),
             )
             .await;
-        // The store the plane serves this bucket from, as the bucket's own
-        // support code names it: the field after the account the code opens
-        // with.
-        let store = created["bucket"]["supportCode"]
-            .as_str()
-            .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
+        // The store the plane serves this bucket from: the handle it minted for
+        // the bucket's record, named through the shared helper.
+        let store = crate::bucket_store_identity::bucket_store_handle(&created["bucket"])
             .unwrap_or_else(|| {
-                panic!("case {case}: expected an <account>/<store> support code, got {created:?}")
+                panic!("case {case}: expected a bucket record to read the store handle off, got {created:?}")
             });
         assert_detail(&emulator, case, &only_entry(case, &created), &store, row.name).await;
 

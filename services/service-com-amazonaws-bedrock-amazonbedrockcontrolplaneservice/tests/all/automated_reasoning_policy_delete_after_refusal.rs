@@ -97,18 +97,21 @@ enum Blocker {
     /// A build workflow of the policy, which the results of a test run hang off.
     BuildWorkflow,
     /// A guardrail whose Automated Reasoning policy configuration names the revision — the
-    /// case `ResourceInUseException` documents, which `force` does not govern.
+    /// case `ResourceInUseException` documents, which an UNFORCED delete is refused on.
     Guardrail,
 }
 
 impl Blocker {
-    /// The noun the unforced-delete refusal names this kind of artifact with, or `None` for a
-    /// blocker that is not an artifact of the policy.
-    fn artifact_noun(self) -> Option<&'static str> {
+    /// The sentence the unforced-delete refusal states this kind of artifact with, or `None`
+    /// for a blocker that is not an artifact of the policy. Amazon Bedrock words the
+    /// validation per kind: a policy still holding versions carries a sentence of its own.
+    fn artifact_sentence(self) -> Option<&'static str> {
         match self {
-            Blocker::PolicyVersion => Some("policy version"),
-            Blocker::TestCase => Some("test case"),
-            Blocker::BuildWorkflow => Some("build workflow"),
+            Blocker::PolicyVersion => Some("Cannot delete policy with existing versions."),
+            Blocker::TestCase => Some("There are test cases that have not been deleted."),
+            Blocker::BuildWorkflow => {
+                Some("There are build workflow that have not been deleted.")
+            }
             Blocker::Guardrail => None,
         }
     }
@@ -441,24 +444,19 @@ async fn the_delete_after_a_refused_delete_performs_the_removal() {
             Some(number) => versioned(number),
         };
 
-        // Every spelling of the delete the blocker stands in the way of is refused — and
-        // `force` is one of them where the blocker is another resource's use of the revision,
-        // which `force` does not govern.
-        let refused_spellings: &[Force] = match row.blocker {
-            Blocker::Guardrail => &[Force::Omitted, Force::False, Force::True],
-            _ => &[Force::Omitted, Force::False],
-        };
+        // Every spelling of the delete the blocker stands in the way of is refused: `force`
+        // turns the validations off, so the forced delete is never among them.
+        let refused_spellings: &[Force] = &[Force::Omitted, Force::False];
         for force in refused_spellings {
             let spelled = format!("{case}, force {force:?}");
             let refused = delete_policy(&emu, &addressed, *force).await;
-            let message = match row.blocker.artifact_noun() {
-                Some(noun) => {
+            let message = match row.blocker.artifact_sentence() {
+                Some(sentence) => {
                     let message = assert_refused(&spelled, &refused, 400, "ValidationException");
                     assert_eq!(
-                        message,
-                        format!("There are {noun} that have not been deleted."),
-                        "case {spelled:?}: the refusal names the artifact kind in the way, got \
-                         {message:?}"
+                        message, sentence,
+                        "case {spelled:?}: the refusal states the artifact kind in the way in \
+                         that kind's own words, got {message:?}"
                     );
                     message
                 }

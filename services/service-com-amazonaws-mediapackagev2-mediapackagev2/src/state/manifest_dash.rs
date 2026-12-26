@@ -367,6 +367,99 @@ const MIN_UPDATE_PERIOD_MEMBER: &str = "minUpdatePeriodSeconds";
 pub const VALIDATION_UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION: &str =
     "UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION";
 
+/// The minimum update period MediaPackage applies to a DASH manifest configuration
+/// submitted without one — the value the recorded service reports for such a manifest,
+/// inside the member's modelled `@range(1, 3600)`.
+///
+/// The member carries no `@default` trait and its doc names no value, so what the service
+/// applies is settled by what it answers. The applied period is NOT judged against the
+/// endpoint's segment target duration the way a SUBMITTED one is
+/// ([`dash_min_update_period_violation`]): the recorded service reports this period beside
+/// the segment duration it applies itself, so the rule is about the value a request names.
+pub const DEFAULT_DASH_MIN_UPDATE_PERIOD_SECONDS: i32 = 2;
+
+/// The minimum buffer time MediaPackage applies to a DASH manifest configuration submitted
+/// without one — the value the recorded service reports for such a manifest, inside the
+/// member's modelled `@range(0, 3600)`; the member carries no `@default` trait and its doc
+/// ("minimum amount of content (in seconds) that a player must keep available in the
+/// buffer") names no value, so this comes from what the service answers.
+pub const DEFAULT_DASH_MIN_BUFFER_TIME_SECONDS: i32 = 5;
+
+/// The segment template format MediaPackage applies to a DASH manifest configuration
+/// submitted without one. `DashSegmentTemplateFormat` declares exactly one value —
+/// `NUMBER_WITH_TIMELINE`, "the `$Number$` variable is used in the `media` URL [and] a full
+/// `SegmentTimeline` object is presented in each `SegmentTemplate`" — so it is the only
+/// format a manifest can be packaged in, named or not.
+pub const DEFAULT_DASH_SEGMENT_TEMPLATE_FORMAT: &str = "NUMBER_WITH_TIMELINE";
+
+/// The manifest layout MediaPackage applies to a DASH manifest configuration submitted
+/// without a `Compactness`. The model states the default inside the member's own doc: of
+/// the two values `DashCompactness` declares, "`STANDARD` indicates a default manifest,
+/// which is compacted [and] `NONE` indicates a full manifest".
+pub const DEFAULT_DASH_COMPACTNESS: &str = "STANDARD";
+
+/// How MediaPackage represents the audio timeline of a DASH manifest configuration
+/// submitted without an `AudioTimelinePattern`. Of the two values
+/// `DashAudioTimelinePattern` declares, `PATTERNED` is the opt-in that "reduces manifest
+/// size by expressing repeating segment durations as a pattern", and `NONE` is the
+/// explicit timeline that "lists each audio segment" — the one the recorded service
+/// reports for a manifest that asked for neither.
+pub const DEFAULT_DASH_AUDIO_TIMELINE_PATTERN: &str = "NONE";
+
+/// The period triggers MediaPackage applies to a DASH manifest configuration submitted
+/// without a `PeriodTriggers` list — every trigger that breaks the manifest into periods,
+/// in the order `DashPeriodTrigger` declares them, which is what the recorded service
+/// reports for such a manifest. The one value left out is `NONE`, the value that asks for
+/// a manifest "contained all in one period" and which the model refuses beside any other
+/// ([`dash_period_triggers_violation`]).
+pub const DEFAULT_DASH_PERIOD_TRIGGERS: &[&str] = &[
+    "AVAILS",
+    "DRM_KEY_ROTATION",
+    "SOURCE_CHANGES",
+    "SOURCE_DISRUPTIONS",
+];
+
+/// `submitted`, or the service's own value for a DASH manifest member that names none.
+fn dash_default(submitted: Option<String>, applied: &str) -> Option<String> {
+    Some(submitted.unwrap_or_else(|| applied.to_string()))
+}
+
+/// The segment template format a stored DASH manifest reports.
+pub fn materialized_dash_segment_template_format(submitted: Option<String>) -> Option<String> {
+    dash_default(submitted, DEFAULT_DASH_SEGMENT_TEMPLATE_FORMAT)
+}
+
+/// The manifest compactness a stored DASH manifest reports.
+pub fn materialized_dash_compactness(submitted: Option<String>) -> Option<String> {
+    dash_default(submitted, DEFAULT_DASH_COMPACTNESS)
+}
+
+/// The audio timeline pattern a stored DASH manifest reports.
+pub fn materialized_dash_audio_timeline_pattern(submitted: Option<String>) -> Option<String> {
+    dash_default(submitted, DEFAULT_DASH_AUDIO_TIMELINE_PATTERN)
+}
+
+/// The minimum update period a stored DASH manifest reports.
+pub fn materialized_dash_min_update_period_seconds(submitted: Option<i32>) -> Option<i32> {
+    Some(submitted.unwrap_or(DEFAULT_DASH_MIN_UPDATE_PERIOD_SECONDS))
+}
+
+/// The minimum buffer time a stored DASH manifest reports.
+pub fn materialized_dash_min_buffer_time_seconds(submitted: Option<i32>) -> Option<i32> {
+    Some(submitted.unwrap_or(DEFAULT_DASH_MIN_BUFFER_TIME_SECONDS))
+}
+
+/// The period triggers a stored DASH manifest reports: the submitted list, or the
+/// triggers the service applies to a manifest configuration that named none.
+pub fn materialized_dash_period_triggers(submitted: Option<Vec<String>>) -> Option<Vec<String>> {
+    Some(submitted.unwrap_or_else(|| {
+        DEFAULT_DASH_PERIOD_TRIGGERS
+            .iter()
+            .map(|trigger| (*trigger).to_string())
+            .collect()
+    }))
+}
+
 /// The first minimum update period a request carries that is shorter than the endpoint's
 /// segment target duration, as the modeled `ValidationException` to answer it with, or
 /// `None` when every submitted period is at least that long.

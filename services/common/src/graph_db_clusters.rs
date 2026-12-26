@@ -17,6 +17,12 @@
 //! the control plane stores. Nothing here names a wire shape of either model — it holds the
 //! configuration, and a reader projects it onto the members ITS model declares.
 //!
+//! It also holds what the calls AFTER the create settle: the DB instance class the cluster's
+//! writer runs, and the IAM ROLES associated with the cluster. A data plane whose engine has
+//! to reach another AWS service on the caller's behalf can only do so through a role the
+//! cluster HOLDS, so the roles live beside the rest of the configuration rather than being
+//! taken from whatever a data-plane request names.
+//!
 //! The directory is a record of what this emulator PROVISIONED, so it is partial by
 //! construction: a data plane that finds no cluster at all reports its own engine defaults
 //! rather than inventing a cluster. It is BOUNDED (see [`MAX_PROVISIONED_CLUSTERS`]), so a
@@ -45,6 +51,32 @@ pub const MAX_PROVISIONED_CLUSTERS: usize = 1_000;
 /// `db.t4g.large` (see [`crate::rds_front_door_catalog_elements::instance_class_purpose`],
 /// which reads those letters off a class name).
 const BURSTABLE_CLASS_PURPOSE: &str = "t";
+
+/// One IAM role associated with a graph DB cluster, as its control plane recorded the
+/// association (`DBCluster$AssociatedRoles`).
+///
+/// The association is what lets the cluster's engine act on another AWS service on the
+/// caller's behalf, so a data plane that has to reach one of those services reads the roles
+/// the cluster HOLDS rather than taking a role named in a request at face value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphClusterRole {
+    /// The ARN of the associated IAM role (`DBClusterRole$RoleArn`), exactly as the control
+    /// plane stored it.
+    pub role_arn: String,
+    /// When the association comes INTO FORCE. A control plane that reports an association as
+    /// still being put in place owes it a later instant, and until that instant has passed
+    /// the role is not one credentials can be loaded from; nothing sleeps for it, so a
+    /// reader compares it against its own clock.
+    pub in_force_at: SystemTime,
+}
+
+impl GraphClusterRole {
+    /// Whether this association is in force as of `now`.
+    #[must_use]
+    pub fn is_in_force(&self, now: SystemTime) -> bool {
+        now >= self.in_force_at
+    }
+}
 
 /// What one graph DB cluster was provisioned with, as its control plane recorded it.
 ///
@@ -76,6 +108,13 @@ pub struct GraphClusterConfiguration {
     /// member the cluster's writer is. A data plane whose engine behaves differently on one
     /// hardware class reads it here rather than guessing.
     pub writer_instance_class: Option<String>,
+    /// The IAM roles associated with the cluster, in the order the control plane holds them.
+    ///
+    /// An association is a fact of the CLUSTER that calls after the create change
+    /// ([`GraphDbClusterDirectory::record_associated_roles`]), so a data plane whose engine
+    /// needs credentials for another AWS service reads the roles held HERE: a role no
+    /// control plane associated with this cluster is one the cluster cannot act through.
+    pub associated_roles: Vec<GraphClusterRole>,
 }
 
 impl GraphClusterConfiguration {
@@ -90,6 +129,27 @@ impl GraphClusterConfiguration {
             crate::rds_front_door_catalog_elements::instance_class_purpose(class)
                 == BURSTABLE_CLASS_PURPOSE
         })
+    }
+
+    /// The ARNs of the roles whose association with this cluster is IN FORCE as of `now` —
+    /// the roles the cluster can really act through, which is what a data plane needing
+    /// credentials for another AWS service can use.
+    #[must_use]
+    pub fn roles_in_force(&self, now: SystemTime) -> Vec<&str> {
+        self.associated_roles
+            .iter()
+            .filter(|role| role.is_in_force(now))
+            .map(|role| role.role_arn.as_str())
+            .collect()
+    }
+
+    /// Whether `role_arn` is associated with this cluster and that association is in force as
+    /// of `now`. Role ARNs are compared exactly, the way a control plane keys an association.
+    #[must_use]
+    pub fn holds_role_in_force(&self, role_arn: &str, now: SystemTime) -> bool {
+        self.associated_roles
+            .iter()
+            .any(|role| role.role_arn == role_arn && role.is_in_force(now))
     }
 }
 
@@ -141,6 +201,20 @@ impl GraphDbClusterDirectory {
     ) {
         if let Some(configuration) = self.clusters.get_mut(identifier) {
             configuration.writer_instance_class = instance_class;
+        }
+    }
+
+    /// Record the IAM roles associated with the cluster `identifier`, replacing the ones the
+    /// directory holds for it.
+    ///
+    /// Only the associations are written: like the writer's instance class, they are facts
+    /// the calls AFTER the create settle, and restating the rest of the configuration here
+    /// would undo what those calls recorded. A cluster the directory holds no record of is
+    /// left alone — a record naming only roles would claim a graph cluster nobody
+    /// provisioned.
+    pub fn record_associated_roles(&mut self, identifier: &str, roles: Vec<GraphClusterRole>) {
+        if let Some(configuration) = self.clusters.get_mut(identifier) {
+            configuration.associated_roles = roles;
         }
     }
 
@@ -235,6 +309,12 @@ impl GraphDbClusters {
             .record_writer_instance_class(identifier, instance_class);
     }
 
+    /// Record the IAM roles associated with the cluster `identifier`; see
+    /// [`GraphDbClusterDirectory::record_associated_roles`].
+    pub fn record_associated_roles(&self, identifier: &str, roles: Vec<GraphClusterRole>) {
+        self.0.lock().record_associated_roles(identifier, roles);
+    }
+
     /// Drop the record of `identifier`; see [`GraphDbClusterDirectory::forget`].
     pub fn forget(&self, identifier: &str) {
         self.0.lock().forget(identifier);
@@ -270,7 +350,91 @@ mod tests {
             slow_query_log_enabled: false,
             provisioned_at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
             writer_instance_class: None,
+            associated_roles: Vec::new(),
         }
+    }
+
+    /// RULE: the IAM roles a control plane associates with a cluster are the ones the
+    /// directory answers for it, and one is usable only once its association is in force.
+    ///
+    /// The rows span what the rule generalises over: an association already in force, one the
+    /// control plane still owes its due instant, and a role no control plane associated at
+    /// all.
+    #[test]
+    fn the_roles_a_control_plane_associates_are_the_ones_in_force() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let mut directory = GraphDbClusterDirectory::default();
+        directory.provision("graph-one", provisioned("1.4.8.0", 10));
+        directory.record_associated_roles(
+            "graph-one",
+            vec![
+                GraphClusterRole {
+                    role_arn: "arn:aws:iam::000000000001:role/InForce".to_string(),
+                    in_force_at: now - Duration::from_secs(1),
+                },
+                GraphClusterRole {
+                    role_arn: "arn:aws:iam::000000000001:role/StillPending".to_string(),
+                    in_force_at: now + Duration::from_secs(3),
+                },
+            ],
+        );
+        let held = directory
+            .get("graph-one")
+            .expect("the directory holds the cluster");
+
+        let rows: &[(&str, &str, bool)] = &[
+            (
+                "an association in force",
+                "arn:aws:iam::000000000001:role/InForce",
+                true,
+            ),
+            (
+                "an association the control plane still owes",
+                "arn:aws:iam::000000000001:role/StillPending",
+                false,
+            ),
+            (
+                "a role nothing associated",
+                "arn:aws:iam::000000000001:role/Elsewhere",
+                false,
+            ),
+        ];
+        for (case, role_arn, expected) in rows {
+            let answered = held.holds_role_in_force(role_arn, now);
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected in force {expected}, got {answered}"
+            );
+        }
+        assert_eq!(
+            held.roles_in_force(now),
+            vec!["arn:aws:iam::000000000001:role/InForce"],
+            "case \"the roles in force\": expected only the settled association, got {:?}",
+            held.roles_in_force(now)
+        );
+        // Once the pending association's own instant has passed it is in force too, with
+        // nothing having slept for it.
+        assert_eq!(
+            held.roles_in_force(now + Duration::from_secs(3)).len(),
+            2,
+            "case \"after the due instant\": expected both associations, got {:?}",
+            held.roles_in_force(now + Duration::from_secs(3))
+        );
+
+        // A cluster the directory holds no record of gains none.
+        let mut empty = GraphDbClusterDirectory::default();
+        empty.record_associated_roles(
+            "graph-nobody-provisioned",
+            vec![GraphClusterRole {
+                role_arn: "arn:aws:iam::000000000001:role/InForce".to_string(),
+                in_force_at: now,
+            }],
+        );
+        assert!(
+            empty.get("graph-nobody-provisioned").is_none(),
+            "case \"a cluster nothing provisioned\": expected no record, got {:?}",
+            empty.get("graph-nobody-provisioned")
+        );
     }
 
     /// RULE: the writer class a control plane records for a cluster is the one the directory

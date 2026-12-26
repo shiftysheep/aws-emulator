@@ -55,6 +55,15 @@
 //! * `additionalProperties`, which every resource provider schema states as `false` — so a
 //!   property the type does not declare is one no model of it may carry.
 //!
+//! A schema may state a CHOICE at that same root beside those keywords — a `oneOf` or `anyOf`
+//! between sets of properties, which is how a schema states that a model carries one of two
+//! properties rather than anything about either on its own. Such a root is a COMPOSITION of the
+//! schema's own keywords and each choice it states, and a model of the type satisfies it only by
+//! satisfying every part: which choices a type states is read from the workspace's own record of
+//! them ([`::service_common::cfn_provisioning::declared_root_compositions`]), the same record
+//! the CloudFormation registry publishes as the type's `oneOf`/`anyOf`, and a model that fails
+//! either part is reported as that composition ([`composed_root_failure`]).
+//!
 //! A schema states requirements at every level it DEFINES, so one more keyword is answered
 //! BELOW that root: the `required` of the definition the items of a list-valued property are
 //! of ([`item_definition_failure`]) — which members an object inside such a property cannot be
@@ -71,6 +80,7 @@ use ::std::collections::BTreeMap;
 use ::std::sync::OnceLock;
 
 use ::serde_json::Value;
+use ::service_common::cfn_provisioning::{CompositionKeyword, DeclaredComposition};
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::ops::types::LOG_GROUP_CLASS_VALUES;
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::RETENTION_IN_DAYS_VALUES;
 use ::service_com_amazonaws_sfn_awsstepfunctions::ops::types::STATE_MACHINE_TYPE_VALUES;
@@ -647,14 +657,38 @@ pub(super) const ROOT: &str = "#";
 /// The diagnostic Cloud Control API refuses `model` as a resource of `type_name` with, or
 /// `None` where the type's registry schema admits it.
 ///
-/// The three keywords are judged in one order, so a model breaking several of them is always
-/// reported for the same one: the VALUE of every property the model carries first, then the
-/// properties it must carry, then the properties it may carry at all. Within the first, the
-/// properties are judged in the order the type's row publishes them. The members a NESTED
-/// object of the model must carry are judged last ([`item_definition_failure`]), being a
-/// requirement of that object's own definition rather than of the type's root.
+/// The three keywords of the document's own root are judged in one order, so a model breaking
+/// several of them is always reported for the same one: the VALUE of every property the model
+/// carries first, then the properties it must carry, then the properties it may carry at all.
+/// Within the first, the properties are judged in the order the type's row publishes them. The
+/// members a NESTED object of the model must carry are judged last
+/// ([`item_definition_failure`]), being a requirement of that object's own definition rather
+/// than of the type's root.
+///
+/// A schema that states a CHOICE at its root beside those keywords is a COMPOSITION of the two,
+/// and a model of the type has to satisfy every part of it: such a model is judged against the
+/// whole composition and a failure of either part is reported as that composition's
+/// ([`composed_root_failure`]).
 pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String> {
     let properties = model.as_object()?;
+    let stated = declared_keyword_failure(type_name, properties);
+    // A schema that states a CHOICE beside the keywords of its own object is a COMPOSITION of
+    // the two, so what the model is judged against is that composition rather than the object
+    // alone ([`composed_root_failure`]). A type that states none is judged by the object.
+    let compositions = ::service_common::cfn_provisioning::declared_root_compositions(type_name);
+    if compositions.is_empty() {
+        return stated;
+    }
+    composed_root_failure(stated.as_deref(), compositions, properties)
+}
+
+/// The diagnostic the KEYWORDS of the type's own object state about `properties`, or `None`
+/// where they admit it: the three keywords of the document's root and the `required` of the
+/// definition its items are of, in the order [`model_validation_failure`] documents.
+fn declared_keyword_failure(
+    type_name: &str,
+    properties: &::serde_json::Map<String, Value>,
+) -> Option<String> {
     let schema = TYPE_SCHEMAS
         .iter()
         .find(|schema| schema.type_name == type_name);
@@ -688,6 +722,71 @@ pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String
         .keys()
         .find(|property| !schema.declares(property))
         .map(|extraneous| extraneous_failure(extraneous))
+}
+
+/// The diagnostic the COMPOSITION a type's schema root IS states about a model, for a type
+/// whose schema states a choice beside the keywords of its own object.
+///
+/// Such a root is satisfied only by a model that satisfies BOTH parts — the object's own
+/// keywords and each choice the schema states — so a model failing either is reported as that
+/// composition: how many of its subschemas the model matched, and then the failure of each one
+/// it did not, the object's own clauses first and each unmade choice after them.
+///
+/// `stated` is what the object's keywords said about the model ([`declared_keyword_failure`]),
+/// `None` where they admitted it. The answer is `None` only where every subschema of the root
+/// admits the model.
+fn composed_root_failure(
+    stated: Option<&str>,
+    compositions: &'static [DeclaredComposition],
+    properties: &::serde_json::Map<String, Value>,
+) -> Option<String> {
+    let unmade: Vec<String> = compositions
+        .iter()
+        .filter_map(|composition| unmade_choice_clause(composition, properties))
+        .collect();
+    if stated.is_none() && unmade.is_empty() {
+        return None;
+    }
+    // The subschemas of the root are the object's own keywords and one per choice the schema
+    // states, so the matched count is however many of them the model satisfied.
+    let subschemas = compositions.len() + 1;
+    let matched = usize::from(stated.is_none()) + compositions.len() - unmade.len();
+    let mut clauses = vec![composition_clause(ROOT, matched, subschemas)];
+    clauses.extend(stated.map(|stated| stated_clauses(stated).to_string()));
+    clauses.extend(unmade);
+    Some(diagnostic(&clauses))
+}
+
+/// How the validator states a CHOICE a schema leaves a model which the model did not make: the
+/// criterion the keyword states, in the validator's own words — `oneOf` is satisfied by exactly
+/// one subschema and `anyOf` by at least one, so each reports what it found instead.
+///
+/// A subschema of such a choice states the properties a model taking that branch carries, so
+/// the branches a model matches are the ones whose every property it names. `None` where the
+/// model made the choice.
+fn unmade_choice_clause(
+    composition: &DeclaredComposition,
+    properties: &::serde_json::Map<String, Value>,
+) -> Option<String> {
+    let subschemas = composition.subschemas.len();
+    let matched = composition
+        .subschemas
+        .iter()
+        .filter(|required| {
+            required
+                .iter()
+                .all(|property| properties.contains_key(*property))
+        })
+        .count();
+    match composition.keyword {
+        CompositionKeyword::OneOf if matched != 1 => Some(format!(
+            "{ROOT}: {ROOT}: {matched} subschemas matched instead of one"
+        )),
+        CompositionKeyword::AnyOf if matched == 0 => Some(format!(
+            "{ROOT}: {ROOT}: no subschema matched out of the total {subschemas} subschemas"
+        )),
+        CompositionKeyword::OneOf | CompositionKeyword::AnyOf => None,
+    }
 }
 
 /// Where one ITEM of a list-valued property sits in the validated document: the property's own
@@ -731,11 +830,12 @@ fn item_required_failure(property: &str, position: usize, member: &str) -> Strin
 /// is read from the workspace's own record of what a schema declares
 /// ([`::service_common::cfn_provisioning::declared_item_definition`]) — the same record the
 /// root `required` above comes from, so one catalogue answers for every level of a schema and a
-/// row cannot drift from it. Each such member is declared `string`, so the two ways an item can
-/// break its definition are the two the validator states at that level: a member the item does
-/// not carry at all is the required-key clause ([`item_required_failure`]), located at the ITEM,
-/// and a member carrying a value of another JSON type is the type clause, located at the MEMBER
-/// — exactly as the root states both for a property of the type itself.
+/// row cannot drift from it. Each such member is declared `string`, so the ways an item can
+/// break its definition are the three stated at that level: a member the item does not carry at
+/// all is the required-key clause ([`item_required_failure`]), located at the ITEM; a member
+/// carrying a value of another JSON type is the type clause, located at the MEMBER — exactly as
+/// the root states both for a property of the type itself; and a member carried with NO VALUE
+/// is the item reader's own sentence ([`null_item_member_failure`]).
 ///
 /// Fail-open, as every schema reading in this module is: a property the record states no item
 /// definition for, one whose value is not a list of objects (a type whose schema carries its
@@ -743,7 +843,7 @@ fn item_required_failure(property: &str, position: usize, member: &str) -> Strin
 /// owning service's handler.
 fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Option<String> {
     properties.iter().find_map(|(property, value)| {
-        let (_definition, required) =
+        let (definition, required) =
             ::service_common::cfn_provisioning::declared_item_definition(property)?;
         value
             .as_array()?
@@ -755,6 +855,10 @@ fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Opt
                     .iter()
                     .find(|member| !item.get(**member).is_some_and(Value::is_string))
                     .map(|member| match item.get(*member) {
+                        // A member the item names with NO VALUE never reaches the schema's
+                        // `type` keyword: the reader of the item's own definition states it
+                        // ([`null_item_member_failure`]).
+                        Some(Value::Null) => null_item_member_failure(definition, member),
                         // A member the item names with a value of another JSON type is judged by
                         // the `type` keyword, at that member's own pointer.
                         Some(carried) => type_failure(
@@ -766,6 +870,25 @@ fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Opt
                     })
             })
     })
+}
+
+/// How the reader of an ITEM of a list-valued property states a member that item carries with no
+/// value at all: its own fixed sentence, naming the member and the definition the item is of.
+///
+/// RECORDED behaviour, and the one failure of an item the schema's own keywords do NOT report:
+/// a member carried as JSON `null` has a value of no type to hold against the `string` the
+/// definition declares, so what refuses it is the reader of the items themselves, which requires
+/// the member to be a string with a value. The fixed text is `'`, `' in `, ` must be a non-null
+/// string.`; the variable parts are the MEMBER the item left empty and the definition its items
+/// are of, written as that definition names itself. The two failures the schema's keywords DO
+/// report keep their own clauses: a member the item does not carry at all is the required-key
+/// clause at that item ([`item_required_failure`]), and a member carrying a value of another
+/// JSON type is the type clause at that member ([`type_failure`]).
+fn null_item_member_failure(definition: &str, member: &str) -> String {
+    format!(
+        "'{member}' in {} must be a non-null string.",
+        definition.to_ascii_lowercase()
+    )
 }
 
 /// The properties the registry schema of `type_name` declares `required`: the ones a model of
@@ -879,12 +1002,22 @@ const COMPOSED_SUBSCHEMAS: usize = 2;
 /// COMPOSITION: how many of the composition's subschemas the value matched, and then the
 /// failure of each one it did not — one line each, all located at the offending property.
 fn composition_failure(pointer: &str, matched: usize, failures: &[String]) -> String {
-    let mut clauses = vec![format!(
-        "{ROOT}/{pointer}: {ROOT}: only {matched} subschema matches out of \
-         {COMPOSED_SUBSCHEMAS}"
+    let mut clauses = vec![composition_clause(
+        &format!("{ROOT}/{pointer}"),
+        matched,
+        COMPOSED_SUBSCHEMAS,
     )];
     clauses.extend(failures.iter().cloned());
     diagnostic(&clauses)
+}
+
+/// One clause of a diagnostic about a document, or a value, its schema states as a COMPOSITION:
+/// how many of the composition's subschemas it matched, out of how many there are, at the
+/// location the composition is stated for — the root of the validated document itself for a
+/// choice the type's schema states beside its own keywords, and a property's pointer for a
+/// value whose own schema is a composition.
+fn composition_clause(location: &str, matched: usize, subschemas: usize) -> String {
+    format!("{location}: {ROOT}: only {matched} subschema matches out of {subschemas}")
 }
 
 /// One clause of a diagnostic about a value whose JSON type is not the declared one.
@@ -898,10 +1031,31 @@ fn keyword_clause(pointer: &str, keyword: &str) -> String {
     format!("{ROOT}/{pointer}: failed validation constraint for keyword [{keyword}]")
 }
 
+/// The text the validator's envelope opens with, and the character it closes with: one
+/// envelope per refusal, with every clause of it inside ([`diagnostic`]).
+const DIAGNOSTIC_OPENING: &str = "Model validation failed (";
+const DIAGNOSTIC_CLOSING: char = ')';
+
 /// The validator's own envelope around the clauses of one diagnostic, which it writes one to
 /// a line.
 fn diagnostic(clauses: &[String]) -> String {
-    format!("Model validation failed ({})", clauses.join("\n"))
+    format!(
+        "{DIAGNOSTIC_OPENING}{}{DIAGNOSTIC_CLOSING}",
+        clauses.join("\n")
+    )
+}
+
+/// The clauses INSIDE that envelope, for a diagnostic that is itself one part of a larger one.
+///
+/// A diagnostic about the document's root is RESTATED inside the diagnostic of the composition
+/// that root is ([`composed_root_failure`]): the validator writes one envelope per refusal, so
+/// what the outer statement carries are the clauses of the inner one. Text that is not such a
+/// statement is carried through as it stands.
+fn stated_clauses(stated: &str) -> &str {
+    stated
+        .strip_prefix(DIAGNOSTIC_OPENING)
+        .and_then(|clauses| clauses.strip_suffix(DIAGNOSTIC_CLOSING))
+        .unwrap_or(stated)
 }
 
 /// Whether `text` matches the whole regular expression `pattern` a schema declares.
@@ -952,10 +1106,13 @@ mod tests {
     /// diagnostic naming what it failed — a value outside a constraint or the declared JSON
     /// type, a required key the model does not carry, or a key the schema does not declare —
     /// whichever type, property and keyword it is; and a model the schema admits is refused
-    /// by nothing here.
+    /// by nothing here. A member an ITEM of a list-valued property carries with no value at
+    /// all is the one failure the schema's keywords do not state, so the reader of those items
+    /// states it instead, in its own sentence.
     ///
-    /// The rows span every keyword the catalogue states, across several types, and each
-    /// keyword's own admitted side.
+    /// The rows span every keyword the catalogue states, across several types, each keyword's
+    /// own admitted side, and the three ways one item can break the definition its items are
+    /// of.
     #[test]
     fn a_model_outside_the_declared_schema_is_refused_naming_what_it_failed() {
         let cases: &[(&str, &str, Value, Option<String>)] = &[
@@ -1092,6 +1249,46 @@ mod tests {
                 "AWS::Logs::LogGroup",
                 ::serde_json::json!({"LogGroupName": "orders", "Flavour": "vanilla"}),
                 Some(extraneous_failure("Flavour")),
+            ),
+            // The three ways ONE ITEM of a list-valued property can break the definition its
+            // items are of, each stated by the reading that owns it: the schema's required-key
+            // clause, the schema's type clause, and the item reader's own sentence for a member
+            // carried with no value at all.
+            (
+                "a tag entry carrying no Key at all",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Value": "orders"}],
+                }),
+                Some(item_required_failure("Tags", 0, "Key")),
+            ),
+            (
+                "a tag entry whose Key is a value of another JSON type",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Key": 7, "Value": "orders"}],
+                }),
+                Some(type_failure("Tags/0/Key", "String", "Integer")),
+            ),
+            (
+                "a tag entry whose Key carries no value",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Key": null, "Value": "orders"}],
+                }),
+                Some(null_item_member_failure("Tag", "Key")),
+            ),
+            (
+                "a later tag entry whose Value carries no value",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Key": "team", "Value": "orders"}, {"Key": "owner", "Value": null}],
+                }),
+                Some(null_item_member_failure("Tag", "Value")),
             ),
             (
                 "a log stream model naming no group to be in",

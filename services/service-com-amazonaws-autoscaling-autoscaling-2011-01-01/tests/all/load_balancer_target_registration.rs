@@ -2563,6 +2563,17 @@ const ADMITTED_PORT: &str = "80";
 /// A port it admits nothing on, so a health check pointed at it is answered by nothing.
 const UNADMITTED_PORT: &str = "22";
 
+/// The user data the instances of the health-check rows are launched with: it installs the
+/// Apache package of the Amazon Linux family, starts its unit and writes the document the health
+/// check's own default path asks for, so the guest of each of those instances is LISTENING on
+/// the port its target group receives traffic on — which is what a load balancer in front of an
+/// Auto Scaling group finds, and what leaves the FIREWALL as the one thing a row varies.
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+     yum update -y\n\
+     yum install -y httpd\n\
+     systemctl start httpd\n\
+     echo ok > /var/www/html/index.html\n";
+
 /// The `TargetHealth$State` of every target the target group `arn` holds, by target id.
 async fn target_health_states(router: &MultiServiceRouter, arn: &str) -> Vec<(String, String)> {
     let (status, body) =
@@ -2781,6 +2792,13 @@ async fn drive_health_row(row: &HealthRow, index: usize) {
             p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
             p("LaunchTemplateData.SecurityGroupId.1", instance_group.as_str()),
+            p(
+                "LaunchTemplateData.UserData",
+                ::base64::Engine::encode(
+                    &::base64::engine::general_purpose::STANDARD,
+                    SERVING_USER_DATA,
+                ),
+            ),
         ],
     )
     .await;

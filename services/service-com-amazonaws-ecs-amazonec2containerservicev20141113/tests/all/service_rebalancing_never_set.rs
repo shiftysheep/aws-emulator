@@ -12,11 +12,12 @@
 //! > AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! Every service HAS a value: a create that named none reports the create's own default
-//! ("when no value is specified ... Amazon ECS defaults the value to ENABLED") and the record
-//! carries it from then on, so the existing service's value is what an update that names none
-//! defaults to, whether a request set it or the create resolved it; the closing sentence's
-//! `DISABLED` is what a record carrying no value at all would read as.
+//! Every service HAS a value: a create that named none resolves the create's own default
+//! ("when no value is specified ... Amazon ECS defaults the value to ENABLED") onto the record,
+//! so "the existing service's AvailabilityZoneRebalancing value" is always there for an update
+//! that names none to default to, and the closing sentence's never-set case — a service from
+//! before the member existed — cannot arise. The RECORDED updates of services whose create
+//! named none report the value the create resolved.
 //!
 //! The rows span what the rule generalises over: whether the create named a value and which of
 //! the two the enum declares (`smithy_query(query="shape",
@@ -58,8 +59,8 @@ struct Row {
     update_carries: fn() -> Value,
     /// What the create, and a read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, and every read after it, must report: the value a REQUEST set, else
-    /// the off position of a service that never had one set.
+    /// What the update, and every read after it, must report: the value the service already
+    /// carries, which an update that names none defaults to.
     expect_updated: &'static str,
 }
 
@@ -182,11 +183,10 @@ fn reported_for(records: &[(String, String)], name: &str, case: &str) -> String 
         .unwrap_or_else(|| panic!("case {case:?}: no record for {name:?} in {records:?}"))
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value a REQUEST set
-/// on the service, and settles a service that never had one set at the off position —
-/// whatever else that update carries, and for every service independently.
+/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value the service
+/// carries standing — whatever else that update carries, and for every service independently.
 #[tokio::test]
-async fn an_update_that_names_none_keeps_the_value_a_request_set() {
+async fn an_update_that_names_none_keeps_the_value_the_service_carries() {
     let router = service();
     let setup = "setup";
     create_cluster(&router, CLUSTER, setup).await;

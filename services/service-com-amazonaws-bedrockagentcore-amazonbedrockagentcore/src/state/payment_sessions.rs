@@ -19,10 +19,11 @@
 //! every operation of the payments plane ([`PAYMENT_MANAGER_NOT_FOUND_MESSAGE`]).
 //!
 //! A session records the window the call that opened it asked for
-//! (`expiryTimeInMinutes`) and the user it belongs to: `DeletePaymentSession` removes only a
-//! session whose user the deleting request agrees with
-//! ([`PaymentSessionRecord::acts_for`]), and answers the one `PaymentSessionStatus` the
-//! model fixes for a successful hard delete ([`PAYMENT_SESSION_STATUS_DELETED`]).
+//! (`expiryTimeInMinutes`) and the user it belongs to: a session is addressed within BOTH
+//! the manager that owns it and that user ([`PaymentSessionRecord::acts_for`]), so a read or
+//! a delete naming another user's session is the same not-found as one naming an id nothing
+//! ever opened, and a successful delete answers the one `PaymentSessionStatus` the model
+//! fixes for a hard delete ([`PAYMENT_SESSION_STATUS_DELETED`]).
 //!
 //! The plane has an explicit ceiling: `CreatePaymentSession` is its growth site and a
 //! caller chooses both the manager it creates under and the `clientToken` each insert is
@@ -75,15 +76,6 @@ pub const PAYMENT_MANAGER_NOT_FOUND_MESSAGE: &str = "Payment manager not found";
 pub fn payment_session_not_found_message(payment_session_id: &str) -> String {
     super::resource_not_found_message(super::NotFoundResource::PaymentSession, payment_session_id)
 }
-
-/// How this service words the refusal of a delete whose `userId` is not the user the
-/// session belongs to: `DeletePaymentSessionRequest$userId` is documented as "the user ID
-/// making the delete request. Must match the session's userId", so the sentence states that
-/// rule and names the member it failed on.
-///
-/// It carries nothing from the store: the user a session belongs to is not disclosed to a
-/// request that named another.
-pub const PAYMENT_SESSION_USER_MISMATCH_MESSAGE: &str = "userId must match the session's userId";
 
 /// The prefix every `paymentSessionId` carries, fixed by `PaymentSessionId`'s pattern
 /// `^payment-session-[0-9a-zA-Z-]{15}$` (source: smithy_query query="shape"
@@ -386,16 +378,23 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// The payment session a read or a delete addressed, or the sentence naming it as the
     /// missing resource ([`payment_session_not_found_message`]).
     ///
-    /// A session is addressed WITHIN the manager that owns it, so an id another manager's
-    /// session carries is not found here for the same reason one that was never opened is.
+    /// A session is addressed WITHIN the manager that owns it AND the user it belongs to, so
+    /// an id another manager's session carries, and one another user's session carries, are
+    /// not found here for the same reason one that was never opened is: the scope the id is
+    /// resolved in is part of the question rather than a check made after the answer, so a
+    /// caller outside that scope is told nothing about the session — not that it exists, and
+    /// not whose it is. The user member is optional on every operation that carries it, so a
+    /// request naming no user is scoped to the manager alone.
     pub fn resolve_payment_session(
         &self,
         payment_manager_arn: &str,
         payment_session_id: &str,
+        user_id: Option<&str>,
     ) -> Result<&PaymentSessionRecord, String> {
         self.payment_sessions
             .get(payment_session_id)
             .filter(|held| held.owned_by(payment_manager_arn))
+            .filter(|held| held.acts_for(user_id))
             .ok_or_else(|| payment_session_not_found_message(payment_session_id))
     }
 
@@ -427,9 +426,11 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         &mut self,
         payment_manager_arn: &str,
         payment_session_id: &str,
+        user_id: Option<&str>,
     ) -> Result<PaymentSessionRecord, String> {
-        // Resolved first, so a delete naming another manager's session removes nothing.
-        self.resolve_payment_session(payment_manager_arn, payment_session_id)?;
+        // Resolved first, in the scope the request addressed it in, so a delete naming
+        // another manager's or another user's session removes nothing.
+        self.resolve_payment_session(payment_manager_arn, payment_session_id, user_id)?;
         let removed = self
             .payment_sessions
             .remove(payment_session_id)

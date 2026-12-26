@@ -137,8 +137,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides whether this caller may update the version the request addresses
+        // BEFORE anything this account holds is read or written, against the ARN of that
+        // version and the application it is in — so a grant scoped to one application
+        // version, or to one application, governs every call about it.
+        let region = crate::state::request_region(ctx);
+        if let Some(message) = crate::service::authorization::refusal_in_context(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::application_version_arn(
+                &region,
+                &input.application_name,
+                &input.version_label,
+            ),
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name),
+        ) {
+            return Err(UpdateApplicationVersionError::access_denied(message));
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateApplicationVersionError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",

@@ -150,8 +150,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            deduplicate_ids, dry_run_operation, instance_id_is_well_formed,
-            instance_record_in_region, request_region, require_service_state,
+            deduplicate_ids, dry_run_operation, instance_id_is_well_formed, request_region,
+            require_known_instances_in_order, require_service_state,
         };
 
         // The Region this request was signed for: a registration is a fact of the instance,
@@ -184,12 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The whole batch is resolved before the first registration is removed, so a request
-        // naming one id this account holds no instance for disables nothing at all.
-        for instance_id in &instance_ids {
-            if instance_record_in_region(&store, &region, instance_id).is_none() {
-                return Err(Scaffolded::invalid_instance_id_not_found(instance_id));
-            }
-        }
+        // naming one id this account holds no instance for disables nothing at all. The
+        // resolution is the crate's one statement of it
+        // ([`crate::state::require_known_instances_in_order`]), which the front door also makes
+        // ahead of a refusal the request has already earned for a rule the MODEL declares, so
+        // the two cannot word it differently.
+        require_known_instances_in_order(&store, &region, &instance_ids)?;
 
         // "Once disabled, Amazon Web Services no longer monitors the metadata for the
         // instances to determine whether they are active or standby nodes": the registration

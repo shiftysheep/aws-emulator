@@ -1526,6 +1526,7 @@ async fn the_outbound_log_and_the_sending_quota_are_bounded() {
                 feedback_forwarding: None,
                 email_tags: Vec::new(),
                 headers: Vec::new(),
+                engagement_tracking: Default::default(),
                 sent_at: long_ago,
             });
         }

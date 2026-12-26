@@ -26,12 +26,15 @@
 //! operation ON THE CALLER'S BEHALF under the repository's id as the encryption context
 //! (`aws:codecommit:id`). So: a key whose policy allows no cryptographic action admits
 //! nobody; a key whose policy is conditioned on one repository's id admits that
-//! repository and no other; a caller holding no key permissions is refused on a
+//! repository and no other — for the read of its METADATA exactly as for the reads of its
+//! contents, since that metadata is CodeCommit's own record of the repository and is kept
+//! under the same key; a caller holding no key permissions is refused on a
 //! customer-managed key and served on the Amazon Web Services managed key, whose own
 //! policy grants every principal of the account the use of it through this service; and
 //! a caller whose identity policy DENIES the key actions is refused even there. Each
 //! refusal is the modelled `EncryptionKeyAccessDeniedException` (client 400) and leaves
-//! the repository exactly as it was.
+//! the repository exactly as it was, and the batch form of a read reports that same cause
+//! per entry rather than refusing the whole call.
 //!
 //! The tables span what the rules generalise over — the key spec, the key usage, the
 //! Region, which operation binds the key, which document withholds the permission and
@@ -45,7 +48,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 
-use crate::repository_lifecycle::{base64, string_at, REGION};
+use crate::repository_lifecycle::{base64, from_base64, string_at, REGION};
 use crate::wire::{call_as, call_as_in_region, hold_long_term_key_for, ok_as, refusal_as};
 
 /// The modelled refusal of a key that performs no data-key operation at all.
@@ -225,6 +228,30 @@ fn policy_scoped_to_repositories(repository_ids: &[&str]) -> Value {
 /// [`policy_scoped_to_repositories`] for one repository.
 fn policy_scoped_to_repository(repository_id: &str) -> Value {
     policy_scoped_to_repositories(&[repository_id])
+}
+
+/// A key policy whose cryptographic grant to the ACCOUNT is conditioned on the repository
+/// ids `repository_ids`, or carries no condition at all where that is `None`.
+///
+/// The two forms differ in nothing but the `Condition` block, so a table built from this
+/// builder varies only what the rule is about: which encryption contexts the grant covers.
+fn policy_conditioned_on_repository_ids(repository_ids: Option<&[String]>) -> Value {
+    let mut cryptographic = json!({
+        "Sid": "CryptoForTheseRepositories",
+        "Effect": "Allow",
+        "Principal": {"AWS": account_root()},
+        "Action": cryptographic_actions(),
+        "Resource": "*",
+    });
+    if let Some(repository_ids) = repository_ids {
+        cryptographic["Condition"] = json!({"StringEquals": {
+            "kms:EncryptionContext:aws:codecommit:id": repository_ids,
+        }});
+    }
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [administers_without_cryptography(), cryptographic],
+    })
 }
 
 /// Hold `access_key_id` for an IAM user of the account whose inline policy is exactly
@@ -1047,4 +1074,312 @@ async fn a_repository_and_its_key_belong_to_one_region() {
         "case \"another Region's endpoint\": expected {NO_REPOSITORY}, got {status} with \
          {elsewhere}"
     );
+}
+
+/// How this service words the refusal of a key no authority in force admits: the fixed
+/// sentence around the key the refused call would have used, which is its one variable
+/// part — the ARN of the key the repository holds, read out of the service's own state.
+fn access_denied_message(key_arn: &str) -> String {
+    format!("AWS CodeCommit is not authorized to access the KMS key {key_arn}")
+}
+
+/// One row of the encryption-context table: which repository ids the key policy's
+/// condition names, and which repositories that leaves readable.
+struct ContextRow {
+    /// What the row is a case of.
+    case: &'static str,
+    /// The repository ids the condition names, or `None` where the cryptographic grant
+    /// carries no condition at all.
+    names: Option<Vec<String>>,
+    /// Whether each repository's reads are served, in the order they were created.
+    served: [bool; 2],
+}
+
+/// One repository of the encryption-context table, with everything the reads of it ask
+/// for.
+struct ReadableRepository {
+    /// The name it was created under.
+    name: &'static str,
+    /// The id CodeCommit minted for it, which is the value of the encryption context a key
+    /// policy's condition is written against.
+    id: String,
+    /// The blob its file was stored as, which `GetBlob` asks for the bytes by.
+    blob_id: String,
+    /// The bytes that file holds, which a served read answers unchanged.
+    content: &'static [u8],
+}
+
+/// Assert every read that opens `repository` under its key is served — answering the very
+/// bytes it holds, and the key it is encrypted under — or that every one of them is
+/// refused with `EncryptionKeyAccessDeniedException` naming that key.
+///
+/// The reads span what a read of a repository can ask for: a file of a commit's tree, a
+/// bare object of the store, and the repository's own metadata.
+async fn reads_of_the_repository(
+    router: &MultiServiceRouter,
+    case: &str,
+    repository: &ReadableRepository,
+    key_arn: &str,
+    served: bool,
+) {
+    let name = repository.name;
+    let reads: Vec<(&str, Value)> = vec![
+        (
+            "GetFile",
+            json!({ "repositoryName": name, "filePath": "README.md" }),
+        ),
+        (
+            "GetBlob",
+            json!({ "repositoryName": name, "blobId": repository.blob_id }),
+        ),
+        ("GetRepository", json!({ "repositoryName": name })),
+    ];
+    for (operation, body) in reads {
+        if !served {
+            let expected = access_denied_message(key_arn);
+            let (code, message) =
+                refusal_as(router, KEY_HOLDING_CALLER, operation, &body, CLIENT_STATUS).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (ACCESS_DENIED, expected.as_str()),
+                "case {case:?}: {operation} on {name} must be refused naming the key the \
+                 repository holds, got {code:?}: {message:?}"
+            );
+            continue;
+        }
+        let answer = ok_as(router, KEY_HOLDING_CALLER, operation, &body).await;
+        let served_bytes = match operation {
+            "GetFile" => from_base64(&string_at(&answer, "/fileContent")),
+            "GetBlob" => from_base64(&string_at(&answer, "/content")),
+            _ => {
+                let reported = string_at(&answer, "/repositoryMetadata/kmsKeyId");
+                assert_eq!(
+                    reported, key_arn,
+                    "case {case:?}: {operation} on {name} must report the key it is encrypted \
+                     under, got {reported:?}"
+                );
+                continue;
+            }
+        };
+        assert_eq!(
+            served_bytes,
+            repository.content,
+            "case {case:?}: {operation} on {name} must answer the stored bytes, got \
+             {served_bytes:?}"
+        );
+    }
+}
+
+/// Assert the batch form of the metadata read reports `repository` the same way: a
+/// readable repository is among `repositories` with the key it holds and carries no error
+/// entry, and one the key's authorities do not admit is reported in `errors` under the
+/// code and the words the single read is refused with, naming the repository it could not
+/// open — and is never claimed absent, because the account holds it.
+fn batch_reports(
+    batch: &Value,
+    case: &str,
+    repository: &ReadableRepository,
+    key_arn: &str,
+    served: bool,
+) {
+    let name = repository.name;
+    let entry_for = |member: &str| -> Option<Value> {
+        batch
+            .get(member)
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: the batch read answers no {member}: {batch}"))
+            .iter()
+            .find(|entry| entry.get("repositoryName").and_then(Value::as_str) == Some(name))
+            .cloned()
+    };
+    let reported = entry_for("repositories");
+    let error = entry_for("errors");
+    let claimed_absent = batch
+        .get("repositoriesNotFound")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the batch read answers no repositoriesNotFound: {batch}")
+        })
+        .iter()
+        .any(|entry| entry.as_str() == Some(name));
+    assert!(
+        !claimed_absent,
+        "case {case:?}: the account holds {name}, so the batch read must not report it absent, \
+         got {batch}"
+    );
+    if served {
+        let reported = reported
+            .unwrap_or_else(|| panic!("case {case:?}: the batch read must report {name}: {batch}"));
+        assert_eq!(
+            reported.get("kmsKeyId").and_then(Value::as_str),
+            Some(key_arn),
+            "case {case:?}: the entry for {name} must report the key it is encrypted under, got \
+             {reported}"
+        );
+        assert!(
+            error.is_none(),
+            "case {case:?}: a repository the batch read served carries no error entry, got \
+             {error:?}"
+        );
+        return;
+    }
+    assert!(
+        reported.is_none(),
+        "case {case:?}: the batch read must report no metadata for {name}, got {reported:?}"
+    );
+    let error = error.unwrap_or_else(|| {
+        panic!("case {case:?}: the batch read must say why {name} could not be read: {batch}")
+    });
+    let expected = access_denied_message(key_arn);
+    assert_eq!(
+        (
+            error.get("errorCode").and_then(Value::as_str),
+            error.get("errorMessage").and_then(Value::as_str),
+            error.get("repositoryId").and_then(Value::as_str),
+        ),
+        (
+            Some(ACCESS_DENIED),
+            Some(expected.as_str()),
+            Some(repository.id.as_str()),
+        ),
+        "case {case:?}: the entry for {name} must carry the refusal of its key, got {error}"
+    );
+}
+
+/// RULE: every read that opens a repository under its KMS key — the reads of its contents
+/// and the read of its own metadata alike — is authorized against that key's authorities
+/// under the repository's id as the encryption context, so the `StringEquals` condition a
+/// key policy writes on `kms:EncryptionContext:aws:codecommit:id` decides each of those
+/// reads alike: a repository whose id the condition names is served the bytes it holds,
+/// and one it does not name is refused with `EncryptionKeyAccessDeniedException` naming
+/// the key the repository holds, with the batch form of the metadata read reporting that
+/// same cause per entry.
+///
+/// The rows span what the condition generalises over — which ids it names, how many, and
+/// whether the repository's own is among them — and the gate is the policy IN FORCE, so a
+/// later row widening the condition serves the very reads an earlier one refused.
+#[tokio::test]
+async fn a_key_policys_encryption_context_condition_decides_every_read_of_a_repository() {
+    let (router, engine) = emulator();
+    hold_caller(
+        &engine,
+        KEY_HOLDING_CALLER,
+        json!([
+            may_call_codecommit(),
+            {"Effect": "Allow", "Action": cryptographic_actions(), "Resource": "*"},
+        ]),
+    );
+    let key_arn = given_key_in(&router, REGION, "SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT").await;
+    // The grant the repositories are created and written under: unconditioned, so the
+    // table starts from two repositories whose bytes are readable.
+    put_key_policy(
+        &router,
+        &key_arn,
+        &policy_conditioned_on_repository_ids(None),
+    )
+    .await;
+
+    let mut repositories: Vec<ReadableRepository> = Vec::new();
+    for (name, content) in [
+        (
+            "context-condition-first",
+            &b"the first repository's bytes"[..],
+        ),
+        (
+            "context-condition-second",
+            &b"the second repository's bytes"[..],
+        ),
+    ] {
+        let created = ok_as(
+            &router,
+            KEY_HOLDING_CALLER,
+            "CreateRepository",
+            &json!({ "repositoryName": name, "kmsKeyId": key_arn }),
+        )
+        .await;
+        let written = ok_as(
+            &router,
+            KEY_HOLDING_CALLER,
+            "PutFile",
+            &json!({
+                "repositoryName": name,
+                "branchName": "main",
+                "filePath": "README.md",
+                "fileContent": base64(content),
+            }),
+        )
+        .await;
+        repositories.push(ReadableRepository {
+            name,
+            id: string_at(&created, "/repositoryMetadata/repositoryId"),
+            blob_id: string_at(&written, "/blobId"),
+            content,
+        });
+    }
+
+    /// A value of the form this service mints a repository id in that is no repository's
+    /// id here, so a condition naming it names a stranger rather than a malformed value.
+    const STRANGER_ID: &str = "7b1f5c0a-2d34-4e56-8a90-bcdef0123456";
+
+    let first = repositories[0].id.clone();
+    let second = repositories[1].id.clone();
+    let stranger = STRANGER_ID.to_string();
+    let rows: Vec<ContextRow> = vec![
+        ContextRow {
+            case: "the cryptographic grant unconditioned",
+            names: None,
+            served: [true, true],
+        },
+        ContextRow {
+            case: "conditioned on the first repository's id",
+            names: Some(vec![first.clone()]),
+            served: [true, false],
+        },
+        ContextRow {
+            case: "conditioned on the second repository's id",
+            names: Some(vec![second.clone()]),
+            served: [false, true],
+        },
+        ContextRow {
+            case: "conditioned on an id no repository of the account has",
+            names: Some(vec![stranger.clone()]),
+            served: [false, false],
+        },
+        ContextRow {
+            case: "conditioned on a stranger id beside the first repository's",
+            names: Some(vec![stranger, first]),
+            served: [true, false],
+        },
+        ContextRow {
+            case: "conditioned on both repository ids",
+            names: Some(vec![repositories[0].id.clone(), second]),
+            served: [true, true],
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        put_key_policy(
+            &router,
+            &key_arn,
+            &policy_conditioned_on_repository_ids(row.names.as_deref()),
+        )
+        .await;
+        let batch = ok_as(
+            &router,
+            KEY_HOLDING_CALLER,
+            "BatchGetRepositories",
+            &json!({
+                "repositoryNames": repositories
+                    .iter()
+                    .map(|repository| repository.name)
+                    .collect::<Vec<&str>>(),
+            }),
+        )
+        .await;
+        for (repository, served) in repositories.iter().zip(row.served) {
+            reads_of_the_repository(&router, case, repository, &key_arn, served).await;
+            batch_reports(&batch, case, repository, &key_arn, served);
+        }
+    }
 }

@@ -63,6 +63,12 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
         read_only: crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES,
     },
+    // `AWS::CodeStarConnections::Connection`: the same three values of a connection at that API's
+    // earlier endpoint, and no member of the call that creates one there either.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION,
+        read_only: crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES,
+    },
     // `AWS::CodeConnections::Host`: the ARN that service minted for the host, the id inside that
     // ARN and the status it holds the host in — none of them a member of `CreateHost` or
     // `UpdateHost`.
@@ -341,6 +347,36 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: crate::state::provisioning::logs_resources::LOGS_LOG_GROUP,
         read_only: &[LOGS_LOG_GROUP_ARN],
     },
+    // `AWS::SNS::Topic`: the `TopicArn` Amazon SNS builds for a topic from the account, the
+    // Region and the name the topic was created under — this type's primary identifier
+    // ([`crate::state::primary_identifier`]) and the one value of a topic that is not an input:
+    // a topic's own properties ARE its settable attributes
+    // ([`crate::state::provisioner::application_services::topic_attributes`] carries them to
+    // `CreateTopic`/`SetTopicAttributes`), and the ARN is no attribute of one — that call
+    // ANSWERS it. The type's "Return values" section publishes it as an `Fn::GetAtt` attribute,
+    // so a template round-tripped out of a stack read carries it; the declaration is deployed as
+    // though it had not, and the ARN every reader reports is the one Amazon SNS minted. This
+    // type's handler IGNORES it, so it carries no row in [`REFUSED_READ_ONLY_PROPERTIES`].
+    ReadOnlyProperties {
+        resource_type: super::SNS_TOPIC,
+        read_only: &[SNS_TOPIC_ARN],
+    },
+    // `AWS::SNS::TopicPolicy` and `AWS::SQS::QueuePolicy`: the `Id` each of the two PLURAL
+    // policy types publishes, which is the identifier CloudFormation itself assigns the policy
+    // resource — the generated physical id its `Ref` returns ([`super::SNS_TOPIC_POLICY`] says
+    // why a policy over a LIST of resources keeps that id). Neither policy is a resource of the
+    // owning service at all — it is the `Policy` attribute of the topics or queues it names
+    // ([`crate::state::provisioner::application_services`] writes it) — so there is no call of
+    // that service the `Id` could travel in, and a declaration stating one is deployed as though
+    // it had not, the resource keeping the id CloudFormation assigned.
+    ReadOnlyProperties {
+        resource_type: super::SNS_TOPIC_POLICY,
+        read_only: &[POLICY_RESOURCE_ID],
+    },
+    ReadOnlyProperties {
+        resource_type: super::SQS_QUEUE_POLICY,
+        read_only: &[POLICY_RESOURCE_ID],
+    },
     // `AWS::SQS::Queue`: the two values Amazon SQS computes for a queue — the `QueueUrl` it
     // serves the queue at, which is also this type's primary identifier, and the `Arn` built
     // from it. Neither is a member of `CreateQueue` or `SetQueueAttributes`: a queue's
@@ -447,6 +483,14 @@ const APPSYNC_API_KEY_ID: &str = "ApiKeyId";
 /// `AWS::ApiGateway::DocumentationPart` publishes as its one read-only property and its handler
 /// refuses a declaration for ([`REFUSED_READ_ONLY_PROPERTIES`]).
 const APIGATEWAY_DOCUMENTATION_PART_ID: &str = "DocumentationPartId";
+
+/// The name the ARN Amazon SNS mints for a topic is published under, which
+/// `AWS::SNS::Topic` states as its one read-only property and its `Ref` returns.
+const SNS_TOPIC_ARN: &str = "TopicArn";
+
+/// The one read-only property the two PLURAL resource-policy types above publish: the
+/// identifier CloudFormation assigns the policy resource itself.
+const POLICY_RESOURCE_ID: &str = "Id";
 
 /// The two values Amazon SQS computes for a queue, which `AWS::SQS::Queue` publishes as its
 /// read-only properties: the url that service serves the queue at and the ARN built from it.
@@ -605,6 +649,47 @@ mod tests {
                 super::super::SSM_PARAMETER,
                 json!({"Type": "SecureString", "Value": "v", "Tier": "Advanced"}),
                 json!({"Type": "SecureString", "Value": "v", "Tier": "Advanced"}),
+            ),
+            (
+                "a topic carrying the ARN its own service mints, beside its own members",
+                super::super::SNS_TOPIC,
+                json!({"TopicName": "a-topic", "DisplayName": "A topic",
+                       "TopicArn": "arn:aws:sns:us-east-1:000000000000:not-the-real-one"}),
+                json!({"TopicName": "a-topic", "DisplayName": "A topic"}),
+            ),
+            (
+                "a topic carrying that ARN as something other than text",
+                super::super::SNS_TOPIC,
+                json!({"TopicName": "a-topic", "TopicArn": 7}),
+                json!({"TopicName": "a-topic"}),
+            ),
+            (
+                "the policy over a list of topics carrying the id CloudFormation assigns it",
+                super::super::SNS_TOPIC_POLICY,
+                json!({"Topics": [{"Ref": "Topic"}], "PolicyDocument": {"Version": "2012-10-17"},
+                       "Id": "an-id-the-template-chose"}),
+                json!({"Topics": [{"Ref": "Topic"}], "PolicyDocument": {"Version": "2012-10-17"}}),
+            ),
+            (
+                "the policy over a list of queues carrying that same id",
+                super::super::SQS_QUEUE_POLICY,
+                json!({"Queues": ["https://example.invalid/000/q"], "Id": "an-id"}),
+                json!({"Queues": ["https://example.invalid/000/q"]}),
+            ),
+            (
+                "the policy over a list of queues carrying none of it",
+                super::super::SQS_QUEUE_POLICY,
+                json!({"Queues": ["https://example.invalid/000/q"],
+                       "PolicyDocument": {"Version": "2012-10-17"}}),
+                json!({"Queues": ["https://example.invalid/000/q"],
+                       "PolicyDocument": {"Version": "2012-10-17"}}),
+            ),
+            (
+                "the INLINE policy of one topic, a type whose schema marks nothing read-only, \
+                 carrying the member its plural sibling publishes",
+                super::super::SNS_TOPIC_INLINE_POLICY,
+                json!({"TopicArn": {"Ref": "Topic"}, "Id": "an-id"}),
+                json!({"TopicArn": {"Ref": "Topic"}, "Id": "an-id"}),
             ),
             (
                 "a type the catalogue holds no row for, whose own properties include a \

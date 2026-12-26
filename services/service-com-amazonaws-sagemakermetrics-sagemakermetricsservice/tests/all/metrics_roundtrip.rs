@@ -664,8 +664,8 @@ async fn put_metrics_reports_per_index_failures_and_persists_the_rest() {
     assert!(errors.is_empty(), "baseline must be accepted, got {errors:?}");
 
     let batch: &[RawPoint] = &[
-        // A point that names no series: nothing to store it in.
-        ("   ", T0 + 5, Some(5), 9.0),
+        // A point whose name carries no character at all: outside the modelled expression.
+        ("", T0 + 5, Some(5), 9.0),
         // A new coordinate: stored.
         ("loss", T0 + 1, Some(1), 0.5),
         // The baseline's coordinate with a different value: a conflict, and the stored
@@ -678,10 +678,10 @@ async fn put_metrics_reports_per_index_failures_and_persists_the_rest() {
     assert_eq!(
         errors,
         vec![
-            (0, "INTERNAL_ERROR".to_string()),
+            (0, "VALIDATION_ERROR".to_string()),
             (2, "CONFLICT_ERROR".to_string()),
         ],
-        "expected a per-index INTERNAL_ERROR and CONFLICT_ERROR, got {errors:?}"
+        "expected a per-index VALIDATION_ERROR and CONFLICT_ERROR, got {errors:?}"
     );
 
     let results = get_metrics(

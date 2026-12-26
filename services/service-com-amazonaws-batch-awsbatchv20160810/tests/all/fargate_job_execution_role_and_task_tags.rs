@@ -155,7 +155,7 @@ pub(crate) fn router() -> MultiServiceRouter {
 
 /// A SigV4 credential scope naming `service`, which is what routes the request. The key id and
 /// signature are not credentials: this harness runs with request authentication off.
-fn authorization(service: &str) -> String {
+pub(crate) fn authorization(service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{service}/aws4_request, \
          SignedHeaders=host, Signature=0000"
@@ -369,14 +369,14 @@ pub(crate) async fn execution_role(
 
 /// A queue over a MANAGED Fargate compute environment, with the network its tasks are placed in
 /// and the two execution roles the rows run under.
-struct Fixture {
-    router: MultiServiceRouter,
+pub(crate) struct Fixture {
+    pub(crate) router: MultiServiceRouter,
     /// The queue every job below is submitted to.
-    queue: String,
+    pub(crate) queue: String,
     /// The execution role carrying the policy AWS publishes for one.
-    published: String,
+    pub(crate) published: String,
     /// The contrast role, which carries no policy at all.
-    bare: String,
+    pub(crate) bare: String,
 }
 
 /// Stand up that fixture, with every name prefixed by `prefix` so two of them never collide.
@@ -384,7 +384,7 @@ struct Fixture {
 /// The network is built through Amazon EC2's own API, so every id the placement names is one that
 /// service minted and holds — with a way off the VPC, because the fetch of the image the
 /// containers run has to reach the registry that serves it.
-async fn fixture(prefix: &str) -> Fixture {
+pub(crate) async fn fixture(prefix: &str) -> Fixture {
     let router = router();
     let vpc = element(
         &ec2(&router, "CreateVpc", &[("CidrBlock", VPC_CIDR)]).await,
@@ -517,7 +517,7 @@ async fn fixture(prefix: &str) -> Fixture {
 }
 
 /// The `containerProperties` of a Fargate job definition running `command` as `role`.
-fn container(command: &Value, role: &str) -> Value {
+pub(crate) fn container(command: &Value, role: &str) -> Value {
     json!({
         "image": IMAGE,
         "command": command,
@@ -535,7 +535,7 @@ fn container(command: &Value, role: &str) -> Value {
 }
 
 /// One tag list as the JSON map both Batch tag members take.
-fn tag_map(tags: &[(String, String)]) -> Value {
+pub(crate) fn tag_map(tags: &[(String, String)]) -> Value {
     Value::Object(
         tags.iter()
             .map(|(key, value)| (key.clone(), Value::String(value.clone())))
@@ -553,7 +553,7 @@ fn filler_tags(prefix: &str, count: usize) -> Vec<(String, String)> {
 
 /// The tags one described Amazon ECS task carries, read into a map so a comparison does not
 /// depend on the order the entries came back in.
-fn task_tags(task: &Value) -> BTreeMap<String, String> {
+pub(crate) fn task_tags(task: &Value) -> BTreeMap<String, String> {
     task["tags"]
         .as_array()
         .cloned()
@@ -569,7 +569,7 @@ fn task_tags(task: &Value) -> BTreeMap<String, String> {
 }
 
 /// Look again until `job_id` reports a terminal `JobStatus`, and answer its detail.
-async fn until_terminal(router: &MultiServiceRouter, case: &str, job_id: &str) -> Value {
+pub(crate) async fn until_terminal(router: &MultiServiceRouter, case: &str, job_id: &str) -> Value {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let body = batch(router, "/v1/describejobs", json!({"jobs": [job_id]})).await;

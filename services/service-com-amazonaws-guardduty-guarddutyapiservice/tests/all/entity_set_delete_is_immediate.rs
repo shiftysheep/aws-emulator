@@ -14,11 +14,10 @@
 //! with no wait and no second call — the listing stops naming it, the slot it occupied
 //! among the detector's sets is free so a create of the same name is served, a replayed
 //! `ClientToken` mints a new set instead of handing the deleted one back, and every
-//! WRITE that carries its id (an update, a second delete) is refused exactly
+//! CALL that carries its id (a read, an update, a second delete) is refused exactly
 //! as an id no create ever minted is: the absence refusal both families word
 //! an absence with ([`crate::set_delete_terminality::assert_entity_set_absent`]).
-//! Nothing a refused write does brings the set back into service, and the read goes on
-//! reporting the deletion itself — which `entity_set_delete_window.rs` owns.
+//! Nothing a refused write does brings the set back into service.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -36,7 +35,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, ENTITY_SET_DELETION_STATUSES};
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
@@ -406,10 +405,10 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                 );
             }
 
-            // Every WRITE that carries the id is the absence refusal from that same
+            // Every CALL that carries the id is the absence refusal from that same
             // instant, repeated so it is the state the store is in rather than a phase
-            // a caller can wait out — and the read in between shows no refused write
-            // brought the set back into service: it reports the deletion itself.
+            // a caller can wait out — the read among them, so no refused write brought
+            // the set back into service.
             for attempt in 1..=REPEATED_WRITES {
                 let (status, body) = family.update(&router, &detector_id, &set_id).await;
                 assert_entity_set_absent(
@@ -426,16 +425,11 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                     &set_id,
                 );
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: read {attempt} must still report the deletion, got {status} \
-                     {body:?}"
-                );
-                let reported = body["status"].as_str().unwrap_or_default();
-                assert!(
-                    ENTITY_SET_DELETION_STATUSES.contains(&reported),
-                    "case {case:?}: read {attempt} must report one of \
-                     {ENTITY_SET_DELETION_STATUSES:?}, got {reported:?} {body:?}"
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
                 );
             }
 

@@ -173,16 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
         let now = ::std::time::SystemTime::now();
-        // The host a client reaches these proxies at, read off the request being served
-        // (`crate::state::announced_dns_host`).
-        let dns_name = crate::state::announced_dns_host(ctx);
+        // The zone the names these proxies publish are written over
+        // (`crate::state::announced_zone`); each name is composed from the proxy's own record,
+        // so a listing reports the name `GetProxy` reports.
+        let zone = crate::state::announced_zone(ctx);
         let store = state.lock();
 
         let page = crate::state::page(
             &store.proxies,
             start.as_deref(),
             input.max_results,
-            |proxy| proxy.to_summary(now, &dns_name),
+            |proxy| proxy.to_summary(now, &zone),
         );
         Ok(ListProxiesOutput {
             items: page.items,

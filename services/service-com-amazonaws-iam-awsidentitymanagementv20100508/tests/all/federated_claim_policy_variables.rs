@@ -65,9 +65,14 @@ const SESSION_NAME: &str = "guest-1";
 
 /// A role trust policy that admits this provider's identities, which is the trust anchor a
 /// federated session is minted against.
+///
+/// Narrowed to the identity pool the tokens were issued for ([`AUDIENCE`]) through this
+/// provider's audience condition key, which IAM requires of a trust policy that federates it
+/// (`state::trust_policy_federation_without_audience`, as
+/// `tests/all/cognito_federated_trust_audience.rs` pins it).
 fn trust_policy() -> String {
     format!(
-        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"Federated":"{PROVIDER}"}},"Action":"sts:AssumeRoleWithWebIdentity"}}]}}"#
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"Federated":"{PROVIDER}"}},"Action":"sts:AssumeRoleWithWebIdentity","Condition":{{"StringEquals":{{"{PROVIDER}:aud":"{AUDIENCE}"}}}}}}]}}"#
     )
 }
 

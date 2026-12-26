@@ -100,6 +100,7 @@
 use super::types::*;
 
 use crate::state::account_vpcs::{account_holds_vpc, vpc_not_owned_message};
+use crate::state::endpoint_service_zones::service_owned_zones_of_vpc;
 use crate::state::{invalid_next_token, served_page_size, DEFAULT_PAGE_SIZE};
 
 /// The most hosted zones one page carries.
@@ -266,6 +267,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The zones an Amazon Web Services SERVICE owns in this VPC: "regardless of which Amazon
+        // Web Services account or Amazon Web Services service owns the hosted zones" — an
+        // interface VPC endpoint created with private DNS gives its VPC one private hosted zone
+        // per private DNS name of the endpoint's service, and those zones are listed here with
+        // the service that owns them. Read with this service's store UNLOCKED, for the reason the
+        // VPC inventory above is: the endpoints live in another service's store and the two are
+        // never locked at once.
+        let service_owned = service_owned_zones_of_vpc(&*self.engine, vpc_id);
+
         let store = state.lock();
         // Zones are keyed by id in a `BTreeMap`, so this walk is a stable total
         // order and a token always resumes at the same place. A VPC association
@@ -281,38 +291,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         && vpc.vpc_region.as_deref().map(str::trim) == Some(vpc_region)
                 })
             })
-            .filter(|zone| {
-                // The token is a bare zone id (`token_is_well_formed` accepts
-                // nothing else), and the walk is in id order, so resuming is an
-                // inclusive lower bound on that order.
-                resume_at
-                    .as_deref()
-                    .is_none_or(|token| zone.id.as_str() >= token)
-            });
-
-        let mut hosted_zone_summaries = Vec::new();
-        let mut next_token = None;
-        for zone in associated {
-            if hosted_zone_summaries.len() >= page_size as usize {
-                // "The value that you will use for NextToken in the next
-                // ListHostedZonesByVPC request": the first zone this page left
-                // out, which the next request resumes at.
-                next_token = Some(zone.id.clone());
-                break;
-            }
-            hosted_zone_summaries.push(HostedZoneSummary {
+            .map(|zone| HostedZoneSummary {
                 hosted_zone_id: zone.id.clone(),
                 name: zone.name.clone(),
-                // Every zone in this emulator was created through this API by
-                // the one account it presents, so the owner is that account and
-                // never an Amazon Web Services service: "If there is a value for
-                // OwningAccount, there is no value for OwningService, and vice
-                // versa."
+                // A zone this account created through this API is owned by that account and
+                // never by an Amazon Web Services service: "If there is a value for
+                // OwningAccount, there is no value for OwningService, and vice versa."
                 owner: HostedZoneOwner {
                     owning_account: Some(::engine::emulator_account_id().to_string()),
                     owning_service: None,
                 },
-            });
+            })
+            // …and a zone a SERVICE owns carries that service instead, the two halves of the
+            // owner being exclusive.
+            .chain(service_owned.into_iter().map(|zone| HostedZoneSummary {
+                hosted_zone_id: zone.id,
+                name: zone.name,
+                owner: HostedZoneOwner {
+                    owning_account: None,
+                    owning_service: Some(zone.owning_service),
+                },
+            }));
+
+        // One listing over both sources, in the ONE order a token resumes at: by hosted zone id,
+        // which is the order the account's own zones are keyed in, so a page carries the same
+        // zones however many services have given this VPC one.
+        let mut listed: Vec<HostedZoneSummary> = associated.collect();
+        listed.sort_by(|left, right| left.hosted_zone_id.cmp(&right.hosted_zone_id));
+
+        let mut hosted_zone_summaries = Vec::new();
+        let mut next_token = None;
+        for summary in listed {
+            // The token is a bare zone id (`token_is_well_formed` accepts nothing else), and the
+            // walk is in id order, so resuming is an inclusive lower bound on that order.
+            if resume_at
+                .as_deref()
+                .is_some_and(|token| summary.hosted_zone_id.as_str() < token)
+            {
+                continue;
+            }
+            if hosted_zone_summaries.len() >= page_size as usize {
+                // "The value that you will use for NextToken in the next
+                // ListHostedZonesByVPC request": the first zone this page left
+                // out, which the next request resumes at.
+                next_token = Some(summary.hosted_zone_id.clone());
+                break;
+            }
+            hosted_zone_summaries.push(summary);
         }
 
         Ok(ListHostedZonesByVPCOutput {

@@ -77,7 +77,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     gates: Vec<Gated<Eng>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -87,7 +87,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// only reports, so the inventory the store starts with — and the anchor instant
     /// its records are dated from — must be fixed when the emulator boots rather
     /// than by whichever request reaches the store first.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::install_service_state(&*engine);
         Self {
             gates: gates(&engine),

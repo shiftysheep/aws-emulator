@@ -540,22 +540,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         ]);
 
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                match crate::state::decode_page_token(token, Self::NAME, &fingerprint) {
-                    Some(offset) => offset,
-                    None => {
-                        return Err(SearchTextErrorModeled::ValidationException(
-                            crate::state::validation_exception(
-                                crate::state::REASON_CANNOT_PARSE,
-                                "NextToken",
-                                crate::state::must_be_valid_token("NextToken"),
-                            ),
-                        )
-                        .into())
-                    }
-                }
+        // Resuming a cursor, or refusing one this request did not mint, is the one
+        // rule every paginated operation of this service reads its `NextToken`
+        // through.
+        let offset = match crate::state::resume_offset(
+            input.next_token.as_deref(),
+            Self::NAME,
+            &fingerprint,
+        ) {
+            Ok(offset) => offset,
+            Err(invalid) => {
+                return Err(SearchTextErrorModeled::ValidationException(invalid).into())
             }
         };
 

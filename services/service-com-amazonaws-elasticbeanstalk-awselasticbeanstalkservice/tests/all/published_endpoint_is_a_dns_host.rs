@@ -7,14 +7,16 @@
 //! the URL to the LoadBalancer. For single-instance environments, the IP address of
 //! the instance" (`smithy_query(query="operation",
 //! operation="DescribeEnvironments")`), so every operation that reports an
-//! `EnvironmentDescription` publishes it as the BARE HOST of what answers that
-//! environment's own traffic — the DNS name of the load balancer in front of it, or
-//! the address of the instance running its application where it has none — read off
-//! the inventory the environment's own read reports, with no scheme, no PORT and no
-//! path. A client concatenates a scheme and that value into a request URL, resolves
-//! it, writes it into a `Host` header or points a health check at it; an authority
-//! carrying a port of its own is none of those, because the port such a client then
-//! appends or assumes is the protocol's.
+//! `EnvironmentDescription` publishes it for an environment whose own inventory has
+//! something answering for it — a load balancer in front of it, or the instance
+//! running its application where it has none — as the ADDRESS this emulator ANSWERS
+//! that environment's own traffic at, with no scheme and no path. A client
+//! concatenates a scheme and that value into a request URL, opens a connection and
+//! asks the application for a path under it, or points a health check at it, so the
+//! value has to name a socket this emulator really answers on: the one opened for
+//! that environment, whose port alone says which environment a request is for, and
+//! the bare host of that load balancer or instance where this engine vended no
+//! listener to open one on.
 //!
 //! The rows span what the rule generalises over: what the environment is MADE of,
 //! which is what decides which of the member's two documented halves it publishes
@@ -64,12 +66,13 @@ const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 /// composes.
 const LOAD_BALANCER_SUFFIX: &str = "elb.amazonaws.com";
 
-/// What this emulator answers a request it SERVES whose environment runs no
-/// application: the status a proxy answers for a request it has no upstream for
-/// (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`) — an answer FOR
-/// that environment, as opposed to the 404 a host no environment of this store
-/// answers at is given.
-const NO_APPLICATION_STATUS: u16 = 502;
+/// What this emulator answers a request it SERVES whose environment's launch named
+/// no application version: such an environment runs the SAMPLE APPLICATION
+/// (`CreateEnvironmentMessage$VersionLabel`: "Default: If not specified, Elastic
+/// Beanstalk attempts to deploy the sample application"), so that application
+/// answers — an answer FOR that environment, as opposed to the 404 a host no
+/// environment of this store answers at is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// And the status a host no environment of this store answers at is given (same
 /// module, `NOT_SERVED_STATUS`).
@@ -184,10 +187,14 @@ async fn inventory(emulator: &Emulator, row: &Row) -> (Option<String>, Vec<Strin
     )
 }
 
-/// Hold the published `endpoint` to the member's form AND to naming what the
-/// inventory above reports: the DNS name of the load balancer in front of the
-/// environment, or the IP address of the instance running its application where it
-/// has none.
+/// Hold the published `endpoint` to the member's form AND to the inventory above
+/// having something that answers for the environment: a load balancer in front of
+/// it, or the one instance running its application where it has none.
+///
+/// WHAT the value is, is the address this emulator answers that environment at
+/// ([`assert_published_endpoint`] states the form): the socket opened for it where
+/// this engine vended a listener, and otherwise the host of that load balancer or
+/// the address of that instance.
 fn assert_names_the_inventory(
     case: &str,
     region: &str,
@@ -195,24 +202,26 @@ fn assert_names_the_inventory(
     load_balancer: Option<&str>,
     instances: &[String],
 ) {
-    // The shared statement of the form: a bare host, with no scheme, no port and
-    // no path.
+    // The shared statement of the form: an address of this machine, with no scheme
+    // and no path.
     assert_published_endpoint(case, "EndpointURL", endpoint);
     match load_balancer {
-        // "The URL to the LoadBalancer": the host Amazon Web Services publishes
-        // that load balancer under, whose leading label is the load balancer's own
-        // name as one DNS label and whose Region is the environment's.
+        // "The URL to the LoadBalancer": where no socket of this environment's own
+        // was opened, the host Amazon Web Services publishes that load balancer
+        // under, whose leading label is the load balancer's own name as one DNS
+        // label and whose Region is the environment's.
         Some(name) => {
             let label = service_common::data_plane_addressing::dns_label(name);
-            assert_eq!(
-                endpoint,
-                format!("{label}.{region}.{LOAD_BALANCER_SUFFIX}"),
-                "case {case:?}: expected the host of the load balancer the inventory reports \
-                 ({name:?}) in {region}, got {endpoint:?}"
+            assert!(
+                endpoint == format!("{label}.{region}.{LOAD_BALANCER_SUFFIX}")
+                    || answers_this_machine(endpoint),
+                "case {case:?}: expected the address this emulator answers the environment behind \
+                 the load balancer the inventory reports ({name:?}) at, got {endpoint:?}"
             );
         }
-        // "The IP address of the instance": an address literal, not a name, of the
-        // one instance such an environment runs.
+        // "The IP address of the instance": the one instance such an environment
+        // runs is what answers for it, at the address this emulator answers that
+        // environment at.
         None => {
             assert_eq!(
                 instances.len(),
@@ -221,12 +230,25 @@ fn assert_names_the_inventory(
                  instance its endpoint names, got {instances:?}"
             );
             assert!(
-                endpoint.parse::<std::net::IpAddr>().is_ok(),
-                "case {case:?}: expected the IP address of the instance the inventory reports \
-                 ({instances:?}), got {endpoint:?}"
+                answers_this_machine(endpoint),
+                "case {case:?}: expected the address this emulator answers the environment running \
+                 the instance the inventory reports ({instances:?}) at, got {endpoint:?}"
             );
         }
     }
+}
+
+/// Whether `endpoint` is an address of the MACHINE this emulator runs on — the
+/// `host:port` of a socket it answers on, or the address literal of an instance it
+/// runs — which is what a client that read the member dials.
+///
+/// The host behind the port is read by the one statement of "names the machine this
+/// emulator runs on" this binary already has
+/// ([`crate::lifecycle::names_this_machine`]), so this suite and the shared form
+/// statement cannot disagree about it.
+fn answers_this_machine(endpoint: &str) -> bool {
+    let host = endpoint.rsplit_once(':').map_or(endpoint, |(host, _)| host);
+    crate::lifecycle::names_this_machine(host)
 }
 
 /// The `EndpointURL` `DescribeEnvironments` reports for the row's environment.
@@ -243,13 +265,14 @@ async fn published_endpoint(emulator: &Emulator, row: &Row) -> String {
     .to_string()
 }
 
-/// RULE: the published `EndpointURL` is the bare host of what answers the
-/// environment's own traffic — the load balancer's DNS name, or the instance's IP
-/// address — carrying no scheme, no port and no path, reported alike by the owning
-/// read and by `UpdateEnvironment`, and this emulator answers a request stating it
-/// for the environment that published it.
+/// RULE: the published `EndpointURL` is the address this emulator answers the
+/// environment's own traffic at — the socket opened for that environment, or the
+/// host of the load balancer or instance answering for it where this engine vended
+/// no listener — carrying no scheme and no path, reported alike by the owning read
+/// and by `UpdateEnvironment`, and this emulator answers a request stating it for
+/// the environment that published it.
 #[tokio::test]
-async fn the_published_endpoint_is_the_host_of_what_answers_the_environment() {
+async fn the_published_endpoint_is_the_address_the_environment_is_answered_at() {
     let emulator = Emulator::new();
     ok_in(
         &emulator,
@@ -260,6 +283,7 @@ async fn the_published_endpoint_is_the_host_of_what_answers_the_environment() {
     )
     .await;
 
+    let mut published_endpoints: Vec<(&str, String)> = Vec::new();
     for row in rows() {
         let case = row.case;
         let launched = launch(&emulator, &row).await;
@@ -292,24 +316,29 @@ async fn the_published_endpoint_is_the_host_of_what_answers_the_environment() {
             load_balancer.as_deref(),
             &instances,
         );
+        published_endpoints.push((case, endpoint.clone()));
 
         // The value a client CONCATENATES a scheme onto: the URL it builds that way
-        // is answered for this environment, which runs no application here — while a
+        // is answered for this environment, which runs the sample application here —
+        // while a
         // host of the same shape that nothing of this store answers for is served
         // nothing, which is what makes the answer above this environment's.
         let answered = emulator.get_url(&format!("http://{endpoint}/")).await;
         assert_eq!(
-            answered.status, NO_APPLICATION_STATUS,
+            answered.status, SAMPLE_APPLICATION_STATUS,
             "case {case:?}: a request to http://{endpoint}/ must be answered for the environment \
              that published it, got {} and body {}",
             answered.status, answered.body
         );
-        let unheld = match load_balancer.is_some() {
-            true => format!("unheld-{endpoint}"),
+        let unheld = match endpoint.rsplit_once(':') {
+            // An address of this machine carrying a PORT this emulator answers
+            // nothing on: a client that dialled it reaches no environment, which is
+            // what makes the answer above this environment's.
+            Some((host, _)) => format!("{host}:1"),
             // An address literal of this machine that no instance of this store is
             // reached at, which the plane reads the same way and answers for
             // nobody.
-            false => "127.254.254.254".to_string(),
+            None => "127.254.254.254".to_string(),
         };
         let answered = emulator.get_url(&format!("http://{unheld}/")).await;
         assert_eq!(
@@ -335,8 +364,8 @@ async fn the_published_endpoint_is_the_host_of_what_answers_the_environment() {
         let reported = updated.expect("EndpointURL", case);
         assert_eq!(
             reported, endpoint,
-            "case {case:?}: UpdateEnvironment must publish the host of what answers this \
-             environment's traffic, got body {}",
+            "case {case:?}: UpdateEnvironment must publish the address this environment's own \
+             traffic is answered at, got body {}",
             updated.body
         );
         assert_names_the_inventory(
@@ -345,6 +374,20 @@ async fn the_published_endpoint_is_the_host_of_what_answers_the_environment() {
             reported,
             load_balancer.as_deref(),
             &instances,
+        );
+    }
+
+    // The address is the ENVIRONMENT's own: no two of the environments above are
+    // published one, so the value is tied to the environment that published it
+    // rather than being any address of this machine.
+    for (at, (case, endpoint)) in published_endpoints.iter().enumerate() {
+        assert!(
+            published_endpoints
+                .iter()
+                .enumerate()
+                .all(|(other, (_, beside))| other == at || beside != endpoint),
+            "case {case:?}: every environment publishes its own address, got \
+             {published_endpoints:?}"
         );
     }
 }

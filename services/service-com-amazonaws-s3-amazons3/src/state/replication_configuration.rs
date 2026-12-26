@@ -138,11 +138,36 @@ pub fn replication_configuration_refusal(
             return Some(refusal);
         }
     }
+    // Then the identifiers against EACH OTHER, which is about the container rather than about
+    // one rule: "a unique identifier for the rule" (`ReplicationRule$ID`) is the handle a caller
+    // names ONE rule by, so a container naming one twice leaves every later reference to that id
+    // ambiguous — which rule a caller then means by it is unanswerable. Read before the prefixes
+    // two rules cover, because the identifier is what a rule is named by at all.
+    if duplicate_rule_id(&configuration.rules).is_some() {
+        return Some(ReplicationConfigurationRefusal::invalid_argument(
+            DUPLICATE_RULE_ID_MESSAGE,
+        ));
+    }
     overlapping_prefixes(&configuration.rules).map(|(first, second)| {
         ReplicationConfigurationRefusal::invalid_request(overlapping_prefixes_message(
             &first, &second,
         ))
     })
+}
+
+/// Whether more than one rule of `rules` names the same `ID`.
+///
+/// What has to be unique is the identifier a rule NAMES, not the naming of one: a rule that names
+/// no `ID` at all is identified by nothing, and two such rules collide over nothing. Read through
+/// a SET, the way the priorities of a configuration are, so the walk costs one comparison per
+/// rule rather than one per pair.
+fn duplicate_rule_id(rules: &[ReplicationRule]) -> Option<String> {
+    let mut named = ::std::collections::BTreeSet::new();
+    rules
+        .iter()
+        .filter_map(|rule| rule.id.as_deref())
+        .find(|id| !named.insert(*id))
+        .map(ToString::to_string)
 }
 
 /// The refusal ONE rule of a configuration earns, or `None` for a rule every rule read here
@@ -178,6 +203,21 @@ fn rule_refusal(rule: &ReplicationRule) -> Option<ReplicationConfigurationRefusa
                     .naming(RULE_ID_ELEMENT, id),
             );
         }
+    }
+
+    // "The priority indicates which rule has precedence whenever two or more replication rules
+    // conflict … the higher the number, the higher the priority" (`ReplicationRule$Priority`):
+    // the precedence is a RANK among the container's rules, counted up from the lowest one a rule
+    // may carry, so the member's space is that floor through the largest number its `integer`
+    // reaches, and a number outside it ranks the rule nowhere at all — a configuration S3 cannot
+    // carry out as given, refused under the sentence stating that range.
+    if rule
+        .priority
+        .is_some_and(|priority| priority < MIN_RULE_PRIORITY)
+    {
+        return Some(ReplicationConfigurationRefusal::invalid_request(
+            priority_outside_its_range_message(),
+        ));
     }
 
     // The two SCHEMAS of a replication rule scope it two ways: the deprecated bare `Prefix`
@@ -271,7 +311,13 @@ fn destination_refusal(destination: &Destination) -> Option<ReplicationConfigura
 /// (`ReplicationTimeValue$Minutes`).
 ///
 /// A container named with the other one MISSING is the same rule read over the absence, which
-/// the operation answers where the rest of that destination is read.
+/// the operation answers where the rest of that destination is read — bar the one asymmetry the
+/// published schema states: replication METRICS are a setting of their own ("a container
+/// specifying replication metrics-related settings enabling replication metrics and events",
+/// `Destination$Metrics`), so a destination may enable them with no time control at all, while
+/// the `EventThreshold` inside them is the threshold the CONTROL is measured against and pairs
+/// with it — a block naming the threshold with no `ReplicationTime` beside it does not validate
+/// against that schema ([`ReplicationConfigurationRefusal::malformed_xml`]).
 ///
 /// The requirements are read in the order S3 answers them: the THRESHOLD the control is
 /// measured against before the agreement between the two containers' statuses, so a
@@ -288,6 +334,18 @@ fn replication_time_refusal(destination: &Destination) -> Option<ReplicationConf
         }
     }
     let metrics = destination.metrics.as_ref()?;
+    // The threshold is a member of the TIME CONTROL's requirement rather than of the metrics on
+    // their own: it is "the time threshold for emitting the
+    // `s3:Replication:OperationMissedThreshold` event" (`Metrics$EventThreshold`), and that event
+    // is missed against the control's own time — so a block stating one where the destination
+    // states no control states a threshold nothing is measured against, which is the PAIRING
+    // requirement broken from the metrics' side, under the one sentence that requirement is
+    // worded in ([`REPLICATION_TIME_AND_METRICS_MESSAGE`], which states both ways to satisfy it).
+    if metrics.event_threshold.is_some() && destination.replication_time.is_none() {
+        return Some(ReplicationConfigurationRefusal::invalid_request(
+            REPLICATION_TIME_AND_METRICS_MESSAGE,
+        ));
+    }
     // The THRESHOLD first: the control is measured against it, so a `Metrics` block that names
     // none leaves the control with nothing to report against however that block's own status
     // reads — which is why S3 answers this requirement for such a destination rather than the
@@ -697,6 +755,31 @@ pub const RULE_ID_ELEMENT: &str = "ID";
 /// See [`RULE_ID_ELEMENT`].
 pub const DESTINATION_ACCOUNT_ELEMENT: &str = "Account";
 
+/// The lowest `Priority` a replication rule may carry, and the highest.
+///
+/// The priority "indicates which rule has precedence whenever two or more replication rules
+/// conflict… the higher the number, the higher the priority" (`ReplicationRule$Priority`): it is
+/// a RANK, and a rank is counted up from the first position rather than through zero, so the
+/// member's space runs from that floor to the largest number the `integer` it is typed as reaches
+/// (`smithy_query(query="shape",shape="ReplicationRule")` reports `Priority` as an integer, whose
+/// space is the 32-bit one).
+pub const MIN_RULE_PRIORITY: i32 = 0;
+/// See [`MIN_RULE_PRIORITY`].
+pub const MAX_RULE_PRIORITY: i32 = i32::MAX;
+
+/// The `<Message>` S3 refuses a `Priority` outside [`MIN_RULE_PRIORITY`]..=[`MAX_RULE_PRIORITY`]
+/// with: the published RANGE, both ends of it, and nothing of the request — the sentence states
+/// the space the member has rather than the number that missed it.
+#[must_use]
+pub fn priority_outside_its_range_message() -> String {
+    format!("Priority must be between {MIN_RULE_PRIORITY} and {MAX_RULE_PRIORITY}.")
+}
+
+/// The `<Message>` S3 refuses a configuration two of whose rules name one `ID` with: the
+/// requirement itself, as fixed text naming the member — neither the identifier that was found
+/// twice nor the rules carrying it are part of it.
+pub const DUPLICATE_RULE_ID_MESSAGE: &str = "Rule Id must be unique";
+
 /// The `<Message>` S3 refuses a tag-based rule asking for its delete markers to be replicated
 /// with: the requirement the `DeleteMarkerReplication` container publishes, as fixed text.
 pub const DELETE_MARKERS_WITH_TAG_FILTER_MESSAGE: &str =
@@ -759,9 +842,13 @@ pub const INVALID_EVENT_THRESHOLD_MINUTES_MESSAGE: &str = "Invalid event thresho
 /// containers and both ways to satisfy it. Nothing of the request is in it.
 ///
 /// ONE sentence for the requirement however a destination breaks it — naming one container
-/// without the other, which the operation reads over the absence, and naming both with the
-/// control enabled beside metrics that are not — so the two layers cannot word one refusal two
-/// ways.
+/// without the other (either way round: a control with no metrics, and metrics whose event
+/// threshold has no control to be measured against), and naming both with the control enabled
+/// beside metrics that are not — so the two layers cannot word one refusal two ways.
+///
+/// The sentence AWS words the metrics side's refusal with is not recovered: the recorded unit
+/// compares the message and withholds what it expects, so that side carries the requirement's own
+/// published sentence, which states both ways to satisfy it.
 pub const REPLICATION_TIME_AND_METRICS_MESSAGE: &str =
     "Replication destination must contain both ReplicationTime and Metrics or neither.";
 

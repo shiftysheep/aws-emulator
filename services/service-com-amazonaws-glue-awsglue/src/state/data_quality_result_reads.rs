@@ -54,9 +54,13 @@ impl StoredDataQualityResult<'_> {
     /// per-analyzer, observation and aggregated-metric answers it handed over. `DataSource` is
     /// "the table associated with the data quality result, if any" and a publish names no
     /// table at all; `RulesetEvaluationRunId` is "the unique run ID for the ruleset evaluation
-    /// for this data quality result", and no run of this service evaluated it; `JobName`,
-    /// `JobRunId` and `ProfileId` are likewise members a publish carries nothing for. None of
-    /// them is filled with a value nothing published.
+    /// for this data quality result", and no run of this service evaluated it; `ProfileId` is
+    /// likewise a member a publish carries nothing for. None of them is filled with a value
+    /// nothing published.
+    ///
+    /// `JobName` and `JobRunId` ARE reported for a publish whose dimensions name the job run
+    /// the evaluation ran in ([`PublishedDataQualityResultEntry::job_name`]), because that is
+    /// where it ran: a result published out of a Glue job run is a result of that run.
     pub fn to_data_quality_result(&self) -> DataQualityResult {
         match self {
             Self::Evaluated(result) => result.to_data_quality_result(),
@@ -73,8 +77,8 @@ impl StoredDataQualityResult<'_> {
                 aggregated_metrics: result.aggregated_metrics.clone(),
                 data_source: None,
                 ruleset_evaluation_run_id: None,
-                job_name: None,
-                job_run_id: None,
+                job_name: result.job_name().map(str::to_string),
+                job_run_id: result.job_run_id().map(str::to_string),
                 profile_id: None,
                 // A published result was evaluated elsewhere, so no evaluation run of this
                 // service started it and no data quality evaluation config configured one.
@@ -99,10 +103,11 @@ impl StoredDataQualityResult<'_> {
                 result_id: Some(result.id.clone()),
                 started_on: result.execution_started_on,
                 // See [`Self::to_data_quality_result`]: a published result is associated with
-                // no catalog table and came out of no job and no run of this service.
+                // no catalog table, and it reports the job run its dimensions name it as
+                // having been evaluated in.
                 data_source: None,
-                job_name: None,
-                job_run_id: None,
+                job_name: result.job_name().map(str::to_string),
+                job_run_id: result.job_run_id().map(str::to_string),
                 evaluation_run_mode: None,
                 data_quality_evaluation_config: None,
             },
@@ -138,12 +143,15 @@ impl StoredDataQualityResult<'_> {
     ///
     /// Each family answers the criteria from what it holds: an evaluated result's own reading
     /// ([`DataQualityResultEntry::matches`]), and for a published one the same reading its V2
-    /// listing takes of criteria naming a member nothing published — `DataSource` ("filter
-    /// results by the specified data source"), `JobName` and `JobRunId` admit no published
-    /// result rather than admitting every one, because a published result carries none of them.
-    /// The instant pair bounds the window the criteria describe ([`instant_window_admits`], the
-    /// one reading this service's filtered listings share), over the instant the listing orders
-    /// by ([`Self::ordered_by`]).
+    /// listing takes. `DataSource` ("filter results by the specified data source") admits no
+    /// published result rather than admitting every one, because a published result is
+    /// associated with no catalog table. `JobName` ("filter results by the specified job name")
+    /// and `JobRunId` are answered from the job run the publish's dimensions name it as having
+    /// been evaluated in ([`PublishedDataQualityResultEntry::job_name`]), so a listing narrowed
+    /// to a job or a run reports what that run published and a publish naming no run is
+    /// admitted by neither. The instant pair bounds the window the criteria describe
+    /// ([`instant_window_admits`], the one reading this service's filtered listings share), over
+    /// the instant the listing orders by ([`Self::ordered_by`]).
     pub fn matches(
         &self,
         filter: &DataQualityResultFilterCriteria,
@@ -151,9 +159,19 @@ impl StoredDataQualityResult<'_> {
     ) -> bool {
         match self {
             Self::Evaluated(result) => result.matches(filter, wanted),
-            Self::Published(_) => {
-                if wanted.is_some() || filter.job_name.is_some() || filter.job_run_id.is_some() {
+            Self::Published(result) => {
+                if wanted.is_some() {
                     return false;
+                }
+                if let Some(job_name) = filter.job_name.as_deref() {
+                    if result.job_name() != Some(job_name) {
+                        return false;
+                    }
+                }
+                if let Some(job_run_id) = filter.job_run_id.as_deref() {
+                    if result.job_run_id() != Some(job_run_id) {
+                        return false;
+                    }
                 }
                 instant_window_admits(
                     self.ordered_by(),

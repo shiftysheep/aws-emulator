@@ -112,6 +112,55 @@ pub(crate) fn item_names(body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Walk the WHOLE listing at `page_size`, following the `NextToken` of each page, and report
+/// the `CalculatedAttributeName`s it served in the order the pages served them.
+///
+/// Every page is asserted to answer 200 and to carry no more than the size the caller asked
+/// for, and the walk is asserted to terminate within one page per definition the domain holds
+/// (`held`) plus the one a cursor may end on, so a cursor that never advances fails here
+/// instead of looping forever. The caller compares the walk's result with the definitions it
+/// expects.
+pub(crate) async fn walk_pages(
+    emulator: &Emulator,
+    domain: &str,
+    case: &str,
+    page_size: usize,
+    held: usize,
+) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        let query = match &token {
+            Some(cursor) => format!("?max-results={page_size}&next-token={cursor}"),
+            None => format!("?max-results={page_size}"),
+        };
+        let (status, body) = list(emulator, domain, &query).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} {body:?}"
+        );
+        let page = item_names(&body);
+        assert!(
+            page.len() <= page_size,
+            "case {case:?}: a page must not exceed the requested size {page_size}, got {page:?}"
+        );
+        seen.extend(page);
+        pages += 1;
+        assert!(
+            pages <= held + 1,
+            "case {case:?}: the cursor must terminate, got {seen:?}"
+        );
+        token = body
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            return seen;
+        }
+    }
+}
+
 /// The `CalculatedAttributeName`s a `ListCalculatedAttributeDefinitions` response reports
 /// for the definitions a CALLER created, in the order it reported them.
 ///
@@ -818,43 +867,11 @@ async fn the_listing_pages_through_the_definitions_in_name_order() {
     // `MaxResults` is modelled range 1..100, so the page sizes below include its minimum,
     // a size that divides the stored count exactly, one that does not, and one above it.
     for page_size in [1usize, 2, 3, 7, 100] {
-        let mut seen: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        let mut pages = 0usize;
-        loop {
-            let query = match &token {
-                Some(cursor) => format!("?max-results={page_size}&next-token={cursor}"),
-                None => format!("?max-results={page_size}"),
-            };
-            let (status, body) = list(&emulator, "pagedom", &query).await;
-            assert_eq!(
-                status, 200,
-                "case \"page size {page_size}\": expected 200, got {status} {body:?}"
-            );
-            let page = item_names(&body);
-            assert!(
-                page.len() <= page_size,
-                "case \"page size {page_size}\": a page must not exceed the requested size, \
-                 got {page:?}"
-            );
-            seen.extend(page);
-            pages += 1;
-            assert!(
-                pages <= held.len() + 1,
-                "case \"page size {page_size}\": the cursor must terminate, got {seen:?}"
-            );
-            token = body
-                .get("NextToken")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            if token.is_none() {
-                break;
-            }
-        }
+        let case = format!("page size {page_size}");
+        let seen = walk_pages(&emulator, "pagedom", &case, page_size, held.len()).await;
         assert_eq!(
             seen, held,
-            "case \"page size {page_size}\": expected every definition once, in name order, \
-             got {seen:?}"
+            "case {case:?}: expected every definition once, in name order, got {seen:?}"
         );
     }
 }

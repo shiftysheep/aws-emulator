@@ -97,7 +97,7 @@ const ROWS: [Row; 15] = [
         ebs: None,
         ebs_attachments: (40, "shared"),
         instance_store: None,
-        network_performance: Some("Low"),
+        network_performance: Some("Very Low"),
     },
     Row {
         instance_type: "t2.small",
@@ -471,11 +471,11 @@ async fn published_capability_facts_are_reported_per_type() {
     }
 
     // The processor's sustained frequency is the published figure of the processor the family
-    // was built on, not one its generation number gives: the burstable Xen family publishes
-    // the frequency its Turbo reaches.
+    // was built on, not one its generation number gives — and the burstable Xen family runs on
+    // TWO Xeon parts, so its own sizes publish one figure each.
     for (instance_type, sustained_ghz) in [
-        ("t2.small", 3.3),
-        ("t2.2xlarge", 3.3),
+        ("t2.small", 2.5),
+        ("t2.2xlarge", 2.3),
         ("d2.xlarge", 2.4),
         ("d3.8xlarge", 3.1),
         ("r5ad.24xlarge", 2.2),

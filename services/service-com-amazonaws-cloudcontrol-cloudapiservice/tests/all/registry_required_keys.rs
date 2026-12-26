@@ -35,6 +35,18 @@ fn required_failure(property: &str) -> String {
     format!("Model validation failed ({ROOT}: required key [{property}] not found)")
 }
 
+/// The same diagnostic for a type whose schema states a CHOICE at its root beside those keys:
+/// the root is then a COMPOSITION of the schema's own keywords and that choice, so the
+/// validator reports how many of its subschemas the model matched ahead of the key it looked
+/// for. The choice itself is what `schema_root_choice_refusal` is about; here it is satisfied,
+/// which is why one of the two subschemas matched.
+fn composed_required_failure(property: &str) -> String {
+    format!(
+        "Model validation failed ({ROOT}: {ROOT}: only 1 subschema matches out of 2\n{ROOT}: \
+         required key [{property}] not found)"
+    )
+}
+
 /// A nested stack, whose registry schema requires the name the stack is created under.
 const STACK: &str = "AWS::CloudFormation::Stack";
 
@@ -48,43 +60,43 @@ const PARAMETER: &str = "AWS::SSM::Parameter";
 #[tokio::test]
 async fn a_model_omitting_a_required_key_of_its_type_is_refused_by_the_call_itself() {
     let emulator = Emulator::new();
-    // (case, type, the model the call carries, the key the refusal must name)
-    let rows: &[(&str, &str, Value, &str)] = &[
+    // (case, type, the model the call carries, the diagnostic the refusal must state)
+    let rows: &[(&str, &str, Value, String)] = &[
         (
             "a nested stack carrying a template and no name",
             STACK,
             json!({ "TemplateURL": "https://assets.s3.us-east-1.amazonaws.com/child.json" }),
-            "StackName",
+            required_failure("StackName"),
         ),
         (
             "a nested stack carrying nothing at all",
             STACK,
             json!({}),
-            "StackName",
+            required_failure("StackName"),
         ),
         (
             "a stack set naming no permission model: the first key its schema requires",
             STACK_SET,
             json!({ "StackSetName": "fleet", "TemplateBody": "{}" }),
-            "PermissionModel",
+            composed_required_failure("PermissionModel"),
         ),
         (
             "a stack set naming a permission model and no name: the later key",
             STACK_SET,
             json!({ "PermissionModel": "SELF_MANAGED", "TemplateBody": "{}" }),
-            "StackSetName",
+            composed_required_failure("StackSetName"),
         ),
         (
             "a stack set naming neither, reported for the first the list states",
             STACK_SET,
             json!({ "TemplateBody": "{}" }),
-            "PermissionModel",
+            composed_required_failure("PermissionModel"),
         ),
         (
             "a parameter holding no value, a type whose property values this stage judges too",
             PARAMETER,
             json!({ "Name": "/orders/region", "Type": "String" }),
-            "Value",
+            required_failure("Value"),
         ),
     ];
 
@@ -100,10 +112,9 @@ async fn a_model_omitting_a_required_key_of_its_type_is_refused_by_the_call_itse
             code(&body)
         );
         assert_eq!(
-            message(&body),
-            required_failure(expected),
-            "case {case:?}: expected the model validator's diagnostic for {expected:?}, got \
-             {:?}",
+            &message(&body),
+            expected,
+            "case {case:?}: expected the model validator's diagnostic {expected:?}, got {:?}",
             message(&body)
         );
         assert!(

@@ -3467,8 +3467,8 @@ async fn a_curators_decision_is_what_the_association_reports() {
         (
             "an ARN that names no publisher",
             unknown_publisher_arn("nowhere.example"),
-            400,
-            "ValidationException",
+            403,
+            "AccessDeniedException",
         ),
     ] {
         let refused = call(

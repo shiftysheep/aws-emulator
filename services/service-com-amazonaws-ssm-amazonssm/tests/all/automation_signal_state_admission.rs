@@ -12,7 +12,10 @@
 //! state — before the service has picked the execution up, while another step is running, and
 //! once the execution has ended — it is refused as the modelled
 //! `InvalidAutomationSignalException` and the execution is left exactly as it was, with no
-//! step moved and no status changed. The step the payload names still has to be one the
+//! step moved and no status changed. A refusal the automation's own STATUS decides states that
+//! status beside the status such a signal can be sent in, and one decided by anything else —
+//! a waiting automation parked at a different step — carries the modelled error's own
+//! sentence. The step the payload names still has to be one the
 //! runbook declares, which is a fact of the document and not of the state
 //! (`AutomationStepNotFoundException`); that refusal is covered beside this one in
 //! `automation_step_actions`, which also covers the refusal of a signal to an execution that
@@ -47,6 +50,29 @@ const TARGET_PREFIX: &str = "AmazonSSM";
 /// The modelled refusal of a signal the execution's own state does not admit
 /// (`smithy_query(query="operation",operation="SendAutomationSignal")`).
 const INVALID_SIGNAL: &str = "InvalidAutomationSignalException";
+
+/// The refusal Systems Manager words for a signal an automation admits only while it WAITS
+/// for one, sent to an automation in another status: the signal type and the automation are
+/// named, and the status the automation IS in is stated beside the status such a signal can
+/// be sent in. The id is per-run and the status comes from the service's own state; the rest
+/// is fixed text.
+fn needs_waiting_message(signal_type: &str, execution_id: &str, status: &str) -> String {
+    format!(
+        "Failed to process signal {signal_type}, automation {execution_id} is in {status} \
+         status. {signal_type} signal can only be sent to automations in Waiting status."
+    )
+}
+
+/// The refusal it words when the status is NOT what refuses the signal — the automation
+/// waits, just not for this signal: the modelled error's own sentence
+/// (`InvalidAutomationSignalException`: "The signal isn't valid for the current Automation
+/// execution"), with the automation named in front of it.
+fn not_valid_message(signal_type: &str, execution_id: &str) -> String {
+    format!(
+        "Failed to process signal {signal_type}, automation {execution_id}. The signal isn't \
+         valid for the current Automation execution."
+    )
+}
 
 /// A wait no case lets the clock reach on its own, so the execution stands at the step for as
 /// long as the row needs ([`finish_waits`] is what moves the clock to the end of it).
@@ -402,10 +428,13 @@ async fn a_signal_is_refused_in_every_state_that_does_not_admit_it() {
                     "case {case:?}: expected the modelled invalid-signal refusal, got {status} \
                      with {refused}"
                 );
-                assert!(
-                    !error_message(&refused).is_empty()
-                        && error_message(&refused) != "<no message>",
-                    "case {case:?}: the refusal must carry a message, got {refused}"
+                // The STATUS is what refused the signal here, so the refusal states the
+                // status the automation is in and the status such a signal can be sent in.
+                assert_eq!(
+                    error_message(&refused),
+                    needs_waiting_message(signal_type, &id, expected_status),
+                    "case {case:?}: expected the refusal to state the status the automation \
+                     is in, got {refused}"
                 );
 
                 // The refusal applied NOTHING: the execution reports the state it was in and
@@ -540,4 +569,238 @@ async fn the_state_that_admits_a_signal_carries_the_walk_on() {
              {status} with {refused}"
         );
     }
+}
+
+/// How long a case that leaves the service to ITS OWN clock looks for the status it waits for
+/// before failing.
+///
+/// Generous on purpose: every loop below waits for the STATUS, looked for again until it is
+/// the one the row is about, and this deadline only bounds a run that never gets there — so a
+/// loaded or slow host still sees one that does.
+const STATUS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one look of such a loop waits before looking again, so it costs nothing while the
+/// service gets on with the work.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(50);
+
+/// Read `execution_id` until it reports `status` on the service's own clock, and answer the
+/// execution it reported — or fail the case at [`STATUS_DEADLINE`]. Nothing in this loop
+/// touches the service's state.
+async fn awaiting_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    execution_id: &str,
+    status: &str,
+) -> Value {
+    let deadline = ::std::time::Instant::now() + STATUS_DEADLINE;
+    loop {
+        let execution = read(router, case, execution_id).await;
+        let reported = text(&execution, "AutomationExecutionStatus");
+        if reported == status {
+            return execution;
+        }
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {case:?}: expected the service to carry this execution to {status}, and it is \
+             still {reported:?}: {execution}"
+        );
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// Store one parameter through the wire, so the gate step below reads state a client really
+/// stored.
+async fn put(router: &MultiServiceRouter, name: &str, value: &str) {
+    let (status, stored) = call(
+        router,
+        "PutParameter",
+        &json!({"Name": name, "Value": value, "Type": "String", "Overwrite": true}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the parameter {name} must be stored first, got {status} with {stored:?}"
+    );
+}
+
+/// The step a gated runbook waits at, and the step it parks at once the gate is open.
+const GATE_STEP: &str = "gateOpen";
+const HELD_STEP: &str = "hold";
+
+/// A runbook that gates on the value of the parameter its `Gate` parameter names and then
+/// parks for a signal: the wait is decided by the property it reads, and only a property that
+/// never reaches a desired value lets the step outlive the window `timeoutSeconds` gave it.
+fn gated_runbook(timeout_seconds: i64) -> Value {
+    json!({
+        "schemaVersion": "0.3",
+        "parameters": {"Gate": {"type": "String"}},
+        "mainSteps": [
+            {
+                "name": GATE_STEP,
+                "action": "aws:waitForAwsResourceProperty",
+                "timeoutSeconds": timeout_seconds,
+                "inputs": {
+                    "Service": "ssm",
+                    "Api": "GetParameter",
+                    "Name": "{{ Gate }}",
+                    "PropertySelector": "$.Parameter.Value",
+                    "DesiredValues": ["ready"],
+                },
+            },
+            {"name": HELD_STEP, "action": "aws:pause", "inputs": {}},
+        ],
+    })
+}
+
+/// RULE: a signal an automation admits only while it WAITS for one is refused, when the
+/// automation is in any other status, with that status stated beside the status such a signal
+/// can be sent in; a WAITING automation that refuses the signal for another reason — it waits
+/// at a different step — is refused by the modelled error's own sentence instead.
+///
+/// The run that gets to WAITING is the other half of the same rule: a wait step whose property
+/// already reads a desired value passes the gate, so the step after it is entered and parks the
+/// automation for a signal, which is then ACCEPTED.
+///
+/// The rows differ along what the rule generalises over: the status the automation is in when
+/// the signal arrives (the gate open and the automation parked, the gate never satisfied and
+/// the automation past its window) and the signal type sent to it.
+#[tokio::test]
+async fn a_signal_refused_by_the_status_states_the_status_it_needs() {
+    let (router, engine) = service();
+    // Two parameters one runbook is pointed at per run: one already at the value the gate
+    // waits for, one that never reaches it.
+    let open = "/signal/gate-open";
+    let shut = "/signal/gate-shut";
+    put(&router, open, "ready").await;
+    put(&router, shut, "stuck").await;
+
+    // The gate the open run passes is given a window it never reaches; the run that never
+    // passes its gate is given the shortest one, because the window closing is the only thing
+    // that case waits for.
+    let open_document = "SignalGate-open";
+    let shut_document = "SignalGate-shut";
+    runbook(&router, open_document, &gated_runbook(300)).await;
+    runbook(&router, shut_document, &gated_runbook(1)).await;
+
+    // The run whose gate is already at a desired value passes it and parks at the step after
+    // it, which is the one state that admits a `Resume`.
+    let case = "the gate the run found open";
+    let parked = started(
+        &router,
+        case,
+        &json!({"DocumentName": open_document, "Parameters": {"Gate": [open]}}),
+    )
+    .await;
+    // The run whose gate never reaches a desired value outlives the window its step declares,
+    // which ends the step and the automation with it.
+    let timed_out_case = "the gate the run never passed";
+    let timed_out = started(
+        &router,
+        timed_out_case,
+        &json!({"DocumentName": shut_document, "Parameters": {"Gate": [shut]}}),
+    )
+    .await;
+    pick_up(&engine);
+
+    let waiting = awaiting_status(&router, case, &parked, "Waiting").await;
+    assert_eq!(
+        (
+            text(&step_named(&waiting, GATE_STEP), "StepStatus"),
+            text(&step_named(&waiting, HELD_STEP), "StepStatus"),
+        ),
+        ("Success".to_string(), "Waiting".to_string()),
+        "case {case:?}: expected the satisfied gate to pass and the step after it to park, got \
+         {waiting}"
+    );
+    let ended = awaiting_status(&router, timed_out_case, &timed_out, "TimedOut").await;
+    assert_eq!(
+        text(&step_named(&ended, GATE_STEP), "StepStatus"),
+        "TimedOut",
+        "case {timed_out_case:?}: expected the unsatisfied gate to end at its own window, got \
+         {ended}"
+    );
+
+    // A signal naming a step the WAITING automation is not parked at is refused by something
+    // other than the status, so it carries the modelled error's own sentence.
+    let (status, refused) = signal(
+        &router,
+        &parked,
+        "Resume",
+        json!({"StepName": [GATE_STEP]}),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&refused),
+            error_message(&refused),
+        ),
+        (
+            400,
+            INVALID_SIGNAL.to_string(),
+            not_valid_message("Resume", &parked),
+        ),
+        "case {case:?}: expected the modelled sentence for a signal naming another step, got \
+         {status} with {refused}"
+    );
+
+    // Every signal the terminal run does not admit is refused by the status it is in.
+    for signal_type in ["Resume", "StartStep", "Approve", "Reject"] {
+        let payload = json!({"StepName": [HELD_STEP]});
+        let (status, refused) = signal(&router, &timed_out, signal_type, payload).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&refused),
+                error_message(&refused),
+            ),
+            (
+                400,
+                INVALID_SIGNAL.to_string(),
+                needs_waiting_message(signal_type, &timed_out, "TimedOut"),
+            ),
+            "case {timed_out_case:?}: expected {signal_type} to be refused by the status the \
+             automation is in, got {status} with {refused}"
+        );
+        let after = read(&router, timed_out_case, &timed_out).await;
+        assert_eq!(
+            text(&after, "AutomationExecutionStatus"),
+            "TimedOut",
+            "case {timed_out_case:?}: the refused {signal_type} must leave the status alone, \
+             got {after}"
+        );
+    }
+
+    // And the state that DOES admit the signal applies it: the parked step is released and
+    // the run ends.
+    let (status, applied) = signal(
+        &router,
+        &parked,
+        "Resume",
+        json!({"StepName": [HELD_STEP]}),
+    )
+    .await;
+    assert_eq!(
+        (status, applied.clone()),
+        (200, json!({})),
+        "case {case:?}: expected an empty 200 for the Resume the parked run admits, got {status} \
+         with {applied}"
+    );
+    let released = awaiting_status(&router, case, &parked, "Success").await;
+    assert_eq!(
+        text(&step_named(&released, HELD_STEP), "StepStatus"),
+        "Success",
+        "case {case:?}: expected the released step to end Success, got {released}"
+    );
+}
+
+/// One step of an execution a read reported, by name.
+fn step_named(execution: &Value, name: &str) -> Value {
+    execution["StepExecutions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|step| text(step, "StepName") == name)
+        .unwrap_or(Value::Null)
 }

@@ -289,7 +289,7 @@ type Call = (
 /// plane the bucket does not have; a write that submits a configuration DOCUMENT is answered for
 /// that document; and a read of a SUBRESOURCE of the bucket is answered for the method, there
 /// being none at that address.
-const UNSUPPORTED_CALLS: [Call; 17] = [
+const UNSUPPORTED_CALLS: [Call; 19] = [
     (
         "PutObjectTagging",
         "PUT",
@@ -370,6 +370,26 @@ const UNSUPPORTED_CALLS: [Call; 17] = [
         "",
         "",
         Refusal::Feature("ListObjects"),
+    ),
+    // The write whose subresource the Zonal endpoint DOES route: it reaches the FEATURE the
+    // bucket's kind does not have, so it is answered 501 for that feature rather than for the
+    // configuration document it submitted, though the model binds it a required one (recorded
+    // behaviour).
+    (
+        "PutBucketDefaultStorageClass",
+        "PUT",
+        "?default-storage-class",
+        "<DefaultStorageClassConfiguration>\
+         <DefaultStorageClass>STANDARD</DefaultStorageClass>\
+         </DefaultStorageClassConfiguration>",
+        Refusal::Feature("Default Storage Class"),
+    ),
+    (
+        "GetBucketDefaultStorageClass",
+        "GET",
+        "?default-storage-class",
+        "",
+        Refusal::Method,
     ),
 ];
 

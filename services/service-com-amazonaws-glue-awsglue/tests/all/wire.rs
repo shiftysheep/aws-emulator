@@ -206,6 +206,98 @@ pub async fn given_usage_profile(
     ok(router, "CreateUsageProfile", &body).await;
 }
 
+/// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
+/// unreserved characters (`ALPHA / DIGIT / "-" / "." / "_" / "~"`) literal — so a policy
+/// document's braces and quotes survive the trip. Byte-wise, which is what the UTF-8 form
+/// encoding an AWS SDK sends does.
+///
+/// ONE copy, shared: several suites here call a service over its awsQuery wire (IAM's roles and
+/// policies, CloudFormation's stacks, Lake Formation's grants), and a suite that writes its own
+/// encoder drifts from the others and adds a second copy of it to the binary this crate links.
+pub fn form_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// The inner text of the first `<name>…</name>` element of an awsQuery answer, or `None` where
+/// the answer carries no such element.
+///
+/// ONE copy, shared, for the same reason [`form_encode`] is.
+pub fn opt_element(body: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = body.find(&open)? + open.len();
+    let end = body[start..].find(&close)? + start;
+    Some(body[start..end].to_string())
+}
+
+/// [`opt_element`] where the element must be there; panics quoting the whole answer.
+pub fn element(body: &str, name: &str) -> String {
+    opt_element(body, name).unwrap_or_else(|| panic!("no <{name}> element in {body}"))
+}
+
+/// Each `<member>` block of an awsQuery answer's LIST, in document order.
+///
+/// The serializer writes the FIRST member of a list with the service's namespace attribute
+/// (`<member xmlns="…">`) and the rest bare, so a block starts after its tag's own closing
+/// bracket and ends at its closing tag. The lists read through this carry no member inside a
+/// member.
+pub fn members_of(xml: &str) -> Vec<&str> {
+    xml.split("<member")
+        .skip(1)
+        .filter_map(|block| block.split_once('>'))
+        .filter_map(|(_, body)| body.split("</member>").next())
+        .collect()
+}
+
+/// Make every CloudFormation stack transition this store owes due NOW, then let a read
+/// materialise them.
+///
+/// Call it once per transition the case is waiting on: a failed create owes its own conclusion
+/// and then the rollback that conclusion makes due. ONE copy, shared by every suite here that
+/// deploys a stack, so none of them drives the stack clock differently.
+pub async fn settle_the_stacks(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+) {
+    {
+        let state = engine.state::<service_com_amazonaws_cloudformation_cloudformation::state::ComAmazonawsCloudformationCloudformationState>();
+        let mut held = state.lock();
+        let due = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        for stack in &mut held.stacks {
+            if let Some(pending) = stack.pending.as_mut() {
+                pending.due_at = due;
+            }
+        }
+    }
+    // Every operation settles the store first, so any read materialises what is now due.
+    let request = smithy_server_runtime::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("cloudformation.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization_in(REGION).replace("/glue/", "/cloudformation/"))
+        .body(bytes::Bytes::from_static(
+            b"Action=ListStacks&Version=2010-05-15",
+        ))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the settling read must succeed, got {status} with body {body}"
+    );
+}
+
 /// The awsJson error code of a failure body (`__type`), which may carry a namespace.
 pub fn error_code(body: &Value) -> String {
     body.get("__type")
@@ -247,16 +339,15 @@ pub fn qualified_asset_type_id(name: &str) -> String {
 }
 
 /// Whether a refusal body states NOTHING about the request: it carries no modelled `Message`
-/// member at all, so the error CLASS is the whole refusal — and the DOCUMENT the
-/// business-metadata front end carries for such a body is therefore the EMPTY object, which
-/// is the whole document of a body that states nothing
+/// member at all, so the error CLASS is the whole refusal — and the business-metadata front
+/// end reports no sentence for such a body either, because there is none to report
 /// (`crate::metadata_front_door_refusal_documents` pins that rule; [`constraint_message`] and
 /// [`error_message`] read the two members a wording can arrive in).
 ///
 /// One copy, shared: the attachment delete answers a name the asset holds nothing under that
 /// way, and a suite that drives that refusal asserts the same thing.
 pub fn states_no_message(body: &Value) -> bool {
-    body.get("Message").is_none() && body.get("message").and_then(Value::as_str) == Some("{}")
+    body.get("Message").is_none() && body.get("message").is_none()
 }
 
 /// The `Message` the metadata-form surface refuses a write whose form type this account has

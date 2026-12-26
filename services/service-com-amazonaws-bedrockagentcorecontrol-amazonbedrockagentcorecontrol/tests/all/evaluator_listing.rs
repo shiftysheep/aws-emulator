@@ -46,7 +46,7 @@ const MAX_PAGE_SIZE: usize = 100;
 /// How many evaluators the SERVICE itself publishes, which every listing reports beside the
 /// account's own: the catalog of `src/state/builtin_evaluators.rs`, whose contents
 /// `tests/all/builtin_evaluator_catalog.rs` pins.
-const PUBLISHED_BUILTIN_EVALUATORS: usize = 10;
+const PUBLISHED_BUILTIN_EVALUATORS: usize = 13;
 
 /// The `evaluatorId` prefix of every entry of that catalog (`EvaluatorId`'s builtin branch).
 const BUILTIN_PREFIX: &str = "Builtin.";

@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a custom domain name publishes for its endpoint — the NAME that endpoint is known
-//! by: the record's OWN minted endpoint id, the `execute-api` label and the Region the record
-//! lives in, written over the zone this emulator may announce a name of its own in — read end to
-//! end, through the operations.
+//! WHAT a custom domain name publishes for its endpoint — the ADDRESS this emulator serves that
+//! record at — and the NAME that endpoint is also known by: the record's OWN minted endpoint id,
+//! the `execute-api` label and the Region the record lives in, written over the zone this emulator
+//! may announce a name of its own in — read end to end, through the operations.
 //!
 //! The rule these cases assert, one level above the recorded case (one regional custom domain name
-//! whose published value was an authority rather than a name):
+//! whose published value was a host no resolver of this machine answers):
 //!
-//! > `DomainNameConfiguration$ApiGatewayDomainName` is what a client is handed to point its own
-//! > DNS record — or another service's origin — at, so it is the NAME API Gateway gives the
-//! > endpoint that serves THIS record: `d-<the id this service minted for the record>.execute-api.<the
-//! > Region the record lives in>` over the zone this emulator answers its own names in, carrying no
-//! > port. That name is ANNOUNCED as one this emulator answers at, which is where a
-//! > resolver of this emulator reads the address a record pointed at it resolves to — the
-//! > `host:port` of the socket this emulator serves the record on, which the name stands for. The id
-//! > is the record's own, so two records are known by two names and served at two addresses; the
-//! > Region is the one the creating request was signed for, so a record's name never follows a
-//! > later reader's Region; and both are settled by the create, so every reader reports the same
-//! > published value.
+//! > `DomainNameConfiguration$ApiGatewayDomainName` is the endpoint a client is handed to reach the
+//! > custom domain, so it carries an address this emulator is REACHED at: the `host:port` of the
+//! > socket this emulator opened for THIS record. The NAME API Gateway gives that endpoint —
+//! > `d-<the id this service minted for the record>.execute-api.<the Region the record lives in>`
+//! > over the zone this emulator answers its own names in — is composed and ANNOUNCED as one this
+//! > emulator answers at all the same, so a client carrying it as the `Host` of a request is served
+//! > the record. The socket and the id are the record's own, so two records are served at two
+//! > addresses and known by two names; the Region is the one the creating request was signed for, so
+//! > a record's name never follows a later reader's Region; and both are settled by the create, so
+//! > every reader reports the same published value.
 //!
 //! The rows span what the composition generalises over: the Region the create is signed for (one
 //! carrying a digit, one of another partition's spelling, one spelled in capitals) and the form of
@@ -116,9 +115,10 @@ fn published_host(case: &str, record: &Value) -> String {
     published[0].clone()
 }
 
-/// RULE: the published value is the NAME this record's endpoint is known by — carrying this
-/// record's own minted id, the endpoint label and the Region the record lives in — every reader of
-/// the record reports that one value, and the name stands for the address the record is served at.
+/// RULE: the published value is the ADDRESS this record is served at, every reader of the record
+/// reports that one value, and the NAME this record's endpoint is known by — carrying this
+/// record's own minted id, the endpoint label and the Region the record lives in — is announced as
+/// one this emulator answers at.
 #[tokio::test]
 async fn the_published_host_names_this_records_own_endpoint_and_region() {
     let (emulator, engine) = emulator_with_engine();
@@ -145,20 +145,26 @@ async fn the_published_host_names_this_records_own_endpoint_and_region() {
             "case {case:?}: expected 201 from CreateDomainName, got {status} {created}"
         );
 
-        let expected = format!(
+        let minted_name = format!(
             "d-{}.{ENDPOINT_LABEL}.{}.{ANNOUNCED_ZONE}",
             minted_endpoint_id(&engine, row.domain),
             row.region.to_ascii_lowercase()
         );
         assert!(
-            names_an_endpoint_host(&expected),
+            names_an_endpoint_host(&minted_name),
             "case {case:?}: expected a portless DNS host of the record's own endpoint, got \
-             {expected:?}"
+             {minted_name:?}"
         );
+        let expected = served_domain_name_authority(&engine, row.domain);
         let published = published_host(case, &created);
+        assert!(
+            publishes_an_endpoint_address(&published),
+            "case {case:?}: expected the address this emulator serves the record at, got \
+             {published:?}"
+        );
         assert_eq!(
             published, expected,
-            "case {case:?}: expected the name of the endpoint serving the record, {expected:?}, \
+            "case {case:?}: expected the endpoint serving the record, {expected:?}, \
              got {published:?}"
         );
 
@@ -195,30 +201,25 @@ async fn the_published_host_names_this_records_own_endpoint_and_region() {
                 "case {case:?}: expected {reader} to report {expected:?}, got {reported:?}"
             );
         }
-        // And the NAME it published STANDS FOR the address this emulator serves the record at: it
-        // is recorded as a name this emulator answers at — where a resolver reads which address a
-        // record pointed at it resolves to — and that address carries the port the name itself
-        // cannot.
-        let answering = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
-            .expect("the engine vends the register of announced names")
-            .answering_service(&published);
-        assert_eq!(
-            answering.as_deref(),
-            Some(SERVED_BY),
-            "case {case:?}: expected {published:?} to be recorded as a name this emulator \
-             answers at, got {answering:?}"
-        );
-        let served_at = served_domain_name_authority(&engine, row.domain);
-        assert!(
-            publishes_an_endpoint_address(&served_at),
-            "case {case:?}: expected the published name to stand for an address this emulator \
-             serves the record at, got {served_at:?}"
-        );
+        // And the NAME minted for the record's endpoint is ANNOUNCED as one this emulator answers
+        // at — the host a client carrying it reaches the record by — beside the address the member
+        // publishes, which is announced the same way.
+        let register = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
+            .expect("the engine vends the register of announced names");
+        for announced in [&minted_name, &published] {
+            let answering = register.answering_service(announced);
+            assert_eq!(
+                answering.as_deref(),
+                Some(SERVED_BY),
+                "case {case:?}: expected {announced:?} to be recorded as one this emulator \
+                 answers at, got {answering:?}"
+            );
+        }
 
         published_hosts.push(published);
     }
 
-    // Each record is known by a name of its own, so no two of them publish one host.
+    // Each record is served at an endpoint of its own, so no two of them publish one address.
     for (index, host) in published_hosts.iter().enumerate() {
         for (other, another) in published_hosts.iter().enumerate() {
             assert!(

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CompleteAttachedFileUpload
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CompleteAttachedFileUpload`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CompleteAttachedFileUpload::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Confirms the upload of an attached file this instance holds: the record
+//! `StartAttachedFileUpload` minted moves from [`crate::state::FILE_STATUS_PROCESSING`] to
+//! [`crate::state::FILE_STATUS_APPROVED`], which is the status a read then reports and the
+//! one a download is published for. The target published for the upload stops accepting
+//! content with it, because it described the one upload this call closes.
 //!
 //! ## Shape of an operation
 //!
@@ -145,20 +142,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CompleteAttachedFileUpload` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CompleteAttachedFileUploadErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CompleteAttachedFileUpload"))
+        // An `InstanceId` label this service could never read as an identifier is refused
+        // ahead of any lookup, in the one wording the instance plane states for it.
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(
+                CompleteAttachedFileUploadErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CompleteAttachedFileUploadErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+
+        // The instance is the CONTAINER the file lives in, so one this account does not hold
+        // keeps this service's fixed not-found sentence, while the file the call ADDRESSES is
+        // named when the resource holds none under that identifier — the same split the prompt
+        // plane makes ([`crate::state::attached_file_not_found`]).
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(
+                CompleteAttachedFileUploadErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+                .into(),
+            );
+        };
+        let Some(file) = instance
+            .attached_file_of_resource_mut(&input.file_id, &input.associated_resource_arn)
+        else {
+            return Err(
+                CompleteAttachedFileUploadErrorModeled::ResourceNotFoundException(
+                    crate::state::attached_file_not_found(&input.file_id),
+                )
+                .into(),
+            );
+        };
+
+        // The confirmation settles the file. Nothing scans an attached file of this instance,
+        // so the verdict is the one a file held to no scan takes — the same rule the Connect
+        // Participant Service applies when it confirms the upload of a chat's attached file —
+        // and confirming an already confirmed upload reports the file it already settled to
+        // rather than refusing a request that asks for what is already true.
+        file.status = crate::state::FILE_STATUS_APPROVED.to_string();
+
+        Ok(CompleteAttachedFileUploadOutput {})
     }
 }
+

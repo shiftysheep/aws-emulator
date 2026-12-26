@@ -298,21 +298,26 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 /// How a `BatchWriteItem` whose `RequestItems` carries a number of write requests outside
 /// its declared bound is refused.
 ///
-/// TWO BOUNDS, TWO REFUSALS, because they are broken by two different things. The `@length`
-/// 1..25 the model declares is on the write-request LIST one table was given, and on the
-/// map's own entries (`smithy_query(query="shape",
+/// ONE BOUND, ONE CLAUSE, whichever end of it a value broke. The `@length` 1..25 the model
+/// declares is on the write-request LIST one table was given, and on the map's own entries
+/// (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`).
 ///
-/// A list OUTSIDE that bound, at EITHER end, is a constraint the map's VALUES broke: it is
-/// reported at the MAP member — the lowerCamel path the request validator builds
-/// ([`REQUEST_ITEMS_MEMBER_PATH`]) — carrying the value shape's whole declared set
-/// ([`write_requests_requirement_set`]) and quoting the map the request sent. ONE clause
-/// however many of the map's entries broke it, because the member it is about is violated
-/// once and the path it is reported under names no key: an entry outside the bound is refused
-/// whichever other entries of the same map are inside it. The clause a constraint on a
-/// structure NESTED inside one of those values earns is the other form — the path down to it,
-/// the key included, as the batched READ's own key list is named
-/// ([`write_requests_member_path`]) — which is a different violation of a different shape.
+/// A value the map holds OUTSIDE that bound — a list past its maximum and a list carrying no
+/// write at all alike — is a violation of the MAP MEMBER, so it is reported there: the
+/// lowerCamel path the request validator builds ([`REQUEST_ITEMS_MEMBER_PATH`]), the map the
+/// request sent quoted in the object rendering a refused structure value is quoted in
+/// ([`rendered_batch_write_request_items`]), and the value shape's WHOLE declared requirement
+/// set ([`write_requests_requirement_set`]) inside AWS's `Map value must satisfy constraint:
+/// [ … ]` sentence, maximum end first. ONE clause however many of the map's entries broke it
+/// and whichever end they broke, because the member it is about is violated once and the path
+/// it is reported under names no key — so no order of a hash map's entries decides anything.
+///
+/// The clause a constraint on a structure NESTED inside one of those values earns is the other
+/// form — the path down to it, the key included, as the batched READ's own key list is named
+/// ([`write_requests_member_path`]) — which is a different violation of a different shape, and
+/// so is the clause the layer that reads an EMPTY list off the body states for the precedence
+/// it answers for ([`empty_write_request_list_clause`]).
 ///
 /// The ceiling on the OPERATIONS, "up to 25 item put or delete operations" counted across
 /// every table the request grouped them under, is the CALL's own quota rather than a bound
@@ -330,19 +335,19 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 /// map's own shape declares. The batched READ states the generic clause for the same absence
 /// of its own map, so the two are worded apart rather than together.
 ///
-/// WHY THAT CLAUSE QUOTES THE MAP. The bound on the write REQUESTS is the handler's to apply —
-/// the validating walk ahead of it length-checks the map's ENTRIES, which is a different
-/// count — and the handler has the request in hand, so its clause states the value it refused.
-/// A clause the walk raises about the same member (a map past the entry count the model gives
-/// it) reaches `Service::override_refusal` with the walk's own summary of the collection
-/// rather than the collection, so there is nothing there to render from and that clause states
-/// the member and the bound alone (see "Which form a constraint clause takes" in
+/// WHY THE CLAUSE QUOTES THE MAP. The bound on the write REQUESTS is the handler's
+/// to apply — the validating walk ahead of it length-checks the map's ENTRIES, which is a
+/// different count — and the handler has the request in hand, so that clause states the value
+/// it refused. A clause the walk raises about the same member (a map past the entry count the
+/// model gives it) reaches `Service::override_refusal` with the walk's own summary of the
+/// collection rather than the collection, so there is nothing there to render from and that
+/// clause states the member and the bound alone (see "Which form a constraint clause takes" in
 /// `src/service.rs`).
 pub fn batch_write_requests_outside_bound(
     request_items: &HashMap<String, Vec<WriteRequest>>,
     requested: usize,
 ) -> Option<RequestError> {
-    // A list OUTSIDE the bound declared for the map's VALUES, at either end: one clause about
+    // A list OUTSIDE the bound declared for the map's VALUES, at EITHER end: one clause about
     // the MAP member, stating that shape's whole set over the map the request sent. The
     // entries are only READ here, so no order of them decides anything: the clause names no
     // key, and the rendering of the map sorts its own entries.

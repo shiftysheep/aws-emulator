@@ -31,7 +31,7 @@ use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 
 use crate::ops::types::{
     InvalidParameterException, CLUSTER_VERSION_STATUS_VALUES, CONNECTOR_CONFIG_PROVIDER_VALUES,
-    LOG_TYPE_VALUES, VERSION_STATUS_VALUES,
+    CONTROL_PLANE_EGRESS_MODE_TYPE_VALUES, LOG_TYPE_VALUES, VERSION_STATUS_VALUES,
 };
 use crate::state;
 
@@ -125,6 +125,15 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
                 &violation.path,
                 declared,
             ));
+        }
+        // The control-plane egress routing mode of a cluster's network, whose refusal
+        // ECHOES the rejected value and states the modes this API OFFERS rather than
+        // the enum's whole value set — the member's documentation describes two of the
+        // three values the enum declares, and the options a caller is told to pick from
+        // are the ones Amazon EKS serves
+        // ([`state::invalid_control_plane_egress_mode_message`]).
+        if same_value_set(declared, CONTROL_PLANE_EGRESS_MODE_TYPE_VALUES) {
+            return Some(state::invalid_control_plane_egress_mode_message(value));
         }
     }
     let member = member_of(&violation.path)?;

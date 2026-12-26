@@ -12,9 +12,10 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid, with the schema's own mismatch behind that sentence only where the read
-//!    DETAILS a mismatch against the key schema (`Scan`, for a token of key attributes that is
-//!    not that key) and nothing of the way it missed otherwise — rather than the schema's
+//!    invalid, with the schema's own mismatch behind that sentence on the read that
+//!    DETAILS a mismatch against the key schema (`Scan`, for every token that STATES a key
+//!    element the schema does not match) and nothing of the way it missed otherwise — rather
+//!    than the schema's
 //!    mismatch ALONE, which is what AWS
 //!    words for a `Key` member that addresses ONE
 //!    item and is what `GetItem` and `DeleteItem` carry;
@@ -183,22 +184,23 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // refused the same way whichever key schema the table declares.
     let invalid = start_key_invalid();
     let start_key_invalid = invalid.as_str();
-    // A token that carries every key attribute of this schema and states one of them in
-    // another TYPE than the schema declares is the mismatch the table walk states behind that
-    // sentence; a token short of one of those attributes is no key of the schema to begin
-    // with, so it keeps the sentence alone.
+    // A token that STATES a key element the schema does not match — an attribute it declares no
+    // key for, a spare attribute beside the key, a declared element left out, or a declared
+    // element in another TYPE — is the mismatch the table walk states behind that sentence; a
+    // token carrying no attribute at all states no element for the schema to match, so it keeps
+    // the sentence alone.
     let detailed = format!("{start_key_invalid}: {KEY_SCHEMA_MISMATCH}");
     let start_key_mismatch = detailed.as_str();
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
         (
             "an attribute the schema does not declare",
             json!({"Nope": {"S": "x"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
         (
             "an extra attribute beside the key",
             json!({"Part": {"S": "p0"}, "Spare": {"S": "x"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
         (
             "the key attribute as a number",
@@ -221,17 +223,17 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         (
             "a third attribute beside both keys",
             json!({"Part": {"S": "one"}, "Sort": {"N": "1"}, "Spare": {"S": "x"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
         (
             "only the partition key of a composite schema",
             json!({"Part": {"S": "one"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
         (
             "only the sort key of a composite schema",
             json!({"Sort": {"N": "1"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
     ];
 

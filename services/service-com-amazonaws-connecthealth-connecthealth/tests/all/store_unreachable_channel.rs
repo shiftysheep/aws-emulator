@@ -78,7 +78,7 @@ struct ForeignEngineWithState {
 /// This service mounted on `engine`, behind the same router a front door mounts it on.
 fn mounted_on<Eng: Send + Sync + 'static>(engine: Eng) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
-    router.register_service(EmulatedService::new(Arc::new(engine)));
+    router.register_service(EmulatedService::with_engine(Arc::new(engine)));
     router
 }
 

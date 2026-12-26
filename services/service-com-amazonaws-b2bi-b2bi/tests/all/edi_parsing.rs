@@ -63,7 +63,7 @@ const X12_810_PIPE: &str = concat!(
 );
 
 /// A valid interchange holding TWO transaction sets in one functional group.
-const X12_850_TWO_TRANSACTIONS: &str = concat!(
+pub(crate) const X12_850_TWO_TRANSACTIONS: &str = concat!(
     "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       ",
     "*240101*1200*U*00401*000000003*0*P*>~",
     "GS*PO*SENDER*RECEIVER*20240101*1200*3*X*004010~",

@@ -14,12 +14,10 @@
 //!   boundary's validation vocabulary — while a bucket the request DID name and
 //!   that breaks one of the member's own rules keeps the cause its caller has to
 //!   fix;
-//! * a refusal that carries a `URI` member names what the stage that refused
-//!   can name: a path segment longer than the wire can carry as an access point
-//!   name is not read as a resource name at all, so the refusal echoes the
-//!   request target it was handed; every other name refusal names the RESOURCE it
-//!   did read — the path under the service root, without the API-version segment
-//!   and without a leading separator.
+//! * a refusal that carries a `URI` member names the RESOURCE the request
+//!   addressed — the path under the service root, without the API-version
+//!   segment and without a leading separator — whatever the length of the name
+//!   segment and whichever of the name's rules it broke.
 //!
 //! Each rule is driven over a TABLE whose rows differ along what it generalises
 //! over: whether the bucket exists, how it came to exist or stop existing, the
@@ -313,9 +311,12 @@ async fn a_create_that_names_no_bucket_is_refused_in_this_services_own_words() {
 }
 
 #[tokio::test]
-async fn a_name_refusal_names_what_the_stage_that_refused_it_can_name() {
+async fn a_name_refusal_names_the_resource_the_request_addressed() {
     let store = ObjectStore::start();
     let longest = *ACCESS_POINT_NAME_LEN.end();
+    // The bound the MODEL states for the member the name arrives in
+    // (`smithy_query(query="shape", shape="AccessPointName")`: len 3..255).
+    let modelled_longest = 255;
 
     // One row per refusal that carries a `URI` member, per stage it comes from:
     // a segment LONGER than the wire can carry as a name, which this service
@@ -323,8 +324,8 @@ async fn a_name_refusal_names_what_the_stage_that_refused_it_can_name() {
     // accept — one the wire cannot address, one an access point may not be given,
     // on the create route and on a sub-resource route.
     //
-    // The expected member is spelled per row rather than derived, so the two
-    // forms are stated here rather than recomputed from the code under test.
+    // The expected member is spelled per row rather than derived, so the form is
+    // stated here rather than recomputed from the code under test.
     let rows: Vec<(&str, &str, String, &str, &str, String)> = vec![
         (
             "a name one past the addressable length, on the create",
@@ -332,7 +333,7 @@ async fn a_name_refusal_names_what_the_stage_that_refused_it_can_name() {
             format!("/v20180820/accesspoint/{}", "a".repeat(longest + 1)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}", "a".repeat(longest + 1)),
+            format!("accesspoint/{}", "a".repeat(longest + 1)),
         ),
         (
             "a name far past the addressable length, on the read",
@@ -340,7 +341,37 @@ async fn a_name_refusal_names_what_the_stage_that_refused_it_can_name() {
             format!("/v20180820/accesspoint/{}", "b".repeat(longest * 3)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("/v20180820/accesspoint/{}", "b".repeat(longest * 3)),
+            format!("accesspoint/{}", "b".repeat(longest * 3)),
+        ),
+        (
+            "a name at the modelled maximum, on the create",
+            "PUT",
+            format!("/v20180820/accesspoint/{}", "c".repeat(modelled_longest)),
+            INVALID_URI_CODE,
+            INVALID_URI_MESSAGE,
+            format!("accesspoint/{}", "c".repeat(modelled_longest)),
+        ),
+        (
+            "a name past the modelled maximum, on the create",
+            "PUT",
+            format!(
+                "/v20180820/accesspoint/{}",
+                "d".repeat(modelled_longest + 1)
+            ),
+            INVALID_URI_CODE,
+            INVALID_URI_MESSAGE,
+            format!("accesspoint/{}", "d".repeat(modelled_longest + 1)),
+        ),
+        (
+            "a name past the modelled maximum, on a sub-resource",
+            "GET",
+            format!(
+                "/v20180820/accesspoint/{}/policy",
+                "e".repeat(modelled_longest + 1)
+            ),
+            INVALID_URI_CODE,
+            INVALID_URI_MESSAGE,
+            format!("accesspoint/{}/policy", "e".repeat(modelled_longest + 1)),
         ),
         (
             "an upper-case name, on the create",
@@ -416,21 +447,21 @@ async fn a_name_refusal_names_what_the_stage_that_refused_it_can_name() {
         );
     }
 
-    // The refusal that names a RESOURCE names it under the service root: no
-    // leading separator and no API-version segment, so a caller can read the
-    // resource identity out of it.
-    let resource_named = store
-        .s3control(
-            REGION,
-            "GET",
-            "/v20180820/accesspoint/reports.ap/policy",
-            "",
-        )
-        .await
-        .text("URI")
-        .unwrap_or_default();
-    assert!(
-        !resource_named.starts_with('/') && !resource_named.contains("v20180820"),
-        "expected a resource-relative URI member, got {resource_named:?}"
-    );
+    // EVERY refusal that carries the member names the resource under the service
+    // root: no leading separator and no API-version segment, so a caller can read
+    // the resource identity out of it, whatever the length of the name segment.
+    for uri in [
+        "/v20180820/accesspoint/reports.ap/policy".to_string(),
+        format!("/v20180820/accesspoint/{}/policy", "f".repeat(longest + 1)),
+    ] {
+        let resource_named = store
+            .s3control(REGION, "GET", &uri, "")
+            .await
+            .text("URI")
+            .unwrap_or_default();
+        assert!(
+            !resource_named.starts_with('/') && !resource_named.contains("v20180820"),
+            "case {uri:?}: expected a resource-relative URI member, got {resource_named:?}"
+        );
+    }
 }

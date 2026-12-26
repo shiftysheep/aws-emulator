@@ -125,6 +125,23 @@ pub fn challenge_flow_not_enabled_message(challenge_name: &str) -> String {
     )
 }
 
+/// The sentence a one-time-password factor of the choice-based sign-in is
+/// refused with when the user it was asked for holds no VERIFIED address for the
+/// code to be delivered to.
+///
+/// A one-time password is a message, so the factor names what it could not be
+/// sent as: the challenge that delivers it and the attribute it is addressed to.
+/// The ONE wording of that refusal, so the call that OPENS such a challenge and
+/// the response that selects it cannot word it differently, whichever medium the
+/// code travels over.
+#[must_use]
+pub fn no_verified_destination_message(challenge_name: &str, attribute: &str) -> String {
+    format!(
+        "Cannot start {challenge_name} authentication as there is no registered/verified \
+         {attribute}"
+    )
+}
+
 /// The challenges that present the first authentication factor `factor`, in the
 /// order a sign-in offers them.
 ///
@@ -372,8 +389,14 @@ pub enum ChoiceRefusal {
     /// group ([`INVALID_SRP_A_MESSAGE`]).
     InvalidPublicValue,
     /// The factor is one this user cannot be sent a code for: a one-time
-    /// password needs a VERIFIED address to be delivered to.
-    NoVerifiedDestination(&'static str),
+    /// password needs a VERIFIED address to be delivered to. Carries the
+    /// challenge that would have delivered it and the attribute it would have
+    /// been addressed to, which the refusal names
+    /// ([`no_verified_destination_message`]).
+    NoVerifiedDestination {
+        challenge_name: &'static str,
+        attribute: &'static str,
+    },
     /// The challenge is one this emulator does not serve yet, named by it.
     Unserved(String),
 }
@@ -411,7 +434,7 @@ impl ChoiceRefusal {
             | Self::FlowNotEnabled(_)
             | Self::PasswordAttemptsExceeded
             | Self::InvalidPublicValue
-            | Self::NoVerifiedDestination(_)
+            | Self::NoVerifiedDestination { .. }
             | Self::Unserved(_) => true,
         }
     }
@@ -635,10 +658,37 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     .pool(&session.user_pool_id)
                     .and_then(|pool| pool.user(&session.username))
                     .and_then(|user| user.verified_destination_of(EMAIL_ATTRIBUTE))
-                    .ok_or(ChoiceRefusal::NoVerifiedDestination(EMAIL_ATTRIBUTE))?;
-                let code = VerificationCode::issued_email_otp(EMAIL_ATTRIBUTE, &destination, now);
+                    .ok_or(ChoiceRefusal::NoVerifiedDestination {
+                        challenge_name: EMAIL_OTP_CHALLENGE,
+                        attribute: EMAIL_ATTRIBUTE,
+                    })?;
+                let code =
+                    VerificationCode::issued_one_time_password(EMAIL_ATTRIBUTE, &destination, now);
                 Ok(AnsweredChoice::Delivered {
                     challenge_name: EMAIL_OTP_CHALLENGE.to_string(),
+                    challenge_parameters: delivered_code_challenge_parameters(&code),
+                    code,
+                })
+            }
+            // The text-message half of the same sentence: the code is sent to the
+            // user's own verified phone number, and the challenge that asks for
+            // it back carries the delivery this API reports for every sent code.
+            SMS_OTP_CHALLENGE => {
+                let destination = self
+                    .pool(&session.user_pool_id)
+                    .and_then(|pool| pool.user(&session.username))
+                    .and_then(|user| user.verified_destination_of(PHONE_NUMBER_ATTRIBUTE))
+                    .ok_or(ChoiceRefusal::NoVerifiedDestination {
+                        challenge_name: SMS_OTP_CHALLENGE,
+                        attribute: PHONE_NUMBER_ATTRIBUTE,
+                    })?;
+                let code = VerificationCode::issued_one_time_password(
+                    PHONE_NUMBER_ATTRIBUTE,
+                    &destination,
+                    now,
+                );
+                Ok(AnsweredChoice::Delivered {
+                    challenge_name: SMS_OTP_CHALLENGE.to_string(),
                     challenge_parameters: delivered_code_challenge_parameters(&code),
                     code,
                 })

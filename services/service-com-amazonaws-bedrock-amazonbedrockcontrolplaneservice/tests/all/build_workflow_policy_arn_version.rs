@@ -18,9 +18,9 @@
 //! (`simparity-wire-aws-v1`): fixed text around the ARN the request carried, which is its
 //! only variable part ([`version_refusal`]).
 //!
-//! A call that addresses a CHILD of the policy — a read, a listing or a cancel of one of its
-//! build workflows — resolves the pair against the store instead and reports what it finds,
-//! which `automated_reasoning_policy_build_workflows.rs` pins; a delete of the policy takes the
+//! A call that READS a CHILD of the policy — a read or a listing of one of its build
+//! workflows — resolves the pair against the store instead and reports what it finds, which
+//! `automated_reasoning_policy_build_workflows.rs` pins; a delete of the policy takes the
 //! version on purpose, since that is how one version is removed
 //! (`automated_reasoning_policy_deletion.rs`). WHICH calls take the suffix is RECORDED
 //! (`simparity-wire-aws-v1`) rather than modelled: the model documents the two reads that take
@@ -114,6 +114,8 @@ async fn given_version(emu: &Emulator, policy_arn: &str, definition_hash: &str) 
 enum Acts {
     /// `StartAutomatedReasoningPolicyBuildWorkflow` — a build runs on the policy's draft.
     StartBuildWorkflow,
+    /// `CancelAutomatedReasoningPolicyBuildWorkflow` — the stop of work on that draft.
+    CancelBuildWorkflow,
     /// `UpdateAutomatedReasoningPolicy` — `policyArn` "must be the ARN of a draft policy".
     UpdateDraft,
     /// `CreateAutomatedReasoningPolicyVersion` — a version is cut from the draft.
@@ -134,6 +136,13 @@ enum Acts {
 /// `smithy_query(query="shape",shape="AutomatedReasoningPolicyTestCaseId")`), so the rows
 /// addressing one test reach the handler rather than the modelled constraint ahead of it.
 const TEST_CASE_ID: &str = "AAAAAAAAAAAA";
+
+/// A build workflow id of the form `AutomatedReasoningPolicyBuildWorkflowId` declares
+/// (`^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`,
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowId")`), so the row
+/// addressing one workflow reaches the handler rather than the modelled constraint ahead of
+/// it.
+const BUILD_WORKFLOW_ID: &str = "00000000-0000-4000-8000-000000000000";
 
 /// The instant a test's concurrency token carries, in the `date-time` form that member
 /// declares: the rows that send one are refused for the ARN they carry, not for the token.
@@ -164,6 +173,17 @@ impl Acts {
                             }]
                         }
                     })),
+                )
+                .await
+            }
+            Self::CancelBuildWorkflow => {
+                emu.call(
+                    "POST",
+                    &format!(
+                        "/automated-reasoning-policies/{encoded}/build-workflows/\
+                         {BUILD_WORKFLOW_ID}/cancel"
+                    ),
+                    None,
                 )
                 .await
             }
@@ -254,6 +274,7 @@ async fn a_version_qualified_policy_arn_is_refused_by_every_call_acting_on_the_p
     for (row, versioned) in rows {
         for acts in [
             Acts::StartBuildWorkflow,
+            Acts::CancelBuildWorkflow,
             Acts::UpdateDraft,
             Acts::CutVersion,
             Acts::CreateTest,

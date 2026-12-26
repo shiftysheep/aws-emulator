@@ -66,7 +66,11 @@ const SESSION_PREFIX: &str = "AWSCodeBuild-";
 const OTHER_ACCOUNT: &str = "123456789012";
 
 /// One emulator carrying IAM, CloudWatch Logs, Amazon S3 and CodeBuild over ONE shared engine.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)`: the suite that pins WHERE a build's output objects land
+/// (`super::build_artifact_namespace`) needs the same four services over one engine, so it
+/// shares this harness rather than growing a second copy of it.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);

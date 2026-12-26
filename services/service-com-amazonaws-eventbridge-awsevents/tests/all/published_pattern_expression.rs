@@ -16,18 +16,26 @@
 //!
 //! The expressions below are the model's own
 //! (`smithy_query(query="shape",
-//! shape="KmsKeyIdentifier,EventSourceName,RuleName,ConnectionName,TargetId")` and
+//! shape="KmsKeyIdentifier,EventSourceName,RuleName,ConnectionName,TargetId,ConnectionArn")`
+//! and
 //! `smithy_query(query="operation", operation="PutEvents")` for `EndpointId`), written out
 //! here rather than imported, so a wrong constant in the implementation cannot make a row
 //! pass; so is the drop of the pair, which the rows spell out themselves.
 //!
-//! The rows span the class rather than one case: they differ along the shape (six of them,
-//! both published forms), the operation (ten, over creates, updates, reads and a
-//! publication), the member
-//! (a key identifier, a name, an event-source name, an endpoint id, a member of a list
-//! element), the depth
+//! The rows span the class rather than one case: they differ along the shape (seven of them,
+//! both published forms), the operation (thirteen, over creates, updates, reads, a listing and
+//! a publication), the member
+//! (a key identifier, a name, an event-source name, an endpoint id, the ARN of a connection, a
+//! member of a list element), the depth
 //! the member sits at, and what makes the submitted value violate its expression (a
-//! character the expression admits nowhere, a space, a missing segment, a segment too many).
+//! character the expression admits nowhere, a space, a missing segment, a segment too many,
+//! a value that is no ARN at all).
+//!
+//! The ARN shape an `EventSourceArn` targets is the OTHER form over an ARN, and has its own
+//! suite (`tests/all/arn_member_pattern_clause.rs`): what the rows here add beside it is the
+//! connection-scoped ARN, spelled the same way around a different resource part and published
+//! without the pair — the contrast that keeps the form a property of the expression rather
+//! than of ARNs as a class.
 //!
 //! One position is NOT among them: a constraint an ELEMENT of a list broke is reported at the
 //! member the list sat at, over the element shape's whole set, so the expression this rule is
@@ -53,6 +61,14 @@ const EVENT_SOURCE_NAME_PATTERN: &str = r"^aws\.partner(/[\.\-_A-Za-z0-9]+){2,}$
 const CONNECTION_NAME_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
 const RULE_NAME_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
 const TARGET_ID_PATTERN: &str = r"^[\.\-_A-Za-z0-9]+$";
+
+/// `ConnectionArn`'s modelled pattern, as the model spells it
+/// (`smithy_query(query="shape", shape="ConnectionArn")`): the connection an api-destination
+/// is authorized by. Spelled the same way as the ARN above around a different resource part,
+/// and published WITHOUT the pair — which is what keeps the form a property of the expression
+/// rather than of ARNs as a class (`src/state/published_pattern.rs` holds which is which).
+const CONNECTION_ARN_PATTERN: &str =
+    r"^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:([0-9]{12})?:connection\/[\.\-_A-Za-z0-9]+\/[\-A-Za-z0-9]+$";
 
 /// `EndpointId`'s modelled pattern, as the model spells it
 /// (`smithy_query(query="operation", operation="PutEvents")`): the id of the global endpoint
@@ -319,6 +335,48 @@ async fn a_pattern_refusal_quotes_the_expression_the_shape_is_published_with() {
             "not a rule name!",
             "name",
             RULE_NAME_PATTERN,
+            Quoting::WithoutTheWholeValuePair,
+        ),
+        // The connection-scoped ARN of this model is spelled the same way as the ARN shape an
+        // `EventSourceArn` targets (which `tests/all/arn_member_pattern_clause.rs` covers) but
+        // around a different resource part, and is recorded quoted WITHOUT the pair — which is
+        // what makes the form a property of the EXPRESSION rather than of ARNs as a class.
+        (
+            "CreateApiDestination's ConnectionArn, missing the id segment",
+            "CreateApiDestination",
+            json!({
+                "Name": "a-destination",
+                "ConnectionArn": "arn:aws:events:us-west-2:123456789012:connection/a-connection",
+                "InvocationEndpoint": "https://example.com/hook",
+                "HttpMethod": "POST",
+            }),
+            "arn:aws:events:us-west-2:123456789012:connection/a-connection",
+            "connectionArn",
+            CONNECTION_ARN_PATTERN,
+            Quoting::WithoutTheWholeValuePair,
+        ),
+        (
+            "UpdateApiDestination's ConnectionArn, which is a bare resource segment",
+            "UpdateApiDestination",
+            json!({
+                "Name": "a-destination",
+                "ConnectionArn": "connection/a-connection/abc123",
+            }),
+            "connection/a-connection/abc123",
+            "connectionArn",
+            CONNECTION_ARN_PATTERN,
+            Quoting::WithoutTheWholeValuePair,
+        ),
+        (
+            "ListApiDestinations' ConnectionArn, carrying a space in the connection's name",
+            "ListApiDestinations",
+            json!({
+                "ConnectionArn":
+                    "arn:aws:events:us-west-2:123456789012:connection/a connection/abc123",
+            }),
+            "arn:aws:events:us-west-2:123456789012:connection/a connection/abc123",
+            "connectionArn",
+            CONNECTION_ARN_PATTERN,
             Quoting::WithoutTheWholeValuePair,
         ),
         (

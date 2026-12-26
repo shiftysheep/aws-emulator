@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCurationPolicyVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCurationPolicyVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCurationPolicyVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -125,12 +116,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `CreateCurationPolicyVersionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#CreateCurationPolicyVersion")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#CreateCurationPolicyVersion",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum CreateCurationPolicyVersionErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -177,25 +172,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "CreateCurationPolicyVersion";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_CURATION_POLICY_VERSION_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_CURATION_POLICY_VERSION_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 201u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCurationPolicyVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCurationPolicyVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCurationPolicyVersion"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let now = ::std::time::SystemTime::now();
+        let fingerprint = request_fingerprint(&input);
+        let mut store = state.lock();
+
+        // `clientToken`'s doc: "A retry with the same token and the same parameters
+        // returns the current policy instead of creating another version. A token used
+        // with different parameters is a ValidationException, checked first, and a retry
+        // with the same parameters after the policy was deleted is a ConflictException."
+        let remembered = store.replayed(Self::NAME, input.client_token.as_deref(), |s, id| {
+            s.curation_policies.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if remembered.fingerprint != fingerprint {
+                return Err(CreateCurationPolicyVersionErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "clientToken",
+                        format!(
+                            "The clientToken {} was already used for a different \
+                             CreateCurationPolicyVersion request.",
+                            input.client_token.unwrap_or_default()
+                        ),
+                    ),
+                )
+                .into());
+            }
+            if let Some(stored) = store.curation_policies.get(&remembered.resource_id) {
+                if stored.status == crate::state::CURATION_POLICY_STATUS_DELETED {
+                    return Err(CreateCurationPolicyVersionErrorModeled::ConflictException(
+                        crate::state::curation_policy_deleted_conflict(&stored.id),
+                    )
+                    .into());
+                }
+                // The retry answers with the policy the first publication left behind,
+                // whose `revisionId` has since advanced past the one this request
+                // presents — which is what the token is for.
+                return Ok(crate::curation_policy_output!(
+                    CreateCurationPolicyVersionOutput,
+                    &stored.working_copy()
+                ));
+            }
+        }
+
+        let curation_policy_id =
+            crate::state::curation_policy_id_of(&input.curation_policy_id).to_string();
+        let Some(record) = store.curation_policies.get_mut(&curation_policy_id) else {
+            return Err(
+                CreateCurationPolicyVersionErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(
+                        crate::state::RESOURCE_TYPE_CURATION_POLICY,
+                        &input.curation_policy_id,
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        // DELETED is "The policy is deleted. Nothing enforces it, and only
+        // GetCurationPolicy still returns it", so there is no working copy left to
+        // publish and the tombstone's own state refuses the request.
+        if record.status == crate::state::CURATION_POLICY_STATUS_DELETED {
+            return Err(CreateCurationPolicyVersionErrorModeled::ConflictException(
+                crate::state::curation_policy_deleted_conflict(&record.id),
+            )
+            .into());
+        }
+
+        // `revisionId`: "The revisionId of the working copy to publish, as last read. A
+        // working copy whose revision has since advanced is a ConflictException." The
+        // token is compared exactly, as `CurationPolicyRevision` says AWS Context
+        // compares it.
+        if record.revision_id != input.revision_id {
+            return Err(CreateCurationPolicyVersionErrorModeled::ConflictException(
+                crate::state::curation_policy_revision_conflict(&record.id, &input.revision_id),
+            )
+            .into());
+        }
+
+        // A version past the last number `CurationPolicyVersionString` can spell could
+        // never be reported back, so a publication that would mint one exceeds the quota
+        // on this policy's versions rather than being served.
+        if record.next_version() > crate::state::MAX_CURATION_POLICY_VERSION {
+            return Err(
+                CreateCurationPolicyVersionErrorModeled::ServiceQuotaExceededException(
+                    crate::state::curation_policy_version_quota_exceeded(&record.id),
+                )
+                .into(),
+            );
+        }
+
+        record.publish(now);
+        // "Returns the updated policy": the working copy as the publication left it —
+        // ACTIVE, carrying the version just frozen as `lastPublishedVersion` and the
+        // revision token the next write of the working copy has to present.
+        let output = crate::curation_policy_output!(
+            CreateCurationPolicyVersionOutput,
+            &record.working_copy()
+        );
+        store.remember(
+            Self::NAME,
+            input.client_token.as_deref(),
+            &curation_policy_id,
+            fingerprint,
+        );
+
+        Ok(output)
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The curation policy store is unavailable.";
+
+/// The fingerprint a `clientToken` retry is compared against: everything the request
+/// names, so "the same token and the same parameters" can be told from the same token
+/// carrying different ones — another policy, or another revision of this one.
+fn request_fingerprint(input: &CreateCurationPolicyVersionInput) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "curationPolicyId",
+        &crate::state::curation_policy_id_of(&input.curation_policy_id),
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "revisionId",
+        &input.revision_id,
+    ));
+    fingerprint
 }

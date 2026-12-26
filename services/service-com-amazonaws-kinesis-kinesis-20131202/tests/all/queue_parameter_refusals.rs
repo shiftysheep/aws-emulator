@@ -20,11 +20,10 @@
 //!   outside the member's own `@length`;
 //! * a receive parameter outside its `@range` names the value as submitted, the member as the API
 //!   spells it and the interval the member admits;
-//! * a `QueueARN` outside the member's own `@length` names the parameter and that length; and one
-//!   the member's own `@pattern` excludes is refused by the layer that reads the queue ARN grammar
-//!   — the dead-letter record operations name the part of it the value breaks, while the live-queue
-//!   ones, and every value no ARN of this service can be read out of, keep the shared constraint
-//!   envelope.
+//! * a `QueueARN` outside the member's own `@length` names the parameter and that length, and one
+//!   the member's own `@pattern` excludes names the part of the queue ARN GRAMMAR the value breaks —
+//!   the same sentence the handler behind this layer states for an identifier that expression admits
+//!   and no queue can be resolved by, so one defect reads alike whichever layer sees it.
 //!
 //! The operations of the queue CONTROL plane (`CreateQueue`, `DeleteQueue`, `DescribeQueue`,
 //! `UpdateQueue`, `ListQueues`) declare `ValidationException` themselves and keep the shared
@@ -89,20 +88,20 @@ fn range_message(parameter: &str, value: i64, min: i64, max: i64) -> String {
     )
 }
 
-/// AWS's sentence for a `QueueARN` refused on its form at the request BOUNDARY, where the member's
-/// own `@length` excludes the value: the parameter and the reason, with no value.
+/// AWS's sentence for a `QueueARN` refused on its form, in the form a clause faulting a segment of
+/// the ARN's STRUCTURE takes: the parameter and the reason, with no value.
 fn arn_form_message(reason: &str) -> String {
     format!("Value for parameter QueueARN is invalid. Reason: {reason}")
 }
 
-/// The shared constraint envelope's sentence for a `QueueARN` outside the member's own
-/// `@pattern`: the member and the expression it had to match, with the ARN withheld the way this
-/// service withholds every identifier it keeps out of its error text.
-fn envelope_pattern_message(expression: &str) -> String {
-    format!(
-        "1 validation error detected: Value at 'queueARN' failed to satisfy constraint: Member \
-         must satisfy regular expression pattern: {expression}"
-    )
+/// The clause of the queue ARN grammar whose sentence reproduces the submitted value: the one that
+/// faults the queue NAME the ARN carries, the part of the value the caller supplied as a name.
+const QUEUE_NAME_CLAUSE: &str = "queue name contains invalid characters.";
+
+/// AWS's sentence for a `QueueARN` refused on the queue NAME it carries: the submitted ARN between
+/// "Value" and "for parameter", reproduced as the request carried it.
+fn arn_value_message(arn: &str, reason: &str) -> String {
+    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
 }
 
 /// A queue ARN in the form the model's own expression admits
@@ -330,35 +329,36 @@ async fn a_queue_arn_outside_the_members_own_length_is_refused_for_that_bound() 
     }
 }
 
-/// A `QueueARN` the member's own `@pattern` excludes is refused by the layer that reads the queue
-/// ARN grammar: the DEAD-LETTER record operations name the part of it the value breaks, as far as
-/// the value can be read as an ARN of this service naming a resource, while the live-queue record
-/// operations — and every value no such ARN can be read out of — keep the shared constraint
-/// envelope naming the member and the expression it had to match.
+/// A `QueueARN` the member's own `@pattern` excludes is refused with the part of the queue ARN
+/// GRAMMAR the value breaks, as the modelled parameter error naming it — over every operation of the
+/// surface alike, since all of them read that grammar and none of them declares the validation error
+/// the shared constraint envelope names.
 ///
-/// The rows differ along which part of the ARN the value breaks — no ARN at all, another service's,
-/// a resource segment naming no resource, an account segment that is not 12 digits, a resource of
-/// another kind, a resource naming no queue, and a name carrying a separator — and every row is
+/// The rows differ along which part of the ARN the value breaks — too few components to read as an
+/// ARN at all, another service, a resource segment naming no resource, an account segment that is
+/// not 12 digits, a resource of another kind of this service, a resource type that merely begins
+/// like a queue's, a resource naming no queue, and a name carrying a separator — and every row is
 /// driven against every operation of the surface.
 #[tokio::test]
-async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_the_grammar() {
+async fn a_queue_arn_outside_its_expression_is_refused_with_the_part_of_the_grammar_it_breaks() {
     let emulator = Emulator::new();
 
-    // Each row: the case, the ARN, and the part of the grammar a dead-letter operation names —
-    // `None` where every operation of the surface keeps the constraint envelope.
-    let cases: Vec<(&str, String, Option<&str>)> = vec![
+    // Each row: the case, the ARN, and the part of the grammar the sentence names for it.
+    let cases: Vec<(&str, String, &str)> = vec![
         (
-            "a value that is no ARN at all",
+            "a value carrying too few components to read as an ARN",
             "not-an-arn".to_string(),
-            None,
+            "expected at least 6 colon-separated components.",
         ),
         (
+            // The service is READ rather than judged, so an ARN of another service is still an ARN
+            // whose service segment the sentence can name.
             "another service's ARN",
             format!(
                 "arn:aws:firehose:{REGION}:{}:queue/q",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            None,
+            "service must be 'kinesis'.",
         ),
         (
             "a resource segment naming no resource",
@@ -366,17 +366,17 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
                 "arn:aws:kinesis:{REGION}:{}:a-queue",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            None,
+            "resource must start with 'queue/'.",
         ),
         (
             "an account id of thirteen digits",
             format!("arn:aws:kinesis:{REGION}:0000000000000:queue/q"),
-            Some("account ID must be 12 digits."),
+            "account ID must be 12 digits.",
         ),
         (
             "an account id of five digits",
             format!("arn:aws:kinesis:{REGION}:12345:queue/q"),
-            Some("account ID must be 12 digits."),
+            "account ID must be 12 digits.",
         ),
         (
             "a resource that is not a queue",
@@ -384,7 +384,25 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
                 "arn:aws:kinesis:{REGION}:{}:stream/s",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            Some("resource must start with 'queue/'."),
+            "resource must start with 'queue/'.",
+        ),
+        (
+            "a resource of another kind this service holds",
+            format!(
+                "arn:aws:kinesis:{REGION}:{}:channel/c",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+            "resource must start with 'queue/'.",
+        ),
+        (
+            // The resource TYPE is read as the whole segment it is, so one that merely begins like
+            // a queue's addresses no queue either.
+            "a resource type that begins like a queue's",
+            format!(
+                "arn:aws:kinesis:{REGION}:{}:queues/q",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+            "resource must start with 'queue/'.",
         ),
         (
             "a resource naming no queue",
@@ -392,7 +410,7 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
                 "arn:aws:kinesis:{REGION}:{}:queue/",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            Some("missing queue name."),
+            "missing queue name.",
         ),
         (
             "a queue name carrying a separator",
@@ -400,14 +418,14 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
                 "arn:aws:kinesis:{REGION}:{}:queue/a queue",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            Some("queue name contains invalid characters."),
+            QUEUE_NAME_CLAUSE,
         ),
     ];
-    for (case, arn, in_dead_letter) in cases {
+    for (case, arn, part) in cases {
         for operation in RECEIVE_OPERATIONS {
             let case = format!("{operation}/{case}");
             let (status, response) = emulator.call(operation, &json!({ "QueueARN": arn })).await;
-            assert_refused_by_the_reading_layer(operation, &case, status, &response, in_dead_letter);
+            assert_refused_with_the_grammar(&case, status, &response, part, &arn);
         }
         for (operation, entry) in batch_operations() {
             let case = format!("{operation}/{case}");
@@ -417,27 +435,26 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
                     &json!({ "QueueARN": arn, "Entries": [entry.clone()] }),
                 )
                 .await;
-            assert_refused_by_the_reading_layer(operation, &case, status, &response, in_dead_letter);
+            assert_refused_with_the_grammar(&case, status, &response, part, &arn);
         }
     }
 }
 
-/// That one refusal, asserted as the layer serving `operation` words it: the parameter error naming
-/// the part of the grammar a dead-letter operation reads, and the constraint envelope elsewhere.
-fn assert_refused_by_the_reading_layer(
-    operation: &str,
+/// That one refusal, asserted as this surface words it: the modelled parameter error, the part of
+/// the grammar the value broke, and the submitted identifier reproduced for the clause that faults
+/// the queue NAME and withheld for every clause that faults the ARN's structure.
+fn assert_refused_with_the_grammar(
     case: &str,
     status: u16,
     response: &Value,
-    in_dead_letter: Option<&str>,
+    part: &str,
+    arn: &str,
 ) {
-    // The expression the envelope names, as the front door publishes it: the member's `@pattern`
-    // without the anchors of a whole-value match.
-    let expression = r"arn:aws.*:kinesis:.*:\d{12}:queue/\S+";
-    let reason = in_dead_letter.filter(|_| operation.contains("DeadLetter"));
-    let (expected_code, expected) = match reason {
-        Some(reason) => (INVALID_ARGUMENT_EXCEPTION, arn_form_message(reason)),
-        None => (VALIDATION_EXCEPTION, envelope_pattern_message(expression)),
+    let quotes_value = part == QUEUE_NAME_CLAUSE;
+    let expected = if quotes_value {
+        arn_value_message(arn, part)
+    } else {
+        arn_form_message(part)
     };
     assert_eq!(
         status, 400,
@@ -445,13 +462,19 @@ fn assert_refused_by_the_reading_layer(
     );
     let code = error_code(response);
     assert_eq!(
-        code, expected_code,
-        "case {case}: expected {expected_code}, got {code:?} in {response}"
+        code, INVALID_ARGUMENT_EXCEPTION,
+        "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
     );
     let message = error_message(response);
     assert_eq!(
         message, expected,
         "case {case}: expected {expected:?}, got {message:?}"
+    );
+    assert_eq!(
+        message.contains(arn),
+        quotes_value,
+        "case {case}: expected the submitted value {}, got {message:?}",
+        if quotes_value { "reproduced" } else { "withheld" }
     );
 }
 
@@ -562,24 +585,20 @@ async fn an_entry_receipt_handle_at_the_maximum_earns_no_parameter_refusal() {
     }
 }
 
-/// RULE, the two stages and who owns what: a value outside a member's own MODELLED `@pattern` is a
-/// defect the request-level constraint pass owns and is answered in the family that pass answers in,
-/// while a bound the surface's own PARAMETER layer owns — a receive's `@range`, a batch entry's
-/// `ReceiptHandle` `@length` — is answered as the modelled parameter error naming the parameter as
-/// the API spells it. A request breaking one of EACH is therefore answered by the parameter layer,
-/// whose bound the constraint pass never states, and no refusal of either stage echoes a value the
-/// request carried.
+/// RULE, a request breaking two bounds of this surface's own PARAMETER layer at once: every one of
+/// them — the queue ARN grammar, a receive's `@range`, a batch entry's `ReceiptHandle` `@length` —
+/// is answered as the modelled parameter error naming the parameter as the API spells it, and no
+/// refusal of it echoes a value the request carried.
 ///
-/// Which of the layer's sentences a request breaking one of each earns follows the layer that owns
-/// each defect: the walk reports the violations in the order the input shape declares its members,
-/// which puts `QueueARN` ahead of the batch and the ranged parameters, so on the DEAD-LETTER family —
-/// whose own layer owns the queue ARN grammar — the ARN's own sentence is the answer, while on the
-/// live-queue family that violation belongs to the constraint pass and the first bound this layer
-/// owns decides.
+/// Which of the layer's sentences such a request earns follows the order the walk reports the
+/// violations in, which is the order the input shape declares its members: `QueueARN` ahead of the
+/// batch and the ranged parameters, so a request whose ARN is outside the member's own expression is
+/// answered for the part of the ARN grammar it broke, and the first bound this layer owns decides
+/// for every request whose ARN that expression admits.
 ///
-/// The rows differ along which stage each defect belongs to (one of the parameter layer's bounds
-/// alone, and one of each at once), which bound of that layer is broken (a ranged receive parameter,
-/// an entry's handle), and which operation of the surface carries it.
+/// The rows differ along how many of the layer's bounds the request breaks (one, and one of each at
+/// once), which bound is broken (a ranged receive parameter, an entry's handle), and which operation
+/// of the surface carries it.
 #[tokio::test]
 async fn the_parameter_layer_answers_a_request_that_also_breaks_a_modelled_constraint() {
     let emulator = Emulator::new();
@@ -623,12 +642,7 @@ async fn the_parameter_layer_answers_a_request_that_also_breaks_a_modelled_const
             let (status, response) = emulator
                 .call(operation, &json!({ "QueueARN": arn, "Entries": entries }))
                 .await;
-            let expected = expected_sentence(
-                operation,
-                off_pattern_arn,
-                &layer_sentence,
-                &arn_grammar,
-            );
+            let expected = expected_sentence(off_pattern_arn, &layer_sentence, &arn_grammar);
             assert_parameter_layer_answered(&case, status, &response, &expected, &over_long, arn);
         }
     }
@@ -656,28 +670,18 @@ async fn the_parameter_layer_answers_a_request_that_also_breaks_a_modelled_const
             let (status, response) = emulator
                 .call(operation, &json!({ "QueueARN": arn, "Limit": 0 }))
                 .await;
-            let expected = expected_sentence(
-                operation,
-                off_pattern_arn,
-                &layer_sentence,
-                &arn_grammar,
-            );
+            let expected = expected_sentence(off_pattern_arn, &layer_sentence, &arn_grammar);
             assert_parameter_layer_answered(&case, status, &response, &expected, &over_long, arn);
         }
     }
 }
 
-/// The ONE sentence the rule above admits for a request to `operation`: the ARN's own sentence where
-/// the request also carried an ARN outside the member's expression and the operation's own layer owns
-/// the queue ARN grammar — the dead-letter family, whose `QueueARN` violation the walk reports ahead
-/// of the bound the row breaks — and the sentence of that bound everywhere else.
-fn expected_sentence(
-    operation: &str,
-    off_pattern_arn: bool,
-    layer_sentence: &str,
-    arn_grammar: &str,
-) -> String {
-    if off_pattern_arn && operation.contains("DeadLetter") {
+/// The ONE sentence the rule above admits: the ARN's own sentence where the request also carried an
+/// ARN whose resource segment addresses no queue, a part of the grammar every operation of the
+/// surface owns and whose `QueueARN` violation the walk reports ahead of the bound the row breaks —
+/// and the sentence of that bound everywhere else.
+fn expected_sentence(off_pattern_arn: bool, layer_sentence: &str, arn_grammar: &str) -> String {
+    if off_pattern_arn {
         arn_grammar.to_string()
     } else {
         layer_sentence.to_string()

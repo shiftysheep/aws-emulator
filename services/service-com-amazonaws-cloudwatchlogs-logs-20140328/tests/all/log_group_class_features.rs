@@ -10,9 +10,11 @@
 //! while the other classes support a subset of them
 //! (`CreateLogGroup$logGroupClass`), so a call asking for a feature the group's class does
 //! not support is REFUSED as invalid on that resource and stores nothing — while the same
-//! call on a Standard class group is served and the resource it created reads back. The READ
-//! of such a feature is not the call the class refuses: a group of a class that carries none
-//! of the feature's resources is reported with an empty page.
+//! call on a Standard class group is served and the resource it created reads back. Which of
+//! a feature's calls the class refuses is the feature's own: metric extraction is refused on
+//! its READ as well (a group of such a class carries no metric filter the read could report),
+//! while the subscription filter's read is served and answers the empty page a group carrying
+//! none is described by.
 //!
 //! The table spans what the rule generalises over: which class the group was created in
 //! (each value of the model's `LogGroupClass`, including the default a create that names
@@ -76,6 +78,9 @@ struct Feature {
     /// The reader that reports it, and the member of its response the configured resource is
     /// listed under.
     read: (&'static str, &'static str),
+    /// Whether the class refuses that reader too, rather than answering it with the empty page
+    /// a group carrying none of the feature's resources is described by.
+    read_refused: bool,
     /// The code and sentence the configuring call is refused with on a group of the class
     /// reserved for vended delivery, where that class answers its own refusal rather than the
     /// one every other unsupported class answers.
@@ -100,6 +105,9 @@ fn features() -> Vec<Feature> {
                 })
             },
             read: ("DescribeMetricFilters", "metricFilters"),
+            // Metric extraction is unavailable on such a group as a whole, so the read of its
+            // metric filters carries the class's own sentence rather than an empty page.
+            read_refused: true,
             vended_delivery_refusal: None,
         },
         Feature {
@@ -118,6 +126,7 @@ fn features() -> Vec<Feature> {
                 })
             },
             read: ("DescribeSubscriptionFilters", "subscriptionFilters"),
+            read_refused: false,
             // A subscription on a group of the vended-delivery class is refused for the
             // DESTINATION it names: that class forwards nothing, so no vendor is one it could
             // write to.
@@ -139,17 +148,30 @@ async fn configured_count(logs: &Logs, group: &str, feature: &Feature) -> usize 
         .map_or(0, Vec::len)
 }
 
-/// Assert the feature's reader answers `group` with an EMPTY page: a class that does not
-/// support the feature carries none of its resources, and the read reports what the group holds
-/// rather than refusing for the class — what the class refuses is the call that CONFIGURES one.
-async fn reader_reports_nothing(logs: &Logs, group: &str, feature: &Feature, case: &str) {
+/// Assert the feature's reader answers `group` the way its class does: the class's own refusal
+/// where the whole feature — its read included — is unavailable on the class, and otherwise an
+/// EMPTY page, a group carrying none of the feature's resources being described by what it holds
+/// rather than by a refusal.
+async fn reader_answers_for_the_class(logs: &Logs, group: &str, feature: &Feature, case: &str) {
+    let (operation, _member) = feature.read;
+    if feature.read_refused {
+        let (code, message) = logs.refusal(operation, &json!({"logGroupName": group})).await;
+        assert_eq!(
+            code, CLASS_REFUSAL_CODE,
+            "case {case:?} ({operation}): expected the read to be refused, got {code} ({message})"
+        );
+        assert_eq!(
+            message, CLASS_REFUSAL_MESSAGE,
+            "case {case:?} ({operation}): expected {CLASS_REFUSAL_MESSAGE:?}, got {message:?}"
+        );
+        return;
+    }
     let held = configured_count(logs, group, feature).await;
     assert_eq!(
         held,
         0,
-        "case {case:?} ({}): the read reports no resource of a class that carries none, got \
-         {held} of them",
-        feature.read.0
+        "case {case:?} ({operation}): the read reports no resource of a class that carries none, \
+         got {held} of them"
     );
 }
 
@@ -287,8 +309,8 @@ async fn reading_events_is_served_only_for_a_class_that_supports_it() {
 }
 
 /// RULE: a feature outside the subset a class supports is configured only on a group of a
-/// class that supports it: the call is refused on any other class, its reader is refused the
-/// same way, and nothing of it is stored.
+/// class that supports it: the call is refused on any other class, its reader answers for that
+/// class, and nothing of the feature is stored.
 #[tokio::test]
 async fn a_feature_is_configured_only_on_a_class_that_supports_it() {
     // The default (a create naming no class) beside every value of the enum.
@@ -344,10 +366,10 @@ async fn a_feature_is_configured_only_on_a_class_that_supports_it() {
                 message, expected_message,
                 "case {case:?}: expected {expected_message:?}, got {message:?}"
             );
-            // The whole feature is unavailable on the class, so its reader reports none of its
-            // resources — an empty page rather than a refusal, since a read states what the
-            // group holds.
-            reader_reports_nothing(&logs, &group, &feature, &case).await;
+            // The whole feature is unavailable on the class, so its reader answers for the
+            // class: the same refusal where the read is one of the calls the class refuses, and
+            // otherwise the empty page a group holding none of the feature's resources gets.
+            reader_answers_for_the_class(&logs, &group, &feature, &case).await;
             // And nothing of it was stored: the group's own projection reports no filter.
             let reported = logs
                 .describe_group(&group)

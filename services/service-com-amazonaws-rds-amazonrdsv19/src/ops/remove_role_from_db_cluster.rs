@@ -243,6 +243,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             role.role_arn.as_deref() != Some(input.role_arn.as_str())
                 || role.feature_name.as_deref() != input.feature_name.as_deref()
         });
+        // Withdrawn from where a GRAPH cluster's own data plane reads the associations too,
+        // under the lock order the directory's doc fixes: a role this call removed is no
+        // longer one the cluster's engine can act through. A no-op for every cluster the
+        // directory holds no record of.
+        let graph_cluster = cluster.identifier.clone();
+        crate::state::record_graph_cluster_roles(&*self.engine, &graph_cluster, cluster);
         Ok(RemoveRoleFromDBClusterOutput)
     }
 }

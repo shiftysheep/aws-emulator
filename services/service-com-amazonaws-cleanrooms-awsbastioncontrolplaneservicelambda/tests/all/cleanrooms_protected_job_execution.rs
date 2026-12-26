@@ -559,9 +559,17 @@ async fn an_analysis_that_could_not_run_fails_in_the_category_that_names_it() {
              {job}"
         );
         assert!(
-            job.get("result").is_none() && job.get("statistics").is_none(),
-            "case {case:?}: a job that produced nothing reports no result and no statistics, got \
-             {job}"
+            job.get("result").is_none(),
+            "case {case:?}: a job that produced nothing reports no result, got {job}"
+        );
+        // Its processing still ENDED, so the duration it occupied is reported: the statistics
+        // are about the job's execution, not about what it produced.
+        assert!(
+            job["statistics"]["totalDurationInMillis"]
+                .as_i64()
+                .is_some_and(|millis| millis > 0),
+            "case {case:?}: a job whose run ended in a failure still reports how long it took, \
+             got {job}"
         );
         // And nothing was written where its results would have gone.
         let keys = listed_keys(

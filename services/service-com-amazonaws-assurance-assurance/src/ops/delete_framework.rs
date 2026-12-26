@@ -2,10 +2,12 @@
 
 //! @op DeleteFramework
 //! IMPLEMENTED: removes the custom framework VERSION the request names from the environment
-//! that holds it, with the control groups within it, so a later `GetFramework` of that pair
-//! reports the modelled `ResourceNotFoundException`. A pair the environment does not hold is
-//! that same not-found; a version still in `PENDING` status that holds control groups is the
-//! modelled `ConflictException`.
+//! that holds it, with the control groups and controls within it, so a later `GetFramework` of
+//! that pair reports the modelled `ResourceNotFoundException`. A version a project still
+//! enables, and a version still in `PENDING` status that holds control groups or controls, are
+//! each the modelled `ConflictException`; a pair the environment no longer holds is this
+//! operation's empty success, and an environment the store does not hold is the modelled
+//! not-found.
 //!
 //! ## Shape of an operation
 //!
@@ -180,17 +182,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // The pair (name, version) is a framework's identity, so a pair the environment does
-        // not hold is the modelled not-found rather than a confirmed deletion — which is also
-        // what a name under the prefix AWS keeps for its MANAGED frameworks resolves to, since
-        // this emulator publishes none and "you can delete only custom frameworks".
-        let stored = environment
-            .framework(&input.framework, &input.framework_version)
-            .ok_or_else(|| {
-                DeleteFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::framework_not_found_message(&input.framework),
-                })
-            })?;
+        // The pair (name, version) is a framework's identity. A pair the environment no longer
+        // holds is answered with the empty success rather than as a not-found: this operation is
+        // `@idempotent` and its output reports nothing about what it removed, so the state a
+        // repeat leaves behind — no framework under that pair — is exactly the state the delete
+        // that removed it left, and a name under the prefix AWS keeps for its MANAGED frameworks
+        // is answered the same way, since this emulator publishes none and "you can delete only
+        // custom frameworks". The ENVIRONMENT the request names is a different question,
+        // answered above: there is nothing to delete from when it does not exist.
+        let stored = match environment.framework(&input.framework, &input.framework_version) {
+            Some(stored) => stored,
+            None => return Ok(DeleteFrameworkOutput {}),
+        };
+
+        // "Before you delete a framework, you must disable it in every project where it is
+        // enabled. Otherwise, you receive a ConflictException." Judged across every project of
+        // the environment and BEFORE anything is removed, so a framework a project still
+        // assesses against survives the refused delete together with that enablement.
+        if environment.framework_is_enabled(&input.framework, &input.framework_version) {
+            return Err(DeleteFrameworkErrorModeled::ConflictException(ConflictException {
+                message: crate::state::framework_enabled_message(
+                    &input.framework,
+                    &input.framework_version,
+                ),
+            })
+            .into());
+        }
 
         // "A framework in PENDING status must be empty (no control groups or controls) before
         // you delete it. Otherwise, you receive a ConflictException." A published (ACTIVE)
@@ -200,10 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             && !stored.holds_no_controls()
         {
             return Err(DeleteFrameworkErrorModeled::ConflictException(ConflictException {
-                message: crate::state::framework_not_empty_message(
-                    &input.framework,
-                    &input.framework_version,
-                ),
+                message: crate::state::framework_not_empty_message(),
             })
             .into());
         }

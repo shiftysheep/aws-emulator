@@ -832,7 +832,7 @@ fn store_less_router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     // Signature verification is the framework's job and is exercised elsewhere.
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(
+    router.register_service(EmulatedService::with_engine(Arc::new(
         EngineWithoutThisServicesStore,
     )));
     router

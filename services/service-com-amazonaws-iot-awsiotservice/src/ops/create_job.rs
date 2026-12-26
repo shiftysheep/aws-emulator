@@ -37,10 +37,13 @@
 //! * `schedulingConfig` — a scheduled job queues no execution until its window opens,
 //!   and nothing here schedules, so the member is REFUSED with the modelled
 //!   `InvalidRequestException` rather than reporting a scheduled job as dispatched.
-//! * `jobExecutionsRolloutConfig` — it shapes the RATE of a rollout, not whether an
-//!   execution exists: every target is given its execution at once, which is the end
-//!   state of a completed rollout. It is accepted and not retained (the stored job
-//!   promises no reader data it does not hold), and staging a rollout is its own change.
+//! * `jobExecutionsRolloutConfig` / `presignedUrlConfig` — these two shape the RATE of a
+//!   rollout and how its download URLs are issued, not whether an execution exists: every
+//!   target is given its execution at once, which is the end state of a completed rollout.
+//!   They are PERSISTED with the job as stated, because a caller stated them and every
+//!   reader of the job reports them back unchanged
+//!   (`crate::state::job_rollout_configuration`); staging a rollout at that rate is its
+//!   own change.
 //! * `abortConfig` / `jobExecutionsRetryConfig` — these two are PERSISTED with the job and
 //!   acted on when an execution of it reaches a terminal failure: the retry criteria hand
 //!   the device its work again while their retries last, and the abort criteria cancel the
@@ -377,6 +380,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // attribute placeholders from, so it happens under this service's store lock
         // below.
 
+        // `Tag$Key` is `@required` and keys a resource's tag set, so the last value given
+        // for a key is the one the job carries. How MANY tags one request may carry is
+        // bounded, the same ceiling every family of this service holds a create to
+        // ([`crate::state::MAX_RESOURCE_TAGS`]): `TagList` has no modelled maximum, so
+        // without it one request would choose how large a single record is. The tags are
+        // PERSISTED with the job, and the tag plane reads and writes that very set
+        // (`crate::state::TaggedResource::Job`).
+        let requested_tags = input.tags.clone().unwrap_or_default();
+        if requested_tags.len() > crate::state::MAX_RESOURCE_TAGS {
+            return Err(over_limit(format!(
+                "a job may carry at most {} tags; this request carries {}",
+                crate::state::MAX_RESOURCE_TAGS,
+                requested_tags.len()
+            )));
+        }
+        let tags: ::std::collections::BTreeMap<String, Option<String>> = requested_tags
+            .into_iter()
+            .map(|tag| (tag.key, tag.value))
+            .collect();
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
         // The identity and the lifecycle come from the shared record's constructor (a
@@ -412,6 +435,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             retry_criteria: crate::state::stored_retry_criteria(
                 input.job_executions_retry_config.as_ref(),
             ),
+            // The configuration the job is DEPLOYED under is the caller's own value: the
+            // create stated it, so the record keeps it as stated and every reader of the
+            // job reports it back (`crate::state::job_rollout_configuration`).
+            rollout_rate: crate::state::stored_rollout_rate(
+                input.job_executions_rollout_config.as_ref(),
+            ),
+            presigned_url: crate::state::stored_presigned_url(input.presigned_url_config.as_ref()),
+            // "Metadata which can be used to manage the job": the tag plane addresses a job
+            // by its ARN and reads this very set, so the tags the create named outlive it.
+            tags,
             ..crate::state::RegisteredJob::in_progress(
                 input.job_id.clone(),
                 crate::state::job_arn(&region, &input.job_id),

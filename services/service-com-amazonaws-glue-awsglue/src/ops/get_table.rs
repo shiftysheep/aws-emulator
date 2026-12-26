@@ -369,22 +369,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The answer is built under the store's guard and the guard released before KMS
         // is asked anything: the key material travels out with the answer.
-        let (table, encryption) = {
+        let (table, encryption, governed) = {
             let store = state.lock();
-            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
-                // This read words BOTH its misses the same way: the recorded refusal for a
-                // table this read cannot resolve names neither the table nor the database
-                // ([`crate::state::messages::TABLE_ENTITY_NOT_FOUND`]), and an absent
-                // DATABASE is the same miss of the same entity — so it is reported in that
-                // one fixed sentence rather than in the templated database miss the
-                // operations that address a database by name answer.
-                return Err(GetTableErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::TABLE_ENTITY_NOT_FOUND.to_string()),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A database addressed by a RESOURCE LINK holds no tables of its own, so this read
+            // lands in the database the link points at, followed exactly one hop
+            // ([`crate::state::resource_links`]).
+            //
+            // This read words BOTH its misses the same way: the recorded refusal for a
+            // table this read cannot resolve names neither the table nor the database
+            // ([`crate::state::messages::TABLE_ENTITY_NOT_FOUND`]), and an absent
+            // DATABASE — or a link whose target this catalog does not hold — is the same
+            // miss of the same entity, so it is reported in that one fixed sentence rather
+            // than in the templated database miss the operations that address a database by
+            // name answer.
+            let database = match store.database_through_link(
+                &region,
+                &catalog_id,
+                &input.database_name,
+            ) {
+                Ok(database) => database,
+                Err(_) => {
+                    return Err(GetTableErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(
+                                crate::state::messages::TABLE_ENTITY_NOT_FOUND.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
 
             // A table of a FEDERATED database is held by the source that database points
@@ -409,10 +423,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            (
-                entry.to_table(&database.database_id),
-                entry.encryption.clone(),
-            )
+            // A table created as a RESOURCE LINK holds no definition of its own: what this
+            // read answers for one is the TARGET's definition under the link's own identity,
+            // followed exactly one hop ([`crate::state::resource_links`]) — so a client reads
+            // the storage and the partition keys of the table the link leads to, and a link
+            // naming another link reports where THAT one points. A link whose target this
+            // catalog does not hold has no definition to borrow, so the link's own record is
+            // what the read answers: the link exists, and it is the CONTENTS behind it that
+            // stay unreachable until the target is created.
+            let linked = crate::state::is_table_resource_link(entry)
+                .then(|| {
+                    store
+                        .table_through_links(
+                            &region,
+                            &catalog_id,
+                            &input.database_name,
+                            &input.name,
+                        )
+                        .ok()
+                })
+                .flatten();
+            match linked {
+                Some(target) => (
+                    crate::state::table_answered_through_link(
+                        entry,
+                        target,
+                        &database.database_id,
+                    ),
+                    target.encryption.clone(),
+                    // The grants are held on the table itself, so they are read against the
+                    // database and the name that HOLD it — the target a link points at, and
+                    // not the name the request addressed.
+                    (target.database_name.clone(), target.name.clone()),
+                ),
+                None => (
+                    entry.to_table(&database.database_id),
+                    entry.encryption.clone(),
+                    (database.name.clone(), entry.name.clone()),
+                ),
+            }
         };
 
         // A Data Catalog TABLE is governed by Lake Formation: its metadata is answered only
@@ -439,7 +488,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not about the rest, which is the same column list its queries may address.
         let table = match &permissions {
             None => table,
-            Some(held) => match held.table_metadata_scope(&input.database_name, &input.name) {
+            Some(held) => match held.table_metadata_scope(&governed.0, &governed.1) {
                 Some(scope) => crate::state::lake_formation::narrowed_table(table, &scope),
                 None => {
                     return Err(GetTableErrorModeled::AccessDeniedException(

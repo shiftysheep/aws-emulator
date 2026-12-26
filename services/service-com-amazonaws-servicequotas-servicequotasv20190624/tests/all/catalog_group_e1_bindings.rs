@@ -66,7 +66,7 @@ const SERVICE_CODES: &[&str] = &[
 /// The `AWS/Usage` DISPLAY names these services' usage is published under, which are the
 /// `Service` dimension of every metered row of their catalogs.
 const EMR_SERVERLESS_USAGE: &str = "EMR Serverless";
-const LOGS_USAGE: &str = "CloudWatch Logs";
+const LOGS_USAGE: &str = "Logs";
 
 /// The `(ServiceCode, ServiceName)` pairs AWS's integrated-service inventory publishes that
 /// this catalog is asserted to enumerate, every one of them a code whose
@@ -134,7 +134,8 @@ fn rows() -> Vec<PublishedRow> {
             "L-59171AE6",
             "Input Parallelism in input streams for SQL applications",
             64.0,
-        ),
+        )
+        .fixed(),
         published_row(
             "kinesisanalytics",
             "L-90BEDB9D",
@@ -161,7 +162,8 @@ fn rows() -> Vec<PublishedRow> {
             "L-A6872F54",
             "Rules per custom license asset ruleset",
             5.0,
-        ),
+        )
+        .fixed(),
         // logs — the two planes of this service's API throttles: a BURST allowance, which
         // publishes no window and no series, and a SUSTAINED rate over one second metered by
         // that operation's own call count.
@@ -170,13 +172,15 @@ fn rows() -> Vec<PublishedRow> {
             "L-FB8CE9B0",
             "PutBearerTokenAuthentication throttle limit in transactions per second in a burst",
             10.0,
-        ),
+        )
+        .fixed(),
         published_row(
             "logs",
             "L-9D43025B",
             "DescribeSubscriptionFilters throttle limit in transactions per second",
             5.0,
         )
+        .fixed()
         .period(1, "SECOND")
         .metered(call_count(LOGS_USAGE, "DescribeSubscriptionFilters")),
         // lookoutvision — a counted plane of the account beside a per-second request rate.

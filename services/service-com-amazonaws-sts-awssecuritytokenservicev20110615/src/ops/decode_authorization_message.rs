@@ -152,10 +152,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only. Which principals may call this
-        // operation is IAM's decision, which this emulator does not evaluate for any
-        // operation: the emulator verifies a request's signature and serves it.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This service has no store on the engine it was mounted on, so it cannot
             // serve anything. The router builds the one engine that does, so this is
@@ -165,6 +161,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let now = ::std::time::SystemTime::now();
+
+        // `sts:DecodeAuthorizationMessage` is an action an identity-based policy can name —
+        // "you must … have permissions for the `sts:DecodeAuthorizationMessage` action" (this
+        // operation's documentation) — so a statement that DENIES it refuses this call: an
+        // explicit deny "overrides any allow" (AWS, *Policy evaluation logic*). The grant
+        // itself is not required here, which is the standing the recorded behaviour of this
+        // service's reports shows (`crate::state::operation_authorization`).
+        let access_key_id = ::service_common::request_access_key_id(ctx.parts());
+        let iam = crate::state::iam_state(&*self.engine);
+        let long_term = match iam.as_ref() {
+            Some(iam) => crate::state::long_term_identity(Some(&iam.lock()), &access_key_id),
+            None => crate::state::long_term_identity(None, &access_key_id),
+        };
+        // The registry is taken for the RESOLUTION alone, so the caller's own documents can be
+        // read from the IAM store without this handler holding the two locks at once. A
+        // credential this registry resolves to nobody — an expired session — is left to the
+        // decode below exactly as before: this operation models no expired-token error, and
+        // what a document says about a credential that speaks for nobody decides nothing.
+        let caller = {
+            let mut registry = state.lock();
+            crate::state::resolve_request_caller(
+                &mut registry,
+                &access_key_id,
+                now,
+                ctx.credential_store(),
+                long_term,
+            )
+            .ok()
+        };
+        if let Some(caller) = caller {
+            let principal_tags = crate::state::caller_principal_tags(iam.as_ref(), &caller);
+            let condition_context =
+                crate::state::caller_condition_context(&caller, &principal_tags.pairs, now);
+            let published =
+                crate::state::published_caller_condition_keys(&caller, principal_tags.known);
+            if let Some(refused) = crate::state::unauthorized_call_message(
+                iam.as_ref(),
+                &caller,
+                &crate::state::sts_action(Self::NAME),
+                // The call decodes a message the caller already holds, which is no resource of
+                // this account: the decision is made about every resource and the refusal
+                // closes after the action.
+                None,
+                crate::state::RequiredStanding::NotDenied,
+                &condition_context,
+                &published,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(refused));
+            }
+        }
 
         let decoded = {
             let mut state = state.lock();

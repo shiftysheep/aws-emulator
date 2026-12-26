@@ -88,7 +88,10 @@ pub(crate) fn hold_renewals(engine: &Arc<engine::InMemoryEngine>) {
 
 /// Move the completion of every stored renewal into the past, so the next request
 /// materialises it — the same seam as [`hold_renewals`], in the other direction.
-fn complete_renewals_now(engine: &Arc<engine::InMemoryEngine>) {
+///
+/// Visible to the suites beside this one for the same reason: a renewal that has FALLEN DUE
+/// is reached by moving the instant the emulator stored, never by sleeping the span it chose.
+pub(crate) fn complete_renewals_now(engine: &Arc<engine::InMemoryEngine>) {
     move_renewals(engine, SystemTime::now() - Duration::from_millis(1));
 }
 

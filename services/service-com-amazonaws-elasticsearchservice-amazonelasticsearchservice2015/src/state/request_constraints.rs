@@ -209,8 +209,10 @@ pub fn retention_action_refusal(enclosing: &[&str], options: &RetentionOptions) 
     ))
 }
 
-/// The union member a retention refusal is stated at, as the model names it.
-const RETENTION_ACTION: &str = "RetentionAction";
+/// The union member a retention refusal is stated at, as the model names it. Also the
+/// member name a refusal about WHEN that action may be asked for reports
+/// ([`super::retention_action_with_cutover`]), so the name is spelled once for the surface.
+pub const RETENTION_ACTION: &str = "RetentionAction";
 
 /// The log types this surface admits, in the ORDER its refusal states them: the order the
 /// front door's own hash table over the admissible values is walked

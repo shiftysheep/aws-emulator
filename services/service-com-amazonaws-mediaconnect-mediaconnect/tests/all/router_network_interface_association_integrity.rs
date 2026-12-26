@@ -369,13 +369,15 @@ async fn the_delete_is_served_once_every_holder_is_gone() {
             let (status, code, deleted) = delete_input(&emulator, arn).await;
             assert_eq!(
                 (status, code.as_deref()),
-                (200, None),
-                "step {step:?}: the delete of {arn:?} expected 200, got {status} {code:?}: \
+                (202, None),
+                "step {step:?}: the delete of {arn:?} expected 202, got {status} {code:?}: \
                  {deleted}"
             );
             // A holder leaves the store one transition span after its delete is accepted,
-            // which is when it stops being an association.
-            tokio::time::sleep(past_transition_span()).await;
+            // which is when it stops being an association. The owed removal is made due by
+            // rewriting the instant it falls due at rather than by waiting it out (see
+            // `crate::router_input_restart::make_owed_transitions_due`).
+            crate::router_input_restart::make_owed_transitions_due(&emulator);
         }
 
         let reported = reported_interface(&emulator, &interface_arn).await;
@@ -404,11 +406,11 @@ async fn the_delete_is_served_once_every_holder_is_gone() {
     let (status, code, deleted) = delete_output(&emulator, &output).await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
-        "case {case:?}: the delete of the last holder expected 200, got {status} {code:?}: \
+        (202, None),
+        "case {case:?}: the delete of the last holder expected 202, got {status} {code:?}: \
          {deleted}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     let (status, code, served) = delete_interface(&emulator, &interface_arn).await;
     assert_eq!(
@@ -427,7 +429,7 @@ async fn the_delete_is_served_once_every_holder_is_gone() {
          {served}"
     );
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     assert_eq!(
         reported_interface(&emulator, &interface_arn).await,
         None,

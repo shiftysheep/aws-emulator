@@ -4,7 +4,8 @@
 //!
 //! The media type a response carries is the one the LAYER that answered announces: this
 //! service's front door answers under `application/x-amz-json-1.1` — except the SUCCESS of the
-//! dashboard LISTING, which carries the protocol-implied value — and the
+//! operations that report stored dashboards (the dashboard read and the dashboard listing),
+//! which carries the protocol-implied value — and the
 //! `application/x-amz-json-1.0` its `aws.protocols#awsJson1_0` model implies stays on what the
 //! layers in front of that door answer. The request-side values below are the shared crate's
 //! two constants.
@@ -135,7 +136,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: FRONT_DOOR_MEDIA_TYPE,
+                media_type: PROTOCOL_MEDIA_TYPE,
             },
             Case {
                 label: "the validator: no @required member in the body",

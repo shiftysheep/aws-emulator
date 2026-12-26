@@ -259,10 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
 
         Ok(DescribeProtectConfigurationsOutput {
-            // `ProtectConfigurationInformationList` is modelled `len 1..100`, so a result
-            // set with nothing in it is reported as an absent list rather than an empty
-            // one, which the list's own minimum forbids.
-            protect_configurations: (!page.is_empty()).then_some(page),
+            // A result set with nothing in it is reported as an EMPTY list, not as an absent
+            // member: the modelled `len 1..100` constrains what a request may send, not how
+            // this service answers a page holding nothing, which every listing of this
+            // service reports with the member present.
+            protect_configurations: Some(page),
             next_token,
         })
     }

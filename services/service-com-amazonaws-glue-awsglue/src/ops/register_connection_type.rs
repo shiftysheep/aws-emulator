@@ -241,6 +241,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The REST configuration is judged once the NAME is one this service will register,
+        // and before anything is written, so a registration that describes a connector this
+        // service cannot drive stores nothing.
+        //
+        // "Configuration for the endpoint used to validate connection credentials and test
+        // connectivity during connection creation"
+        // (`RestConfiguration$ValidationEndpointConfiguration`): what that endpoint answers is
+        // not DATA the connector reads, so the validation endpoint carries no response
+        // configuration at all — one stated on it describes a response nothing parses, and the
+        // registration is refused for it.
+        if input
+            .rest_configuration
+            .validation_endpoint_configuration
+            .as_ref()
+            .is_some_and(|endpoint| endpoint.response_configuration.is_some())
+        {
+            return Err(RegisterConnectionTypeErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::VALIDATION_ENDPOINT_TAKES_NO_RESPONSE_CONFIGURATION
+                            .to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // Each JSON path the configuration states is held to the grammar this service admits
+        // one under ([`crate::service::json_paths`]) — wider than the member's own modelled
+        // expression, which is why the members are judged here rather than at the boundary —
+        // and refused at the member path the request carried it at, the way the boundary's own
+        // walk spells a member of a nested structure.
+        for (member_path, path) in stated_json_paths(&input.rest_configuration) {
+            if let Some(message) = crate::service::json_paths::json_path_refusal(&member_path, &path)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
+        }
         // A connection type is addressed by its name alone, so a registration under a name
         // already registered is refused rather than replacing the stored configuration. It is
         // a conflict over a resource that already exists, not a malformed request, so it is
@@ -296,4 +334,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )),
         })
     }
+}
+
+/// Every JSON path a registration's REST configuration states, each with the MEMBER PATH the
+/// request carried it at — spelled the way the boundary's own walk spells a member of a nested
+/// structure (lowerCamel segments, a map entry under its key).
+///
+/// The whole configuration is walked rather than its global endpoint alone, because the
+/// grammar belongs to the kind of value: a path on an ENTITY's own configuration is held to
+/// exactly what one on the connector's global configuration is. Bounded by the configuration
+/// the request carried — two source configurations plus one per entity, each stating at most
+/// two paths — and the entity map's own modelled `@length`, so nothing here is sized by
+/// anything the boundary has not already bounded.
+fn stated_json_paths(configuration: &RestConfiguration) -> Vec<(String, String)> {
+    /// The paths one source configuration states, under `at`.
+    fn paths_of(at: &str, source: Option<&SourceConfiguration>) -> Vec<(String, String)> {
+        let Some(response) = source.and_then(|source| source.response_configuration.as_ref())
+        else {
+            return Vec::new();
+        };
+        let mut stated = vec![(
+            format!("{at}.responseConfiguration.resultPath"),
+            response.result_path.clone(),
+        )];
+        if let Some(error_path) = response.error_path.as_ref() {
+            stated.push((
+                format!("{at}.responseConfiguration.errorPath"),
+                error_path.clone(),
+            ));
+        }
+        stated
+    }
+
+    let mut stated = paths_of(
+        "restConfiguration.globalSourceConfiguration",
+        configuration.global_source_configuration.as_ref(),
+    );
+    stated.extend(paths_of(
+        "restConfiguration.validationEndpointConfiguration",
+        configuration.validation_endpoint_configuration.as_ref(),
+    ));
+    // The entities are keyed by name and walked in key order, so a configuration stating a bad
+    // path at more than one entity is refused about the same one however the request's own map
+    // happened to be hashed.
+    if let Some(entities) = configuration.entity_configurations.as_ref() {
+        let mut names: Vec<&String> = entities.keys().collect();
+        names.sort();
+        for name in names {
+            let Some(entity) = entities.get(name) else {
+                continue;
+            };
+            stated.extend(paths_of(
+                &format!("restConfiguration.entityConfigurations.{name}.sourceConfiguration"),
+                entity.source_configuration.as_ref(),
+            ));
+        }
+    }
+    stated
 }

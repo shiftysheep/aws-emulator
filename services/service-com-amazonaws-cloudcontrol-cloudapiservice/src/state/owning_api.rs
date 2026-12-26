@@ -37,6 +37,11 @@
 
 pub mod stacks;
 
+/// `AWS::CloudFormation::StackSet`, whose create makes a REAL stack set in that same service
+/// — the record its own `DescribeStackSet` then reports — and whose stack instances are
+/// stacks it deploys in the accounts and Regions the model's deployment targets name.
+pub mod stack_sets;
+
 /// `AWS::ApiGatewayV2::Api`, the other type an owning service's own API answers for.
 pub mod apis;
 
@@ -252,12 +257,49 @@ where
     (code, detail)
 }
 
+/// A CloudFormation client whose transport is the framework's IN-PROCESS callback into this
+/// same emulator — the one way this crate reaches that service, for every type it owns
+/// ([`stacks`], [`stack_sets`]).
+///
+/// The callback is the framework's documented seam for calling another emulated service: it
+/// dispatches to the service mounted beside this one INSIDE this process. No socket is
+/// opened, no host name is resolved, nothing outside this process is reachable through it,
+/// and nothing a request carries can steer it elsewhere — the endpoint URL exists because
+/// the SDK requires one, and the only part of it a caller contributes is the Region token
+/// its own credential scope named, which `crate::state::request_region` has already
+/// narrowed to the characters a Region name is made of. The credentials are the emulator's
+/// own; the caller's `Authorization` header is never forwarded.
+pub(super) fn in_process_cloudformation(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> ::aws_sdk_cloudformation::Client {
+    let config = ::aws_sdk_cloudformation::Config::builder()
+        .behavior_version(::aws_sdk_cloudformation::config::BehaviorVersion::latest())
+        .region(::aws_sdk_cloudformation::config::Region::new(
+            region.to_string(),
+        ))
+        .endpoint_url(format!("https://cloudformation.{region}.amazonaws.com"))
+        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(ctx.callback().http_client())
+        // The transport is in-process: nothing to retry, time out or watch for a stalled
+        // stream, and each would need a sleep implementation this client is not given.
+        .retry_config(::aws_sdk_cloudformation::config::retry::RetryConfig::disabled())
+        .timeout_config(::aws_sdk_cloudformation::config::timeout::TimeoutConfig::disabled())
+        .identity_cache(::aws_sdk_cloudformation::config::IdentityCache::no_cache())
+        .stalled_stream_protection(
+            ::aws_sdk_cloudformation::config::StalledStreamProtectionConfig::disabled(),
+        )
+        .build();
+    ::aws_sdk_cloudformation::Client::from_conf(config)
+}
+
 /// The property a resource of such a type carries its primary identifier in — the one the
 /// type's schema points `primaryIdentifier` at — or `None` for every other type, whose
 /// resources live in a store this emulator holds.
 pub fn identifier_property(type_name: &str) -> Option<&'static str> {
     match type_name {
         stacks::TYPE_NAME => Some(stacks::IDENTIFIER_PROPERTY),
+        stack_sets::TYPE_NAME => Some(stack_sets::IDENTIFIER_PROPERTY),
         apis::TYPE_NAME => Some(apis::IDENTIFIER_PROPERTY),
         functions::TYPE_NAME => Some(functions::IDENTIFIER_PROPERTY),
         deployments::TYPE_NAME => Some(deployments::IDENTIFIER_PROPERTY),
@@ -305,6 +347,7 @@ impl Resolution {
     ) -> Self {
         let read = match type_name {
             stacks::TYPE_NAME => stacks::read(ctx, region, identifier).await,
+            stack_sets::TYPE_NAME => stack_sets::read(ctx, region, identifier).await,
             apis::TYPE_NAME => apis::read(ctx, region, identifier).await,
             functions::TYPE_NAME => functions::read(ctx, region, identifier).await,
             // The rollout's own record, read in the store the calls that made it wrote; see
@@ -332,6 +375,7 @@ pub async fn page(
 ) -> Option<Vec<ResolvedResource>> {
     let listed = match type_name {
         stacks::TYPE_NAME => stacks::list(ctx, region, after, limit).await,
+        stack_sets::TYPE_NAME => stack_sets::list(ctx, region, after, limit).await,
         apis::TYPE_NAME => apis::list(ctx, region, after, limit).await,
         functions::TYPE_NAME => functions::list(ctx, region, after, limit).await,
         deployments::TYPE_NAME => deployments::list(native.appconfig(), after, limit),
@@ -667,6 +711,9 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 stacks::TYPE_NAME => {
                     stacks::progress(ctx, &work.region, &identifier, &work.operation).await
                 }
+                stack_sets::TYPE_NAME => {
+                    stack_sets::progress(ctx, &work.region, &identifier, &work.operation).await
+                }
                 functions::TYPE_NAME => {
                     functions::progress(ctx, &work.region, &identifier, &work.operation).await
                 }
@@ -723,7 +770,45 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                     .await
                     .map(|()| identifier.clone())
             }
-            (stacks::TYPE_NAME, crate::state::OPERATION_UPDATE) => stacks::update(
+            (stacks::TYPE_NAME, crate::state::OPERATION_UPDATE) => {
+                match stacks::update(
+                    ctx,
+                    &work.region,
+                    &identifier,
+                    &work.properties.clone().unwrap_or_default(),
+                )
+                .await
+                {
+                    // The owning service started a deployment, so the request goes on to
+                    // follow that stack's own lifecycle.
+                    Ok(stacks::Update::Started) => Ok(identifier.clone()),
+                    // There was nothing for it to deploy — the stack already is what the
+                    // model states — so no lifecycle was started and there is none to
+                    // follow: the request is complete, carrying the model that stack
+                    // reports.
+                    Ok(stacks::Update::Nothing(model)) => {
+                        state
+                            .lock()
+                            .owning_service_settled(&work.request_token, Some(model));
+                        continue;
+                    }
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            (stacks::TYPE_NAME, _) => {
+                stacks::create(
+                    ctx,
+                    &work.region,
+                    &work.properties.clone().unwrap_or_default(),
+                )
+                .await
+            }
+            (stack_sets::TYPE_NAME, crate::state::OPERATION_DELETE) => {
+                stack_sets::delete(ctx, &work.region, &identifier)
+                    .await
+                    .map(|()| identifier.clone())
+            }
+            (stack_sets::TYPE_NAME, crate::state::OPERATION_UPDATE) => stack_sets::update(
                 ctx,
                 &work.region,
                 &identifier,
@@ -731,8 +816,8 @@ pub async fn settle<Eng: Send + Sync + 'static>(
             )
             .await
             .map(|()| identifier.clone()),
-            (stacks::TYPE_NAME, _) => {
-                stacks::create(
+            (stack_sets::TYPE_NAME, _) => {
+                stack_sets::create(
                     ctx,
                     &work.region,
                     &work.properties.clone().unwrap_or_default(),
@@ -824,6 +909,7 @@ mod tests {
     fn only_a_type_an_owning_api_answers_for_is_backed() {
         for (type_name, expected) in [
             (stacks::TYPE_NAME, stacks::IDENTIFIER_PROPERTY),
+            (stack_sets::TYPE_NAME, stack_sets::IDENTIFIER_PROPERTY),
             (apis::TYPE_NAME, apis::IDENTIFIER_PROPERTY),
             (functions::TYPE_NAME, functions::IDENTIFIER_PROPERTY),
             (deployments::TYPE_NAME, deployments::IDENTIFIER_PROPERTY),

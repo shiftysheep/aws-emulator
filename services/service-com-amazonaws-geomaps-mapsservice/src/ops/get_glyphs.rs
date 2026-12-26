@@ -10,8 +10,8 @@
 //! [`crate::state::glyph_pbf`]). A range
 //! is served as a STORED object of the asset bucket, so it carries that
 //! bucket's object headers — see `crate::service::wire` — and is delivered
-//! under that bucket's stored media type, with the protobuf format carried by
-//! the body.
+//! under the media type of the document it is: the glyph protobuf
+//! ([`crate::state::GLYPH_MEDIA_TYPE`]).
 //!
 //! ## Shape of an operation
 //!
@@ -164,8 +164,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // measured with, and a stack it knows none of is measured with the
         // catalog's fallback metrics, because this operation models no
         // error to refuse it with. The media type comes from the same read:
-        // a glyph range is an object of the asset bucket, delivered under the
-        // stored media type that bucket reports for every object of it.
+        // a glyph range IS the glyph protobuf, so it is delivered under the
+        // media type the catalog states for that document
+        // ([`crate::state::AssetDeliveryRecord::glyph_content_type`]).
         let (font, delivered_as) = {
             let catalog = state.lock();
             let font = input
@@ -175,15 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .find_map(|name| catalog.fonts.get(name))
                 .unwrap_or(&catalog.fallback_font)
                 .clone();
-            (font, catalog.asset_delivery.content_type.clone())
+            (font, catalog.asset_delivery.glyph_content_type.clone())
         };
 
         let body = assets::glyph_range_bytes(&font, &input.font_stack, start, end);
         Ok(GetGlyphsOutput {
             e_tag: Some(assets::etag(&body)),
-            // The range is handed back as a stored object of the asset
-            // bucket, so it is delivered under that bucket's media type; the
-            // protobuf format is carried by the body itself.
+            // `ContentType` is the "header that represents the format of the
+            // response", and the body is the glyph protobuf, so that is the
+            // format it is announced under.
             content_type: Some(delivered_as),
             cache_control: Some(font.cache_control.clone()),
             blob: Some(body),

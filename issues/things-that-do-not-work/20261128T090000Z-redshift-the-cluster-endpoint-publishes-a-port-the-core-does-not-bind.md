@@ -1,7 +1,7 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: redshift.rsql-ddl-dml-readback-visible-to-a-second-session redshift.rsql-not-null-violation-rejected redshift.rsql-distkey-changes-the-join-plan redshift.redshift-native-sql-rollback-leaves-only-the-committed-rows redshift.get-cluster-credentials-temporary-scoped-access redshift.redshift-native-sql-null-into-a-not-null-column-rejected-and-the-row-absent redshift.rsql-transaction-rollback-leaves-no-row
+Issue-Trace-Ids: redshift.rsql-ddl-dml-readback-visible-to-a-second-session redshift.rsql-not-null-violation-rejected redshift.rsql-distkey-changes-the-join-plan redshift.redshift-native-sql-rollback-leaves-only-the-committed-rows redshift.get-cluster-credentials-temporary-scoped-access redshift.redshift-native-sql-null-into-a-not-null-column-rejected-and-the-row-absent redshift.rsql-transaction-rollback-leaves-no-row redshift.primary-key-and-unique-constraints-are-informational-and-duplicates-store redshift.varchar-width-counts-utf8-bytes-and-one-byte-over-rejected
 Issue-Shape-Id: com.amazonaws.redshift#RedshiftServiceVersion20121201
 Issue-Key: redshift.rsql-ddl-dml-readback-visible-to-a-second-session|_connect#6|Timeout|time.sleep(2)
 Issue-Key: redshift.rsql-not-null-violation-rejected|_connect#6|Timeout|time.sleep(2)
@@ -10,6 +10,8 @@ Issue-Key: redshift.redshift-native-sql-rollback-leaves-only-the-committed-rows|
 Issue-Key: redshift.get-cluster-credentials-temporary-scoped-access|_pg_connect#20|OperationalError|conn = psycopg.connect(host=host, port=int(port), user=user, password=password,
 Issue-Key: redshift.redshift-native-sql-null-into-a-not-null-column-rejected-and-the-row-absent|_connect#6|Timeout|time.sleep(interval_s)
 Issue-Key: redshift.rsql-transaction-rollback-leaves-no-row|_connect#8|Timeout|time.sleep(2)
+Issue-Key: redshift.primary-key-and-unique-constraints-are-informational-and-duplicates-store|_session#4|Timeout|time.sleep(2)
+Issue-Key: redshift.varchar-width-counts-utf8-bytes-and-one-byte-over-rejected|_session#4|Timeout|time.sleep(2)
 
 # redshift: a cluster publishes `Endpoint.Port` as the port its configuration names, which is not a port the core binds, so no client outside this process can open a session on the endpoint it published
 
@@ -48,6 +50,16 @@ assigns, `Listeners::tcp_plaintext` (line 230) takes no requested port, and
 REQUIRED CORE CHANGE: let a service open a listener at a REQUESTED port (and, for the neighbouring
 rds cause, on a per-resource loopback alias), so a cluster can be dialled at the pair its control
 plane publishes. Then `Endpoint` can carry AWS's own values and still be an address that answers.
+
+> _Two more checks were added to this report rather than recorded as working elsewhere:
+> `redshift.primary-key-and-unique-constraints-are-informational-and-duplicates-store` and
+> `redshift.varchar-width-counts-utf8-bytes-and-one-byte-over-rejected`, filed as cause 1 of
+> `20261216T232550Z-redshift-three-checks-never-complete-a-direct-postgresql.md` (whose other cause,
+> the `DescribeEventSubscriptions` tag filter, is resolved and now lives in
+> `issues/things-that-now-work/`). Both open a psycopg session on the published
+> `Endpoint.Address`/`Endpoint.Port` and die in their own connect-retry loop, which is the SAME cause
+> this report carries: the published pair is not a pair the core binds. They are listed above so the
+> core change below releases them too._
 
 ## Evidence
 Replay of the seven checks above, with the SQL surface they were filed for already implemented:

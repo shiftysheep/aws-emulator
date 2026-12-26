@@ -686,13 +686,11 @@ async fn an_object_storage_entry_details_what_it_acted_on_and_reports_an_empty_e
             json!({"bucketName": bucket, "bundleId": BUCKET_BUNDLE}),
         )
         .await;
-    // The store the plane serves this bucket from, as the bucket's own support
-    // code names it: the field after the account the code opens with.
-    let store = created["bucket"]["supportCode"]
-        .as_str()
-        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
+    // The store the plane serves this bucket from: the handle it minted for the
+    // bucket's record, named through the shared helper.
+    let store = crate::bucket_store_identity::bucket_store_handle(&created["bucket"])
         .unwrap_or_else(|| {
-            panic!("case creating a bucket: expected an <account>/<store> code, got {created:?}")
+            panic!("case creating a bucket: expected a bucket record, got {created:?}")
         });
     let entry = entry_of_type("creating a bucket", &created, "CreateBucket");
     assert_served_members(&emulator, "creating a bucket", &entry, &store, true).await;

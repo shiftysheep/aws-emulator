@@ -253,6 +253,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(enabled) = input.enable_resource_name_dns_aaaa_record {
             detail.private_dns_aaaa_record = Some(enabled);
         }
+        // "Cannot modify hostname-type for running instances" above is why this write is here:
+        // the private DNS name an instance answers to is DERIVED from its hostname type — the
+        // address-based name for `ip-name` and the instance's own id for `resource-name`, through
+        // the one derivation of that name ([`state::private_dns_name_of_hostname_type`], the same
+        // one a launch takes) — so a call that settles a new type on a stopped instance settles
+        // the name that type gives with it, rather than leaving the instance answering to a name
+        // of the type it no longer has. A call that named no type changes no name.
+        if let Some(hostname_type) = hostname_type {
+            instance.private_dns_name = state::private_dns_name_of_hostname_type(
+                hostname_type,
+                &input.instance_id,
+                &instance.private_ip,
+                &region,
+            );
+        }
 
         // "Returns `true` if the request succeeds; otherwise, it returns an error"
         // (`$Return`): the write above is the request succeeding.

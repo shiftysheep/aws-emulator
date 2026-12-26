@@ -16,15 +16,14 @@
 //! state is asserted against itself.
 //!
 //! RULE 2 — which refusal a cluster-scoped call earns for a well-formed cluster ARN
-//! this endpoint holds no cluster for follows WHAT could grant it. A call that
-//! reconfigures the surface clients CONNECT TO a cluster over can be granted by a
-//! document attached to that cluster — the surface a cluster policy is attached for —
-//! and a cluster this endpoint holds no record of carries none, whichever account the
-//! ARN names, so such a call reaches no grant and is refused HTTP 403
-//! `AccessDeniedException` with the sentence AWS words a decision no resource-based
-//! policy allowed. A call on any OTHER part of a cluster of the caller's OWN account
-//! rests on the caller's own identity-based documents, which hold whether or not the
-//! cluster exists, so it reports the absence as the absence it is.
+//! this endpoint holds no cluster for follows WHOSE document could grant it. A call on
+//! a cluster of the caller's OWN account rests on that caller's own identity-based
+//! documents, which hold whether or not the cluster exists, so it reports the absence
+//! as the absence it is — whichever part of the cluster it acts on, the surface
+//! clients CONNECT TO it over included. An ARN of ANOTHER account names a resource
+//! this endpoint can hold neither a record nor a policy of, so such a call reaches no
+//! grant and is refused HTTP 403 `AccessDeniedException` with the sentence AWS words a
+//! decision no resource-based policy allowed.
 //!
 //! RULE 3 — a reference that resolves to NO resource is one condition across this
 //! service: HTTP 404 `NotFoundException` whose message states the service's single
@@ -350,15 +349,14 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     );
 }
 
-/// RULE 2: a mutation of a cluster's client-connectivity surface reaches no grant for a
-/// well-formed cluster ARN this endpoint holds no cluster for — whichever way it comes to
-/// hold none, whichever account the ARN names and whatever the body carries — the only
-/// document that could grant a call over that surface being one attached to the cluster
-/// itself, while a mutation of the cluster's BROKERS and the cluster's own reader rest on
-/// the caller's own documents and report the same ARN as the absence it is; the cluster
-/// this endpoint DOES hold has the same call accepted.
+/// RULE 2: a mutation of a cluster's client-connectivity surface reports a well-formed
+/// cluster ARN of the caller's own account that this endpoint holds no cluster for as
+/// the absence it is — whichever way it comes to hold none and whatever the body
+/// carries — exactly as a mutation of the cluster's BROKERS and the cluster's own
+/// reader do, while the same call over an ARN of ANOTHER account reaches no grant; the
+/// cluster this endpoint DOES hold has the same call accepted.
 #[tokio::test]
-async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
+async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
     let emulator = Emulator::new();
     // A cluster this endpoint really holds: the version the rows quote is one a
     // request could otherwise be accepted at, and the control at the end is served
@@ -454,15 +452,23 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
     ];
 
     for (target_case, target, region) in &targets {
+        // An ARN of another ACCOUNT names a resource this endpoint can hold neither a
+        // record nor a policy of, so every call over it reaches no grant instead of
+        // being told what the registry holds.
+        let foreign = *target_case == "another-account";
         for (body_case, body) in &bodies {
             let reply = update_connectivity_in(&emulator, region, target, body).await;
             let case = format!("{target_case}/{body_case}");
-            assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
+            if foreign {
+                assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
+            } else {
+                assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
+            }
         }
 
-        // The other end of the generalisation: a call on the cluster's BROKERS rests on
-        // the caller's own documents, which hold whether or not the cluster is there, so
-        // the same target is reported absent there.
+        // The other end of the generalisation: a call on the cluster's BROKERS, and the
+        // cluster's own reader, rest on the same documents, so the same target is
+        // reported absent there in the same words.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",
@@ -476,10 +482,7 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reaches_no_grant() {
             ),
             ("DescribeCluster", "", None),
         ] {
-            // An ARN of another ACCOUNT is allowed by nothing this account holds,
-            // whichever part of the cluster the call acts on, so it is not of this
-            // contrast.
-            if *target_case == "another-account" {
+            if foreign {
                 continue;
             }
             let method = if body.is_some() { "PUT" } else { "GET" };

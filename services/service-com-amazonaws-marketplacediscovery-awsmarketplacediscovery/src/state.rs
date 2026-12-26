@@ -451,10 +451,6 @@ fn set_usage_instructions(option: &mut FulfillmentOption, instructions: String) 
 pub struct FulfillmentOptionRecord {
     default: FulfillmentOption,
     translations: BTreeMap<String, FulfillmentOption>,
-    /// The buyer-facing pages this record names, which this emulator serves itself and
-    /// announces at its own endpoint ([`Self::announced`]). A record names none unless it
-    /// says so, so no address is published for an option the catalog holds no page for.
-    served_pages: SaasServedPages,
 }
 
 impl FulfillmentOptionRecord {
@@ -463,16 +459,7 @@ impl FulfillmentOptionRecord {
         Self {
             default: option,
             translations: BTreeMap::new(),
-            served_pages: SaasServedPages::default(),
         }
-    }
-
-    /// Record that this option's record names `pages`, the buyer-facing pages of it this
-    /// emulator serves.
-    #[must_use]
-    fn serving(mut self, pages: SaasServedPages) -> Self {
-        self.served_pages = pages;
-        self
     }
 
     /// Record `locale`'s translation of this option's usage instructions.
@@ -502,29 +489,29 @@ impl FulfillmentOptionRecord {
             .clone()
     }
 
-    /// This option in `locale` as it is ANNOUNCED on `endpoint_base`: the stored option with
-    /// each buyer-facing page the record names
-    /// carried as the address this emulator serves that page at
-    /// ([`saas_page_url`]), and no such member at all for a record that names none.
+    /// This option in `locale` as it is ANNOUNCED on `endpoint_base`: the stored option, with
+    /// every address it carries restated from the record — a stored PATH, which is a page this
+    /// emulator serves itself, stamped with the address this process answers requests at
+    /// ([`announced_page`]), and every other stored value exactly as stored.
     ///
-    /// `fulfillmentUrl` and `launchUrl` are the two addresses a BUYER follows rather than
-    /// calls, so they have to lead back to this emulator; every other member is the stored
-    /// record's, unchanged. An API option names the same registration landing page through
-    /// its `registrationWithSeller` access model, stored as that page's path, so it is
-    /// announced on the same address the SaaS members are.
+    /// Nothing is composed here: a record that names no such page stores no such member and
+    /// therefore announces none, so the presence of an address is a fact of the record. This is
+    /// the ONE rule every address-carrying member of this catalog follows
+    /// ([`announced_resources`], [`announced_engagements`],
+    /// [`announced_compliance_documents`]), and the buyer-facing pages of a fulfillment option
+    /// — a SaaS option's `fulfillmentUrl` and `launchUrl`, and the same registration landing
+    /// page an API option names through its `registrationWithSeller` access model — follow it
+    /// too.
     pub fn announced(&self, locale: &str, endpoint_base: &str) -> FulfillmentOption {
         let mut option = self.option(locale);
         match &mut option {
             FulfillmentOption::saasFulfillmentOption(saas) => {
-                let id = saas.fulfillment_option_id.clone();
-                saas.fulfillment_url = self
-                    .served_pages
-                    .names(SaasPage::Registration)
-                    .then(|| saas_page_url(endpoint_base, &id, SaasPage::Registration));
-                saas.launch_url = self
-                    .served_pages
-                    .names(SaasPage::Launch)
-                    .then(|| saas_page_url(endpoint_base, &id, SaasPage::Launch));
+                for address in [&mut saas.fulfillment_url, &mut saas.launch_url]
+                    .into_iter()
+                    .flatten()
+                {
+                    *address = announced_page(address, endpoint_base);
+                }
             }
             FulfillmentOption::apiFulfillmentOption(api) => {
                 for model in &mut api.access_models {
@@ -537,6 +524,36 @@ impl FulfillmentOptionRecord {
             _ => {}
         }
         option
+    }
+
+    /// The PATH this record stores for the buyer-facing page `page`, and `None` for a record
+    /// that names no such page.
+    ///
+    /// Read off the member that CARRIES that address, so the page a record names and the page
+    /// it publishes are one fact rather than two: a SaaS option carries `fulfillmentUrl` for
+    /// the seller's registration landing page and `launchUrl` for the page a launch leads to,
+    /// and an API option carries the same registration landing page in its
+    /// `registrationWithSeller` access model. No other arm of the union declares an address a
+    /// buyer follows.
+    pub(crate) fn stored_page(&self, page: SaasPage) -> Option<&str> {
+        match &self.default {
+            FulfillmentOption::saasFulfillmentOption(saas) => match page {
+                SaasPage::Registration => saas.fulfillment_url.as_deref(),
+                SaasPage::Launch => saas.launch_url.as_deref(),
+            },
+            FulfillmentOption::apiFulfillmentOption(api) => match page {
+                SaasPage::Registration => {
+                    api.access_models.iter().find_map(|model| match model {
+                        ApiAccessConfiguration::registrationWithSeller(registration) => {
+                            Some(registration.fulfillment_url.as_str())
+                        }
+                        ApiAccessConfiguration::agenticCommerce(_) => None,
+                    })
+                }
+                SaasPage::Launch => None,
+            },
+            _ => None,
+        }
     }
 
     /// The option's `fulfillmentOptionId`, which no translation changes.
@@ -2217,11 +2234,13 @@ fn aws_service(service_type: &str, display_name: &str, description: &str) -> Aws
 ///
 /// `pages` says WHICH of them this record names — `fulfillmentUrl` ("The URL of the
 /// seller's software registration landing page") and `launchUrl` ("The URL that a buyer uses
-/// to launch the seller's SaaS product") are both optional, and each is announced, at the
-/// address this emulator serves that page at, only for a record that names it
-/// ([`FulfillmentOptionRecord::announced`]). `usage_instructions` ("Instructions on how to
-/// access and use this SaaS product") is the seller's own text and likewise optional, so a
-/// record that states none carries none.
+/// to launch the seller's SaaS product") are both optional, and the record STORES the path of
+/// each page it names, exactly as every other address-carrying member of this catalog does
+/// ([`catalog_page_path`]), so the read that reports it stamps the answering request's own
+/// authority on it ([`FulfillmentOptionRecord::announced`]) and a record that names no such
+/// page carries no such member. `usage_instructions` ("Instructions on how to access and use
+/// this SaaS product") is the seller's own text and likewise optional, so a record that states
+/// none carries none.
 fn saas_option(
     id: &str,
     pages: SaasServedPages,
@@ -2234,13 +2253,17 @@ fn saas_option(
             fulfillment_option_id: id.to_string(),
             fulfillment_option_type: "SAAS".to_string(),
             fulfillment_option_display_name: fulfillment_option_display_name("SAAS"),
-            // Both addresses are filled in where the option is announced, from the address
-            // this process answers requests at: a page is served HERE, and the address it is
-            // served at is not known at seeding time.
-            fulfillment_url: None,
+            // The path of each page this record names, which the read that reports it stamps
+            // the answering request's own authority on: a page is served HERE, and the
+            // authority it is served at is not known at seeding time while the path is.
+            fulfillment_url: pages
+                .names(SaasPage::Registration)
+                .then(|| saas_page_path(id, SaasPage::Registration)),
             usage_instructions: usage_instructions.map(ToString::to_string),
             available_from_time: Some(datetime(available_from)),
-            launch_url: None,
+            launch_url: pages
+                .names(SaasPage::Launch)
+                .then(|| saas_page_path(id, SaasPage::Launch)),
             quick_launch: quick_launch.to_string(),
             // "The AWS CloudFormation deployment templates available for this SaaS
             // product. The list is empty when no deployment templates are available" —
@@ -2249,7 +2272,6 @@ fn saas_option(
             deployment_templates: Vec::new(),
         },
     ))
-    .serving(pages)
 }
 
 /// An Amazon Machine Image fulfillment option, with the operating systems it ships and

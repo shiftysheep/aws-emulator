@@ -163,10 +163,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The SHAPE of the job flow id is settled BEFORE any cluster is resolved: a value
         // carrying characters no cluster id is drawn from names no cluster the service
         // could hold, so it is refused as a bad REQUEST — naming the member the caller has
-        // to fix — rather than looked up.
+        // to fix, which on this surface is the job flow id rather than the cluster id
+        // another operation names the same cluster by — rather than looked up.
         if !crate::state::is_cluster_id_shaped(&input.job_flow_id) {
             return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::malformed_cluster_id_message(&input.job_flow_id),
+                crate::state::malformed_job_flow_id_message(&input.job_flow_id),
             ));
         }
 

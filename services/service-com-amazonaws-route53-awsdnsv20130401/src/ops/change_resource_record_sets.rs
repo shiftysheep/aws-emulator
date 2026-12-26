@@ -1104,7 +1104,10 @@ fn geo_proximity_group_limit(
 /// wrote into, so the outcome does not depend on the order the changes were
 /// written in — a batch that moves a whole group to another collection in one
 /// request is accepted — and reported over the record set that JOINS the group
-/// with another collection.
+/// with another collection. The refusal names the SIBLING that blocks it: the
+/// `SetIdentifier` of the member already at that name and type, and the
+/// collection the group routes through, which is the one the caller has to
+/// converge on.
 fn cidr_collection_conflict(
     stored: &BTreeMap<RecordKey, ResourceRecordSet>,
     staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
@@ -1112,7 +1115,10 @@ fn cidr_collection_conflict(
     record: &ResourceRecordSet,
 ) -> Option<String> {
     let routing = record.cidr_routing_config.as_ref()?;
-    surviving_group(stored, staged, key).find(|(member, other)| {
+    // The SIBLING the change collides with, kept rather than counted: the refusal is
+    // the only place the service says WHICH record set blocks the change and WHICH
+    // collection the group is already pinned to, so both are read out of it.
+    let (_, blocking) = surviving_group(stored, staged, key).find(|(member, other)| {
         *member != key
             && (!staged.contains_key(*member) || *member < key)
             && other
@@ -1120,16 +1126,22 @@ fn cidr_collection_conflict(
                 .as_ref()
                 .is_some_and(|other| other.collection_id != routing.collection_id)
     })?;
-    // The record set is named by the three members that identify it AND by the
-    // mapping it asked to route through — the collection and the location — which
-    // is the pair that could not be applied.
+    let held_by = blocking
+        .cidr_routing_config
+        .as_ref()
+        .map_or("", |config| config.collection_id.as_str());
+    // The record set is named by the name and type the change is at, by the
+    // identifier of the member ALREADY there, and by the mapping the change asked to
+    // route through — the collection and the location — which is the pair that could
+    // not be applied; and the group's own collection is stated as the one it must
+    // converge on.
     Some(format!(
         "RRSet with DNS name {}, type {}, SetIdentifier {}, and routing to CidrCollectionId={} \
-         CidrLocationId={} cannot be created because a CIDR RRSet with the same name and type \
-         already exists with a different CidrCollectionId.",
+         CidrLocationId={} cannot be created because a CIDR RRSets with a different collection \
+         id ({held_by}) already exist",
         record.name,
         record.r#type,
-        set_identifier_of(record).unwrap_or("null"),
+        set_identifier_of(blocking).unwrap_or("null"),
         routing.collection_id,
         routing.location_name
     ))

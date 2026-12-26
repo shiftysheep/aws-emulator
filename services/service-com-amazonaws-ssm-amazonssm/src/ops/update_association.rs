@@ -645,6 +645,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &version.parsed.parameters,
             &parameters,
         );
+        // A document parameter reserved for the association's own identity is the SERVICE's to
+        // fill, on every version it writes
+        // ([`crate::state::associations::AssociationVersionRecord::bind_own_association_id`]):
+        // the id is the one this association is held under, so an update reports the same value
+        // the create did, whatever this call supplied for it.
+        applied.bind_own_association_id(&version.parsed.parameters, &input.association_id);
         applied.targets = targets;
         applied.target_maps = target_maps;
         applied.schedule_expression = non_empty(input.schedule_expression.as_deref())

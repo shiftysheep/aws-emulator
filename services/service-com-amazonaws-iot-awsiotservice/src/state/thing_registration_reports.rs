@@ -17,12 +17,20 @@
 //!
 //! * the `RESULTS` report holds the lines of the input file that provisioned a thing, and the
 //!   thing each one provisioned — the row's own `response`, which names the ARN of every
-//!   resource that row generated under that resource's key ([`THING_RESOURCE_KEY`]), so a
+//!   resource that row generated under the LOGICAL NAME the template declares that resource
+//!   with ([`super::thing_registration::ProvisionedThing::resource_name`], the keys
+//!   `RegisterThing$resourceArns` answers for one device), so a
 //!   reader of the report maps each line of the input file to the ARN of the thing it
 //!   registered;
 //! * the `ERRORS` report holds the lines that provisioned none, with the reason that line was
-//!   not provisioned, and — for a run that could not be performed at all — the reason no line
-//!   of the file was read.
+//!   not provisioned and no response at all, and — for a run that could not be performed at
+//!   all — the reason no line of the file was read.
+//!
+//! Every row of either report is about ONE line of the input file, so it carries that line's
+//! `lineNumber` and its `offset`, the byte that line ends at in the file: attributing an
+//! outcome to a specific line is what a report is for, and the offset is what locates that
+//! line in a large input. The one row that is about no line — the reason a run was not
+//! performed at all — carries neither.
 //!
 //! A row is one line of the input file, written as newline delimited JSON, which is the form
 //! the input file itself is written in: AWS publishes no layout for a report object, so what
@@ -65,14 +73,6 @@ pub const REPORT_URL_EXPIRY: Duration = Duration::from_secs(15 * 60);
 /// The media type a report object is stored under: newline delimited JSON, which is what one
 /// holds.
 const REPORT_MEDIA_TYPE: &str = "application/x-ndjson";
-
-/// The key a provisioned row's `ResourceArns` names the THING it provisioned under.
-///
-/// A row's provisioning answers the ARN of each resource it generated keyed by that resource
-/// — the same map `RegisterThing$resourceArns` answers for one device — and the resource a
-/// bulk row generates is the template's `AWS::IoT::Thing`
-/// ([`super::thing_registration`]), so this is the key the thing's ARN is reported under.
-const THING_RESOURCE_KEY: &str = "thing";
 
 /// The bucket of the emulator's own Amazon S3 that this service keeps its report objects in,
 /// for `region`.
@@ -154,20 +154,28 @@ fn report_rows(outcome: &RegistrationOutcome, report_type: &str) -> Vec<String> 
             .iter()
             .filter_map(|line| {
                 let registered = line.provisioned.as_ref().ok()?;
+                // What the row's provisioning ANSWERED, in the form the registration of one
+                // device answers it (`RegisterThing$resourceArns`, "ARNs for the generated
+                // resources"): the ARN of each resource the row provisioned, under that
+                // resource's own key. A row of a bulk task provisions the template's
+                // `AWS::IoT::Thing` resource and nothing else, so the one ARN here is the
+                // thing's — the ARN the registry itself recorded for it — under the LOGICAL
+                // NAME the template declares that resource with.
+                let resource_arns = ::serde_json::Map::from_iter([(
+                    registered.resource_name.clone(),
+                    ::serde_json::Value::String(registered.thing_arn.clone()),
+                )]);
                 Some(
                     json!({
                         "lineNumber": line.line_number,
+                        // WHERE in the input file the row's line ends, in bytes: the
+                        // report's whole purpose is to attribute an outcome to a specific
+                        // line of the uploaded file, so a row carries the line's position
+                        // beside its number and a consumer can locate the record in a large
+                        // input ([`super::thing_registration::LineReport::offset`]).
+                        "offset": line.offset,
                         "thingName": registered.thing_name,
-                        // What the row's provisioning ANSWERED, in the form the registration
-                        // of one device answers it (`RegisterThing$resourceArns`, "ARNs for
-                        // the generated resources"): the ARN of each resource the row
-                        // provisioned, under that resource's own key. A row of a bulk task
-                        // provisions the template's `AWS::IoT::Thing` resource and nothing
-                        // else ([`super::thing_registration`]), so the one ARN here is the
-                        // thing's, and it is the ARN the registry itself recorded for it.
-                        "response": {
-                            "ResourceArns": { THING_RESOURCE_KEY: registered.thing_arn },
-                        },
+                        "response": { "ResourceArns": resource_arns },
                     })
                     .to_string(),
                 )
@@ -180,8 +188,19 @@ fn report_rows(outcome: &RegistrationOutcome, report_type: &str) -> Vec<String> 
                 .filter_map(|line| {
                     let reason = line.provisioned.as_ref().err()?;
                     Some(
-                        json!({ "lineNumber": line.line_number, "errorMessage": reason })
-                            .to_string(),
+                        json!({
+                            "lineNumber": line.line_number,
+                            // The same position the `RESULTS` rows carry: a failed line is
+                            // the one a consumer most needs to find in the input file.
+                            "offset": line.offset,
+                            // A row of either report answers what the line's provisioning
+                            // ANSWERED; a line that provisioned nothing answered nothing, so
+                            // the member is there and carries no response rather than being
+                            // absent — a consumer reads one row shape from both reports.
+                            "response": ::serde_json::Value::Null,
+                            "errorMessage": reason,
+                        })
+                        .to_string(),
                     )
                 })
                 .collect();

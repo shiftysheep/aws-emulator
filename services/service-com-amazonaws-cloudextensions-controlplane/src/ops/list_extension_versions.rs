@@ -12,10 +12,9 @@
 //! "Newest first" is the order the VERSIONS spell, not the order the records are held in, so
 //! `1.10.1` is reported ahead of `1.2.0` ([`crate::state::Extension::releases_from`]).
 //!
-//! The one member not held in a record is an item's `documentationLink`: it is an address
-//! the caller FETCHES, so it is rooted at the endpoint this request reached
-//! ([`crate::state::announced_documentation_base`]) rather than at a host this emulator
-//! does not serve, and only the PATH beneath it is the release's own.
+//! An item's `documentationLink` is read from the record like every other member: it is the
+//! address the release's publisher serves its documentation at, published content rather
+//! than an address this emulator composes from the endpoint the request reached it on.
 //!
 //! ## Shape of an operation
 //!
@@ -162,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The catalog is one published set of releases for the whole partition (the
         // `Extension` resource is annotated `noRegion`), so nothing here depends on the
@@ -187,9 +186,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The base an item's `documentationLink` is rooted at: read off the request before
-        // the store is locked, so no address is composed while the store is held.
-        let announced_base = crate::state::announced_documentation_base(ctx);
 
         // The page size is the server's own decision, never the request's.
         let page_size = crate::state::page_size(input.max_results);
@@ -247,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // The same record `GetExtension` and `ListExtensions` report a release from, so
             // no two readers of one release can disagree about it.
-            items.push(release.summary(extension, &announced_base));
+            items.push(release.summary(extension));
         }
 
         Ok(ListExtensionVersionsOutput { items, next_token })

@@ -155,7 +155,7 @@ async fn a_page_size_outside_the_published_range_carries_that_reads_own_code_and
         // The control: a paged read whose own floor refusal is EC2's dedicated page-size code,
         // in the sentence every read whose wording is not recorded answers.
         Surface {
-            action: "DescribeTransitGatewayAttachments",
+            action: "DescribeDhcpOptions",
             published: (5, 1_000),
             below_code: INVALID_MAX_RESULTS,
             above_code: INVALID_MAX_RESULTS,

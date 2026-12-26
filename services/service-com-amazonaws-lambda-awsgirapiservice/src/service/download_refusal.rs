@@ -37,9 +37,17 @@
 //! Nothing here reads a credential, a secret or any state: the request is read for the PATH it
 //! addresses and for which parameters its own query states, through `service_common`'s one
 //! reading of a SigV4 query presentation — the same reading the rest of this workspace judges
-//! a presigned URL's form by.
+//! a presigned URL's form by. The `<Error>` document itself and the sentence each class is
+//! worded with are the STORE's rather than this service's, so they live in
+//! `service_common::object_store_refusal` for every service that publishes such an address.
 
 use ::std::time::SystemTime;
+
+use ::service_common::object_store_refusal::{
+    refusal, ACCESS_DENIED_CODE, ACCESS_DENIED_MESSAGE, MALFORMED_QUERY_CODE,
+    MALFORMED_QUERY_MESSAGE, MALFORMED_QUERY_STATUS, REQUEST_EXPIRED_MESSAGE,
+    SIGNATURE_MISMATCH_CODE, SIGNATURE_MISMATCH_MESSAGE, UNUSABLE_CREDENTIAL_STATUS,
+};
 
 use super::*;
 
@@ -53,18 +61,20 @@ pub(super) fn addresses_a_download_object(req: &RtRequest) -> bool {
 }
 
 /// How the object store these downloads stand in for words the credential verdict the
-/// authentication layer `reported` about `req` — see the module docs for the three classes.
+/// authentication layer `reported` about `req` — see the module docs for the three classes. The
+/// document itself is the store's, held once for every service that publishes such an address
+/// ([`refusal`]).
 pub(super) fn credential_refusal(req: &RtRequest, reported: &str) -> RtResponse {
     let query = req.uri().split_once('?').map_or("", |(_, query)| query);
     if attempts_query_authorization(query) && !states_every_query_parameter(query) {
-        return object_error(
+        return refusal(
             MALFORMED_QUERY_STATUS,
             MALFORMED_QUERY_CODE,
             MALFORMED_QUERY_MESSAGE,
         );
     }
     if reported == SIGNATURE_MISMATCH_CODE {
-        return object_error(
+        return refusal(
             UNUSABLE_CREDENTIAL_STATUS,
             SIGNATURE_MISMATCH_CODE,
             SIGNATURE_MISMATCH_MESSAGE,
@@ -75,13 +85,13 @@ pub(super) fn credential_refusal(req: &RtRequest, reported: &str) -> RtResponse 
     if attempts_query_authorization(query)
         && !::service_common::sigv4_presentation::presigned_window_holds(query, SystemTime::now())
     {
-        return object_error(
+        return refusal(
             UNUSABLE_CREDENTIAL_STATUS,
             ACCESS_DENIED_CODE,
             REQUEST_EXPIRED_MESSAGE,
         );
     }
-    object_error(
+    refusal(
         UNUSABLE_CREDENTIAL_STATUS,
         ACCESS_DENIED_CODE,
         ACCESS_DENIED_MESSAGE,
@@ -91,69 +101,14 @@ pub(super) fn credential_refusal(req: &RtRequest, reported: &str) -> RtResponse 
 /// ONE refusal of a download request, in the `<Error>` document an object store answers with:
 /// its `<Code>` and its `<Message>`, under `application/xml`.
 ///
-/// Every code and sentence this module and the download plane pass here is a constant written
-/// out beside the class it words — never built from the request — and each is still
-/// output-encoded on the way into the document, through the one XML escape this workspace's
-/// response encoders use.
+/// The document is the STORE's, held once for every service that publishes such an address
+/// ([`refusal`]); this is the name the download plane of this service reaches it by. Every code
+/// and sentence this module and that plane pass is a constant written out beside the class it
+/// words — never built from the request — and each is still output-encoded on the way into the
+/// document.
 pub(super) fn object_error(status: u16, code: &str, message: &str) -> RtResponse {
-    let escape = ::aws_smithy_schema_server::xml_escape;
-    let body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{}</Code>\
-         <Message>{}</Message></Error>",
-        escape(code),
-        escape(message),
-    );
-    let mut response = RtResponse::new(
-        StatusCode::try_from(status).expect("a download refusal's status is a constant"),
-        SdkBody::from(body),
-    );
-    response
-        .headers_mut()
-        .insert("content-type", OBJECT_ERROR_CONTENT_TYPE);
-    response
-        .headers_mut()
-        .insert("x-amzn-errortype", code.to_string());
-    response
+    refusal(status, code, message)
 }
-
-/// The media type an `<Error>` document travels under.
-const OBJECT_ERROR_CONTENT_TYPE: &str = "application/xml";
-
-/// The status an unusable presigned credential is refused at: the store refuses every one of
-/// them here and says which way it was unusable in the document's `<Code>`.
-const UNUSABLE_CREDENTIAL_STATUS: u16 = 403;
-
-/// The status a request that asked for query-string authorization without supplying it is
-/// refused at: such a request is MALFORMED rather than unauthorized, so it is a bad request.
-const MALFORMED_QUERY_STATUS: u16 = 400;
-
-/// The code and the fixed sentence a request whose query attempts version 4 query-string
-/// authorization without stating every parameter that presentation requires is refused with.
-///
-/// The sentence lists the parameters the presentation REQUIRES — the fields
-/// `service_common::sigv4_presentation` names for it — and never the ones this request was
-/// missing.
-const MALFORMED_QUERY_CODE: &str = "AuthorizationQueryParametersError";
-/// See [`MALFORMED_QUERY_CODE`].
-const MALFORMED_QUERY_MESSAGE: &str = "Query-string authentication version 4 requires the \
-     X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and \
-     X-Amz-Expires parameters.";
-
-/// The code the authentication layer reports for a signature it could not verify under the
-/// credential the request named, and the fixed sentence the object store words that class
-/// with.
-const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
-/// See [`SIGNATURE_MISMATCH_CODE`].
-const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated does not match \
-     the signature you provided. Check your key and signing method.";
-
-/// The code every other unusable credential is refused with, the sentence for one the store
-/// will not admit at all, and the sentence for a URL presented after its own window passed.
-const ACCESS_DENIED_CODE: &str = "AccessDenied";
-/// See [`ACCESS_DENIED_CODE`].
-const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
-/// See [`ACCESS_DENIED_CODE`].
-const REQUEST_EXPIRED_MESSAGE: &str = "Request has expired";
 
 /// Every query parameter version 4 query-string authorization is made of, as
 /// `service_common`'s one reading of that presentation names them — the credential scope

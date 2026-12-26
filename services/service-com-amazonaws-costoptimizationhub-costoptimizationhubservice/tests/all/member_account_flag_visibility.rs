@@ -27,7 +27,7 @@ use service_com_amazonaws_costoptimizationhub_costoptimizationhubservice as cost
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cost_optimization_hub::{
-    call, error_code, listed, ok, router_with_store, Store, ORGANIZATION_VIEW_DENIAL,
+    call, error_code, listed, ok, organization_view_denial_for, router_with_store, Store,
     OTHER_MANAGEMENT_ACCOUNT,
 };
 
@@ -261,9 +261,10 @@ async fn organization_view_served(router: &MultiServiceRouter, case: &str) -> bo
         code, "AccessDeniedException",
         "case {case}: expected AccessDeniedException, got {code:?} in {payload}"
     );
+    let expected = organization_view_denial_for("ListEnrollmentStatuses");
     assert_eq!(
         payload["message"].as_str(),
-        Some(ORGANIZATION_VIEW_DENIAL),
+        Some(expected.as_str()),
         "case {case}: expected the service's organization-view refusal, got {payload}"
     );
     false

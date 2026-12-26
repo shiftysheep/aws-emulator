@@ -428,6 +428,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A federation of Amazon Cognito Identity is trusted for the identity POOL it names, so
+        // a statement that allows the web-identity assume to that provider and narrows it to no
+        // audience admits an assume from any pool of any account. The rule is the shared one
+        // every writer of this member applies
+        // (`crate::state::trust_policy_federation_without_audience`), the sentence names the
+        // provider the document federated and that provider's own condition key, and a refused
+        // update leaves the document the role already held.
+        if let Some(provider) =
+            crate::state::trust_policy_federation_without_audience(&input.policy_document)
+        {
+            return Err(
+                UpdateAssumeRolePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(crate::state::trust_policy_missing_audience_condition(
+                            &provider,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The IDENTITIES of this account the document names are resolved against the account
         // the same way: an `AWS` principal naming an IAM user or role this account holds no
         // record of names nobody, so the replacement would state a trust nothing could

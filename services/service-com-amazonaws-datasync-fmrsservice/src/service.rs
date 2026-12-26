@@ -62,11 +62,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // EVERY modelled operation is wrapped, rather than the few whose refusals a
         // report happens to name: how this service words a refused request is a fact
         // about the service, so an operation left out would word one refusal class two

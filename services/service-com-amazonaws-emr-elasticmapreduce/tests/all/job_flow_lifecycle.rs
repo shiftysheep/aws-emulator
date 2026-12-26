@@ -1807,17 +1807,19 @@ async fn visible_to_all_users(emr: &Emr, case: &str, cluster_id: &str) -> bool {
         .unwrap_or_else(|| panic!("case {case:?}: DescribeCluster must state it, got {cluster}"))
 }
 
-/// THE RULE: `SetVisibleToAllUsers` writes the value it was given on every cluster its
-/// `JobFlowIds` batch resolves — "sets the Cluster$VisibleToAllUsers value for an Amazon
-/// EMR cluster" — so a later `DescribeCluster` reports exactly that value, whatever the
-/// shape of the batch, and a cluster the batch does not name keeps the value it held.
+/// THE RULE: `Cluster$VisibleToAllUsers` is fixed at `true`. "The VisibleToAllUsers parameter
+/// is no longer supported. By default, the value is set to true. Setting it to false now has
+/// no effect" (`RunJobFlow$VisibleToAllUsers` doc), and the operation that carries nothing but
+/// that parameter says the same of itself ("The SetVisibleToAllUsers parameter is no longer
+/// supported. Your cluster may be visible to all users in your account"), so a resolvable
+/// batch is SERVED and the value every cluster of the account reports afterwards is still
+/// `true` — the launch's, which no call moves off it.
 ///
 /// The table's rows differ along what the rule generalises over: the value asked for, the
-/// size of the batch, which clusters it names, the order they are named in, whether an id
-/// repeats, and whether the value asked for is the one the cluster already holds — up to
-/// a batch at the cap this member takes.
+/// size of the batch, which clusters it names, the order they are named in, and whether an
+/// id repeats — up to a batch at the cap this member takes.
 #[tokio::test]
-async fn set_visible_to_all_users_writes_the_value_on_every_cluster_it_names() {
+async fn set_visible_to_all_users_leaves_every_cluster_it_names_visible() {
     let emr = Emr::new();
     let first = emr.run_job_flow(kept_alive_request("first")).await;
     let second = emr.run_job_flow(kept_alive_request("second")).await;
@@ -1835,70 +1837,43 @@ async fn set_visible_to_all_users_writes_the_value_on_every_cluster_it_names() {
         })
         .collect();
 
-    // (the case, the batch, the value asked for, what each of the two clusters holds after)
-    let cases: Vec<(&str, Vec<String>, bool, bool, bool)> = vec![
-        ("the first cluster, false", vec![first.clone()], false, false, true),
-        (
-            "the second cluster, false",
-            vec![second.clone()],
-            false,
-            false,
-            false,
-        ),
-        (
-            "both clusters, true",
-            vec![first.clone(), second.clone()],
-            true,
-            true,
-            true,
-        ),
+    // (the case, the batch, the value asked for)
+    let cases: Vec<(&str, Vec<String>, bool)> = vec![
+        ("the first cluster, false", vec![first.clone()], false),
+        ("the second cluster, false", vec![second.clone()], false),
+        ("both clusters, true", vec![first.clone(), second.clone()], true),
         (
             "both clusters, false, named the other way round",
             vec![second.clone(), first.clone()],
             false,
-            false,
-            false,
         ),
         (
-            "the first cluster twice, true",
+            "the first cluster twice, false",
             vec![first.clone(), first.clone()],
-            true,
-            true,
             false,
         ),
         (
             "the first cluster again, true: the value it already holds",
             vec![first.clone()],
             true,
-            true,
-            false,
         ),
-        ("a batch at the cap, true", at_the_cap, true, true, true),
+        ("a batch at the cap, false", at_the_cap, false),
     ];
 
-    for (case, ids, asked, expected_first, expected_second) in cases {
+    for (case, ids, asked) in cases {
         emr.ok(
             "SetVisibleToAllUsers",
             json!({ "JobFlowIds": &ids, "VisibleToAllUsers": asked }),
         )
         .await;
 
-        let said = visible_to_all_users(&emr, case, &first).await;
-        assert_eq!(
-            said, expected_first,
-            "case {case:?}: the first cluster must report {expected_first}, got {said}"
-        );
-        let said = visible_to_all_users(&emr, case, &second).await;
-        assert_eq!(
-            said, expected_second,
-            "case {case:?}: the second cluster must report {expected_second}, got {said}"
-        );
-        let said = visible_to_all_users(&emr, case, &unnamed).await;
-        assert!(
-            said,
-            "case {case:?}: a cluster the batch did not name keeps its launch value, got \
-             {said}"
-        );
+        for (which, cluster_id) in [("first", &first), ("second", &second), ("unnamed", &unnamed)] {
+            let said = visible_to_all_users(&emr, case, cluster_id).await;
+            assert!(
+                said,
+                "case {case:?}: the {which} cluster stays visible to all users, got {said}"
+            );
+        }
     }
 }
 
@@ -1911,14 +1886,6 @@ async fn set_visible_to_all_users_writes_the_value_on_every_cluster_it_names() {
 async fn set_visible_to_all_users_refuses_a_batch_naming_an_unknown_job_flow() {
     let emr = Emr::new();
     let known = emr.run_job_flow(kept_alive_request("known")).await;
-
-    // A value the launch does not leave behind, so a refused batch that wrote anything
-    // would show up as a change.
-    emr.ok(
-        "SetVisibleToAllUsers",
-        json!({ "JobFlowIds": [&known], "VisibleToAllUsers": false }),
-    )
-    .await;
 
     for unknown in crate::emr_control_plane::UNKNOWN_CLUSTER_IDS {
         let batches: Vec<(&str, Vec<&str>)> = vec![
@@ -1952,8 +1919,8 @@ async fn set_visible_to_all_users_refuses_a_batch_naming_an_unknown_job_flow() {
 
                 let reported = visible_to_all_users(&emr, &case, &known).await;
                 assert!(
-                    !reported,
-                    "case {case:?}: a refused batch must write nothing, got {reported}"
+                    reported,
+                    "case {case:?}: a refused batch leaves the cluster as it was, got {reported}"
                 );
             }
         }
@@ -1963,13 +1930,13 @@ async fn set_visible_to_all_users_refuses_a_batch_naming_an_unknown_job_flow() {
     // above was a lookup rather than a blanket refusal of the operation.
     emr.ok(
         "SetVisibleToAllUsers",
-        json!({ "JobFlowIds": [&known], "VisibleToAllUsers": true }),
+        json!({ "JobFlowIds": [&known], "VisibleToAllUsers": false }),
     )
     .await;
     let reported = visible_to_all_users(&emr, "the resolvable id", &known).await;
     assert!(
         reported,
-        "case \"the resolvable id\": the write must be reported back, got {reported}"
+        "case \"the resolvable id\": the served call leaves the cluster visible, got {reported}"
     );
 }
 
@@ -1992,8 +1959,9 @@ async fn set_visible_to_all_users_caps_the_batch_of_job_flow_ids() {
     .await;
     let reported = visible_to_all_users(&emr, "at the maximum", &cluster_id).await;
     assert!(
-        !reported,
-        "case \"at the maximum\": the batch must be applied, got {reported}"
+        reported,
+        "case \"at the maximum\": the batch must be served and the cluster stay visible, got \
+         {reported}"
     );
 
     let past_the_bound: Vec<&String> = (0..=crate::emr_control_plane::MAX_JOB_FLOW_IDS_PER_REQUEST)
@@ -2013,7 +1981,7 @@ async fn set_visible_to_all_users_caps_the_batch_of_job_flow_ids() {
     );
     let reported = visible_to_all_users(&emr, "past the maximum", &cluster_id).await;
     assert!(
-        !reported,
+        reported,
         "case \"past the maximum\": a refused batch must change nothing, got {reported}"
     );
 }

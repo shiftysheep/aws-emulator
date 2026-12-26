@@ -25,6 +25,10 @@ tracing = { workspace = true }
 # `src/state/import_sheet.rs`), so quoting, embedded separators and line endings are read
 # by a maintained reader rather than by a hand-written scanner.
 csv = "1.4"
+# Reads the ZIP archive a vSphere source network export is (`StartNetworkMigrationMapping`,
+# `src/state/network_migration_source_export.rs`), whose entries are that inventory report's
+# tabs, so the archive is unpacked by a maintained reader rather than by a hand-written one.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # The AWS SDK for IAM, driven over the in-process callback
 # (`OperationContext::callback`): `InitializeService` establishes the account's
 # service-linked role and the server instance profiles an initialized account holds in

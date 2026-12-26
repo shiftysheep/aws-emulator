@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             SqlHaRegistrationRecord, deduplicate_ids, dry_run_operation,
-            instance_id_is_well_formed, instance_record_in_region, request_region,
+            instance_id_is_well_formed, request_region, require_known_instances_in_order,
             require_service_state, require_sql_server_credentials,
             sql_ha_registration_payload_bytes, undetermined_sql_ha_status,
         };
@@ -216,12 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The whole batch is resolved before the first registration is written, so a request
-        // naming one id this account holds no instance for enables nothing at all.
-        for instance_id in &instance_ids {
-            if instance_record_in_region(&store, &region, instance_id).is_none() {
-                return Err(Scaffolded::invalid_instance_id_not_found(instance_id));
-            }
-        }
+        // naming one id this account holds no instance for enables nothing at all. The
+        // resolution is the crate's one statement of it
+        // ([`crate::state::require_known_instances_in_order`]), which the front door also makes
+        // ahead of a refusal the request has already earned for a rule the MODEL declares, so
+        // the two cannot word it differently.
+        require_known_instances_in_order(&store, &region, &instance_ids)?;
 
         // "The ARN of the Secrets Manager secret containing the SQL Server access
         // credentials … If not specified, deafult local user credentials will be used by the

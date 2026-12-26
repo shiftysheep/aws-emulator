@@ -210,19 +210,46 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         unresolved_field_level_encryption_config(id)
     }
 
-    /// Whether this account really holds a record of a kind OTHER than `addressed` under `id`,
-    /// among the kinds whose identifiers are drawn from the SAME mint ([`MintedRecordKind`]).
+    /// Whether this account really holds a record of a kind OTHER than `addressed` under `id`:
+    /// among the kinds whose identifiers are drawn from the same letter mint
+    /// ([`MintedRecordKind`]), and among the ones this service keys by a UUID
+    /// ([`UuidKeyedRecordKind`]), every one of which is another kind than any of the former.
     ///
     /// An identifier this service issued names exactly one record, so a route addressed by a
     /// resource of one kind can tell a value that was issued for a DIFFERENT kind from a value
     /// that names nothing at all, which is the whole of what separates the two sentences the one
-    /// not-found code carries. The ADDRESSED kind's own records are deliberately not among the
-    /// ones read: a record's own identifier resolves through its own read.
+    /// not-found code carries. WHICH mint that other kind draws its identifiers from does not
+    /// change that: the value names a record that was issued it, so no record of the addressed
+    /// kind ever was. The ADDRESSED kind's own records are deliberately not among the ones read:
+    /// a record's own identifier resolves through its own read.
     pub fn names_another_kinds_record(&self, addressed: MintedRecordKind, id: &str) -> bool {
         !id.is_empty()
-            && MintedRecordKind::ALL
+            && (MintedRecordKind::ALL
                 .iter()
                 .any(|kind| *kind != addressed && self.holds_minted_record(*kind, id))
+                || UuidKeyedRecordKind::ALL
+                    .iter()
+                    .any(|kind| self.holds_uuid_keyed_record(*kind, id)))
+    }
+
+    /// Whether this account holds a record of `kind` under `id` — the one place each kind of the
+    /// UUID mint names its own reader, beside [`Self::holds_minted_record`] for the letter mint.
+    ///
+    /// The ACCOUNT's own records only: a policy AWS PUBLISHES is held by no account, so it names
+    /// no record of this account and the value carrying its id is the addressed kind's store to
+    /// answer for.
+    fn holds_uuid_keyed_record(&self, kind: UuidKeyedRecordKind, id: &str) -> bool {
+        match kind {
+            UuidKeyedRecordKind::KeyGroup => self.key_group(id).is_some(),
+            UuidKeyedRecordKind::CachePolicy => self.cache_policy(id).is_some(),
+            UuidKeyedRecordKind::OriginRequestPolicy => self.origin_request_policy(id).is_some(),
+            UuidKeyedRecordKind::ResponseHeadersPolicy => {
+                self.response_headers_policy(id).is_some()
+            }
+            UuidKeyedRecordKind::ContinuousDeploymentPolicy => {
+                self.continuous_deployment_policy(id).is_some()
+            }
+        }
     }
 
     /// Whether this account holds a record of `kind` under `id` — the one place each kind's
@@ -253,7 +280,8 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
 ///
 /// The kinds keyed by a UUID (a cache policy, a key group, a key value store) and the ones keyed
 /// under a namespace LABEL (a distribution tenant, a connection group) are not of this mint, so
-/// no identifier of theirs is in this family at all.
+/// no identifier of theirs is in this family at all — what a value of the UUID form names is read
+/// off the records this account holds instead ([`UuidKeyedRecordKind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MintedRecordKind {
     /// A distribution (`E` + body).
@@ -282,6 +310,40 @@ impl MintedRecordKind {
         Self::PublicKey,
         Self::FieldLevelEncryptionProfile,
         Self::FieldLevelEncryptionConfig,
+    ];
+}
+
+/// One kind of this service whose identifier is drawn from the OTHER mint it issues identifiers
+/// from — the 8-4-4-4-12 lowercase hex a key group, the three policy kinds and the continuous
+/// deployment policy are keyed by ([`is_minted_uuid`]).
+///
+/// A value of this form claims no namespace of the letter mint, so nothing about how it is
+/// WRITTEN says which kind could have answered to it; what settles that is the record this
+/// account really holds under it
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::names_another_kinds_record`]), since an
+/// identifier this service issued names exactly one resource whichever mint minted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UuidKeyedRecordKind {
+    /// A key group.
+    KeyGroup,
+    /// A cache policy this account created.
+    CachePolicy,
+    /// An origin request policy this account created.
+    OriginRequestPolicy,
+    /// A response headers policy this account created.
+    ResponseHeadersPolicy,
+    /// A continuous deployment policy.
+    ContinuousDeploymentPolicy,
+}
+
+impl UuidKeyedRecordKind {
+    /// Every kind of that mint, the set a crossed identifier is looked for among.
+    pub const ALL: [Self; 5] = [
+        Self::KeyGroup,
+        Self::CachePolicy,
+        Self::OriginRequestPolicy,
+        Self::ResponseHeadersPolicy,
+        Self::ContinuousDeploymentPolicy,
     ];
 }
 
@@ -373,8 +435,8 @@ pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
 ///
 /// This is what the VALUE alone settles; the one thing the STORE adds is read beside it by
 /// [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]: a value this
-/// account really holds a record of another kind OF THE LETTER MINT under NAMES that record, so no
-/// public key was ever issued it whatever width it is written at.
+/// account really holds a record of another kind under NAMES that record, so no
+/// public key was ever issued it whatever width or mint it is written in.
 ///
 /// The ONE reading every route ADDRESSED by a public key `Id` shares, so no two of them can
 /// disagree about what an identifier is. A public key id borne by a submitted DOCUMENT
@@ -399,17 +461,18 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   own: another kind's namespace letter, or this kind's own letter over a body of a width no
     ///   identifier is issued at — so it is written as an identifier that was issued for
     ///   something else rather than as one CloudFront issues a public key;
-    /// * this account really HOLDS a record of another kind OF THAT SAME MINT under it
-    ///   ([`Self::names_another_kinds_record`]), which NAMES that record: an identifier of the
-    ///   letter mint names exactly one resource, so a value that really names a distribution, a
-    ///   streaming distribution, an origin access identity, an origin access control or either
-    ///   field-level encryption record was issued for that record and no public key was ever
-    ///   issued it, whatever width it is written at.
+    /// * this account really HOLDS a record of another kind under it
+    ///   ([`Self::names_another_kinds_record`]), which NAMES that record: an identifier this
+    ///   service issued names exactly one resource, so a value that really names a distribution, a
+    ///   streaming distribution, an origin access identity, an origin access control, either
+    ///   field-level encryption record, a key group or one of the policies this account created
+    ///   was issued for that record and no public key was ever issued it, whatever width or mint
+    ///   it is written in.
     ///
     /// EVERY other value the store holds no key under is the key reported ABSENT: a value of a
     /// form a public key IS issued in that names nothing, an identifier of this service's OTHER
-    /// mint ([`is_minted_uuid`]) — which claims no namespace of the letter mint for these routes
-    /// to read, whichever kind of that mint the account holds under it — and a value of no mint of
+    /// mint ([`is_minted_uuid`]) that this account holds no record under — which claims no
+    /// namespace of the letter mint for these routes to read — and a value of no mint of
     /// this service at all: a word, a hyphenated name, a namespace label over an opaque body, a
     /// recased identifier, a letter no kind of this service issues an identifier under at any
     /// width.

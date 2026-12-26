@@ -27,11 +27,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
-    published_mapping_control_arns, ComAmazonawsControlcatalogControlcatalogState as Catalog,
-    ControlMappingRecord, MappingDetails, PUBLISHED_FRAMEWORKS,
+    catalog_published_control_arns, published_mapping_control_arns,
+    ComAmazonawsControlcatalogControlcatalogState as Catalog, ControlMappingRecord, MappingDetails,
+    PUBLISHED_FRAMEWORKS,
 };
 
-use crate::control_catalog::{drain, error_code, Emulator};
+use crate::control_catalog::{catalog_arn, drain, error_code, Emulator};
 
 /// The route `ListControlMappings` is bound to, and the member carrying its items
 /// (`POST /list-control-mappings`, `ControlMappings`).
@@ -103,51 +104,58 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
     );
 
     let mut covered = 0usize;
-    // One row per published control; the page sizes walk the same filtered sequence
-    // one mapping at a time, three at a time and in a single page.
-    for control in catalog.controls.values() {
+    // One row per control ARN the catalog publishes mapping content for: the controls whose
+    // record it serves, the ones it publishes a set for without this emulator holding that
+    // record, and the ones a published RELATED_CONTROL row names (`state::
+    // catalog_published_control_arns`) — a set is published per control ARN, so the filter
+    // has to answer for each. The page sizes walk the same filtered sequence one mapping at
+    // a time, three at a time and in a single page.
+    let mapped = catalog_published_control_arns();
+    for control_arn in mapped {
         let expected: Vec<Value> = catalog
             .control_mappings
             .values()
-            .filter(|record| record.control_arn == control.arn)
+            .filter(|record| &record.control_arn == control_arn)
             .map(wire)
             .collect();
         assert!(
             !expected.is_empty(),
-            "case control {}: a published control must have a recorded mapping set",
-            control.arn
+            "case control {control_arn}: a control the catalog publishes mapping content for \
+             must have a recorded mapping set"
         );
-        let body = format!(r#"{{"Filter":{{"ControlArns":["{}"]}}}}"#, control.arn);
+        let body = format!(r#"{{"Filter":{{"ControlArns":["{control_arn}"]}}}}"#);
         for page_size in [None, Some(1u32), Some(3)] {
             let reported = drain(&emulator, MAPPINGS_PATH, MAPPINGS_KEY, page_size, &body).await;
             assert_eq!(
                 reported,
                 expected,
-                "case control {} maxResults={page_size:?}: expected the {} mapping(s) the \
-                 catalog records, got {reported:?}",
-                control.arn,
+                "case control {control_arn} maxResults={page_size:?}: expected the {} \
+                 mapping(s) the catalog records, got {reported:?}",
                 expected.len()
             );
         }
         covered += expected.len();
 
-        // The recorded set spans the kinds the catalog has to answer for: a control served
-        // from the cross-walk of the objective it implements reports the common control it
-        // implements, and every control satisfies items in more than one published
-        // compliance framework (a control is cross-walked into several frameworks, so a
-        // single framework row cannot represent its coverage). A control whose own
-        // published set the catalog records carries the COMMON_CONTROL row that
-        // publication carries, which is none where the row names a common control this
-        // catalog publishes no identifier for.
+        // A control whose record the catalog serves reports a set spanning the kinds the
+        // catalog has to answer for: a control served from the cross-walk of the objective
+        // it implements reports the common control it implements, and every such control
+        // satisfies items in more than one published compliance framework (a control is
+        // cross-walked into several frameworks, so a single framework row cannot represent
+        // its coverage). A control whose own published set the catalog records carries
+        // whatever that publication carries, which is none of a kind whose row names a
+        // resource this catalog publishes no identifier for.
+        if !catalog.controls.contains_key(control_arn) {
+            continue;
+        }
         let kinds: BTreeSet<&str> = expected
             .iter()
             .filter_map(|mapping| mapping["MappingType"].as_str())
             .collect();
         assert!(
             kinds.contains("COMMON_CONTROL")
-                || published_mapping_control_arns().contains(&control.arn),
-            "case control {}: expected a COMMON_CONTROL mapping, got kinds {kinds:?}",
-            control.arn
+                || published_mapping_control_arns().contains(control_arn),
+            "case control {control_arn}: expected a COMMON_CONTROL mapping, got kinds \
+             {kinds:?}"
         );
         let frameworks: BTreeSet<&str> = expected
             .iter()
@@ -155,9 +163,8 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
             .collect();
         assert!(
             frameworks.len() >= 2,
-            "case control {}: expected items in at least two published frameworks, got \
-             {frameworks:?}",
-            control.arn
+            "case control {control_arn}: expected items in at least two published \
+             frameworks, got {frameworks:?}"
         );
     }
 
@@ -247,8 +254,9 @@ async fn every_mapping_kind_round_trips_through_its_own_filter() {
             } => {
                 let target = control_arn.as_deref().unwrap_or_default();
                 assert!(
-                    catalog.controls.contains_key(target),
-                    "case relation on {}: related control {target} is not published",
+                    catalog_published_control_arns().iter().any(|arn| arn == target),
+                    "case relation on {}: related control {target} is named by no identifier \
+                     the catalog publishes",
                     record.control_arn
                 );
                 Some(relation_type.as_str())
@@ -398,6 +406,9 @@ enum PublishedRow {
     /// its kind and its place in the sequence and its target is checked against the
     /// common controls `ListCommonControls` serves.
     CommonControl,
+    /// A RELATED_CONTROL row: the opaque identifier the catalog publishes the related
+    /// control's ARN under, and the relation it publishes between the two.
+    RelatedControl(&'static str, &'static str),
 }
 
 /// The mapping rows the catalog publishes for one control, in publication order, keyed by
@@ -434,8 +445,9 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "AC-3"),
             PublishedRow::Framework("PCI-DSS-v4.0", "8.3.3"),
             PublishedRow::Framework("FedRAMP-r5", "AC-12"),
-            // The publication's next place is a RELATED_CONTROL row naming a control the
-            // catalog does not publish here, so the rows below it close up.
+            // [14] The related control the publication names in this place, which the
+            // catalog publishes this control as an ALTERNATIVE to.
+            PublishedRow::RelatedControl("2gs4kuel872d33kk0902oapl7", "ALTERNATIVE"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "AC-3"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "AC-12"),
             PublishedRow::Framework("ISO-IEC-27001:2013-Annex-A", "A.9.2.3"),
@@ -458,8 +470,8 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("AWS-WAF-v10", "SEC05-BP02"),
             PublishedRow::Framework("CMMC-Level2", "AC.L2-3.1.3"),
             PublishedRow::Framework("ACSC-ISM-02-Mar-2023", "ISM-1182"),
-            // The publication's next place is a RELATED_CONTROL row naming a control the
-            // catalog does not publish here, so the rows below it close up.
+            // The related control the publication names in the place after it.
+            PublishedRow::RelatedControl("6a9yf7cegptk35qdpp1a67h8y", "ALTERNATIVE"),
             PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "SC-7(3)"),
             PublishedRow::Framework("ACSC-ISM-02-Mar-2023", "ISM-1181"),
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-01.02"),
@@ -473,6 +485,9 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.IR-04.01"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.9"),
             PublishedRow::Framework("PCI-DSS-v4.0", "10.4.2"),
+            // [3] The related control the publication names in this place, which the
+            // catalog publishes this control as a COMPLEMENTARY to.
+            PublishedRow::RelatedControl("ywt2dac1mdoeffk216hldg2q", "COMPLEMENTARY"),
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.PS-04.02"),
             PublishedRow::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
@@ -495,8 +510,8 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("SSAE-18-SOC-2-Oct-2023", "C1.1"),
             PublishedRow::Framework("PCI-DSS-v3.2.1", "3.1"),
             PublishedRow::CommonControl,
-            // The publication's next place is a RELATED_CONTROL row naming a control the
-            // catalog does not publish here, so the rows below it close up.
+            // [8] The related control the publication names in this place.
+            PublishedRow::RelatedControl("bmnq0zblbrnn2ee921xh24pn2", "ALTERNATIVE"),
             PublishedRow::Framework("FedRAMP-r4", "SI-12"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SI-12"),
             PublishedRow::Framework("FedRAMP-r5", "SI-12"),
@@ -521,6 +536,9 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CIS-v8.0", "12.2"),
             PublishedRow::Framework("FedRAMP-r5", "AC-4"),
             PublishedRow::Framework("CIS-v7.1", "12.4"),
+            // [10] The related control the publication names in this place, which the
+            // catalog publishes this proactive control as a COMPLEMENTARY to.
+            PublishedRow::RelatedControl("5z82gribzptw1rdfcau8z9z7w", "COMPLEMENTARY"),
         ],
     ),
 ];
@@ -574,12 +592,36 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
         // order.
         for page_size in [None, Some(1u32), Some(3)] {
             let reported = drain(&emulator, MAPPINGS_PATH, MAPPINGS_KEY, page_size, &body).await;
-            // The relations a control is published alongside are recorded with the pair
-            // they hold between, so they are not part of this table.
-            let reported: Vec<&Value> = reported
-                .iter()
-                .filter(|mapping| mapping["MappingType"] != "RELATED_CONTROL")
-                .collect();
+            // A relation the catalog publishes with the PAIR it holds between rather than
+            // in this control's set is reported after the published rows, so the published
+            // sequence is the leading rows and every row past it is one of those relations:
+            // a set that served an extra FRAMEWORK or COMMON_CONTROL row, or an extra row
+            // of its own publication, fails here.
+            for (position, extra) in reported.iter().skip(published.len()).enumerate() {
+                let case = format!(
+                    "{designator} maxResults={page_size:?} row {}",
+                    published.len() + position
+                );
+                assert_eq!(
+                    extra["MappingType"].as_str(),
+                    Some("RELATED_CONTROL"),
+                    "case {case}: only a relation recorded with the pair it holds between \
+                     is served past the published set, got {extra:?}"
+                );
+                // Such a pair is recorded between two controls whose records the catalog
+                // serves, so the row names one of those — not a control the catalog
+                // publishes only mapping content for, which would mean the published set
+                // itself served a row past the publication.
+                let target = extra["Mapping"]["RelatedControl"]["ControlArn"]
+                    .as_str()
+                    .unwrap_or_default();
+                assert!(
+                    catalog.controls.contains_key(target),
+                    "case {case}: a relation recorded with its pair names a control the \
+                     catalog publishes a record of, got {target}"
+                );
+            }
+            let reported: Vec<&Value> = reported.iter().take(published.len()).collect();
             assert_eq!(
                 reported.len(),
                 published.len(),
@@ -621,6 +663,20 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
                              control the catalog publishes"
                         );
                     }
+                    PublishedRow::RelatedControl(identifier, relation) => assert_eq!(
+                        (
+                            mapping["MappingType"].as_str(),
+                            mapping["Mapping"]["RelatedControl"]["ControlArn"].as_str(),
+                            mapping["Mapping"]["RelatedControl"]["RelationType"].as_str(),
+                        ),
+                        (
+                            Some("RELATED_CONTROL"),
+                            Some(catalog_arn(identifier).as_str()),
+                            Some(*relation)
+                        ),
+                        "case {case}: expected the published RELATED_CONTROL row \
+                         {identifier} / {relation}, got {mapping:?}"
+                    ),
                 }
             }
 
@@ -637,7 +693,7 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
                 .iter()
                 .filter_map(|row| match row {
                     PublishedRow::Framework(name, _) => Some(*name),
-                    PublishedRow::CommonControl => None,
+                    PublishedRow::CommonControl | PublishedRow::RelatedControl(..) => None,
                 })
                 .collect();
             assert_eq!(
@@ -779,33 +835,58 @@ async fn narrowing_a_published_set_by_mapping_type_keeps_the_published_rows_in_o
 
             // For a control whose published set the catalog records, those rows are the
             // publication's rows of this kind, in publication order: a FRAMEWORK row by
-            // the designator and item the publication gives it, a COMMON_CONTROL row by
-            // its kind and place (the ARN naming a common control is one the catalog
-            // assigns, and `mapping_type_agreement.rs` reads it back through
-            // `ListCommonControls`). A relation is recorded with the pair it holds
-            // between rather than in a published set, so a recorded set reports none.
+            // the designator and item the publication gives it, a RELATED_CONTROL row by
+            // the identifier and relation it publishes, and a COMMON_CONTROL row by its
+            // kind and place (the ARN naming a common control is one the catalog assigns,
+            // and `mapping_type_agreement.rs` reads it back through `ListCommonControls`).
+            // A relation the catalog publishes with the pair it holds between rather than
+            // in this set is reported after the published rows, so the comparison reads as
+            // many rows of this kind as the publication carries.
             if let Some(published) = published {
-                let expected: Vec<Option<(&str, &str)>> = published
+                let expected: Vec<Option<(String, String)>> = published
                     .iter()
                     .filter_map(|row| match (row, mapping_type) {
                         (PublishedRow::Framework(name, item), "FRAMEWORK") => {
-                            Some(Some((*name, *item)))
+                            Some(Some(((*name).to_string(), (*item).to_string())))
                         }
+                        (
+                            PublishedRow::RelatedControl(identifier, relation),
+                            "RELATED_CONTROL",
+                        ) => Some(Some((catalog_arn(identifier), (*relation).to_string()))),
                         (PublishedRow::CommonControl, "COMMON_CONTROL") => Some(None),
                         _ => None,
                     })
                     .collect();
-                let served: Vec<Option<(&str, &str)>> = from_whole
+                let served: Vec<Option<(String, String)>> = from_whole
                     .iter()
-                    .map(|mapping| {
-                        mapping["Mapping"]["Framework"]["Name"].as_str().map(|name| {
+                    // Only the RELATED_CONTROL arm can carry rows past the publication's —
+                    // the relations recorded with the pair they hold between — so every
+                    // other kind is compared whole and an extra row of it fails.
+                    .take(if mapping_type == "RELATED_CONTROL" {
+                        expected.len()
+                    } else {
+                        from_whole.len()
+                    })
+                    .map(|mapping| match mapping_type {
+                        "RELATED_CONTROL" => Some((
+                            mapping["Mapping"]["RelatedControl"]["ControlArn"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            mapping["Mapping"]["RelatedControl"]["RelationType"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                        )),
+                        _ => mapping["Mapping"]["Framework"]["Name"].as_str().map(|name| {
                             (
-                                name,
+                                name.to_string(),
                                 mapping["Mapping"]["Framework"]["Item"]
                                     .as_str()
-                                    .unwrap_or_default(),
+                                    .unwrap_or_default()
+                                    .to_string(),
                             )
-                        })
+                        }),
                     })
                     .collect();
                 assert_eq!(
@@ -814,6 +895,22 @@ async fn narrowing_a_published_set_by_mapping_type_keeps_the_published_rows_in_o
                      row(s) of this kind, in publication order, got {from_whole:?}",
                     expected.len()
                 );
+                // Whatever this control serves past its publication's rows of this kind is
+                // a relation recorded with the PAIR it holds between — recorded between two
+                // controls whose records the catalog serves, so each such row names one of
+                // those. A row naming anything else would be a row of the published set
+                // served past the publication.
+                for extra in from_whole.iter().skip(expected.len()) {
+                    let target = extra["Mapping"]["RelatedControl"]["ControlArn"]
+                        .as_str()
+                        .unwrap_or_default();
+                    assert!(
+                        mapping_type == "RELATED_CONTROL"
+                            && catalog.controls.contains_key(target),
+                        "case control {control_arn} {mapping_type}: only a relation recorded \
+                         with its pair is served past the published rows, got {extra:?}"
+                    );
+                }
             }
 
             let body = format!(

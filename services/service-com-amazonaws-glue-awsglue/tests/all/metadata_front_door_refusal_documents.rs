@@ -7,14 +7,15 @@
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
-//! RULE 1 — a refusal the service BEHIND that front end answered reaches a client twice
-//! over: the modelled `Message` carries the sentence itself, and the lowercase `message`
-//! member the front end adds carries the whole answered DOCUMENT as text. An SDK reads a
-//! JSON error's text out of the lowercase member first (botocore fills `Error.Message`
-//! from `body.get("message", body.get("Message", ""))`), so it surfaces that document while
-//! the body's own member still states the sentence. A refusal whose class is the whole
-//! statement — the attachment delete that resolves to nothing — carries the EMPTY document
-//! `{}` rather than nothing at all.
+//! RULE 1 — a refusal the service BEHIND that front end answered states its SENTENCE in both
+//! members a client can read it from: the modelled `Message` and the lowercase `message` the
+//! front end adds. An SDK reads a JSON error's text out of the lowercase member first
+//! (botocore fills `Error.Message` from `body.get("message", body.get("Message", ""))`), so
+//! whatever that member holds is the message every client is told this refusal states —
+//! which is why it holds the sentence itself and never a document, an envelope or any other
+//! restatement of the answered body wrapping it. A refusal whose class is the whole
+//! statement — the attachment delete that resolves to nothing — carries NEITHER member,
+//! rather than one holding a stand-in for the sentence it does not have.
 //!
 //! RULE 2 — a value outside a member's modelled bound is the FRONT END's own refusal, and it
 //! answers one in the operation's own modelled `InvalidInputException` (HTTP 400) whose
@@ -24,7 +25,7 @@
 //! and neither operation models a `ValidationException` at all — their error sets are
 //! `AccessDeniedException`, `EntityNotFoundException`, `InternalServiceException`,
 //! `InvalidInputException` and `ThrottlingException`. Being the front end's own answer, that
-//! refusal carries no answered document either.
+//! refusal is left in the words that renderer wrote.
 //!
 //! The suites are tables whose rows differ along what the rules generalise over: the
 //! operation stating the refusal, the kind of entity it is about and the class of refusal
@@ -35,17 +36,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, constraint_message, emulator, error_code, error_message, ok};
 
-/// The member the front end carries the answered document in.
-const CARRIED_DOCUMENT_MEMBER: &str = "message";
-
-/// The document a refusal carrying `sentence` is answered with: the flat object the service
-/// behind the front end wrote, which is that sentence under the modelled member.
-///
-/// Built with the JSON serializer rather than by formatting braces, so a sentence carrying a
-/// quote or a backslash is escaped exactly as a document escapes it.
-fn carried_document(sentence: &str) -> String {
-    json!({ "Message": sentence }).to_string()
-}
+/// The member the front end reports the refusal's sentence in.
+const CARRIED_DETAIL_MEMBER: &str = "message";
 
 /// The `Id` of a created record, which every row addresses the record by afterwards.
 fn id_of(operation: &str, body: &Value) -> String {
@@ -74,8 +66,9 @@ struct RefusalRow {
     sentence: Option<String>,
 }
 
-/// RULE 1: every refusal of this surface carries the answered document under the lowercase
-/// `message`, with the modelled `Message` still holding the sentence itself.
+/// RULE 1: every refusal of this surface states its SENTENCE in the lowercase `message` the
+/// front end adds as well as in the modelled `Message` — the text itself, with nothing
+/// wrapping it, because that member is the one an SDK reports as the error's message.
 ///
 /// The rows differ along the operation that states the refusal (reads, updates, creates and a
 /// delete), along the kind of entity it is about (a glossary, a glossary term, a
@@ -83,7 +76,7 @@ struct RefusalRow {
 /// not exist, a name already taken, a name outside what the surface admits, and a refusal
 /// that states nothing at all).
 #[tokio::test]
-async fn every_business_metadata_refusal_carries_the_answered_document() {
+async fn every_business_metadata_refusal_states_its_sentence_itself() {
     let router = emulator();
 
     // The records the collision rows below collide with, and the asset the attachment row
@@ -236,7 +229,7 @@ async fn every_business_metadata_refusal_carries_the_answered_document() {
             row.error,
             error_code(&body)
         );
-        let expected_document = match &row.sentence {
+        let expected_sentence = match &row.sentence {
             Some(sentence) => {
                 assert_eq!(
                     error_message(&body),
@@ -244,7 +237,7 @@ async fn every_business_metadata_refusal_carries_the_answered_document() {
                     "case {}: the modelled Message must carry the sentence itself, got {body}",
                     row.case
                 );
-                carried_document(sentence)
+                sentence.clone()
             }
             None => {
                 assert_eq!(
@@ -253,33 +246,36 @@ async fn every_business_metadata_refusal_carries_the_answered_document() {
                     "case {}: this refusal states no sentence at all, got {body}",
                     row.case
                 );
-                // The whole document of a body stating nothing is the empty object.
-                "{}".to_string()
+                // There is no sentence to report, so the member the front end would report
+                // one in is absent as well.
+                "<no message>".to_string()
             }
         };
         assert_eq!(
             constraint_message(&body),
-            expected_document,
-            "case {}: expected the carried document {expected_document:?}, got {body}",
+            expected_sentence,
+            "case {}: expected the sentence {expected_sentence:?} itself, got {body}",
             row.case
         );
-        // What the front end carries is a DOCUMENT: a client that parses that member reads
-        // the body the service behind it wrote, sentence and all.
-        let reparsed: Value = serde_json::from_str(&constraint_message(&body))
-            .unwrap_or_else(|e| panic!("case {}: the carried document must parse ({e})", row.case));
-        assert_eq!(
-            reparsed.get("Message").and_then(Value::as_str),
-            row.sentence.as_deref(),
-            "case {}: the carried document must state the same sentence, got {reparsed}",
-            row.case
-        );
+        // What that member carries is the TEXT a client is told, so it is not a document
+        // restating the answered body: nothing parses out of it.
+        if row.sentence.is_some() {
+            assert!(
+                serde_json::from_str::<Value>(&constraint_message(&body))
+                    .ok()
+                    .is_none_or(|parsed| parsed.get("Message").is_none()),
+                "case {}: the reported message is the sentence, not a document carrying it, \
+                 got {body}",
+                row.case
+            );
+        }
     }
 
-    // A SUCCESS of the same surface carries neither member: the document is a refusal's.
+    // A SUCCESS of the same surface carries neither member: a wording is a refusal's.
     let served = ok(&router, "GetGlossary", &json!({ "Identifier": &taken_glossary })).await;
     assert!(
-        served.get(CARRIED_DOCUMENT_MEMBER).is_none() && served.get("Message").is_none(),
-        "a served read carries no refusal document, got {served}"
+        served.get(CARRIED_DETAIL_MEMBER).is_none() && served.get("Message").is_none(),
+        "a served read carries no refusal wording, got {served}"
     );
 }
 
@@ -362,13 +358,14 @@ async fn an_identifier_past_the_modelled_maximum_is_the_operations_own_refusal()
                 "case {case} at {characters} characters: the rejected value must not be quoted \
                  back, got {body}"
             );
-            // The front end's OWN refusal carries no answered document: nothing behind it
-            // answered this request.
+            // The front end's OWN refusal is left in the words that renderer wrote: the
+            // clause is the modelled member's, and the front end reports no sentence of the
+            // service behind it, because nothing behind it answered this request.
             assert_eq!(
                 constraint_message(&body),
                 "<no message>",
-                "case {case} at {characters} characters: the front end's own refusal carries no \
-                 document, got {body}"
+                "case {case} at {characters} characters: the front end's own refusal reports \
+                 nothing of a service behind it, got {body}"
             );
         }
     }

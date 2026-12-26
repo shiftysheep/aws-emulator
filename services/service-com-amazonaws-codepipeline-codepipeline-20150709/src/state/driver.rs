@@ -46,6 +46,7 @@ use crate::ops::types::{Condition, SourceRevision};
 /// `state/driver/artifact_keys.rs`.
 mod artifact_keys;
 use artifact_keys::artifact_key;
+pub(crate) use artifact_keys::artifact_key_prefix;
 /// The work a CodeBuild action's build is started and settled by, in
 /// `state/driver/build_action.rs`.
 mod build_action;
@@ -178,7 +179,7 @@ pub async fn advance<Eng: Send + Sync + 'static>(
             super::executions_awaiting_artifact_credentials(&store, pipeline_name)
         };
         for execution_id in awaiting {
-            super::vend_artifact_credentials(&state, ctx, &execution_id, now);
+            super::vend_artifact_credentials(engine, &state, ctx, &execution_id, now);
         }
     }
     advance_in_region(engine, ctx.callback(), &region, pipeline_name).await;
@@ -339,13 +340,15 @@ struct StepContext<'a> {
 /// it — a stage runs one execution at a time, so an execution that is not inside a stage
 /// holds it against nobody. What keeps it at the boundary makes no difference: the turn of
 /// that stage belonging to another execution, a disabled transition, the pipeline not
-/// having admitted it past that boundary at all, or only the span the crossing itself takes
-/// ([`super::execution::StageRun::entry_due`]) all leave it outside the stage, where a newer
-/// execution catches up with it. So a start made while the execution before it is still
-/// crossing a boundary takes that stage from it, and releasing whatever closed a boundary
-/// (the execution in the stage finishing, an inbound transition being enabled) lets the
-/// NEWEST execution that was waiting there continue rather than the one that reached the
-/// boundary first.
+/// having admitted it past that boundary at all, or only the span a crossing from the stage
+/// before it takes ([`super::execution::StageRun::entry_due`]) all leave it outside the
+/// stage, where a newer execution catches up with it. So a start made while the execution
+/// before it is still crossing a boundary takes that stage from it, and releasing whatever
+/// closed a boundary (the execution in the stage finishing, an inbound transition being
+/// enabled) lets the NEWEST execution that was waiting there continue rather than the one
+/// that reached the boundary first. The stage an execution is ADMITTED into is entered at
+/// once rather than crossed into, so a start that follows another one finds the execution
+/// ahead inside the stage it was started in and waits behind it.
 ///
 /// `QUEUED` keeps every waiting execution — they enter in the order they arrived — and a
 /// `PARALLEL` execution waits for no other one at all
@@ -510,6 +513,23 @@ fn admit_queued(
     }
 }
 
+/// Whether the `index`th action of `run` is one whose work CodePipeline handed to a job
+/// worker OUTSIDE this service, so the service itself never completes it.
+///
+/// `PollForJobs` "is valid only for action types with "Custom" in the owner field": the
+/// job of a `Custom`-owned action is handed to the account's own worker, which reports the
+/// outcome back through `PutJobSuccessResult`/`PutJobFailureResult`. Every other owner's
+/// action is one this service performs, dispatches to the provider that performs it, or
+/// holds the request for (a manual approval).
+fn awaits_an_outside_worker(
+    declaration: &crate::ops::types::PipelineDeclaration,
+    run: &super::execution::StageRun,
+    index: usize,
+) -> bool {
+    super::execution::declared_action(declaration, run, index)
+        .is_some_and(|declared| declared.action_type_id.owner == super::ACTION_OWNER_CUSTOM)
+}
+
 /// Move one execution forward, returning the work it claimed, if any.
 fn step_execution(
     record: &mut PipelineExecutionRecord,
@@ -524,21 +544,30 @@ fn step_execution(
     // A graceful stop COMPLETES the work already in flight and starts nothing further:
     // `PipelineExecution$status` documents `Stopping` as the status of an execution that
     // is "either completing or abandoning in-progress actions" and `Stopped` as the one
-    // it reaches, so an execution that is stopping and waiting runs out exactly its
-    // IN-PROGRESS actions. An action whose next step is this engine's is therefore still
-    // stepped — so the work it started finishes rather than being left half done — while
-    // one waiting for a party outside this service (the approver of a manual approval,
-    // the worker holding a job) keeps the execution `Stopping` until that party answers,
-    // which is the state a caller who chose to stop and wait may still abandon. An
-    // execution with no action in progress at all — one still waiting its turn at a stage
-    // boundary included — has nothing left to complete, so it settles at the first step
-    // after the request. This is decided BEFORE whose turn it is to enter a stage,
+    // it reaches, so an execution that is stopping and waiting runs out exactly the
+    // IN-PROGRESS actions this service itself carries to completion. An action whose next
+    // step is this engine's is therefore still stepped — so the work it started finishes
+    // rather than being left half done — and so is one waiting for an answer this service
+    // holds the request for (the approver of a manual approval), which keeps the execution
+    // `Stopping` until that answer arrives and is the state a caller who chose to stop and
+    // wait may still abandon.
+    //
+    // An action whose work was HANDED OVER to a job worker outside this service is not one
+    // the service completes at all ([`awaits_an_outside_worker`]), so it is not what a stop
+    // waits for: the execution settles and that action is abandoned, which is what leaves
+    // the worker's job carrying no work any more.
+    //
+    // An execution with no action in progress at all — one still waiting its turn at a
+    // stage boundary included — has nothing left to complete, so it settles at the first
+    // step after the request. This is decided BEFORE whose turn it is to enter a stage,
     // because an execution that is stopping is not waiting for a turn any more.
     if record.status == STATUS_STOPPING {
-        let in_flight = record
-            .stages
-            .iter()
-            .position(|stage| stage.actions.iter().any(super::ActionRun::is_in_progress));
+        let declaration = context.declaration;
+        let in_flight = record.stages.iter().position(|stage| {
+            stage.actions.iter().enumerate().any(|(index, action)| {
+                action.is_in_progress() && !awaits_an_outside_worker(declaration, stage, index)
+            })
+        });
         let Some(stage) = in_flight else {
             settle_stopped(record, now);
             return None;
@@ -598,15 +627,24 @@ fn step_execution(
                     record.stages[index].entry_due = Some(now + ACTION_STEP);
                     return None;
                 }
-                // CROSSING the boundary is that same clock-owed step even when nothing
-                // holds the execution there: the step that REACHES the boundary records
-                // when the crossing falls due, and until then the execution is AT the
-                // boundary rather than inside the stage — so the stage still reports the
-                // run that left it, and an execution started behind this one catches up
-                // with it there.
-                let entry_due = *record.stages[index]
-                    .entry_due
-                    .get_or_insert(now + ACTION_STEP);
+                // CROSSING from one stage to the NEXT is that same clock-owed step even
+                // when nothing holds the execution there: the step that REACHES the
+                // boundary records when the crossing falls due, and until then the
+                // execution is AT the boundary rather than inside the stage — so the stage
+                // still reports the run that left it, and an execution started behind this
+                // one catches up with it there.
+                //
+                // ENTERING the pipeline is not such a crossing: the stage an execution is
+                // ADMITTED into is the stage the call that started it puts it in, so it is
+                // entered at the instant the pipeline admits it rather than a span later.
+                // That is what makes a start that follows another one wait BEHIND it —
+                // the execution ahead is inside the stage it was started in and holds it —
+                // instead of taking that stage from a run that had not begun.
+                let crossed_into = index > 0;
+                let entry_due = *record.stages[index].entry_due.get_or_insert(match crossed_into {
+                    true => now + ACTION_STEP,
+                    false => now,
+                });
                 if entry_due > now {
                     return None;
                 }

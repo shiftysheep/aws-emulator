@@ -224,17 +224,22 @@ append turns, then the terminal status `CompleteRollout` sealed it with (`ready`
 `failed`), then `reward_received` once `UpdateReward` has recorded the scores. Each of
 the last two is ONE transition of the stored trajectory, admitted only from a status
 that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
-`400 ValidationException` with the one sentence the lifecycle words such a refusal with
+`409 ConflictException` with the one sentence the lifecycle words such a refusal with
 (`state::transition_message`) — including a seal asking for the status the trajectory
 already holds, and a reward submission under a new `ClientToken` for a trajectory whose
-scores are already recorded. Both operations are `@idempotent` and bind a
-`@idempotencyToken` `ClientToken`, which is recorded with the transition it took. For the
-REWARD submission that identifier is also compared with the one a later call carries
-(`state::Trajectory::is_reward_retry`): a submission repeating it for the scores the
-trajectory already holds is the SAME call arriving again, so it is answered the way it
-was answered then and writes nothing. A repeat SEAL is refused whichever identifier it
-repeats — the mark is a transition of the trajectory, so a later one asks for a
-transition already taken. A seal
+scores are already recorded. Such a call is well formed: what it disagrees with is the
+current state of the trajectory it names, which is the class the model declares for
+exactly these two operations, so the `400 ValidationException` the model documents as
+being about the request's syntax and parameters is left to a request whose own values
+this service will not accept (`state::admit_lifecycle_transition` decides the class for
+both operations at once). Both operations are `@idempotent` and bind a
+`@idempotencyToken` `ClientToken`, which is recorded with the transition it took and is
+also compared with the one a later call carries (`state::is_retry_of`, through
+`state::Trajectory::is_seal_retry` and `state::Trajectory::is_reward_retry`): a call
+repeating it for the transition the trajectory still holds — the same seal, or the same
+scores — is the SAME call arriving again, so it is answered the way it was answered then
+and writes nothing. Every other later call is a new one, refused by the transition the
+recorded call took. A seal
 that would make a trajectory the platform already FAILED eligible for reward submission
 again is answered by naming that termination instead
 (`state::platform_termination_message`, chosen between the two by
@@ -245,7 +250,8 @@ failed before it issued any inference call is the normal case of it, so that mar
 what establishes the trajectory and its terminal status, under the same lock the
 transition is applied in (`state::MissingTrajectory::for_seal`). That is what makes the
 create-and-seal atomic: of any number of simultaneous marks of one rollout exactly one
-commits, and every other is refused by the transition the winner made. A seal claiming
+commits, and every other is refused by the transition the winner made — or, carrying the
+winner's own identifier, re-answered as that mark. A seal claiming
 the rollout completed successfully (`ready`, which is also what an omitted `Status`
 means) is a claim ABOUT a rollout that ran, and `UpdateReward` only ever SCORES a
 trajectory, so each of those is served only by a record this store already holds and a

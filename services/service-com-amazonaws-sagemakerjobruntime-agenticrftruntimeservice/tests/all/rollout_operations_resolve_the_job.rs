@@ -510,8 +510,8 @@ async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
         assert_eq!(
             (rewarded.status, rewarded.error_code(), rewarded.message()),
             (
-                400,
-                "ValidationException".to_string(),
+                409,
+                "ConflictException".to_string(),
                 format!(
                     "Cannot transition trajectory {trajectory_id} to reward_received from current \
                      status: failed"
@@ -526,7 +526,7 @@ async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
 }
 
 /// RULE: a seal the trajectory's current status does not admit is refused
-/// `400 ValidationException`, and WHICH sentence it carries follows from what the caller
+/// `409 ConflictException`, and WHICH sentence it carries follows from what the caller
 /// asked for: asking to make a trajectory the platform already failed eligible for reward
 /// submission is answered by naming that termination, while every other inadmissible seal
 /// is answered by the transition it asked for.
@@ -620,8 +620,8 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
         };
         assert_eq!(
             (refused.status, refused.error_code(), refused.message()),
-            (400, "ValidationException".to_string(), expected.clone()),
-            "case {case:?}: expected 400 ValidationException {expected:?}, got {} {:?} / {}",
+            (409, "ConflictException".to_string(), expected.clone()),
+            "case {case:?}: expected 409 ConflictException {expected:?}, got {} {:?} / {}",
             refused.status,
             refused.error_type,
             refused.text()

@@ -532,8 +532,9 @@ async fn a_batched_run_is_the_run_the_single_read_reports() {
 /// Source for both bounds:
 /// `smithy_query(query="shape",shape="DataQualityRulesetEvaluationRunIdList")` — the list is
 /// `length 1..100` and its member targets `HashString`, `length 1..255`. Each published bound
-/// is exercised, plus one past it; an id INSIDE the element bounds is an address like any
-/// other, so an unknown one is a miss rather than a refusal.
+/// is exercised, plus one past it; an id inside the element bounds that CARRIES the grammar
+/// every run id has is an address like any other, so an unknown one is a miss rather than a
+/// refusal.
 #[tokio::test]
 async fn run_ids_outside_the_modeled_bounds_are_refused() {
     let (router, engine) = emulator_with_engine();
@@ -556,19 +557,36 @@ async fn run_ids_outside_the_modeled_bounds_are_refused() {
         );
     }
 
-    // At the published element MINIMUM the id is still a value the member admits, so it
-    // addresses a run like any other and the absence is reported rather than refused: this
-    // surface publishes no grammar an id has to carry beyond the member's own constraints.
+    // At the published element MINIMUM a value carries no room for the grammar every run id
+    // has, so it addresses no run that could ever exist and is REFUSED rather than reported as
+    // a miss; the shortest value that does address one is the grammar's prefix itself.
     let shortest = "r".repeat(MIN_RUN_ID_LENGTH);
-    let body = batch_get(&router, std::slice::from_ref(&shortest)).await;
+    let (status, body) = call(
+        &router,
+        "BatchGetDataQualityRulesetEvaluationRun",
+        &json!({ "RunIds": [&shortest] }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case an id at the element minimum: a value outside the grammar is refused, got \
+         {status} with {body}"
+    );
+    assert!(
+        error_code(&body).ends_with("InvalidInputException"),
+        "case an id at the element minimum: expected InvalidInputException, got {} in {body}",
+        error_code(&body)
+    );
+    let shortest_address = DATA_QUALITY_RUN_ID_PREFIX.to_string();
+    let body = batch_get(&router, std::slice::from_ref(&shortest_address)).await;
     assert_eq!(
         string_list(&body, "RunsNotFound"),
-        vec![shortest.clone()],
-        "case an id at the element minimum: an admitted id is a miss, got {body}"
+        vec![shortest_address.clone()],
+        "case the shortest id of the grammar: an admitted id is a miss, got {body}"
     );
     assert!(
         batched_runs(&body).is_empty(),
-        "case an id at the element minimum: no run is stored under it, got {body}"
+        "case the shortest id of the grammar: no run is stored under it, got {body}"
     );
 
     // A batch at each published list bound is served: the smallest the model admits, and the

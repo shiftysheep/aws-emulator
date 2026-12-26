@@ -163,9 +163,12 @@
 //!    first member to carry a hostname keeps it — and every later entry naming the other
 //!    one is refused, naming the member the caller wrote; its reference is then left
 //!    unresolved, exactly as rule 9 leaves the references of an entry rule 1 refused.
-//!    Judged only where Amazon EVS INSTALLS VCF, exactly as rules 9, 10, 12, 14 and 17
-//!    over this same member are: a mode that adds no host places none, so an inert
-//!    entry's placement member names no mechanism the action uses.
+//!    Judged WHEREVER the two members are present, exactly as rule 1 is and unlike rules
+//!    9, 10, 12, 14 and 17 over this same member: it is a prohibition on using the two
+//!    parameters together in one action, decided by comparing the members the request
+//!    wrote, so it derives no fact out of them — it resolves no reference, reads no store
+//!    and claims no name — and the doc states it of the action a request performs rather
+//!    than of the hosts a mode adds.
 //!
 //! Supplying a parameter the chosen VCF mode does not support is NOT one of them.
 //! `SELF_DEPLOYED` "does not support" `licenseInfo`, `hosts`, `vcfHostnames`, `siteId`
@@ -177,14 +180,16 @@
 //! ("If you supply input for this parameter, it will have no effect").
 //!
 //! "No effect" is what the rest of the service then owes them: a member this mode does
-//! not support is reported back and nothing else reads a fact out of it — no host is
+//! not support is reported back and nothing else derives a fact from it — no host is
 //! added for `hosts` ([`add_requested_hosts`]) and no license key is carried for
 //! `licenseInfo` ([`crate::state::StoredEnvironment::license_keys`]), so neither this
 //! environment's health checks nor another environment's see anything the mode does
 //! nothing with. The preconditions above owe them the same: a check that derives a fact
-//! out of an unsupported member — a name it claims, a resource it references — is asked
-//! only in the mode that uses it (rules 9, 10, 12, 14, 17 and 18), so only the shape's own
-//! structural constraints (rule 1) still judge it.
+//! out of an unsupported member — a name it claims, a resource it references, a catalogue
+//! entry it asks for — is asked only in the mode that uses it (rules 9, 10, 12, 14 and
+//! 17), so only the structural prohibitions the model states over the request's own
+//! members, which derive nothing from them, still judge it: the shape's (rule 1) and the
+//! action's (rule 18).
 //!
 //! Every one of those checks runs before anything is minted, and they are all
 //! evaluated: a request that breaks several is refused ONCE, with one
@@ -519,14 +524,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreateEnvironment` action" (this operation's doc) scopes the exclusion
         // `host_failures` applies to one entry to the whole request, so an entry naming
         // the mechanism a previous entry did not is refused even though it names only
-        // one. Asked, like the references resolved below, only where the hosts ARE
-        // added: a mode that adds no host places none, so no placement mechanism is
-        // used at all.
-        let placement_conflicts = if installs_vcf {
-            placement_mechanism_conflicts(input.hosts.as_deref().unwrap_or_default())
-        } else {
-            Vec::new()
-        };
+        // one. Asked WHEREVER the two members are present, exactly as `host_failures`
+        // above asks the same exclusion of one entry: it is a prohibition on using the
+        // two parameters together, decided by comparing the members the request wrote
+        // and nothing else, so it reads no store, resolves no reference and claims no
+        // name — none of the facts the mode gate below exists to leave underived.
+        let placement_conflicts =
+            placement_mechanism_conflicts(input.hosts.as_deref().unwrap_or_default());
         failures.extend(placement_conflicts.iter().map(|(index, mechanism)| {
             crate::state::placement_conflict_failure(&format!(
                 "hosts[{index}].{}",
@@ -1330,6 +1334,11 @@ fn placement_mechanism(host: &HostInfoForCreate) -> Option<PlacementMechanism> {
 /// way the first `vcfHostnames` member to carry a hostname keeps it — and every later
 /// entry naming the other one is refused, so a caller is told which entry departed from
 /// the mechanism the request had already chosen.
+///
+/// Decided from the `hosts` entries alone, as [`host_failures`] decides the same
+/// exclusion inside one entry: it compares the two members the request wrote and derives
+/// no fact out of either — no reference resolved, no store read, no name claimed — so the
+/// caller's own `vcfVersion` leaves it nothing to gate.
 fn placement_mechanism_conflicts(
     hosts: &[HostInfoForCreate],
 ) -> Vec<(usize, PlacementMechanism)> {

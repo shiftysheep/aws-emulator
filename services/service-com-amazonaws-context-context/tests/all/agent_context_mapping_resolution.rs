@@ -130,7 +130,7 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
                 connection_mappings: vec![mapping(&held.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     let case = "an update naming an unknown connection";
@@ -276,7 +276,7 @@ async fn an_arn_that_names_another_account_or_shape_resolves_no_connection() {
                 connection_mappings: vec![mapping(&expected_connection_arn(&held.id))],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     assert_eq!(
@@ -314,7 +314,7 @@ async fn a_mapping_naming_a_connection_that_is_not_active_is_a_conflict() {
                     sync_schedule: Some(SyncSchedule::Frequency("HOURLY".to_string())),
                     ..third_party_connection_input(connection_type)
                 },
-                201,
+                200,
             )
             .await;
         assert_eq!(

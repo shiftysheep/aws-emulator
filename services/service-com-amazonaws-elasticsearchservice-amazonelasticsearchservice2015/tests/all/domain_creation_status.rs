@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ElasticsearchDomainStatus$Created` — the domain CREATION status, driven as
+//! `ElasticsearchDomainStatus$Created` — the domain creation status, driven as
 //! real restJson1 requests through the router.
 //!
 //! The rule under test, asserted over a table of create requests rather than one
-//! recorded call: `Created` reports whether the domain's own creation has
-//! FINISHED ("true if the creation of an Elasticsearch domain is complete, false
-//! if domain creation is still in progress"), so it is false for as long as the
-//! provisioning the create started is in flight — the window
-//! `DomainProcessingStatus` reports `Creating` over and `Processing` is true
-//! over — and true from the instant that provisioning falls due. A later
-//! configuration change re-opens `Processing`, but only a create is a creation,
-//! so it never puts the member back to false.
+//! recorded call: `Created` reports that the domain's RECORD has been created, so
+//! every report of a stored domain carries `Created=true`, starting with the
+//! create's own response. How far the cluster behind the record has got is
+//! reported by the members computed from the provisioning clock instead —
+//! `Processing` is true and `DomainProcessingStatus` is `Creating` for as long as
+//! the span the create started is in flight, and a later configuration change
+//! re-opens `Processing` without ever reporting a creation again.
 //!
-//! Every read is also a pure read: the pair a caller observes is decided by the
+//! Every read is also a pure read: what a caller observes is decided by the
 //! clock alone, so polling never moves it backwards.
 
 use std::time::{Duration, Instant};
@@ -144,31 +143,32 @@ fn created_flag(case: &str, where_from: &str, status: &Value) -> bool {
 }
 
 /// The invariant every report of one domain satisfies, whenever it is sampled:
-/// `Created` is false for exactly the window `DomainProcessingStatus` reports
-/// `Creating` over, and a domain whose creation has not finished is
-/// `Processing`.
+/// a stored domain reports `Created=true`, and one whose provisioning has not
+/// finished (`DomainProcessingStatus` `Creating`) is `Processing`. Answers
+/// whether that provisioning has finished.
 fn assert_consistent(case: &str, where_from: &str, status: &Value) -> bool {
     let created = created_flag(case, where_from, status);
-    let processing_status = status["DomainProcessingStatus"].as_str().unwrap_or_default();
-    assert_eq!(
-        created,
-        processing_status != "Creating",
-        "case {case:?}: {where_from} reports Created={created} together with \
-         DomainProcessingStatus={processing_status:?}, got {status}"
-    );
     assert!(
-        created || status["Processing"].as_bool() == Some(true),
+        created,
+        "case {case:?}: {where_from} reports a stored domain with Created={created}, \
+         got {status}"
+    );
+    let processing_status = status["DomainProcessingStatus"].as_str().unwrap_or_default();
+    let provisioned = processing_status != "Creating";
+    assert!(
+        provisioned || status["Processing"].as_bool() == Some(true),
         "case {case:?}: {where_from} reports a domain still being created that is not \
          Processing, got {status}"
     );
-    created
+    provisioned
 }
 
-/// Look at the domain until its creation has finished, and answer that reading.
+/// Look at the domain until its provisioning has finished, and answer that
+/// reading.
 ///
 /// Every sample on the way is held to the invariant above, so a caller polling
 /// the member never observes a pair the service may not report.
-async fn poll_until_created(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+async fn poll_until_provisioned(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
     let began = Instant::now();
     loop {
         let read = describe(router, name).await;
@@ -178,17 +178,17 @@ async fn poll_until_created(router: &MultiServiceRouter, case: &str, name: &str)
         }
         assert!(
             began.elapsed() < SETTLE_DEADLINE,
-            "case {case:?}: the domain never finished being created, last read {status}"
+            "case {case:?}: the domain never finished being provisioned, last read {status}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
-/// RULE: the create itself answers "creation still in progress" — the span it
-/// starts is non-zero, so the status it echoes carries `Created=false` beside
-/// `Processing=true` and `DomainProcessingStatus="Creating"`.
+/// RULE: the create itself reports the record it created — `Created=true` —
+/// while the span it starts is non-zero, so the same status carries
+/// `Processing=true` and `DomainProcessingStatus="Creating"` beside it.
 #[tokio::test]
-async fn a_create_reports_a_creation_that_has_not_finished() {
+async fn a_create_reports_the_record_it_created_while_the_cluster_provisions() {
     for case in cases() {
         let router = router();
         let label = case.label;
@@ -201,8 +201,8 @@ async fn a_create_reports_a_creation_that_has_not_finished() {
         let status = created.at(label, "/DomainStatus").clone();
         assert_eq!(
             status["Created"],
-            json!(false),
-            "case {label:?}: the create echoes a creation that is still in progress, got {status}"
+            json!(true),
+            "case {label:?}: the create reports the record it created, got {status}"
         );
         assert_eq!(
             status["Processing"],
@@ -226,22 +226,29 @@ async fn a_create_reports_a_creation_that_has_not_finished() {
     }
 }
 
-/// RULE: the creation finishes by the CLOCK — once the provisioning span the
-/// create started has fallen due the same reads report `Created=true` beside
-/// `Processing=false` and `DomainProcessingStatus="Active"`, and nothing a
-/// caller does moves the member back.
+/// RULE: the provisioning finishes by the CLOCK — once the span the create
+/// started has fallen due the same reads report `Processing=false` and
+/// `DomainProcessingStatus="Active"`, with `Created` standing at true from the
+/// create's response through every later read.
 #[tokio::test]
-async fn a_creation_finishes_by_the_clock_and_then_reads_true_everywhere() {
+async fn provisioning_finishes_by_the_clock_and_created_stands_throughout() {
     for case in cases() {
         let router = router();
         let label = case.label;
-        create(&router, &case.request).await;
+        let created = create(&router, &case.request).await;
+        assert_eq!(
+            created.at(label, "/DomainStatus/Created"),
+            &json!(true),
+            "case {label:?}: the create reports the record it created, got {}",
+            created.body
+        );
 
-        let settled = poll_until_created(&router, label, case.name).await;
+        let settled = poll_until_provisioned(&router, label, case.name).await;
         assert_eq!(
             settled["Processing"],
             json!(false),
-            "case {label:?}: a domain whose creation is complete is not Processing, got {settled}"
+            "case {label:?}: a domain whose provisioning is complete is not Processing, got \
+             {settled}"
         );
         assert_eq!(
             settled["DomainProcessingStatus"],
@@ -249,28 +256,28 @@ async fn a_creation_finishes_by_the_clock_and_then_reads_true_everywhere() {
             "case {label:?}: that domain's processing status is Active, got {settled}"
         );
 
-        // A second read is the same answer: reporting the creation does not
+        // A second read is the same answer: reporting the domain does not
         // change what the next caller sees.
         let again = describe(&router, case.name).await;
         assert_eq!(
             again.at(label, "/DomainStatus/Created"),
             &json!(true),
-            "case {label:?}: a later read reports the same finished creation, got {}",
+            "case {label:?}: a later read reports the same record, got {}",
             again.body
         );
         let batch = describe_batch(&router, &[case.name]).await;
         assert_eq!(
             batch.at(label, "/DomainStatusList/0/Created"),
             &json!(true),
-            "case {label:?}: the batch describe reports the same finished creation, got {}",
+            "case {label:?}: the batch describe reports the same record, got {}",
             batch.body
         );
     }
 }
 
 /// RULE: only a create is a creation — a configuration change re-opens
-/// `Processing` on a domain whose creation has finished, and `Created` stays
-/// true throughout.
+/// `Processing` on a domain whose provisioning has finished, and the domain is
+/// never reported as being created again while `Created` stays true.
 #[tokio::test]
 async fn a_later_configuration_change_never_un_creates_the_domain() {
     // The changes differ in what they touch: the cluster, the storage, a map
@@ -297,7 +304,7 @@ async fn a_later_configuration_change_never_un_creates_the_domain() {
         let router = router();
         let name = "re-provisioned-domain";
         create(&router, &json!({ "DomainName": name })).await;
-        poll_until_created(&router, change, name).await;
+        poll_until_provisioned(&router, change, name).await;
 
         let updated = update_config(&router, name, body).await;
         assert_eq!(

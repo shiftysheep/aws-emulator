@@ -24,7 +24,9 @@
 //! both resource forms, and one through the subdomain spelling), several unsupported ones the
 //! recorded case did not name (the state-machine, event-bus and delivery-stream services
 //! beside the recorded stream one), the letter casing of the service field, both integration
-//! type words that carry such a `uri` (`AWS`, `AWS_PROXY`), a `uri` whose service field is a
+//! type words that carry such a `uri` (`AWS`, `AWS_PROXY` — the proxy one over the one
+//! unsupported backend whose invoking action that type is published for), a `uri` whose service
+//! field is a
 //! stage variable no control-plane call can resolve, and the ROLE ARN arm of the same member —
 //! the control the recorded case was told apart from.
 //!
@@ -135,10 +137,10 @@ const ROWS: &[Row] = &[
         admitted: false,
     },
     Row {
-        case: "the same stream action under the proxy type",
-        path_part: "kinesis-proxy",
+        case: "a stream invocation of Amazon Data Firehose under the proxy type",
+        path_part: "firehose-proxy",
         integration_type: "AWS_PROXY",
-        uri: "arn:aws:apigateway:us-east-1:kinesis:action/PutRecord",
+        uri: "arn:aws:apigateway:us-east-1:firehose:action/PutRecord",
         admitted: false,
     },
     Row {

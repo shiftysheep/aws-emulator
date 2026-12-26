@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::quota_workflow::{client, emulator, walk_pages, Client, ACCOUNT};
+use crate::quota_workflow::{client, emulator, quota_plane_services, walk_pages, Client, ACCOUNT};
 
 /// The status an awsJson front end answers every modelled CLIENT error on.
 const CLIENT_ERROR_STATUS: u16 = 400;
@@ -140,16 +140,7 @@ struct CatalogQuota {
 /// Every applied quota this emulator's catalog holds, discovered through the API and
 /// walked to the end of every page with the shared `walk_pages` helper.
 async fn catalog(client: &Client) -> Vec<CatalogQuota> {
-    let service_codes: Vec<String> = walk_pages(client, "ListServices", &json!({}), "Services", None)
-        .await
-        .iter()
-        .map(|service| {
-            service["ServiceCode"]
-                .as_str()
-                .unwrap_or_else(|| panic!("case ListServices: a service with no ServiceCode: {service}"))
-                .to_string()
-        })
-        .collect();
+    let service_codes: Vec<String> = quota_plane_services(client).await;
 
     let mut quotas = Vec::new();
     for service_code in service_codes {

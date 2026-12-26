@@ -777,8 +777,8 @@ async fn transitive_tags_and_a_source_identity_travel_the_chain_under_the_target
 
 /// A session tag key the calling session carries FORWARD is already set on the session a
 /// chained mint continues, so a request that passes that key again is refused — and the
-/// refusal is the one a repeated tag key gets, `InvalidParameterValue` with HTTP 400,
-/// naming the key it collided on.
+/// refusal is `InvalidParameterValue` with HTTP 400, stating the conflict in the fixed
+/// sentence AWS words it with, which names no key at all.
 ///
 /// The rows differ in which key the chained request passes: the carried one, the same key
 /// in another case (tag keys are compared without case), a key the first session holds
@@ -789,28 +789,18 @@ async fn a_tag_key_the_calling_session_carries_forward_cannot_be_passed_again() 
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
 
-    // (case, the tag key the chained request passes, expected status, the key the refusal
-    // must name)
-    let rows: [(&str, &str, u16, Option<&str>); 4] = [
-        (
-            "the carried key itself",
-            "project",
-            400,
-            Some("project"),
-        ),
-        (
-            "the carried key in another case",
-            "PROJECT",
-            400,
-            Some("project"),
-        ),
+    // (case, the tag key the chained request passes, expected status, whether it collides with
+    // an inherited transitive tag)
+    let rows: [(&str, &str, u16, bool); 4] = [
+        ("the carried key itself", "project", 400, true),
+        ("the carried key in another case", "PROJECT", 400, true),
         (
             "a key the first session holds but does not carry forward",
             "scratch",
             200,
-            None,
+            false,
         ),
-        ("a key neither session holds", "region", 200, None),
+        ("a key neither session holds", "region", 200, false),
     ];
 
     for (index, (case, passed_key, expected_status, collided)) in rows.into_iter().enumerate() {
@@ -869,20 +859,29 @@ async fn a_tag_key_the_calling_session_carries_forward_cannot_be_passed_again() 
              {body}"
         );
         match collided {
-            Some(key) => {
+            true => {
                 let message = element(&body, "Message").unwrap_or_default();
-                assert!(
-                    element(&body, "Code").as_deref() == Some("InvalidParameterValue")
-                        && message.contains(key),
-                    "case {case:?}: the refusal must be InvalidParameterValue naming {key:?}, \
-                     got {body}"
+                // The sentence is AWS's own, fixed: it states that one of the keys named
+                // conflicts with a transitive tag key of the calling session, and names
+                // neither the key nor the case it was spelled in.
+                assert_eq!(
+                    (
+                        element(&body, "Code").as_deref(),
+                        message.as_str(),
+                    ),
+                    (
+                        Some("InvalidParameterValue"),
+                        sts::state::TRANSITIVE_TAG_KEY_CONFLICT_MESSAGE,
+                    ),
+                    "case {case:?}: the refusal must be InvalidParameterValue with AWS's \
+                     transitive-tag-conflict sentence, got {body}"
                 );
                 assert!(
                     element(&body, "AccessKeyId").is_none(),
                     "case {case:?}: a refused assume must mint nothing, got {body}"
                 );
             }
-            None => {
+            false => {
                 let second_key = member(case, &body, "AccessKeyId");
                 let held = engine
                     .state::<sts::state::ComAmazonawsStsAwssecuritytokenservicev20110615State>();

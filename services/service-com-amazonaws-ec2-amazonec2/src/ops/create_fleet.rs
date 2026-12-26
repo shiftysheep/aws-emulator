@@ -856,7 +856,13 @@ fn requested_payload_bytes(
                 .saturating_add(text(pool.launch.subnet_id.as_ref()))
                 .saturating_add(text(pool.launch.user_data.as_ref()))
                 .saturating_add(mapping_bytes)
-                .saturating_add(instance_bytes);
+                .saturating_add(instance_bytes)
+                // The launch SOURCE's own tags are retained by every resource this pool's
+                // launch creates — and, for a Spot pool, a second time by the Spot Instance
+                // request it is placed through — so both copies are asked for per instance,
+                // through the one definition of that charge
+                // ([`crate::state::LaunchTags::payload_bytes`]).
+                .saturating_add(pool.launch_tags.payload_bytes().saturating_mul(2));
             pool.view
                 .payload_bytes()
                 .saturating_add(per_instance.saturating_mul(pool.count))

@@ -91,6 +91,8 @@ const TOPIC_RULE_TYPE: &str = "rule";
 const SCHEDULED_AUDIT_TYPE: &str = "scheduledaudit";
 /// The resource-type token of a job template's ARN, as [`super::job_template_arn`] mints it.
 const JOB_TEMPLATE_TYPE: &str = "jobtemplate";
+/// The resource-type token of a job's ARN, as [`super::job_arn`] mints it.
+const JOB_TYPE: &str = "job";
 
 /// Which resource of this account a `resourceArn` names, for the operations that address
 /// a resource by ARN alone.
@@ -139,6 +141,11 @@ pub enum TaggedResource {
     /// `jobtemplate/<jobTemplateId>`: a job template, whose own create takes the tag set
     /// this plane then reads and writes (`CreateJobTemplate$tags`).
     JobTemplate(String),
+    /// `job/<jobId>`: an IoT job, whose own create takes the tag set this plane then reads
+    /// and writes (`CreateJob$tags`). The job itself lives in the SHARED jobs store every
+    /// creator of one records it in, so its tags are read there and not in this service's
+    /// own registries.
+    Job(String),
 }
 
 /// Which resource `resource_arn` names, or the sentence a request naming no resource of
@@ -213,6 +220,7 @@ pub fn parse_tagged_resource(resource_arn: &str) -> Result<TaggedResource, Strin
         TOPIC_RULE_TYPE => Ok(TaggedResource::TopicRule(identifier.to_string())),
         SCHEDULED_AUDIT_TYPE => Ok(TaggedResource::ScheduledAudit(identifier.to_string())),
         JOB_TEMPLATE_TYPE => Ok(TaggedResource::JobTemplate(identifier.to_string())),
+        JOB_TYPE => Ok(TaggedResource::Job(identifier.to_string())),
         _ => Err(untaggable()),
     }
 }
@@ -234,16 +242,24 @@ fn untaggable_resource_type_message(resource_type: &str) -> String {
     format!("Invalid resource type in ARN: {resource_type}")
 }
 
-/// The sentence a `resourceArn` that names no resource this service tags is refused with.
+/// The sentence a `resourceArn` the tag plane can read no IoT resource out of is refused
+/// with.
 ///
-/// AWS publishes the CLASS for this — `InvalidRequestException`, "The request is not
-/// valid" — and not the sentence it states it in, so the fixed text here is this
-/// emulator's rendering of that class: it names the MEMBER the value was bound at, the
-/// way this service already states a member whose value it could not read
-/// ([`super::invalid_cognito_identity_pool_id_message`]), and the only variable part is
-/// the value the request sent.
-fn untaggable_resource_message(resource_arn: &str) -> String {
-    format!("Invalid ResourceArn: {resource_arn}")
+/// What a caller has to change is the ARN itself — a value that is no ARN of this service's
+/// namespace addresses nothing this plane tags, whichever vendor's resource it names (a
+/// Greengrass deployment ARN, say) — so the refusal is about the ARN as a whole rather than
+/// about one part of it, and it is entirely FIXED TEXT: it echoes neither the value nor the
+/// member it was bound at, so a client learns that the ARN was not usable and nothing about
+/// what this account holds.
+///
+/// An ARN that IS of this namespace and names a resource TYPE carrying no tag set is a
+/// different refusal, which names that type ([`untaggable_resource_type_message`]).
+const UNREADABLE_RESOURCE_ARN_MESSAGE: &str = "Invalid arn in request";
+
+/// [`UNREADABLE_RESOURCE_ARN_MESSAGE`], reached through one function so every place that
+/// refuses such a value states the one sentence.
+fn untaggable_resource_message(_resource_arn: &str) -> String {
+    UNREADABLE_RESOURCE_ARN_MESSAGE.to_string()
 }
 
 /// The sentence a tag write whose `@required` collection arrived EMPTY is refused with.
@@ -269,9 +285,14 @@ impl TaggedResource {
     /// write stored is read out of the same field it was stored in. A create's tags are
     /// in that same field, which is why the tags a resource was created with are the tags
     /// the read reports.
+    ///
+    /// Both stores a taggable resource of this service can live in are handed in: its own
+    /// registries, and the SHARED jobs store every creator of an IoT job records one in
+    /// ([`Self::Job`]).
     pub fn tag_set_mut<'store>(
         &self,
         store: &'store mut ComAmazonawsIotAwsiotserviceState,
+        jobs: &'store mut ::service_common::iot_jobs::IotJobStore,
     ) -> Option<ResourceTagSet<'store>> {
         match self {
             Self::ThingGroup(name) => store
@@ -347,6 +368,12 @@ impl TaggedResource {
                 .job_templates
                 .get_mut(id)
                 .map(|template| ResourceTagSet::Optional(&mut template.tags)),
+            // A JOB is the one taggable resource of this service that does not live in its
+            // own registries: every creator of an IoT job records it in the shared store
+            // (`service_common::iot_jobs`), so its tag set is read there.
+            Self::Job(job_id) => jobs
+                .job_mut(job_id)
+                .map(|job| ResourceTagSet::Optional(&mut job.tags)),
         }
     }
 
@@ -386,6 +413,7 @@ impl TaggedResource {
             Self::TopicRule(name) => missing_topic_rule_message(name),
             Self::ScheduledAudit(name) => super::missing_scheduled_audit_message(name),
             Self::JobTemplate(id) => super::missing_job_template_message(id),
+            Self::Job(id) => super::missing_job_message(id),
         }
     }
 }
@@ -577,6 +605,10 @@ mod tests {
             (
                 crate::state::job_template_arn(region, "rollout"),
                 TaggedResource::JobTemplate("rollout".to_string()),
+            ),
+            (
+                crate::state::job_arn(region, "rollout-7"),
+                TaggedResource::Job("rollout-7".to_string()),
             ),
         ];
         for (arn, expected) in cases {

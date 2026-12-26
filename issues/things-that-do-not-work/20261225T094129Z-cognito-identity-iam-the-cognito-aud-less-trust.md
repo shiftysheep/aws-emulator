@@ -1,0 +1,43 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cognito-identity__iam.cognito-trust-without-an-aud-condition-rejected-by-iam cognito-identity__iam.get-id-serves-a-caller-whose-iam-policy-denies-it-like-an-unsigned-guest
+Issue-Key: cognito-identity__iam.cognito-trust-without-an-aud-condition-rejected-by-iam|run#11|AssertionError|assert refused == unscoped, f"CreateRole with a trust lacking aud was answered {refused!r}"
+Issue-Key: cognito-identity__iam.get-id-serves-a-caller-whose-iam-policy-denies-it-like-an-unsigned-guest|_explicit_refusal#20|Timeout|time.sleep(pause)
+Issue-Finder-Service: com.amazonaws.iam#AWSIdentityManagementV20100508
+Issue-Trace-Services: com.amazonaws.cognitoidentity#AWSCognitoIdentityService com.amazonaws.iam#AWSIdentityManagementV20100508
+Issue-Commit: b76505b0f604051226045e2c7eb21ee085356d8f
+
+# cognito-identity__iam: the Cognito aud-less trust refusal and the identity-pool explicit-deny refusal carry non-AWS messages (2 causes)
+
+> _Note: this issue was identified against the code base at commit `b76505b0f604051226045e2c7eb21ee085356d8f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateRole
+
+## Description
+REOPENS 20261217T010516Z-cognito-identity-iam-iam-accepts-a-cognito-identity-federated-trust-policy.md: its fix left the call refused. That issue is marked fixed, and the two checks it listed still fail — the aud-less Cognito trust is now refused, but with a message that is not IAM's, and the IAM-denied-caller scenario still never completes. Two causes, both on the Cognito-identity / IAM boundary.
+
+Cause 1 of 2: the MalformedPolicyDocument refusal of a cognito-identity.amazonaws.com federated trust policy with no aud condition is worded differently from IAM's.
+AWS: Smithy (iam) — CreateRole models MalformedPolicyDocumentException (awsQueryError code `MalformedPolicyDocument`, httpError 400); UpdateAssumeRolePolicy models the same error. The message text is recorded behavior only: `Trust policy with trusted principal <principal> must evaluate, using StringEquals, StringLike or StringEqualsIgnoreCase, <principal>:aud which is not scoped to all.` — fixed text is "Trust policy with trusted principal " + " must evaluate, using StringEquals, StringLike or StringEqualsIgnoreCase, " + ":aud which is not scoped to all."; its single variable part is the federated principal taken from the submitted document (here `cognito-identity.amazonaws.com`). The same refusal applies to UpdateAssumeRolePolicy when the aud condition is stripped from a trust that already carries it, and the role keeps its stored trust.
+Emulator: the status and code are right (400 / MalformedPolicyDocument, nothing written — GetRole of the refused name is NoSuchEntity as AWS words it), but the message is `A trust policy that federates cognito-identity.amazonaws.com must contain the cognito-identity.amazonaws.com:aud condition key.` — different fixed text entirely.
+Why: a client or operator that matches IAM's sentence (error-message assertions, branch logic keyed on the text, humans reading the refusal) does not recognise the refusal, and the message does not tell the caller WHICH operators may bind the aud condition — the part of IAM's sentence that carries the rule.
+Fix: the shared trust-policy validation clause behind the iam CreateRole and UpdateAssumeRolePolicy handlers — the Cognito federated-principal aud rule's message, not its verdict (the verdict is already correct).
+Traces: cognito-identity__iam.cognito-trust-without-an-aud-condition-rejected-by-iam.
+
+Cause 2 of 2: the explicit-deny refusal of cognito-identity:DescribeIdentity does not match AWS's authorization message, so the check burns its whole budget retrying it and never reaches the GetId leg.
+AWS: DescribeIdentity signed by a principal whose identity-based policy explicitly denies cognito-identity:* is refused `AccessDeniedException` with the message `User: <caller-arn> is not authorized to perform: cognito-identity:DescribeIdentity on resource: arn:<partition>:cognito-identity:<region>:<account>:identitypool/ with an explicit deny in an identity-based policy`. Fixed text: "User: ", " is not authorized to perform: ", " on resource: ", " with an explicit deny in an identity-based policy"; the variable parts are the caller's ARN, the action, and the resource ARN — whose `identitypool/` segment carries NO pool id, because the request names only an IdentityId. Recorded behavior only (cognito-identity's Smithy model does not declare AccessDeniedException; it is the IAM authorization refusal).
+Emulator: the check is killed by its budget — `Error: Check timed out after 60.0s`. The only path in it that can consume that budget is the refusal poll, which retries ten times with backoff (~55s) ONLY while the refusal's code is AccessDeniedException and the (code, message) pair differs from AWS's; any other code, or a served response, fails the check immediately instead. The emulator therefore refuses with the right error class and a message that diverges. Hypothesis: the handler authorizes against the full pool ARN, so the message names the pool, where AWS reports the pool-less `identitypool/` prefix — DescribeIdentity's authorization resource is built from `identity_pool_of(...)` and `identity_pool_arn(...)` (see Traces).
+Why: a client matching AWS's deny text does not recognise the refusal, and because the refusal never settles, the whole guest-access scenario behind it (a signed GetId being served a NEW guest identity exactly as an unsigned GetId is, both identities then listed by ListIdentities) is never exercised at all.
+Fix: the authorization-denial message of the cognito-identity DescribeIdentity handler — specifically the resource it names when it denies.
+Traces: cognito-identity__iam.get-id-serves-a-caller-whose-iam-policy-denies-it-like-an-unsigned-guest; handler path services/service-com-amazonaws-cognitoidentity-awscognitoidentityservice/src/ops/describe_identity.rs lines 199-208.
+
+## Evidence
+Cause 1 — expected ('MalformedPolicyDocument', 'Trust policy with trusted principal cognito-identity.amazonaws.com must evaluate, using StringEquals, StringLike or StringEqualsIgnoreCase, cognito-identity.amazonaws.com:aud which is not scoped to all.'). Actual, from the replay: AssertionError: CreateRole with a trust lacking aud was answered ('MalformedPolicyDocument', 'A trust policy that federates cognito-identity.amazonaws.com must contain the cognito-identity.amazonaws.com:aud condition key.'). Everything around it passes: the refused role is absent (NoSuchEntity, 'The role with name <name> cannot be found.'), and the aud-scoped twin is created and vends its pool's guests. Role names and the pool id are this run's values only.
+
+Cause 2 — expected AccessDeniedException with 'User: <caller-arn> is not authorized to perform: cognito-identity:DescribeIdentity on resource: arn:<partition>:cognito-identity:<region>:<account>:identitypool/ with an explicit deny in an identity-based policy'. Actual: 'Error: Check timed out after 60.0s' — the refusal poll (10 attempts, 1s doubling to 8s, ~55s total) retries while the code is AccessDeniedException and the message differs, so no verdict is reached and the signed-GetId and ListIdentities legs never run. The caller ARN, pool id and identity ids are per-run values.
+
+## Steps to Reproduce
+Cause 1: call iam:CreateRole with AssumeRolePolicyDocument = {Version 2012-10-17, Statement[{Effect Allow, Principal{Federated: cognito-identity.amazonaws.com}, Action sts:AssumeRoleWithWebIdentity, Condition{ForAnyValue:StringLike{cognito-identity.amazonaws.com:amr: unauthenticated}}}]} (no cognito-identity.amazonaws.com:aud). Observe 400 MalformedPolicyDocument and compare the message with AWS's sentence above. Repeat with UpdateAssumeRolePolicy on a role whose trust already carries the aud condition.
+
+Cause 2: create an identity pool with AllowUnauthenticatedIdentities=true; create an IAM user with an inline policy {Effect Deny, Action cognito-identity:*, Resource *} and an access key; call GetId unsigned to obtain a guest identity; then call DescribeIdentity on that identity signed with the denied user's key and compare the (code, message) with AWS's AccessDeniedException sentence — note the resource ARN ends at 'identitypool/' with no pool id. Then call GetId signed with the same key and confirm a NEW guest IdentityId is served, and that ListIdentities on the pool reports exactly the two identities.

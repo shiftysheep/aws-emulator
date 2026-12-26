@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The REFUSAL DOCUMENT the front end serving this service's business-metadata surface
-//! carries beside the body it answered with.
+//! The DETAIL MEMBER the front end serving this service's business-metadata surface carries
+//! beside the body it answered with.
 //!
 //! # The rule
 //!
 //! A refusal the business-glossary, glossary-term, metadata-form-type and attachment
 //! operations answer with travels through the front end that serves that surface, and that
-//! front end carries the DOCUMENT the service behind it wrote as the TEXT of a lowercase
-//! `message` member, beside that document's own members. So one refusal body states its
-//! sentence twice over: once in the modelled `Message` the error shape declares — the
-//! sentence itself, as every refusal of this service words it — and once as the whole
-//! document under `message`, which is the member an SDK reads a JSON error's text out of
-//! FIRST (botocore fills `Error.Message` from `body.get("message", body.get("Message",
-//! "")))`, so it reports the document where the body's own member holds the sentence). A
-//! refusal whose class is the whole statement — one that carries no sentence at all —
-//! therefore carries the EMPTY document, `{}`, rather than nothing.
+//! front end reports the refusal's SENTENCE under a lowercase `message` member beside the
+//! modelled `Message` the error shape declares. That member is the one an SDK reads a JSON
+//! error's text out of FIRST (botocore fills `Error.Message` from `body.get("message",
+//! body.get("Message", ""))`), so whatever it holds is the message every client is told this
+//! refusal states: it holds the sentence itself and nothing wrapping it — a document, an
+//! envelope or any other restatement of the body reaches a caller IN PLACE of the refusal's
+//! words. A refusal whose class is the whole statement — one that carries no sentence at all
+//! — therefore carries no such member either, rather than one holding a stand-in for the
+//! sentence it does not have.
 //!
 //! # Which answers it owns
 //!
 //! The front end carries what the service BEHIND it answered, so only a body that service
-//! wrote is given the document: a failure whose class is one of the error shapes those
+//! wrote is given the member: a failure whose class is one of the error shapes those
 //! operations model ([`MODELLED_ERROR_SHAPES`]). A refusal the front end answers ITSELF —
 //! the constraint envelope it renders for a request it will not pass on, which carries its
 //! own lowercase `message` — is its own answer and is left exactly as it was written, which
@@ -39,17 +39,16 @@
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
-/// The operations whose refusals the front end serving the business-metadata surface carries
-/// the answered document on: the business glossary, its terms, the metadata form types and
-/// the attachments of an asset.
+/// The operations whose refusals the front end serving the business-metadata surface reports
+/// the sentence of: the business glossary, its terms, the metadata form types and the
+/// attachments of an asset.
 ///
 /// RECORDED, per operation — see this module's documentation. The recordings behind it are
 /// the glossary, glossary-term and form-type refusals (an identifier that resolves to
 /// nothing, a name already taken, a name outside what the form type surface admits) and the
-/// attachment delete that resolves to nothing, whose carried document is the empty object;
-/// the remaining calls on those same four resources are listed with them, because what a
-/// refusal of one of them travels through is the resource's own front end rather than one
-/// call's.
+/// attachment delete that resolves to nothing, which states no sentence at all; the
+/// remaining calls on those same four resources are listed with them, because what a refusal
+/// of one of them travels through is the resource's own front end rather than one call's.
 pub(super) const FRONT_DOOR_OPERATIONS: [&str; 16] = [
     "CreateGlossary",
     "CreateGlossaryTerm",
@@ -87,60 +86,59 @@ const MODELLED_ERROR_SHAPES: [&str; 8] = [
     "ThrottlingException",
 ];
 
-/// The member the carried document travels under: the lowercase spelling of a JSON error's
-/// detail member, which no error shape of this model declares — the modelled one is
-/// `Message` — and which an SDK reads before that one.
-const CARRIED_DOCUMENT_MEMBER: &str = "message";
+/// The member the sentence is carried in: the lowercase spelling of a JSON error's detail
+/// member, which no error shape of this model declares — the modelled one is
+/// [`MODELLED_DETAIL_MEMBER`] — and which an SDK reads before that one.
+const CARRIED_DETAIL_MEMBER: &str = "message";
 
-/// The member an awsJson error body names its error shape in, which belongs to the PROTOCOL's
-/// envelope and not to the document the service behind the front end wrote.
-const SHAPE_DISCRIMINATOR: &str = "__type";
+/// The member the model's own error shapes declare their detail text in, which is where the
+/// sentence this layer carries is read from.
+const MODELLED_DETAIL_MEMBER: &str = "Message";
 
 /// The lowest status an answer of this service carries a refusal at, below which a response is
 /// a success and nothing here reads it.
 const FIRST_FAILURE_STATUS: u16 = 400;
 
-/// Whether the front end that carries the answered document serves `operation`
+/// Whether the front end that reports the refusal's sentence serves `operation`
 /// ([`FRONT_DOOR_OPERATIONS`]).
 pub(super) fn serves(operation: &str) -> bool {
     FRONT_DOOR_OPERATIONS.contains(&operation)
 }
 
-/// `resp` as the front end serving this surface carries it: the document the service behind it
-/// answered with, carried as the text of the lowercase `message` member of that same body.
+/// `resp` as the front end serving this surface carries it: the sentence the service behind it
+/// stated, reported under the lowercase `message` member of that same body.
 ///
-/// A success, a streamed body, a failure whose class is none of [`MODELLED_ERROR_SHAPES`] and
-/// a body that already carries that member are answered byte for byte as the renderer wrote
-/// them — the last of which is what keeps this idempotent and keeps a refusal the front end
-/// worded itself in its own words.
+/// A success, a streamed body, a failure whose class is none of [`MODELLED_ERROR_SHAPES`], one
+/// that states no sentence at all and a body that already carries that member are answered
+/// byte for byte as the renderer wrote them — the last of which is what keeps this idempotent
+/// and keeps a refusal the front end worded itself in its own words.
 #[must_use]
 pub(super) fn as_the_front_door_carries_it(resp: RtResponse) -> RtResponse {
-    let Some(document) = answered_document(&resp) else {
+    let Some(sentence) = answered_sentence(&resp) else {
         return resp;
     };
     ::service_common::error_detail_member::with_error_body_members(
         resp,
         &MODELLED_ERROR_SHAPES,
-        &[(CARRIED_DOCUMENT_MEMBER, &document)],
+        &[(CARRIED_DETAIL_MEMBER, &sentence)],
     )
 }
 
-/// The document the service behind the front end wrote for this answer: its error body with the
-/// protocol's own discriminator taken off, as text — `{}` for a refusal that states nothing
-/// about the request, which is the whole document of a body carrying no member but that
-/// discriminator.
+/// The sentence the service behind the front end stated for this answer: the text of its error
+/// body's own [`MODELLED_DETAIL_MEMBER`].
 ///
-/// `None` for a response there is no such document on: a success, a body that is not read back
-/// in memory, and one that is not a JSON object. WHICH of those bodies the member is then
-/// written on is [`::service_common::error_detail_member::with_error_body_members`]'s decision,
-/// so this reading and that writing cannot disagree about it.
-fn answered_document(resp: &RtResponse) -> Option<String> {
+/// `None` for a response there is no such sentence on: a success, a body that is not read back
+/// in memory, one that is not a JSON object, and a refusal whose class is the whole statement
+/// — which carries that member with no text or none of it at all. WHICH of those bodies the
+/// member is then written on is
+/// [`::service_common::error_detail_member::with_error_body_members`]'s decision, so this
+/// reading and that writing cannot disagree about it.
+fn answered_sentence(resp: &RtResponse) -> Option<String> {
     if resp.status().as_u16() < FIRST_FAILURE_STATUS {
         return None;
     }
-    let mut document: ::serde_json::Value = ::serde_json::from_slice(resp.body().bytes()?).ok()?;
-    document.as_object_mut()?.remove(SHAPE_DISCRIMINATOR);
-    ::serde_json::to_string(&document).ok()
+    let document: ::serde_json::Value = ::serde_json::from_slice(resp.body().bytes()?).ok()?;
+    Some(document.get(MODELLED_DETAIL_MEMBER)?.as_str()?.to_string())
 }
 
 #[cfg(test)]
@@ -148,6 +146,10 @@ mod tests {
     use super::*;
     use aws_smithy_types::body::SdkBody;
     use serde_json::Value;
+
+    /// The member an awsJson error body names its error shape in, which belongs to the
+    /// PROTOCOL's envelope and not to the body the service behind the front end wrote.
+    const SHAPE_DISCRIMINATOR: &str = "__type";
 
     /// A response at `status` carrying `body`.
     fn response(status: u16, body: &str) -> RtResponse {
@@ -163,19 +165,19 @@ mod tests {
             .expect("the body is JSON")
     }
 
-    /// RULE: a refusal the service behind the front end answered carries that whole document as
-    /// the text of the lowercase `message` member, while the modelled `Message` keeps the
-    /// sentence itself.
+    /// RULE: a refusal the service behind the front end answered reports its SENTENCE under the
+    /// lowercase `message` member — the text itself, with nothing wrapping it — while the
+    /// modelled `Message` states that same sentence.
     ///
-    /// Each row states the DOCUMENT the service behind the front end wrote; the body the
-    /// renderer produced is that document inside the protocol's envelope, which is the
+    /// Each row states the BODY the service behind the front end wrote; the body the
+    /// renderer produced is that one inside the protocol's envelope, which is the
     /// discriminator beside it. The rows differ along what the rule generalises over: which
-    /// modelled class the refusal is, whether the body states a sentence at all, what the
-    /// sentence carries (a quote, a backslash, a brace — the characters a document has to
-    /// escape), how many members the document holds, and the status the failure is answered at.
+    /// modelled class the refusal is, what the sentence carries (a quote, a backslash, a brace
+    /// — the characters a JSON string has to escape), how many members the body holds, and the
+    /// status the failure is answered at.
     #[test]
-    fn a_refusal_carries_the_answered_document_in_the_lowercase_member() {
-        // (case, status, the class, the document the service behind the front end wrote)
+    fn a_refusal_states_its_sentence_in_the_lowercase_member() {
+        // (case, status, the class, the body the service behind the front end wrote)
         let rows: Vec<(&str, u16, &str, Value)> = vec![
             (
                 "an identifier that resolves to nothing",
@@ -199,12 +201,6 @@ mod tests {
                 }),
             ),
             (
-                "a refusal that states nothing about the request",
-                400,
-                "EntityNotFoundException",
-                serde_json::json!({}),
-            ),
-            (
                 "a refusal carrying a second member beside its sentence",
                 400,
                 "EntityNotFoundException",
@@ -225,7 +221,7 @@ mod tests {
             let mut rendered = written.clone();
             rendered
                 .as_object_mut()
-                .expect("the row's document is an object")
+                .expect("the row's body is an object")
                 .insert(SHAPE_DISCRIMINATOR.to_string(), Value::String(class.to_string()));
             let answered = as_the_front_door_carries_it(response(status, &rendered.to_string()));
             assert_eq!(
@@ -234,18 +230,19 @@ mod tests {
                 "case {case:?}: the status is the renderer's own"
             );
             let document = decoded(&answered);
-            let carried = document
-                .get(CARRIED_DOCUMENT_MEMBER)
-                .and_then(Value::as_str);
-            let expected = written.to_string();
+            let carried = document.get(CARRIED_DETAIL_MEMBER).and_then(Value::as_str);
+            let sentence = written
+                .get(MODELLED_DETAIL_MEMBER)
+                .and_then(Value::as_str)
+                .expect("the row states a sentence");
             assert_eq!(
                 carried,
-                Some(expected.as_str()),
-                "case {case:?}: expected the carried document {expected:?}, got {document}"
+                Some(sentence),
+                "case {case:?}: expected the sentence {sentence:?} itself, got {document}"
             );
             assert_eq!(
-                document.get("Message"),
-                written.get("Message"),
+                document.get(MODELLED_DETAIL_MEMBER),
+                written.get(MODELLED_DETAIL_MEMBER),
                 "case {case:?}: the modelled Message keeps the sentence itself, got {document}"
             );
             assert_eq!(
@@ -253,22 +250,13 @@ mod tests {
                 Some(class),
                 "case {case:?}: the discriminator is the protocol's own, got {document}"
             );
-            // The document a client parses out of that member is the body the service behind
-            // the front end wrote, so it parses and states the same sentence.
-            let reparsed: Value = serde_json::from_str(carried.unwrap_or_default())
-                .unwrap_or_else(|e| panic!("case {case:?}: the carried document must parse ({e})"));
-            assert_eq!(
-                reparsed.get("Message"),
-                written.get("Message"),
-                "case {case:?}: the carried document states the same sentence, got {reparsed}"
-            );
         }
     }
 
     /// RULE: a body this layer does not own is answered byte for byte as its renderer wrote it
     /// — a success, a failure whose class these operations do not model (the constraint
-    /// envelope the front end itself answers, the scaffold's 501), and one that already carries
-    /// the member.
+    /// envelope the front end itself answers, the scaffold's 501), one that states no sentence
+    /// at all, and one that already carries the member.
     #[test]
     fn a_body_the_front_door_does_not_own_is_answered_unchanged() {
         // (case, status, the body)
@@ -289,9 +277,14 @@ mod tests {
                 r#"{"__type":"NotImplemented","message":"not implemented in this emulator"}"#,
             ),
             (
+                "a refusal whose class is the whole statement",
+                400,
+                r#"{"__type":"EntityNotFoundException"}"#,
+            ),
+            (
                 "a body already carrying the member",
                 400,
-                r#"{"__type":"EntityNotFoundException","Message":"Business glossary abc not found.","message":"{}"}"#,
+                r#"{"__type":"EntityNotFoundException","Message":"Business glossary abc not found.","message":"Business glossary abc not found."}"#,
             ),
             (
                 "a body that is not a JSON object",
@@ -310,7 +303,7 @@ mod tests {
         }
     }
 
-    /// RULE: the front end carries the document for the operations of the business-metadata
+    /// RULE: the front end reports the sentence for the operations of the business-metadata
     /// surface and for no other operation of this service.
     #[test]
     fn the_front_door_serves_the_business_metadata_surface_alone() {

@@ -226,11 +226,24 @@ impl TenantDatabaseRecord {
 
     /// `TenantDatabaseARN`, from the stored region and the minted resource id — the id
     /// rather than the name, because the name can be changed and the ARN cannot.
+    ///
+    /// The resource-id segment is that id written in LOWER CASE, which is the spelling Amazon
+    /// RDS gives this ARN: the id itself is minted in the upper-case alphabet every regional
+    /// resource id of this service is written in
+    /// ([`mint_tenant_database_resource_id`]) and `TenantDatabaseResourceId` reports it as
+    /// minted, while the ARN built over it carries the case-folded spelling — the recorded
+    /// form of each member. Case-folding changes no identifier: the segment still names the
+    /// id the envelope reports beside it, so a client that reads an id out of the ARN recovers
+    /// that member, and the ARN this service hands out is the ARN it resolves a tag request by
+    /// ([`super::tags`], which matches a `ResourceName` against this very value).
     pub fn arn(&self) -> String {
         emulator_server::emulator_arn(
             ARN_NAMESPACE,
             &self.region,
-            &format!("{ARN_RESOURCE_TYPE}:{}", self.resource_id),
+            &format!(
+                "{ARN_RESOURCE_TYPE}:{}",
+                self.resource_id.to_ascii_lowercase()
+            ),
         )
     }
 

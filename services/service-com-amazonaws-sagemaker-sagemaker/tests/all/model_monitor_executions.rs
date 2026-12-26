@@ -650,3 +650,99 @@ async fn the_listing_refuses_what_it_cannot_serve() {
         "expected the four runs the schedule has made due to still be reported, got {listed}"
     );
 }
+
+/// RULE: a reader of the model monitor CONFIGURATION refuses an identifier this account holds
+/// no configuration for with the modelled `ResourceNotFound` (HTTP 400) carrying
+/// `Config [<arn>] does not exist` — the subject in SQUARE BRACKETS, no closing period, and the
+/// bracketed identifier always the model-monitor-config ARN the request's
+/// `ModelMonitorConfigNameOrArn` resolves to in the Region it signed for, whichever of the two
+/// forms it arrived in. The error's own class travels in the response's error-code field, never
+/// in the sentence.
+///
+/// The rows differ along what the rule generalises over: the operation that resolves the
+/// identifier (every implemented one that reads or writes a configuration by name or ARN), the
+/// identifier's FORM (`^(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:model-monitor-config/`
+/// `\S+|[a-zA-Z][a-zA-Z0-9-_]{0,127})$`, smithy_query query="operation"
+/// operation="GetModelMonitorConfig") and its shape — the shortest name, a long one, one
+/// carrying both separators the pattern admits, an ARN of another Region and an ARN of another
+/// account, each of which addresses no configuration here.
+#[tokio::test]
+async fn a_configuration_no_identifier_resolves_to_is_refused_naming_its_resolved_arn() {
+    let emulator = Emulator::new();
+    create_config(&emulator, "heldConfig", "rate(1 hour)").await;
+
+    let long_name = format!("c{}", "a".repeat(120));
+    let rows: Vec<(&str, String)> = vec![
+        ("the shortest name", "c".to_string()),
+        ("a long name", long_name),
+        ("a name carrying both separators", "mm-config_9".to_string()),
+        ("a near miss of the held configuration", "heldConfigs".to_string()),
+        (
+            "an ARN nothing was created under",
+            format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:model-monitor-config/nobody"),
+        ),
+        (
+            "an ARN of another Region",
+            format!("arn:aws:sagemaker:eu-west-3:{ACCOUNT}:model-monitor-config/heldConfig"),
+        ),
+        (
+            "an ARN of another account",
+            format!("arn:aws:sagemaker:{REGION}:210987654321:model-monitor-config/heldConfig"),
+        ),
+    ];
+
+    for (case, identifier) in rows {
+        // A NAME is resolved against the Region the request signed for; an ARN is the
+        // identifier the caller already sent, so it is echoed as it arrived.
+        let resolved = if identifier.starts_with("arn:") {
+            identifier.clone()
+        } else {
+            format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:model-monitor-config/{identifier}")
+        };
+        let expected = format!("Config [{resolved}] does not exist");
+        for operation in [
+            "GetModelMonitorConfig",
+            "DeleteModelMonitorConfig",
+            "UpdateModelMonitorConfig",
+        ] {
+            let case = format!("{case}/{operation}");
+            let (status, refused) = emulator
+                .call(
+                    operation,
+                    &json!({ "ModelMonitorConfigNameOrArn": &identifier }),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "ResourceNotFound"),
+                "case {case}: expected 400 ResourceNotFound, got {status} with {refused}"
+            );
+            let reported = message_field(&refused);
+            assert_eq!(
+                reported, expected,
+                "case {case}: expected {expected:?}, got {reported:?}"
+            );
+            assert!(
+                !reported.contains("ResourceNotFound"),
+                "case {case}: the sentence repeats no error code, got {reported:?}"
+            );
+        }
+    }
+
+    // The configuration this account DOES hold is still read back by either form of its
+    // identifier, so the refusals above are the identifier failing to resolve.
+    let held_arn = format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:model-monitor-config/heldConfig");
+    for identifier in ["heldConfig".to_string(), held_arn.clone()] {
+        let read = emulator
+            .ok(
+                "GetModelMonitorConfig",
+                &json!({ "ModelMonitorConfigNameOrArn": identifier }),
+            )
+            .await;
+        assert_eq!(
+            str_field(&read, "ModelMonitorConfigArn"),
+            held_arn,
+            "case the held configuration: it must be served, got {read}"
+        );
+    }
+}

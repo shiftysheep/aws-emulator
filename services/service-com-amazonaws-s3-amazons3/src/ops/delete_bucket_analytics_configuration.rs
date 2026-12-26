@@ -213,20 +213,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A DELETE does not judge the id against the PATTERN or the LENGTH bound either:
-        // those bound what a PUT may record, and a delete names a configuration the bucket
-        // either carries or does not, which the not-there refusal below reports — the
-        // reading `GetBucketAnalyticsConfiguration` gives the same id. A call stating NO id
-        // at all identifies no configuration to remove, which S3 reports against the id
-        // itself ([`crate::state::ConfigurationIdFault::Unstated`]).
-        if let Some(unstated @ crate::state::ConfigurationIdFault::Unstated) =
-            crate::state::configuration_id_fault(&input.id)
-        {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                unstated.code(),
-                unstated.status(),
-                unstated.message(),
-            ));
+        // A value outside the rule every bucket configuration id shares
+        // ([`crate::state::configuration_id_fault`]) is not an id at all, so it addresses no
+        // configuration this bucket could ever have carried: refused against the id itself,
+        // ahead of the per-id lookup below, by the one reading every delete of an id-addressed
+        // configuration shares ([`crate::service::configuration_id::removal_refusal`]).
+        if let Some(refusal) = crate::service::configuration_id::removal_refusal(&input.id) {
+            return Err(refusal);
         }
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
             // Unreachable: the lookup above ran under this same guard.

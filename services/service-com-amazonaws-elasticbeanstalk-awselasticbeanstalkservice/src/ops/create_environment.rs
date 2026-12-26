@@ -272,8 +272,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         // IAM decides whether this caller may launch the environment the request
         // names BEFORE anything is read or written, so a caller its policies do
-        // not permit is refused and no environment is launched for it.
-        if let Some(message) = crate::service::authorization::refusal(
+        // not permit is refused and no environment is launched for it. The
+        // decision carries the condition keys the request answers for: the
+        // application the environment is in, the solution stack it is created
+        // from, and the tags the launch passes.
+        if let Some(message) = crate::service::authorization::refusal_in_context(
             &*self.engine,
             ctx,
             <Self as smithy_server_runtime::Operation>::NAME,
@@ -282,6 +285,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.application_name,
                 input.environment_name.as_deref(),
             ),
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name)
+                .from_solution_stack(&region, input.solution_stack_name.as_deref())
+                .with_tags(input.tags.as_deref().unwrap_or_default()),
         ) {
             return Err(CreateEnvironmentError::access_denied(message));
         }
@@ -788,12 +795,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // `OptionSettings` over them — the same precedence every other
         // configuration source has, so an option the request states wins and
         // one it leaves out is the template's.
-        let option_settings = crate::state::merge_option_settings(
-            template
-                .as_ref()
-                .map(|template| template.option_settings.as_slice())
-                .unwrap_or_default(),
-            input.option_settings.as_deref().unwrap_or_default(),
+        let option_settings = crate::state::reconciled_option_settings(
+            crate::state::merge_option_settings(
+                template
+                    .as_ref()
+                    .map(|template| template.option_settings.as_slice())
+                    .unwrap_or_default(),
+                input.option_settings.as_deref().unwrap_or_default(),
+            ),
         );
         if option_settings.len() > crate::state::MAX_CONFIGURATION_OPTION_SETTINGS {
             return Err(CreateEnvironmentError::invalid_parameter_value(

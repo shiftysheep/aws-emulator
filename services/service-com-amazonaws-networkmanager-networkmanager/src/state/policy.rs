@@ -146,11 +146,15 @@ pub fn validate_policy_document(document: &str) -> Result<(), Vec<CoreNetworkPol
         .and_then(::serde_json::Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     for (index, entry) in asn_ranges.iter().enumerate().take(MAX_POLICY_ASN_RANGES) {
-        if let Some((first, last)) = asn_range_bounds(entry).filter(|(first, last)| first > last) {
+        if asn_range_bounds(entry).is_some_and(|(first, last)| first > last) {
+            // What the entry CARRIED is reported nowhere: the refusal states the requirement
+            // every `asn-ranges` entry has to meet, and the only part of it the submitted
+            // document decides is the path of the entry that failed it
+            // ([`invalid_asn_range_message`]).
             let path = asn_range_path(index);
             errors.push(policy_error(
                 POLICY_ERROR_INVALID_ASN_RANGE,
-                format!("{path}: start ASN {first} is greater than end ASN {last}"),
+                invalid_asn_range_message(index),
                 &path,
             ));
         }
@@ -2211,6 +2215,27 @@ pub(super) fn edge_location_path(index: usize) -> String {
 /// `core-network-configuration`, where a refusal about that entry is reported.
 pub(super) fn asn_range_path(index: usize) -> String {
     format!("$.{POLICY_CONFIGURATION}.{POLICY_ASN_RANGES}[{index}]")
+}
+
+/// What the policy validator states about an `asn-ranges` entry that is not a range of AS
+/// numbers it can assign from: the REQUIREMENT itself, which the whole sentence is — the order
+/// the two endpoints must be written in, and the two AS number ranges Cloud WAN draws core
+/// network ASNs from, with their published bounds.
+///
+/// Fixed text, including the bracket its 16-bit range closes with: it names neither the
+/// entry's own numbers nor any other part of the submitted document, so what a caller reads
+/// out of the refusal is which ASN ranges are legal rather than which ones it sent. The only
+/// variable part of the refusal is the JSON path the sentence is prefixed by
+/// ([`invalid_asn_range_message`]).
+const INVALID_ASN_RANGE_REQUIREMENT: &str = "the left endpoint of ASN ranges must be less than \
+     or equal to the right endpoint and the left/right end points must in 16 bit range \
+     [64512,65534}] or 32-bit range [4200000000,4294967294]";
+
+/// The whole `Message` of the `Errors` entry the `asn-ranges` entry at `index` is refused
+/// with: that entry's JSON path, then the requirement the validator states for every such
+/// entry.
+pub(super) fn invalid_asn_range_message(index: usize) -> String {
+    format!("{}: {INVALID_ASN_RANGE_REQUIREMENT}", asn_range_path(index))
 }
 
 /// One entry of a `CoreNetworkPolicyException`'s `Errors` list.

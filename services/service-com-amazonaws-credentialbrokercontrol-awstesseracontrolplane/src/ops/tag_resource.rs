@@ -138,6 +138,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(TagResourceErrorModeled::ValidationException(invalid).into());
         }
 
+        // "Tags are missing from request": the operation's own `tags` member is
+        // `@required` with a minimum of one entry, so a map with nothing in it is
+        // refused before the store is touched rather than served as a tagging that
+        // applied no tag.
+        if input.tags.is_empty() {
+            return Err(TagResourceErrorModeled::ValidationException(
+                crate::state::tags_missing(),
+            )
+            .into());
+        }
+
         let tags: ::std::collections::BTreeMap<String, String> = input
             .tags
             .iter()

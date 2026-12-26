@@ -16,10 +16,10 @@
 //! Where each of its readings is asserted now:
 //!
 //! * the read contract itself, and the control it is read against —
-//!   `all/config_recorded_queue_is_the_control_for_an_unrecorded_refusal` pins it IN PROCESS,
-//!   spanning the forms a queue is configured in and the forms of a key the account recorded
-//!   nothing for;
-//! * the BRING-UP — the same sibling provisions the account the way AWS documents it (the
+//!   `services/service-com-amazonaws-configservice-starlingdoveservice/tests/all/recorded_queue_is_the_control_for_an_unrecorded_refusal.rs`
+//!   pins it IN PROCESS, spanning the forms a queue is configured in and the forms of a key
+//!   the account recorded nothing for;
+//! * the BRING-UP — that same suite provisions the account the way AWS documents it (the
 //!   role and its trust policy, the delivery bucket and its policy, the recorder and its
 //!   delivery channel) and asserts the started recorder reports that it is recording, so a leg
 //!   that answered a refusal a client would have to retry past fails there;

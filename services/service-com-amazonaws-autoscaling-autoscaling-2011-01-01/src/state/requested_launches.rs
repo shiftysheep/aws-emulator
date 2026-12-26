@@ -371,10 +371,20 @@ impl AutoScalingState {
     /// instance type and placement, in launch order.
     ///
     /// Every value comes from the record of the instance itself — the type Amazon EC2
-    /// launched it as, the market it bought it on ([`ec2_instances::market_type_of`]) and the
+    /// launched it as, the market it bought it on ([`ec2_instances::market_type_of`]), the
     /// zone the group placed it in, with the subnet read from the account's own Amazon EC2
-    /// store ([`ec2_instances::subnet_of`]), where the placement is EC2's own fact — so the
-    /// collection reports what was launched rather than what was asked for.
+    /// store ([`ec2_instances::subnet_of`]), where the placement is EC2's own fact, and WHERE
+    /// the instance came from ([`super::StoredInstance::arrived_from`]) — so the collection
+    /// reports what was launched rather than what was asked for.
+    ///
+    /// `Origin` is that last one: the place the instance came from into the group, named as
+    /// this service names the two ends of an instance's move
+    /// ([`super::LifecycleEndpoint::name`]) — Amazon EC2 for capacity Amazon EC2 provided,
+    /// the group's own warm pool for an instance it had already prepared there. It is read
+    /// off each instance's record rather than assumed, so a launch's answer and the lifecycle
+    /// event the same move publishes report one origin, and instances that came from
+    /// different places are reported as different collections the way instances bought on
+    /// different markets are.
     fn launched_collections<Eng: Send + Sync + 'static>(
         &self,
         engine: &Eng,
@@ -397,11 +407,13 @@ impl AutoScalingState {
             let market_type = ec2_instances::market_type_of(engine, instance_id);
             let instance_type = instance.instance_type.clone();
             let zone = instance.availability_zone.clone();
+            let origin = instance.arrived_from.name();
             if let Some(collection) = collections.iter_mut().find(|collection| {
                 collection.instance_type == instance_type
                     && collection.market_type.as_deref() == market_type
                     && collection.subnet_id == subnet_id
                     && collection.availability_zone.as_deref() == Some(zone.as_str())
+                    && collection.origin.as_deref() == Some(origin)
             }) {
                 collection
                     .instance_ids
@@ -416,6 +428,7 @@ impl AutoScalingState {
                 availability_zone: Some(zone.clone()),
                 availability_zone_id: zone_id_of(&zone),
                 instance_ids: Some(vec![instance_id.clone()]),
+                origin: Some(origin.to_string()),
             });
         }
         collections

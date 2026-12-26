@@ -403,17 +403,20 @@ async fn max_results_pages_the_set_and_the_token_resumes_it() {
     );
 }
 
-/// `MaxResults` outside the window this read serves is refused; each bound itself is accepted.
+/// `MaxResults` outside the window this read serves is refused; each bound itself is accepted,
+/// and so is a page size BELOW the published floor, which this read is recorded serving
+/// ([`service_com_amazonaws_ec2_amazonec2::service::page_size_window`]).
 #[tokio::test]
 async fn max_results_is_accepted_at_its_bounds_and_refused_past_them() {
     let router = emulator();
     offer_one(&router, "bounds", TRANSFER_ACCOUNTS[0]).await;
 
-    // The model's published floor (`range 5..1000`) and one below it, then the ceiling this read
+    // The model's published floor (`range 5..1000`) and one below it — which this read serves
+    // as the smallest page it pages with rather than refusing — then the ceiling this read
     // enforces itself and one past it.
     let ceiling = i64::from(ADDRESS_TRANSFER_PAGE_SIZE_CEILING);
     let rows = [
-        (4, 400),
+        (4, 200),
         (5, 200),
         (ceiling, 200),
         (ceiling + 1, 400),

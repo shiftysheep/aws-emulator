@@ -218,8 +218,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             s3_sse_algorithm: export.s3_sse_algorithm.clone(),
             s3_sse_kms_key_id: export.s3_sse_kms_key_id.clone(),
             s3_bucket_owner: export.s3_bucket_owner.clone(),
-            failure_code: export.failure_code.clone(),
-            failure_message: export.failure_message.clone(),
+            // Both failure members are a statement about an export that encountered an
+            // error, so they are answered off this record's own status — present for a
+            // `FAILED` export and absent for every other, exactly as `itemsCount` below is
+            // answered only for a completed one
+            // ([`crate::state::StoredExport::reported_failure`]).
+            failure_code: export
+                .reported_failure()
+                .map(|failure| failure.code.clone()),
+            failure_message: export
+                .reported_failure()
+                .map(|failure| failure.message.clone()),
             export_manifest: export.export_manifest.clone(),
             // The one member whose value is not a stored one: the service publishes the
             // same `itemsCount` for a completed export whatever the exported domain held,

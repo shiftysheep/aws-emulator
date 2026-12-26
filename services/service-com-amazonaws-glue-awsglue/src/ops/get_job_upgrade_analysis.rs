@@ -185,11 +185,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
-        // The assessment this job was owed became due a span after the write that put the job
-        // on the automatic release channel, whether or not anybody called, so what the clock
-        // had already reached is materialised before the read
-        // ([`crate::state::JobEntry::begin_due_upgrade_analysis`]).
-        store.begin_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
+        // Each state an assessment reaches after the write that began it became due a span
+        // later, whether or not anybody called, so what the clock had already reached is
+        // materialised before the read
+        // ([`crate::state::JobEntry::settle_due_upgrade_analysis`]).
+        store.settle_due_job_upgrade_analyses(&region, ::std::time::SystemTime::now());
         // The analysis OUTLIVES the definition it observed: a delete ends it, and this read
         // then reports the status that end left.
         let Some(job) = store.job_upgrade_analyses_mut(&region, &input.job_name) else {

@@ -422,6 +422,7 @@ impl Ses {
             feedback_forwarding: None,
             email_tags: Vec::new(),
             headers: Vec::new(),
+            engagement_tracking: Default::default(),
             sent_at: SystemTime::UNIX_EPOCH + Duration::from_secs(message.at as u64),
         });
     }

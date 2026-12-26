@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An update addresses a flow that already exists: a name this instance holds no
         // flow under — including one a delete has already taken — is a not-found, never a
         // create of that name.
-        let Some(record) = store.flow_mut(&instance_id, &name) else {
+        let Some(stored) = store.flow(&instance_id, &name) else {
             return Err(
                 UpdateDataIntegrationFlowErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -242,18 +242,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same rule the create applies, over the configuration this flow would END UP
         // with: a declared source, target, transformation or deduplication-strategy type
-        // whose configuration is absent describes no end of the pipeline at all, and a
+        // whose configuration is absent describes no end of the pipeline at all, a
         // configuration carried for another type describes an end the declared type says
-        // nothing about, so either is
+        // nothing about, and a deduplication field a dataset end's strategy ranks records by
+        // is one of that dataset's own fields and not part of its primary key — any of them is
         // refused with the modelled 400 and the stored flow is left exactly as it was. Each
         // end of the pipeline is optional on this request and required on the create, so one
         // the request omits is one it asks nothing about and the STORED configuration is
         // what this flow would end up with for it — judged here, without being written.
-        if let Some(problem) = crate::state::flow_configuration_problem(
-            sources.as_deref().unwrap_or(&record.sources),
-            transformation.as_ref().unwrap_or(&record.transformation),
-            target.as_ref().unwrap_or(&record.target),
-        ) {
+        let effective_sources = sources.as_deref().unwrap_or(&stored.sources);
+        let effective_target = target.as_ref().unwrap_or(&stored.target);
+        let problem = crate::state::flow_configuration_problem(
+            effective_sources,
+            transformation.as_ref().unwrap_or(&stored.transformation),
+            effective_target,
+        )
+        .or_else(|| {
+            store.flow_dedupe_field_problem(&instance_id, effective_sources, effective_target)
+        });
+        if let Some(problem) = problem {
             return Err(UpdateDataIntegrationFlowErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(problem),
@@ -267,6 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `lastModifiedTime` is the instant of that write. A request carrying no end wrote
         // nothing, so it leaves the record, timestamp included, exactly as it was;
         // `createdTime` belongs to the create and never moves either way.
+        let record = store.flow_mut(&instance_id, &name).expect(
+            "the flow just read is still stored under the same key: this store stayed locked \
+             for the whole call",
+        );
         record.apply_update(sources, transformation, target, now);
         let updated = record.clone();
 

@@ -83,7 +83,7 @@ fn mounted_on<Eng: Send + Sync + 'static>(engine: Eng) -> MultiServiceRouter {
     // Signature verification is the emulator's own concern and is exercised elsewhere; a SCEP
     // device presents no AWS credential at all.
     router.set_request_authentication(false);
-    router.register_service(scep::EmulatedService::new(Arc::new(engine)));
+    router.register_service(scep::EmulatedService::with_engine(Arc::new(engine)));
     router
 }
 

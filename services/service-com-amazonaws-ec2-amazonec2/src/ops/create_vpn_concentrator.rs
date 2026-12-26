@@ -204,9 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gateway id at all is never reported as a gateway that does not exist.
         state::require_well_formed_transit_gateway_id(transit_gateway_id)?;
         if !store.holds_transit_gateway_in_service(transit_gateway_id) {
-            return Err(state::invalid_transit_gateway_id_not_found(
-                transit_gateway_id,
-            ));
+            // The sentence THIS create was recorded answering for a gateway that is not there:
+            // `The transit-gateway ID '<id>' does not exist`, the template this service words an
+            // unresolvable id of any kind with, rather than the transit gateway family's own
+            // `Transit Gateway <id> was deleted or does not exist.`
+            // ([`state::transit_gateway_id_does_not_exist`] carries the split).
+            return Err(state::transit_gateway_id_does_not_exist(transit_gateway_id));
         }
 
         let spec = state::VpnConcentratorSpec {

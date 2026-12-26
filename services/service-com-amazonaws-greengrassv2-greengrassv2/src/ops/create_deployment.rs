@@ -261,6 +261,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
+        // The JOB configuration the deployment carries is the configuration of the IoT job
+        // that rolls it out, so the two values of it the service does not merely keep are
+        // decided HERE, on the request alone, before the target is resolved and before
+        // anything is recorded — a refused request leaves no deployment and no job behind
+        // ([`st::iot_job_configuration`]):
+        //
+        // * the in-progress timeout "must be between 1 minute and 7 days (10080 minutes)"
+        //   (`IoTJobTimeoutConfig$inProgressTimeoutInMinutes`), which the model states in
+        //   prose and declares no `@range` for, so a value outside it reaches the handler;
+        // * `IoTJobAbortCriteriaList` declares no maximum, and every criterion the job
+        //   carries is weighed on each terminal failure of it.
+        let job_configuration = input.iot_job_configuration.as_ref();
+        // The in-progress timeout the request's job configuration set, which is the timer
+        // each targeted device's execution runs under.
+        let in_progress_timeout_minutes = job_configuration
+            .and_then(|configuration| configuration.timeout_config.as_ref())
+            .and_then(|timeout| timeout.in_progress_timeout_in_minutes);
+        if let Some(minutes) = in_progress_timeout_minutes {
+            if !st::iot_job_configuration::is_supported_timeout_minutes(minutes) {
+                return Err(CreateDeploymentErrorModeled::ValidationException(
+                    st::iot_job_configuration::unsupported_timeout_minutes(minutes),
+                )
+                .into());
+            }
+        }
+        let rollout_rate = st::iot_job_configuration::stored_rollout_rate(
+            job_configuration
+                .and_then(|configuration| configuration.job_executions_rollout_config.as_ref()),
+        );
+        let abort_criteria = st::iot_job_configuration::stored_abort_criteria(
+            job_configuration.and_then(|configuration| configuration.abort_config.as_ref()),
+        );
+        if abort_criteria.len() > ::service_common::iot_jobs::MAX_ABORT_CRITERIA {
+            return Err(CreateDeploymentErrorModeled::ValidationException(
+                st::iot_job_configuration::too_many_abort_criteria(abort_criteria.len()),
+            )
+            .into());
+        }
+
         // A deployment is applied TO a target, so the target has to exist: the record
         // belongs to the IoT control plane, which is asked about it before anything is
         // written here — the deployment and whatever delivers it are both minted below, and
@@ -304,6 +343,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // shadow and has no job, so neither `iotJobId` nor `iotJobArn` is reported
         // (`st::deployment_delivery`).
         let target = st::iot_target::IotTarget::from_arn(&input.target_arn);
+        // The target's own resource field, which names the configuration ARN of the
+        // deployment AS APPLIED to it — the ARN every delivery of it carries.
+        let target_resource = target
+            .as_ref()
+            .map(st::iot_target::IotTarget::resource)
+            .unwrap_or_default();
         let deployed_to_one_device = matches!(target, Some(st::iot_target::IotTarget::Thing(_)));
         let iot_job_id = (!deployed_to_one_device).then(st::new_identifier);
         let iot_job_arn = iot_job_id
@@ -329,13 +374,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_timestamp: now,
             tags: st::tags_in(input.tags.as_ref()),
         };
-        // The in-progress timeout the request's job configuration set, which is the timer
-        // each targeted device's execution runs under.
-        let in_progress_timeout_minutes = input
-            .iot_job_configuration
-            .as_ref()
-            .and_then(|configuration| configuration.timeout_config.as_ref())
-            .and_then(|timeout| timeout.in_progress_timeout_in_minutes);
         // The IoT job that rolls this deployment out, in the plane that owns jobs: the id
         // and ARN this call reports address THIS record, so `iot:DescribeJob` answers
         // for them. The job targets what the deployment targets, and is CONTINUOUS
@@ -352,7 +390,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 target_selection: Some(
                     ::service_common::iot_jobs::TARGET_SELECTION_CONTINUOUS.to_string(),
                 ),
+                // What each targeted device is handed when it picks the job up: a thing
+                // group's deployment reaches its devices THROUGH this job, so the job
+                // carries the very fleet configuration a single core device is handed in
+                // its managed shadow, held to what a `JobDocument` may carry
+                // ([`st::deployment_delivery::job_document`]).
+                document: st::deployment_delivery::job_document(
+                    &region,
+                    &target_resource,
+                    &entry,
+                ),
+                // The job configuration the deployment carries IS this job's
+                // configuration — "the job configuration specifies the rollout, timeout,
+                // and stop configurations" — so each of the three structures is recorded
+                // on the job, in the very fields the jobs plane reports a job's
+                // configuration from ([`st::iot_job_configuration`]).
                 in_progress_timeout_minutes,
+                rollout_rate,
+                abort_criteria,
                 // The job IS this deployment's rollout, so the record says which
                 // deployment owns it: the jobs plane reads that and leaves the job to the
                 // deployment surface that manages it.
@@ -382,9 +437,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Records the deployment as the newest revision for its target, demotes
         // whichever deployment held that position, and trims the target's history.
         let delivered = entry.clone();
-        store.insert_deployment(entry);
+        let superseded_job_id = store.insert_deployment(entry);
         store.remember_token(Self::NAME, input.client_token.as_deref(), &deployment_id, now);
         drop(store);
+
+        // "When you create a new deployment for a target that has an existing deployment,
+        // you replace the previous deployment": the replaced revision stops being applied,
+        // so the IoT job that was rolling IT out stops too — it reaches the terminal
+        // `CANCELED` status, and the executions of it no device has started are cancelled
+        // with it, in the planes that own them. That is also what keeps a device JOINING the
+        // group afterwards from being handed the superseded revision: a terminal job
+        // targets nothing further, continuous or not.
+        if let Some(superseded_job_id) = superseded_job_id.as_deref() {
+            st::deployment_delivery::cancel_deployment_job(
+                &*self.engine,
+                superseded_job_id,
+                st::epoch_seconds(now),
+            );
+        }
 
         // The deployment is DELIVERED to the devices it was created for, with this
         // service's store released: each half writes into the plane that OWNS the record

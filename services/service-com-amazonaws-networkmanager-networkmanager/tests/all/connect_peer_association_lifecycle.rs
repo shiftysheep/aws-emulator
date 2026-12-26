@@ -34,7 +34,7 @@ use crate::attachment_lifecycle::{
 };
 use crate::core_network_lifecycle::create_core_network;
 use crate::device_lifecycle::create_device_ok;
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, PAST_SETTLE};
 use crate::link_lifecycle::{create_link_ok, plain_link};
 
 /// The edge locations the fixture's core network configures, one Connect attachment each,
@@ -785,7 +785,16 @@ async fn the_peer_is_the_associations_identity_so_a_repeat_reports_it_and_anothe
 
     // The same request again reports the association already stored and writes nothing:
     // the settle span is not restarted, so the state keeps advancing from the FIRST call.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The wait is on the CONDITION — the stored association reading `AVAILABLE` — rather
+    // than on a span, so a loaded or a faster host changes nothing that is asserted.
+    poll_until("the first association settles", || async {
+        let page =
+            get_associations_ok(&emulator, "the first association settles", &fixture.global_network, "")
+                .await;
+        association_of("the first association settles", &page, &peer)
+            .is_some_and(|stored| stored["State"] == json!("AVAILABLE"))
+    })
+    .await;
     let (status, repeated) = associate(
         &emulator,
         &fixture.global_network,
@@ -804,8 +813,9 @@ async fn the_peer_is_the_associations_identity_so_a_repeat_reports_it_and_anothe
         "AVAILABLE",
     );
 
-    // Naming another device for the same peer conflicts with the association held: one
-    // peering reaches its appliance over one device.
+    // Naming another device for the same peer is refused against the association held: one
+    // peering reaches its appliance over one device, so the request is invalid against
+    // stored state until the peer is disassociated.
     let (status, body) = associate(
         &emulator,
         &fixture.global_network,
@@ -816,18 +826,21 @@ async fn the_peer_is_the_associations_identity_so_a_repeat_reports_it_and_anothe
     )
     .await;
     assert_eq!(
-        status, 409,
-        "case another device for the same peer: expected 409, got {status} with {body}"
+        status, 400,
+        "case another device for the same peer: expected 400, got {status} with {body}"
     );
     assert_eq!(
         error_code(&body),
-        "ConflictException",
-        "case another device for the same peer: expected ConflictException, got {body}"
+        "ValidationException",
+        "case another device for the same peer: expected ValidationException, got {body}"
     );
     assert_eq!(
-        body["ResourceId"].as_str(),
-        Some(peer.as_str()),
-        "case another device for the same peer: the conflict must name the peer, got {body}"
+        (body["Reason"].as_str(), body["Message"].as_str()),
+        (
+            Some("Other"),
+            Some(format!("Connect peer {peer} has already been associated.").as_str())
+        ),
+        "case another device for the same peer: wrong refusal envelope in {body}"
     );
 
     // Neither the repeat nor the conflict changed what a later caller sees: one

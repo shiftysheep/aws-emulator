@@ -51,7 +51,10 @@ const EVENT_TIME_FEATURE: &str = "event_time";
 const MOST_FEATURES_NAMED: usize = 250;
 
 /// The event time the seeded record is written with, so an update that posts none keeps
-/// it and one that posts an unreadable one is refused for that alone.
+/// it and one that posts an unreadable one is refused for that alone. An ISO-8601 string,
+/// the spelling a `String` event-time feature takes ("String: EventTime feature values must
+/// be an ISO-8601 string", `EventTimeFeatureName`), which is the type [`create_group`]
+/// declares that feature with.
 const SEEDED_EVENT_TIME: &str = "2026-01-01T00:00:00Z";
 
 /// The most FEATURES one `UpdateRecord` call may update: "You can update up to 100
@@ -92,7 +95,7 @@ async fn seeded() -> MultiServiceRouter {
 async fn create_group(router: &MultiServiceRouter) -> Answer {
     let mut definitions = vec![
         json!({ "FeatureName": IDENTIFIER_FEATURE, "FeatureType": "String" }),
-        json!({ "FeatureName": EVENT_TIME_FEATURE, "FeatureType": "Fractional" }),
+        json!({ "FeatureName": EVENT_TIME_FEATURE, "FeatureType": "String" }),
         json!({ "FeatureName": "feature_a", "FeatureType": "String" }),
     ];
     definitions.extend((0..MOST_FEATURES_NAMED).map(|index| {

@@ -5,19 +5,32 @@
 //!
 //! The rule: each of the three table updates acts on a table of an existing configuration —
 //! "to use this operation, the bucket must have an existing Amazon S3 Metadata configuration"
-//! (each operation's own documentation) — so the RESOURCE such a request addresses is resolved
-//! before what the document asks for is judged: a bucket carrying no configuration is answered
+//! (each operation's own documentation) — so a bucket carrying none is answered
 //! `MetadataConfigurationNotFound` at HTTP 404, with the addressed bucket in the `<BucketName>`
-//! member, rather than with a refusal of the state the payload asks for. A caller told its
-//! payload cannot be carried out, where the real condition is that the bucket has no
-//! configuration yet, rewrites a document that was never the problem — and the status is what
-//! decides whether it provisions its way out (404) or rewrites its request (400).
+//! member, for every request whose DOCUMENT breaks no rule of its own. What the document alone
+//! decides is answered first and about the document: a caller told "there is no configuration
+//! here" where the real fault is in the request it just sent rewrites nothing, and the status is
+//! what decides whether it provisions its way out (404) or rewrites its request (400).
 //!
-//! What stays AHEAD of that resource: a value outside a set the PUBLISHED SCHEMA confines it to
-//! is refused by the request boundary, before any handler runs, and so before the configuration
-//! is looked up — recorded behaviour for exactly these payloads (`xml_payload_semantic_refusals`
-//! pins the refusal itself). So this suite spans both halves: which refusals the configuration's
-//! absence now precedes, and which ones still precede it.
+//! So this suite spans both halves: which refusals the configuration's absence precedes (none of
+//! the document's own), and which ones precede it — a value outside a set the PUBLISHED SCHEMA
+//! confines it to, refused by the request boundary before any handler runs
+//! (`xml_payload_semantic_refusals` pins the refusal itself), and every rule the handler decides
+//! from the document alone.
+//!
+//! The rows differ along what the rule generalises over:
+//!
+//! * WHICH update the request is — the annotation table's, the inventory table's and the
+//!   journal table's, every operation that updates a table of one configuration;
+//! * WHICH rule the document breaks, and WHICH layer owns it: a pair the HANDLER refuses (an
+//!   encryption configuration beside a state that leaves no table behind, the KMS key that
+//!   algorithm needs, a retention outside the published day range), a value outside a closed
+//!   enum of the payload, which the BOUNDARY refuses, and a document that breaks no rule at
+//!   all;
+//! * the FORM of the bucket name the request addresses (hyphenated, and dotted), which the
+//!   envelope has to carry back as sent;
+//! * the ADDRESS FORM (path style, and virtual-hosted style, where the bucket is the first
+//!   label of the host and the path is the subresource alone).
 //!
 //! The rows differ along what the rule generalises over:
 //!
@@ -177,8 +190,9 @@ struct Row {
     once_configured: Option<(&'static str, &'static str)>,
 }
 
-/// The rows whose document breaks a rule the HANDLER owns, or breaks none at all: every one of
-/// them is answered about the configuration that is not there.
+/// The rows whose document breaks a rule the HANDLER owns, or breaks none at all: the first are
+/// answered about the DOCUMENT even where the bucket carries no configuration, the last about the
+/// configuration that is not there.
 fn handler_rule_rows() -> Vec<Row> {
     vec![
         Row {
@@ -318,11 +332,11 @@ fn assert_the_configuration_is_not_found(answer: &Answer, case: &str, bucket: &s
 }
 
 /// RULE: an update of a table of an S3 Metadata configuration sent to a bucket carrying none is
-/// answered about the configuration that is not there, whatever rule of its own its document
-/// breaks — and the very same document is judged for that rule once the bucket has a
-/// configuration, so the payload's refusal is ordered after the resource rather than lost.
+/// answered about the configuration that is not there ONLY where its document breaks no rule of
+/// its own; a document that does break one is answered about THAT, wherever the configuration
+/// stands — the same refusal the very same request earns once the bucket has a configuration.
 #[tokio::test]
-async fn the_missing_configuration_is_answered_before_the_payloads_own_rules() {
+async fn the_missing_configuration_is_answered_where_the_payload_breaks_no_rule() {
     let router = router();
 
     // The neighbour that DOES carry a configuration, so each row can send its very same
@@ -356,7 +370,35 @@ async fn the_missing_configuration_is_answered_before_the_payloads_own_rules() {
             payload,
         )
         .await;
-        assert_the_configuration_is_not_found(&refused, case, &bucket);
+        match once_configured {
+            // A document that breaks a rule of its own: answered about the document, with the
+            // bucket carrying no configuration at all.
+            Some((code, message)) => {
+                assert_eq!(
+                    refused.status, INVALID_REQUEST_STATUS,
+                    "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS} for the document's \
+                     own rule, got {} with body {:?}",
+                    refused.status,
+                    text(&refused)
+                );
+                assert_eq!(
+                    refused.error_code(),
+                    *code,
+                    "case {case:?}: expected the code {code:?} for the document's own rule, got \
+                     {:?} in {:?}",
+                    refused.error_code(),
+                    text(&refused)
+                );
+                assert_eq!(
+                    refused.error_message(),
+                    *message,
+                    "case {case:?}: expected the sentence {message:?}, got {:?}",
+                    refused.error_message()
+                );
+            }
+            // And one that breaks none: answered about the configuration that is not there.
+            None => assert_the_configuration_is_not_found(&refused, case, &bucket),
+        }
 
         // The refusal wrote nothing: the bucket still carries no configuration, so a read of
         // it is refused the same way.
@@ -372,7 +414,7 @@ async fn the_missing_configuration_is_answered_before_the_payloads_own_rules() {
 
         // The SAME request against the bucket that HAS a configuration is never answered
         // about a configuration that is not there — and where the document breaks a rule of
-        // its own, it is answered about THAT.
+        // its own, it is answered about THAT, in the same words.
         let answered = send(
             &router,
             "PUT",
@@ -391,25 +433,20 @@ async fn the_missing_configuration_is_answered_before_the_payloads_own_rules() {
         );
         if let Some((code, message)) = once_configured {
             assert_eq!(
-                answered.status, INVALID_REQUEST_STATUS,
-                "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS} for the document's own \
-                 rule, got {} with body {:?}",
-                answered.status,
+                (
+                    answered.status,
+                    answered.error_code(),
+                    answered.error_message()
+                ),
+                (INVALID_REQUEST_STATUS, (*code).to_string(), (*message).to_string()),
+                "case {case:?}: the document's own rule is answered the same way once the \
+                 configuration is there, got {:?} with body {:?}",
+                (
+                    answered.status,
+                    answered.error_code(),
+                    answered.error_message()
+                ),
                 text(&answered)
-            );
-            assert_eq!(
-                answered.error_code(),
-                *code,
-                "case {case:?}: expected the code {code:?} for the document's own rule, got \
-                 {:?} in {:?}",
-                answered.error_code(),
-                text(&answered)
-            );
-            assert_eq!(
-                answered.error_message(),
-                *message,
-                "case {case:?}: expected the sentence {message:?}, got {:?}",
-                answered.error_message()
             );
         }
     }
@@ -482,7 +519,7 @@ async fn a_virtual_hosted_request_is_judged_by_the_bucket_its_host_names() {
         &format!("{bucket}.s3.us-east-1.amazonaws.com"),
         "/?metadataAnnotationTable",
         &[("content-type", "application/xml")],
-        annotation_updates("DISABLED", Some(encryption_of("AES256", None)), None).as_bytes(),
+        annotation_updates("DISABLED", None, None).as_bytes(),
     )
     .await;
     assert_the_configuration_is_not_found(&refused, case, bucket);

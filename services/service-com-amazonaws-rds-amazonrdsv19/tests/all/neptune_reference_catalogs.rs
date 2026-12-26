@@ -191,7 +191,7 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
         "string",
         "",
         "",
-        "Autoscaling configuration for the read replicas of the cluster",
+        "Reader Configs for Autoscaled Readers",
     ),
     (
         "neptune_enable_audit_log",
@@ -207,7 +207,7 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
         "boolean",
         "0,1",
         "0",
-        "Toggle inline server generated edge ids",
+        "Toggle inline server generated edge id",
     ),
     (
         "neptune_enable_slow_query_log",
@@ -223,7 +223,7 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
         "string",
         "",
         "",
-        "Toggle Neptune lab mode features",
+        "Enables Neptune engine experimental features",
     ),
     (
         "neptune_lookup_cache",
@@ -286,7 +286,7 @@ const GRAPH_INSTANCE_PARAMETERS: &[Published] = &[
         "string",
         "enabled,viaQueryHint",
         "viaQueryHint",
-        "Toggle DFE query engine",
+        "DFE engine settings",
     ),
     (
         "neptune_query_timeout",
@@ -302,7 +302,7 @@ const GRAPH_INSTANCE_PARAMETERS: &[Published] = &[
         "boolean",
         "0,1",
         "0",
-        "Enable or disable caching of query results",
+        "Enable or disable Result Cache feature",
     ),
 ];
 

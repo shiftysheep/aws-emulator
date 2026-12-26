@@ -42,7 +42,7 @@ use service_com_amazonaws_ec2_amazonec2::ops::types as ec2_types;
 use service_com_amazonaws_ec2_amazonec2::state as ec2_state;
 
 use crate::device_lifecycle::create_device_ok;
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, PAST_SETTLE};
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::resource_not_found_message::assert_not_found_answer;
 use crate::resource_tagging::escape;
@@ -758,8 +758,15 @@ async fn a_peer_is_tied_to_one_device_and_link_of_one_global_network() {
 
         // The identity of the association is the global network plus the peer, so the SAME
         // request again reports the stored association and restarts nothing: once the settle
-        // span has passed, a repeat still answers AVAILABLE.
-        tokio::time::sleep(PAST_SETTLE).await;
+        // span the clock owes has fallen due — waited for by LOOKING at the stored
+        // association until it reads `AVAILABLE`, not by sleeping a span — a repeat still
+        // answers AVAILABLE.
+        poll_until(name, || async {
+            read_one(&emulator, name, &first.global_network, &case.arn)
+                .await
+                .is_some_and(|stored| stored["State"] == json!("AVAILABLE"))
+        })
+        .await;
         let (status, repeated) =
             associate(&emulator, &first.global_network, case.request(&first)).await;
         assert_eq!(
@@ -774,8 +781,9 @@ async fn a_peer_is_tied_to_one_device_and_link_of_one_global_network() {
         );
 
         // "You cannot associate a transit gateway Connect peer with more than one device and
-        // link.", so the same peer offered under ANOTHER device is the modelled conflict and
-        // leaves the stored association alone.
+        // link.", so the same peer offered under ANOTHER device is refused as the request
+        // being invalid against the association already held, and leaves the stored
+        // association alone.
         let other_device = if case.sited_device {
             first.siteless_device.clone()
         } else {
@@ -791,18 +799,27 @@ async fn a_peer_is_tied_to_one_device_and_link_of_one_global_network() {
         )
         .await;
         assert_eq!(
-            status, 409,
-            "case {name:?} another device: expected 409, got {status} with {conflict}"
+            status, 400,
+            "case {name:?} another device: expected 400, got {status} with {conflict}"
         );
         assert_eq!(
             error_code(&conflict),
-            "ConflictException",
-            "case {name:?} another device: expected ConflictException, got {conflict}"
+            "ValidationException",
+            "case {name:?} another device: expected ValidationException, got {conflict}"
         );
         assert_eq!(
-            conflict["ResourceType"],
-            json!(ASSOCIATION_KIND),
-            "case {name:?} another device: the refusal must name the association kind, got {conflict}"
+            (conflict["Reason"].as_str(), conflict["Message"].as_str()),
+            (
+                Some("Other"),
+                Some(
+                    format!(
+                        "Transit gateway Connect peer {} has already been associated.",
+                        case.arn
+                    )
+                    .as_str()
+                )
+            ),
+            "case {name:?} another device: wrong refusal envelope in {conflict}"
         );
         let stored = read_one(&emulator, name, &first.global_network, &case.arn)
             .await
@@ -1218,7 +1235,7 @@ async fn a_connect_peer_the_owning_service_does_not_hold_is_refused_as_not_found
                 escape(arn)
             ),
             None,
-            &format!("{}/{arn}", fixture.global_network),
+            arn,
             ASSOCIATION_KIND,
         )
         .await;

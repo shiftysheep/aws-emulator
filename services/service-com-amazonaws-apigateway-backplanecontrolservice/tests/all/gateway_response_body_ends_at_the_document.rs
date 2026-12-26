@@ -4,10 +4,12 @@
 //! TEMPLATES an api renders it from.
 //!
 //! RULE under test: **the body a deployed REST stage serves for a refusal it rendered ITSELF
-//! ends at that document — the endpoint appends no byte of its own to it, whatever the request
-//! that earned the refusal looked like — and so does a body an api's own template rendered,
-//! which is sent as written: a template whose own text ends in a line terminator keeps it and
-//! no other, because the serializer neither appends one to a developer's template nor strips
+//! is that document followed by whatever terminates the response type's own default body — one
+//! line feed for the class a request the deployment can place no route or no credential for is
+//! answered through, and no byte at all for every other — whatever the request that earned the
+//! refusal looked like — and a body an api's own template rendered is sent as written: a
+//! template whose own text ends in a line terminator keeps it and no other, because the
+//! serializer neither appends one to a developer's template nor strips
 //! one — and the `content-length` the answer announces is that body's own byte length.**
 //!
 //! Why it matters: API Gateway publishes these payloads as the text a caller may customise and
@@ -44,9 +46,13 @@ const SERVED_BODY: &str = r#"{"served": true}"#;
 const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 
-/// The default body of that response type, as its own template renders it: the compact
-/// document, which is the whole body.
-const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
+/// The default body of that response type as the endpoint sends it: the compact document its
+/// own template renders and the single line feed that terminates this one type's default body.
+const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+
+/// What terminates that body, stated apart so the rows below can assert where the document
+/// ends and that nothing BUT that one byte follows it.
+const REFUSED_TERMINATOR: &str = "\n";
 
 /// An api with one `MOCK` `GET` route under its root, released to [`STAGE`].
 async fn deployed_api(gateway: &Gateway, name: &str) -> (String, String) {
@@ -93,11 +99,11 @@ fn assert_framed(case: &str, answered: &Invoked, status: u16, expected: &str) {
     );
 }
 
-/// RULE: a refusal's default body is the rendered document and nothing more — no byte follows
-/// it — whatever about the request earned the refusal, and the answer announces exactly those
-/// bytes.
+/// RULE: a refusal's default body is the rendered document and the terminator its response
+/// type's own default body carries and nothing more, whatever about the request earned the
+/// refusal, and the answer announces exactly those bytes.
 #[tokio::test]
-async fn a_refusal_ends_at_its_document_whatever_earned_it() {
+async fn a_refusal_carries_the_ending_of_its_class_whatever_earned_it() {
     let gateway = Gateway::new();
     let (api, _root) = deployed_api(&gateway, "gateway-response-request-shapes").await;
     deploy(&gateway, &api, STAGE).await;
@@ -129,12 +135,12 @@ async fn a_refusal_ends_at_its_document_whatever_earned_it() {
     for (case, verb, path) in rows {
         let answered = invoke(&gateway, &api, verb, path, &[]).await;
         assert_framed(case, &answered, 403, REFUSED_BODY);
-        // The document and no more: a line feed, a space or a carriage return would be
-        // whitespace this endpoint never sends.
+        // The document and that one terminator: a second line feed, a space or a carriage
+        // return would be whitespace this endpoint never sends.
         assert_eq!(
             &answered.body[answered.body.trim_end().len()..],
-            "",
-            "case {case:?}: expected the document and nothing after it, got {:?}",
+            REFUSED_TERMINATOR,
+            "case {case:?}: expected the document and {REFUSED_TERMINATOR:?} after it, got {:?}",
             answered.body
         );
         assert_eq!(

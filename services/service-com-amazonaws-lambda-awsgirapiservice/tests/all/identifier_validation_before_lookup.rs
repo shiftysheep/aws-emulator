@@ -378,12 +378,16 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         // `@pattern`, walked by the framework ahead of every handler, and it bounds none of
         // the free parts by WIDTH itself. The widths the values this service mints happen to
         // have are no part of the identifier's grammar either, so a part of that form is
-        // looked UP however wide it is — the execution's NAME included, since a name no
-        // execution was started under names the execution that is MISSING rather than a value
-        // that is no identifier (recorded: corpus `simparity-behavioral-aws-v1`, trace
-        // `lambda.stop-durable-execution-name-past-64-chars-rejected`). The execution's id is
-        // read on the one width the model declares for it (`Operation$Id`, 1..64), because the
-        // execution's own operation IS the execution.
+        // looked UP however it is written — but each is read on the one WIDTH the model
+        // declares for the thing it names: the execution's name on its own name shape
+        // (`DurableExecutionName`, 1..64) and its id on the id its own operation is identified
+        // by (`Operation$Id`, 1..64), because the execution's own operation IS the execution.
+        // A part at that maximum is well formed and addresses the execution that is MISSING,
+        // while a part one character wider names nothing this endpoint could have minted, so
+        // the handle is no identifier at all (recorded: corpus
+        // `simparity-behavioral-aws-v1`, traces
+        // `lambda.stop-durable-execution-name-past-64-chars-rejected` and
+        // `lambda.resume-durable-execution-name-past-64-chars-rejected`).
         IdentifierRow {
             case: "an execution name at the maximum its own name shape declares",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(64))),
@@ -392,7 +396,7 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "an execution name wider than that maximum",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(65))),
-            unresolvable: Unresolvable::Execution,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "a function name at the documented limit on a bare name",

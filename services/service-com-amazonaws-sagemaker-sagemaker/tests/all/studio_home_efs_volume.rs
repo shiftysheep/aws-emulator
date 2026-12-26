@@ -15,8 +15,8 @@
 //! `DescribeUserProfile$HomeEfsFileSystemUid` is "the ID of the user's profile in the Amazon
 //! Elastic File System volume", and `UserSettings$AutoMountHomeEFS`'s `DefaultAsDomain` "is
 //! only supported for user profiles" — so every profile of a domain is given its own numeric
-//! identity, and one whose create named no auto-mount setting reports the value that says it
-//! follows its domain.
+//! identity, while the auto-mount setting is the caller's to state and a profile whose create
+//! named none reports no `UserSettings` at all.
 //!
 //! Every SageMaker call goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, and every
@@ -297,8 +297,8 @@ async fn a_domains_home_volume_is_a_file_system_amazon_efs_holds() {
 }
 
 /// One row of the user-profile table: what the create carries as `UserSettings`, and the
-/// `AutoMountHomeEFS` the profile therefore reports — the value that says it follows its
-/// domain where the create named none of its own.
+/// `AutoMountHomeEFS` the profile therefore reports — `None` where the create named none of
+/// its own, since the service resolves no value for a member the caller did not state.
 struct ProfileRow {
     case: &'static str,
     user_settings: Option<Value>,
@@ -308,8 +308,8 @@ struct ProfileRow {
 /// RULE: every user profile of a domain that has a home volume is allocated its OWN numeric
 /// POSIX identity in it — distinct per profile, stable across reads, inside `EfsUid`'s
 /// modelled shape and below the floor a caller's own `CustomPosixUserConfig$Uid` must be at —
-/// and reports `UserSettings.AutoMountHomeEFS` as the create stated it, or the
-/// `DefaultAsDomain` value for a profile whose create named no setting of its own.
+/// and reports `UserSettings.AutoMountHomeEFS` as the create stated it, and nothing where the
+/// create named no setting of its own.
 #[tokio::test]
 async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
     let wired = Wired::new();
@@ -318,16 +318,14 @@ async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
         ProfileRow {
             case: "no settings at all",
             user_settings: None,
-            // "The DefaultAsDomain value is only supported for user profiles": a profile
-            // given no setting of its own follows its domain's, which is what that value
-            // states, so the create resolves it
-            // (`state::resolved_user_profile_settings`).
-            auto_mount: Some("DefaultAsDomain"),
+            // `UserSettings` is a caller-supplied input the model gives no default, so a
+            // profile given no settings carries none and the member is absent from the read.
+            auto_mount: None,
         },
         ProfileRow {
             case: "settings without an auto-mount value",
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: Some("DefaultAsDomain"),
+            auto_mount: None,
         },
         ProfileRow {
             // `AutoMountHomeEFS`'s other modelled values
@@ -412,8 +410,8 @@ async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
 
 /// RULE: a profile of a domain that was created with NO home volume still holds its own
 /// POSIX identity — the identity is the profile's and the volume is the domain's, which
-/// "you can enable EFS later by calling UpdateDomain" is why — and reports the auto-mount
-/// setting its create resolved.
+/// "you can enable EFS later by calling UpdateDomain" is why — and reports no `UserSettings`
+/// at all when its create carried none.
 #[tokio::test]
 async fn a_profile_of_a_domain_without_a_volume_holds_its_own_identity() {
     let wired = Wired::new();
@@ -445,13 +443,9 @@ async fn a_profile_of_a_domain_without_a_volume_holds_its_own_identity() {
         "case {case:?}: a profile holds its own identity whatever its domain's volume is, \
          got {profile}"
     );
-    let reported = profile
-        .get("UserSettings")
-        .and_then(|settings| settings.get("AutoMountHomeEFS"))
-        .and_then(Value::as_str);
     assert!(
-        reported == Some("DefaultAsDomain"),
-        "case {case:?}: a profile whose create named no setting follows its domain, got \
+        profile.get("UserSettings").is_none(),
+        "case {case:?}: a profile whose create named no settings reports none, got \
          {profile}"
     );
 }

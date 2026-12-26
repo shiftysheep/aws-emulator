@@ -81,8 +81,9 @@
 //!   `context.wait_for_callback(…)`. One callback is minted once however it is waited for.
 //! * `context.run_in_child_context(work, …)` runs `work` inside a CHILD CONTEXT of the
 //!   execution: the context is one operation of the execution, checkpointed as the one that
-//!   started and then the one that returned or raised, and every operation `work` takes through
-//!   the child context it is handed is recorded as running INSIDE it
+//!   started and then the one that returned or raised — under the SUBTYPE this operation of the
+//!   model is named by, which the history reports as `Event$SubType` — and every operation
+//!   `work` takes through the child context it is handed is recorded as running INSIDE it
 //!   (`OperationUpdate$ParentId`).
 
 use super::package::PackageModule;
@@ -598,6 +599,13 @@ _CHAINED_INVOKE = "CHAINED_INVOKE"
 # `_CHAINED_INVOKE`.
 _CONTEXT = "CONTEXT"
 
+# The `OperationSubType` the model's `Event$SubType` reports for a child context: the
+# operation of this programming model the handler called to open it, which is what tells a
+# reader of a history WHICH operation an operation of a given `Type` was
+# (`OperationUpdate$SubType`: "the subtype of the operation, providing additional
+# categorization").
+_RUN_IN_CHILD_CONTEXT = "RunInChildContext"
+
 
 def _first_named(options, *names):
     """The first of `names` that `options` carries a value under."""
@@ -1016,7 +1024,14 @@ class DurableContext:
             name = _member(config, "name") or getattr(target, "__name__", None)
         identifier = self._numbered("contexts")
         child = DurableContext(self._context, parent=identifier, root=self._root)
-        self._checkpoint("START", identifier, name, 1, operation=_CONTEXT)
+        self._checkpoint(
+            "START",
+            identifier,
+            name,
+            1,
+            operation=_CONTEXT,
+            sub_type=_RUN_IN_CHILD_CONTEXT,
+        )
         try:
             result = target(child, *args, **kwargs)
         except Exception as error:
@@ -1026,6 +1041,7 @@ class DurableContext:
                 name,
                 1,
                 operation=_CONTEXT,
+                sub_type=_RUN_IN_CHILD_CONTEXT,
                 error={
                     "errorType": type(error).__name__,
                     "errorMessage": str(error),
@@ -1038,6 +1054,7 @@ class DurableContext:
             name,
             1,
             operation=_CONTEXT,
+            sub_type=_RUN_IN_CHILD_CONTEXT,
             payload=_result_payload(result),
         )
         return result
@@ -1092,24 +1109,17 @@ class DurableContext:
         The window is the HOST's, and so is the instant it closes, so a reading only ever
         reports what already happened: this loop looks again until the callback is no longer
         waiting.
+
+        What a client sent is answered VERBATIM: `Result` is a blob the service carries from
+        the client to this wait unchanged, so the waiting handler is handed exactly the payload
+        the client signalled with and reading it as a document — a JSON one or any other — is
+        the handler's own to do. A callback signalled with nothing answers nothing.
         """
         while True:
             answered = _callback_call({"action": "POLL", "callbackId": callback_id})
             state = answered.get("state")
             if state == "SUCCEEDED":
-                result = answered.get("result")
-                if result is None:
-                    return None
-                if not isinstance(result, str):
-                    # A client's result reaches the handler as the value it is; only the text
-                    # a client sent is a document to be read.
-                    return result
-                try:
-                    return _json.loads(result)
-                except ValueError:
-                    # A client may send a result that is not JSON, and what the waiting
-                    # handler receives is then the text itself.
-                    return result
+                return answered.get("result")
             if state == "FAILED":
                 error = answered.get("error") or {}
                 raise CallbackFailureError(
@@ -1186,6 +1196,9 @@ class DurableContext:
         A callback this context ALREADY minted (`create_callback`) may be handed here instead
         of a callable: the wait is then the wait for that callback, and nothing is minted a
         second time.
+
+        What a client signalled is answered as the payload it sent, unchanged: reading it is
+        the handler's own to do.
         """
         if isinstance(work, Callback):
             return self._awaited_callback(work.callback_id)
@@ -1459,6 +1472,7 @@ class DurableContext:
         error=None,
         next_attempt_delay=None,
         operation="STEP",
+        sub_type=None,
         wait_seconds=None,
         function_name=None,
         tenant_id=None,
@@ -1472,6 +1486,11 @@ class DurableContext:
             "id": identifier,
             "attempt": attempt,
         }
+        if sub_type is not None:
+            # `OperationUpdate$SubType`: "the subtype of the operation, providing additional
+            # categorization" — the operation of this model the handler took, which
+            # `Event$SubType` reports back.
+            record["subType"] = str(sub_type)
         if self._parent is not None:
             # `OperationUpdate$ParentId`: "the unique identifier of the parent operation, if
             # this operation is running within a child context" — which is what this context

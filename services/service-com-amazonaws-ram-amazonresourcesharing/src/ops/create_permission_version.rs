@@ -318,6 +318,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // A permission the owner has DEPRECATED is one no new resource share association
+        // may be made with, and a new version is a policy only such an association would
+        // be governed by, so RAM writes no further version of it until its status goes
+        // back to ATTACHABLE.
+        if permission.is_deprecated() {
+            return Err(
+                CreatePermissionVersionErrorModeled::OperationNotPermittedException(
+                    OperationNotPermittedException {
+                        message: crate::state::deprecated_permission_not_versionable_message(
+                            &input.permission_arn,
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
         // The template is held to the same rule a create's is, against the resource
         // type the permission applies to: a version of a permission is a policy for
         // that permission's resource type.

@@ -1138,7 +1138,7 @@ pub fn engine_default_parameter_to_wire(family: &str, spec: &ClusterParameterSpe
     let spec = published_spec_for_family(family, spec);
     Parameter {
         parameter_name: Some(spec.name.to_string()),
-        parameter_value: published_default(spec.default_value),
+        parameter_value: published_default(&spec),
         description: Some(spec.description.to_string()),
         source: Some(published_parameter_source(family, spec.name).to_string()),
         apply_type: Some(spec.apply_type.to_string()),
@@ -1172,16 +1172,17 @@ pub fn published_parameter_source(family: &str, name: &str) -> &'static str {
     }
 }
 
-/// The default a catalog entry publishes, as `ParameterValue` reports it: the value where the
-/// catalog publishes one, and nothing where it publishes none.
+/// The default a catalog entry publishes, as `ParameterValue` reports it: the value the catalog
+/// pins, and nothing where it pins none.
 ///
-/// The catalog writes "the engine publishes no default for this parameter" as the EMPTY
-/// `default_value` — MySQL's `back_log` is autosized from the permitted connection count
-/// rather than given a published default — and the member is then left out rather than
-/// reported empty, since an empty `ParameterValue` would say the engine runs the parameter at
-/// the empty value.
-fn published_default(default_value: &str) -> Option<String> {
-    published_column(default_value)
+/// A catalog writes "the engine publishes no default for this parameter" by pinning none —
+/// MySQL's `back_log` is autosized from the permitted connection count rather than given a
+/// published default — and the member is then left out rather than reported empty, since an
+/// empty `ParameterValue` would say the engine runs the parameter at the empty value. An entry
+/// whose pinned value IS the empty one reports it, which is a different fact and one the entry
+/// itself states ([`ClusterParameterSpec::published_default`]).
+fn published_default(spec: &ClusterParameterSpec) -> Option<String> {
+    spec.published_default().map(str::to_string)
 }
 
 /// One column of a catalog entry as the matching `Parameter` member reports it: the value
@@ -1222,7 +1223,7 @@ pub fn cluster_engine_default_parameter_to_wire(
         ),
         source: Some(
             crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_value_source(
-                spec.name,
+                family, spec.name,
             )
             .to_string(),
         ),
@@ -1379,6 +1380,10 @@ fn postgres_log_connections_record(
     resolved.allowed_values = POSTGRES_LOG_CONNECTIONS_ASPECTS;
     resolved.description = POSTGRES_LOG_CONNECTIONS_DESCRIPTION;
     resolved.default_value = POSTGRES_LOG_CONNECTIONS_DEFAULT;
+    // From that release the published record pins no value at all: logging none of the aspects
+    // is what the setting does until a caller names one, and the switch's own value is not a
+    // value this record's `AllowedValues` would take back.
+    resolved.publishes_default = false;
     resolved
 }
 

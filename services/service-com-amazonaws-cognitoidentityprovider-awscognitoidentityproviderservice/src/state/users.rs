@@ -1160,10 +1160,11 @@ impl VerificationCode {
         Self::minted(new_verification_code(), attribute, destination, now)
     }
 
-    /// A fresh email one-time password for `attribute`, addressed to its stored
-    /// `destination`.
-    pub fn issued_email_otp(attribute: &str, destination: &str, now: SystemTime) -> Self {
-        Self::minted(new_email_otp_code(), attribute, destination, now)
+    /// A fresh one-time password of a MESSAGE factor for `attribute`, addressed
+    /// to its stored `destination`: the eight-digit code the `EMAIL_OTP` and
+    /// `SMS_OTP` challenges deliver, whichever medium carries it.
+    pub fn issued_one_time_password(attribute: &str, destination: &str, now: SystemTime) -> Self {
+        Self::minted(new_sign_in_otp_code(), attribute, destination, now)
     }
 
     /// `code`, recorded as issued for `attribute` at `now`.

@@ -5,17 +5,27 @@
 //!
 //! MPEG Layer III needs a Layer III encoder, which is not available here for the reason
 //! [`super::super::legacy_audio`] states, so the stream is that module's conformant
-//! frames of silence — as long as the speech would have been. The length is taken from
-//! the samples that WERE rendered, so the one `OutputFormat` whose signal is missing
-//! still follows the utterance in duration, and both operations that answer with audio
-//! take it from here rather than computing that duration twice.
+//! frames of silence — as long as the speech would have been, and declaring what the
+//! speech SAYS in its own ID3v2 tag. The length is taken from the samples that WERE
+//! rendered, so the one `OutputFormat` whose signal is missing still follows the utterance
+//! in duration, and both operations that answer with audio take it from here rather than
+//! computing that duration twice.
 
-/// The silent MPEG Layer III stream lasting as long as `samples` do at `sample_rate`.
+/// The silent MPEG Layer III stream lasting as long as `samples` do at `sample_rate`,
+/// declaring `declared` in its metadata tag.
 ///
 /// `None` for a sample rate MPEG Layer III cannot carry, which the caller has already
 /// refused as an invalid sample rate.
-pub fn mp3_silence_for(samples: &[f32], sample_rate: u32) -> Option<Vec<u8>> {
-    super::super::legacy_audio::mp3_silence(sample_rate, duration_ms(samples, sample_rate))
+pub fn mp3_silence_for(
+    samples: &[f32],
+    sample_rate: u32,
+    declared: Option<&str>,
+) -> Option<Vec<u8>> {
+    super::super::legacy_audio::mp3_silence(
+        sample_rate,
+        duration_ms(samples, sample_rate),
+        declared,
+    )
 }
 
 /// How long `samples` last at `sample_rate`, in milliseconds.

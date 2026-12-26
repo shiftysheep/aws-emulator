@@ -272,7 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // iterates it reads "nothing has run as a pod" rather than failing on a
                     // member that is not there.
                     eks_attempts: Some(Vec::new()),
-                    ecs_properties: None,
+                    ecs_properties: job.ecs_properties.as_ref().map(|properties| {
+                        batch::described_ecs_properties(
+                            properties,
+                            job.platform_capabilities.as_deref(),
+                        )
+                    }),
                     is_cancelled: Some(job.is_cancelled),
                     is_terminated: Some(job.is_terminated),
                     consumable_resource_properties: job.consumable_resource_properties.clone(),

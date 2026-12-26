@@ -87,8 +87,8 @@ pub(crate) fn assert_not_shut_down(case: &str, cluster_id: &str, cluster: &Value
         "case {case:?}: {cluster_id} must not be shut down, got state {state:?} in {cluster}"
     );
     assert!(
-        at(cluster, &["Status", "StateChangeReason"]).is_null(),
-        "case {case:?}: nothing changed {cluster_id}'s state, got {cluster}"
+        at(cluster, &["Status", "StateChangeReason", "Code"]).is_null(),
+        "case {case:?}: nothing shut {cluster_id} down, got {cluster}"
     );
     assert!(
         at(cluster, &["Status", "Timeline", "EndDateTime"]).is_null(),

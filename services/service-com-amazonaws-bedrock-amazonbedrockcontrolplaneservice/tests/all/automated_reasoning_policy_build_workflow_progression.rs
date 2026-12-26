@@ -99,6 +99,16 @@ fn source_for(workflow_type: &str) -> Value {
         "documentContentType": "txt",
         "documentName": "safety-policy.txt",
     }]);
+    // The policy definition a build whose work is defined over the policy's logic runs on,
+    // and the document an import builds the policy FROM: `sourceContent$policyDefinition` is
+    // "an existing policy definition that serves as the starting point for the build
+    // workflow" (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowSource")`).
+    let definition = json!({
+        "version": "1",
+        "types": [],
+        "variables": [],
+        "rules": [{ "id": "R00000000001", "expression": "returnWindow == Open" }],
+    });
     match workflow_type {
         "REFINE_POLICY" => json!({
             "workflowContent": {
@@ -108,9 +118,11 @@ fn source_for(workflow_type: &str) -> Value {
             },
         }),
         "GENERATE_FIDELITY_REPORT" => json!({
+            "policyDefinition": definition,
             "workflowContent": { "generateFidelityReportContent": { "documents": documents } },
         }),
         "ITERATIVELY_REFINE_POLICY" => json!({
+            "policyDefinition": definition,
             "workflowContent": {
                 "iterativeRefinementContent": {
                     "documents": documents,
@@ -118,6 +130,7 @@ fn source_for(workflow_type: &str) -> Value {
                 },
             },
         }),
+        "IMPORT_POLICY" => json!({ "policyDefinition": definition }),
         _ => json!({ "workflowContent": { "documents": documents } }),
     }
 }

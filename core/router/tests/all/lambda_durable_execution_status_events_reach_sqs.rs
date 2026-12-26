@@ -439,6 +439,52 @@ async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> Value {
     panic!("setup: Lambda must report {name:?} Active, last reported {last}");
 }
 
+/// The deployment package Lambda holds for `name`, downloaded from the location
+/// `GetFunction` announces for it — which is how a client gets at the archive CloudFormation
+/// built from a template's inline source.
+async fn deployment_package(router: &MultiServiceRouter, name: &str) -> Vec<u8> {
+    let (status, _, read) = lambda(
+        router,
+        "GET",
+        &format!("/2015-03-31/functions/{name}"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: GetFunction({name:?}) must succeed, got {status} with {read}"
+    );
+    let location = read["Code"]["Location"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("setup: GetFunction({name:?}) must announce a download location, got {read}")
+        })
+        .to_string();
+    let host = location
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or_default()
+        .to_string();
+    // A presigned URL is its OWN credential, so the fetch carries no `Authorization` header at
+    // all — the way a client follows the location it was handed.
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(&location)
+        .header("host", host)
+        .body(Bytes::new())
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    assert_eq!(
+        status,
+        200,
+        "setup: the announced download of {name:?} must be served, got {status} with {}",
+        String::from_utf8_lossy(response.body())
+    );
+    response.body().to_vec()
+}
+
 /// A queue called `name` whose resource policy admits EventBridge; answers its url and ARN.
 async fn queue(router: &MultiServiceRouter, name: &str) -> (String, String) {
     let created = sqs(router, "CreateQueue", &json!({"QueueName": name})).await;
@@ -745,25 +791,43 @@ async fn drive() {
         Some(function_arn.as_str()),
         "setup: the ARN the stack published must be the one Lambda reports, got {configuration}"
     );
-    // The ARN of the VERSION every execution below runs on, which is how a durable execution's
-    // events name the function: the function ARN qualified by that version, `$LATEST`
-    // included — the form the execution's own ARN carries it in.
-    let unpublished_arn = format!("{function_arn}:{VERSION_LATEST}");
-
-    // The function is made DURABLE, which is what makes an invocation of it start a durable
-    // execution with an execution timeout of its own.
-    let (status, _, updated) = lambda(
+    // DURABILITY is settled when a function is created — an update may change a durable
+    // configuration and may never give one to a function created without one — and
+    // `AWS::Lambda::Function` publishes no durable property, so the function the rows run on is
+    // created in Lambda itself, with the DEPLOYMENT PACKAGE the stack built from the inline
+    // source: the package is fetched from the announced download location of the stack's own
+    // function, which is how a client gets at the archive CloudFormation archived.
+    let package = deployment_package(&router, &function).await;
+    let durable_function = format!("{function}-durable");
+    let (status, _, created) = lambda(
         &router,
-        "PUT",
-        &format!("/2015-03-31/functions/{function}/configuration"),
-        Some(&json!({"DurableConfig": {"ExecutionTimeout": EXECUTION_TIMEOUT}})),
+        "POST",
+        "/2015-03-31/functions",
+        Some(&json!({
+            "FunctionName": durable_function,
+            "Role": configuration["Role"].as_str().unwrap_or_default(),
+            "Runtime": configuration["Runtime"].as_str().unwrap_or_default(),
+            "Handler": configuration["Handler"].as_str().unwrap_or_default(),
+            "Timeout": FUNCTION_TIMEOUT,
+            "DurableConfig": {"ExecutionTimeout": EXECUTION_TIMEOUT},
+            "Code": {"ZipFile": ::aws_smithy_types::base64::encode(package.as_slice())},
+        })),
         &[],
     )
     .await;
     assert_eq!(
-        status, 200,
-        "setup: UpdateFunctionConfiguration must succeed, got {status} with {updated}"
+        status, 201,
+        "setup: CreateFunction for the durable function must succeed, got {status} with {created}"
     );
+    let function = durable_function;
+    let function_arn = created["FunctionArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: the create must answer the function's ARN, got {created}"))
+        .to_string();
+    // The ARN of the VERSION every execution below runs on, which is how a durable execution's
+    // events name the function: the function ARN qualified by that version, `$LATEST`
+    // included — the form the execution's own ARN carries it in.
+    let unpublished_arn = format!("{function_arn}:{VERSION_LATEST}");
     wait_until_active(&router, &function).await;
 
     // Three consumers, each proven reachable from the bus before any Lambda event is expected

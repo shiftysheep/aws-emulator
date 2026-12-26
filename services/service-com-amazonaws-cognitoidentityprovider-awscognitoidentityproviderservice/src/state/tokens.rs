@@ -150,6 +150,10 @@ pub(super) struct TokenInputs {
     /// levels, which is what the identity token's `acr` claim reports the level
     /// this sign-in met under ([`Authentication::id_token_claims`]).
     pub(super) acr_configuration: HashMap<String, AcrLevelConfigType>,
+    /// Whether the pool TRACKS its users' token sessions
+    /// ([`UserPool::tracks_user_sessions`]), which decides whether this sign-in
+    /// opens a session the tokens can name ([`token_session_id`]).
+    pub(super) tracks_user_sessions: bool,
     pub(super) access_ttl: Duration,
     pub(super) id_ttl: Duration,
     pub(super) refresh_ttl: Duration,
@@ -163,7 +167,7 @@ pub(super) struct TokenInputs {
 /// attribute of one of those names supplies none of them. So are the two claims
 /// about the AUTHENTICATION itself ([`Authentication::id_token_claims`]): what
 /// authenticated a sign-in is the sign-in's own fact, not a profile value.
-const MINTED_ID_CLAIMS: [&str; 15] = [
+const MINTED_ID_CLAIMS: [&str; 16] = [
     "sub",
     "iss",
     "aud",
@@ -176,6 +180,7 @@ const MINTED_ID_CLAIMS: [&str; 15] = [
     "exp",
     "jti",
     "origin_jti",
+    "sid",
     "cognito:groups",
     "cognito:roles",
     "cognito:preferred_role",

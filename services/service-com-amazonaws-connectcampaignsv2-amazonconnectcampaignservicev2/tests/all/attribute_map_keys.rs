@@ -21,14 +21,20 @@
 //! a `{ "message": … }` JSON document, as it does when the boundary walk refuses a
 //! member of the same batch, which is what [`expected_message`] builds.
 //!
-//! The maps under test are the four the batch accepts, each targeting the model's
-//! `Attributes` and so keyed by `AttributeName` (source:
+//! The maps under test are the five the batch accepts, one per member of
+//! `ChannelSubtypeParameters`, each targeting the model's `Attributes` and so keyed by
+//! `AttributeName` (source:
 //! `smithy_query(query="shape", shape="Attributes,AttributeName")` — `@length` 0..32767
-//! with `@pattern ^[a-zA-Z0-9\-_]+$`): a telephony request's `attributes`, and the
-//! `templateParameters` of its SMS, email and WhatsApp siblings. The bounds this suite
-//! asserts are read back out of `smithy-model/` by
+//! with `@pattern ^[a-zA-Z0-9\-_]+$`): a telephony request's `attributes`, the
+//! `templateParameters` of its SMS, email and WhatsApp siblings, and the task block's own
+//! `attributes`. The bounds this suite asserts, and that the table below carries a row
+//! for every channel the union declares, are read back out of `smithy-model/` by
 //! [`the_attribute_key_rules_this_crate_restates_are_the_models`], so no row below can
-//! be asserting a bound the model no longer declares.
+//! be asserting a bound the model no longer declares and no channel the model adds can
+//! stay outside the table.
+//!
+//! The other two maps the task block carries are keyed by shapes declaring a `@length`
+//! alone, so they are not of this class and `task_channel_subtype.rs` owns them.
 
 use std::collections::BTreeSet;
 
@@ -54,15 +60,22 @@ const FAR_FUTURE: &str = "2099-01-01T00:00:00Z";
 /// One channel of the `channelSubtypeParameters` union: the union member it arrives
 /// under and the member its `Attributes` map arrives under inside it.
 ///
-/// Source: the four members of `ChannelSubtypeParameters` and the `Attributes`-targeted
-/// member each of their structures carries (`attributes` on telephony,
-/// `templateParameters` on the other three).
-const CHANNELS: [(&str, &str); 4] = [
+/// Source: the five members of `ChannelSubtypeParameters` and the `Attributes`-targeted
+/// member each of their structures carries (`attributes` on telephony and task,
+/// `templateParameters` on the other three), pinned to `smithy-model/` by
+/// [`the_attribute_key_rules_this_crate_restates_are_the_models`].
+const CHANNELS: [(&str, &str); 5] = [
     ("telephony", "attributes"),
     ("sms", "templateParameters"),
     ("email", "templateParameters"),
     ("whatsApp", "templateParameters"),
+    ("task", "attributes"),
 ];
+
+/// The name every task request below carries: `taskName` is the one member
+/// `TaskChannelSubtypeParameters` marks `@required` (source:
+/// `smithy_query(query="shape", shape="TaskChannelSubtypeParameters")`).
+const TASK_NAME: &str = "Call the customer back";
 
 /// `AttributeValue`'s modelled `@length` maximum: the VALUE shape of the very same
 /// `Attributes` map an attribute key belongs to, whose refusal is the one a KEY's refusal
@@ -114,6 +127,10 @@ fn request(channel: &str, token: &str, attributes: Value) -> Value {
             "destinationPhoneNumber": "+15555550102",
             "templateParameters": attributes,
         }}),
+        "task" => json!({"task": {
+            "taskName": TASK_NAME,
+            "attributes": attributes,
+        }}),
         other => panic!("{other} is not a ChannelSubtypeParameters member"),
     };
     json!({
@@ -135,14 +152,15 @@ async fn put_batch(router: &Harness, id: &str, requests: Vec<Value>) -> (u16, Va
     .await
 }
 
-/// A campaign configured for all four channels and already `Running`, so a request on
+/// A campaign configured for all five channels and already `Running`, so a request on
 /// any of them is one it serves — the fixture an accepted key is asserted taken against.
 ///
 /// The required members of each channel block come from their own shapes:
 /// `outboundMode` and `defaultOutboundConfig` on every block,
 /// `connectContactFlowId` on `TelephonyOutboundConfig`, `connectSourcePhoneNumberArn`
-/// and `wisdomTemplateArn` on the SMS and WhatsApp configs, and
-/// `connectSourceEmailAddress` with `wisdomTemplateArn` on the email config.
+/// and `wisdomTemplateArn` on the SMS and WhatsApp configs,
+/// `connectSourceEmailAddress` with `wisdomTemplateArn` on the email config, and
+/// `contactFlowId` on `TaskOutboundConfig`.
 async fn running_campaign(router: &Harness, instance: &str, name: &str) -> String {
     let id = create_campaign_with(
         router,
@@ -179,6 +197,10 @@ async fn running_campaign(router: &Harness, instance: &str, name: &str) -> Strin
                     "wisdomTemplateArn":
                         "arn:aws:wisdom:ap-southeast-2:000000000000:template/t-3",
                 },
+            },
+            "task": {
+                "outboundMode": {"agentless": {}},
+                "defaultOutboundConfig": {"contactFlowId": "flow-0002"},
             },
         }}),
     )
@@ -327,7 +349,7 @@ const KEYS_INSIDE_THE_KEY_SHAPE: [(&str, &str); 7] = [
 ///
 /// Every row of [`keys_outside_the_key_shape`] is sent on every channel the union
 /// carries, each beside a well-formed request the campaign does serve, so the rule is
-/// asserted over all four attribute maps rather than the one the issue cited.
+/// asserted over all five attribute maps rather than the one the issue cited.
 #[tokio::test]
 async fn an_attribute_key_outside_the_key_shape_refuses_the_whole_batch() {
     let (router, engine) = router_with_engine();
@@ -753,6 +775,18 @@ async fn the_attribute_maps_text_is_withheld_whichever_layer_refuses_it() {
     );
 }
 
+/// The `shapes` object of the service's own `smithy-model/`, which the model-pinning
+/// cases below read the class's membership and its bounds back out of.
+fn modelled_shapes() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json"
+    );
+    let text = std::fs::read_to_string(path).expect("the service's Smithy model is readable");
+    let model: Value = serde_json::from_str(&text).expect("the service's Smithy model is JSON");
+    model["shapes"].clone()
+}
+
 /// The bounds the emulator judges an attribute key by are the model's, and so is the
 /// `@sensitive` marker that decides how much of a key a refusal states.
 ///
@@ -764,15 +798,8 @@ async fn the_attribute_maps_text_is_withheld_whichever_layer_refuses_it() {
 /// dropped the marker fails here instead of leaving the emulator judging by a stale one.
 #[test]
 fn the_attribute_key_rules_this_crate_restates_are_the_models() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json"
-    );
-    let text = std::fs::read_to_string(path).expect("the service's Smithy model is readable");
-    let model: Value = serde_json::from_str(&text).expect("the service's Smithy model is JSON");
-    let shape = |name: &str| {
-        model["shapes"][format!("com.amazonaws.connectcampaignsv2#{name}")].clone()
-    };
+    let shapes = modelled_shapes();
+    let shape = |name: &str| shapes[format!("com.amazonaws.connectcampaignsv2#{name}")].clone();
 
     // The map's key targets the shape whose rules the crate restates, and the map itself
     // is what makes the text of both halves of an entry text the service withholds.
@@ -817,19 +844,15 @@ fn the_attribute_key_rules_this_crate_restates_are_the_models() {
     );
 
     // Every channel's attribute map is the same shape, so one set of rules judges all
-    // four: the rule under test is the key shape's, not one channel's.
-    for structure in [
-        "TelephonyChannelSubtypeParameters",
-        "SmsChannelSubtypeParameters",
-        "EmailChannelSubtypeParameters",
-        "WhatsAppChannelSubtypeParameters",
+    // five: the rule under test is the key shape's, not one channel's.
+    for (structure, map_member) in [
+        ("TelephonyChannelSubtypeParameters", "attributes"),
+        ("SmsChannelSubtypeParameters", "templateParameters"),
+        ("EmailChannelSubtypeParameters", "templateParameters"),
+        ("WhatsAppChannelSubtypeParameters", "templateParameters"),
+        ("TaskChannelSubtypeParameters", "attributes"),
     ] {
         let members = shape(structure)["members"].clone();
-        let map_member = if structure.starts_with("Telephony") {
-            "attributes"
-        } else {
-            "templateParameters"
-        };
         assert_eq!(
             members[map_member]["target"],
             json!("com.amazonaws.connectcampaignsv2#Attributes"),
@@ -837,6 +860,11 @@ fn the_attribute_key_rules_this_crate_restates_are_the_models() {
              target Attributes, got {members}"
         );
     }
+
+    // The census itself: the channels this suite drives ARE the members of the union, so
+    // a model refresh that adds a channel — and with it a sixth map of this class — fails
+    // [`every_attribute_map_the_union_carries_has_a_row_in_this_suites_table`] instead of
+    // leaving that map outside every row above.
 
     // The sibling leaf the boundary walk's own refusal is compared with, and the pattern
     // that refusal states.
@@ -855,4 +883,64 @@ fn the_attribute_key_rules_this_crate_restates_are_the_models() {
         "case \"destinationPhoneNumber @sensitive\": expected the sibling leaf to be marked, \
          since that is why the boundary's clause states no value, got {destination}"
     );
+}
+
+/// The MEMBERSHIP of the class this suite holds to one rule is the model's: every member
+/// of `ChannelSubtypeParameters` carries exactly one `Attributes`-targeted map, and
+/// [`CHANNELS`] names every one of them.
+///
+/// The enumeration is the half of the rule a per-channel suite cannot pin: a row that
+/// drives a channel proves the rule for that channel, and only a comparison against the
+/// union's own member list proves the table left no channel out. So a model refresh that
+/// adds a channel — and with it another map of this class — fails HERE, rather than
+/// leaving that map judged by no row of the suite that owns the class.
+#[test]
+fn every_attribute_map_the_union_carries_has_a_row_in_this_suites_table() {
+    let shapes = modelled_shapes();
+    let shape = |name: &str| shapes[format!("com.amazonaws.connectcampaignsv2#{name}")].clone();
+
+    let union = shape("ChannelSubtypeParameters");
+    let mut modelled: Vec<String> = union["members"]
+        .as_object()
+        .expect("ChannelSubtypeParameters declares its members")
+        .keys()
+        .cloned()
+        .collect();
+    modelled.sort_unstable();
+    let mut tabled: Vec<String> = CHANNELS
+        .iter()
+        .map(|(channel, _)| (*channel).to_string())
+        .collect();
+    tabled.sort_unstable();
+    assert_eq!(
+        modelled, tabled,
+        "case \"ChannelSubtypeParameters members\": expected every channel of the union to \
+         carry a row in this suite's table, got {modelled:?} against {tabled:?}"
+    );
+
+    // And each row names the ONE member of that channel's structure whose target is the
+    // map, so no row drives a map of some other class and none of the class is skipped.
+    for (channel, map_member) in CHANNELS {
+        let structure = union["members"][channel]["target"]
+            .as_str()
+            .and_then(|target| target.split('#').next_back())
+            .expect("the channel's structure")
+            .to_string();
+        let members = shape(&structure)["members"].clone();
+        let attribute_maps: Vec<&str> = members
+            .as_object()
+            .expect("the channel's structure declares its members")
+            .iter()
+            .filter(|(_, member)| {
+                member["target"] == json!("com.amazonaws.connectcampaignsv2#Attributes")
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            attribute_maps,
+            vec![map_member],
+            "case \"{structure}\": expected the table to name the channel's one \
+             Attributes-targeted map, got {attribute_maps:?}"
+        );
+    }
 }

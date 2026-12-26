@@ -255,6 +255,31 @@ impl AttachedPolicyEngine {
         }
     }
 
+    /// Whether deciding `called` CALLS a check of the built-in guardrail provider: some
+    /// statement in force that applies to the call holds under a guardrails block naming one
+    /// of its checks.
+    ///
+    /// The decision itself is not taken here — what this answers is whether taking it runs a
+    /// guardrail check at all, which is work the gateway's own role has to be allowed to
+    /// perform before it is performed ([`super::guardrail_authorization`]). Every statement
+    /// that applies is asked, whichever half of the decision it takes: a statement over the
+    /// OUTPUT is evaluated by the same check once the tool has run, so a call whose
+    /// evaluation cannot be authorized is refused before the tool runs rather than after.
+    ///
+    /// An engine whose decision is not enforced evaluates nothing, so it calls no check.
+    pub(super) fn calls_a_guardrail_check(
+        &self,
+        gateway_arn: &str,
+        called: &CalledTool<'_>,
+    ) -> bool {
+        self.enforced
+            && self
+                .statements
+                .iter()
+                .filter(|statement| statement.applies_to(gateway_arn, called))
+                .any(Statement::calls_a_guardrail_check)
+    }
+
     /// The message a call whose OUTPUT a policy withholds is answered with: that the output
     /// was blocked, and the decision it was blocked by.
     fn output_blocked(policy_id: &str) -> String {
@@ -545,6 +570,15 @@ impl Statement {
     /// done with the output of a tool that ran.
     fn decides_the_call(&self) -> bool {
         matches!(self.effect, Effect::Permit | Effect::Forbid)
+    }
+
+    /// Whether this statement holds under a guardrails block that calls a check of the
+    /// BUILT-IN guardrail provider, which is a check the policy engine has to invoke to decide
+    /// whether the statement holds at all.
+    fn calls_a_guardrail_check(&self) -> bool {
+        self.condition
+            .as_ref()
+            .is_some_and(GuardrailCondition::calls_the_built_in_provider)
     }
 
     /// Whether this statement's scope covers `called` on the gateway `gateway_arn`.
@@ -903,6 +937,19 @@ impl GuardrailCondition {
             comparison,
             threshold,
         })
+    }
+
+    /// Whether the check this condition calls is one the BUILT-IN provider offers: the
+    /// provider position of the check name is the id that provider is keyed by, in the map
+    /// every read of a policy engine reports and in the `<provider>::<check>` names a
+    /// statement writes ([`state::BUILT_IN_POLICY_INFORMATION_PROVIDER`]).
+    ///
+    /// A check of another, registered provider is called with that provider's own credential
+    /// rather than with the gateway's permission to call this one, so it is not one of these.
+    fn calls_the_built_in_provider(&self) -> bool {
+        self.check
+            .split_once("::")
+            .is_some_and(|(provider, _)| provider == state::BUILT_IN_POLICY_INFORMATION_PROVIDER)
     }
 
     /// Whether this condition holds for a call carrying `arguments` and the output

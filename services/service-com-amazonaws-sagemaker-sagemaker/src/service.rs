@@ -112,11 +112,21 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated_from_request: refusals_stated_from_request::StatedFromRequest,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        Self::with_engine(engine)
+    }
+}
+
+impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+    /// Build this service over any engine. [`EmulatedService::new`] names the shared one;
+    /// this is the engine-generic seam a caller that names another engine uses, which is how
+    /// a test drives the path a handler takes when [`crate::state::service_state`] reaches no
+    /// store.
+    pub fn with_engine(engine: Arc<Eng>) -> Self {
         Self {
             presigned_session: presigned_session::PresignedSessionRoute::new(Arc::clone(&engine)),
             studio_landing: studio_landing::StudioLandingRoute::new(Arc::clone(&engine)),
@@ -124,7 +134,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: crate::ServiceDefinition::new(engine),
         }
     }
+}
 
+impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// The presigned-session route, when it is what serves this request.
     ///
     /// The ONE place that decision is made, so `can_handle` claims exactly the requests

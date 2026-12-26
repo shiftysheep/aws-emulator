@@ -24,6 +24,17 @@ use super::*;
 /// inserts. The order is the sorted order a resource's own attribute map holds them in, so
 /// a document built from them is byte-for-byte the same on every read.
 pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str] {
+    // Each of the four Amazon Transcribe CUSTOM-INPUT types publishes the ARN its `Ref`
+    // returns — the handle that service's own tagging calls take for one of these resources —
+    // with the read-only values its own read reports beside it. The ARN is built from the name
+    // the declaration states rather than minted by Amazon Transcribe, so the naming rules
+    // compute it from the declaration itself. Resolved ahead of the table, so the type is read
+    // once and a type that is not one of this family's falls through to it.
+    if let Some(names) =
+        crate::state::provisioner::transcribe_resources::transcribe_attribute_names(resource_type)
+    {
+        return names;
+    }
     match resource_type {
         // The newer Lake Formation permission type publishes the two halves of its composite
         // primary identifier, and nothing else: the principal the grant was made to and the
@@ -746,6 +757,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // so each reaches the resource off its own answer
         // ([`crate::state::provisioner::codeconnections_resources`]).
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES
+        }
+        // The connection of that API's earlier endpoint publishes the same three values, read off
+        // that endpoint's own answer ([`crate::state::provisioner::codestarconnections_resources`]).
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
             crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES
         }
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {

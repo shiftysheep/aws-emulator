@@ -15,15 +15,18 @@
 //! and `UpdateBucketMetadataAnnotationTableConfiguration` enabling it on one.
 //!
 //! A role nothing can be shown about is not held against the table: this emulator refuses
-//! only what IAM ANSWERED, so a role of ANOTHER account — whose IAM this emulator is not the
-//! one to ask — leaves the table to be created, which is also why every other metadata suite
-//! in this crate, which mounts S3 alone, provisions an annotation table under a role no IAM
-//! record backs.
+//! only what IAM ANSWERED, so a role this account's IAM holds no record of still leaves the
+//! table to be created, which is also why every other metadata suite in this crate, which
+//! mounts S3 alone, provisions an annotation table under a role no IAM record backs. Every
+//! role here is one of THIS account: a call naming another account's role is one its caller
+//! may not make at all, which is a refusal rather than a provisioning outcome and belongs to
+//! the suite that covers those refusals
+//! (`metadata_table_update_request_arguments`).
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: which
 //! principal the trust document names and in which form (one string or a list), which action
-//! it names (the assume, a wildcard over it, another action), which effect it states, whether
-//! IAM holds the role at all, and which account the role ARN names. Every call goes over the
+//! it names (the assume, a wildcard over it, another action), which effect it states, and
+//! whether IAM holds the role at all. Every call goes over the
 //! wire through the router and IAM's roles are made by IAM's OWN `CreateRole`, so what is
 //! asserted is HTTP behaviour over the records the owning services wrote.
 
@@ -52,9 +55,6 @@ const ASSUME_ROLE: &str = "sts:AssumeRole";
 /// The role name every row's annotation table configuration names.
 const ROLE_NAME: &str = "s3-metadata-annotations";
 
-/// An account id that is NOT the one account this emulator serves, so a role ARN carrying it
-/// names a role of another account's IAM.
-const ANOTHER_ACCOUNT: &str = "123456789012";
 
 /// The `TableStatus` of a table whose creation is under way, and of one in service.
 const CREATING: &str = "CREATING";
@@ -304,30 +304,26 @@ fn wait_for_the_tables() {
     std::thread::sleep(METADATA_TABLE_ACTIVATION_DELAY + Duration::from_millis(250));
 }
 
-/// One row of the role table: what IAM holds for the role, which account the ARN the request
-/// carries names, and whether the annotation table is then provisioned.
+/// One row of the role table: what IAM holds for the role, and whether the annotation table is
+/// then provisioned.
 struct Row {
     case: &'static str,
     /// The trust document IAM holds the role under, or `None` for a row whose role IAM holds
     /// no record of at all.
     trust: Option<String>,
-    /// Whether the ARN the request carries names THIS account's role; a row that does not
-    /// names another account's, whose IAM this emulator is not the one to ask.
-    this_account: bool,
     /// Whether the table is provisioned: `true` is a table that reaches service with no
     /// error, `false` is one recorded `FAILED` carrying the role's own `ErrorDetails`.
     provisioned: bool,
 }
 
 /// The role table: the rows differ along what the rule generalises over — which principal the
-/// trust document names and in which form, which action and effect it states, whether IAM
-/// holds the role at all, and which account the ARN names.
+/// trust document names and in which form, which action and effect it states, and whether IAM
+/// holds the role at all.
 fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a trust document admitting the S3 metadata service principal",
             trust: Some(metadata_trust()),
-            this_account: true,
             provisioned: true,
         },
         Row {
@@ -337,7 +333,6 @@ fn rows() -> Vec<Row> {
                 &format!("[\"s3.amazonaws.com\",\"{METADATA_SERVICE_PRINCIPAL}\"]"),
                 ASSUME_ROLE,
             )),
-            this_account: true,
             provisioned: true,
         },
         Row {
@@ -347,13 +342,11 @@ fn rows() -> Vec<Row> {
                 &format!("\"{METADATA_SERVICE_PRINCIPAL}\""),
                 "sts:*",
             )),
-            this_account: true,
             provisioned: true,
         },
         Row {
             case: "a trust document admitting another service principal",
             trust: Some(trust("Allow", "\"s3.amazonaws.com\"", ASSUME_ROLE)),
-            this_account: true,
             provisioned: false,
         },
         Row {
@@ -363,7 +356,6 @@ fn rows() -> Vec<Row> {
                 &format!("\"{METADATA_SERVICE_PRINCIPAL}\""),
                 "sts:TagSession",
             )),
-            this_account: true,
             provisioned: false,
         },
         Row {
@@ -373,20 +365,12 @@ fn rows() -> Vec<Row> {
                 &format!("\"{METADATA_SERVICE_PRINCIPAL}\""),
                 ASSUME_ROLE,
             )),
-            this_account: true,
             provisioned: false,
         },
         Row {
             case: "a role this account's IAM holds no record of",
             trust: None,
-            this_account: true,
             provisioned: false,
-        },
-        Row {
-            case: "a role of another account, which this emulator's IAM is not the one to ask",
-            trust: None,
-            this_account: false,
-            provisioned: true,
         },
     ]
 }
@@ -436,15 +420,14 @@ async fn a_create_provisions_the_annotation_table_only_under_a_role_iam_shows_ca
         if let Some(trust) = row.trust.as_deref() {
             emulator.create_role(row.case, trust).await;
         }
-        let account = match row.this_account {
-            true => engine::emulator_account_id(),
-            false => ANOTHER_ACCOUNT,
-        };
-
         // The create is SERVED whatever the role: a table that cannot be provisioned is a
         // provisioning outcome the read reports, not a refusal of this call.
         let created = emulator
-            .create_configuration(bucket, "ENABLED", Some(&role_arn(account)))
+            .create_configuration(
+                bucket,
+                "ENABLED",
+                Some(&role_arn(engine::emulator_account_id())),
+            )
             .await;
         assert_eq!(
             created.status,
@@ -485,11 +468,6 @@ async fn an_update_that_enables_the_annotation_table_is_judged_by_the_same_role(
         if let Some(trust) = row.trust.as_deref() {
             emulator.create_role(row.case, trust).await;
         }
-        let account = match row.this_account {
-            true => engine::emulator_account_id(),
-            false => ANOTHER_ACCOUNT,
-        };
-
         // A configuration whose annotation table is DISABLED, so the UPDATE below is what
         // provisions one — and the journal table is left to reach service first, which is
         // what every update of a table of a configuration waits for.
@@ -505,7 +483,7 @@ async fn an_update_that_enables_the_annotation_table_is_judged_by_the_same_role(
         wait_for_the_tables();
 
         let updated = emulator
-            .enable_annotation_table(bucket, &role_arn(account))
+            .enable_annotation_table(bucket, &role_arn(engine::emulator_account_id()))
             .await;
         assert_eq!(
             updated.status,

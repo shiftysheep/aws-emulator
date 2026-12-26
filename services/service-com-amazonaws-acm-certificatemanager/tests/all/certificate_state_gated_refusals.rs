@@ -214,12 +214,12 @@ async fn a_reimport_onto_a_certificate_acm_issued_names_no_imported_certificate(
     }
 }
 
-/// RULE 2: a certificate ACM did not issue is not a public ACM certificate, so
-/// `RevokeCertificate` refuses it with 400 `ValidationException` saying so — a refusal
-/// about the certificate's TYPE, distinct from the export-eligibility refusal an
-/// ACM-issued certificate draws — and revokes nothing.
+/// RULE 2: a certificate ACM's own public authority did not issue is not a public ACM
+/// certificate, so `RevokeCertificate` refuses it with 400 `ValidationException` saying so —
+/// a refusal about the certificate's TYPE, distinct from the export-eligibility refusal a
+/// public certificate draws — and revokes nothing.
 #[tokio::test]
-async fn revoking_an_imported_certificate_reports_that_it_is_not_public() {
+async fn revoking_a_certificate_that_is_not_public_reports_its_type() {
     // Rows span the shapes an imported certificate can have and the reasons a caller
     // can name: a plain name, a name set, a wildcard, and one asserting key usages.
     let cases: &[(&str, Blueprint<'_>, &str)] = &[
@@ -292,12 +292,11 @@ async fn revoking_an_imported_certificate_reports_that_it_is_not_public() {
         );
     }
 
-    // The other side of the rule: a certificate ACM ISSUED is a public certificate, so
-    // it is held to the export conditions instead and draws that refusal's own
-    // sentence. A PUBLIC request that did not opt in to export is a certificate that
-    // could never have been exported, which is the condition that sentence reports;
-    // a private certificate is exportable by provenance, so what it is refused for is
-    // that no export of it has happened.
+    // The other side of the rule: a PUBLIC certificate is the one this operation applies
+    // to, so it is held to the export conditions instead and draws that refusal's own
+    // sentence. A public request that did not opt in to export is a certificate that could
+    // never have been exported, which is the condition the first sentence reports; one that
+    // did opt in and has not been exported yet is refused for that.
     let (router, engine) = router_with_engine();
     let case = "an ACM-issued certificate export was never allowed for";
     let never_exportable = request_certificate(
@@ -323,14 +322,58 @@ async fn revoking_an_imported_certificate_reports_that_it_is_not_public() {
         "case {case:?}: expected the export refusal, got {response}"
     );
 
-    let case = "an ACM-issued private certificate that was never exported";
-    let issued = issued_certificate(
+    // A certificate a PRIVATE authority issued, which is the other type outside this
+    // operation: exportable by provenance and exported, so what it is refused for is its
+    // type and nothing else.
+    let case = "a certificate a private authority issued, exported";
+    let private = issued_certificate(
         &router,
         &engine,
         case,
-        &private_request("issued.revoke.probe-domain.com"),
+        &private_request("private.revoke.probe-domain.com"),
     )
     .await;
+    mark_exported(&engine, &private);
+    let before = describe(&router, &private).await;
+    let (status, response) = call(
+        &router,
+        "RevokeCertificate",
+        &json!({ "CertificateArn": &private, "RevocationReason": "KEY_COMPROMISE" }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected 400 ValidationException, got {status} {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        format!("Certificate {private} is not a public certificate."),
+        "case {case:?}: expected the type refusal built from the request, got {response}"
+    );
+    let after = describe(&router, &private).await;
+    assert_eq!(
+        after, before,
+        "case {case:?}: a refused revocation must leave the record alone, was {before} and \
+         is now {after}"
+    );
+
+    let case = "a public certificate that was never exported";
+    let issued = request_certificate(
+        &router,
+        &crate::certificate_revocation::revocable_request("issued.revoke.probe-domain.com", &[]),
+    )
+    .await;
+    // A public request waits on proof of domain control, which this harness holds no DNS
+    // service to publish: the issuance it is owed is granted through the one seam for that
+    // ([`crate::certificate_validation_state_machine::make_validation_succeed_now`]).
+    crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &issued);
+    let detail = describe(&router, &issued).await;
+    assert_eq!(
+        detail["Status"].as_str(),
+        Some("ISSUED"),
+        "case {case:?}: the certificate must be issued first, got {detail}"
+    );
     let (status, response) = call(
         &router,
         "RevokeCertificate",
@@ -851,19 +894,19 @@ async fn renewing_an_eligible_certificate_records_the_renewal() {
 }
 
 /// RULE 5, the edge of it: a certificate that stopped being issued while its renewal
-/// was still owed has nothing left to renew — a revocation is permanent — so the owed
-/// renewal ends as one ACM could not complete and the certificate keeps the validity
-/// window it had.
+/// was still owed has nothing left to renew — its own validity window closed under it —
+/// so the owed renewal ends as one ACM could not complete and the certificate keeps the
+/// validity window it had.
 #[tokio::test]
-async fn a_renewal_owed_to_a_revoked_certificate_does_not_complete() {
+async fn a_renewal_owed_to_a_certificate_that_stopped_being_issued_does_not_complete() {
     let (router, engine) = router_with_engine();
-    let case = "a certificate revoked while its renewal was owed";
+    let case = "a certificate that expired while its renewal was owed";
     let arn = issued_certificate(
         &router,
         &engine,
         case,
-        // A private-CA request: exportable by provenance, so the certificate can be both
-        // renewable and revocable, and it may name no public-only option.
+        // A private-CA request: exportable by provenance, so the certificate is one ACM
+        // renews on request, and it may name no public-only option.
         &json!({
             "DomainName": "revoked.renew.probe-domain.com",
             "ValidationMethod": "DNS",
@@ -883,19 +926,18 @@ async fn a_renewal_owed_to_a_revoked_certificate_does_not_complete() {
         status, 200,
         "case {case:?}: renewing an eligible certificate must succeed, got {status} {response}"
     );
-    // The renewal is held out while the certificate is revoked under it.
+    // The renewal is held out while the certificate's own window closes under it.
     move_renewal_due(&engine, Duration::from_secs(3600), true);
     let before = describe(&router, &arn).await;
 
-    let (status, response) = call(
-        &router,
-        "RevokeCertificate",
-        &json!({ "CertificateArn": &arn, "RevocationReason": "KEY_COMPROMISE" }),
-    )
-    .await;
+    // The clock reaching the certificate's own `NotAfter` is what takes it out of the
+    // issued set, which is the instant the emulator itself stores for it.
+    crate::imported_material_expires_by_the_clock::close_window_now(&engine, &arn);
+    let expired = describe(&router, &arn).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: revoking an exported certificate must succeed, got {status} {response}"
+        expired["Status"].as_str(),
+        Some("EXPIRED"),
+        "case {case:?}: once its NotAfter has passed the certificate is expired, got {expired}"
     );
 
     move_renewal_due(&engine, Duration::from_millis(1), false);
@@ -905,10 +947,11 @@ async fn a_renewal_owed_to_a_revoked_certificate_does_not_complete() {
             after["Status"].as_str(),
             after["RenewalSummary"]["RenewalStatus"].as_str()
         ),
-        (Some("REVOKED"), Some("FAILED")),
-        "case {case:?}: a renewal owed to a revoked certificate cannot complete, got {after}"
+        (Some("EXPIRED"), Some("FAILED")),
+        "case {case:?}: a renewal owed to a certificate that is no longer issued cannot \
+         complete, got {after}"
     );
-    for member in ["NotBefore", "NotAfter", "IssuedAt"] {
+    for member in ["NotBefore", "IssuedAt"] {
         assert_eq!(
             after[member], before[member],
             "case {case:?}: {member} must survive the renewal that could not complete, \

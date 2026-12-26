@@ -133,12 +133,42 @@ pub struct BulkJobEntryRefusal {
 
 /// A bulk job call's `jobs` list read apart BEFORE anything is addressed: the entries the
 /// call will process, and the per-entry refusals of those it will not.
+///
+/// Both lists are reported PER ELEMENT of the request: an identifier the request repeats
+/// contributes one entry per occurrence, so `addressable.len() + refused.len()` is the
+/// number of elements the request sent ([`split_bulk_job_entries`]).
 #[derive(Debug, Clone, Default)]
 pub struct BulkJobEntries {
-    /// The well-formed identifiers, in request order, each named once.
+    /// The well-formed identifiers, one per element of the request's list, in request order.
     pub addressable: Vec<String>,
-    /// One refusal per malformed identifier, in request order, each named once.
+    /// One refusal per malformed element of the request's list, in request order.
     pub refused: Vec<BulkJobEntryRefusal>,
+}
+
+impl BulkJobEntries {
+    /// The JOBS the addressable entries name, each once: what a handler processes, as
+    /// opposed to what it reports.
+    ///
+    /// A repeated identifier names ONE job, so the work the call does on it is done once
+    /// however often the request names it — while the response still reports one result per
+    /// element ([`BulkJobEntries::addressable`]).
+    pub fn distinct_addressable(&self) -> Vec<&str> {
+        distinct_in_order(self.addressable.iter().map(String::as_str))
+    }
+}
+
+/// `values` with every later repeat of an earlier value dropped, in first-seen order.
+///
+/// What tells the RESULTS a bulk job call reports (one per request element) from the WORK it
+/// does (once per job), so neither reading has to re-derive the other.
+pub fn distinct_in_order<'a, I: IntoIterator<Item = &'a str>>(values: I) -> Vec<&'a str> {
+    let mut distinct: Vec<&str> = Vec::new();
+    for value in values {
+        if !distinct.contains(&value) {
+            distinct.push(value);
+        }
+    }
+    distinct
 }
 
 /// Split a bulk job call's `jobs` list into the entries it may address and the per-entry
@@ -154,18 +184,19 @@ pub struct BulkJobEntries {
 /// apart from the name the pattern governs ([`super::job_id_reference_name`]) — so a bulk
 /// call cannot admit an identifier one call per job would refuse.
 ///
-/// An identifier the request REPEATS names one job, so it is reported once on whichever
-/// list it belongs to, exactly as the processed ids are — the parity the `successful` list
-/// of these operations already holds to, the repeated-entry case being recorded for that
-/// list and not for this one.
+/// An identifier the request REPEATS names one job, but the response "reports the result for
+/// each job individually" ELEMENT BY ELEMENT: the lists mirror the request positionally, so
+/// a repeated identifier is reported once per occurrence on whichever list it belongs to and
+/// `successful` and `errors` together hold exactly as many entries as the request sent. That
+/// is what lets a caller reconcile a bulk result against its own request by position or by
+/// count; the work the call does on a repeated job is still done once
+/// ([`BulkJobEntries::distinct_addressable`]).
 pub fn split_bulk_job_entries<S: AsRef<str>>(jobs: &[S]) -> BulkJobEntries {
     let mut split = BulkJobEntries::default();
     for job in jobs.iter().map(AsRef::as_ref) {
         if is_supported_identifier(job, job_id_reference_name(job)) {
-            if !split.addressable.iter().any(|seen| seen == job) {
-                split.addressable.push(job.to_string());
-            }
-        } else if !split.refused.iter().any(|seen| seen.job == job) {
+            split.addressable.push(job.to_string());
+        } else {
             split.refused.push(BulkJobEntryRefusal {
                 job: job.to_string(),
                 code: JOB_IDENTIFIER_VALIDATION_CODE.to_string(),

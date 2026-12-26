@@ -11,7 +11,7 @@
 //! error class, so it is never what the wire message says.
 //!
 //! The table spans what the rule generalises over rather than one request: the
-//! operation (four creates and an update), the resource kind (IP set, web ACL, regex
+//! operation (four creates and two updates), the resource kind (IP set, web ACL, regex
 //! pattern set, API key), both namespaces, and what KIND of quota was hit — the number
 //! of resources a namespace holds, the size of one member of the request, and the
 //! distinct Amazon Bedrock Guardrails roles a namespace has configured — so a message
@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     MAX_API_KEYS_PER_SCOPE, MAX_GUARDRAILS_ROLES_PER_SCOPE, MAX_IP_SET_ADDRESSES,
     MAX_REGEX_PATTERN_SETS_PER_SCOPE, MAX_TOKEN_DOMAINS_PER_API_KEY,
-    NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
+    NUM_IP_ADDRESS_IN_IPSET_QUOTA, NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA, SCOPE_CLOUDFRONT,
+    SCOPE_REGIONAL,
 };
 
 use crate::ai_security_rule_group::{ai_security_rule, create_body};
@@ -82,8 +83,9 @@ fn guardrails_rules(role: &str) -> Value {
 async fn every_resource_limit_refusal_carries_wafs_own_sentence() {
     let mut answers: Vec<Answer> = Vec::new();
 
-    // A quota on the SIZE of one member of the request: one address past the published
-    // per-set quota.
+    // A quota on the SIZE of one member of the request, which WAF NAMES: one address
+    // past the published per-set quota, on the create and on the update alike — the two
+    // operations that write that member, so the one quota reads the same from both.
     {
         let waf = Waf::new();
         let addresses: Vec<String> = (0..=MAX_IP_SET_ADDRESSES)
@@ -103,7 +105,45 @@ async fn every_resource_limit_refusal_carries_wafs_own_sentence() {
                 case,
             )
             .await;
-        answers.push(Answer::new(case, LIMITS_EXCEEDED, body));
+        answers.push(Answer::new(
+            case,
+            &naming(NUM_IP_ADDRESS_IN_IPSET_QUOTA),
+            body,
+        ));
+
+        // The same quota reached by an UPDATE of a set created within it.
+        let created = waf
+            .ok(
+                "CreateIPSet",
+                json!({
+                    "Name": "limit-ips-grown",
+                    "Scope": SCOPE_REGIONAL,
+                    "IPAddressVersion": "IPV4",
+                    "Addresses": ["10.0.0.0/24"],
+                }),
+            )
+            .await;
+        let case = "UpdateIPSet, one address past the per-set quota";
+        let body = waf
+            .refused(
+                "UpdateIPSet",
+                json!({
+                    "Name": "limit-ips-grown",
+                    "Scope": SCOPE_REGIONAL,
+                    "Id": created["Summary"]["Id"],
+                    "LockToken": created["Summary"]["LockToken"],
+                    "IPAddressVersion": "IPV4",
+                    "Addresses": addresses,
+                }),
+                LIMITS_EXCEEDED_EXCEPTION,
+                case,
+            )
+            .await;
+        answers.push(Answer::new(
+            case,
+            &naming(NUM_IP_ADDRESS_IN_IPSET_QUOTA),
+            body,
+        ));
     }
 
     // A quota on the NUMBER of resources a namespace holds, in the edge namespace.

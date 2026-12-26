@@ -30,6 +30,15 @@
 //! several utterances yields one frame per utterance — in the order the audio holds
 //! them — and a stretch of audio that merely happens to spell a sync word yields nothing.
 //!
+//! WHERE THE SAMPLES ARE NOT KEPT: an encoding that does not carry the samples themselves
+//! cannot carry bits written into them — a Layer III frame or an Opus packet is not the
+//! samples it stands for, so a frame written into those samples would not survive its own
+//! encoder. Such a stream carries the SAME frame in the one other part of the media both
+//! ends share: the container's own metadata, written as text ([`speech_metadata`]) and read
+//! back out of the media bytes ([`speech_in_metadata`]). It is still the AUDIO that carries
+//! the words — a listener holds the media and nothing else — and media carrying neither
+//! form yields no word at all.
+//!
 //! WHAT ELSE A FRAME CARRIES: the words are what is said, and two properties of the SPEECH
 //! itself ride beside them, because they are properties of the audio rather than of either
 //! service's records — the LANGUAGE the utterance is spoken in and WHICH VOICE speaks it
@@ -106,6 +115,30 @@ impl SpokenUtterance {
             .map(|word| word.end_ms)
             .max()
             .unwrap_or(self.start_ms)
+    }
+
+    /// The utterance `speech` is when the stream holds it `at_ms` milliseconds in: its own
+    /// declarations, and its words shifted from the speaker's own timeline onto the
+    /// stream's.
+    ///
+    /// Saturating, because the shift is a sum of two values a caller's media supplied one
+    /// of ([`MAX_WORD_MS`] bounds the other).
+    #[must_use]
+    pub fn of(speech: SpokenSpeech, at_ms: u64) -> Self {
+        Self {
+            start_ms: at_ms,
+            language: speech.language,
+            voice: speech.voice,
+            words: speech
+                .words
+                .into_iter()
+                .map(|word| SpokenWord {
+                    text: word.text,
+                    start_ms: word.start_ms.saturating_add(at_ms),
+                    end_ms: word.end_ms.saturating_add(at_ms),
+                })
+                .collect(),
+        }
     }
 }
 
@@ -257,6 +290,137 @@ pub fn write_speech_into_pcm16le(pcm: &mut [u8], speech: &SpokenSpeech) -> bool 
     true
 }
 
+/// What the WRITTEN form of a frame opens with, so a reader finds it in the metadata of a
+/// container whatever else that container carries ([`speech_metadata`]).
+pub const SPEECH_METADATA_MARKER: &str = "SPOKEN1:";
+
+/// How many bytes of base64 one written frame may run to: the largest frame a reader
+/// accepts, encoded. What bounds the DECODE of a caller-supplied stream, so a run of text
+/// longer than this is not a frame however it is spelled.
+const MAX_METADATA_BYTES: usize = (SYNC.len() + HEADER_BYTES + MAX_PAYLOAD_BYTES) / 3 * 4 + 4;
+
+/// How many places in one stream are examined for a written frame.
+///
+/// CHOSEN: a container states its metadata once, so the first marker in a stream is the
+/// one that carries it; the few behind it are examined so that text a caller put in
+/// another field cannot hide the real declaration, and the scan stops there whatever the
+/// bytes spell.
+const MAX_METADATA_CANDIDATES: usize = 8;
+
+/// `speech` as a container's own METADATA carries it: the marker, then the frame
+/// ([`speech_frame`]) in standard base64 — and `None` for speech with no word in it (there
+/// is nothing to say) or a frame larger than a reader accepts.
+///
+/// Text, because a container's metadata is text: an ID3v2 user-text frame and a Vorbis
+/// comment each carry a string, and this is the string they carry. What it holds is the
+/// same self-checking frame the samples of a stream carry, so a reader judges the two
+/// alike (see this module's header for why a stream needs the written form at all).
+#[must_use]
+pub fn speech_metadata(speech: &SpokenSpeech) -> Option<String> {
+    use ::base64::Engine as _;
+
+    if speech.words.is_empty() {
+        return None;
+    }
+    let frame = speech_frame(speech);
+    if frame.len() - SYNC.len() - HEADER_BYTES > MAX_PAYLOAD_BYTES {
+        return None;
+    }
+    Some(format!(
+        "{SPEECH_METADATA_MARKER}{}",
+        ::base64::engine::general_purpose::STANDARD.encode(&frame)
+    ))
+}
+
+/// The speech the media `bytes` DECLARES in its own metadata ([`speech_metadata`]), or
+/// `None` for media declaring none.
+///
+/// The bytes are a caller's media, so every marker in them is a candidate a reader has to
+/// consider and each one is judged exactly as a frame read out of samples is: a length past
+/// [`MAX_PAYLOAD_BYTES`], a checksum that disagrees or a payload that is not the structure
+/// is not a frame. The work and the memory are bounded by [`MAX_METADATA_CANDIDATES`] and
+/// [`MAX_METADATA_BYTES`] whatever the stream holds.
+#[must_use]
+pub fn speech_in_metadata(bytes: &[u8]) -> Option<SpokenSpeech> {
+    let marker = SPEECH_METADATA_MARKER.as_bytes();
+    let mut from = 0usize;
+    for _ in 0..MAX_METADATA_CANDIDATES {
+        let offset = bytes
+            .get(from..)?
+            .windows(marker.len())
+            .position(|window| window == marker)?;
+        let at = from + offset + marker.len();
+        from = at;
+        let run = bytes.get(at..bytes.len().min(at + MAX_METADATA_BYTES))?;
+        let encoded = match run.iter().position(|byte| !is_base64_byte(*byte)) {
+            Some(end) => &run[..end],
+            None => run,
+        };
+        let Some(frame) = declared_frame(encoded) else {
+            continue;
+        };
+        if let Some(speech) = frame_speech(&frame) {
+            return Some(speech);
+        }
+    }
+    None
+}
+
+/// How many base64 characters carry the fixed HEAD of a frame — its sync word, the
+/// payload's length and the payload's checksum — which is what says how long the whole
+/// declaration is.
+const FRAME_HEAD_CHARS: usize = (SYNC.len() + HEADER_BYTES).div_ceil(3) * 4;
+
+/// The frame the base64 run `encoded` OPENS with, or `None` for a run that opens with
+/// none.
+///
+/// The run is read out of a caller's media, so what follows the declaration is whatever
+/// the container holds next — and base64 spells the letters a container's own framing is
+/// written in too. The frame's own head therefore decides how much of the run belongs to
+/// it: its declared payload length (bounded by [`MAX_PAYLOAD_BYTES`]) says how many
+/// characters the whole frame occupies, and only those are decoded.
+fn declared_frame(encoded: &[u8]) -> Option<Vec<u8>> {
+    use ::base64::Engine as _;
+
+    let head = ::base64::engine::general_purpose::STANDARD
+        .decode(encoded.get(..FRAME_HEAD_CHARS)?)
+        .ok()?;
+    let declared: [u8; 4] = head.get(SYNC.len()..SYNC.len() + 4)?.try_into().ok()?;
+    let length = u32::from_be_bytes(declared) as usize;
+    if length > MAX_PAYLOAD_BYTES {
+        return None;
+    }
+    let characters = (SYNC.len() + HEADER_BYTES + length).div_ceil(3) * 4;
+    ::base64::engine::general_purpose::STANDARD
+        .decode(encoded.get(..characters)?)
+        .ok()
+}
+
+/// Whether `byte` is one standard base64 spells an encoded frame with, so the run a
+/// declaration occupies ends where the metadata around it begins.
+fn is_base64_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'='
+}
+
+/// The speech the bytes of one frame carry, or `None` for bytes that are not a frame — one
+/// opening with something else, one whose length does not match the payload behind it, one
+/// whose checksum disagrees, and one whose payload is not the structure.
+fn frame_speech(frame: &[u8]) -> Option<SpokenSpeech> {
+    let rest = frame.strip_prefix(&SYNC)?;
+    let (header, payload) = rest.split_at_checked(HEADER_BYTES)?;
+    let [size_0, size_1, size_2, size_3, crc_0, crc_1, crc_2, crc_3] = header[..] else {
+        return None;
+    };
+    let length = u32::from_be_bytes([size_0, size_1, size_2, size_3]) as usize;
+    if length > MAX_PAYLOAD_BYTES || payload.len() != length {
+        return None;
+    }
+    if crc32(payload) != u32::from_be_bytes([crc_0, crc_1, crc_2, crc_3]) {
+        return None;
+    }
+    payload_speech(payload)
+}
+
 /// The utterances the samples of `samples` carry, in the order the stream holds them —
 /// empty for audio carrying none.
 ///
@@ -317,23 +481,8 @@ pub fn spoken_utterances(samples: &[i16], sample_rate: u32) -> Vec<SpokenUtteran
         };
         // Where the frame sits in the stream is when its utterance is spoken, so the
         // times the speaker measured from its own start are shifted onto the stream's
-        // timeline. Saturating, because the shift is a sum of two values a caller's media
-        // supplied one of ([`MAX_WORD_MS`] bounds the other).
-        let start_ms = (start as u64) * 1000 / rate;
-        found.push(SpokenUtterance {
-            start_ms,
-            language: speech.language,
-            voice: speech.voice,
-            words: speech
-                .words
-                .into_iter()
-                .map(|word| SpokenWord {
-                    text: word.text,
-                    start_ms: word.start_ms.saturating_add(start_ms),
-                    end_ms: word.end_ms.saturating_add(start_ms),
-                })
-                .collect(),
-        });
+        // timeline ([`SpokenUtterance::of`]).
+        found.push(SpokenUtterance::of(speech, (start as u64) * 1000 / rate));
     }
     found
 }
@@ -726,6 +875,113 @@ mod tests {
             "an utterance with no word writes nothing"
         );
         assert_eq!(roomy, untouched, "and leaves every sample as it was");
+    }
+
+    /// RULE: what a speaker declares in a container's metadata is what a reader recovers
+    /// from the media bytes, whatever the words, however many there are and whatever the
+    /// container holds around the declaration.
+    #[test]
+    fn a_container_carries_back_the_speech_declared_in_its_metadata() {
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("one word", vec!["Patient"]),
+            (
+                "a dictated sentence",
+                vec!["Please", "send", "12", "boxes", "today"],
+            ),
+            ("words outside ASCII", vec!["Grüße", "世界"]),
+            ("many words", (0..200).map(|_| "word").collect()),
+        ];
+        for (case, texts) in cases {
+            let spoken = words(&texts);
+            let speech = SpokenSpeech {
+                language: Some("en-US".to_string()),
+                voice: Some("Joanna".to_string()),
+                words: spoken.clone(),
+            };
+            let declared = speech_metadata(&speech)
+                .unwrap_or_else(|| panic!("case {case:?}: speech with words is declarable"));
+            // The declaration as a container carries it: text in a header, with the
+            // container's own bytes before and after it — including bytes that spell
+            // base64 letters themselves, which is what a page of the container behind the
+            // declaration does.
+            let mut media: Vec<u8> = b"ID3\x04\x00\x00\x00\x00\x01\x00TXXX\x03SPOKEN\x00".to_vec();
+            media.extend_from_slice(declared.as_bytes());
+            media.extend_from_slice(b"OggSmorecontainerbytes");
+            media.extend_from_slice(&[0u8, 0xFF, 0xFB, 0x90]);
+            let recovered = speech_in_metadata(&media)
+                .unwrap_or_else(|| panic!("case {case:?}: the declaration is recovered"));
+            assert_eq!(
+                recovered.words, spoken,
+                "case {case:?}: expected the declared words, got {:?}",
+                recovered.words
+            );
+            assert_eq!(
+                (recovered.language.as_deref(), recovered.voice.as_deref()),
+                (Some("en-US"), Some("Joanna")),
+                "case {case:?}: the declaration carries what the speech says about itself"
+            );
+        }
+    }
+
+    /// RULE: only a DECLARATION is read as one — media carrying none, a marker with
+    /// nothing behind it, text that is not a frame and a frame whose checksum disagrees
+    /// each yield no speech — and speech with no word declares nothing.
+    #[test]
+    fn media_declaring_no_speech_carries_no_word() {
+        use ::base64::Engine as _;
+
+        let speech = SpokenSpeech::of(&words(&["Patient", "takes", "metformin"]));
+        let declared = speech_metadata(&speech).expect("speech with words is declarable");
+        let frame = speech_frame(&speech);
+        let mut damaged = frame.clone();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 0x20;
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("no container at all", b"not audio at all".to_vec()),
+            ("an empty object", Vec::new()),
+            (
+                "the marker with nothing behind it",
+                SPEECH_METADATA_MARKER.as_bytes().to_vec(),
+            ),
+            (
+                "the marker followed by other metadata",
+                format!("{SPEECH_METADATA_MARKER}&&&not base64&&&").into_bytes(),
+            ),
+            (
+                "a declaration whose payload was damaged",
+                format!(
+                    "{SPEECH_METADATA_MARKER}{}",
+                    ::base64::engine::general_purpose::STANDARD.encode(&damaged)
+                )
+                .into_bytes(),
+            ),
+            (
+                "a declaration of something that is not a frame",
+                format!(
+                    "{SPEECH_METADATA_MARKER}{}",
+                    ::base64::engine::general_purpose::STANDARD.encode(b"not a frame at all")
+                )
+                .into_bytes(),
+            ),
+        ];
+        for (case, media) in cases {
+            let recovered = speech_in_metadata(&media);
+            assert!(
+                recovered.is_none(),
+                "case {case:?}: expected no speech, got {recovered:?}"
+            );
+        }
+        assert!(
+            speech_metadata(&SpokenSpeech::default()).is_none(),
+            "speech with no word declares nothing"
+        );
+        // The undamaged declaration IS recovered, so the rows above are refused for what
+        // they carry and not because nothing was written.
+        assert_eq!(
+            speech_in_metadata(declared.as_bytes()).map(|speech| speech.words),
+            Some(speech.words),
+            "the declaration a speaker wrote is recovered"
+        );
     }
 
     /// RULE: writing the words changes no sample by more than its last bit, so the

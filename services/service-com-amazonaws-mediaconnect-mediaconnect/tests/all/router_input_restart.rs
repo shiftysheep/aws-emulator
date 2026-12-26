@@ -1102,14 +1102,16 @@ async fn a_restart_is_refused_while_the_input_is_being_deleted() {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    tokio::time::sleep(past_transition_span()).await;
+    // The create's own transition is settled by making what the store owes due, not by waiting
+    // the span out (see [`make_owed_transitions_due`]).
+    make_owed_transitions_due(&emulator);
 
     let (status, _, deleted) = emulator
         .send("DELETE", &format!("/v1/routerInput/{arn}"), None)
         .await;
     assert_eq!(
         (status, deleted["state"].as_str()),
-        (200, Some(mc::ROUTER_INPUT_STATE_DELETING)),
+        (202, Some(mc::ROUTER_INPUT_STATE_DELETING)),
         "case \"delete accepted\": the input is reported DELETING, got {deleted}"
     );
 
@@ -1127,7 +1129,7 @@ async fn a_restart_is_refused_while_the_input_is_being_deleted() {
 
     // The deletion comes due: the record stops existing, because `RouterInputState`
     // declares no terminal state a deleted input could be reported in.
-    tokio::time::sleep(past_transition_span()).await;
+    make_owed_transitions_due(&emulator);
     let (status, code, gone) = restart_router_input(&emulator, &arn).await;
     assert_eq!(
         (status, code.as_deref()),

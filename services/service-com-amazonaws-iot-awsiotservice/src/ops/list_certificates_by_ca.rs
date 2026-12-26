@@ -221,16 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::page_of(rows, &scope, resume_after.as_deref(), page_size);
 
         // Each entry is projected from the stored record, so what this listing reports and
-        // what `DescribeCertificate` reports cannot drift — in the projection this
-        // operation has, which reports a certificate's identity, status and creation date
-        // and no `certificateMode`
-        // ([`crate::state::RegisteredCertificate::ca_signed_summary`]).
+        // what `DescribeCertificate` reports cannot drift — through the one projection every
+        // listing of certificates reports an item with, which carries a certificate's
+        // identity, status and creation date and no `certificateMode`
+        // ([`crate::state::RegisteredCertificate::summary`]).
         Ok(ListCertificatesByCAOutput {
             certificates: Some(
                 page.iter()
                     .filter_map(|row| crate::state::certificate_listing_row_id(row))
                     .filter_map(|certificate_id| store.certificates.get(certificate_id))
-                    .map(crate::state::RegisteredCertificate::ca_signed_summary)
+                    .map(crate::state::RegisteredCertificate::summary)
                     .collect(),
             ),
             next_marker,

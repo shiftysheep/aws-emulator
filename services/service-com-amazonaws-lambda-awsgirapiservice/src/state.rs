@@ -2338,23 +2338,6 @@ pub fn execution_instant(instant: SystemTime) -> SystemTime {
         .unwrap_or(instant)
 }
 
-/// A fresh durable execution id.
-///
-/// The model's `DurableExecutionArn` pattern ends in
-/// `/durable-execution/<execution-name>/([a-zA-Z0-9_-]+)`, and the id Lambda mints there is a
-/// fresh UUID in its CANONICAL hyphenated form (`8-4-4-4-12`) — which that alphabet admits,
-/// hyphen included. So the ARN a client parses out of a durable invocation's answer carries an
-/// identifier of the same form whichever endpoint answered it.
-///
-/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
-/// `lambda-durable-pause-resume-delete-unknown-execution`, step `task#9`, where the
-/// `X-Amz-Durable-Execution-Arn` of an accepted durable invocation ends in a hyphenated UUID
-/// rather than in an unhyphenated run of hexadecimal.
-#[must_use]
-pub fn mint_durable_execution_id() -> String {
-    ::uuid::Uuid::new_v4().hyphenated().to_string()
-}
-
 /// A fresh durable execution NAME, for a start that named none.
 ///
 /// `Invoke$DurableExecutionName` is optional and documents the default: "If not
@@ -2874,6 +2857,7 @@ pub use event_source_mapping::{
     stream_source_only_refusal, supports_at_timestamp,
     supports_starting_position, takes_starting_position,
     unsupported_parameter_for_source_message, unsupported_starting_position_message,
+    ABSENT_STARTING_POSITION_TIMESTAMP_MESSAGE,
     BISECT_BATCH_ON_FUNCTION_ERROR_MEMBER,
     DEFAULT_BATCHING_WINDOW_SECONDS,
     DEFAULT_BATCH_SIZE_QUEUE, DEFAULT_BATCH_SIZE_STREAM, DEFAULT_PARALLELIZATION_FACTOR,
@@ -2915,6 +2899,7 @@ pub use event_source_request::{
     DATABASE_NAME_MEMBER, DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER, FIFO_BATCHING_WINDOW_MESSAGE,
     INVALID_FILTER_PATTERN_MESSAGE, MAX_FILTER_CRITERIA_FILTERS,
     MAX_QUEUE_BATCH_SIZE_WITHOUT_WINDOW, QUEUE_BATCH_WINDOW_MESSAGE, QUEUE_SOURCE_READ_CALL,
+    UNRECOGNIZED_EVENT_SOURCE_MESSAGE,
 };
 
 /// Whether the SECRET an Amazon DocumentDB mapping authenticates to its cluster with is one
@@ -4840,6 +4825,15 @@ pub use function_configuration::*;
 /// a handler names them as `crate::state::…`.
 mod durable_execution_arn;
 pub use durable_execution_arn::*;
+
+/// What DURABILITY fixes about a function — the property no update may introduce, and the
+/// asynchronous-invocation destination such a function does not take; see the module's own
+/// header.
+mod durable_function_support;
+pub use durable_function_support::{
+    durable_config_addition_refusal, durable_destination_refusal,
+    DURABLE_CONFIG_NOT_ADDABLE_MESSAGE, DURABLE_DESTINATION_UNSUPPORTED_MESSAGE,
+};
 
 /// The settings a function the CREATE configures for DURABLE EXECUTION starts at — the
 /// per-invocation timeout its execution timeout comes to, and the structured log format its

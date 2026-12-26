@@ -16,9 +16,10 @@
 //! modifies that resource's tags.
 //!
 //! The table spans what the rule generalises over rather than one recorded ARN: several
-//! untaggable IoT resource types (a thing, a certificate, a job, a topic-rule destination,
+//! untaggable IoT resource types (a thing, a certificate, a topic-rule destination,
 //! an index), the resource the ARN names being present or absent, and all three operations
-//! of the plane — beside a taggable type, which must still work.
+//! of the plane — beside the taggable types, which must still work, including a JOB, whose
+//! record lives in the shared jobs store rather than in this service's own registries.
 
 use std::sync::Arc;
 
@@ -191,8 +192,7 @@ async fn the_tag_plane_refuses_an_untaggable_resource_type_by_naming_the_type() 
 
     // The rows span the IoT resource TYPES this plane keeps no tag set for, each with the
     // type its refusal has to name: the registered thing above, a thing that does not
-    // exist, a device certificate, a job, a job execution's own ARN form, a topic-rule
-    // destination and an index.
+    // exist, a device certificate, a topic-rule destination and an index.
     let cases: &[(&str, String, &str)] = &[
         ("the registered thing", thing_arn, "thing"),
         ("a thing the registry does not hold", iot_arn("thing/ghost"), "thing"),
@@ -201,7 +201,6 @@ async fn the_tag_plane_refuses_an_untaggable_resource_type_by_naming_the_type() 
             iot_arn(&format!("cert/{}", "ab".repeat(32))),
             "cert",
         ),
-        ("a job", iot_arn("job/rollout-7"), "job"),
         ("an index", iot_arn("index/AWS_Things"), "index"),
         (
             "a topic rule destination",
@@ -283,5 +282,114 @@ async fn the_tag_plane_reads_and_modifies_a_taggable_resource_type() {
         emptied.tags(),
         Vec::<(String, String)>::new(),
         "case the thing group: expected no tags after the untag, got {emptied:?}"
+    );
+}
+
+/// RULE: a JOB is a taggable resource of this plane like any other — "Metadata which can be
+/// used to manage the job" (`CreateJob$tags`) — so the tags its create named are the tags the
+/// plane reads, and a later write modifies that same set. The job's record lives in the
+/// SHARED jobs store every creator of one records it in, which is where its tag set is kept.
+#[tokio::test]
+async fn the_tag_plane_reads_and_modifies_the_tags_of_a_job() {
+    let emulator = Emulator::new();
+
+    let thing = emulator
+        .call("POST", "/things/tagged-job-sensor", Some(&json!({})))
+        .await;
+    assert_eq!(
+        thing.status, 200,
+        "case the job: the device it targets must be registered, got {thing:?}"
+    );
+    let thing_arn = thing
+        .body
+        .get("thingArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("no thingArn in {thing:?}"))
+        .to_string();
+
+    let created = emulator
+        .call(
+            "PUT",
+            "/jobs/tagged-rollout",
+            Some(&json!({
+                "targets": [thing_arn],
+                "targetSelection": "SNAPSHOT",
+                "document": r#"{"operation":"reboot"}"#,
+                "tags": [
+                    { "Key": "stage", "Value": "test" },
+                    { "Key": "owner", "Value": "fleet" },
+                ],
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case the job: CreateJob must answer 200, got {created:?}"
+    );
+    let job_arn = created
+        .body
+        .get("jobArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("no jobArn in {created:?}"))
+        .to_string();
+
+    // The tags the CREATE named are the tags the plane reads, in tag-key order.
+    let listed = emulator.list_tags(&job_arn).await;
+    assert_eq!(
+        (listed.status, listed.tags()),
+        (
+            200,
+            vec![
+                ("owner".to_string(), "fleet".to_string()),
+                ("stage".to_string(), "test".to_string()),
+            ]
+        ),
+        "case the job: expected the tags the create named, got {listed:?}"
+    );
+
+    // …and a later write modifies that same set: a key already there is replaced rather than
+    // duplicated, a new key is added, and an untag removes exactly the key it names.
+    assert_eq!(
+        emulator.tag(&job_arn, "stage", "production").await.status,
+        200,
+        "case the job: TagResource must answer 200"
+    );
+    assert_eq!(
+        emulator.tag(&job_arn, "wave", "one").await.status,
+        200,
+        "case the job: TagResource must answer 200 for a new key"
+    );
+    assert_eq!(
+        emulator.list_tags(&job_arn).await.tags(),
+        vec![
+            ("owner".to_string(), "fleet".to_string()),
+            ("stage".to_string(), "production".to_string()),
+            ("wave".to_string(), "one".to_string()),
+        ],
+        "case the job: expected the modified tag set"
+    );
+    assert_eq!(
+        emulator.untag(&job_arn, "stage").await.status,
+        200,
+        "case the job: UntagResource must answer 200"
+    );
+    assert_eq!(
+        emulator.list_tags(&job_arn).await.tags(),
+        vec![
+            ("owner".to_string(), "fleet".to_string()),
+            ("wave".to_string(), "one".to_string()),
+        ],
+        "case the job: expected the untagged key gone and the rest to stand"
+    );
+
+    // A write against a job the account does not hold is the modelled not-found, not a
+    // success that tags nothing.
+    let missing = emulator
+        .tag(&iot_arn("job/no-such-job"), "stage", "test")
+        .await;
+    assert_eq!(
+        (missing.status, missing.error_code.as_deref()),
+        (404, Some("ResourceNotFoundException")),
+        "case a job the account does not hold: expected the modelled 404, got {missing:?}"
     );
 }

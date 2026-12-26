@@ -25,28 +25,35 @@
 //!
 //! # What one run may consume
 //!
-//! Every part of a run is sized by what a caller put in the source bucket, so each is
-//! bounded here and the bound is applied BEFORE the work it caps:
+//! A run transfers EVERY record its source location holds: how many records, how many
+//! files and how many bytes those are is not a reason for a run to end anywhere but in the
+//! status the transfer itself came to, so nothing here turns the SIZE of a source into a
+//! failed run.
+//!
+//! What IS bounded is what this process holds and how long it holds it ([`Budget`], opened
+//! once per run in [`perform_run`]): the source bodies copied out of the object store, the
+//! records they expand into and the files the run writes are charged to one allowance as
+//! each of them is produced — per run ([`MAX_RUN_HELD_BYTES`]) and across the runs in
+//! flight ([`MAX_HELD_BYTES_IN_FLIGHT`]), both taken from the object store's own
+//! retained-bytes ceiling — and the work carries a deadline ([`RUN_WORK_BUDGET`]) asked
+//! between every unit of it. Those are guards on this process, not published ceilings: they
+//! sit far above anything a source the store accepted expands into, and a run that meets one
+//! reports what this emulator could not do rather than a quota AppFlow does not have.
+//!
+//! Beside them:
 //!
 //! * the object store's guard is held only to read the source bodies and the bucket
 //!   policies, and again to write the output — never across the parse, the mapping or the
 //!   encode, so one run cannot serialise every other object-store request behind it;
-//! * that read is capped by [`MAX_SOURCE_OBJECTS_PER_RUN`] and
-//!   [`MAX_SOURCE_BYTES_PER_RUN`], checked as the bodies are collected;
-//! * the records, the fields of each one and the cells they come to are capped by
-//!   [`MAX_RECORDS_PER_RUN`], [`MAX_FIELDS_PER_RUN`] and [`MAX_CELLS_PER_RUN`], spent
-//!   INSIDE the parse as each record is produced — so no source file expands into more of
-//!   them than one run moves, whatever it holds — and the names those cells stand under
-//!   are shared rather than copied per cell ([`FieldNames`]);
-//! * the destinations one run writes are capped by [`MAX_DESTINATIONS_PER_RUN`] and the
-//!   bytes they come to by [`MAX_OUTPUT_BYTES_PER_RUN`], so the per-destination work and
-//!   its output are bounded as well as the per-file factors;
-//! * the parse, the mapping and the encode run on the blocking pool and carry their own
-//!   deadline ([`RUN_WORK_BUDGET`], asked between every unit of work), so they occupy no
-//!   async worker and stop themselves when it is spent.
-//!
-//! A run that meets any of those ceilings moves nothing and ends in the modelled failure
-//! state naming the ceiling, rather than reporting a transfer of the part that fitted.
+//! * the parse, the mapping and the encode run on the blocking pool, so a run of a large
+//!   source occupies no async worker and the process stays answerable while it works; the
+//!   deadline is asked INSIDE that work, because a blocking task that has started cannot be
+//!   cancelled from outside;
+//! * the fields one record carries are capped by [`MAX_FIELDS_PER_RUN`] and the
+//!   destinations one run writes by [`MAX_DESTINATIONS_PER_RUN`] — the SHAPE of a
+//!   definition and of a record rather than the volume of data under it, and the
+//!   destination ceiling is applied where a definition is stored as well as where it is
+//!   run.
 //!
 //! # Lock order
 //!
@@ -102,9 +109,8 @@ impl FieldNames {
 /// from the source's for no reason a client can see.
 type Record = IndexMap<FieldName, ::serde_json::Value>;
 
-/// One record as the source document carries it, before this run's allowances have
-/// admitted it: the same order, with each field still under a name of its own ([`admitted`]
-/// is what spends the allowances and interns those names).
+/// One record as the source document carries it, before this run's working set has taken it
+/// on ([`admitted`] is what charges it and interns those names).
 type ReadRecord = IndexMap<String, ::serde_json::Value>;
 
 /// The service principal Amazon AppFlow reads a source bucket and writes a destination
@@ -185,20 +191,13 @@ const TASK_TYPE_MAP_ALL: &str = "Map_all";
 /// written in).
 const EXCLUDE_SOURCE_FIELDS_PROPERTY: &str = "EXCLUDE_SOURCE_FIELDS_LIST";
 
-/// The most source objects one run reads, the most source bytes it reads, the most
-/// records it moves, the most FIELDS those records carry between them, the most cells
-/// (fields x records) an encode walks, the most destinations one run writes and the most
-/// output bytes it produces in all.
+/// The most FIELDS the records one run moves carry between them, and the most destinations
+/// one run writes.
 ///
-/// CHOSEN, not documented: AppFlow publishes no per-run ceiling of any of these, so they
-/// are this emulator's own. Each is applied BEFORE the work it caps, and together they
-/// bound the whole of one run rather than one factor of it: the byte ceiling bounds the
-/// bodies read; the record, field and cell ceilings are spent inside the parse as each
-/// record is produced ([`Budget`]), so the expansion of those bytes into records — and of
-/// each record into the cells it holds, which is what a parse really allocates — is bounded
-/// as it happens rather than once every record is in hand; and the destination and output
-/// ceilings bound the per-destination work and the bytes it produces, which are multiplied
-/// by how many destinations the definition names.
+/// CHOSEN, not documented: AppFlow publishes neither. Both bound the SHAPE of what a run
+/// moves — how wide one record is and how many places it is written to — rather than how
+/// much data stands under it, which is what the object store's own ceiling bounds
+/// ([`MAX_RUN_HELD_BYTES`]).
 ///
 /// The destination ceiling is far above anything the API itself serves: "you can only
 /// transfer data to one item in this list at a time. Amazon AppFlow does not currently
@@ -206,35 +205,71 @@ const EXCLUDE_SOURCE_FIELDS_PROPERTY: &str = "EXCLUDE_SOURCE_FIELDS_LIST";
 /// (`smithy_query(query="doc", shape="CreateFlow")`), so a definition naming more than a
 /// handful is beyond the service; one past this ceiling is refused when it is STORED (see
 /// [`beyond_destination_ceiling`]) as well as when it is run.
-const MAX_SOURCE_OBJECTS_PER_RUN: usize = 1_000;
-const MAX_SOURCE_BYTES_PER_RUN: usize = 8 * 1024 * 1024;
-const MAX_RECORDS_PER_RUN: usize = 100_000;
 pub const MAX_FIELDS_PER_RUN: usize = 1_000;
-const MAX_CELLS_PER_RUN: usize = 10_000_000;
-const MAX_OUTPUT_BYTES_PER_RUN: usize = 32 * 1024 * 1024;
 pub const MAX_DESTINATIONS_PER_RUN: usize = 16;
+
+/// The most bytes the caller-sized part of ONE run may hold: the source bodies it copied out
+/// of the object store, the records it read from them and the files it built out of those,
+/// together — and the most every run being performed at this moment may hold BETWEEN them.
+///
+/// Neither is a quota on what a run transfers — AppFlow publishes none, and a run moves
+/// every record its source holds — but they are the bound this process cannot do without:
+/// a source body, a record and an encoded row each occupy memory the moment they exist, and
+/// nothing about the request says how much of it there will be. Both are charged BEFORE the
+/// allocation they cover ([`Budget`]).
+///
+/// The figures are taken from the object store that holds the source rather than chosen
+/// here, because that store is what decides how much data a source can be at all: it
+/// retains no more than [`::service_com_amazonaws_s3_amazons3::state::MAX_RETAINED_BYTES_TOTAL`]
+/// across every bucket. One run may hold HALF of that, since its working set is a reading of
+/// data the store is already holding; and the runs in flight together may hold no more than
+/// the store itself may, so two or twenty concurrent `StartFlow` calls cannot multiply one
+/// run's working set by how many of them a caller makes.
+const MAX_RUN_HELD_BYTES: usize =
+    ::service_com_amazonaws_s3_amazons3::state::MAX_RETAINED_BYTES_TOTAL / 2;
+const MAX_HELD_BYTES_IN_FLIGHT: usize =
+    ::service_com_amazonaws_s3_amazons3::state::MAX_RETAINED_BYTES_TOTAL;
+
+/// What the runs being performed at this moment hold between them, in bytes.
+///
+/// The process-wide half of the allowance above: every [`Budget`] takes its charges out of
+/// this counter as well as out of its own, and gives all of them back when the run it
+/// belongs to is over, whichever way it ended.
+static HELD_BYTES_IN_FLIGHT: ::std::sync::atomic::AtomicUsize =
+    ::std::sync::atomic::AtomicUsize::new(0);
+
+/// How long the caller-sized part of one run may take: the parse, the field mapping and the
+/// encode, which run together on the blocking pool.
+///
+/// CHOSEN, not documented: AppFlow publishes no per-run duration, and this is NOT a bound on
+/// how much a run may transfer — it is a backstop, far longer than any transfer the byte
+/// allowance above admits takes, so what it stops is work that has diverged rather than work
+/// that is merely large. It is asked INSIDE that work (see [`Budget::still_running`]) —
+/// between source files, between records, between the rows of an encode and between the
+/// columns of one — because a blocking task that has already started cannot be cancelled
+/// from outside: the deadline the closure asks is what releases the thread, and the
+/// `tokio::time::timeout` around it is what releases the caller.
+const RUN_WORK_BUDGET: Duration = Duration::from_secs(60);
+
+/// What one held record costs beside the text of its values, and what one field of it costs
+/// beside that text: the map a record is held in, and the slot, the shared name handle and
+/// the value wrapper one field occupies in it.
+///
+/// Approximations, deliberately: they exist so [`MAX_RUN_HELD_BYTES`] is charged for what a
+/// record really occupies rather than for the length of its text alone — a record set of
+/// very many very small records costs far more in slots than in characters.
+const HELD_RECORD_BYTES: usize = 64;
+const HELD_FIELD_BYTES: usize = 64;
 
 /// The most records one run DELIVERS to a destination that takes records one by one rather
 /// than as a file — an Amazon Connect Customer Profiles domain, which this emulator ingests
 /// into through that service's own entry point for taking objects in.
 ///
-/// CHOSEN, not documented, like the ceilings above, and far below
-/// [`MAX_RECORDS_PER_RUN`]: each of these records is a call into another service of this
-/// process rather than a row of one file, so what it bounds is how many such calls one
-/// request makes. Applied BEFORE the delivery it caps.
+/// CHOSEN, not documented, like the ceilings above: each of these records is a CALL into
+/// another service of this process rather than a row of one file, so what it bounds is how
+/// many such calls one request makes rather than how much data a run transfers. Applied
+/// BEFORE the delivery it caps.
 pub const MAX_INGESTED_RECORDS_PER_RUN: usize = 1_000;
-
-/// How long the caller-sized part of one run may take: the parse, the field mapping and
-/// the encode, which run together on the blocking pool.
-///
-/// CHOSEN, not documented: AppFlow publishes no per-run duration. It is the bound on
-/// DURATION that the ceilings above do not give, and it is enforced INSIDE that work (see
-/// [`Budget`]) — between source files, between records and between the rows of an encode —
-/// so the work stops ITSELF when the budget is spent. The `tokio::time::timeout` around it
-/// is only a backstop for the caller's wait: a blocking task that has already started
-/// cannot be cancelled from outside, so the deadline the closure checks is what bounds the
-/// CPU and the memory one request consumes.
-pub const RUN_WORK_BUDGET: Duration = Duration::from_secs(5);
 
 /// Why a run could not be performed, as the sentence its `errorInfo` carries.
 ///
@@ -256,60 +291,62 @@ const OBJECT_STORE_UNREACHABLE: &str =
     "The Amazon S3 object store is not reachable from this emulator so the flow run was not performed.";
 const RECORDS_NOT_ENCODED: &str =
     "The records this flow run read could not be encoded as the output file type the flow declares.";
-const TOO_MANY_SOURCE_FILES: &str =
-    "The source location holds more files than one run of this emulator transfers.";
-const TOO_MUCH_SOURCE_DATA: &str =
-    "The source location holds more data than one run of this emulator transfers.";
-const TOO_MANY_RECORDS: &str =
-    "The source location holds more records than one run of this emulator transfers.";
 const TOO_MANY_FIELDS: &str =
     "The records at the source location carry more fields than one run of this emulator transfers.";
-const TOO_MANY_CELLS: &str =
-    "The records at the source location hold more values together than one run of this emulator transfers.";
 const TOO_MANY_DESTINATIONS: &str =
     "This flow names more destinations than one run of this emulator writes.";
-const TOO_MUCH_OUTPUT_DATA: &str =
-    "This flow run would write more data than one run of this emulator writes.";
 const TOO_MANY_INGESTED_RECORDS: &str =
     "The source location holds more records than one run of this emulator delivers to this destination.";
+const RUN_EXCEEDS_EMULATOR_MEMORY: &str =
+    "The records at the source location expand to more data than this emulator holds while it transfers them.";
+const EMULATOR_IS_ALREADY_TRANSFERRING_ENOUGH: &str =
+    "This emulator is already transferring as much data as it holds so this flow run was not performed.";
 const RUN_TOOK_TOO_LONG: &str =
     "This flow run took longer than one run of this emulator is given and was abandoned.";
 
-/// What the caller-sized part of one run may spend: the instant it has to be finished by,
-/// the records and cells it may materialise, and the output bytes it may produce in all.
+/// What the caller-sized part of one run may HOLD at once and how long it may take: the
+/// source bodies it copied, the records it materialises and the output it builds out of
+/// them, charged to [`MAX_RUN_HELD_BYTES`] and to the process-wide
+/// [`MAX_HELD_BYTES_IN_FLIGHT`] as each of them is produced, under
+/// [`RUN_WORK_BUDGET`].
 ///
-/// Checked INSIDE that work rather than around it, because the one thing an outer
-/// `tokio::time::timeout` cannot do is stop a blocking task that has already started: it
-/// abandons the result while the closure keeps running. So the closure carries its own
-/// deadline and stops itself, which is what makes [`RUN_WORK_BUDGET`] a bound on the CPU
-/// and the memory a request consumes rather than only on the caller's wait. The record and
-/// cell allowances are spent the same way — as each record is READ, before it is kept, so a
-/// source file that would expand into more records or more cells than one run moves is
-/// refused while it is being parsed rather than after its records are already held. The
-/// output allowance likewise, as each row or column is produced, not once a whole file has
-/// been built — so an encode that would amplify its source past
-/// [`MAX_OUTPUT_BYTES_PER_RUN`] is abandoned while it is building rather than after the
-/// bytes are already held.
+/// Charged as the work goes rather than checked around it, because a body, a record and an
+/// encoded row occupy memory the moment they exist: a source that expanded past what this
+/// process holds would already have exhausted it by the time a check after the fact ran. The
+/// deadline is asked the same way and for the same reason an outer `tokio::time::timeout`
+/// cannot do it: a blocking task that has already started is not cancellable from outside, so
+/// the work has to stop ITSELF.
+///
+/// None of it is a quota on the transfer — a run moves every record its source holds — and
+/// the figures are the object store's own, so a record set that store accepted stays well
+/// inside them.
 #[derive(Debug)]
 struct Budget {
     deadline: ::std::time::Instant,
-    output_bytes_left: usize,
-    records_left: usize,
-    cells_left: usize,
+    held_bytes_left: usize,
+    /// What this run has taken out of [`HELD_BYTES_IN_FLIGHT`], given back when it ends.
+    held_in_flight: usize,
 }
 
 impl Budget {
     fn new() -> Self {
+        Self::holding(MAX_RUN_HELD_BYTES)
+    }
+
+    /// A budget whose own allowance is `held_bytes` rather than [`MAX_RUN_HELD_BYTES`].
+    ///
+    /// The one place the per-run figure enters, so a test can drive a run against a small
+    /// allowance and see the work stop where a caller-sized source would.
+    fn holding(held_bytes: usize) -> Self {
         Self {
             deadline: ::std::time::Instant::now() + RUN_WORK_BUDGET,
-            output_bytes_left: MAX_OUTPUT_BYTES_PER_RUN,
-            records_left: MAX_RECORDS_PER_RUN,
-            cells_left: MAX_CELLS_PER_RUN,
+            held_bytes_left: held_bytes,
+            held_in_flight: 0,
         }
     }
 
     /// `Err` once the deadline has passed — asked between units of work, so the step that
-    /// would follow is never begun.
+    /// would follow is never begun and the thread is given back.
     fn still_running(&self) -> Result<(), &'static str> {
         if ::std::time::Instant::now() > self.deadline {
             return Err(RUN_TOOK_TOO_LONG);
@@ -317,38 +354,93 @@ impl Budget {
         Ok(())
     }
 
-    /// Take ONE record out of this run's record allowance, the deadline asked first — so a
-    /// parse stops between records both when the run has read as many as it moves and when
-    /// its time is spent, rather than running on to the end of whatever the source holds.
-    fn take_record(&mut self) -> Result<(), &'static str> {
+    /// Take `bytes` out of what this run may hold and out of what the runs in flight may hold
+    /// between them, the deadline asked first — so the work stops both when this process is
+    /// holding as much as it transfers and when the time a run is given is spent.
+    fn hold(&mut self, bytes: usize) -> Result<(), &'static str> {
         self.still_running()?;
-        self.records_left = self.records_left.checked_sub(1).ok_or(TOO_MANY_RECORDS)?;
+        let left = self
+            .held_bytes_left
+            .checked_sub(bytes)
+            .ok_or(RUN_EXCEEDS_EMULATOR_MEMORY)?;
+        // The process-wide allowance, taken with a compare-and-set: two runs reaching it at
+        // the same moment must not both pass it.
+        let mut in_flight = HELD_BYTES_IN_FLIGHT.load(::std::sync::atomic::Ordering::Relaxed);
+        loop {
+            let would_hold = in_flight.saturating_add(bytes);
+            if would_hold > MAX_HELD_BYTES_IN_FLIGHT {
+                return Err(EMULATOR_IS_ALREADY_TRANSFERRING_ENOUGH);
+            }
+            match HELD_BYTES_IN_FLIGHT.compare_exchange_weak(
+                in_flight,
+                would_hold,
+                ::std::sync::atomic::Ordering::AcqRel,
+                ::std::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(held_now) => in_flight = held_now,
+            }
+        }
+        self.held_bytes_left = left;
+        self.held_in_flight = self.held_in_flight.saturating_add(bytes);
         Ok(())
     }
 
-    /// Spend the cells of ONE record — one per field it carries — or `Err` when that record
-    /// carries more fields than one run moves, or when the records read hold more values
-    /// together than it moves.
+    /// Take what ONE record just read occupies out of that allowance: the slots of its
+    /// fields and the text of its values, which is what a parse really allocates.
     ///
-    /// Spent as the record is read, before it is kept: a cell occupies memory the moment it
-    /// exists, so the allowance that bounds how many of them one run materialises is of no
-    /// use anywhere else.
-    fn spend_record_fields(&mut self, fields: usize) -> Result<(), &'static str> {
+    /// `Err` when the record's own field count is past what one run moves
+    /// ([`MAX_FIELDS_PER_RUN`]), which is a bound on the record's SHAPE rather than on the
+    /// volume behind it.
+    fn hold_record(&mut self, fields: usize, value_bytes: usize) -> Result<(), &'static str> {
         if fields > MAX_FIELDS_PER_RUN {
             return Err(TOO_MANY_FIELDS);
         }
-        self.cells_left = self.cells_left.checked_sub(fields).ok_or(TOO_MANY_CELLS)?;
-        Ok(())
+        self.hold(
+            HELD_RECORD_BYTES
+                .saturating_add(fields.saturating_mul(HELD_FIELD_BYTES))
+                .saturating_add(value_bytes),
+        )
     }
+}
 
-    /// Spend `bytes` of this run's output allowance, or `Err` when the run would write
-    /// more than one run writes in all.
-    fn spend_output(&mut self, bytes: usize) -> Result<(), &'static str> {
-        self.output_bytes_left = self
-            .output_bytes_left
-            .checked_sub(bytes)
-            .ok_or(TOO_MUCH_OUTPUT_DATA)?;
-        Ok(())
+impl Drop for Budget {
+    /// Give back everything this run took out of the process-wide allowance, whichever way
+    /// it ended — a run that failed holds nothing once it is over either.
+    fn drop(&mut self) {
+        HELD_BYTES_IN_FLIGHT.fetch_sub(self.held_in_flight, ::std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// What the values of one record as it was READ come to in bytes — the text its cells carry,
+/// which is the part of a held record that is not a fixed per-field cost.
+fn read_record_value_bytes(record: &ReadRecord) -> usize {
+    record
+        .iter()
+        .map(|(field, value)| field.len().saturating_add(value_bytes(value)))
+        .fold(0usize, usize::saturating_add)
+}
+
+/// What one field value occupies beyond its own wrapper: the characters of the text or the
+/// digits of the number it holds, and — for a value that is itself a document — everything
+/// under it.
+fn value_bytes(value: &::serde_json::Value) -> usize {
+    match value {
+        ::serde_json::Value::Null | ::serde_json::Value::Bool(_) => 0,
+        ::serde_json::Value::Number(number) => number.to_string().len(),
+        ::serde_json::Value::String(text) => text.len(),
+        ::serde_json::Value::Array(elements) => elements
+            .iter()
+            .map(|element| HELD_FIELD_BYTES.saturating_add(value_bytes(element)))
+            .fold(0usize, usize::saturating_add),
+        ::serde_json::Value::Object(members) => members
+            .iter()
+            .map(|(name, member)| {
+                HELD_FIELD_BYTES
+                    .saturating_add(name.len())
+                    .saturating_add(value_bytes(member))
+            })
+            .fold(0usize, usize::saturating_add),
     }
 }
 
@@ -528,8 +620,10 @@ struct Prepared {
 /// owes the run only the transition to that status (see [`super::ExecutionOutcome`]).
 ///
 /// Four phases, so no lock is held across the caller-sized work: the object store is read
-/// under its guard, the parse and encode run on the blocking pool under
-/// [`RUN_WORK_BUDGET`], the output is written under the guard again, and the records a
+/// under its guard, the parse and encode run on the blocking pool under the one
+/// [`Budget`] this call opens — which the read spends too, so what the run holds in all is
+/// charged against one allowance — the output is written under the guard again, and the
+/// records a
 /// Customer Profiles destination takes are delivered to the service that owns it, on no lock
 /// at all.
 ///
@@ -545,14 +639,21 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     execution_id: &str,
     started_at: SystemTime,
 ) -> ExecutionOutcome {
-    let read = match read_source(engine, plan, execution_id) {
+    // What this whole run may hold and how long it has, opened before the first byte is
+    // copied out of the object store and dropped — giving back what it took out of the
+    // process-wide allowance — however the run ends.
+    let mut budget = Budget::new();
+    let read = match read_source(engine, plan, execution_id, &mut budget) {
         Ok(read) => read,
         Err(reason) => return failed(reason),
     };
 
     // The parse, the field mapping and the encode are sized by what the caller put in the
-    // source bucket, so they run OFF the async worker and under a wall-clock budget: a run
-    // that exceeds it is abandoned rather than occupying the process.
+    // source bucket, so they run OFF the async worker and carry the budget with them: a run
+    // of a large source occupies the blocking pool rather than an async one, holds no lock at
+    // all while it works, and stops itself when its allowance or its time is spent. The
+    // `timeout` is the caller's half of that deadline — the closure's own is what releases
+    // the thread.
     let input_file_type = input_file_type(&plan.source).to_string();
     let output_file_types: Vec<String> = read
         .written
@@ -571,6 +672,7 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
                 &tasks,
                 &output_file_types,
                 ingests_records,
+                budget,
             )
         }),
     )
@@ -654,6 +756,7 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     plan: &RunPlan,
     execution_id: &str,
+    budget: &mut Budget,
 ) -> Result<ReadSource, &'static str> {
     let Some(object_store) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)
     else {
@@ -682,25 +785,24 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             .filter(|(key, _)| key.starts_with(&source_prefix))
             .map(|(key, object)| (key, &object.body))
             .collect();
-        if keyed.len() > MAX_SOURCE_OBJECTS_PER_RUN {
-            return Err(TOO_MANY_SOURCE_FILES);
-        }
         keyed.sort_by(|left, right| left.0.cmp(right.0));
-        // The byte ceiling is applied BEFORE the bodies are copied, so the copy itself is
-        // bounded rather than checked afterwards.
+        // Every object under the flow's prefix is read: a run transfers what its source
+        // holds, however many files and however many bytes that is. What bounds the COPY is
+        // the run's own allowance, charged per body before that body is copied — so the
+        // bodies and the records they expand into are held against one figure rather than
+        // against one each.
         let mut bytes_processed = 0usize;
-        for (_, body) in &keyed {
+        let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(keyed.len());
+        for (_, body) in keyed {
+            budget.hold(body.len())?;
             bytes_processed += body.len();
-            if bytes_processed > MAX_SOURCE_BYTES_PER_RUN {
-                return Err(TOO_MUCH_SOURCE_DATA);
+            // Each body is taken as one buffer, which the object store bounds the size of: a
+            // body it will not hold as one is not read at all, so the run transfers what it
+            // could read.
+            if let Some(whole) = body.read_whole() {
+                bodies.push(whole);
             }
         }
-        // Each body is taken as one buffer, which the object store bounds the size of: a body
-        // it will not hold as one is not read at all, so the run transfers what it could read.
-        let bodies: Vec<Vec<u8>> = keyed
-            .into_iter()
-            .filter_map(|(_, body)| body.read_whole())
-            .collect();
 
         let mut written = Vec::with_capacity(plan.destinations.len());
         for destination in &plan.destinations {
@@ -756,21 +858,20 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
 /// The caller-sized phase: read the records out of the source bodies, map each one, and
 /// encode the result once per destination file type.
 ///
-/// Runs on the blocking pool with no lock held, and bounds ITSELF: at most
-/// [`MAX_RECORDS_PER_RUN`] records are allocated (the remaining budget is passed INTO the
-/// parse, so a source holding more is reported rather than materialised), the encode is
-/// refused before it begins when the records carry more fields than
-/// [`MAX_FIELDS_PER_RUN`] or more cells than [`MAX_CELLS_PER_RUN`] between them, the bytes
-/// it produces are spent from one allowance, and the deadline is asked between every unit
-/// of work — so a run that exceeds any of them stops here rather than running on.
+/// Runs on the blocking pool with no lock held, and carries the run's own [`Budget`] — the
+/// one the source bodies were already charged to — so every record a parse materialises and
+/// every row an encode produces is charged as it appears and the deadline is asked between
+/// units of work. Nothing here is bounded by how many records the source holds: a run
+/// transfers all of them.
 fn prepare(
     bodies: &[Vec<u8>],
     input_file_type: &str,
     tasks: &[Task],
     output_file_types: &[String],
     ingests_records: bool,
+    mut budget: Budget,
 ) -> Result<Prepared, &'static str> {
-    let mut budget = Budget::new();
+    let budget = &mut budget;
     let mapping = FieldMapping::of(tasks);
     // The field names this run's records stand under, interned as the files are read so no
     // cell carries a copy of the name it is written under.
@@ -778,36 +879,32 @@ fn prepare(
     let mut records: Vec<Record> = Vec::new();
     for body in bodies {
         budget.still_running()?;
-        // The record, field and cell allowances are spent INSIDE the parse, as each record
-        // is produced, so a source holding more than one run moves is refused while it is
-        // being read rather than after all of it has been materialised.
-        for record in records_of_source_file(body, input_file_type, &mut names, &mut budget)? {
-            records.push(mapping.applied_to(&record, &mut names));
+        // The run's working set is charged INSIDE the parse, as each record is produced, so
+        // a source whose expansion would take this process past what it holds stops while
+        // it is being read rather than after all of it has been materialised.
+        for record in records_of_source_file(body, input_file_type, &mut names, budget)? {
+            records.push(mapping.applied_to(record, &mut names));
         }
     }
 
-    // The encode walks every field of every record, so its cost is their PRODUCT: the
-    // distinct columns are counted here, over records whose own fields and cells the parse
-    // has already bounded one by one.
+    // The encode walks every field of every record, so the columns a destination file has
+    // are the distinct fields those records carry.
     let columns = columns_of(&records);
     if columns.len() > MAX_FIELDS_PER_RUN {
         return Err(TOO_MANY_FIELDS);
     }
-    if columns.len().saturating_mul(records.len()) > MAX_CELLS_PER_RUN {
-        return Err(TOO_MANY_CELLS);
-    }
     let mut files = Vec::with_capacity(output_file_types.len());
     for file_type in output_file_types {
         budget.still_running()?;
-        // The output allowance is spent INSIDE the encode, row by row, so a file that
-        // would exceed it is abandoned while it is being built rather than after it has
-        // been held whole in memory.
-        files.push(encode_records(&records, &columns, file_type, &mut budget)?);
+        // The working set is charged INSIDE the encode, row by row, so a file that would
+        // take this process past what it holds stops while it is being built rather than
+        // after it has been held whole in memory.
+        files.push(encode_records(&records, &columns, file_type, budget)?);
     }
     Ok(Prepared {
         files,
         records: records.len() as i64,
-        ingested: ingested_objects(&records, ingests_records, &mut budget)?,
+        ingested: ingested_objects(&records, ingests_records, budget)?,
     })
 }
 
@@ -817,9 +914,8 @@ fn prepare(
 /// Each object is rendered from the record AS HELD, so the destination service receives the
 /// record's fields under the names and in the order the source presented them — the same
 /// rendering a JSON file of this run carries ([`JsonObject`]). The bytes are charged to the
-/// run's output allowance and the deadline is asked between records, exactly as an encode
-/// spends them, and how many records one run delivers this way is capped BEFORE any of them
-/// is rendered.
+/// run's working set exactly as an encode charges them, and how many records one run
+/// delivers this way is capped BEFORE any of them is rendered.
 fn ingested_objects(
     records: &[Record],
     ingests_records: bool,
@@ -833,10 +929,9 @@ fn ingested_objects(
     }
     let mut objects = Vec::with_capacity(records.len());
     for record in records {
-        budget.still_running()?;
         let object =
             ::serde_json::to_string(&JsonObject(record)).map_err(|_| RECORDS_NOT_ENCODED)?;
-        budget.spend_output(object.len())?;
+        budget.hold(object.len())?;
         objects.push(object);
     }
     Ok(objects)
@@ -855,10 +950,10 @@ fn ingested_objects(
 /// the records themselves are read, so the fields a definition is expanded against and the
 /// records a run moves come out of one reading of the source.
 ///
-/// The allowances and the deadline are spent by the reading that produced the records, as
-/// they are for a file read as the declared type at first ask; only a file the declared
-/// reader could not read AT ALL ([`UNREADABLE_SOURCE`]) is offered to the other one, so a
-/// ceiling a parse met is the run's outcome rather than a reason to parse the file again.
+/// The working set is charged by the reading that produced the records, as it is for a file
+/// read as the declared type at first ask; only a file the declared reader could not read AT
+/// ALL ([`UNREADABLE_SOURCE`]) is offered to the other one, so a run whose working set is
+/// spent reports that rather than parsing the file again.
 fn records_of_source_file(
     body: &[u8],
     file_type: &str,
@@ -1256,9 +1351,9 @@ fn output_file_type(destination: &S3DestinationProperties) -> &str {
 }
 
 /// The records of one source file, or the sentence the run reports: [`UNREADABLE_SOURCE`]
-/// when the file is not that file type at all, and the ceiling's own sentence when it holds
-/// more records, fields or cells than one run moves ([`Budget`], spent as the records are
-/// produced).
+/// when the file is not that file type at all, and the working set's own sentence when the
+/// records it holds take this process past what it transfers in one run ([`Budget`], charged
+/// as the records are produced).
 ///
 /// A `JSON` file is read as the records it carries in any of the three shapes a record set
 /// is written in — one object, an array of them, or one object per line — because all
@@ -1284,16 +1379,16 @@ fn parse_records(
 /// order the source file wrote them — which is the order they are written back out in.
 /// Anything that is not a record, or a set of them, is not this file type at all.
 ///
-/// An array is read ELEMENT BY ELEMENT, each record admitted by this run's allowances
-/// before the next one is read ([`AdmittedRecords`]), so a document holding more records
-/// than one run moves never has all of them materialised at once. Every member a record
+/// An array is read ELEMENT BY ELEMENT, each record charged to this run's working set
+/// before the next one is read ([`AdmittedRecords`]), so a document is never materialised
+/// whole beside the records it expands into. Every member a record
 /// carries is read as a field of it, under the name the document wrote: the names of a
 /// record set are the caller's data, so no reading here reserves one of them for a purpose
 /// of its own.
 ///
 /// WHICH shape a document is written in is settled by the first thing it holds, BEFORE any
-/// of it is read: an allowance is spent as a record is produced, so a shape attempted and
-/// then abandoned would charge a run for records another shape's reading charges it for
+/// of it is read: the working set is charged as a record is produced, so a shape attempted
+/// and then abandoned would charge a run for records another shape's reading charges it for
 /// again.
 fn parse_json(
     body: &[u8],
@@ -1309,7 +1404,7 @@ fn parse_json(
                 &mut elements,
             )
             .map_err(|_| UNREADABLE_SOURCE)?;
-            // An allowance of the run is spent, which is this run's outcome.
+            // The working set of the run is spent, which is this run's outcome.
             let records = read?;
             // The array is a record set only if it is the whole document.
             elements.end().map_err(|_| UNREADABLE_SOURCE)?;
@@ -1351,10 +1446,9 @@ fn leading_token(body: &[u8]) -> Option<u8> {
 /// The records of a JSON array, read and admitted ONE element at a time.
 ///
 /// A seed rather than a collection the whole array is read into first: each record is built
-/// and spent from the run's allowances as the element it comes from is reached, and the
-/// first record the allowances refuse stops the read — so a document holding more records,
-/// fields or cells than one run moves is refused as its records are produced rather than
-/// materialised and then refused.
+/// and charged to the run's working set as the element it comes from is reached, and the
+/// first record that working set cannot hold stops the read — so a document is never
+/// materialised whole beside the records it expands into.
 ///
 /// It is also a reading in which a record's member NAMES are nothing but field names. A
 /// reading that borrows each element's raw text instead has to reserve one member name for
@@ -1398,7 +1492,7 @@ impl<'de> ::serde::de::Visitor<'de> for AdmittedRecords<'_> {
     }
 }
 
-/// One record out of the JSON text `body`, admitted by this run's allowances.
+/// One record out of the JSON text `body`, charged to this run's working set.
 fn record_of(
     body: &[u8],
     names: &mut FieldNames,
@@ -1408,17 +1502,16 @@ fn record_of(
     admitted(read, names, budget)
 }
 
-/// `read` as a record this run KEEPS: its record and its cells spent from the run's
-/// allowances first — so a source expanding into more than one run moves is refused as its
-/// records are produced — and its field names interned, so the record shares them with
+/// `read` as a record this run KEEPS: what it occupies charged to the run's working set
+/// first — so a source whose expansion would take this process past what it holds stops as
+/// its records are produced — and its field names interned, so the record shares them with
 /// every other record of the same file.
 fn admitted(
     read: ReadRecord,
     names: &mut FieldNames,
     budget: &mut Budget,
 ) -> Result<Record, &'static str> {
-    budget.take_record()?;
-    budget.spend_record_fields(read.len())?;
+    budget.hold_record(read.len(), read_record_value_bytes(&read))?;
     Ok(read
         .into_iter()
         .map(|(field, value)| (names.intern(&field), value))
@@ -1444,10 +1537,15 @@ fn parse_csv(
         .map(|field| names.intern(field))
         .collect();
     let mut records = Vec::new();
-    for row in reader.records() {
-        let row = row.map_err(|_| UNREADABLE_SOURCE)?;
-        budget.take_record()?;
-        budget.spend_record_fields(row.len().min(headers.len()))?;
+    // ONE row buffer for the whole file: the reader fills it again for each row, so a file
+    // of very many rows allocates one of them rather than one per row.
+    let mut row = ::csv::StringRecord::new();
+    while reader
+        .read_record(&mut row)
+        .map_err(|_| UNREADABLE_SOURCE)?
+    {
+        let fields = row.len().min(headers.len());
+        budget.hold_record(fields, row.as_slice().len())?;
         records.push(
             headers
                 .iter()
@@ -1463,8 +1561,8 @@ fn parse_csv(
 }
 
 /// The bytes of the destination file holding `records`, in `file_type`, whose columns are
-/// `columns` — spending `budget` as it goes, so an encode stops as soon as the run's
-/// deadline has passed or its output allowance is gone instead of building the rest.
+/// `columns` — charging `budget` as it goes, so an encode stops as soon as the run's working
+/// set is spent instead of building the rest.
 fn encode_records(
     records: &[Record],
     columns: &[FieldName],
@@ -1483,16 +1581,15 @@ fn encode_records(
 /// `records` as a JSON file: one record per line, which is the shape a record set is read
 /// back from a file it was appended to.
 ///
-/// Each line is charged to the run's output allowance BEFORE it is appended, so the file
-/// this builds can never be larger than the allowance that was left.
+/// Each line is charged to the run's working set BEFORE it is appended, so the file this
+/// builds can never be larger than what was left.
 fn encode_json(records: &[Record], budget: &mut Budget) -> Result<Vec<u8>, &'static str> {
     let mut body = String::new();
     for record in records {
-        budget.still_running()?;
         // The record is written AS HELD, so its members land in the order the source
         // record presented them rather than in any order of this encoder's choosing.
         let line = ::serde_json::to_string(&JsonObject(record)).map_err(|_| RECORDS_NOT_ENCODED)?;
-        budget.spend_output(line.len() + 1)?;
+        budget.hold(line.len() + 1)?;
         body.push_str(&line);
         body.push('\n');
     }
@@ -1517,42 +1614,78 @@ impl ::serde::Serialize for JsonObject<'_> {
 /// any record carries, then one row per record with an empty cell for a field that record
 /// does not carry.
 ///
-/// Every row is charged to the run's output allowance as it lands — the bytes the writer
-/// actually produced, read back off its own buffer — so the file this builds can never be
-/// larger than the allowance that was left.
+/// Every row is charged to the run's working set as it is written — the text of its cells,
+/// which is what the row occupies — so the file this builds can never be much larger than
+/// what was left. The cells of a row are BORROWED from the records wherever the value is
+/// already text, so a tabular file costs no copy of the record set it is written from.
 fn encode_csv(
     records: &[Record],
     columns: &[FieldName],
     budget: &mut Budget,
 ) -> Result<Vec<u8>, &'static str> {
     let mut writer = ::csv::Writer::from_writer(Vec::new());
-    let mut charged = 0usize;
     writer
         .write_record(columns.iter().map(|column| column.as_bytes()))
         .map_err(|_| RECORDS_NOT_ENCODED)?;
+    // One buffer for every row rather than one per row: a row is written and then dropped,
+    // so nothing it holds outlives the write.
+    let mut row: Vec<::std::borrow::Cow<'_, str>> = Vec::with_capacity(columns.len());
     for record in records {
-        budget.still_running()?;
-        let row: Vec<String> = columns
-            .iter()
-            .map(|column| record.get(column).map(cell).unwrap_or_default())
-            .collect();
-        writer.write_record(&row).map_err(|_| RECORDS_NOT_ENCODED)?;
-        // Flushed so what the writer has produced so far IS what its buffer holds, and
-        // the growth since the last row is what this row cost.
-        writer.flush().map_err(|_| RECORDS_NOT_ENCODED)?;
-        let produced = writer.get_ref().len();
-        budget.spend_output(produced.saturating_sub(charged))?;
-        charged = produced;
+        row.clear();
+        let mut held = 0usize;
+        // A record standing under exactly this file's columns is written in the order it
+        // already holds its fields in, so the file costs no lookup per cell — which is what
+        // every record of one tabular source comes to.
+        if stands_under(record, columns.iter()) {
+            for value in record.values() {
+                let text = cell_text(value);
+                held = held.saturating_add(text.len()).saturating_add(1);
+                row.push(text);
+            }
+        } else {
+            for column in columns {
+                let text = record
+                    .get(column)
+                    .map_or(::std::borrow::Cow::Borrowed(""), cell_text);
+                // The separator the row carries beside the cell itself.
+                held = held.saturating_add(text.len()).saturating_add(1);
+                row.push(text);
+            }
+        }
+        budget.hold(held)?;
+        writer
+            .write_record(row.iter().map(|cell| cell.as_bytes()))
+            .map_err(|_| RECORDS_NOT_ENCODED)?;
     }
+    drop(row);
     writer.into_inner().map_err(|_| RECORDS_NOT_ENCODED)
+}
+
+/// Whether `record` carries its fields under exactly `fields`, in that order — compared by
+/// the shared name handles ([`FieldNames`]), so the answer costs a pointer comparison per
+/// field rather than a hash of each name.
+///
+/// The one question both an encode (are these the file's columns?) and the reading of the
+/// columns themselves (does this record add any?) put to a record.
+fn stands_under<'names>(
+    record: &Record,
+    fields: impl ExactSizeIterator<Item = &'names FieldName>,
+) -> bool {
+    record.len() == fields.len()
+        && record
+            .keys()
+            .zip(fields)
+            .all(|(field, expected)| ::std::sync::Arc::ptr_eq(field, expected))
 }
 
 /// `records` as an Apache Parquet file, written by the Apache implementation of the
 /// format: one OPTIONAL UTF-8 column per field any record carries, and one row per record
 /// whose cell is absent where that record carries no value for the field.
 ///
-/// Each column's values are charged to the run's output allowance before they are handed
-/// to the writer, so the bytes this holds can never exceed the allowance that was left.
+/// Each column's values are charged to the run's working set before they are handed
+/// to the writer, so the bytes this holds can never exceed what was left — and so is the
+/// definition LEVEL every record of every column carries, present or absent, which is what
+/// makes the work of this encode (columns x records) charged rather than free.
 fn encode_parquet(
     records: &[Record],
     columns: &[FieldName],
@@ -1592,17 +1725,24 @@ fn encode_parquet(
         while let Some(mut column_writer) =
             row_group.next_column().map_err(|_| RECORDS_NOT_ENCODED)?
         {
-            budget.still_running()?;
             // One column per field, in the order the schema declares them, so the writer
             // and the schema cannot disagree about which field is being written.
             let name = columns.get(column).ok_or(RECORDS_NOT_ENCODED)?;
+            // The level list this column is about to build: one entry per record whether or
+            // not that record carries the field, so the walk below is charged for before it
+            // is made and a wide sparse record set cannot buy unpaid work with it.
+            budget.hold(
+                records
+                    .len()
+                    .saturating_mul(::std::mem::size_of::<i16>()),
+            )?;
             let mut values: Vec<ByteArray> = Vec::new();
             let mut levels: Vec<i16> = Vec::with_capacity(records.len());
             for record in records {
                 match record.get(name) {
                     Some(value) => {
                         let text = cell(value);
-                        budget.spend_output(text.len())?;
+                        budget.hold(text.len())?;
                         values.push(ByteArray::from(text.as_bytes()));
                         levels.push(1);
                     }
@@ -1631,10 +1771,19 @@ fn encode_parquet(
 /// they stand in the order those records carry them (see [`Record`]) and a record set whose
 /// later records carry a field the first did not have it appended. Deterministic, so the
 /// same records always produce the same file.
+///
+/// A record standing under exactly the field names the record before it did adds nothing, so
+/// it is recognised by the SHARED name handles the two hold ([`FieldNames`]) and skipped —
+/// which is what every record of one tabular file comes to.
 fn columns_of(records: &[Record]) -> Vec<FieldName> {
     let mut columns: IndexSet<&FieldName> = IndexSet::new();
+    let mut previous: Option<&Record> = None;
     for record in records {
+        if previous.is_some_and(|before| stands_under(record, before.keys())) {
+            continue;
+        }
         columns.extend(record.keys());
+        previous = Some(record);
     }
     columns.into_iter().map(::std::sync::Arc::clone).collect()
 }
@@ -1642,9 +1791,18 @@ fn columns_of(records: &[Record]) -> Vec<FieldName> {
 /// One field's value as the text a tabular file's cell holds: a string value as itself,
 /// anything else as the JSON it is.
 fn cell(value: &::serde_json::Value) -> String {
+    cell_text(value).into_owned()
+}
+
+/// The same text WITHOUT copying it where it is already text: a string value is borrowed
+/// from the record it stands in, and only a value that has to be rendered is built.
+///
+/// What a tabular encode walks every cell of a record set with, so the copy a cell would
+/// cost is one a whole file would cost once per value it carries.
+fn cell_text(value: &::serde_json::Value) -> ::std::borrow::Cow<'_, str> {
     match value {
-        ::serde_json::Value::String(text) => text.clone(),
-        other => other.to_string(),
+        ::serde_json::Value::String(text) => ::std::borrow::Cow::Borrowed(text),
+        other => ::std::borrow::Cow::Owned(other.to_string()),
     }
 }
 
@@ -1687,7 +1845,13 @@ impl FieldMapping {
                     if let (Some(source), Some(destination)) =
                         (task.source_fields.first(), task.destination_field.as_ref())
                     {
-                        mapping.renamed.insert(source.clone(), destination.clone());
+                        // A task that maps a field onto its OWN name renames nothing, and a
+                        // whole-record map is stored as one such task per field
+                        // ([`expand_map_all_tasks`]), so keeping them would make every
+                        // record of every run look renamed.
+                        if source != destination {
+                            mapping.renamed.insert(source.clone(), destination.clone());
+                        }
                     }
                 }
                 TASK_TYPE_MAP_ALL => {
@@ -1701,12 +1865,33 @@ impl FieldMapping {
         mapping
     }
 
+    /// Whether this mapping writes `record` exactly as it was read: every field of it is
+    /// transferred, and none of them under another name.
+    ///
+    /// Asked per record because it is what a mapping usually comes to — a flow that maps
+    /// every source field onto itself — and a record it holds for is handed on as it is
+    /// instead of being rebuilt field by field.
+    fn keeps_every_field(&self, record: &Record) -> bool {
+        record.keys().all(|field| {
+            let name: &str = field;
+            !self.excluded.contains(name)
+                && !self.renamed.contains_key(name)
+                && self
+                    .projected
+                    .as_ref()
+                    .is_none_or(|projected| projected.contains(name))
+        })
+    }
+
     /// `record` as this mapping writes it, field order kept: a mapping decides which field
     /// is written under which name, never the order they are written in.
-    fn applied_to(&self, record: &Record, names: &mut FieldNames) -> Record {
+    fn applied_to(&self, record: Record, names: &mut FieldNames) -> Record {
+        if self.keeps_every_field(&record) {
+            return record;
+        }
         let mut written = Record::new();
         for (field, value) in record {
-            let name: &str = field;
+            let name: &str = &field;
             if self.excluded.contains(name) {
                 continue;
             }
@@ -1719,9 +1904,9 @@ impl FieldMapping {
             }
             let written_as = match self.renamed.get(name) {
                 Some(destination) => names.intern(destination),
-                None => ::std::sync::Arc::clone(field),
+                None => field,
             };
-            written.insert(written_as, value.clone());
+            written.insert(written_as, value);
         }
         written
     }
@@ -1759,9 +1944,9 @@ fn excluded_source_fields(task: &Task) -> Vec<String> {
 /// The most source objects ONE schema discovery reads, and the most bytes it reads in all.
 ///
 /// CHOSEN, not documented: AppFlow publishes no bound on what it reads to learn a source's
-/// schema. They are far tighter than the ceilings on a RUN ([`MAX_SOURCE_OBJECTS_PER_RUN`],
-/// [`MAX_SOURCE_BYTES_PER_RUN`]) because a discovery happens on the request that DEFINES or
-/// READS a flow rather than on one that transfers data, and only the field NAMES of the
+/// schema. A discovery reads only part of a source — unlike a RUN, which transfers all of
+/// it — because it happens on the request that DEFINES or READS a flow rather than on one
+/// that transfers data, and only the field NAMES of the
 /// source come out of it, which the first files under the prefix already carry. A source
 /// holding more than this is read as far as the bound and the definition is stored either
 /// way: a discovery is not a refusal path.
@@ -1906,7 +2091,7 @@ fn file_type_of_key(key: &str) -> &'static str {
 /// ([`discovered_source_fields`]), so the fields a flow maps and the fields a read reports for
 /// the same location come out of one reading of it.
 ///
-/// Bounded by [`MAX_FIELDS_PER_RUN`] and by the per-read allowances of [`Budget`].
+/// Bounded by [`MAX_FIELDS_PER_RUN`] and by the working set of [`Budget`].
 pub(super) fn fields_of_objects(objects: &[(String, Vec<u8>)]) -> DiscoveredFields {
     let mut discovered = DiscoveredFields::new();
     let mut names = FieldNames::default();
@@ -1971,6 +2156,9 @@ fn fields_read_as(
     if file_type == FILE_TYPE_CSV {
         let mut reader = ::csv::Reader::from_reader(body);
         for field in reader.headers().map_err(|_| UNREADABLE_SOURCE)?.iter() {
+            // The name this discovery is about to keep, charged like every other byte the
+            // reading holds, so this reader path is metered as the document one is.
+            budget.hold(HELD_FIELD_BYTES.saturating_add(field.len()))?;
             discovered
                 .entry(field.to_string())
                 .or_insert(Some(FIELD_TYPE_STRING));
@@ -2071,4 +2259,222 @@ pub fn expand_map_all_tasks<Eng: ::std::marker::Send + ::std::marker::Sync + 'st
         });
     }
     tasks.append(&mut expanded);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `Map` task mapping `source` onto `destination`.
+    fn map(source: &str, destination: &str) -> Task {
+        Task {
+            source_fields: vec![source.to_string()],
+            task_properties: None,
+            connector_operator: None,
+            destination_field: Some(destination.to_string()),
+            task_type: TASK_TYPE_MAP.to_string(),
+        }
+    }
+
+    /// A `Filter` task projecting `fields`.
+    fn filter(fields: &[&str]) -> Task {
+        Task {
+            source_fields: fields.iter().map(|field| (*field).to_string()).collect(),
+            task_properties: None,
+            connector_operator: None,
+            destination_field: None,
+            task_type: TASK_TYPE_FILTER.to_string(),
+        }
+    }
+
+    /// A `Map_all` task excluding `fields`.
+    fn map_all(fields: &[&str]) -> Task {
+        Task {
+            source_fields: Vec::new(),
+            task_properties: Some(::std::collections::HashMap::from([(
+                EXCLUDE_SOURCE_FIELDS_PROPERTY.to_string(),
+                fields.join(","),
+            )])),
+            connector_operator: None,
+            destination_field: None,
+            task_type: TASK_TYPE_MAP_ALL.to_string(),
+        }
+    }
+
+    /// What a run writes is decided by the flow's `tasks` alone, whether the mapping they
+    /// state leaves every field where it was or moves it.
+    ///
+    /// The rows span the three rules a mapping is made of — a whole-record map (which a
+    /// stored definition carries as one `Map` per field onto its own name, then a `Filter`
+    /// over them), a map that RENAMES, and a map that EXCLUDES — because a record a mapping
+    /// changes nothing about is handed on as it was read while every other record is
+    /// rebuilt, and the file a destination holds may not say which of the two happened.
+    #[test]
+    fn a_tabular_transfer_writes_what_the_tasks_state() {
+        let source = "id,name,amount\n1,ada,7\n2,bob,9\n";
+        for (case, tasks, expected) in [
+            (
+                "no tasks at all",
+                Vec::new(),
+                "id,name,amount\n1,ada,7\n2,bob,9\n",
+            ),
+            (
+                "a stored whole-record map: every field onto its own name, then projected",
+                vec![
+                    map("id", "id"),
+                    map("name", "name"),
+                    map("amount", "amount"),
+                    filter(&["id", "name", "amount"]),
+                ],
+                "id,name,amount\n1,ada,7\n2,bob,9\n",
+            ),
+            (
+                "one field renamed",
+                vec![map("name", "full_name")],
+                "id,full_name,amount\n1,ada,7\n2,bob,9\n",
+            ),
+            (
+                "one field excluded",
+                vec![map_all(&["amount"])],
+                "id,name\n1,ada\n2,bob\n",
+            ),
+            (
+                "one field projected",
+                vec![filter(&["amount"])],
+                "amount\n7\n9\n",
+            ),
+        ] {
+            let prepared = prepare(
+                &[source.as_bytes().to_vec()],
+                FILE_TYPE_CSV,
+                &tasks,
+                &[FILE_TYPE_CSV.to_string()],
+                false,
+                Budget::new(),
+            )
+            .expect("the records are read and encoded");
+            assert_eq!(
+                prepared.records, 2,
+                "case {case:?}: expected both records to be transferred, got {}",
+                prepared.records
+            );
+            let written = String::from_utf8(prepared.files[0].clone())
+                .expect("the file this encoder writes is text");
+            assert_eq!(
+                written, expected,
+                "case {case:?}: expected {expected:?}, got {written:?}"
+            );
+        }
+    }
+
+    /// Every record the source holds is read, whatever the volume comes to: the figures walk
+    /// past the per-run ceilings this emulator once stopped a run at (100 000 records, 8 MiB
+    /// of source), so no quota on the SIZE of a source decides what a run transfers.
+    ///
+    /// What still bounds a run is what it may HOLD while it works
+    /// ([`MAX_RUN_HELD_BYTES`], charged per body, per record and per encoded row) — the
+    /// subject of [`a_record_set_past_what_a_run_may_hold_stops_the_run`], which drives the
+    /// same reading against a small allowance and sees it stop.
+    #[test]
+    fn every_record_of_a_large_source_is_read() {
+        for (case, records, padding) in [
+            ("a single record", 1usize, 0usize),
+            ("ten thousand records", 10_000, 0),
+            ("past the former record ceiling", 100_001, 0),
+            ("past the former byte ceiling", 40_000, 256),
+        ] {
+            let payload = "x".repeat(padding);
+            let mut body = String::from("id,payload\n");
+            for row in 0..records {
+                body.push_str(&format!("{row},{payload}\n"));
+            }
+            let prepared = prepare(
+                &[body.into_bytes()],
+                FILE_TYPE_CSV,
+                &[],
+                &[FILE_TYPE_CSV.to_string()],
+                false,
+                Budget::new(),
+            )
+            .expect("the records are read and encoded");
+            assert_eq!(
+                prepared.records,
+                records as i64,
+                "case {case:?}: expected {records} records transferred, got {}",
+                prepared.records
+            );
+        }
+    }
+
+    /// The bound a run really carries: not a quota on the source, but what the run may HOLD
+    /// while it reads and encodes it — charged as each record and each row is produced, so a
+    /// reading that would take this process past it stops with the emulator's own sentence
+    /// instead of allocating on.
+    ///
+    /// The rows span the two things the allowance is spent on and the boundary between them:
+    /// a reading that fits, one whose RECORDS do not, and one whose records fit exactly while
+    /// its encoded OUTPUT does not — the boundary is measured from the reading itself rather
+    /// than guessed at, so the case stays true however a record's cost is accounted.
+    #[test]
+    fn a_record_set_past_what_a_run_may_hold_stops_the_run() {
+        let mut body = String::from("id,payload\n");
+        for row in 0..200u32 {
+            body.push_str(&format!("{row},value-{row}\n"));
+        }
+
+        // What the records alone cost, read through the same parse a run reads them with.
+        let allowance = 1 << 20;
+        let mut measuring = Budget::holding(allowance);
+        let read = records_of_source_file(
+            body.as_bytes(),
+            FILE_TYPE_CSV,
+            &mut FieldNames::default(),
+            &mut measuring,
+        )
+        .expect("the records are read");
+        assert_eq!(read.len(), 200, "the fixture holds 200 records");
+        let records_cost = allowance - measuring.held_bytes_left;
+        drop(measuring);
+
+        for (case, allowance, expected) in [
+            ("an allowance the whole reading fits in", 1 << 20, None),
+            (
+                "an allowance smaller than the records it would read",
+                records_cost / 2,
+                Some(RUN_EXCEEDS_EMULATOR_MEMORY),
+            ),
+            (
+                "an allowance the records fit in exactly but the output does not",
+                records_cost,
+                Some(RUN_EXCEEDS_EMULATOR_MEMORY),
+            ),
+        ] {
+            let answered = prepare(
+                &[body.as_bytes().to_vec()],
+                FILE_TYPE_CSV,
+                &[],
+                &[FILE_TYPE_CSV.to_string()],
+                false,
+                Budget::holding(allowance),
+            );
+            match expected {
+                None => {
+                    let prepared = answered.expect("the reading fits the allowance");
+                    assert_eq!(
+                        prepared.records, 200,
+                        "case {case:?}: expected every record transferred, got {}",
+                        prepared.records
+                    );
+                }
+                Some(reason) => {
+                    let actual = answered.err();
+                    assert_eq!(
+                        actual,
+                        Some(reason),
+                        "case {case:?}: expected the run to stop with {reason:?}, got {actual:?}"
+                    );
+                }
+            }
+        }
+    }
 }

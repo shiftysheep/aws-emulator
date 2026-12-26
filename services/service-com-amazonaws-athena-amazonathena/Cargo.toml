@@ -155,6 +155,13 @@ uuid = { version = "1", features = ["v4"] }
 # query settling without polling Athena. Only the generated client is needed — the emulator
 # supplies the transport, so the SDK's own HTTPS stack and runtime are left out.
 aws-sdk-eventbridge = { version = "1", default-features = false }
+# The AWS SDK for AWS Lambda, driven over the in-process callback
+# (`OperationContext::callback`): a data catalog of the `LAMBDA` type names the CONNECTOR
+# FUNCTION its metadata is served by, so every metadata read of such a catalog INVOKES that
+# function and reports what it answered (`state::federated_metadata`). Only the generated
+# client is needed — the emulator supplies the transport, so the SDK's own HTTPS stack and
+# runtime are left out.
+aws-sdk-lambda = { version = "1", default-features = false }
 # The CloudWatch metric store a query's own metrics are published into: a workgroup whose
 # configuration enables Amazon CloudWatch metrics publishes the query metric family for every
 # query that ran in it (`state::query_metrics`), and those series have ONE home — the store
@@ -200,6 +207,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being there.
 automod = { workspace = true }
+# `zip`: the deployment package a `CreateFunction` request carries its handler in is a .zip
+# archive, so the connector suite builds one with the maintained writer for that format rather
+# than with an archive assembled by hand.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # `percent-encoding`: a suite writes an `@httpLabel` member into a URI path segment and an
 # `@httpQuery` member into a query value, which have to arrive escaped the way an AWS SDK sends
 # them — done by the maintained encoder this workspace already uses for that, not by an escape

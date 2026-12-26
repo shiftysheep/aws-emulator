@@ -27,8 +27,11 @@
 //! reading of a payload, so the document is that payload as a client would have spelled it in
 //! the request. What a request's `inlinePayload` carries has passed the request boundary's
 //! constraint walk before any handler runs; a document read out of an object has passed
-//! nothing, so every modelled constraint of the members it fills is checked HERE — a document
-//! outside them describes no payload this service could have accepted inline either.
+//! nothing, so every modelled constraint of the members it fills is checked HERE — by that
+//! same walk, run against the same modelled shape ([`outside_the_modelled_payload`]), rather
+//! than by a copy of the constraints kept beside it, which is how one spelling of the input
+//! came to admit what the other refuses. A document outside them describes no payload this
+//! service could have accepted inline either.
 //!
 //! The object's bytes are parsed by the maintained JSON reader this crate already depends on
 //! (`serde_json`): nothing here reads JSON itself. What this module does is fill the modelled
@@ -52,7 +55,7 @@ use super::library_entities::DELETE_OPERATION;
 use super::library_entity_types::UPSERT_OPERATION;
 use crate::ops::types::{
     DeleteEntitiesInfo, InlinePayload, InputConfiguration, Phrase, UpsertEntityInfo,
-    VocabularyEntityInfo, LANGUAGE_VALUES,
+    VocabularyEntityInfo,
 };
 
 /// What one stored job ingests when the clock makes its completion due.
@@ -176,24 +179,31 @@ const DELETE_MEMBER: &str = "deleteEntitiesInfo";
 const VOCABULARY_MEMBER: &str = "vocabulary";
 
 /// How many entries one upsert payload carries: `UpsertEntitiesInfo` is `@length(min: 1, max:
-/// 10)`.
+/// 10)` (`smithy_query(query="shape",shape="InlinePayload")`).
+///
+/// The one constraint of the payload this module asks itself, because it sits on the UNION's
+/// own member rather than on a structure the walk fills, and the walk that holds the filled
+/// payload to the model ([`outside_the_modelled_payload`]) reaches a union's members only
+/// through the structures under them. Every constraint of those structures — the delete arm's
+/// own `entityIds` among them — comes from the model there, not from here.
 const UPSERT_ENTRIES: RangeInclusive<usize> = 1..=10;
 
-/// How many ids one delete payload carries: `EntityIdList` is `@length(min: 1, max: 1000)`.
-const DELETE_IDS: RangeInclusive<usize> = 1..=1000;
-
-/// The modelled `EntityId` length (`@length(min: 1, max: 128)`).
-const ENTITY_ID_LENGTH: RangeInclusive<usize> = 1..=128;
-
-/// The modelled `EntityDescription` length (`@length(min: 0, max: 300)`).
-const DESCRIPTION_LENGTH: RangeInclusive<usize> = 0..=300;
-
-/// The modelled `PhraseText` and `PhraseDisplayAsText` length (`@length(min: 1, max: 256)`).
-const PHRASE_TEXT_LENGTH: RangeInclusive<usize> = 1..=256;
-
-/// How many phrases one entry carries: `PhraseList` is `@length(min: 1)` and states no
-/// ceiling, so the only ceiling is what [`MAX_SOURCE_BYTES`] leaves room for.
-const PHRASES_MIN: usize = 1;
+/// The first thing the modelled `InlinePayload` does not admit about `payload`, or `None` for
+/// a payload inside every constraint the model states.
+///
+/// SINGLE HOME of every constraint the filled payload's own shapes carry — each string
+/// member's `@length` AND its `@pattern`, each enum member's value set, each list's
+/// `@length`, down the whole tree — because this is the very constraint walk the request
+/// boundary runs over an `inlinePayload` before any handler sees it, run here against the same
+/// modelled shape. A document a job reads is held to it for the reason the module states: a
+/// value outside ANY of those constraints describes no payload this service could have
+/// accepted inline either, and a walk of this module's own copy of half the constraints would
+/// admit through the object spelling of the input what the inline spelling refuses.
+fn outside_the_modelled_payload(payload: &InlinePayload) -> Option<String> {
+    ::aws_smithy_schema_server::validate(payload, &InlinePayload::SCHEMA)
+        .first()
+        .map(::aws_smithy_schema_server::Violation::message)
+}
 
 /// The `InlinePayload` union member an `operationType` of `operation_type` PERFORMS, or `None`
 /// for a value that performs neither (no value the modelled
@@ -352,14 +362,22 @@ pub fn payload_of_document(document: &[u8], operation_type: &str) -> Result<Inli
              \"{operation_type}\" performs"
         ));
     }
-    match *arm {
-        UPSERT_MEMBER => Ok(InlinePayload::upsertEntitiesInfo(upsert_entries(carried)?)),
+    let payload = match *arm {
+        UPSERT_MEMBER => InlinePayload::upsertEntitiesInfo(upsert_entries(carried)?),
         // The only other member `named` admits, the arm a delete performs.
-        _ => Ok(InlinePayload::deleteEntitiesInfo(delete_info(carried)?)),
+        _ => InlinePayload::deleteEntitiesInfo(delete_info(carried)?),
+    };
+    // What the document SPELLS is read above — which members it carries, of which JSON types,
+    // under the arm the job performs — and what the model ADMITS is asked of the payload that
+    // reading filled, so no constraint of a member this walk fills is left to a copy of the
+    // model kept here.
+    if let Some(outside) = outside_the_modelled_payload(&payload) {
+        return Err(outside);
     }
+    Ok(payload)
 }
 
-/// The entries an upsert document carries, held to the modelled `UpsertEntitiesInfo`.
+/// The entries an upsert document carries, read as the modelled `UpsertEntitiesInfo`.
 fn upsert_entries(carried: &Value) -> Result<Vec<UpsertEntityInfo>, String> {
     let entries = carried
         .as_array()
@@ -395,41 +413,20 @@ fn vocabulary_entry(entry: &Value, index: usize) -> Result<UpsertEntityInfo, Str
         .get(VOCABULARY_MEMBER)
         .and_then(Value::as_object)
         .ok_or_else(|| format!("{at}'s \"{VOCABULARY_MEMBER}\" is not a JSON object"))?;
-    let entity_id = optional_text(vocabulary, "entityId", &at, &ENTITY_ID_LENGTH)?;
-    if let Some(entity_id) = entity_id.as_deref() {
-        if !entity_id_is_well_formed(entity_id) {
-            return Err(format!(
-                "{at}'s \"entityId\" carries a character the modelled pattern does not admit"
-            ));
-        }
-    }
-    let language = required_text(vocabulary, "language", &at, None)?;
-    if !LANGUAGE_VALUES.contains(&language.as_str()) {
-        return Err(format!(
-            "{at}'s \"language\" is not one of the languages the model admits"
-        ));
-    }
     Ok(UpsertEntityInfo::Vocabulary(VocabularyEntityInfo {
-        entity_id,
-        description: optional_text(vocabulary, "description", &at, &DESCRIPTION_LENGTH)?,
-        language,
+        entity_id: optional_text(vocabulary, "entityId", &at)?,
+        description: optional_text(vocabulary, "description", &at)?,
+        language: required_text(vocabulary, "language", &at)?,
         phrases: phrases(vocabulary.get("phrases"), &at)?,
     }))
 }
 
-/// The phrases one entry carries, held to the modelled `PhraseList` and `Phrase`.
+/// The phrases one entry carries, read as the modelled `PhraseList` of `Phrase`.
 fn phrases(carried: Option<&Value>, at: &str) -> Result<Vec<Phrase>, String> {
     let listed = carried
         .ok_or_else(|| format!("{at} carries no \"phrases\""))?
         .as_array()
         .ok_or_else(|| format!("{at}'s \"phrases\" is not a JSON list"))?;
-    if listed.len() < PHRASES_MIN {
-        return Err(format!(
-            "{at}'s \"phrases\" carries {} phrases, under the modelled minimum of \
-             {PHRASES_MIN}",
-            listed.len()
-        ));
-    }
     listed
         .iter()
         .enumerate()
@@ -439,19 +436,14 @@ fn phrases(carried: Option<&Value>, at: &str) -> Result<Vec<Phrase>, String> {
                 .as_object()
                 .ok_or_else(|| format!("{at} is not a JSON object"))?;
             Ok(Phrase {
-                text: required_text(members, "text", &at, Some(&PHRASE_TEXT_LENGTH))?,
-                display_as_text: optional_text(
-                    members,
-                    "displayAsText",
-                    &at,
-                    &PHRASE_TEXT_LENGTH,
-                )?,
+                text: required_text(members, "text", &at)?,
+                display_as_text: optional_text(members, "displayAsText", &at)?,
             })
         })
         .collect()
 }
 
-/// What a delete document takes out, held to the modelled `DeleteEntitiesInfo`.
+/// What a delete document takes out, read as the modelled `DeleteEntitiesInfo`.
 fn delete_info(carried: &Value) -> Result<DeleteEntitiesInfo, String> {
     let members = carried
         .as_object()
@@ -461,55 +453,25 @@ fn delete_info(carried: &Value) -> Result<DeleteEntitiesInfo, String> {
         .ok_or_else(|| format!("\"{DELETE_MEMBER}\" carries no \"entityIds\""))?
         .as_array()
         .ok_or_else(|| format!("\"{DELETE_MEMBER}\"'s \"entityIds\" is not a JSON list"))?;
-    if !DELETE_IDS.contains(&listed.len()) {
-        return Err(format!(
-            "\"{DELETE_MEMBER}\" carries {} ids, outside the modelled {}..{}",
-            listed.len(),
-            DELETE_IDS.start(),
-            DELETE_IDS.end()
-        ));
-    }
     let mut entity_ids = Vec::with_capacity(listed.len());
     for (index, id) in listed.iter().enumerate() {
         let text = id
             .as_str()
             .ok_or_else(|| format!("id {index} is not a JSON string"))?;
-        if !ENTITY_ID_LENGTH.contains(&text.chars().count()) {
-            return Err(format!(
-                "id {index} is {} characters, outside the modelled {}..{}",
-                text.chars().count(),
-                ENTITY_ID_LENGTH.start(),
-                ENTITY_ID_LENGTH.end()
-            ));
-        }
-        if !entity_id_is_well_formed(text) {
-            return Err(format!(
-                "id {index} carries a character the modelled pattern does not admit"
-            ));
-        }
         entity_ids.push(text.to_string());
     }
     Ok(DeleteEntitiesInfo { entity_ids })
 }
 
-/// Whether `entity_id` is inside the modelled `EntityId` pattern
-/// (`smithy_query(query="shape",shape="EntityId")`: `^[a-zA-Z0-9-_]+$`).
-fn entity_id_is_well_formed(entity_id: &str) -> bool {
-    !entity_id.is_empty()
-        && entity_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// An optional string member of a document object, held to the modelled length of its member.
+/// An optional string member of a document object.
 ///
 /// A member present but carrying something other than a string is a document fault rather than
-/// an absent member: the model says what that member is.
+/// an absent member: the model says what that member is. What the value may SAY is the
+/// model's own walk to answer ([`outside_the_modelled_payload`]).
 fn optional_text(
     members: &Map<String, Value>,
     member: &str,
     at: &str,
-    length: &RangeInclusive<usize>,
 ) -> Result<Option<String>, String> {
     let Some(carried) = members.get(member) else {
         return Ok(None);
@@ -520,46 +482,261 @@ fn optional_text(
     let text = carried
         .as_str()
         .ok_or_else(|| format!("{at}'s \"{member}\" is not a JSON string"))?;
-    if !length.contains(&text.chars().count()) {
-        return Err(format!(
-            "{at}'s \"{member}\" is {} characters, outside the modelled {}..{}",
-            text.chars().count(),
-            length.start(),
-            length.end()
-        ));
-    }
     Ok(Some(text.to_string()))
 }
 
-/// A required string member of a document object, held to the modelled length of its member
-/// where that member carries one.
-fn required_text(
-    members: &Map<String, Value>,
-    member: &str,
-    at: &str,
-    length: Option<&RangeInclusive<usize>>,
-) -> Result<String, String> {
+/// A required string member of a document object: one the modelled shape declares `@required`,
+/// so a document carrying none fills no payload at all.
+fn required_text(members: &Map<String, Value>, member: &str, at: &str) -> Result<String, String> {
     let text = members
         .get(member)
         .ok_or_else(|| format!("{at} carries no \"{member}\""))?
         .as_str()
         .ok_or_else(|| format!("{at}'s \"{member}\" is not a JSON string"))?;
-    if let Some(length) = length {
-        if !length.contains(&text.chars().count()) {
-            return Err(format!(
-                "{at}'s \"{member}\" is {} characters, outside the modelled {}..{}",
-                text.chars().count(),
-                length.start(),
-                length.end()
-            ));
-        }
-    }
     Ok(text.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The published ceilings of the string members an upsert entry carries, written out so
+    /// each row says what it tests
+    /// (`smithy_query(query="shape",shape="EntityId,EntityDescription,PhraseText")`:
+    /// `EntityId` is `@length(min: 1, max: 128)`, `EntityDescription` `@length(min: 0, max:
+    /// 300)`, `PhraseText` and `PhraseDisplayAsText` `@length(min: 1, max: 256)`).
+    const ENTITY_ID_MAX: usize = 128;
+    const DESCRIPTION_MAX: usize = 300;
+    const PHRASE_TEXT_MAX: usize = 256;
+
+    /// A source document whose single entry carries `description`, and whose single phrase
+    /// carries `text` and `display_as_text`.
+    fn entry_with(
+        description: Option<&str>,
+        text: &str,
+        display_as_text: Option<&str>,
+    ) -> Vec<u8> {
+        let mut phrase = ::serde_json::json!({ "text": text });
+        if let Some(display_as_text) = display_as_text {
+            phrase["displayAsText"] = ::serde_json::json!(display_as_text);
+        }
+        let mut vocabulary = ::serde_json::json!({
+            "entityId": "vocab-1",
+            "language": "EN",
+            "phrases": [phrase],
+        });
+        if let Some(description) = description {
+            vocabulary["description"] = ::serde_json::json!(description);
+        }
+        ::serde_json::json!({ "upsertEntitiesInfo": [{ "vocabulary": vocabulary }] })
+            .to_string()
+            .into_bytes()
+    }
+
+    /// RULE: a string member a source document fills is held to EVERY constraint its modelled
+    /// shape carries — its `@pattern` as much as its `@length` — so a value one spelling of
+    /// the input refuses describes no payload in the other either.
+    ///
+    /// The rows span each constrained string member of the payload and what its own pattern
+    /// generalises over. `EntityDescription`'s is a character class, so its rows walk the
+    /// classes of character a value can be built from — ASCII letters and digits, the
+    /// punctuation and accented, ligature, currency and symbol characters the class names,
+    /// scripts outside it (Cyrillic, CJK, Latin letters it does not name) and an emoji — none
+    /// of which the issue's own case cited beyond one; `PhraseText` and `PhraseDisplayAsText`
+    /// carry `.+`, which admits any script and refuses only a value made of nothing but line
+    /// breaks. Each member is tested at its published ceiling and one character past it too,
+    /// so neither constraint is read as standing in for the other.
+    #[test]
+    fn a_document_s_members_are_held_to_their_modelled_pattern_as_well_as_their_length() {
+        // (case, the document, whether it describes a payload)
+        let rows: Vec<(&str, Vec<u8>, bool)> = vec![
+            (
+                "a description of ASCII letters, digits and spaces",
+                entry_with(Some("a mockingbird 2"), "mockingbird", None),
+                true,
+            ),
+            (
+                "the empty description the modelled minimum admits",
+                entry_with(Some(""), "mockingbird", None),
+                true,
+            ),
+            (
+                "a description of the ASCII punctuation the class names",
+                entry_with(
+                    Some("!\"#$%'&()*+,-./:;=?@[\\]^_`{|}~><"),
+                    "mockingbird",
+                    None,
+                ),
+                true,
+            ),
+            (
+                "a description of the accented, ligature, currency and symbol characters the \
+                 class names",
+                entry_with(Some("Œuvre café ¡Olé! €5 ✓ ±3µ ẞ ⑆"), "mockingbird", None),
+                true,
+            ),
+            (
+                "a description at the ceiling of the modelled length",
+                entry_with(Some(&"d".repeat(DESCRIPTION_MAX)), "mockingbird", None),
+                true,
+            ),
+            (
+                "a description one character over the ceiling",
+                entry_with(Some(&"d".repeat(DESCRIPTION_MAX + 1)), "mockingbird", None),
+                false,
+            ),
+            (
+                "a description in Cyrillic, a script the class does not name",
+                entry_with(Some("описание"), "mockingbird", None),
+                false,
+            ),
+            (
+                "a description in CJK, a script the class does not name",
+                entry_with(Some("説明"), "mockingbird", None),
+                false,
+            ),
+            (
+                "a description carrying a Latin letter the class does not name",
+                entry_with(Some("Ćwiczenie"), "mockingbird", None),
+                false,
+            ),
+            (
+                "a description carrying an emoji",
+                entry_with(Some("a bird 🙂"), "mockingbird", None),
+                false,
+            ),
+            (
+                "a description inside the class but for one character at its end",
+                entry_with(Some("a mockingbird\u{2122}\u{5b57}"), "mockingbird", None),
+                false,
+            ),
+            (
+                "a phrase text in Cyrillic, which the phrase pattern admits",
+                entry_with(None, "акме", None),
+                true,
+            ),
+            (
+                "a phrase text at the ceiling of the modelled length",
+                entry_with(None, &"p".repeat(PHRASE_TEXT_MAX), None),
+                true,
+            ),
+            (
+                "a phrase text one character over the ceiling",
+                entry_with(None, &"p".repeat(PHRASE_TEXT_MAX + 1), None),
+                false,
+            ),
+            (
+                "a phrase text carrying a line break beside other characters",
+                entry_with(None, "mimus\npolyglottos", None),
+                true,
+            ),
+            (
+                "a phrase text of nothing but a line break",
+                entry_with(None, "\n", None),
+                false,
+            ),
+            (
+                "a phrase text of nothing but line breaks",
+                entry_with(None, "\n\n\n", None),
+                false,
+            ),
+            (
+                "a displayAsText of nothing but a line break",
+                entry_with(None, "mockingbird", Some("\n")),
+                false,
+            ),
+            (
+                "a displayAsText one character over the ceiling",
+                entry_with(None, "mockingbird", Some(&"p".repeat(PHRASE_TEXT_MAX + 1))),
+                false,
+            ),
+            (
+                "a displayAsText at the ceiling of the modelled length",
+                entry_with(None, "mockingbird", Some(&"p".repeat(PHRASE_TEXT_MAX))),
+                true,
+            ),
+            (
+                "an entityId at the ceiling of the modelled length",
+                upsert_document(&"a".repeat(ENTITY_ID_MAX), "EN"),
+                true,
+            ),
+            (
+                "an entityId one character over the ceiling",
+                upsert_document(&"a".repeat(ENTITY_ID_MAX + 1), "EN"),
+                false,
+            ),
+            (
+                "an entityId carrying a character its pattern does not admit",
+                upsert_document("vocab.1", "EN"),
+                false,
+            ),
+        ];
+        for (case, document, describes_one) in rows {
+            let parsed = payload_of_document(&document, UPSERT_OPERATION);
+            assert_eq!(
+                parsed.is_ok(),
+                describes_one,
+                "case {case:?}: expected describes_a_payload={describes_one}, got {parsed:?}"
+            );
+            if let Err(reason) = parsed {
+                assert!(
+                    !reason.trim().is_empty(),
+                    "case {case:?}: a refusal must say why, got {reason:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the ids a delete document names are held to the same modelled `EntityId` as the
+    /// `entityId` an upsert entry carries, each of them, whichever position it sits in.
+    #[test]
+    fn every_id_a_delete_document_names_is_held_to_the_modelled_entity_id() {
+        // (case, the ids the document names, whether it describes a payload)
+        let rows: Vec<(&str, Vec<String>, bool)> = vec![
+            (
+                "ids the pattern admits",
+                vec!["vocab-1".to_string(), "VOCAB_2".to_string()],
+                true,
+            ),
+            (
+                "an id at the ceiling of the modelled length",
+                vec!["a".repeat(ENTITY_ID_MAX)],
+                true,
+            ),
+            (
+                "an id one character over the ceiling",
+                vec!["a".repeat(ENTITY_ID_MAX + 1)],
+                false,
+            ),
+            (
+                "a second id carrying a character the pattern does not admit",
+                vec!["vocab-1".to_string(), "vocab.2".to_string()],
+                false,
+            ),
+            (
+                "the last of several ids carrying one in Cyrillic",
+                vec![
+                    "vocab-1".to_string(),
+                    "vocab-2".to_string(),
+                    "словарь".to_string(),
+                ],
+                false,
+            ),
+        ];
+        for (case, entity_ids, describes_one) in rows {
+            let document = ::serde_json::json!({
+                "deleteEntitiesInfo": { "entityIds": entity_ids },
+            })
+            .to_string()
+            .into_bytes();
+            let parsed = payload_of_document(&document, DELETE_OPERATION);
+            assert_eq!(
+                parsed.is_ok(),
+                describes_one,
+                "case {case:?}: expected describes_a_payload={describes_one}, got {parsed:?}"
+            );
+        }
+    }
 
     /// A source document carrying one upsert entry, spelled the way a request's
     /// `inlinePayload` carries it.
@@ -951,13 +1128,13 @@ mod tests {
             ),
             (
                 "an entityId at the ceiling of the modelled length",
-                upsert_document(&"a".repeat(*ENTITY_ID_LENGTH.end()), "EN"),
+                upsert_document(&"a".repeat(ENTITY_ID_MAX), "EN"),
                 UPSERT_OPERATION,
                 true,
             ),
             (
                 "an entityId one character over the ceiling",
-                upsert_document(&"a".repeat(*ENTITY_ID_LENGTH.end() + 1), "EN"),
+                upsert_document(&"a".repeat(ENTITY_ID_MAX + 1), "EN"),
                 UPSERT_OPERATION,
                 false,
             ),
@@ -966,7 +1143,7 @@ mod tests {
                 ::serde_json::json!({
                     "upsertEntitiesInfo": [{
                         "vocabulary": {
-                            "description": "d".repeat(*DESCRIPTION_LENGTH.end() + 1),
+                            "description": "d".repeat(DESCRIPTION_MAX + 1),
                             "language": "EN",
                             "phrases": phrase.clone(),
                         },
@@ -1005,7 +1182,7 @@ mod tests {
                     "upsertEntitiesInfo": [{
                         "vocabulary": {
                             "language": "EN",
-                            "phrases": [{ "text": "p".repeat(*PHRASE_TEXT_LENGTH.end() + 1) }],
+                            "phrases": [{ "text": "p".repeat(PHRASE_TEXT_MAX + 1) }],
                         },
                     }],
                 })

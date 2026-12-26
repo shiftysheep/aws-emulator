@@ -126,6 +126,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::endpoint_service_zones::{service_owned_zone, service_owned_zone_denial};
+use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
     dns_sort_key, invalid_domain_name_message, no_such_hosted_zone, normalize_zone_id,
     served_page_size, RecordKey, DEFAULT_PAGE_SIZE,
@@ -209,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable under the router, which always mounts this service on
@@ -271,6 +273,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
 
         let zone_id = normalize_zone_id(&input.hosted_zone_id);
+        // A zone an Amazon Web Services SERVICE owns — the private hosted zone an interface VPC
+        // endpoint with private DNS gives its VPC — holds the record set that service put there,
+        // and is not this account's to read: the listing is refused `AccessDenied` naming the
+        // zone it addressed, while the account's own zones list as they always did. Asked with
+        // this service's store UNLOCKED, the endpoints being another service's records.
+        if service_owned_zone(&*self.engine, zone_id).is_some() {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                service_owned_zone_denial(
+                    &caller_arn(&*self.engine, ctx),
+                    <Self as smithy_server_runtime::Operation>::NAME,
+                    zone_id,
+                ),
+            ));
+        }
         let store = state.lock();
         let zone = store.zones.get(zone_id).ok_or_else(|| {
             ListResourceRecordSetsErrorModeled::NoSuchHostedZone(no_such_hosted_zone(

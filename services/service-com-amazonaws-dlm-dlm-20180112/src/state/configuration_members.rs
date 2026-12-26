@@ -342,6 +342,11 @@ pub(super) fn parameters_invalid_for(
 /// other schedule rule is, so a policy is refused when any of its schedules
 /// carries the member — and the member is one parameter however many of them do.
 /// Every predicate below reads a schedule's members the same way.
+///
+/// Whether the VALUES those tags carry are the ones the member enumerates is a
+/// different sentence of the same member, judged per tag in
+/// [`super::variable_tag_value`]: this predicate answers the admission question
+/// alone.
 pub(super) fn variable_tags_stated(configuration: &WrittenConfiguration<'_>) -> bool {
     configuration.in_schedules(|schedule| schedule.variable_tags.is_some())
 }

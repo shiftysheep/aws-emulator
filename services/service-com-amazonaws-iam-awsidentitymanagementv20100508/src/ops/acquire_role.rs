@@ -702,6 +702,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The rendered document's federations are narrowed the same way every writer of this
+        // member narrows them (`crate::state::trust_policy_federation_without_audience`): a
+        // template that federates Amazon Cognito Identity for the web-identity assume states
+        // which identity POOL it trusts in that provider's audience condition, and one that
+        // narrows it to none would acquire a role any pool of any account could assume.
+        if let Some(provider) = assume_role_policy_document
+            .as_deref()
+            .and_then(crate::state::trust_policy_federation_without_audience)
+        {
+            return Err(AcquireRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(crate::state::trust_policy_missing_audience_condition(
+                        &provider,
+                    )),
+                },
+            )
+            .into());
+        }
         // The rendered document's ACCOUNT IDENTITIES are resolved against the account the same
         // way every writer of this member resolves them
         // (`crate::state::unresolvable_identity_principal`): a template whose principal comes

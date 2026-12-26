@@ -15,9 +15,9 @@
 //!   parameter (`InvalidArgument`, 400, naming the path parameter the connection function
 //!   routes carry), while an id of that shape the store holds nothing under is the connection
 //!   function that was not found (`EntityNotFound`, 404). `PublishConnectionFunction` is not
-//!   among them: it reads no shape of its own for the identifier it addresses, so every value
-//!   it resolves nothing under is that connection function reported absent
-//!   (`crate::connection_function_publish` owns that rule);
+//!   among them: it reads no shape of its own for the identifier it addresses, and every value
+//!   it resolves nothing under stands at no version, so the refusal is about the `If-Match`
+//!   instead (`crate::connection_function_publish` owns that rule);
 //! * an operation that addresses a key value store by the `Name` in its path reads that label
 //!   as a URI path label and nothing more: a label this API can read is RESOLVED against the
 //!   store, so one no store is held under is the absent store (`EntityNotFound`, 404) however

@@ -29,10 +29,11 @@
 //! derives: an entry the service HAS is reported, discoverable and addressable, and its
 //! own description is not invented for it.
 //!
-//! The recorded listing is LONGER than this catalog, and the rest of it is deliberately
-//! not here: neither the names of those entries nor their labels are known in this
-//! checkout, so seeding something plausible for them would answer a definition AWS does
-//! not have — and refuse a create of a name AWS would accept. A recording of
+//! The observed listing is LONGER than this catalog, and the rest of it is deliberately
+//! not here: the names of those further entries are not known in this checkout, and neither
+//! are their labels, so seeding something plausible for them would report definitions the
+//! service does not have, under labels it does not write — and would refuse a create of a
+//! name the service accepts. A further observation of
 //! `ListCalculatedAttributeDefinitions` for a fresh domain is what extends this table; the
 //! shape of every entry here stays exactly as it is.
 //!
@@ -51,7 +52,15 @@
 //! whose label or sentence describes a CASE raised for a customer aggregate the standard
 //! object type the service defines for one — the object its `StandardIdentifier` enum names
 //! `CASE`, published as the standard template `_case`, whose identifier is the predefined
-//! search key `_caseId`. A
+//! search key `_caseId`. The entry whose label counts a customer's DEVICES aggregates the
+//! standard object type the service defines for one — the object its `StandardIdentifier`
+//! enum names `DEVICE`, published as the standard template `_device`
+//! ([`super::object_type_templates`]), whose own identifier field that template names is
+//! `DeviceId`. The entries whose sentence describes the ITEM a customer interacted with
+//! aggregate the standard object type the service defines for an order — the object its
+//! `StandardIdentifier` enum names `ORDER`, published as the standard template `_order`,
+//! whose identifier is the predefined search key `_orderId` — because an item a customer
+//! interacted with is recorded on the order it belongs to. A
 //! definition's `AttributeDetails` names its attribute in the
 //! `{ObjectTypeName.AttributeName}` form
 //! (`smithy_query(query="doc", shape="AttributeDetails", member="Expression")`).
@@ -64,7 +73,12 @@
 //! the name states no attribute, the asset's purchase date for the entries whose sentence
 //! describes one that way, the case's created date for the entries whose sentence describes
 //! that, and the object's own identifier for the ones that count the
-//! objects themselves (one contact record per call, so counting them counts the calls).
+//! objects themselves (one contact record per call, so counting them counts the calls, and
+//! one object per device or per case for the ones that count those). An entry whose name
+//! states it reports the FREQUENT value of something aggregates it as the modelled statistic
+//! of that reading, `MAX_OCCURRENCE` — the value seen most often over the objects covered —
+//! except where the entry's own sentence says the answer follows from HOW MANY objects there
+//! are, which is a count of them.
 //! Unlike the name, the label and the sentence, an entry's `AttributeDetails` is DERIVED
 //! that way rather than observed: no observation of the service states the expression of any
 //! entry here, so what the readers report for it is this emulator's reading of the entry's
@@ -99,6 +113,17 @@ const OBJECT_TYPE_COMMUNICATION_RECORD: &str = "_communicationRecord";
 /// publishes that standard type (`_case`, the object its `StandardIdentifier` enum names
 /// `CASE`, whose identifier is the predefined search key `_caseId`).
 const OBJECT_TYPE_CASE: &str = "_case";
+
+/// The standard object type holding one device a customer uses, named as the service
+/// publishes that standard type (`_device`, the object its `StandardIdentifier` enum names
+/// `DEVICE`).
+const OBJECT_TYPE_DEVICE: &str = "_device";
+
+/// The standard object type holding one order a customer placed, named as the service
+/// publishes that standard type (`_order`, the object its `StandardIdentifier` enum names
+/// `ORDER`, whose identifier is the predefined search key `_orderId`) — the object the items
+/// a customer interacted with are recorded on.
+const OBJECT_TYPE_ORDER: &str = "_order";
 
 /// The asset attribute the entries describing WHEN an asset was acquired read: the date the
 /// asset was purchased, which is what the observed sentence of `_asset_first_occurrence`
@@ -151,6 +176,15 @@ const ATTRIBUTE_STATUS: &str = "Status";
 /// `_caseId` names the same identity.
 const ATTRIBUTE_CASE_ID: &str = "CaseId";
 
+/// The device's own identifier, read by the entry that COUNTS a customer's devices — one
+/// object per device, so counting the identifier counts the devices. It is the field the
+/// published `_device` template names the object by ([`super::object_type_templates`]).
+const ATTRIBUTE_DEVICE_ID: &str = "DeviceId";
+
+/// The contact record's attribute recording the error a customer faced on a call, read by
+/// the entry whose name states the error faced most often.
+const ATTRIBUTE_ERROR_FACED: &str = "ErrorFaced";
+
 /// `Statistic` reporting the first of the objects covered.
 const FIRST_OCCURRENCE: &str = "FIRST_OCCURRENCE";
 /// `Statistic` reporting the most recent of the objects covered.
@@ -161,6 +195,8 @@ const COUNT: &str = "COUNT";
 const AVERAGE: &str = "AVERAGE";
 /// `Statistic` totalling the attribute over the objects covered.
 const SUM: &str = "SUM";
+/// `Statistic` reporting the value occurring most often over the objects covered.
+const MAX_OCCURRENCE: &str = "MAX_OCCURRENCE";
 
 /// One catalog entry, as the table below states it.
 struct StandardSpec {
@@ -411,9 +447,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_cases_closed_status_count",
         display_name: "Count of closed cases",
-        // The service's sentence for this definition is not established in this checkout,
-        // so none is reported for it; see the module docs.
-        description: None,
+        description: Some("Returns the count of customer's closed cases."),
         statistic: COUNT,
         object_type: OBJECT_TYPE_CASE,
         attribute: ATTRIBUTE_STATUS,
@@ -421,10 +455,67 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_cases_count",
         display_name: "Count of cases",
-        description: None,
+        description: Some("Returns the count of customer's cases for a customer."),
         statistic: COUNT,
         object_type: OBJECT_TYPE_CASE,
         attribute: ATTRIBUTE_CASE_ID,
+    },
+    StandardSpec {
+        name: "_cases_open_status_count",
+        display_name: "Count of open cases",
+        description: Some("Returns the count of customer's open cases."),
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_CASE,
+        attribute: ATTRIBUTE_STATUS,
+    },
+    StandardSpec {
+        name: "_devices_count",
+        display_name: "Count of devices",
+        description: Some("Returns the count of devices for a customer."),
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_DEVICE,
+        attribute: ATTRIBUTE_DEVICE_ID,
+    },
+    StandardSpec {
+        name: "_frequent_caller",
+        display_name: "Frequent caller",
+        description: Some(
+            "Returns true or false based on the number of times a customer has called.",
+        ),
+        // The sentence says the answer follows from HOW MANY calls the customer made, so
+        // the entry counts the calls the way `_call_count` does: one contact record per
+        // call, counted by the contact the record is keyed by.
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: ATTRIBUTE_CONTACT_ID,
+    },
+    StandardSpec {
+        name: "_frequent_error_faced",
+        // The one label of the catalog the service writes as a sentence, full stop and all;
+        // the text is the service's, so it is carried as observed.
+        display_name: "Most frequently faced error.",
+        description: Some("Returns the most frequently faced error by the customer."),
+        // "Most frequently" is the value occurring most often over the objects covered,
+        // which is the modelled statistic of that name.
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: ATTRIBUTE_ERROR_FACED,
+    },
+    StandardSpec {
+        name: "_frequent_item_id",
+        display_name: "Most frequently interacted item id.",
+        description: Some("Returns the customer's most frequently interacted item id."),
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: "ItemId",
+    },
+    StandardSpec {
+        name: "_frequent_item_title",
+        display_name: "Most frequently interacted item title.",
+        description: Some("Returns the customer's most frequently interacted item title."),
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: "ItemTitle",
     },
 ];
 
@@ -459,7 +550,9 @@ mod tests {
                     OBJECT_TYPE_ASSET,
                     OBJECT_TYPE_CONTACT_RECORD,
                     OBJECT_TYPE_COMMUNICATION_RECORD,
-                    OBJECT_TYPE_CASE
+                    OBJECT_TYPE_CASE,
+                    OBJECT_TYPE_DEVICE,
+                    OBJECT_TYPE_ORDER
                 ]
                 .contains(&spec.object_type),
                 "case {case:?}: expected an object type the service names, got {:?}",
@@ -607,9 +700,43 @@ mod tests {
             (
                 "_cases_closed_status_count",
                 "Count of closed cases",
-                None,
+                Some("Returns the count of customer's closed cases."),
             ),
-            ("_cases_count", "Count of cases", None),
+            (
+                "_cases_count",
+                "Count of cases",
+                Some("Returns the count of customer's cases for a customer."),
+            ),
+            (
+                "_cases_open_status_count",
+                "Count of open cases",
+                Some("Returns the count of customer's open cases."),
+            ),
+            (
+                "_devices_count",
+                "Count of devices",
+                Some("Returns the count of devices for a customer."),
+            ),
+            (
+                "_frequent_caller",
+                "Frequent caller",
+                Some("Returns true or false based on the number of times a customer has called."),
+            ),
+            (
+                "_frequent_error_faced",
+                "Most frequently faced error.",
+                Some("Returns the most frequently faced error by the customer."),
+            ),
+            (
+                "_frequent_item_id",
+                "Most frequently interacted item id.",
+                Some("Returns the customer's most frequently interacted item id."),
+            ),
+            (
+                "_frequent_item_title",
+                "Most frequently interacted item title.",
+                Some("Returns the customer's most frequently interacted item title."),
+            ),
         ] {
             assert_eq!(
                 standard_calculated_attribute_metadata(name),
@@ -726,6 +853,12 @@ mod tests {
             ("_case_last_occurrence", "{_case.CreatedDate}", "LAST_OCCURRENCE"),
             ("_cases_closed_status_count", "{_case.Status}", "COUNT"),
             ("_cases_count", "{_case.CaseId}", "COUNT"),
+            ("_cases_open_status_count", "{_case.Status}", "COUNT"),
+            ("_devices_count", "{_device.DeviceId}", "COUNT"),
+            ("_frequent_caller", "{CTR.ContactId}", "COUNT"),
+            ("_frequent_error_faced", "{CTR.ErrorFaced}", "MAX_OCCURRENCE"),
+            ("_frequent_item_id", "{_order.ItemId}", "MAX_OCCURRENCE"),
+            ("_frequent_item_title", "{_order.ItemTitle}", "MAX_OCCURRENCE"),
         ] {
             let definition = seeded
                 .get(name)

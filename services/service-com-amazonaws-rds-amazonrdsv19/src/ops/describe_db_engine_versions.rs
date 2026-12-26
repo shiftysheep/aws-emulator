@@ -3798,8 +3798,8 @@ fn engine_applies_a_published_version_automatically(engine: &str) -> bool {
 ///   report's upgrade path for a DocumentDB version is the one the DocumentDB view of the
 ///   same front door reports, rather than every later row of the table;
 /// * the GRAPH engine — the shared catalog of that engine holds its chain in the same way
-///   ([`::service_common::neptune_engine_catalog::upgrade_targets`]): the next release of the
-///   line and the first release of the line published after it, so this report's upgrade path
+///   ([`::service_common::neptune_engine_catalog::upgrade_targets`]): every later release that
+///   catalog publishes, so this report's upgrade path
 ///   for a graph release is the one the Amazon Neptune view of the same front door reports.
 fn upgrades_in_place(entry: &CatalogVersion, target: &CatalogVersion) -> bool {
     if entry.engine == ::service_common::docdb_engine_catalog::ENGINE {

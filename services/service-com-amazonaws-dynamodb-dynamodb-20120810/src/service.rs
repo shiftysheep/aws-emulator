@@ -388,8 +388,7 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///
 /// * `returnValues` states `ReturnValue`
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` gives
-///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in a different order and spells
-///   `UPDATED_NEW` as `UPDATE_NEW`;
+///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in a different order;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
 ///   gives `AND OR`), in that declaration order — which is not the order the generic request
@@ -410,7 +409,7 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
     (
         "returnValues",
-        StatedEnumSets::one(&["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"]),
+        StatedEnumSets::one(&["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATED_NEW", "NONE"]),
         CheckedEnumClause::RequirementAlone,
     ),
     (
@@ -2993,6 +2992,17 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // the member is wrong once ([`first_per_member`]).
     let one_per_member = first_per_member(violations);
     let violations = one_per_member.as_slice();
+    // The legacy member that COMBINES the entries of a condition map is only held to its
+    // value set where the request sent a map for it to combine: with NO entry for it the
+    // member governs nothing, so its value is not read at all and the refusal states the
+    // other members' violations alone — or, where this request has nothing else to state,
+    // the sentence a request that sent the member without a map earns
+    // ([`ungoverned_combining_member`]).
+    let governed = without_the_ungoverned_combining_member(violations);
+    if governed.is_empty() && !violations.is_empty() && !served_states_another_violation() {
+        return ungoverned_combining_member_refusal();
+    }
+    let violations = governed.as_slice();
     // The legacy member that COMBINES the entries of a condition map says how that map is
     // READ, so a request that sends it beside a map holding ONE condition has asked for
     // nothing the service can do with it — one condition is combined with nothing — and THAT
@@ -3318,16 +3328,21 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // inside the element it is about.
     &["globalSecondaryIndexes", "localSecondaryIndexes"],
     // The members of a KEYED ITEM WRITE, which the model declares as `TableName`, `Key`,
-    // then (far later) `ReturnValues`, `ReturnConsumedCapacity` and
+    // `AttributeUpdates`, then (far later) `ReturnValues`, `ReturnConsumedCapacity` and
     // `ReturnItemCollectionMetrics`
     // (`smithy_query(query="operation", operation="UpdateItem")`): the service states the
     // capacity member's clause first, then the table name's, then the returned-values
-    // member's, then the item-collection member's, and an absent member's last — not the
-    // order it declares them in, which is the order the keyed READ above is stated in.
+    // member's, then the clause about one entry of the legacy UPDATE map, then the
+    // item-collection member's, and an absent member's last — not the
+    // order it declares them in, which is the order the keyed READ above is stated in. Named
+    // by the legacy MAP member, so a clause about one of its entries — the action that entry
+    // states, the comparison it names — is ordered by the map it belongs to whichever entry
+    // and member inside the entry it is about.
     &[
         "returnConsumedCapacity",
         "tableName",
         "returnValues",
+        "attributeUpdates",
         "returnItemCollectionMetrics",
         "key",
     ],
@@ -3363,6 +3378,19 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // and are stated in an order of their own, which is why that operation has its own row
     // ([`OPERATION_STATED_ORDERS`]) and is matched ahead of this table.
     &["keySchema", "attributeDefinitions"],
+    // The four members a table declaration states a KEY ATTRIBUTE NAME under, in the one
+    // order the service states them in: the GLOBAL index list, the declaration's own key
+    // schema, the attribute definitions those schemas draw their elements from, and the LOCAL
+    // index list. The two rows above state the halves of this order that share a member set
+    // with another input, and this row the whole of it. Named by the LIST members, so a
+    // clause about one of their elements is ordered by the list it belongs to ([`at_in`]):
+    // the key schema of an INDEX belongs to the index list that declares it.
+    &[
+        "globalSecondaryIndexes",
+        "keySchema",
+        "attributeDefinitions",
+        "localSecondaryIndexes",
+    ],
 ];
 
 /// The operations whose refusal states its members in the order the MODEL DECLARES them,
@@ -3579,25 +3607,37 @@ fn sibling_in(order: &[&str], violation: &Violation) -> Option<(String, usize)> 
 /// Where `violation`'s member sits in `order`, or `None` for a member it does not name.
 ///
 /// A clause's member is its whole PATH where the order names paths, and otherwise the
-/// FIRST segment of the path the order names: an order over a structure's own members
+/// outermost segment of the path the order names: an order over a structure's own members
 /// decides where a clause about one of their elements goes too, because the element is
 /// reported under that member (`globalSecondaryIndexes.1.member.indexName`), and it decides
 /// it wherever that structure stands — at the top of an input, or nested inside another
 /// member of it (`tableCreationParameters.attributeDefinitions.2.member.attributeName`).
+/// The search therefore descends through the STRUCTURE members a path opens with and stops at
+/// the member whose ELEMENTS the clause is about, which the INDEX of the reported element
+/// follows (`localSecondaryIndexes.2.member.…`): everything past that index is a member of
+/// that element rather than of the structure this order describes, so a clause about an
+/// index's own key schema is a clause about the index LIST it belongs to.
 ///
 /// Over any slice of member names, because an order comes from two places: a table written
 /// out here, and the one read off the served input's generated schema
 /// ([`declared_member_order`]).
 fn at_in<S: AsRef<str>>(order: &[S], violation: &Violation) -> Option<usize> {
     let path = violation.path.as_str();
-    order
-        .iter()
-        .position(|member| member.as_ref() == path)
-        .or_else(|| {
-            path.split('.').find_map(|segment| {
-                order.iter().position(|member| member.as_ref() == segment)
-            })
-        })
+    let at = |named: &str| order.iter().position(|member| member.as_ref() == named);
+    let index = |segment: &&str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
+    if let Some(found) = at(path) {
+        return Some(found);
+    }
+    let mut segments = path.split('.').peekable();
+    while let Some(segment) = segments.next() {
+        if let Some(found) = at(segment) {
+            return Some(found);
+        }
+        if segments.peek().is_some_and(index) {
+            return None;
+        }
+    }
+    None
 }
 
 /// The required members this service's OWN request code demands, named by the path the
@@ -3892,6 +3932,70 @@ fn conditional_operator_arity_refusal(violations: &[Violation]) -> Option<String
         return None;
     }
     let clause = crate::state::conditional_operator_companion_clause(1)?.to_string();
+    match served_states_sentence_in_the_envelope() {
+        true => crate::state::validation_message([clause]),
+        false => Some(clause),
+    }
+}
+
+/// Whether the served request has a violation to state BESIDE the ones the validating walk
+/// reported: a clause this service's own reading of the request found
+/// ([`served_service_checked_clauses`]), or one the form a table NAME takes earns
+/// ([`served_table_name_clauses`], [`served_table_name_form_violations`]).
+///
+/// Asked where a violation of the walk's is DROPPED rather than worded: a refusal left with
+/// none of the walk's own findings still states those clauses, so the sentence that stands in
+/// for the dropped one is only reached where there is nothing else to say.
+fn served_states_another_violation() -> bool {
+    !served_service_checked_clauses().is_empty()
+        || !served_table_name_clauses().is_empty()
+        || !served_table_name_form_violations().is_empty()
+}
+
+/// Whether the served request sent the legacy COMBINING member with NO entry for it to combine:
+/// the map it governs absent, or sent with no entry at all
+/// ([`request_constraints::conditional_operator_companion_entries`] reads which).
+///
+/// The member says how the entries of the map beside it are READ ("A logical operator to apply
+/// to the conditions" — `Query$ConditionalOperator`), so with no such entry it governs nothing
+/// and its VALUE is not read at all: the service holds it to its value set only where the map
+/// gives it something to combine, and a request that sent it without one is answered by the
+/// rule about the pairing instead ([`ungoverned_combining_member_refusal`]) — whichever value
+/// the member carried, since a caller has to send the map whatever it says to do with it.
+fn ungoverned_combining_member() -> bool {
+    served_conditional_operator_companion() == Some(0)
+}
+
+/// `violations` with the clause about that ungoverned member dropped, where that is what the
+/// served request sent — and `violations` unchanged otherwise.
+///
+/// Only the member's own value-set finding: every other finding of the same request is the
+/// validator's and is reported as such, which is what a request that broke another member's
+/// bound beside sending this member is refused by.
+fn without_the_ungoverned_combining_member(violations: &[Violation]) -> Vec<Violation> {
+    if !ungoverned_combining_member() {
+        return violations.to_vec();
+    }
+    violations
+        .iter()
+        .filter(|violation| {
+            !(matches!(violation.kind, ViolationKind::EnumValue(_))
+                && violation.path == COMBINING_MEMBER)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The WHOLE refusal a request whose only finding was that ungoverned member's value earns:
+/// the sentence a `ConditionalOperator` sent with no map to combine is refused with, which is
+/// the same sentence the handler of such a request states
+/// (`crate::state::conditional_operator_companion_clause`) — the member's value never being
+/// read, what is wrong with the request is the missing map.
+///
+/// Which envelope the sentence carries follows the operation, like every other sentence this
+/// service resolves itself ([`ENVELOPED_SENTENCE_OPERATIONS`]).
+fn ungoverned_combining_member_refusal() -> Option<String> {
+    let clause = crate::state::conditional_operator_companion_clause(0)?.to_string();
     match served_states_sentence_in_the_envelope() {
         true => crate::state::validation_message([clause]),
         false => Some(clause),
@@ -4212,11 +4316,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     endpoint_surface: front_door::EndpointSurface,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The AUDITED table, built before the entry it is nested inside: every modelled
         // operation, each constructed from this same shared engine and wrapped in the
         // management-event recorder (see [`management_events`]).

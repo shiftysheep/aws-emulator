@@ -48,6 +48,15 @@ pub trait ApiMappingHome {
     /// The mappings this domain name holds, keyed by `ApiMappingId`.
     fn api_mappings(&self) -> BTreeMap<String, ApiMapping>;
 
+    /// The `RoutingMode` this domain name's record states, in the spelling the plane that holds
+    /// it gives the mode, or `None` for a record that states none.
+    ///
+    /// Which of a record's statements answer a request is the mode's to decide, and so is which
+    /// apis may be associated with the record at all
+    /// ([`super::custom_domain_api_protocol::uses_routing_rules`]) — so a mapping operation reads
+    /// it off the home rather than off whichever store the record happened to be created in.
+    fn routing_mode(&self) -> Option<String>;
+
     /// Store one mapping of this domain name under a fresh identifier, minted by the plane
     /// that holds the record, and report the STORED mapping.
     ///
@@ -94,6 +103,10 @@ pub trait ApiMappingHome {
 impl ApiMappingHome for DomainName {
     fn api_mappings(&self) -> BTreeMap<String, ApiMapping> {
         self.api_mappings.clone()
+    }
+
+    fn routing_mode(&self) -> Option<String> {
+        Some(self.routing_mode.clone())
     }
 
     fn create_api_mapping(
@@ -169,6 +182,10 @@ impl RestPlaneApiMappings<'_> {
 }
 
 impl ApiMappingHome for RestPlaneApiMappings<'_> {
+    fn routing_mode(&self) -> Option<String> {
+        self.record().and_then(|record| record.routing_mode.clone())
+    }
+
     fn api_mappings(&self) -> BTreeMap<String, ApiMapping> {
         self.record()
             .map(|record| {

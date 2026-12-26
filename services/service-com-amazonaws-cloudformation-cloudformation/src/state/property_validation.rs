@@ -334,22 +334,11 @@ pub const CONSTRAINED_PROPERTIES: &[ConstrainedProperty] = &[
         property: "TableClass",
         admitted: &["STANDARD", "STANDARD_INFREQUENT_ACCESS"],
     },
-    // `AWS::S3::Bucket`'s `AccessControl` is the canned ACL `CreateBucket$ACL` takes, "a
-    // canned access control list (ACL) that grants predefined permissions to the bucket".
-    ConstrainedProperty {
-        resource_type: "AWS::S3::Bucket",
-        property: "AccessControl",
-        admitted: &[
-            "AuthenticatedRead",
-            "AwsExecRead",
-            "BucketOwnerFullControl",
-            "BucketOwnerRead",
-            "LogDeliveryWrite",
-            "Private",
-            "PublicRead",
-            "PublicReadWrite",
-        ],
-    },
+    // `AWS::S3::Bucket`'s `AccessControl` — the canned ACL `CreateBucket$ACL` takes — is NOT a
+    // row here: that type's registry schema states its admitted set as an `enum`, so both the
+    // set and the sentence a value outside it is refused with come from the schema
+    // ([`enum_properties::S3_ACCESS_CONTROL_VALUES`]), which is the split the module docs
+    // describe.
     // `AWS::StepFunctions::StateMachine`'s `StateMachineType` is
     // `CreateStateMachine$type`, "determines whether a Standard or an Express workflow is
     // created".
@@ -1123,11 +1112,11 @@ mod tests {
                 true,
             ),
             (
-                "a canned ACL outside the published set",
-                "AWS::S3::Bucket",
-                "AccessControl",
-                ::serde_json::json!({"AccessControl": "EverybodyRead"}),
-                false,
+                "a table class inside the published set",
+                "AWS::DynamoDB::Table",
+                "TableClass",
+                ::serde_json::json!({"TableClass": "STANDARD_INFREQUENT_ACCESS"}),
+                true,
             ),
             (
                 "a workflow type outside the published set",

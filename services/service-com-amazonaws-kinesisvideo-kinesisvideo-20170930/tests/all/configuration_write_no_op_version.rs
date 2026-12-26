@@ -15,9 +15,11 @@
 //! the media-storage configuration of a signaling channel), which record kind holds what
 //! is written, which form the call takes (storing a first configuration, restating the one
 //! the record holds, rewriting it with a different value, clearing it, and asking for the
-//! absence a record already reports), whether the restatement spells out a member the
-//! service had materialised a documented default into, and which half of the stream's
-//! identifier pair addresses the record.
+//! absence a record already reports), how many writes the record already took — so a record
+//! an earlier call returned to the state it started in is restated too — whether the
+//! restatement spells out a member the service had materialised a documented default into or
+//! a member that form of the call does not need, and which half of the stream's identifier
+//! pair addresses the record.
 //!
 //! Each row ends at the record's own `CurrentVersion`-guarded writer, quoting the token
 //! read BEFORE the configuration call, which is the difference a caller sees: it is served
@@ -83,6 +85,10 @@ enum Storage {
     /// `DISABLED`: "no data will be stored, and the `StreamARN` parameter will not be
     /// needed".
     Disabled,
+    /// The same, sent with the `StreamARN` that form does not need: an optional member
+    /// storage disabled stores nothing of, so the record the call leaves behind is the one
+    /// [`Storage::Disabled`] leaves.
+    DisabledNamingStream,
     /// `ENABLED` against the row's own retaining stream: "the data will be stored in the
     /// `StreamARN` provided".
     Enabled,
@@ -106,9 +112,11 @@ enum Write {
 struct Case {
     /// What this row is, named in every assertion.
     case: &'static str,
-    /// A write sent FIRST, so the call under test restates, rewrites or clears a
-    /// configuration the record already carries rather than storing its first one.
-    seed: Option<Write>,
+    /// The writes sent FIRST, in order, so the call under test restates, rewrites or clears
+    /// a configuration the record already carries rather than storing its first one — and,
+    /// where a row names more than one, so it runs against a record an earlier write already
+    /// returned to the state a fresh record is in.
+    seed: &'static [Write],
     /// The call under test.
     write: Write,
     /// Whether the row names the stream by `StreamARN` rather than by `StreamName`, so the
@@ -181,113 +189,143 @@ const REDIRECTED_NOTIFICATION: Notification = Notification {
 const CASES: &[Case] = &[
     Case {
         case: "no notification configuration against a stream that carries none",
-        seed: None,
+        seed: &[],
         write: Write::Notification(None),
         by_arn: false,
         wrote: false,
     },
     Case {
         case: "a notification configuration restated on a stream that already holds it",
-        seed: Some(Write::Notification(Some(SNS_NOTIFICATION))),
+        seed: &[Write::Notification(Some(SNS_NOTIFICATION))],
         write: Write::Notification(Some(SNS_NOTIFICATION)),
         by_arn: true,
         wrote: false,
     },
     Case {
         case: "a notification configuration stored on a stream that had none",
-        seed: None,
+        seed: &[],
         write: Write::Notification(Some(SNS_NOTIFICATION)),
         by_arn: true,
         wrote: true,
     },
     Case {
         case: "a notification configuration restated with a different Status",
-        seed: Some(Write::Notification(Some(SNS_NOTIFICATION))),
+        seed: &[Write::Notification(Some(SNS_NOTIFICATION))],
         write: Write::Notification(Some(DISABLED_NOTIFICATION)),
         by_arn: false,
         wrote: true,
     },
     Case {
         case: "a notification configuration restated with a different destination",
-        seed: Some(Write::Notification(Some(SNS_NOTIFICATION))),
+        seed: &[Write::Notification(Some(SNS_NOTIFICATION))],
         write: Write::Notification(Some(REDIRECTED_NOTIFICATION)),
         by_arn: true,
         wrote: true,
     },
     Case {
         case: "a notification configuration cleared from a stream that carries one",
-        seed: Some(Write::Notification(Some(SNS_NOTIFICATION))),
+        seed: &[Write::Notification(Some(SNS_NOTIFICATION))],
         write: Write::Notification(None),
         by_arn: false,
         wrote: true,
     },
     Case {
         case: "no image-generation configuration against a stream that carries none",
-        seed: None,
+        seed: &[],
         write: Write::Image(None),
         by_arn: true,
         wrote: false,
     },
     Case {
         case: "an image-generation configuration restated on a stream that already holds it",
-        seed: Some(Write::Image(Some(SAMPLED_IMAGE))),
+        seed: &[Write::Image(Some(SAMPLED_IMAGE))],
         write: Write::Image(Some(SAMPLED_IMAGE)),
         by_arn: false,
         wrote: false,
     },
     Case {
         case: "an image-generation configuration restating the default the service materialised",
-        seed: Some(Write::Image(Some(DEFAULTED_IMAGE))),
+        seed: &[Write::Image(Some(DEFAULTED_IMAGE))],
         write: Write::Image(Some(RESTATED_DEFAULT_IMAGE)),
         by_arn: true,
         wrote: false,
     },
     Case {
         case: "an image-generation configuration restated with a different SamplingInterval",
-        seed: Some(Write::Image(Some(SAMPLED_IMAGE))),
+        seed: &[Write::Image(Some(SAMPLED_IMAGE))],
         write: Write::Image(Some(RESAMPLED_IMAGE)),
         by_arn: false,
         wrote: true,
     },
     Case {
         case: "an image-generation configuration restated with a different JPEGQuality",
-        seed: Some(Write::Image(Some(SAMPLED_IMAGE))),
+        seed: &[Write::Image(Some(SAMPLED_IMAGE))],
         write: Write::Image(Some(REQUALIFIED_IMAGE)),
         by_arn: true,
         wrote: true,
     },
     Case {
         case: "an image-generation configuration cleared from a stream that carries one",
-        seed: Some(Write::Image(Some(SAMPLED_IMAGE))),
+        seed: &[Write::Image(Some(SAMPLED_IMAGE))],
         write: Write::Image(None),
         by_arn: false,
         wrote: true,
     },
     Case {
         case: "the media storage of a channel that stores none restated as disabled",
-        seed: None,
+        seed: &[],
         write: Write::Storage(Storage::Disabled),
         by_arn: false,
         wrote: false,
     },
     Case {
         case: "the media storage of a channel restated as enabled for the stream it names",
-        seed: Some(Write::Storage(Storage::Enabled)),
+        seed: &[Write::Storage(Storage::Enabled)],
         write: Write::Storage(Storage::Enabled),
         by_arn: false,
         wrote: false,
     },
     Case {
         case: "the media storage of a channel that stored none enabled for a stream",
-        seed: None,
+        seed: &[],
         write: Write::Storage(Storage::Enabled),
         by_arn: false,
         wrote: true,
     },
     Case {
         case: "the media storage of a channel that stored media disabled again",
-        seed: Some(Write::Storage(Storage::Enabled)),
+        seed: &[Write::Storage(Storage::Enabled)],
         write: Write::Storage(Storage::Disabled),
+        by_arn: false,
+        wrote: true,
+    },
+    Case {
+        case: "the media storage of a channel that stores none restated as disabled, naming a \
+               stream that form does not need",
+        seed: &[],
+        write: Write::Storage(Storage::DisabledNamingStream),
+        by_arn: false,
+        wrote: false,
+    },
+    Case {
+        case: "the media storage of a channel disabled again after an earlier call disabled the \
+               media it stored",
+        seed: &[
+            Write::Storage(Storage::Enabled),
+            Write::Storage(Storage::Disabled),
+        ],
+        write: Write::Storage(Storage::Disabled),
+        by_arn: false,
+        wrote: false,
+    },
+    Case {
+        case: "the media storage of a channel enabled again for the stream it stored media in \
+               before",
+        seed: &[
+            Write::Storage(Storage::Enabled),
+            Write::Storage(Storage::Disabled),
+        ],
+        write: Write::Storage(Storage::Enabled),
         by_arn: false,
         wrote: true,
     },
@@ -351,8 +389,8 @@ async fn a_configuration_write_remints_the_record_s_version_only_when_it_wrote()
     }
 
     for (case, record) in CASES.iter().zip(&records) {
-        if let Some(seed) = case.seed {
-            let (path, body) = request(seed, case, record);
+        for seed in case.seed {
+            let (path, body) = request(*seed, case, record);
             let (status, answer) = call(&router, path, body).await;
             assert_eq!(
                 status, 200,
@@ -501,14 +539,31 @@ fn image_json(image: Image) -> serde_json::Value {
 const FORMAT_CONFIG_MEMBER: &str = "FormatConfig";
 
 /// One media-storage configuration, on the wire: the enabling form names the stream its
-/// media is stored in, the disabling form names none.
+/// media is stored in, the disabling form names none — or, for the row that sends it, the
+/// stream that form does not need.
 fn storage_json(storage: Storage, stream_arn: &str) -> serde_json::Value {
     match storage {
         Storage::Disabled => serde_json::json!({ "Status": kvs::state::MEDIA_STORAGE_DISABLED }),
+        Storage::DisabledNamingStream => serde_json::json!({
+            "Status": kvs::state::MEDIA_STORAGE_DISABLED,
+            "StreamARN": stream_arn,
+        }),
         Storage::Enabled => serde_json::json!({
             "Status": kvs::state::MEDIA_STORAGE_ENABLED,
             "StreamARN": stream_arn,
         }),
+    }
+}
+
+/// What the channel's record reports once a media-storage configuration is stored: with
+/// storage disabled "no data will be stored, and the `StreamARN` parameter will not be
+/// needed", so a disabling call stores no stream whether or not the request named one.
+fn stored_storage_json(storage: Storage, stream_arn: &str) -> serde_json::Value {
+    match storage {
+        Storage::Disabled | Storage::DisabledNamingStream => {
+            storage_json(Storage::Disabled, stream_arn)
+        }
+        Storage::Enabled => storage_json(Storage::Enabled, stream_arn),
     }
 }
 
@@ -536,7 +591,7 @@ async fn assert_reads_back(router: &MultiServiceRouter, case: &Case, record: &Re
         Write::Storage(storage) => (
             "/describeMediaStorageConfiguration",
             "MediaStorageConfiguration",
-            Some(storage_json(storage, &record.stream_arn)),
+            Some(stored_storage_json(storage, &record.stream_arn)),
         ),
     };
     let body = match case.write {

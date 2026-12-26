@@ -96,7 +96,7 @@ impl Answer {
 fn storeless_service() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(bda::EmulatedService::new(Arc::new(StorelessEngine)));
+    router.register_service(bda::EmulatedService::with_engine(Arc::new(StorelessEngine)));
     router
 }
 

@@ -148,7 +148,11 @@ struct Status {
 const MESSAGE_FIELD_TAG: u8 = 0x12;
 
 /// The rejection an answer carries, as the protocol's own message.
-fn rejected(answer: &RawAnswer) -> String {
+///
+/// `pub(crate)` because the suite about an export authenticated by an X-Ray API key
+/// (`crate::otlp_export_api_key`) reads a rejection of the same endpoint, so this target holds
+/// one reading of that message rather than a copy per suite.
+pub(crate) fn rejected(answer: &RawAnswer) -> String {
     assert_eq!(
         answer.content_type.as_deref(),
         Some(PROTOBUF),

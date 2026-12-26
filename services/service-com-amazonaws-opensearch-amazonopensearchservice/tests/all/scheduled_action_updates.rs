@@ -42,7 +42,9 @@ use super::domain_lifecycle::{
     baseline_create, create_baseline, error_code, Answer, Emulator, PREFIX,
     RECORDED_NOT_FOUND_STATUS,
 };
-use super::scheduled_actions::{base_instant, base_millis, rows, seed, Row};
+use super::scheduled_actions::{
+    base_instant, base_millis, rows, seed, settle_service_software, Row,
+};
 
 /// `UpdateScheduledAction`:
 /// `PUT /2021-01-01/opensearch/domain/{DomainName}/scheduledAction/update`.
@@ -425,10 +427,18 @@ async fn a_reschedule_moves_the_change_to_the_instant_the_request_names() {
                     WINDOWED => (2, 30),
                     TOGGLED_OFF => (17, 0),
                     // The window the SERVICE assigns a domain that named no start
-                    // time: ten at night of the domain's own Region, read as a time of
-                    // the UTC day ([`crate::off_peak_window_default`] holds that rule),
-                    // and this harness signs for a Region five hours behind UTC.
-                    _ => (3, 0),
+                    // time: ten at night of the place the domain's own Region is in,
+                    // read as a time of the UTC day at the instant of the case
+                    // ([`crate::off_peak_window_default`] holds that rule), and this
+                    // harness signs for one Region
+                    // ([`crate::domain_lifecycle::region_window_start`]).
+                    _ => {
+                        let (hours, minutes) = crate::domain_lifecycle::region_window_start();
+                        (
+                            u64::try_from(hours).expect("a time of day is not negative"),
+                            u64::try_from(minutes).expect("a time of day is not negative"),
+                        )
+                    }
                 };
                 // The handler reads its own clock, so the opening is computed from both
                 // readings around the call: a call that straddles the opening second
@@ -531,6 +541,7 @@ async fn an_action_id_that_names_no_change_of_the_domain_is_refused() {
     let sibling = "sched-sibling";
     create_baseline(&emulator, domain).await;
     create_baseline(&emulator, sibling).await;
+    settle_service_software(&emulator, sibling);
     let base = base_instant();
     seed(&emulator, domain, base);
     let baseline = list(&emulator, domain, "unknown-id baseline").await;

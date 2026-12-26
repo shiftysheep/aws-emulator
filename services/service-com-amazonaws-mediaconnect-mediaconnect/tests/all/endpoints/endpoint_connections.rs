@@ -755,7 +755,7 @@ async fn an_endpoint_that_projects_a_router_resource_goes_when_that_resource_doe
         .send("DELETE", &format!("/v1/routerInput/{router_input_arn}"), None)
         .await;
     assert_eq!(
-        delete_status, 200,
+        delete_status, 202,
         "DeleteRouterInput answers the accepted delete: {deleted}"
     );
     let state = emulator

@@ -718,9 +718,9 @@ fn json_text(value: &str) -> String {
 /// under `Principal`, the action and the bus ARN as the `Resource`, in that
 /// member order. `Principal` is "the 12-digit Amazon Web Services account ID
 /// that you are permitting to put events to your default event bus. Specify "*"
-/// to permit any account", and the statement states that value as the request
-/// carried it ([`rendered_principal`]): a NAMED account under `AWS` as the
-/// account id itself, and the WILDCARD as the bare
+/// to permit any account", and the statement states that value in the spelling a
+/// policy store holds it in ([`rendered_principal`]): a NAMED account under
+/// `AWS` as that account's root ARN, and the WILDCARD as the bare
 /// string `"*"` ([`WILDCARD_PRINCIPAL`]) the policy language writes "every
 /// principal" as. A named account is an Amazon Web Services principal and is
 /// rendered under `AWS`. `condition` is
@@ -769,23 +769,25 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. The VALUE under `AWS` is the one the grant supplied, kept
-/// exactly as it arrived: `PutPermission$Principal` is "the 12-digit Amazon Web
-/// Services account ID that you are permitting", whose modelled
-/// `@length(max 12)` and pattern `^(\d{12}|\*)$` admit a bare account id and the
-/// wildcard alone, and the statement states that value rather than another
-/// spelling of the same principal — an account id expanded into that account's
-/// root ARN is a principal form this grant never names, which a client diffing
-/// or re-submitting the reported document reads as a difference that is not
-/// there, and which the modelled pattern would refuse if it were submitted back
-/// as a `Principal`. It is a FIXED POINT — the value goes in as it came, the
-/// wildcard included — so a document a client reads back and submits again as a
-/// whole `Policy` installs the same bytes.
+/// the string itself. A whole ACCOUNT named by its bare id is written under `AWS`
+/// in the spelling a policy store holds an account principal in — that account's
+/// root ARN ([`::service_common::iam_policy_principals::account_root_principal`],
+/// the tree's one reading of that canonical form) — because
+/// `PutPermission$Principal` is "the 12-digit Amazon Web Services account ID that
+/// you are permitting" and the store it is installed in states an account as the
+/// principal that stands for the whole account. The wildcard names every
+/// principal there is rather than an account, so it stays the bare string.
+///
+/// It is a FIXED POINT — a root ARN is no account id, so the value it writes is
+/// one it leaves alone — which is what lets a client read the document back and
+/// install it again as a whole `Policy` unchanged.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    format!("{{\"AWS\":{}}}", json_text(principal))
+    let named = ::service_common::iam_policy_principals::account_root_principal(principal)
+        .unwrap_or_else(|| principal.to_string());
+    format!("{{\"AWS\":{}}}", json_text(&named))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a
@@ -1890,14 +1892,22 @@ pub fn archive_arn(region: &str, name: &str) -> String {
 /// WHICH RESOURCE the ARN addresses is what this reading answers — `ArchiveArn`'s
 /// modelled pattern constrains neither the resource type nor the text after it
 /// beyond requiring one (`.+\/.+`), so an ARN addressing another kind of this
-/// service's resources names no archive. The name it carries is NOT held to
-/// `ArchiveName`'s own grammar ([`is_archive_name`], which bounds what a create may
-/// mint): an archive ARN whose name no archive of this account was created under
-/// still names an archive, one that does not exist, which is what the caller is
-/// told ([`no_such_archive`]).
+/// service's resources names no archive.
+///
+/// The remainder has to be a name an archive can CARRY ([`is_archive_name`]),
+/// exactly as the name an event-bus ARN carries is held to
+/// `EventBusName`'s grammar ([`event_bus_name_in_arn`]): the modelled pattern
+/// admits 1600 characters of text there, and no archive of any account was
+/// created under a name outside `ArchiveName`'s own `@length 1..48` and
+/// `@pattern ^[\.\-_A-Za-z0-9]+$`, so such a value names no archive RESOURCE at
+/// all rather than one that does not exist — which is [`arn_form`]'s rule for
+/// every member documenting the kind of resource it names. Whether an archive of
+/// that name EXISTS is the store's answer, never this reading's: a name this
+/// grammar admits that no create minted still names an archive, one that is not
+/// there, which is what the caller is told ([`no_such_archive`]).
 pub fn archive_name_in_arn(arn: &str) -> Option<&str> {
     let (prefix, name) = arn.split_once(":archive/")?;
-    (prefix.starts_with("arn:") && !name.is_empty()).then_some(name)
+    (prefix.starts_with("arn:") && is_archive_name(name)).then_some(name)
 }
 
 /// `arn:aws:events:<region>:<account>:replay/<name>`.

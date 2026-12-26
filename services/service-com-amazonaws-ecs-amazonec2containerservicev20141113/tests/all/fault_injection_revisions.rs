@@ -18,8 +18,7 @@
 //!    nothing.
 //! 2. `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //!    task") carries the container-agent capability that SERVES those requests for a revision
-//!    that enables them, and the agent API version they are served through ahead of it, while a
-//!    revision that leaves the feature off carries neither.
+//!    that enables them, while a revision that leaves the feature off carries none of the kind.
 //! 3. `TaskDefinition$compatibilities` ("Amazon ECS validates the task definition parameters
 //!    with those supported by the launch type") reports the capacity Amazon ECS provisions and
 //!    operates for a cluster for a revision whose task runs on that same EC2 network stack, so
@@ -49,13 +48,6 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:latest";
 /// publishes it.
 const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
-/// The Docker remote-API version an instance serving fault-injection requests publishes,
-/// which a revision that turns the feature on needs beside [`FAULT_INJECTION`] and ahead of
-/// it — the same version the CONTAINER-CREATE call Amazon ECS makes for a task's containers is
-/// served at, which a revision needs wherever it declares a feature that call carries or runs
-/// on the EC2 network stack, and no revision that declares none of them needs.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
-
 /// The API floor a task attached to the EC2 network stack needs.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 
@@ -81,8 +73,8 @@ struct Row {
     serves_fault_injection: bool,
     /// The capability names a revision in this mode requires BESIDE the fault-injection one,
     /// in order — the ones a revision of this mode needs whether or not the feature is on:
-    /// the container-create API version every revision needs, and the attributes the network
-    /// stack its containers are created on asks for.
+    /// the attributes the network stack its containers are created on asks for, and nothing
+    /// at all where that stack asks for none.
     required: &'static [&'static str],
     /// The launch types a revision in this mode reports, in order.
     compatibilities: &'static [&'static str],
@@ -93,35 +85,35 @@ const ROWS: &[Row] = &[
         case: "the documented default network mode",
         network_mode: None,
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "bridge",
         network_mode: Some("bridge"),
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "none",
         network_mode: Some("none"),
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "host",
         network_mode: Some("host"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_21, DOCKER_1_18],
+        required: &[DOCKER_1_18],
         compatibilities: &["EXTERNAL", "EC2", MANAGED_INSTANCES],
     },
     Row {
         case: "awsvpc",
         network_mode: Some("awsvpc"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        required: &[DOCKER_1_18, TASK_ENI],
         compatibilities: &["EC2", MANAGED_INSTANCES],
     },
 ];
@@ -221,13 +213,11 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
             let family = format!("faultinj{index}{suffix}");
             let mut expected: Vec<&str> = Vec::new();
             if expect_capability {
-                expected.push(DOCKER_1_21);
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
-            // put it: the API version a task's containers are created through is one every
-            // revision requires, and the mode a task's containers are created with asks
-            // only for its own network stack's capabilities beside it.
+            // put it: the mode a task's containers are created with asks
+            // only for its own network stack's capabilities beside the feature's own.
             for name in row.required {
                 if !expected.contains(name) {
                     expected.push(name);

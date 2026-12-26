@@ -42,7 +42,7 @@ use crate::ops::types::{
     MediaInsightsPipelineConfigurationSummary, MediaPipelineSummary, NotFoundException,
     RealTimeAlertConfiguration,
     ResourceLimitExceededException, S3RecordingSinkRuntimeConfiguration, ServiceFailureException,
-    SpeakerSearchTask, SseAwsKeyManagementParams,
+    SpeakerSearchTask, SseAwsKeyManagementParams, Tag,
 };
 
 /// The SINK BUCKET resolution `CreateMediaConcatenationPipeline` makes before it mints a
@@ -55,6 +55,11 @@ pub mod sink_bucket;
 /// configuration names. It reaches another service, so it lives beside the store rather than in
 /// it.
 pub mod source_stream;
+
+/// The SOURCE MEETING resolution `CreateMediaCapturePipeline` makes before it mints a
+/// pipeline: whether this emulator's Chime SDK Meetings still holds the meeting the source ARN
+/// names. It reaches another service, so it lives beside the store rather than in it.
+pub mod source_meeting;
 
 /// The ELEMENT-SET rules a media insights pipeline configuration's `Elements` are admitted by,
 /// and the audio layout the processors it carries can be run over: rules over the list itself,
@@ -556,10 +561,29 @@ pub fn too_many_tags_message(resource_arn: &str, requested: usize) -> String {
     )
 }
 
+/// The sentence a request that would write a tag key in the namespace the platform reserves
+/// for its OWN tags is refused with, re-exported from the family's one statement of that rule
+/// so this service's handlers and suites name it without spelling a second copy.
+pub use ::service_common::chime_tags::SYSTEM_TAG_MUTATION_REFUSED;
+
+/// Whether `tags` asks this service to write a tag key in that reserved namespace, which
+/// refuses the request as a WHOLE before anything is stored — so an ordinary key sent in the
+/// same list is not applied either.
+///
+/// The namespace, the casing it is matched in and the sentence are the family's
+/// (`::service_common::chime_tags`), closed the same way at every route of every member that
+/// writes a caller's tags; this is only its projection onto the `Tag` shape THIS model
+/// declares, so every create carrying `Tags` and the tagging call itself ask one question.
+#[must_use]
+pub fn writes_a_system_tag(tags: Option<&[Tag]>) -> bool {
+    ::service_common::chime_tags::mutates_a_system_tag(
+        tags.unwrap_or_default().iter().map(|tag| tag.key.as_str()),
+    )
+}
+
 /// A pagination token this service did not issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidPageToken;
-
 /// The secret one store's pagination tokens are authenticated under, re-exported from the
 /// tree's one statement of that rule so a test of this service names it without reaching past
 /// this module.

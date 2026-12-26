@@ -376,19 +376,38 @@ fn resolve(
     let subject = state
         .presented_exchange_token(&pool.id, &input.subject_token, &input.subject_token_type, now)
         .map_err(token_rejected)?;
+    // The acting party, where the request presented a token for one: "the act claim value
+    // is a JSON object and members in the JSON object are claims that identify the actor",
+    // and those claims "pertain only to the identity of the current actor" (RFC 8693
+    // §4.1), so each member is read off the TOKEN PRESENTED for the actor — the party it
+    // is the subject of, the issuer that vouched for it, and the type it was presented as.
     let actor = match input.actor_token.as_deref() {
-        Some(actor_token) => Some(
-            state
-                .presented_exchange_token(
-                    &pool.id,
-                    actor_token,
-                    input.actor_token_type.as_deref().unwrap_or_default(),
-                    now,
-                )
-                .map_err(token_rejected)?
-                .sub
-                .clone(),
-        ),
+        Some(actor_token) => {
+            let actor_token_type = input.actor_token_type.as_deref().unwrap_or_default();
+            let record = state
+                .presented_exchange_token(&pool.id, actor_token, actor_token_type, now)
+                .map_err(token_rejected)?;
+            // A type this service states no token type URI for is a type it accepts no
+            // token of, reported exactly as the resolution above reports one
+            // ([`crate::state::token_type_uri`]).
+            let token_type = crate::state::token_type_uri(actor_token_type)
+                .ok_or_else(|| token_rejected(crate::state::TokenRejection::NotAnAccessToken))?;
+            Some(crate::state::ExchangeActor {
+                subject: record.sub.clone(),
+                // The issuer the actor token itself states, which is the issuer of the
+                // pool that minted it ([`crate::state::UserPool::issuer`]) — the party a
+                // downstream service reads the act claim to learn vouched for the actor.
+                issuer: state
+                    .pool(&record.user_pool_id)
+                    .ok_or_else(|| {
+                        token_rejected(crate::state::TokenRejection::PoolGone(
+                            record.user_pool_id.clone(),
+                        ))
+                    })?
+                    .issuer(),
+                token_type,
+            })
+        }
         None => None,
     };
 

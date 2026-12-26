@@ -349,28 +349,33 @@ fn precedes(left: &str, right: &str) -> bool {
 /// of engine versions that this database engine version can be upgraded to" — in the order the
 /// report publishes them.
 ///
-/// This control plane upgrades a cluster ONE published release at a time: the targets of a
-/// release are the NEXT release of its own line (a minor upgrade) and the FIRST release of the
-/// line published after it (a major upgrade), and anything further on is reached by taking
-/// those steps in turn. So a client walking the chain to plan an upgrade is offered the step
-/// the service performs rather than a jump across releases it does not offer, and the last
-/// release of the last line, which has neither step left, publishes an empty list.
+/// Every LATER release this catalog publishes is a destination: a later release of the line the
+/// version already runs (a minor upgrade) and every release of a line published after it (a
+/// major upgrade). A client reads this list to name the version it upgrades to, so it names
+/// each release the control plane will move a cluster onto rather than only the next step of
+/// the chain, and the newest release of the newest line, which has nothing after it, publishes
+/// an empty list.
 ///
 /// Source: the recorded engine-version record of the oldest published release, whose
-/// `ValidUpgradeTarget` names the next release of its own line and the first release of the
-/// next line, and nothing else. Both steps are read off the table itself, so a release or a
-/// line added to it moves the chain with it.
+/// `ValidUpgradeTarget` names the next release of its own line and then releases of the line
+/// after it beyond that line's first — and the same rule the other two views of this one front
+/// door publish for their engines
+/// ([`crate::docdb_engine_catalog::upgrade_targets`]). Both halves are read off the table
+/// itself, so a release or a line added to it moves the chain with it.
 pub fn upgrade_targets(version: &str) -> Vec<&'static EngineVersion> {
     let Some(row) = engine_version(version) else {
         return Vec::new();
     };
-    let beyond = ENGINE_VERSIONS
+    ENGINE_VERSIONS
         .iter()
-        .skip_while(|target| target.version != row.version)
-        .skip(1);
-    let next_minor = beyond.clone().find(|target| target.line == row.line);
-    let next_major = beyond.clone().find(|target| target.line != row.line);
-    next_minor.into_iter().chain(next_major).collect()
+        .filter(|target| match target.line == row.line {
+            // A later release of the line this version already runs. The comparison is the
+            // shared numeric one, never a text one.
+            true => precedes(row.version, target.version),
+            // Every release of a line published after this one.
+            false => precedes(row.line, target.line),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -426,17 +431,23 @@ mod tests {
         );
     }
 
-    /// The chain is the step the service performs: the next release of the line and the first
-    /// release of the line after it, each a release this catalog publishes.
+    /// The chain names every later release the catalog publishes: the later releases of the
+    /// line the version runs, and every release of a later line.
     #[test]
-    fn the_upgrade_chain_is_the_next_release_and_the_next_line() {
-        // Rows differ along what the rule generalises over: a release inside a line, a line's
-        // last release, the engine's own latest release, and a value naming no release.
+    fn the_upgrade_chain_names_every_later_published_release() {
+        // Rows differ along what the rule generalises over: the oldest release of the oldest
+        // line, a line's last release, a release inside a later line, the engine's own latest
+        // release, and a value naming no release.
         let cases: &[(&str, &[&str])] = &[
-            ("1.1.1.0", &["1.1.2.0", "1.2.0.0"]),
-            ("1.1.2.0", &["1.2.0.0"]),
-            ("1.2.1.2", &["1.3.0.0"]),
-            ("1.3.3.0", &["1.3.4.0", "1.4.0.0"]),
+            (
+                "1.1.2.0",
+                &[
+                    "1.2.0.0", "1.2.0.1", "1.2.0.2", "1.2.1.0", "1.2.1.1", "1.2.1.2", "1.3.0.0",
+                    "1.3.1.0", "1.3.2.0", "1.3.2.1", "1.3.3.0", "1.3.4.0", "1.4.0.0", "1.4.1.0",
+                    "1.4.2.0", "1.4.3.0", "1.4.4.0", "1.4.5.0", "1.4.6.0", "1.4.7.0", "1.4.8.0",
+                ],
+            ),
+            ("1.4.6.0", &["1.4.7.0", "1.4.8.0"]),
             ("1.4.8.0", &[]),
             ("9.9.9.9", &[]),
         ];
@@ -448,6 +459,26 @@ mod tests {
             assert_eq!(
                 named, *expected,
                 "case {version:?}: expected the chain {expected:?}, got {named:?}"
+            );
+        }
+
+        // The rule over the WHOLE table: a target is a release published after the version,
+        // every such release is named, and the list is in the catalog's own order.
+        for row in ENGINE_VERSIONS {
+            let named: Vec<&str> = upgrade_targets(row.version)
+                .into_iter()
+                .map(|target| target.version)
+                .collect();
+            let later: Vec<&str> = ENGINE_VERSIONS
+                .iter()
+                .skip_while(|target| target.version != row.version)
+                .skip(1)
+                .map(|target| target.version)
+                .collect();
+            assert_eq!(
+                named, later,
+                "case {:?}: expected every later published release {later:?}, got {named:?}",
+                row.version
             );
         }
     }

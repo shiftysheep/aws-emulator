@@ -509,15 +509,18 @@ async fn a_deregistration_naming_no_one_consumer_is_refused_and_changes_nothing(
             consumer_not_found_message(&format!("{stream_arn}/consumer/{absent}:1"), ""),
         ),
         (
-            // A consumer is addressed inside the region its stream lives in, and a
-            // `ConsumerARN` is resolved as the STREAM it extends plus the consumer registered
-            // with it, so against another region's endpoint the same ARN names a stream that
-            // endpoint does not hold — which is what the refusal states.
+            // A consumer is addressed inside the Region its stream lives in, and an endpoint
+            // serves ONE Region, so against another Region's endpoint the ARN and the endpoint
+            // disagree — which is the invalid-argument answer, not a lookup miss
+            // ([`crate::resource_policy_region_targeting`] walks that rule).
             "another-region",
             OTHER_REGION,
             json!({ "ConsumerARN": consumer_arn }),
-            "ResourceNotFoundException",
-            stream_not_found_message(&stream_arn),
+            "InvalidArgumentException",
+            format!(
+                "The region specified in the ARN '{consumer_arn}' does not match the endpoint \
+                 region"
+            ),
         ),
     ];
     for (row, region, body, expected_code, expected_message) in &rows {

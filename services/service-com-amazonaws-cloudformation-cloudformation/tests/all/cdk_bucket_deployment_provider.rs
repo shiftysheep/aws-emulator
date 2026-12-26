@@ -478,3 +478,241 @@ async fn a_provider_that_publishes_with_its_layers_cli_completes_the_stack() {
         );
     }
 }
+
+/// The OTHER half of the rule: a deployment whose destination bucket does not exist is a
+/// provider whose own command line the object store refuses, so the provider answers FAILED and
+/// the resource fails with the reason it sent — the stack rolling back cleanly rather than
+/// reporting a deployment that carried nothing as complete.
+#[tokio::test]
+async fn a_deployment_into_a_bucket_that_does_not_exist_rolls_the_stack_back() {
+    let case = "a deployment whose destination bucket nothing created";
+    let row = &DeploymentRow {
+        case,
+        stack: "bucket-deployment-missing",
+        staging: "bucket-deployment-missing-staging",
+        destination: "bucket-deployment-missing-site",
+        role: "bucket-deployment-missing-role",
+        function: "bucket-deployment-missing-provider",
+        layer_name: "bucket-deployment-missing-awscli",
+        prefix: "",
+        files: &[("index.html", "<h1>never deployed</h1>")],
+        stale: "not-there.txt",
+        layer_modules: 0,
+    };
+    let (router, _engine) = router_with_engine();
+    // The staging bucket is created and the source asset staged; the DESTINATION is not.
+    given_bucket(&router, case, row.staging).await;
+    given_object(
+        &router,
+        case,
+        &format!("/{}/{LAYER_KEY}", row.staging),
+        &archive(&[("awscli/aws", CLI_ENTRY)]),
+    )
+    .await;
+    given_object(
+        &router,
+        case,
+        &format!("/{}/{ASSET_KEY}", row.staging),
+        &archive(&[("index.html", b"<h1>never deployed</h1>")]),
+    )
+    .await;
+    let role_arn = given_execution_role(&router, case, row.role, row.staging, row.destination).await;
+
+    let (code, answered) = create_stack(
+        &router,
+        row.stack,
+        &template(&role_arn, row.staging, ASSET_KEY, row),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: expected CreateStack to be accepted, got {code} with {answered}"
+    );
+    let described = settled_stack(case, &router, REGION, row.stack).await;
+    assert_eq!(
+        xml_text(&described, "StackStatus").unwrap_or_default(),
+        status::ROLLBACK_COMPLETE,
+        "case {case:?}: expected the stack to roll back on the provider's failure, got {described}"
+    );
+
+    // The resource's own failure carries what the PROVIDER answered, not CloudFormation's
+    // sentence for a provider that never answered at all.
+    let reason = crate::harness::failed_resource_reason(
+        case,
+        &router,
+        REGION,
+        row.stack,
+        DEPLOYMENT,
+        "CREATE_FAILED",
+    )
+    .await;
+    assert!(
+        !reason.contains(NO_RESPONSE),
+        "case {case:?}: expected the provider's own reason, got {reason:?}"
+    );
+
+    // ... and nothing was written: the bucket the deployment named is still not there.
+    let read = s3(
+        &router,
+        "GET",
+        &format!("/{}/index.html", row.destination),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        read.status, 404,
+        "case {case:?}: expected the store to hold nothing for the missing bucket, got {} with {}",
+        read.status, read.body
+    );
+}
+
+/// The logical ids the twin template declares its two deployments under.
+const TWIN_DEPLOYED: &str = "S3DeployHere";
+const TWIN_MISSING: &str = "S3DeployGone";
+
+/// The TWIN shape, which is what a CDK app deploying into one bucket that exists and one that
+/// does not synthesises: TWO custom resources of the same type, served by the SAME provider
+/// function, in one stack operation.
+///
+/// Each request is answered on its OWN `ResponseURL`, so the answer to one resource settles that
+/// resource and no other: the deployment into the bucket that exists completes, the one into the
+/// bucket that does not FAILS with the reason its provider sent, exactly once, and the stack
+/// rolls back — taking the completed deployment's resource away with it.
+fn twin_template(role_arn: &str, staging: &str, deployed: &str, missing: &str) -> String {
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Resources": {
+            LAYER: {
+                "Type": "AWS::Lambda::LayerVersion",
+                "Properties": {
+                    "LayerName": "bucket-deployment-twin-awscli",
+                    "Content": {"S3Bucket": staging, "S3Key": LAYER_KEY},
+                    "CompatibleRuntimes": ["python3.12"],
+                },
+            },
+            PROVIDER: {
+                "Type": "AWS::Lambda::Function",
+                "Properties": {
+                    "FunctionName": "bucket-deployment-twin-provider",
+                    "Runtime": "python3.12",
+                    "Handler": "index.handler",
+                    "Role": role_arn,
+                    "Timeout": 300,
+                    "MemorySize": 512,
+                    "Layers": [{"Ref": LAYER}],
+                    "Code": {"ZipFile": PUBLISHES_THE_TREE_IT_IS_DECLARED_WITH},
+                },
+            },
+            TWIN_DEPLOYED: {
+                "Type": "Custom::CDKBucketDeployment",
+                "Properties": {
+                    "ServiceToken": {"Fn::GetAtt": [PROVIDER, "Arn"]},
+                    "SourceBucketName": staging,
+                    "SourceObjectKey": ASSET_KEY,
+                    "DestinationBucketName": deployed,
+                    "DestinationBucketKeyPrefix": "",
+                },
+            },
+            TWIN_MISSING: {
+                "Type": "Custom::CDKBucketDeployment",
+                "Properties": {
+                    "ServiceToken": {"Fn::GetAtt": [PROVIDER, "Arn"]},
+                    "SourceBucketName": staging,
+                    "SourceObjectKey": ASSET_KEY,
+                    "DestinationBucketName": missing,
+                    "DestinationBucketKeyPrefix": "",
+                },
+            },
+        },
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn one_of_two_deployments_sharing_a_provider_fails_on_its_own_missing_bucket() {
+    let case = "two deployments of one provider, one into a bucket nothing created";
+    let stack = "bucket-deployment-twin";
+    let staging = "bucket-deployment-twin-staging";
+    let deployed = "bucket-deployment-twin-site";
+    let missing = "bucket-deployment-twin-gone";
+    let (router, _engine) = router_with_engine();
+    given_bucket(&router, case, staging).await;
+    given_bucket(&router, case, deployed).await;
+    given_object(
+        &router,
+        case,
+        &format!("/{staging}/{LAYER_KEY}"),
+        &archive(&[("awscli/aws", CLI_ENTRY)]),
+    )
+    .await;
+    given_object(
+        &router,
+        case,
+        &format!("/{staging}/{ASSET_KEY}"),
+        &archive(&[("index.html", b"<h1>twin</h1>")]),
+    )
+    .await;
+    let role_arn = given_execution_role(&router, case, "bucket-deployment-twin-role", staging, "*").await;
+
+    let (code, answered) = create_stack(
+        &router,
+        stack,
+        &twin_template(&role_arn, staging, deployed, missing),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: expected CreateStack to be accepted, got {code} with {answered}"
+    );
+    let described = settled_stack(case, &router, REGION, stack).await;
+    assert_eq!(
+        xml_text(&described, "StackStatus").unwrap_or_default(),
+        status::ROLLBACK_COMPLETE,
+        "case {case:?}: expected the stack to roll back on the one provider failure, got \
+         {described}"
+    );
+
+    // Exactly one of the two deployments failed, and it is the one whose destination bucket
+    // nothing created.
+    let events = crate::harness::call(
+        &router,
+        "DescribeStackEvents",
+        &[crate::harness::member("StackName", stack)],
+    )
+    .await
+    .1;
+    let failed: Vec<String> = crate::harness::xml_blocks(&events, "member")
+        .iter()
+        .filter(|event| {
+            xml_text(event, "ResourceStatus")
+                .is_some_and(|status| status.ends_with("_FAILED"))
+                && xml_text(event, "ResourceType").as_deref()
+                    == Some("Custom::CDKBucketDeployment")
+        })
+        .filter_map(|event| xml_text(event, "LogicalResourceId"))
+        .collect();
+    assert_eq!(
+        failed,
+        vec![TWIN_MISSING.to_string()],
+        "case {case:?}: expected the deployment into the missing bucket to fail once, got \
+         {events}"
+    );
+
+    // ... and the deployment into the bucket that EXISTS really carried its file before the
+    // rollback took the resource away.
+    let read = s3(&router, "GET", &format!("/{deployed}/index.html"), b"").await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: expected the deployment into the real bucket to have carried its file, \
+         got {} with {}",
+        read.status, read.body
+    );
+    let gone = s3(&router, "GET", &format!("/{missing}/index.html"), b"").await;
+    assert_eq!(
+        gone.status, 404,
+        "case {case:?}: expected nothing under the bucket nothing created, got {} with {}",
+        gone.status, gone.body
+    );
+}

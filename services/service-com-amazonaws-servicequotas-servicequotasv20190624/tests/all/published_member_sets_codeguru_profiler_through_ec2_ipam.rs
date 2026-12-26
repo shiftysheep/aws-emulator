@@ -562,9 +562,11 @@ const ROWS: &[Row] = &[
     ),
     // The second plane of the Region itself — the resource discoveries it admits, published
     // as fixed like the IPAMs it admits — and the allocation plane of ONE pool, the largest
-    // limit this catalog publishes. Neither code's own sentence is among the data available
-    // here, so each carries the wording of its class and only the fact that it publishes a
-    // sentence within the modelled bound is asserted of it.
+    // limit this catalog publishes. The Region plane's own sentence is not among the data
+    // available here, so it carries the wording of its class and only the fact that it
+    // publishes a sentence within the modelled bound is asserted of it; the pool plane's own
+    // sentence IS stated under its code, worded around the container the allocations are held
+    // IN, so it is pinned verbatim.
     catalog_worded(row(
         "ec2-ipam",
         "L-F0D8E837",
@@ -572,7 +574,8 @@ const ROWS: &[Row] = &[
         1.0,
     ))
     .fixed(),
-    catalog_worded(row("ec2-ipam", "L-BE3D23C2", "Allocations per IPAM pool", 550_000.0)),
+    row("ec2-ipam", "L-BE3D23C2", "Allocations per IPAM pool", 550_000.0)
+        .describe("The maximum number of allocations you can have in an IPAM pool."),
 ];
 
 /// The member set `row` publishes, as the wire renders it.

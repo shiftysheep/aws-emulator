@@ -157,6 +157,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides whether this caller may delete the template the request addresses
+        // BEFORE anything this account holds is read or written, against the ARN of that
+        // template and the application it is in — so a grant scoped to one saved
+        // configuration, or to one application, governs every call about it.
+        let region = crate::state::request_region(ctx);
+        if let Some(message) = crate::service::authorization::refusal_in_context(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::configuration_template_arn(
+                &region,
+                &input.application_name,
+                &input.template_name,
+            ),
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name),
+        ) {
+            return Err(DeleteConfigurationTemplateError::access_denied(message));
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteConfigurationTemplateError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",

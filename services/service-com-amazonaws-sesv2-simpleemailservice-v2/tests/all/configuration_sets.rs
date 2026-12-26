@@ -32,17 +32,20 @@ use smithy_server_runtime::MultiServiceRouter;
 /// write of it configured.
 ///
 /// Shared with the sibling suites of this test target, so every case that reads a set's
-/// delivery configuration expects it the same way. `SharedPoolDeliveryMode` documents that
-/// "if you don't specify a value, the configuration set uses the shared pool delivery mode
-/// of your account" — which is exactly what its `ACCOUNT` value names — so a read always
-/// states the mode the set is delivered under: the one a write configured, or `ACCOUNT` for
-/// a set that configured none. The members the model gives no such value for (`TlsPolicy`,
-/// `SendingPoolName`, `MaxDeliverySeconds`) are reported only where a write stated them.
+/// delivery configuration expects it the same way. EVERY set is read back with the structure:
+/// a set whose delivery nothing configured follows the account's delivery behaviour, which the
+/// read states as the shared-pool delivery mode alone. Inside the structure, that mode is
+/// always stated: `SharedPoolDeliveryMode` documents that "if you don't specify a value, the
+/// configuration set uses the shared pool delivery mode of your account" — which is exactly
+/// what its `ACCOUNT` value names — so a configuration that states no mode reads back under
+/// that value. The members the model gives no such value for (`TlsPolicy`, `SendingPoolName`,
+/// `MaxDeliverySeconds`) are reported only where a write stated them.
 pub(crate) fn reported_delivery_options(stated: Value) -> Value {
     let mut reported = stated;
-    reported
+    let members = reported
         .as_object_mut()
-        .expect("the stated delivery members are a JSON object")
+        .expect("the stated delivery members are a JSON object");
+    members
         .entry("SharedPoolDeliveryMode")
         .or_insert_with(|| json!(DEFAULTED_SHARED_POOL_DELIVERY_MODE));
     reported
@@ -354,10 +357,10 @@ struct ConfigurationSetCase {
     case: &'static str,
     name: String,
     body: Value,
-    /// `DeliveryOptions` as the read must report it: the structure is there for every
-    /// existing set, carrying the members the request configured and the mode the set is
-    /// delivered under, which a request that configured none leaves to the account
-    /// ([`reported_delivery_options`]).
+    /// `DeliveryOptions` as the read must report it: the delivery behaviour the set
+    /// overrides, carrying the members the request configured beside the mode such a set is
+    /// delivered under — and `Value::Null` for a set whose delivery the request configured
+    /// nothing for, which overrides nothing ([`reported_delivery_options`]).
     delivery_options: Value,
     /// `ReputationOptions$ReputationMetricsEnabled`.
     /// What the request configured, or the state a set nobody configured starts in,

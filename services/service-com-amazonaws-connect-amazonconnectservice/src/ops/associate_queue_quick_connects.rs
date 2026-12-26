@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateQueueQuickConnects
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateQueueQuickConnects`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateQueueQuickConnects::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associating quick connects with ONE queue: the association is the SET of quick-connect
+//! identifiers the queue record holds
+//! ([`crate::state::QueueRecord::quick_connect_ids`]), so this call stores the union of
+//! what the queue already holds and what the request names — naming one twice, or one the
+//! queue already holds, adds nothing and is no failure. Every resource the request names is
+//! resolved first: the instance, the quick connects inside it
+//! ([`crate::state::InstanceRecord::missing_quick_connect`]) and the queue the associations
+//! are written to, so a request naming anything this account does not hold writes nothing at
+//! all. What reports the result is `ListQueueQuickConnects`, which projects each stored
+//! identifier off the instance's own quick-connect records.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +174,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateQueueQuickConnects` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateQueueQuickConnectsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateQueueQuickConnects"))
+        // Both path labels are checked BEFORE any state is resolved, and so before anything
+        // is written: a label the service could never have minted names no resource that
+        // could exist, so it is a client-input fault answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold, and
+        // the refusal names which parameter was wrong.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.queue_id) {
+            return Err(invalid_parameter("QueueId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateQueueQuickConnectsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The instance is resolved on its own first, so a request naming an instance this
+        // account does not hold is refused rather than read as a queue edit. Connect states
+        // ONE not-found sentence for every resource of the queue plane
+        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
+        // refusal is the same words whichever of the three resources resolved to nothing.
+        let instance = store
+            .instances
+            .get_mut(&input.instance_id)
+            .ok_or_else(resource_not_found)?;
+        // A quick connect is the INSTANCE's resource, so every identifier the request names
+        // is resolved against the instance's own records BEFORE anything is written: a
+        // request naming one this instance does not hold associates none of them, not even
+        // the ones beside it that do resolve.
+        if instance
+            .missing_quick_connect(&input.quick_connect_ids)
+            .is_some()
+        {
+            return Err(resource_not_found());
+        }
+        let queue = instance
+            .queues
+            .get_mut(&input.queue_id)
+            .ok_or_else(resource_not_found)?;
+
+        // The association is a SET: the queue keeps the union of what it already holds and
+        // what this call names, so naming an identifier twice — or one an earlier call
+        // already associated — leaves exactly one association behind.
+        let associated = queue.with_quick_connects_associated(&input.quick_connect_ids);
+        // The store is bounded: a queue holds its associations for the life of the process,
+        // so a call that would take one past the bound is refused before it is written, in
+        // this service's one sentence for an exceeded limit, and the queue keeps the
+        // associations it already had.
+        if associated.len() > crate::state::QUICK_CONNECTS_PER_QUEUE_QUOTA {
+            return Err(AssociateQueueQuickConnectsErrorModeled::LimitExceededException(
+                crate::state::limit_exceeded(),
+            )
+            .into());
+        }
+
+        // Committing the set here is all a later read needs: `ListQueueQuickConnects`
+        // resolves each stored identifier against the instance's own quick-connect records.
+        // The queue is the resource this call changed, so the members reporting when and
+        // where "this resource" was last modified are moved with it.
+        queue.quick_connect_ids = associated;
+        queue.last_modified_time = now;
+        queue.last_modified_region = region;
+
+        Ok(AssociateQueueQuickConnectsOutput)
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot accept
+/// is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> AssociateQueueQuickConnectsError {
+    AssociateQueueQuickConnectsErrorModeled::InvalidParameterException(
+        crate::state::invalid_parameter(member),
+    )
+    .into()
+}
+
+/// This service's one not-found sentence (HTTP 404), stated for the instance, for a quick
+/// connect inside it and for the queue alike ([`crate::state::resource_not_found`]).
+fn resource_not_found() -> AssociateQueueQuickConnectsError {
+    AssociateQueueQuickConnectsErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found(),
+    )
+    .into()
 }

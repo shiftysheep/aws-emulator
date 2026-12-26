@@ -44,9 +44,24 @@ pub struct MethodRequest {
     /// its behalf, and what the stage records about it ([`trace_context`]). Decided ONCE per
     /// request, here, so an authorizer's function and the integration's belong to one trace.
     pub(super) trace: trace_context::Propagated,
+    /// The PRINCIPAL this request was authenticated as, where its method authenticated one at
+    /// all ([`execute_api_authorization::signing_caller`]) — which is the identity an
+    /// integration whose `credentials` pass the caller through makes its backend call as
+    /// ([`passed_through_caller`]).
+    ///
+    /// `None` for every request no principal was authenticated for: a method whose
+    /// `authorizationType` is not `AWS_IAM`, and an invocation a TestInvoke* operation
+    /// simulates.
+    pub(super) caller: Option<Box<execute_api_authorization::SigningCaller>>,
 }
 
 impl MethodRequest {
+    /// The principal this call speaks for, where one was authenticated; see
+    /// [`MethodRequest::caller`].
+    pub(super) fn signing_caller(&self) -> Option<&execute_api_authorization::SigningCaller> {
+        self.caller.as_deref()
+    }
+
     /// What a MAPPING TEMPLATE of this call is rendered against, and what a gateway response
     /// this call is refused through is rendered against too ([`refusal_rendering`]): one
     /// reading of the call, so a template and a refusal name it the same way.
@@ -76,7 +91,21 @@ impl MethodRequest {
             inputs,
             trace,
             proxy,
+            caller: None,
         }
+    }
+
+    /// This call AS the principal its method authenticated, which is what an integration
+    /// passing the caller's identity through makes its backend call as.
+    ///
+    /// Set by the data plane once it has resolved who the request speaks for; a call no
+    /// principal was authenticated for keeps none ([`MethodRequest::caller`]).
+    pub(super) fn signed_by(
+        mut self,
+        caller: Option<execute_api_authorization::SigningCaller>,
+    ) -> Self {
+        self.caller = caller.map(Box::new);
+        self
     }
 
     /// What a request ASSEMBLED FROM MEMBERS declares and accepts, from the two header values
@@ -98,6 +127,7 @@ impl MethodRequest {
             inputs,
             trace: trace_context::propagated(&proxy, SystemTime::now()),
             proxy,
+            caller: None,
         }
     }
 

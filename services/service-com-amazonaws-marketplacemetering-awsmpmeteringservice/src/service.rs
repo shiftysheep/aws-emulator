@@ -72,11 +72,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated_clauses: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         let mut stated_clauses = StatedClauseTable::new(submitted_collections::stated_clause());
         stated_clauses
             .quoting(crate::ops::batch_meter_usage::BatchMeterUsage::new(

@@ -166,9 +166,9 @@ fn refused(
 ) -> UpdateCredentialProviderPoolError {
     match refusal {
         crate::state::UpdateRefusal::Missing => not_found(identifier),
-        crate::state::UpdateRefusal::NameTaken { name, resource_id } => {
+        crate::state::UpdateRefusal::NameTaken { name } => {
             UpdateCredentialProviderPoolErrorModeled::ConflictException(
-                crate::state::pool_name_taken(&name, &resource_id),
+                crate::state::pool_name_taken(&name),
             )
             .into()
         }

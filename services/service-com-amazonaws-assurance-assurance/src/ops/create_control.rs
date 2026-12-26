@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateControl
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateControl`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateControl::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: holds a LEAF control inside the control group the request names, under the
+//! custom framework VERSION that holds the group, so `GetControl` reports the very record this
+//! create wrote and the group is no longer empty. An environment, a framework version or a
+//! parent control group no create minted is the modelled `ResourceNotFoundException`, an
+//! identifier the framework version already holds is the modelled `ConflictException`, and a
+//! framework version already holding as many controls as it may is refused. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,20 +164,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateControl` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateControlErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateControl"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateControlErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The instant this create stored the control, read before the store is locked so the
+        // lock is held for no longer than the write needs.
+        let created = crate::state::now();
+        let mut store = state.lock();
+
+        // A leaf control exists inside a control group, which exists within a framework
+        // version, which exists under an environment — so every owner is resolved before
+        // anything is stored: there is nothing to put the control into otherwise.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                CreateControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+        let framework = environment
+            .framework_mut(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                CreateControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
+                })
+            })?;
+        // "The identifier of the parent control group": a control is created INSIDE a group, so
+        // a `parentControlId` the framework version holds no group under is that group's
+        // not-found rather than a control hanging off nothing.
+        if !framework
+            .control_groups
+            .contains_key(&input.parent_control_id)
+        {
+            return Err(CreateControlErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::control_group_not_found_message(
+                        &input.framework,
+                        &input.parent_control_id,
+                    ),
+                },
+            )
+            .into());
+        }
+        // Read before the map is borrowed for the insert below: whether this framework version
+        // may hold another control at all.
+        let full = framework.controls_are_full();
+
+        // One lookup decides both questions. The `controlId` is a control's identity within its
+        // framework version, so a second create of the same identifier is a conflict rather
+        // than a silent overwrite of what the first one stored.
+        match framework.controls.entry(input.control_id.clone()) {
+            ::std::collections::btree_map::Entry::Occupied(taken) => {
+                return Err(CreateControlErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::control_conflict_message(taken.key()),
+                })
+                .into());
+            }
+            ::std::collections::btree_map::Entry::Vacant(free) => {
+                // The framework version's control list is bounded, so a caller looping on
+                // create meets a refusal rather than this process's memory limit. Only a create
+                // that would GROW it is held to the bound, and it is judged before the insert,
+                // so a refused create stores nothing.
+                if full {
+                    return Err(CreateControlErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::control_quota_message(
+                                &input.framework,
+                                &input.framework_version,
+                            ),
+                        },
+                    )
+                    .into());
+                }
+                free.insert(crate::state::ControlRecord {
+                    group_id: input.parent_control_id,
+                    title: input.title,
+                    description: input.description,
+                    requirements: input.requirements,
+                    workflow_type: crate::state::workflow_type_of(
+                        input.workflow_type,
+                        input.control_intents.as_ref(),
+                    ),
+                    control_intents: input.control_intents,
+                    display_order: input.display_order,
+                    created_at: created,
+                    // A control nobody has updated was last changed when it was created, so
+                    // both timestamps are that one instant.
+                    updated_at: created,
+                });
+            }
+        }
+
+        // `CreateControlOutput` models no members
+        // (`smithy_query(query="operation",operation="CreateControl")`), so what the create
+        // achieved is read back through `GetControl`.
+        Ok(CreateControlOutput {})
     }
 }

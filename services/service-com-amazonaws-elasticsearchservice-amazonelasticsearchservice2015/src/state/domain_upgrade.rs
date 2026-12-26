@@ -82,6 +82,20 @@ pub const TRAFFIC_SPLIT_AND_CUTOVER_TOGETHER: &str =
 pub const ONE_CLONE_SETTING_ONLY: &str =
     "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions";
 
+/// What the service says of a request that asks for a cutover and carries the retention
+/// ACTION in the same call.
+///
+/// The action "Ends the retention period now. Valid only after cutover completes."
+/// (`RetentionOptions$RetentionAction`), and the period it would end does not begin until
+/// the cutover this very request is asking for has completed — so the action belongs to a
+/// LATER call, and what the service reports is the union member that is premature, not the
+/// shape of the request. The sentence is fixed text for this error class; its one variable
+/// part is `member`, the name of the union member the request carried.
+#[must_use]
+pub fn retention_action_with_cutover(member: &str) -> String {
+    format!("{member} is only valid post-cutover; it cannot be provided with a cutover.")
+}
+
 /// What the service says of a request that carries `RetentionInHours` without cutting
 /// the domain over to the cloned cluster.
 ///

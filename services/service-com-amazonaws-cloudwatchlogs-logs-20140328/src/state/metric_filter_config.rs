@@ -218,6 +218,84 @@ pub fn pattern_supports_dimensions(pattern: &str) -> bool {
         .is_ok_and(|parsed| parsed.names_event_fields())
 }
 
+/// The namespace prefix AWS keeps for the metrics its own services publish. Source:
+/// `MetricTransformation$metricNamespace` — "A custom namespace to contain your metric in
+/// CloudWatch. Use namespaces to group together metrics that are similar" — together with the
+/// reserved-namespace rule CloudWatch states for one: a namespace beginning `AWS/` names an AWS
+/// service's own metrics, so no custom metric may be published into one.
+pub const RESERVED_METRIC_NAMESPACE_PREFIX: &str = "AWS/";
+
+/// How CloudWatch Logs refuses a transformation publishing into such a namespace.
+///
+/// This is the whole message the service answers for the error class: fixed text that
+/// interpolates nothing from the request — not the namespace, not the metric and not the filter
+/// — so every put into a reserved namespace is refused with exactly this sentence.
+pub const RESERVED_METRIC_NAMESPACE_MESSAGE: &str =
+    "Metric namespaces starting with AWS/ are reserved for AWS.";
+
+/// The refusal for a `metricValue` that is no static number where the filter pattern the
+/// transformation is put with NAMES NO FIELD of the log event.
+///
+/// A metric value either states the number to publish or SELECTS where in the event the number
+/// is ([`is_log_event_field_reference`]) — "if you're counting the occurrences of a particular
+/// term like Error, the value is 1 for each occurrence; if you're counting the bytes
+/// transferred, the value is the value in the log event". An unstructured pattern only states
+/// terms a message carries, and the empty pattern matches everything and reads nothing out of
+/// it, so neither gives a selector anything to select: such a filter can only publish a static
+/// number, and a put stating anything else is refused rather than stored as a filter that could
+/// never publish a datapoint.
+///
+/// Fixed text for the error class: it names neither the pattern nor the value the request
+/// stated.
+pub const METRIC_VALUE_MUST_BE_STATIC: &str =
+    "The specified filter pattern requires metric values to be static numbers";
+
+/// How CloudWatch Logs refuses a `metricValue` that is neither a static number nor a selector
+/// the filter pattern it is put with resolves ([`filter_pattern::FilterPattern::selects_field`]).
+///
+/// The one variable part is the `metricValue` the request stated, copied into the sentence so a
+/// caller reads which value the service could not read as a number.
+pub fn invalid_metric_value_message(metric_value: &str) -> String {
+    format!("Invalid metric transformation: metric value {metric_value} must be a valid number")
+}
+
+/// Hold one transformation's `metricValue` to the `filterPattern` the same put names, answering
+/// the message to refuse the put with.
+///
+/// The rule the two members share: a metric value is "the value to publish to the CloudWatch
+/// metric when a filter pattern matches a log event", so it either STATES that number or
+/// SELECTS the field of the event carrying it — and a selector is read in the syntax of the
+/// pattern it is put with, which is the only reading that resolves it
+/// ([`filter_pattern::FilterPattern::selects_field`]). A pattern that names no field of the
+/// event supports no selector at all ([`METRIC_VALUE_MUST_BE_STATIC`]), and a selector that
+/// pattern does not resolve selects nothing to publish
+/// ([`invalid_metric_value_message`]).
+///
+/// A pattern the service cannot READ is refused by the pattern's own configuration check before
+/// this is reached ([`filter_pattern::validate_configured_pattern`]), so an unreadable pattern
+/// is not judged here a second time.
+pub fn check_metric_value(pattern: &str, metric_value: &str) -> Result<(), String> {
+    let stated = metric_value.trim();
+    // A number written out is the value the filter publishes per matching event, whatever the
+    // pattern: there is nothing to resolve against the event.
+    if stated
+        .parse::<f64>()
+        .is_ok_and(|number: f64| number.is_finite())
+    {
+        return Ok(());
+    }
+    let Ok(parsed) = filter_pattern::FilterPattern::parse(pattern) else {
+        return Ok(());
+    };
+    if !parsed.names_event_fields() {
+        return Err(METRIC_VALUE_MUST_BE_STATIC.to_string());
+    }
+    if !parsed.selects_field(stated) {
+        return Err(invalid_metric_value_message(metric_value));
+    }
+    Ok(())
+}
+
 /// Hold one `metricTransformations` entry to the rules `PutMetricFilter` documents for it,
 /// answering the transformation to store. The `Err` carries the message to refuse with, as
 /// the service states the rule.
@@ -244,6 +322,16 @@ pub fn check_metric_transformation(
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
 
+    // "A custom namespace to contain your metric in CloudWatch": the namespaces beginning with
+    // the prefix AWS keeps for its own services' metrics are no custom namespace, so a
+    // transformation publishing into one is refused before the put stores anything
+    // ([`RESERVED_METRIC_NAMESPACE_PREFIX`]).
+    if transformation
+        .metric_namespace
+        .starts_with(RESERVED_METRIC_NAMESPACE_PREFIX)
+    {
+        return Err(RESERVED_METRIC_NAMESPACE_MESSAGE.to_string());
+    }
     if dimensions.len().saturating_add(emitted_system_fields) > MAX_METRIC_FILTER_DIMENSIONS {
         return Err(METRIC_FILTER_TOO_MANY_DIMENSIONS.to_string());
     }

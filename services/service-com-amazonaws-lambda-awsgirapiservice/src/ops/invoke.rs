@@ -694,9 +694,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // text for this error class, carried by the modelled 400 AWS answers it with (see
         // [`crate::state::tenancy_invocation_refusal`]). The DRY RUN enters NO execution
         // environment — it "validate[s] parameter values and verif[ies] that the user or role
-        // has permission to invoke the function" and runs nothing — so no tenant has to be
-        // named for one; it is still held to the surplus-tenant half, which is a statement
-        // about the value the request carried, and the dry run validates exactly those.
+        // has permission to invoke the function" and runs nothing — so neither half of the
+        // requirement is asked of it: which environment would have served the invocation is
+        // what both halves are about, and no environment is chosen for a call that runs
+        // nothing.
         if let Some(message) = crate::state::tenancy_invocation_refusal(
             resolved_config.tenancy_config.as_ref(),
             input.tenant_id.as_deref(),
@@ -704,7 +705,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(InvokeErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
-                    r#type: None,
+                    // WHICH of the two legs of this invocation names the CLASS of its fault is
+                    // recorded per leg: the asynchronous one, whose request is taken by the
+                    // queueing front door, carries the class, and the synchronous one carries
+                    // its message alone. So this is one of the two refusals of this service
+                    // that state the member themselves rather than having it named on the
+                    // rendered body (`crate::service::fault_class`, whose own table holds the
+                    // sentence back from that naming).
+                    r#type: (invocation_type == INVOCATION_TYPE_EVENT)
+                        .then(|| crate::service::fault_class::USER_FAULT.to_string()),
                     message: Some(message),
                 },
             )

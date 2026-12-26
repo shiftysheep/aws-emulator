@@ -288,6 +288,12 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # uploads one — `FunctionCode$ZipFile` carries an archive, so the suite builds a real one with
 # the same maintained writer the tree's other suites use rather than by hand.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The store a tracing API's own segments land in: an API created with `xrayEnabled` records the
+# requests its GraphQL endpoint served at AWS X-Ray through the tree's one in-process X-Ray
+# client (`src/service/graphql_api/xray_tracing.rs`), so the tracing suite mounts that service
+# beside this one and reads each segment back through its own reader (`BatchGetTraces`) — a
+# segment that did not reach it cannot pass.
+service-com-amazonaws-xray-awsxray = { workspace = true }
 # The service that OWNS the model an `AMAZON_BEDROCK_RUNTIME` data source runs its inference
 # on, mounted beside this one in the Bedrock Runtime data-source suite: the model inventory,
 # each family's own request and response envelope and the guardrail this account enforces are

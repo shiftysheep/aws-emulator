@@ -17,9 +17,10 @@
 //! ([`crate::state::AbsentResource`]), since the recorded refusals differ by kind
 //! rather than by request: the terminal "WAF couldn't perform the operation because
 //! your resource doesn't exist" (`WAFNonexistentItemException`) for a load balancer
-//! ARN that names no load balancer, and the propagation-aware "WAF couldn't retrieve
-//! a resource that you specified for this operation"
-//! (`WAFUnavailableEntityException`) for the other kinds. The reads of a BINDING this
+//! ARN that names no load balancer and for an API Gateway stage ARN that names no
+//! stage, and the propagation-aware "WAF couldn't retrieve a resource that you
+//! specified for this operation" (`WAFUnavailableEntityException`) for the other
+//! kinds. The reads of a BINDING this
 //! service holds (`GetWebACLForResource`, `DisassociateWebACL`) report the binding's
 //! own absence as `WAFNonexistentItemException`, whatever the kind. Either way the
 //! resource's existence is the OWNING service's answer and nothing else: a binding

@@ -33,8 +33,10 @@ use serde_json::{json, Map, Value};
 use crate::identity_pool_flow::{error_code, Emulator};
 
 /// The length this endpoint enforces on a login provider NAME, as `(min, max)` — wider than
-/// the `length 1..128` `IdentityProviderName` declares.
-const ENFORCED_NAME_LENGTH: (usize, usize) = (1, 2048);
+/// the `length 1..128` `IdentityProviderName` declares, and the one figure every member a
+/// provider name reaches is held to (`provider_name_key_length`, which states it).
+const ENFORCED_NAME_LENGTH: (usize, usize) =
+    crate::provider_name_key_length::ENFORCED_PROVIDER_NAME_LENGTH;
 
 /// The maximum the element SHAPE of the provider-name list declares, which this endpoint
 /// admits names past.
@@ -62,14 +64,9 @@ fn message(case: &str, body: &Value) -> String {
 }
 
 /// A provider-shaped name of exactly `length` characters that names no provider of any pool: a
-/// host, padded in its path segment.
+/// host, padded in its path segment, through the one helper every suite spells one with.
 fn unfederated_name(length: usize) -> String {
-    let prefix = "login.example.com/";
-    assert!(
-        length >= prefix.len(),
-        "case \"a name of {length} characters\": this helper spells a name as a host with a path"
-    );
-    format!("{prefix}{}", "w".repeat(length - prefix.len()))
+    crate::provider_name_key_length::padded_provider_name("login.example.com/", length)
 }
 
 /// The clause a refusal states at the provider-name list for `rendered`, the list the request

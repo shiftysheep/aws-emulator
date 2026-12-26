@@ -28,13 +28,12 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     admin_user_pair_message, check_backup_retention_period, check_db_cluster_group_engine,
-    db_cluster_group_already_exists_message, db_cluster_group_not_found_message,
     routing_requires_message, too_few_routing_subnets_message,
-    DB_CLUSTER_GROUP_BACKUP_RETENTION_RANGE, DB_CLUSTER_GROUP_RESOURCE_ID_TOKEN_LEN,
+    DB_CLUSTER_GROUP_ALREADY_EXISTS_MESSAGE, DB_CLUSTER_GROUP_BACKUP_RETENTION_RANGE,
+    DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE, DB_CLUSTER_GROUP_RESOURCE_ID_TOKEN_LEN,
     DEFAULT_DB_CLUSTER_GROUP_BACKUP_RETENTION_PERIOD, DEFAULT_PREFERRED_BACKUP_WINDOW,
-    DEFAULT_PREFERRED_MAINTENANCE_WINDOW, MIN_ROUTING_ENDPOINT_SUBNETS, NETWORK_TYPE_IPV4,
-};
-use smithy_server_runtime::MultiServiceRouter;
+    MIN_ROUTING_ENDPOINT_SUBNETS, NETWORK_TYPE_IPV4,
+};use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{
     call, call_in, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts, REGION,
@@ -55,6 +54,12 @@ const CREATING: &str = "creating";
 /// The status it reports once that transition has settled: "`available` - The DB cluster
 /// group is ready to use".
 const AVAILABLE: &str = "available";
+
+/// What a group created without a `PreferredMaintenanceWindow` reports: the window this service
+/// picks for every resource of this front door, in the `Ddd` form the member publishes its valid
+/// days in — which is how a DB cluster group reports every window it carries
+/// (`published_maintenance_window`).
+const DEFAULTED_MAINTENANCE_WINDOW: &str = "Mon:08:00-Mon:08:30";
 
 /// The longest `DBClusterGroupIdentifier` the model admits: `@length(min: 1, max: 63)`.
 const LONGEST_IDENTIFIER: &str = "emu-cluster-group-identifier-of-the-longest-length-admitted-abc";
@@ -91,8 +96,7 @@ struct GroupCase {
     reported_backup_retention_period: i32,
     /// The `PreferredBackupWindow` the create names, if any.
     preferred_backup_window: Option<&'static str>,
-    /// The `PreferredMaintenanceWindow` the create names, if any — reported with its day
-    /// names folded.
+    /// The `PreferredMaintenanceWindow` the create names, if any — reported as it was supplied.
     preferred_maintenance_window: Option<&'static str>,
     /// What the group reports for the maintenance window.
     reported_maintenance_window: &'static str,
@@ -122,7 +126,7 @@ const GROUP_CASES: &[GroupCase] = &[
         reported_backup_retention_period: DEFAULT_DB_CLUSTER_GROUP_BACKUP_RETENTION_PERIOD,
         preferred_backup_window: None,
         preferred_maintenance_window: None,
-        reported_maintenance_window: DEFAULT_PREFERRED_MAINTENANCE_WINDOW,
+        reported_maintenance_window: DEFAULTED_MAINTENANCE_WINDOW,
         copy_tags_to_snapshot: None,
         reported_copy_tags_to_snapshot: false,
         deletion_protection: None,
@@ -137,7 +141,7 @@ const GROUP_CASES: &[GroupCase] = &[
         reported_backup_retention_period: 1,
         preferred_backup_window: Some("03:00-03:30"),
         preferred_maintenance_window: Some("Sun:04:00-Sun:04:30"),
-        reported_maintenance_window: "sun:04:00-sun:04:30",
+        reported_maintenance_window: "Sun:04:00-Sun:04:30",
         copy_tags_to_snapshot: Some(true),
         reported_copy_tags_to_snapshot: true,
         deletion_protection: Some(true),
@@ -152,7 +156,7 @@ const GROUP_CASES: &[GroupCase] = &[
         reported_backup_retention_period: 35,
         preferred_backup_window: Some("23:30-00:00"),
         preferred_maintenance_window: Some("wed:01:00-wed:01:30"),
-        reported_maintenance_window: "wed:01:00-wed:01:30",
+        reported_maintenance_window: "Wed:01:00-Wed:01:30",
         copy_tags_to_snapshot: Some(false),
         reported_copy_tags_to_snapshot: false,
         deletion_protection: Some(false),
@@ -167,7 +171,7 @@ const GROUP_CASES: &[GroupCase] = &[
         reported_backup_retention_period: 7,
         preferred_backup_window: None,
         preferred_maintenance_window: None,
-        reported_maintenance_window: DEFAULT_PREFERRED_MAINTENANCE_WINDOW,
+        reported_maintenance_window: DEFAULTED_MAINTENANCE_WINDOW,
         copy_tags_to_snapshot: None,
         reported_copy_tags_to_snapshot: false,
         deletion_protection: None,
@@ -182,7 +186,7 @@ const GROUP_CASES: &[GroupCase] = &[
         reported_backup_retention_period: 14,
         preferred_backup_window: None,
         preferred_maintenance_window: None,
-        reported_maintenance_window: DEFAULT_PREFERRED_MAINTENANCE_WINDOW,
+        reported_maintenance_window: DEFAULTED_MAINTENANCE_WINDOW,
         copy_tags_to_snapshot: None,
         reported_copy_tags_to_snapshot: false,
         deletion_protection: None,
@@ -197,7 +201,7 @@ const GROUP_CASES: &[GroupCase] = &[
         reported_backup_retention_period: DEFAULT_DB_CLUSTER_GROUP_BACKUP_RETENTION_PERIOD,
         preferred_backup_window: None,
         preferred_maintenance_window: None,
-        reported_maintenance_window: DEFAULT_PREFERRED_MAINTENANCE_WINDOW,
+        reported_maintenance_window: DEFAULTED_MAINTENANCE_WINDOW,
         copy_tags_to_snapshot: None,
         reported_copy_tags_to_snapshot: false,
         deletion_protection: None,
@@ -318,7 +322,7 @@ fn assert_group_members(case: &str, body: &str, row: &GroupCase, status: &str) {
     );
     // "After you create a DB cluster group, use AddDBClusterToDBClusterGroup to add DB
     // clusters to it": a group this create has just made holds no member, and reports no
-    // engine-version span and no restorable window of members it does not have.
+    // engine-version span of members it does not have.
     let members = texts(body, "DBClusterArn");
     assert!(
         members.is_empty(),
@@ -327,8 +331,6 @@ fn assert_group_members(case: &str, body: &str, row: &GroupCase, status: &str) {
     for absent in [
         "MinEngineVersion",
         "MaxEngineVersion",
-        "EarliestRestorableTime",
-        "LatestRestorableTime",
         "RoutingEndpointConfigurationInfo",
         "AdminUsername",
     ] {
@@ -337,6 +339,25 @@ fn assert_group_members(case: &str, body: &str, row: &GroupCase, status: &str) {
             "case {case:?}: expected no {absent}, got {:?}",
             optional_text(body, absent)
         );
+    }
+    // "The earliest/latest time to which the DB cluster group can be restored with
+    // point-in-time restore": a group that is still being created has no backup to restore
+    // from yet, and one that is ready to use reports the window its automated backups cover.
+    for member in ["EarliestRestorableTime", "LatestRestorableTime"] {
+        let reported = optional_text(body, member);
+        match status == CREATING {
+            true => assert!(
+                reported.is_none(),
+                "case {case:?}: a group being created has nothing to restore to, got \
+                 {reported:?}"
+            ),
+            false => assert!(
+                reported
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with("20") && value.ends_with('Z')),
+                "case {case:?}: expected a UTC {member}, got {reported:?} in {body}"
+            ),
+        }
     }
     // The tags the create assigned, read back as a set of `<Key>`/`<Value>` pairs.
     let keys = texts(body, "Key");
@@ -443,7 +464,7 @@ async fn one_identifier_names_one_group_in_one_region() {
             400,
             ALREADY_EXISTS,
         );
-        let expected = db_cluster_group_already_exists_message(&folded);
+        let expected = DB_CLUSTER_GROUP_ALREADY_EXISTS_MESSAGE;
         let message = text(&body, "Message");
         assert_eq!(
             message, expected,
@@ -473,7 +494,7 @@ async fn one_identifier_names_one_group_in_one_region() {
         404,
         NOT_FOUND,
     );
-    let expected = db_cluster_group_not_found_message(&folded);
+    let expected = DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE;
     let message = text(&elsewhere, "Message");
     assert_eq!(
         message, expected,

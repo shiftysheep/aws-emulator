@@ -14,16 +14,17 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the adverse-event, AI-component, compliance-driven, comprehensive-logging,
-//! continuous-risk-management, forensic-readiness and holistic-coverage requirements
-//! below), and where the corpus quotes only part of a statement, that part is written
-//! verbatim in place (the incident-response communication requirement opens on its recorded
-//! words). The statements the corpus has not quoted are
+//! continuous-risk-management, forensic-readiness, holistic-coverage and
+//! incident-response-communication requirements below — the last of which the corpus now
+//! quotes through to its close). The statements the corpus has not quoted are
 //! written in this pack's published voice — a workload-design statement opening "Workloads
 //! should be designed to ...", "Workloads that ... should ...", "Workload architectures
 //! should ..." or "A workload's ... is expected to ...", the enumerated specifics it
-//! includes, and a closing clause stating what the
-//! design should ensure — because that is the form every quoted statement of this pack is
-//! published in. The `domain`, `evaluation` and `remediation` beside each statement are
+//! includes, and the closing sentences stating why the requirement matters and what failing
+//! to meet it leads to — because that is the form every quoted statement of this pack is
+//! published in: a statement of this pack closes on its rationale and its consequence, not
+//! on a clause restating what the design should ensure.
+//! The `domain`, `evaluation` and `remediation` beside each statement are
 //! written to the structure of the framework function the requirement belongs to, not
 //! recorded. A later recording of the exact wording replaces what is here rather than being
 //! judged equal to it.
@@ -227,10 +228,12 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       customers, regulators, partners, and supply chain contacts), \
                       defining notification timelines and escalation paths, and \
                       establishing approved channels and messaging templates for both \
-                      incident response and recovery updates. The design should ensure \
-                      that the information each of those recipients is owed can be \
-                      produced from the workload while the response and the recovery are \
-                      still in progress.",
+                      incident response and recovery updates. Timely, accurate \
+                      communication during and after an incident is critical to meeting \
+                      legal breach-notification obligations, enabling coordinated \
+                      response, and preserving stakeholder trust. Failure to plan \
+                      communication pathways in advance can result in delayed \
+                      notifications, regulatory penalties, and reputational harm.",
         domain: "Recover",
         evaluation: "Check that the internal and external stakeholders the workload \
                      notifies are identified in advance, that notification timelines, \
@@ -250,10 +253,17 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed so that access is granted at the \
                       minimum scope each task requires and duties whose combination would \
                       let a single identity act unchecked are separated. This includes \
-                      enumerating the roles that reach the workload, the permissions each \
-                      holds, and the pairs of duties kept apart. The design should ensure \
-                      that a grant is reviewed and withdrawn once the task no longer needs \
-                      it.",
+                      enumerating the human, service, and automation roles that reach the \
+                      workload, the permissions each holds, the privileged actions that \
+                      require a second identity to authorize or review them, and the \
+                      process by which a grant is requested, approved, reviewed, and \
+                      withdrawn once the task no longer needs it. Least privilege and \
+                      separation of duties together limit how far a compromised credential \
+                      or a mistaken action can reach, and they are what makes privileged \
+                      activity attributable to an individual. Granting broad standing \
+                      access, or allowing one identity to both make and approve a change, \
+                      leaves the workload exposed to insider misuse and to a single \
+                      credential compromise escalating into full control.",
         domain: "Protect",
         evaluation: "Check that each role's permissions match the task it performs, that \
                      conflicting duties are held by different identities, and that grants \
@@ -269,9 +279,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       they run on are configured from a managed baseline and kept inside \
                       their supported lifecycle. This includes stating where the baseline \
                       comes from, how drift from it is detected and corrected, and how \
-                      versions approaching end of support are identified ahead of time. \
-                      The design should ensure that an update is tested and rolled out \
-                      without leaving a component unpatched.",
+                      versions approaching end of support are identified ahead of time, \
+                      together with the process that tests an update and rolls it out \
+                      without leaving a component unpatched. Platforms and software held \
+                      inside a managed lifecycle keep the workload on versions whose \
+                      defects are still being fixed and whose configuration is known and \
+                      reproducible. Running past end of support, or letting configuration \
+                      drift away from the baseline, leaves the workload carrying \
+                      vulnerabilities nobody will patch and controls nobody can account \
+                      for.",
         domain: "Protect",
         evaluation: "Check that components are deployed from a managed baseline, that \
                      drift and end-of-support versions are detected, and that updates \
@@ -287,8 +303,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       cybersecurity risk in coordination rather than in separate \
                       programs. This includes identifying the personal data handled and \
                       the purposes it is processed for, and naming the controls that serve \
-                      both the security and the privacy obligation. The design should \
-                      ensure that a decision taken for one is assessed against the other.",
+                      both the security and the privacy obligation, so that a decision \
+                      taken for one is assessed against the other. Privacy risk and \
+                      cybersecurity risk overlap without coinciding: a control that \
+                      protects data can itself create privacy exposure, and data \
+                      minimization can remove the telemetry a detection depends on. \
+                      Managing the two in separate programs produces controls that satisfy \
+                      one obligation while breaching the other, and exposure neither \
+                      program is accountable for.",
         domain: "Govern",
         evaluation: "Check that the personal data handled and its purposes are recorded, \
                      and that security decisions affecting it are assessed for their \
@@ -302,9 +324,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "risk-informed-security-control-selection-and-prioritization",
         description: "Workloads should be designed so that the controls they implement are \
                       selected and sequenced from assessed risk rather than applied \
-                      uniformly. This includes linking each control to the risk it reduces \
-                      and justifying the controls left out. The design should ensure that \
-                      the risk that remains is accepted by an accountable owner.",
+                      uniformly. This includes linking each control to the risk it reduces, \
+                      justifying the controls left out, and recording the residual risk an \
+                      accountable owner has accepted. Selecting controls from assessed \
+                      risk concentrates effort where the workload's exposure actually is, \
+                      and makes the cost of each control answerable to the risk it \
+                      removes. Applying a uniform control set instead spends the available \
+                      effort on low-risk components while leaving the highest-risk ones \
+                      under-protected, and leaves the risk that remains in place with \
+                      nobody accountable for having accepted it.",
         domain: "Govern",
         evaluation: "Check that each implemented control names the risk it reduces, that \
                      omissions are justified, and that residual risk carries a recorded \
@@ -320,9 +348,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       integrated into every phase of the software development lifecycle \
                       rather than appended to a release. This includes showing where \
                       threat modeling, secure coding standards, peer review, dependency \
-                      analysis, and security testing occur. The design should ensure that \
-                      a change cannot reach production without the activities its risk \
-                      level requires.",
+                      analysis, and security testing occur, and how a change is prevented \
+                      from reaching production without the activities its risk level \
+                      requires. Security activities carried out inside the lifecycle catch \
+                      defects while they are still cheap to correct, and keep the evidence \
+                      of what was checked attached to the change that shipped. Appending a \
+                      security review to the end of a release leaves defects to be found \
+                      in production, where remediation competes with availability and the \
+                      exposure has already occurred.",
         domain: "Protect",
         evaluation: "Check that threat modelling, review, dependency analysis and security \
                      testing are placed in the lifecycle and that a release is blocked \
@@ -337,9 +370,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed so that their controls map to the \
                       recognized cybersecurity framework or frameworks the organization \
                       has adopted, so that coverage and gaps can be stated in a common \
-                      language. This includes recording the mapping and keeping it current \
-                      as controls change. The design should ensure that every framework \
-                      outcome no implemented control satisfies is identified.",
+                      language. This includes recording the mapping, keeping it current \
+                      as controls change, and identifying every framework outcome no \
+                      implemented control satisfies. A current mapping lets coverage and \
+                      gaps be stated in the language assessors, customers, and partners \
+                      already use, and lets one piece of evidence answer several \
+                      obligations at once. Without it each assessment re-derives the same \
+                      mapping by hand, gaps surface only when an assessor finds them, and \
+                      the workload cannot say which outcomes it does not yet meet.",
         domain: "Govern",
         evaluation: "Check that a current mapping from implemented controls to framework \
                      outcomes exists and that unsatisfied outcomes are listed.",
@@ -352,11 +390,16 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "security-design-consistency-and-repeatable-pattern-application",
         description: "Workloads should be designed to apply security through consistent, \
                       repeatable patterns rather than per-component decisions. This \
-                      includes identifying the approved patterns the workload builds on \
-                      and showing that components with the same security requirement use \
-                      the same pattern. The design should ensure that every deviation is \
-                      justified, so that a reviewer can tell an exception from an \
-                      oversight.",
+                      includes identifying the approved patterns the workload builds on, \
+                      showing that components with the same security requirement use the \
+                      same pattern, and justifying every deviation so that a reviewer can \
+                      tell an exception from an oversight. Repeatable patterns make a \
+                      workload's security properties predictable: a reviewer who has \
+                      assessed a pattern once can rely on it everywhere it is applied, and \
+                      a correction to the pattern reaches every component built on it. \
+                      Per-component decisions produce inconsistent protection, multiply \
+                      the surface a review has to cover, and let a weaker variant pass \
+                      unnoticed beside a stronger one.",
         domain: "Protect",
         evaluation: "Check that components with the same security requirement use the same \
                      approved pattern and that each deviation carries a recorded \
@@ -370,10 +413,16 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "sensitive-data-inventory-classification-and-flow-documentation",
         description: "Workloads should be designed to know what sensitive data they hold, \
                       how that data is classified, and where it flows. This includes \
-                      inventorying each store and interface that handles sensitive data \
-                      and recording the classification applied to it. The design should \
-                      ensure that the flows between components and to third parties are \
-                      documented together with the controls each flow relies on.",
+                      inventorying each store and interface that handles sensitive data, \
+                      recording the classification applied to it, and documenting the \
+                      flows between components and to third parties together with the \
+                      controls each flow relies on. A workload can protect only the data \
+                      it knows it holds: the inventory and the classification are what \
+                      decide which encryption, access, retention, and monitoring controls \
+                      apply, and the flow record is what shows where those controls have \
+                      to sit. Undocumented stores and flows are the ones that go \
+                      unencrypted and unmonitored, and the ones a workload cannot account \
+                      for when an incident requires it to say what data was exposed.",
         domain: "Identify",
         evaluation: "Check that every store and interface handling sensitive data is \
                      inventoried with its classification and that each flow is documented \
@@ -389,8 +438,13 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       before it is trusted and its provenance remains known after \
                       deployment. This includes stating how components are obtained, how \
                       their integrity and origin are verified, and how an inventory of \
-                      what is deployed is maintained. The design should ensure that a \
-                      compromised or withdrawn component is identified and replaced.",
+                      what is deployed is maintained so that a compromised or withdrawn \
+                      component can be located and replaced. Verifying a component before \
+                      it is trusted, and retaining its provenance afterwards, is what \
+                      keeps an upstream compromise from being deployed with the workload's \
+                      own authority. Without acquisition verification and a deployed \
+                      inventory, a tampered or abandoned dependency enters the workload \
+                      unnoticed and cannot be found again when an advisory names it.",
         domain: "Identify",
         evaluation: "Check that acquired components are integrity- and \
                      provenance-verified before use, that a deployed inventory is \
@@ -407,9 +461,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       are triaged, escalated, and recovered through a defined process \
                       rather than ad hoc. This includes defining the severity levels, the \
                       evidence collected at triage, the escalation path and timing for \
-                      each severity, and the handover from containment to recovery. The \
-                      design should ensure that the response to an incident does not \
-                      depend on who answers it.",
+                      each severity, and the handover from containment to recovery, so \
+                      that the response to an incident does not depend on who answers it. \
+                      A defined triage and escalation process keeps the first hour of an \
+                      incident from being spent deciding who should act, and makes the \
+                      severity assigned to one incident comparable with another. \
+                      Responding ad hoc produces inconsistent severity judgments, \
+                      escalations that arrive too late to limit the impact, and recovery \
+                      begun before containment is complete.",
         domain: "Respond",
         evaluation: "Check that severity levels, triage evidence, escalation paths and the \
                      containment-to-recovery handover are defined and exercised.",
@@ -424,9 +483,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       after an incident follows a structured, verified sequence. This \
                       includes stating the order in which services are restored, the \
                       checks that confirm a restored component is free of the original \
-                      cause, and the validation that proves data integrity. The design \
-                      should ensure that the criteria for declaring operations normal \
-                      again are defined in advance.",
+                      cause, the validation that proves data integrity, and the criteria \
+                      for declaring operations normal again, defined in advance. A \
+                      verified restoration sequence is what keeps recovery from \
+                      reinstating the condition that caused the incident, and what lets \
+                      the organization state when the incident is over. Returning services \
+                      to production without those checks risks restoring compromised \
+                      components or corrupted data, and a second outage from the same \
+                      cause.",
         domain: "Recover",
         evaluation: "Check that the restoration order, the checks for the original cause, \
                      the data integrity validation and the return-to-normal criteria are \
@@ -443,8 +507,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       assess those parties for cybersecurity risk and govern them for the \
                       life of the relationship. This includes identifying each dependency, \
                       the data and access it is granted, and the security requirements it \
-                      is held to. The design should ensure that monitoring and review \
-                      confirm each dependency continues to meet them.",
+                      is held to, together with the monitoring and review that confirm it \
+                      continues to meet them. A third party granted data or access extends \
+                      the workload's attack surface into an environment the workload does \
+                      not operate, so that party's security posture is part of the \
+                      workload's own risk position for as long as the relationship lasts. \
+                      Assessing a provider once at onboarding and never again leaves the \
+                      workload exposed to a posture that has since degraded, with no basis \
+                      for constraining or ending the relationship.",
         domain: "Govern",
         evaluation: "Check that each third party is assessed before use, holds only the \
                      data and access it needs, and is reviewed against its security \
@@ -460,10 +530,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed to monitor the activity of users and \
                       third parties for behavior that deviates from what is expected. \
                       This includes recording the authentication, authorization, and \
-                      data-access activity of each identity and establishing what normal \
-                      looks like for it. The design should ensure that a deviation which \
-                      could indicate misuse or a compromised credential is raised for \
-                      review.",
+                      data-access activity of each identity, establishing what normal \
+                      looks like for it, and raising a deviation that could indicate \
+                      misuse or a compromised credential for review. Credential compromise \
+                      and insider misuse both present as authorized activity, so they are \
+                      visible only as a change in the pattern of what an identity does, \
+                      when it does it, and what it reaches. Collecting that activity \
+                      without a baseline to compare it against leaves the change in the \
+                      record but out of sight until its consequences surface.",
         domain: "Detect",
         evaluation: "Check that user and third-party activity is recorded per identity, \
                      compared against an expected baseline, and escalated for review when \
@@ -479,9 +553,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       route to disclosure and the changes made to remediate them are \
                       themselves risk-assessed. This includes publishing how a \
                       vulnerability is reported and acknowledged and how a report is \
-                      triaged to an owner and a remediation window. The design should \
-                      ensure that an emergency change is assessed, approved, and recorded \
-                      without bypassing the controls it affects.",
+                      triaged to an owner and a remediation window, and how an emergency \
+                      change is assessed, approved, and recorded without bypassing the \
+                      controls it affects. A published disclosure route turns a finder \
+                      into a reporter rather than a seller, and risk-assessing the \
+                      remediation keeps an urgent fix from introducing the next defect. \
+                      Without them, vulnerabilities reach the public before the workload's \
+                      owners hear of them, and emergency changes land in production \
+                      unreviewed and unrecorded.",
         domain: "Identify",
         evaluation: "Check that a disclosure route is published and triaged to owners with \
                      remediation windows, and that emergency changes are assessed, \
@@ -495,10 +574,16 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "workload-asset-inventory-and-lifecycle-management",
         description: "Workloads should be designed so that every asset they are composed \
                       of is inventoried and managed from provisioning through to \
-                      decommissioning. This includes showing how assets are discovered and \
-                      how each is recorded with an owner and a classification. The design \
-                      should ensure that decommissioning removes an asset's access, its \
-                      data, and its credentials rather than only its compute.",
+                      decommissioning. This includes showing how assets are discovered \
+                      rather than registered by hand, how each is recorded with an owner \
+                      and a classification, and how decommissioning removes an asset's \
+                      access, its data, and its credentials rather than only its compute. \
+                      The inventory is what every other security function is scoped from: \
+                      patching, monitoring, backup, and incident response all act on the \
+                      assets they know about. An asset missing from the inventory is \
+                      unpatched, unmonitored, and unowned, and one retired without \
+                      removing its credentials and access leaves a path into the workload \
+                      that nothing is watching.",
         domain: "Identify",
         evaluation: "Check that assets are discovered rather than registered by hand, that \
                      each carries an owner and a classification, and that \
@@ -516,8 +601,13 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       recoverability is proven. This includes stating what is backed up \
                       and how often, where the copies are held and under whose control, \
                       and how they are protected from deletion or encryption by an \
-                      attacker. The design should ensure that a restore is exercised and \
-                      its result verified.",
+                      attacker, and how a restore is exercised and its result verified. A \
+                      backup becomes a recovery capability only once it has been restored \
+                      and checked: destructive actions and ransomware target the backups \
+                      alongside the primary data, so copies reachable by the identities \
+                      that can destroy the originals are not a recovery path at all. \
+                      Backups that are never restored, or that an attacker can delete or \
+                      encrypt, are found to be worthless at the moment they are needed.",
         domain: "Protect",
         evaluation: "Check that backups are held outside the control of the identities \
                      that could destroy the originals and that a restore has been \
@@ -532,9 +622,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed to be monitored continuously, so that \
                       adverse events are detected while they can still be acted on. This \
                       includes identifying the events watched for, the sources each \
-                      detection draws on, and the latency between an event and its \
-                      detection. The design should ensure that each detection is delivered \
-                      to a destination that acts on it.",
+                      detection draws on, the latency between an event and its detection, \
+                      and the destination each detection is delivered to for action. \
+                      Continuous monitoring is what shortens the interval between an \
+                      adverse event and the response to it, and that interval is what \
+                      decides how far an intrusion progresses before it is interrupted. \
+                      Monitoring performed periodically, or producing detections nobody \
+                      receives, leaves adverse events to be discovered by their \
+                      consequences rather than by the workload that produced them.",
         domain: "Detect",
         evaluation: "Check that the events watched for are enumerated with their sources, \
                      that detection latency is stated, and that each detection reaches a \
@@ -549,9 +644,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed from an explicit assessment of the \
                       cybersecurity risk they carry, against the assets they hold and the \
                       threats they face. This includes stating the assets in scope, the \
-                      threats considered, and the likelihood and impact assigned to each. \
-                      The design should ensure that the resulting risk position is the \
-                      basis the workload's control selection is derived from.",
+                      threats considered, the likelihood and impact assigned to each, and \
+                      the resulting risk position the workload's control selection is \
+                      derived from. An explicit assessment is what makes security \
+                      decisions answerable to the workload's actual exposure rather than \
+                      to habit, and what lets a reviewer judge whether the controls chosen \
+                      are proportionate to it. A workload designed without one protects \
+                      what is easiest to protect, carries risk nobody has articulated, and \
+                      cannot explain why any given control is present or absent.",
         domain: "Identify",
         evaluation: "Check that the assessment names the assets and threats in scope with \
                      a likelihood and impact for each, and that the control selection \
@@ -567,8 +667,13 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       and turned into a plan with owners and dates. This includes ranking \
                       the recorded risks and stating the response chosen for each — \
                       mitigate, transfer, avoid, or accept — together with the action, the \
-                      owner, and the target date that follow from that choice. The design \
-                      should ensure that progress against the plan is tracked.",
+                      owner, and the target date that follow from that choice, and the \
+                      tracking of progress against the plan. Prioritization is what turns \
+                      an assessment into work that is actually done, in the order that \
+                      removes the most exposure for the effort available. A risk register \
+                      without ranked responses, owners, and dates records exposure without \
+                      reducing it, and leaves the most severe risks competing for \
+                      attention with the least.",
         domain: "Identify",
         evaluation: "Check that recorded risks are ranked, that each carries a chosen \
                      response with an action, an owner and a date, and that progress is \
@@ -583,9 +688,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed to protect the confidentiality, \
                       integrity, and availability of data at every stage of its lifecycle. \
                       This includes showing the controls applied to data in transit, in \
-                      use, at rest, and at destruction. The design should ensure that \
-                      integrity and availability are addressed alongside confidentiality \
-                      rather than assumed from encryption.",
+                      use, at rest, and at destruction, and addressing integrity and \
+                      availability alongside confidentiality rather than assuming them \
+                      from encryption. Encryption protects confidentiality only: data can \
+                      be unreadable to an attacker and still be silently altered, \
+                      withheld, or destroyed. A design that treats the three properties as \
+                      one leaves tampering undetected and recovery unplanned, and finds \
+                      the gap when the data it depends on turns out to be wrong rather \
+                      than merely exposed.",
         domain: "Protect",
         evaluation: "Check that each lifecycle stage names the controls protecting \
                      confidentiality, integrity and availability, and that integrity and \
@@ -603,9 +713,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       authorized in proportion to what it can reach. This includes \
                       enumerating the identity sources the workload trusts, the strength \
                       of authentication required of each, and how authorizations are \
-                      expressed and evaluated at the point of access. The design should \
-                      ensure that access is revoked promptly when an identity changes or \
-                      leaves.",
+                      expressed and evaluated at the point of access, and how access is \
+                      revoked promptly when an identity changes or leaves. Identity is the \
+                      control plane of a workload whose components are reached over the \
+                      network rather than from inside a perimeter: what an identity may \
+                      authenticate as, and what it is then permitted to do, decides the \
+                      blast radius of every credential it holds. Trusting a network \
+                      position instead, or leaving authorizations in place after the \
+                      identity that needed them is gone, gives an attacker who obtains one \
+                      credential the reach of every grant ever made to it.",
         domain: "Protect",
         evaluation: "Check that every identity class authenticates against a trusted \
                      source at a proportionate strength, that authorization is evaluated \
@@ -621,9 +737,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed so that an incident can be contained \
                       and its cause eradicated without a full outage. This includes \
                       showing how a compromised component, credential, or network path is \
-                      isolated, how that isolation is invoked, and what function it costs \
-                      while it is in place. The design should ensure that the cause is \
-                      removed before the component is returned to service.",
+                      isolated, how that isolation is invoked, what function it costs \
+                      while it is in place, and how the cause is removed before the \
+                      component is returned to service. Containment designed in advance is \
+                      what lets responders stop an incident spreading without taking the \
+                      workload down, and what makes the decision to isolate a reversible \
+                      one. Where isolation has to be improvised, responders are left \
+                      choosing between leaving an attacker in place and causing an outage, \
+                      and components return to service still carrying the condition that \
+                      was exploited.",
         domain: "Respond",
         evaluation: "Check that isolation of a component, credential or path is possible \
                      and invokable, that its cost in function is known, and that return \
@@ -638,10 +760,16 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "workload-incident-recovery-architecture-and-communication",
         description: "Workloads should be designed so that recovery is a property of the \
                       architecture rather than only of the runbook. This includes stating \
-                      the recovery point and recovery time the workload is built to meet \
-                      and the components and data each restoration step depends on. The \
-                      design should ensure that recovery status is observed and \
-                      communicated while the restoration is in progress.",
+                      the recovery point and recovery time the workload is built to meet, \
+                      the components and data each restoration step depends on, and how \
+                      recovery status is observed and communicated while the restoration \
+                      is in progress. Recovery objectives are met by the architecture that \
+                      holds the data and the capacity to restore it, not by the runbook \
+                      describing the attempt, and the progress of a restoration is what \
+                      those waiting on it are owed. A workload whose recovery exists only \
+                      on paper discovers during an incident that the objectives it \
+                      published cannot be met, and leaves its stakeholders with no \
+                      information at all.",
         domain: "Recover",
         evaluation: "Check that the recovery point and time objectives are stated and \
                      supported by the architecture, and that recovery status is observable \
@@ -655,9 +783,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "workload-incident-response-readiness",
         description: "Workloads should be designed to be ready to be responded to before \
                       an incident occurs. This includes showing that responders have the \
-                      access, the telemetry, and the runbooks they need, and that those \
-                      are exercised rather than only documented. The design should ensure \
-                      that the response plan names the roles accountable for each step.",
+                      access, the telemetry, and the runbooks they need, that the response \
+                      plan names the roles accountable for each step, and that all of it \
+                      is exercised rather than only documented. Readiness decides how an \
+                      incident is handled: access that has to be requested, telemetry that \
+                      was never collected, and runbooks that have never been run are all \
+                      discovered to be missing at the point they are needed. An \
+                      unexercised plan leaves responders improvising under time pressure, \
+                      with the evidence of what happened already expiring and the decisions \
+                      that limit the impact taken by whoever happens to be available.",
         domain: "Respond",
         evaluation: "Check that responder access, telemetry and runbooks exist, are \
                      exercised, and that the plan names an accountable role for each \
@@ -671,10 +805,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "workload-infrastructure-resilience-architecture",
         description: "Workloads should be designed so that the infrastructure they run on \
                       resists and withstands adverse events. This includes showing the \
-                      redundancy of each layer, the failure domains it spans, and the \
-                      behavior of the workload when a domain is lost. The design should \
-                      ensure that the capacity and configuration of the surviving domains \
-                      are sufficient.",
+                      redundancy of each layer, the failure domains it spans, the \
+                      behavior of the workload when a domain is lost, and the capacity and \
+                      configuration the surviving domains carry. Resilience is a property \
+                      of how a workload is laid out across independent failure domains, \
+                      and it is what keeps a localized fault, a destructive action, or an \
+                      attack on one domain from becoming a total outage. Redundancy that \
+                      shares a failure domain, or survivors sized only for their own share \
+                      of the load, fails together with the component it was meant to \
+                      protect.",
         domain: "Protect",
         evaluation: "Check that each layer's redundancy and failure domains are stated, \
                      that the behaviour on losing a domain is known, and that the \
@@ -689,10 +828,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed so that their networks are protected at \
                       the boundaries and between the internal zones, and so that the \
                       traffic is monitored continuously. This includes documenting the \
-                      zones and the paths permitted between them and the controls \
-                      enforcing each path. The design should ensure that telemetry shows \
-                      what traffic actually flowed, so that an unexpected path is detected \
-                      rather than assumed impossible.",
+                      zones and the paths permitted between them, the controls enforcing \
+                      each path, and the telemetry showing what traffic actually flowed, \
+                      so that an unexpected path is detected rather than assumed \
+                      impossible. Segmentation inside the workload is what limits lateral \
+                      movement once an attacker reaches any one component, and flow \
+                      telemetry is the only evidence that the paths permitted on paper are \
+                      the paths that exist. A workload protected only at its edge grants \
+                      an intruder the reach of everything inside it, and without flow \
+                      records the extra path stays invisible until it is used.",
         domain: "Protect",
         evaluation: "Check that zones and permitted paths are documented and enforced, and \
                      that flow telemetry is compared against them so an unexpected path \
@@ -707,10 +851,15 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "workload-resilience-and-availability-architecture",
         description: "Workloads should be designed to meet a stated availability objective \
                       under both failure and attack. This includes stating the objective \
-                      and showing the architecture that delivers it. The design should \
-                      demonstrate how load shedding, throttling, and isolation keep the \
-                      workload available when demand or an attack exceeds what it was \
-                      provisioned for.",
+                      showing the architecture that delivers it, and demonstrating how \
+                      load shedding, throttling, and isolation keep the workload available \
+                      when demand or an attack exceeds what it was provisioned for. \
+                      Availability is a security property as much as an operational one: \
+                      denial of service and resource exhaustion are attacks, and a \
+                      workload that fails whole under them has lost the function it exists \
+                      to provide. A design with no defined degradation path turns excess \
+                      demand into a total outage and offers an attacker a cheap way to \
+                      cause one.",
         domain: "Protect",
         evaluation: "Check that an availability objective is stated, that the architecture \
                      meets it, and that shedding, throttling and isolation keep the \
@@ -725,9 +874,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workloads should be designed so that their security risk position is \
                       visible to the people accountable for it. This includes stating what \
                       risk information is produced, how it is aggregated, who receives it, \
-                      and how often. The design should ensure that the information is \
-                      sufficient for an accountable owner to make a decision without \
-                      asking the implementation team.",
+                      how often, and how it is made sufficient for an accountable owner to \
+                      take a decision without asking the implementation team. Risk that is \
+                      not communicated cannot be governed: the decisions to fund a \
+                      control, accept an exposure, or hold a release belong to owners who \
+                      see the workload only through what it reports. Risk information kept \
+                      inside the implementation team leaves those decisions to be taken by \
+                      default, and presents the accountable owner with an exposure only at \
+                      the moment it is realized.",
         domain: "Govern",
         evaluation: "Check that risk information is produced, aggregated and delivered to \
                      named recipients on a stated cadence, and that it is sufficient to \
@@ -743,9 +897,14 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
                       third-party components and services they run on is managed \
                       throughout the workload's life. This includes recording each \
                       dependency with its criticality, the failure and compromise modes it \
-                      introduces, and the mitigations in place for each. The design should \
-                      ensure that a dependency which becomes unsupported or untrusted has \
-                      a replacement plan.",
+                      introduces, the mitigations in place for each, and the replacement \
+                      plan for a dependency that becomes unsupported or untrusted. A \
+                      workload inherits the availability and the security of everything it \
+                      is built on, so a component or service it cannot do without is part \
+                      of its own risk position whether or not anyone assessed it. \
+                      Dependencies carried without a recorded criticality, mitigation, or \
+                      exit leave the workload exposed to a failure or a compromise it has \
+                      no answer to and no alternative for.",
         domain: "Govern",
         evaluation: "Check that each third-party dependency is recorded with its \
                      criticality, failure and compromise modes, mitigations and a \

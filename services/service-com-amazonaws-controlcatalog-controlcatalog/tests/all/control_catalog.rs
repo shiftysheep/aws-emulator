@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::Value;
+use service_com_amazonaws_controlcatalog_controlcatalog::state::catalog_published_control_arns;
 use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
 use service_com_amazonaws_controlcatalog_controlcatalog::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -977,6 +978,22 @@ async fn control_mappings_resolve_to_the_catalog_and_every_filter_narrows() {
         .iter()
         .filter_map(|control| control["Arn"].as_str())
         .collect();
+    // Every control ARN the catalog publishes mapping content for: the controls whose
+    // record `ListControls` serves, plus the ones the catalog publishes a mapping set or a
+    // published relation for without this emulator holding that record
+    // (`state::catalog_published_control_arns`). A mapping set is published per control
+    // ARN, so a row names a control from this wider set, and that is what a mapping's ARNs
+    // are checked against.
+    let published_control_arns = catalog_published_control_arns();
+    let published_control_arns: BTreeSet<&str> = published_control_arns
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        control_arns.is_subset(&published_control_arns),
+        "case catalog: every control ListControls returns is one the catalog publishes \
+         content for"
+    );
     let common_control_arns: BTreeSet<&str> = common_controls
         .iter()
         .filter_map(|common_control| common_control["Arn"].as_str())
@@ -985,9 +1002,9 @@ async fn control_mappings_resolve_to_the_catalog_and_every_filter_narrows() {
     for mapping in &mappings {
         let control_arn = mapping["ControlArn"].as_str().unwrap_or_default();
         assert!(
-            control_arns.contains(control_arn),
-            "case mapping {mapping}: ControlArn {control_arn} is not a control ListControls \
-             returns"
+            published_control_arns.contains(control_arn),
+            "case mapping {mapping}: ControlArn {control_arn} is named by no identifier the \
+             catalog publishes"
         );
         // `MappingType` and the `Mapping` union member must name the same kind.
         match mapping["MappingType"].as_str().unwrap_or_default() {
@@ -1006,9 +1023,9 @@ async fn control_mappings_resolve_to_the_catalog_and_every_filter_narrows() {
                     .as_str()
                     .unwrap_or_default();
                 assert!(
-                    control_arns.contains(target),
-                    "case mapping {mapping}: related control {target} is not a control \
-                     ListControls returns"
+                    published_control_arns.contains(target),
+                    "case mapping {mapping}: related control {target} is named by no \
+                     identifier the catalog publishes"
                 );
             }
             "FRAMEWORK" => {
@@ -1024,9 +1041,10 @@ async fn control_mappings_resolve_to_the_catalog_and_every_filter_narrows() {
         }
     }
 
-    // One row per control: its mappings, and nothing else.
+    // One row per control ARN the catalog publishes mapping content for: its mappings,
+    // and nothing else.
     let mut by_control = 0usize;
-    for control_arn in &control_arns {
+    for control_arn in &published_control_arns {
         let body = format!(r#"{{"Filter":{{"ControlArns":["{control_arn}"]}}}}"#);
         let filtered = drain(
             &emulator,

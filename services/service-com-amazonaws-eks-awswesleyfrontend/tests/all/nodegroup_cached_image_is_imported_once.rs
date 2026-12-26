@@ -78,7 +78,9 @@ struct Pull {
     /// under the rule's prefix.
     repositories_after: &'static [&'static str],
     /// How many images the repository this pull addressed must hold once it has been
-    /// served: one per release that was imported into it.
+    /// served: for every release imported into it, the artifact the tag addresses and the
+    /// platform images that artifact lists — a multi-platform release is cached as the image
+    /// index its publisher publishes, over one image manifest per platform.
     images_after: usize,
     resolves: Resolves,
 }
@@ -93,7 +95,7 @@ const PULLS: &[Pull] = &[
         path: "amazonlinux/amazonlinux",
         tag: "latest",
         repositories_after: &["amazonlinux/amazonlinux"],
-        images_after: 1,
+        images_after: 3,
         resolves: Resolves::AsTheFirstPull,
     },
     Pull {
@@ -103,7 +105,7 @@ const PULLS: &[Pull] = &[
         path: "amazonlinux/amazonlinux",
         tag: "latest",
         repositories_after: &["amazonlinux/amazonlinux"],
-        images_after: 1,
+        images_after: 3,
         resolves: Resolves::AsTheFirstPull,
     },
     Pull {
@@ -113,7 +115,7 @@ const PULLS: &[Pull] = &[
         path: "amazonlinux/amazonlinux",
         tag: "latest",
         repositories_after: &["amazonlinux/amazonlinux"],
-        images_after: 1,
+        images_after: 3,
         resolves: Resolves::AsTheFirstPull,
     },
     Pull {
@@ -123,7 +125,7 @@ const PULLS: &[Pull] = &[
         path: "amazonlinux/amazonlinux",
         tag: "2023",
         repositories_after: &["amazonlinux/amazonlinux"],
-        images_after: 2,
+        images_after: 6,
         resolves: Resolves::ToAnImageOfItsOwn,
     },
     Pull {
@@ -324,9 +326,10 @@ async fn a_covered_image_is_imported_once_and_every_later_pull_is_served_from_th
             pull.tag
         );
 
-        // AND WHAT THE IMPORT LEFT BEHIND: one image per release imported into the
-        // repository the reference addressed, and one repository per path pulled through the
-        // rule — never a second copy made for a pull that was already mirrored.
+        // AND WHAT THE IMPORT LEFT BEHIND: one artifact per release imported into the
+        // repository the reference addressed — with the platform images a multi-platform
+        // release's index lists beside it — and one repository per path pulled through the
+        // rule, never a second copy made for a pull that was already mirrored.
         assert_eq!(
             images.len(),
             pull.images_after,

@@ -2036,13 +2036,25 @@ pub(crate) fn urlencode(value: &str) -> String {
 /// The bucket the Spark rows below stage their input in and write their output to.
 pub(crate) const SPARK_BUCKET: &str = "emr-serverless-spark-data";
 
-/// The interval a client that waits for work polls at.
+/// The interval this suite looks for the next state of a job run at.
 ///
-/// A client submits a job run and then looks for it — `GetJobRun`, or `ListJobRuns` filtered
-/// on the non-terminal states — on the order of seconds; the recorded clients driving this
-/// service look every ten. The state such a client is told the run is in must not depend on
-/// how coarsely it looks, which is what the window a run is non-terminal for has to outlast.
-const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// A client that submits a job run and then watches it go through its states looks more often
+/// than a run spends in one of them, and the state it is told the run is in must not depend on
+/// how often it looks: every state the run passes through is reported to a client looking this
+/// finely, and no state is skipped because one reading landed late.
+const IN_FLIGHT_POLL: Duration = Duration::from_millis(50);
+
+/// The span this service may hold a job run non-terminal for on the CLOCK's own account,
+/// whatever the submitted work turns out to be — both ends of it.
+///
+/// A span an emulator CHOOSES stands for work whose duration nothing documents, and is a span
+/// of a few seconds: long enough that a caller acting straight after the submit still observes
+/// the run in flight and the state errors of an unfinished run, and short enough that a client
+/// waiting for the run's outcome is waiting on the run's own WORK rather than on this
+/// emulator. A run stays non-terminal past it only while its work is still in flight.
+const SHORTEST_CHOSEN_SPAN: Duration = Duration::from_secs(2);
+/// See [`SHORTEST_CHOSEN_SPAN`].
+const LONGEST_CHOSEN_SPAN: Duration = Duration::from_secs(5);
 
 /// The non-terminal `JobRunState` values a client filters a listing on to find work in
 /// flight. Source: `smithy_query(query="shape",shape="JobRunState")` — the enum's values
@@ -2986,22 +2998,31 @@ async fn a_submitted_spark_program_matches_two_datasets_on_the_column_they_share
 }
 
 /// RULE: a submitted job run passes through the non-terminal `JobRunState` values — `RUNNING`
-/// among them — and stays in them for longer than the interval a client that submits work and
-/// then looks for it polls at, so such a client observes the run IN FLIGHT: `GetJobRun`
-/// reports a non-terminal state and a `ListJobRuns` filtered on the non-terminal states
-/// reports the run, whatever the run's own workload turns out to be.
+/// among them — before it comes to REST, spending longer in each of them than a client
+/// watching it looks, so such a client observes the run IN FLIGHT: `GetJobRun` reports a
+/// non-terminal state and a `ListJobRuns` filtered on the non-terminal states reports the run,
+/// whatever the run's own workload turns out to be, and every run then reaches a terminal
+/// state.
 ///
 /// The rows differ along what the rule generalises over: what the submitted work IS — an entry
 /// point the object store holds nothing at, a program that computes and ends at once, and one
-/// that asks to wait past the span one run may last — because the window a run is observable
-/// in flight for is the clock's and not the workload's.
+/// that asks to wait past the span one run may last — because the states a run passes through
+/// are the clock's whatever the workload is, while how long it stays in the last of them is
+/// the workload's own span.
 #[tokio::test]
 async fn a_submitted_job_run_is_observable_in_flight_past_a_client_poll_interval() {
     assert!(
-        non_terminal_job_run_window() > CLIENT_POLL_INTERVAL,
-        "a run must stay non-terminal for longer than the {CLIENT_POLL_INTERVAL:?} a client \
-         looks at, got {:?}",
+        non_terminal_job_run_window() > IN_FLIGHT_POLL
+            && (SHORTEST_CHOSEN_SPAN..=LONGEST_CHOSEN_SPAN)
+                .contains(&non_terminal_job_run_window()),
+        "a run whose work answers at once must be non-terminal for a span this emulator \
+         chooses, between {SHORTEST_CHOSEN_SPAN:?} and {LONGEST_CHOSEN_SPAN:?}, got {:?}",
         non_terminal_job_run_window()
+    );
+    assert!(
+        JOB_RUN_STAGE_TRANSITION > IN_FLIGHT_POLL,
+        "a run must spend longer in each state than the {IN_FLIGHT_POLL:?} this suite looks \
+         at, got {JOB_RUN_STAGE_TRANSITION:?}"
     );
     assert!(
         JOB_RUN_STAGES
@@ -3119,7 +3140,7 @@ async fn a_submitted_job_run_is_observable_in_flight_past_a_client_poll_interval
                 .map(|(_ordinal, _id, observed)| observed.clone())
                 .collect::<Vec<Vec<String>>>()
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(IN_FLIGHT_POLL).await;
     }
 
     for (ordinal, _job_run_id, observed) in &runs {

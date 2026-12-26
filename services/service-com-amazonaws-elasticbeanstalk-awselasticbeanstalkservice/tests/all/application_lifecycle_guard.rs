@@ -76,7 +76,13 @@ const BEANSTALK_PRINCIPAL: &str = "elasticbeanstalk.amazonaws.com";
 /// The instance profile the environment's instances are given, and the role it
 /// carries. The two are named DIFFERENTLY on purpose: the profile is what the
 /// configuration option names, and the role is what IAM holds inside it.
-const INSTANCE_PROFILE: &str = "sim2real-eb-ec2-profile";
+///
+/// `pub(crate)` with the two fixture builders below, because the suite that drives
+/// the SAME launch over every shape of environment
+/// (`launched_environment_settles_by_tier`) builds the caller's records the same
+/// way: one statement of what a caller sets up, so neither suite can drift from the
+/// other about what a launch is handed.
+pub(crate) const INSTANCE_PROFILE: &str = "sim2real-eb-ec2-profile";
 const INSTANCE_ROLE: &str = "sim2real-eb-ec2-role";
 
 /// The role Elastic Beanstalk itself acts under for the environment.
@@ -146,7 +152,13 @@ async fn served(
 }
 
 /// One Elastic Beanstalk call that must be served.
-async fn beanstalk_ok(
+///
+/// `pub(crate)` with the readers and the fixture builders below, because the suite
+/// that drives the SAME sequence over every SHAPE of environment
+/// (`launched_environment_settles_by_tier`) drives it through exactly these: one
+/// statement of what a caller sets up, launches and reads, so neither suite can
+/// drift from the other about it.
+pub(crate) async fn beanstalk_ok(
     emulator: &Emulator,
     case: &str,
     action: &str,
@@ -177,7 +189,7 @@ fn trust_policy(principal: &str) -> String {
 /// The caller's own network, created through Amazon EC2 the way a client builds one
 /// for a public single-instance environment: a VPC, a subnet whose instances take a
 /// public address, and an internet gateway attached to the VPC.
-async fn caller_network(emulator: &Emulator, case: &str) -> (String, String) {
+pub(crate) async fn caller_network(emulator: &Emulator, case: &str) -> (String, String) {
     let created = served(
         emulator,
         case,
@@ -234,7 +246,7 @@ async fn caller_network(emulator: &Emulator, case: &str) -> (String, String) {
 
 /// The caller's own IAM records, built the way a client builds them, through IAM's
 /// own calls. Answers the service role's ARN, as IAM minted it.
-async fn caller_roles(emulator: &Emulator, case: &str) -> String {
+pub(crate) async fn caller_roles(emulator: &Emulator, case: &str) -> String {
     let instance_trust = trust_policy(EC2_PRINCIPAL);
     served(
         emulator,
@@ -289,7 +301,11 @@ async fn caller_roles(emulator: &Emulator, case: &str) -> String {
 /// filtered form a client polling one application's existence sends ("if specified,
 /// Elastic Beanstalk restricts the returned descriptions to only include those with
 /// the specified names").
-async fn described_applications(emulator: &Emulator, case: &str, application: &str) -> Vec<String> {
+pub(crate) async fn described_applications(
+    emulator: &Emulator,
+    case: &str,
+    application: &str,
+) -> Vec<String> {
     let described = beanstalk_ok(
         emulator,
         case,
@@ -307,14 +323,19 @@ async fn described_applications(emulator: &Emulator, case: &str, application: &s
 /// The status `DescribeEnvironments` reports for the environment, or `None` when it
 /// reports no environment under that name — read the way a client that knows which
 /// application holds it reads it: both filters, and with deleted records left out.
-async fn environment_status(emulator: &Emulator, case: &str) -> Option<String> {
+pub(crate) async fn environment_status(
+    emulator: &Emulator,
+    case: &str,
+    application: &str,
+    environment: &str,
+) -> Option<String> {
     let described = beanstalk_ok(
         emulator,
         case,
         "DescribeEnvironments",
         &[
-            ("ApplicationName", LIVE_APPLICATION),
-            ("EnvironmentNames.member.1", ENVIRONMENT),
+            ("ApplicationName", application),
+            ("EnvironmentNames.member.1", environment),
             ("IncludeDeleted", "false"),
         ],
     )
@@ -326,23 +347,30 @@ async fn environment_status(emulator: &Emulator, case: &str) -> Option<String> {
 
 /// Look again until the environment reports `expected`, under [`STATUS_DEADLINE`] —
 /// the CONDITION a launch settles into, never a fixed wait for the clock.
-async fn wait_for_environment(emulator: &Emulator, case: &str, expected: &str) {
+pub(crate) async fn wait_for_environment(
+    emulator: &Emulator,
+    case: &str,
+    application: &str,
+    environment: &str,
+    expected: &str,
+) {
     let started = std::time::Instant::now();
     loop {
-        let status = environment_status(emulator, case).await;
+        let status = environment_status(emulator, case, application, environment).await;
         if status.as_deref() == Some(expected) {
             return;
         }
         assert!(
             started.elapsed() < STATUS_DEADLINE,
-            "case {case:?}: expected the environment to reach {expected:?}, it reports {status:?}"
+            "case {case:?}: expected environment {environment:?} to reach {expected:?}, it \
+             reports {status:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
 /// Look again until `application` is no longer described, under [`STATUS_DEADLINE`].
-async fn wait_until_deleted(emulator: &Emulator, case: &str, application: &str) {
+pub(crate) async fn wait_until_deleted(emulator: &Emulator, case: &str, application: &str) {
     let started = std::time::Instant::now();
     loop {
         let held = described_applications(emulator, case, application).await;
@@ -357,22 +385,39 @@ async fn wait_until_deleted(emulator: &Emulator, case: &str, application: &str) 
     }
 }
 
+/// What one launch of this configuration names: the application and environment it
+/// creates, the platform version it runs, the capacity it asks for, the tier it
+/// names, and the caller's own network and service role.
+///
+/// A struct rather than a parameter list because the shapes of environment the rule
+/// covers differ in three of those members alone
+/// (`launched_environment_settles_by_tier`).
+pub(crate) struct Launch<'a> {
+    pub(crate) application: &'a str,
+    pub(crate) environment: &'a str,
+    pub(crate) solution_stack: &'a str,
+    /// `aws:elasticbeanstalk:environment` / `EnvironmentType` — "SingleInstance" or
+    /// "LoadBalanced".
+    pub(crate) environment_type: &'a str,
+    /// The members that name the TIER, empty for the default web tier ("if the tier
+    /// is not specified, the default is WebServer").
+    pub(crate) tier: &'a [(&'a str, &'a str)],
+    pub(crate) vpc: &'a str,
+    pub(crate) subnet: &'a str,
+    pub(crate) service_role: &'a str,
+}
+
 /// The `CreateEnvironment` members the launch carries, in the form the awsQuery wire
-/// states a list of structures in: a single instance of a named type, given the
-/// caller's instance profile, running under the caller's service role, reporting
-/// enhanced health, and launched into the caller's own VPC and subnet with a public
-/// address.
-fn create_environment_members(
-    solution_stack: &str,
-    vpc: &str,
-    subnet: &str,
-    service_role: &str,
-) -> Vec<(String, String)> {
+/// states a list of structures in: the capacity it asks for, an instance of a named
+/// type, given the caller's instance profile, running under the caller's service
+/// role, reporting enhanced health, and launched into the caller's own VPC and
+/// subnet with a public address.
+pub(crate) fn create_environment_members(launch: &Launch<'_>) -> Vec<(String, String)> {
     let settings: &[(&str, &str, &str)] = &[
         (
             "aws:elasticbeanstalk:environment",
             "EnvironmentType",
-            "SingleInstance",
+            launch.environment_type,
         ),
         (
             "aws:autoscaling:launchconfiguration",
@@ -387,22 +432,34 @@ fn create_environment_members(
         (
             "aws:elasticbeanstalk:environment",
             "ServiceRole",
-            service_role,
+            launch.service_role,
         ),
         (
             "aws:elasticbeanstalk:healthreporting:system",
             "SystemType",
             "enhanced",
         ),
-        ("aws:ec2:vpc", "VPCId", vpc),
-        ("aws:ec2:vpc", "Subnets", subnet),
+        ("aws:ec2:vpc", "VPCId", launch.vpc),
+        ("aws:ec2:vpc", "Subnets", launch.subnet),
         ("aws:ec2:vpc", "AssociatePublicIpAddress", "true"),
     ];
     let mut members: Vec<(String, String)> = vec![
-        ("ApplicationName".to_string(), LIVE_APPLICATION.to_string()),
-        ("EnvironmentName".to_string(), ENVIRONMENT.to_string()),
-        ("SolutionStackName".to_string(), solution_stack.to_string()),
+        (
+            "ApplicationName".to_string(),
+            launch.application.to_string(),
+        ),
+        (
+            "EnvironmentName".to_string(),
+            launch.environment.to_string(),
+        ),
+        (
+            "SolutionStackName".to_string(),
+            launch.solution_stack.to_string(),
+        ),
     ];
+    for (name, value) in launch.tier {
+        members.push(((*name).to_string(), (*value).to_string()));
+    }
     for (index, (namespace, option_name, value)) in settings.iter().enumerate() {
         let at = index + 1;
         members.push((
@@ -465,7 +522,16 @@ async fn a_running_environment_blocks_its_applications_delete_until_it_is_forced
     .await;
     let stacks = beanstalk_ok(&emulator, case, "ListAvailableSolutionStacks", &[]).await;
     let solution_stack = stacks.expect("SolutionStacks/member", case).to_string();
-    let members = create_environment_members(&solution_stack, &vpc, &subnet, &service_role);
+    let members = create_environment_members(&Launch {
+        application: LIVE_APPLICATION,
+        environment: ENVIRONMENT,
+        solution_stack: &solution_stack,
+        environment_type: "SingleInstance",
+        tier: &[],
+        vpc: &vpc,
+        subnet: &subnet,
+        service_role: &service_role,
+    });
     let members: Vec<(&str, &str)> = members
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -477,7 +543,7 @@ async fn a_running_environment_blocks_its_applications_delete_until_it_is_forced
         "case {case:?}: expected the launch to answer Launching, got {}",
         launched.body
     );
-    wait_for_environment(&emulator, case, "Ready").await;
+    wait_for_environment(&emulator, case, LIVE_APPLICATION, ENVIRONMENT, "Ready").await;
 
     // Every statement of the force flag that is not `true` leaves the guard in
     // place, and the refusal destroys nothing.
@@ -516,7 +582,9 @@ async fn a_running_environment_blocks_its_applications_delete_until_it_is_forced
              got {held:?}"
         );
         assert_eq!(
-            environment_status(&emulator, &row).await.as_deref(),
+            environment_status(&emulator, &row, LIVE_APPLICATION, ENVIRONMENT)
+                .await
+                .as_deref(),
             Some("Ready"),
             "case {row:?}: the refused delete must leave the environment as it was"
         );

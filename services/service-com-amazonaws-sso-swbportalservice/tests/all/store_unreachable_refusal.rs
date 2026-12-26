@@ -202,7 +202,7 @@ fn request_for(method: &Method, uri: &str, credential: Option<&str>) -> Request<
 #[tokio::test]
 async fn an_unreachable_store_is_refused_without_blaming_the_caller() {
     let mut router = MultiServiceRouter::new();
-    router.register_service(EmulatedService::new(Arc::new(NoStore)));
+    router.register_service(EmulatedService::with_engine(Arc::new(NoStore)));
 
     for (shape_case, method, uri, _) in request_shapes() {
         for (credential_case, credential) in credentials() {

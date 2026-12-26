@@ -32,8 +32,10 @@ use crate::identity_pool_roles::role_arn;
 
 /// The length this endpoint enforces on a `RoleMappings` key, as `(min, max)` — wider than the
 /// `length 1..128` its key shape `IdentityProviderName` declares
-/// (`smithy_query(query="shape",shape="RoleMappingMap,IdentityProviderName")`).
-const ENFORCED_KEY_LENGTH: (usize, usize) = (1, 2048);
+/// (`smithy_query(query="shape",shape="RoleMappingMap,IdentityProviderName")`), and the one figure
+/// every member a provider name reaches is held to (`provider_name_key_length`, which states it).
+const ENFORCED_KEY_LENGTH: (usize, usize) =
+    crate::provider_name_key_length::ENFORCED_PROVIDER_NAME_LENGTH;
 
 /// The maximum the key SHAPE declares, which this endpoint admits keys past.
 const MODELLED_KEY_MAX: usize = 128;
@@ -60,14 +62,9 @@ fn configured_long_key() -> String {
 }
 
 /// A provider-shaped key of exactly `length` characters that names no provider of any pool: a
-/// host, padded in its path segment.
+/// host, padded in its path segment, through the one helper every suite spells one with.
 fn unconfigured_key(length: usize) -> String {
-    let prefix = "example.com/";
-    assert!(
-        length >= prefix.len(),
-        "case \"a key of {length} characters\": this helper spells a key as a host with a path"
-    );
-    format!("{prefix}{}", "k".repeat(length - prefix.len()))
+    crate::provider_name_key_length::padded_provider_name("example.com/", length)
 }
 
 /// A complete `Token` mapping: the type that reads the token's own role claims, with the

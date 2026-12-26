@@ -17,7 +17,8 @@
 //! seeded only for a report whose PUBLISHED IDENTITY is known, as
 //! [`super::programme_reports`] states the rule for the catalog as a whole. The rows below
 //! are therefore the ones a recorded `ListReports` body discloses for this class —
-//! `report-7e9Lry5mRqaZefUf`, `report-7g5j2DTVeNXWx7St`, `report-EoPCqoQjoEEMygkU` and
+//! `report-7e9Lry5mRqaZefUf`, `report-7g5j2DTVeNXWx7St`, `report-DqUA3nN9SgiaZDRm`,
+//! `report-EoPCqoQjoEEMygkU` and
 //! `report-G1t3WuRDBH148xiD` at one published version,
 //! `report-0QjvdIs6Bsw4uPxb` and `report-AHwka8cgwSd8kbj5` at two and
 //! `report-0c1IXmudeXuTlHJJ` at three — each under the
@@ -171,9 +172,9 @@ const fn published_in(version: i64, batch: Batch) -> SeedVersion {
 /// the number of published versions (one, two and three) and the publication batches those
 /// versions were published in. Which batches a row carries is a property of that document —
 /// AWS evaluates a product in the rounds it evaluates it in — and the ones the corpus
-/// discloses are the AWS Transfer Family and Amazon SageMaker Neo reports' single versions,
-/// published in the fourth quarter of 2024, and the Amazon Polly report's third, published
-/// in the fourth quarter of 2025.
+/// discloses are the AWS Transfer Family, Amazon SageMaker Neo and AWS Launch Wizard
+/// reports' single versions, published in the fourth quarter of 2024, and the Amazon Polly
+/// report's third, published in the fourth quarter of 2025.
 ///
 /// One row per report whose published identity the recording discloses, and no row for a
 /// product this emulator merely knows AWS evaluates: an entry under an id AWS did not
@@ -294,6 +295,36 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         // recording discloses no period for it, and a later reading of the published record
         // decides it.
         versions: &[published_in(1, BATCH_2022), published_in(2, BATCH_2023DEC)],
+    },
+    SeedReport {
+        // Id, title, series, category, acceptance type, published version count and
+        // reporting-period start TRANSCRIBED from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-DqUA3nN9SgiaZDRm:1`, which discloses this
+        // report's whole published identity: the title below, `series` ACR, `category`
+        // "Certifications and Attestations", `acceptanceType` PASSTHROUGH, `state` PUBLISHED,
+        // `visibility` PUBLIC, one published version and `periodStart`
+        // `2024-11-01T00:00:00.000Z` — the batch [`BATCH_2024`] publishes (quoted in
+        // `issues/things-that-now-work/20261225T002412Z-artifact-listreports-the-report-catalog-it-serves-is.md`).
+        id: "report-DqUA3nN9SgiaZDRm",
+        name: "Accessibility Conformance Report (VPAT) - AWS Launch Wizard",
+        // The class's shared published text: the recorded entry carries the description of
+        // this class, clipped where it was quoted, so the row carries the sentence the class
+        // publishes rather than a sentence written about this product. Which SPACING that
+        // entry is published with is not disclosed, so it carries the class's ASCII-spaced
+        // text and a later reading of the published record decides it
+        // ([`ACCESSIBILITY_DESCRIPTION_NO_BREAK`] is what an entry published with the
+        // no-break spacing carries).
+        description: ACCESSIBILITY_DESCRIPTION,
+        series: ACCESSIBILITY_SERIES,
+        category: CERTIFICATIONS_CATEGORY,
+        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
+        document_object: "Accessibility-Conformance-Report-AWS-Launch-Wizard.pdf",
+        term_object: "Accessibility-Conformance-Report-AWS-Launch-Wizard-Term.txt",
+        // Published at MILLISECOND resolution, as the recorded entry for this id reports its
+        // period start (`2024-11-01T00:00:00.000Z`) — the very instant another row of the
+        // catalog reports with no fractional group at all.
+        period_fraction: FractionalSeconds::Milliseconds,
+        versions: &[published_in(1, BATCH_2024)],
     },
     SeedReport {
         // Id, title, series, category, acceptance type and published reporting-period start

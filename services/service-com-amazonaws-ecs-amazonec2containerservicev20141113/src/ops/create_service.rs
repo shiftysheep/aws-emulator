@@ -583,6 +583,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+        // And a monitor the configuration turns on has to be one that has a ROLLOUT to watch:
+        // the CloudWatch alarms fail and roll back a rollout the ECS scheduler owns, and the
+        // other controllers deploy by shifting traffic between task sets instead, so there is
+        // no rollout for them to watch at all
+        // ([`crate::state::deployment_alarms_controller_violation`]). A create makes the pair
+        // out of the request alone, so there is no stored configuration to weigh beside it.
+        if let Some(message) = crate::state::deployment_alarms_controller_violation(
+            &controller.r#type,
+            input.deployment_configuration.as_ref(),
+            None,
+        ) {
+            return Err(CreateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
         // And the two percentages TOGETHER have to leave the scheduler room to replace a
         // task, which is weighed on the configuration the service would be created with —
         // the request's members over the documented defaults
@@ -840,6 +858,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &crate::state::configured_subnets(input.network_configuration.as_ref()),
         );
+        // The role a managed Amazon EBS volume configuration names is the role Amazon ECS
+        // creates and manages that volume AS, so it is resolved against the account's own IAM
+        // records here, before this service's store is locked (the same lock order)
+        // ([`crate::state::unheld_volume_role`]). A create that configures no volume names no
+        // role, so nothing is asked for it.
+        let unheld_volume_role = crate::state::unheld_volume_role(
+            &*self.engine,
+            input.volume_configurations.as_deref().unwrap_or_default(),
+        );
 
         // The capacity the account's Amazon EC2 instances owe their clusters: an instance
         // launched into a cluster was registered by the agent on it, whether or not anybody
@@ -962,9 +989,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // call cannot accept, so it is the bad parameter it is; a
                         // reference that resolves to nothing names an identifier the
                         // store knows nothing about, which stays a client fault.
-                        let message = Some(refusal.message().to_string());
+                        let message = Some(refusal.message());
                         return Err(match refusal {
-                            crate::state::TaskDefinitionRefusal::Inactive => {
+                            crate::state::TaskDefinitionRefusal::Unusable(_) => {
                                 CreateServiceErrorModeled::InvalidParameterException(
                                     InvalidParameterException { message },
                                 )
@@ -1042,6 +1069,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // created, so the service is refused and nothing is stored
             // ([`crate::state::misplaced_network_resource_refusal`]).
             if let Some(message) = misplaced_network_resource {
+                return Err(CreateServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And a `volumeConfigurations` entry configures a volume THIS revision declared
+            // `configuredAtLaunch`, matched by name: an entry naming any other volume
+            // describes one the service's tasks have no mount for, and a volume the revision
+            // declared that the create configures nothing for asks for a volume nothing could
+            // create ([`crate::state::service_volume_configuration_violation`] — the same rule
+            // the launches are held to, read off the service's own shapes). Weighed before the
+            // role below, which is a question about the volume this entry DOES configure.
+            if let Some(message) = crate::state::service_volume_configuration_violation(
+                &definition.volumes,
+                input.volume_configurations.as_deref().unwrap_or_default(),
+            ) {
+                return Err(CreateServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the role a managed Amazon EBS volume configuration names has to be a role
+            // this account holds: Amazon ECS creates and manages that volume AS it, so a
+            // service configuring a volume with a role IAM has no record of is refused and
+            // nothing is stored ([`crate::state::unheld_volume_role`]).
+            if let Some(message) = unheld_volume_role {
                 return Err(CreateServiceErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(message),

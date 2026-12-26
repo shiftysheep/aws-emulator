@@ -32,21 +32,23 @@
 //! the key shape declares: where the service admits keys the shape's maximum would refuse, the
 //! wider bound is what the clause is decided on and what it states, and the shape's own stays in
 //! the table beside it ([`KeyConstrainedMap::admitted_length`]) so the table still answers to the
-//! model. A key the service admits is then decided by the OPERATION's own rules, which is where a
-//! provider-keyed map's key meets the pool it is filed against.
+//! model. Every map keyed by an identity provider NAME is such a member
+//! ([`PROVIDER_NAME_KEY_LENGTH`]): this endpoint spells a provider name longer than the key
+//! shape's maximum admits, so the key is held to the length a provider name is admitted by
+//! wherever one is carried. A key the service admits is then decided by the OPERATION's own
+//! rules, which is where a provider-keyed map's key meets the pool it is filed against and the
+//! token presented beside it.
 //!
 //! Nothing of the WORDING is this module's: the clause, the bracketed requirement list and
 //! the sentence for each requirement are the shared ones
 //! (`service_common::validation_message::map_key_clause_quoting`, over the framework's own
 //! requirement sentences), the value half is the map the request carried rendered as every
 //! clause of this service renders one ([`crate::state::rendered_map`], and
-//! [`super::map_length_clause`] for the one map whose values are modelled structures), with
-//! the shared withholding marker (`service_common::validation::WITHHELD_VALUE`) in place of a
-//! value the model marks `@sensitive`, and the envelope that counts the clauses is the
-//! framework's ([`super::validation`]).
+//! [`super::map_length_clause`] for the one map whose values are modelled structures), and the
+//! envelope that counts the clauses is the framework's ([`super::validation`]).
 
 use ::service_common::submitted_collections::submitted_map_entries_at;
-use ::service_common::validation::{quoted_echo_up_to, unanchored, WITHHELD_VALUE};
+use ::service_common::validation::{quoted_echo_up_to, unanchored};
 use ::service_common::validation_message::map_key_clause_quoting;
 use aws_smithy_runtime_api::http::Request as RtRequest;
 
@@ -70,10 +72,6 @@ struct KeyConstrainedMap {
     /// The key shape's declared `@pattern`, as the MODEL writes it, and `None` for a key
     /// shape that declares none.
     key_pattern: Option<&'static str>,
-    /// Whether the map's VALUE shape is one the model marks `@sensitive`, so the clause
-    /// states the marker in place of each value rather than the value itself
-    /// ([`quoted_submitted_map`]).
-    withholds_values: bool,
 }
 
 impl KeyConstrainedMap {
@@ -95,33 +93,34 @@ impl KeyConstrainedMap {
 /// model that declares an expression at all.
 const ROLE_TYPE_PATTERN: &str = crate::state::pool_configuration::ROLE_TYPE_PATTERN;
 
-/// The map member whose keys the service admits past the maximum their key shape declares:
-/// `SetIdentityPoolRoles$RoleMappings`, keyed by an identity provider
+/// The map member of the maps keyed by a provider name whose VALUES are modelled STRUCTURES:
+/// `SetIdentityPoolRoles$RoleMappings`
 /// (`smithy_query(query="shape",shape="RoleMappingMap")`: key `IdentityProviderName`,
-/// `length 1..128`).
+/// `length 1..128`), the one member whose quoted map no body reader renders.
 const ROLE_MAPPINGS_MEMBER: &str = "roleMappings";
 
-/// The `@length` the service ADMITS a [`ROLE_MAPPINGS_MEMBER`] key by, which is wider than the
-/// 128 its key shape declares: a key of that map names an identity provider the way THIS map
-/// spells one, an Amazon Cognito user pool carrying the app client the token was issued to
-/// appended to it ("cognito-idp.us-east-1.amazonaws.com/us-east-1_abcdefghi:app_client_id",
-/// `SetIdentityPoolRolesInput$RoleMappings`), and such a name routinely runs past 128
+/// The `@length` the service ADMITS the key of a map keyed by an IDENTITY PROVIDER NAME by,
+/// which is wider than the 128 `IdentityProviderName` declares: such a key names a provider the
+/// way this endpoint spells one — an Amazon Cognito user pool carrying the app client the token
+/// was issued to appended to it
+/// ("cognito-idp.us-east-1.amazonaws.com/us-east-1_abcdefghi:app_client_id",
+/// `SetIdentityPoolRolesInput$RoleMappings`) — and such a name routinely runs past 128
 /// characters. Observed behaviour of the service rather than anything the model states: a key of
-/// 129 characters and one of 2048 are both admitted by the length rule and then answered over
-/// the pool's configuration, while only a longer or an empty one is refused by the length rule
-/// itself. So a key within this bound is decided by the operation's own rule about which
-/// provider a mapping may be keyed by, and a long provider name is answered over the pool's
-/// configuration rather than over the shape's maximum.
+/// 129 characters and one of 2048 are both admitted by the length rule and then answered by the
+/// operation's own rules — over the pool's configuration for a mapping, over the token presented
+/// beside it for a login, stored for a login provider the pool is being configured with — while
+/// only a longer or an empty one is refused by the length rule itself.
 ///
 /// The maximum is the endpoint's own for a provider NAME
 /// ([`crate::state::ADMITTED_PROVIDER_NAME_MAX`]), which the provider-name LIST
 /// `UnlinkIdentity` takes is admitted by as well
-/// ([`super::unapplied_element_bounds`]) — one figure, so the two members cannot drift apart.
-const ROLE_MAPPINGS_KEY_LENGTH: (usize, usize) = (1, crate::state::ADMITTED_PROVIDER_NAME_MAX);
+/// ([`super::unapplied_element_bounds`]) — one figure, so no member a provider name reaches can
+/// drift from another.
+const PROVIDER_NAME_KEY_LENGTH: (usize, usize) = (1, crate::state::ADMITTED_PROVIDER_NAME_MAX);
 
-/// The `@length` `IdentityProviderName` declares, the key shape of
-/// [`ROLE_MAPPINGS_MEMBER`]'s map — stated as the row's modelled bound, beside the wider one it
-/// is admitted by, so the table still answers to the model.
+/// The `@length` `IdentityProviderName` declares, the key shape of every provider-keyed map —
+/// stated as such a row's modelled bound, beside the wider one it is admitted by, so the table
+/// still answers to the model.
 const IDENTITY_PROVIDER_NAME_LENGTH: (usize, usize) = (1, 128);
 
 /// Every map member of every operation of this service whose KEY SHAPE declares a
@@ -132,11 +131,10 @@ const IDENTITY_PROVIDER_NAME_LENGTH: (usize, usize) = (1, 128);
 /// (`smithy_query(query="shape",shape="TagKeysType,PrincipalTagID,IdentityProviderName,RoleType")`):
 /// `TagKeysType` for a tag map, `PrincipalTagID` for a principal-tag map,
 /// `IdentityProviderName` for a provider-keyed map, and `RoleType` for the role map, which
-/// alone also declares [`ROLE_TYPE_PATTERN`]. One of them, `LoginsMap`, carries VALUES the
-/// model marks `@sensitive` (`IdentityProviderToken`, the caller's own bearer credential at
-/// its identity provider), which a clause states the withholding marker for. One member,
-/// [`ROLE_MAPPINGS_MEMBER`], is admitted by a WIDER length than its key shape declares
-/// ([`ROLE_MAPPINGS_KEY_LENGTH`]), and states the shape's own beside it.
+/// alone also declares [`ROLE_TYPE_PATTERN`]. Every member keyed by `IdentityProviderName` — a
+/// login map, a supported-login-provider map and the role-mapping map — is admitted by the
+/// WIDER length this endpoint enforces on a provider name ([`PROVIDER_NAME_KEY_LENGTH`]) and
+/// states the shape's own beside it.
 ///
 /// Rebuilt from the model by `tests::every_key_constrained_map_is_stated`, so a member the
 /// model declares and this table does not is a failing test rather than an admitted request.
@@ -144,10 +142,9 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
     KeyConstrainedMap {
         operation: "CreateIdentityPool",
         member: "supportedLoginProviders",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "CreateIdentityPool",
@@ -155,39 +152,34 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
         key_length: (1, 128),
         admitted_key_length: None,
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "GetCredentialsForIdentity",
         member: "logins",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: true,
     },
     KeyConstrainedMap {
         operation: "GetId",
         member: "logins",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: true,
     },
     KeyConstrainedMap {
         operation: "GetOpenIdToken",
         member: "logins",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: true,
     },
     KeyConstrainedMap {
         operation: "GetOpenIdTokenForDeveloperIdentity",
         member: "logins",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: true,
     },
     KeyConstrainedMap {
         operation: "GetOpenIdTokenForDeveloperIdentity",
@@ -195,7 +187,6 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
         key_length: (1, 128),
         admitted_key_length: None,
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "SetIdentityPoolRoles",
@@ -203,15 +194,13 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
         key_length: (1, 128),
         admitted_key_length: None,
         key_pattern: Some(ROLE_TYPE_PATTERN),
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "SetIdentityPoolRoles",
         member: ROLE_MAPPINGS_MEMBER,
         key_length: IDENTITY_PROVIDER_NAME_LENGTH,
-        admitted_key_length: Some(ROLE_MAPPINGS_KEY_LENGTH),
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "SetPrincipalTagAttributeMap",
@@ -219,7 +208,6 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
         key_length: (1, 128),
         admitted_key_length: None,
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "TagResource",
@@ -227,23 +215,20 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
         key_length: (1, 128),
         admitted_key_length: None,
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "UnlinkIdentity",
         member: "logins",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: true,
     },
     KeyConstrainedMap {
         operation: "UpdateIdentityPool",
         member: "supportedLoginProviders",
-        key_length: (1, 128),
-        admitted_key_length: None,
+        key_length: IDENTITY_PROVIDER_NAME_LENGTH,
+        admitted_key_length: Some(PROVIDER_NAME_KEY_LENGTH),
         key_pattern: None,
-        withholds_values: false,
     },
     KeyConstrainedMap {
         operation: "UpdateIdentityPool",
@@ -251,7 +236,6 @@ const KEY_CONSTRAINED_MAPS: &[KeyConstrainedMap] = &[
         key_length: (1, 128),
         admitted_key_length: None,
         key_pattern: None,
-        withholds_values: false,
     },
 ];
 
@@ -335,12 +319,13 @@ struct SubmittedMap {
 /// ceiling one clause of this service quotes a value up to
 /// ([`super::validation::MAX_QUOTED_VALUE`]), so no message is sized by the request.
 ///
-/// A map whose VALUE shape the model marks `@sensitive` is quoted over its KEYS and the
-/// WITHHOLDING MARKER (`service_common::validation::WITHHELD_VALUE`) in place of each value:
-/// the clause has to name which entries were refused, which is what the keys do, and the
-/// value beside them is a credential the model says not to disclose. The keys the constraints
-/// are decided on are the request's own either way — the marker stands only in what is
-/// QUOTED.
+/// A map whose VALUE shape the model marks `@sensitive` is quoted over the values the caller
+/// sent like every other map, which is the rendering the clauses stated at the SAME members by
+/// the walk ahead of a handler carry ([`super::validation`], whose quoting states a marked
+/// map's values too): an AWS constraint clause reports the offending input back to the one
+/// reader that sent it, so a caller recovers the entry it has to fix from between the two
+/// fixed halves around it, and `@sensitive` governs what this service DISCLOSES elsewhere —
+/// nothing of the map is stored, logged or answered anywhere else by this.
 fn quoted_submitted_map(declared: &KeyConstrainedMap, body: &[u8]) -> Option<SubmittedMap> {
     let member = declared.member;
     if let Some(printed) = super::map_length_clause::quoted_printed_map(member, body) {
@@ -351,17 +336,7 @@ fn quoted_submitted_map(declared: &KeyConstrainedMap, body: &[u8]) -> Option<Sub
     }
     let entries = submitted_map_entries_at(body, &[member])?;
     let keys: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
-    let submitted: ::std::collections::BTreeMap<String, String> = entries
-        .into_iter()
-        .map(|(key, value)| {
-            let stated = if declared.withholds_values {
-                WITHHELD_VALUE.to_owned()
-            } else {
-                value
-            };
-            (key, stated)
-        })
-        .collect();
+    let submitted: ::std::collections::BTreeMap<String, String> = entries.into_iter().collect();
     let value = quoted_echo_up_to(
         &crate::state::rendered_map(&submitted),
         super::validation::MAX_QUOTED_VALUE,
@@ -387,8 +362,8 @@ mod tests {
     }
 
     /// One row of the table, as the model states it:
-    /// `(operation, member, min, max, pattern, sensitive values)`.
-    type DeclaredMap = (String, String, i64, i64, Option<String>, bool);
+    /// `(operation, member, min, max, pattern)`.
+    type DeclaredMap = (String, String, i64, i64, Option<String>);
 
     /// Every `(operation, member, key bounds, key pattern)` the MODEL declares a
     /// key-constrained map at: an operation's input member whose target is a map whose KEY
@@ -439,10 +414,6 @@ mod tests {
                     min.unwrap_or(0),
                     max.unwrap_or(i64::MAX),
                     pattern,
-                    map["value"]["target"]
-                        .as_str()
-                        .and_then(|value| shapes.get(value))
-                        .is_some_and(|value| value["traits"]["smithy.api#sensitive"].is_object()),
                 ));
             }
         }
@@ -472,7 +443,6 @@ mod tests {
                     i64::try_from(row.key_length.0).expect("a modelled bound fits an i64"),
                     i64::try_from(row.key_length.1).expect("a modelled bound fits an i64"),
                     row.key_pattern.map(ToOwned::to_owned),
-                    row.withholds_values,
                 )
             })
             .collect();
@@ -547,15 +517,15 @@ mod tests {
     /// The rows differ along what the rule generalises over: which bound is broken (over the
     /// maximum, under the minimum), how many entries the map carries and how many of them are
     /// bad, the operation and the member, the key shape's expression, a map of modelled
-    /// structures, a member admitted past its key shape's maximum, and the control rows
+    /// structures, the members admitted past their key shape's maximum, and the control rows
     /// sitting exactly ON each bound.
     #[test]
     fn a_key_outside_its_shape_earns_one_clause_at_the_member() {
         let over = "k".repeat(129);
         let at_maximum = "k".repeat(128);
-        let (_, role_mappings_max) = ROLE_MAPPINGS_KEY_LENGTH;
-        let over_role_mappings = "k".repeat(role_mappings_max + 1);
-        let at_role_mappings_max = "k".repeat(role_mappings_max);
+        let (_, provider_name_max) = PROVIDER_NAME_KEY_LENGTH;
+        let over_provider_name = "k".repeat(provider_name_max + 1);
+        let at_provider_name_max = "k".repeat(provider_name_max);
         let tags_over = format!(r#"{{"ResourceArn":"arn","Tags":{{"{over}":"over"}}}}"#);
         let tags_at_bound = format!(r#"{{"ResourceArn":"arn","Tags":{{"{at_maximum}":"ok"}}}}"#);
         let role_mappings = |key: &str| {
@@ -625,38 +595,65 @@ mod tests {
                 "SetIdentityPoolRoles",
                 role_mappings(&over),
                 vec![],
-                role_mappings_max,
+                provider_name_max,
             ),
             (
                 "a role-mapping provider exactly on the maximum the service enforces",
                 "SetIdentityPoolRoles",
-                role_mappings(&at_role_mappings_max),
+                role_mappings(&at_provider_name_max),
                 vec![],
-                role_mappings_max,
+                provider_name_max,
             ),
             (
                 "a role-mapping provider one character past that maximum, a map of modelled \
                  structures",
                 "SetIdentityPoolRoles",
-                role_mappings(&over_role_mappings),
+                role_mappings(&over_provider_name),
                 vec!["roleMappings"],
-                role_mappings_max,
+                provider_name_max,
             ),
             (
                 "an empty role-mapping provider, under the minimum",
                 "SetIdentityPoolRoles",
                 role_mappings(""),
                 vec!["roleMappings"],
-                role_mappings_max,
+                provider_name_max,
             ),
             (
-                "a principal-tag key and a login key, both past the maximum, on one request",
+                "a principal-tag key and a login key, both past the key shape's maximum: only \
+                 the principal tag is refused, a login being keyed by a provider name",
                 "GetOpenIdTokenForDeveloperIdentity",
                 format!(
                     r#"{{"IdentityPoolId":"us-east-1:0","Logins":{{"{over}":"t"}},"PrincipalTags":{{"{over}":"tier"}}}}"#
                 ),
-                vec!["logins", "principalTags"],
+                vec!["principalTags"],
                 128,
+            ),
+            (
+                "a login key past the maximum a provider name is admitted by",
+                "GetCredentialsForIdentity",
+                format!(
+                    r#"{{"IdentityId":"us-east-1:0","Logins":{{"{over_provider_name}":"t"}}}}"#
+                ),
+                vec!["logins"],
+                provider_name_max,
+            ),
+            (
+                "a supported login provider exactly on the maximum a provider name is admitted \
+                 by",
+                "CreateIdentityPool",
+                format!(
+                    r#"{{"IdentityPoolName":"pool","SupportedLoginProviders":{{"{at_provider_name_max}":"app"}}}}"#
+                ),
+                vec![],
+                provider_name_max,
+            ),
+            (
+                "an empty supported login provider, under the minimum",
+                "CreateIdentityPool",
+                r#"{"IdentityPoolName":"pool","SupportedLoginProviders":{"":"app"}}"#.to_owned(),
+                vec!["supportedLoginProviders"],
+                provider_name_max,
             ),
             (
                 "a request carrying no map at all",

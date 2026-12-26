@@ -394,12 +394,8 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
             json!({}),
             // An update that carries no settings leaves the stored collection standing,
-            // which is the one the CREATE resolved: the role it carried plus the auto-mount
-            // value the create resolves for a profile.
-            json!({
-                "ExecutionRole": EXECUTION_ROLE,
-                "AutoMountHomeEFS": "DefaultAsDomain",
-            }),
+            // which is exactly the one the CREATE carried.
+            json!({ "ExecutionRole": EXECUTION_ROLE }),
         ),
     ];
 
@@ -422,8 +418,7 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
         );
 
         // A profile reports the configuration it CARRIES: one created without any settings
-        // reports the one member the create resolves for a profile — the auto-mount value
-        // that says it follows its domain — and nothing else.
+        // carries none at all, so the member is absent from the read.
         if created_settings.is_none() {
             let (_, before) = emulator
                 .call_in(
@@ -434,9 +429,9 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
                 .await;
             assert_eq!(
                 before.get("UserSettings"),
-                Some(&json!({ "AutoMountHomeEFS": "DefaultAsDomain" })),
-                "case {case}: a profile created without settings must report the resolved \
-                 auto-mount value alone, got {before:?}"
+                None,
+                "case {case}: a profile created without settings must report no UserSettings \
+                 member, got {before:?}"
             );
         }
 

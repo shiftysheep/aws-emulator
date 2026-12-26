@@ -180,6 +180,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // option catalog.
         let region = crate::state::request_region(ctx);
 
+        // IAM decides whether this caller may update the template the request addresses
+        // BEFORE anything this account holds is read or written, against the ARN of that
+        // template and the application it is in — so a grant scoped to one saved
+        // configuration, or to one application, governs every call about it.
+        if let Some(message) = crate::service::authorization::refusal_in_context(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::configuration_template_arn(
+                &region,
+                &input.application_name,
+                &input.template_name,
+            ),
+            &crate::service::authorization::RequestConditions::new()
+                .in_application(&region, &input.application_name),
+        ) {
+            return Err(UpdateConfigurationTemplateError::access_denied(message));
+        }
+
         // How many option settings one configuration may carry is a bound on the
         // REQUEST, so it is answered before anything is resolved; the merged
         // result is checked against it again below, so neither the stored record
@@ -311,7 +330,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what is left, so an option both removed and set ends up set.
         let retained =
             crate::state::remove_option_settings(&template.option_settings, options_to_remove);
-        let option_settings = crate::state::merge_option_settings(&retained, requested_settings);
+        // The relations this service KEEPS between option values are applied to the
+        // configuration the template would hold, the same way its create applies them
+        // (`crate::state::scaling_trigger_timing`).
+        let option_settings = crate::state::reconciled_option_settings(
+            crate::state::merge_option_settings(&retained, requested_settings),
+        );
         if option_settings.len() > crate::state::MAX_CONFIGURATION_OPTION_SETTINGS {
             return Err(UpdateConfigurationTemplateError::invalid_parameter_value(
                 crate::state::too_many_option_settings_message(option_settings.len()),

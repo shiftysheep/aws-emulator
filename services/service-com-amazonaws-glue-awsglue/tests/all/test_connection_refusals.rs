@@ -9,8 +9,9 @@
 //! RULE under test: the operation tests ONE connection — the definition the request carries
 //! inline or the stored one its `ConnectionName` addresses, never both and never neither —
 //! and it supports only a UNIFIED connection, so a connection of one of the legacy kinds is
-//! refused with the modelled `InvalidInputException` stating that restriction and NAMING the
-//! connection type it was asked to test, whichever form the definition arrived in. An inline
+//! refused with the restriction on what it supports, worded as the service words it for the
+//! request form that named the connection: the inline form's sentence names the operation and
+//! the stored form's opens with the generic subject. An inline
 //! definition is then
 //! read field by field: an `AuthenticationType` whose
 //! credentials member is missing is the modelled `InvalidInputException` naming that member
@@ -85,8 +86,8 @@ async fn given_connection(router: &MultiServiceRouter, name: &str, connection_ty
 // ---------------------------------------------------------------------------
 
 /// A connection of one of the legacy kinds is refused with the restriction on what the
-/// operation supports, naming the connection type it was asked to test, whichever form the
-/// definition arrived in.
+/// operation supports, in the sentence the service words that restriction with for the request
+/// form the definition arrived in.
 ///
 /// The rows are every legacy `ConnectionType` the model declares, inline and then — for the
 /// kinds a create accepts — through a stored connection.
@@ -120,8 +121,9 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
         );
     }
 
-    // The rule is the CONNECTION's, not the request form's: a stored connection of a legacy
-    // kind earns the same refusal when it is addressed by name.
+    // The restriction is the CONNECTION's, not the request form's: a stored connection of a
+    // legacy kind is refused on the same kind, in the sentence the service words for a request
+    // that NAMED one.
     for connection_type in ["JDBC", "MONGODB", "NETWORK"] {
         let name = format!("legacy-{connection_type}");
         given_connection(&router, &name, connection_type).await;
@@ -137,7 +139,7 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
         );
         assert_eq!(
             error_message(&body),
-            messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
+            messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS,
             "case stored {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
@@ -218,13 +220,19 @@ async fn an_inline_definition_missing_its_credentials_is_the_modelled_input_refu
                 ),
                 "case {connection_type} {case}: expected the missing-member refusal, got {body}"
             );
-            // The two refusal SENTENCES are what a caller branches on, so they must differ.
-            assert_ne!(
-                error_message(&body),
+            // The two refusal SENTENCES are what a caller branches on, so they must differ —
+            // from the type-level refusal of either request form.
+            for type_level in [
                 messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
-                "case {connection_type} {case}: the field-level refusal must not carry the \
-                 type-level sentence, got {body}"
-            );
+                messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS,
+            ] {
+                assert_ne!(
+                    error_message(&body),
+                    type_level,
+                    "case {connection_type} {case}: the field-level refusal must not carry the \
+                     type-level sentence, got {body}"
+                );
+            }
         }
     }
 }

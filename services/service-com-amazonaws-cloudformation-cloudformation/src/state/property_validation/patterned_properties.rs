@@ -465,7 +465,52 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &[crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE_NAME_PROPERTY],
         pattern: r"^[A-Za-z0-9._/#-]+$",
     },
+    // An `AWS::S3::Bucket`'s lifecycle rules narrow their objects by SIZE with two members the
+    // type's schema declares as TEXT — a whole number of bytes written out — and it states the
+    // spelling they admit as digits and nothing else, beside the 20 characters that text may run
+    // to ([`super::bounded_properties::S3_OBJECT_SIZE_GREATER_THAN`] carries that bound). A value
+    // that is no such number is one no rule could narrow by: the member is
+    // `LifecycleRuleAndOperator$ObjectSizeGreaterThan`/`ObjectSizeLessThan`, Amazon S3's own
+    // `long` (`smithy_query(query="shape", shape="LifecycleRuleAndOperator")` of the `s3` model),
+    // so text outside this form reaches no handler of the type at all. Each row names the CHAIN
+    // down to the member, so every rule the declaration lists is judged at its own element.
+    PatternedProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            super::enum_properties::S3_LIFECYCLE_RULES,
+            super::bounded_properties::S3_OBJECT_SIZE_GREATER_THAN,
+        ],
+        pattern: S3_OBJECT_SIZE_PATTERN,
+    },
+    PatternedProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::LIFECYCLE_CONFIGURATION,
+            super::enum_properties::S3_LIFECYCLE_RULES,
+            super::bounded_properties::S3_OBJECT_SIZE_LESS_THAN,
+        ],
+        pattern: S3_OBJECT_SIZE_PATTERN,
+    },
+    // An `AWS::S3::AccessPoint`'s `BucketAccountId` is the account the bucket it fronts lives
+    // under — `CreateAccessPoint$BucketAccountId`, Amazon S3 Control's own `AccountId`
+    // (`smithy_query(query="operation", operation="CreateAccessPoint")` of the `s3control`
+    // model), whose published form is the twelve digits of an AWS account id — which this type's
+    // schema states verbatim, anchors and all. A value of any other length names no account the
+    // point could be made against, so the schema validation refuses it before anything is asked
+    // of that service.
+    PatternedProperty {
+        resource_type: crate::state::provisioning::s3_access_point::S3_ACCESS_POINT,
+        property: &["BucketAccountId"],
+        pattern: r"^\d{12}$",
+    },
 ];
+
+/// The spelling an `AWS::S3::Bucket`'s schema states for either object-size bound of a lifecycle
+/// rule: the digits of a whole number of bytes, in the schema's own spelling — which it anchors
+/// at neither end, so what it states is that the value carries such a number at all, and that is
+/// the text a refusal quotes.
+const S3_OBJECT_SIZE_PATTERN: &str = r"[0-9]+";
 
 /// Every failure a resource's values earn against the patterns its type's schema states
 /// ([`PATTERNED_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue

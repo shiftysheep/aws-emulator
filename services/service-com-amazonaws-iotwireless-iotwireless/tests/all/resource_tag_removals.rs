@@ -306,6 +306,145 @@ async fn a_tag_removal_is_keyed_and_leaves_the_rest_in_place() {
     }
 }
 
+/// A removal reaches the tags of exactly ONE resource — the one carrying the ARN the request
+/// gave — so a sibling of the same kind carrying the same keys keeps every one of them. And a
+/// key a removal took off is an ordinary key afterwards: writing it again records it, with the
+/// value that write gives, so a removal leaves no tombstone behind.
+///
+/// Asserted for every taggable kind, each created twice with the same tag set, so the rule is
+/// not read off one kind's store.
+#[tokio::test]
+async fn a_removal_touches_only_the_resource_its_arn_names() {
+    let router = router();
+    let host = "TagRemovalScopeDest";
+    seed_destination(&router, host).await;
+
+    // The tag set both resources of a kind start from.
+    let shared = json!([
+        { "Key": "stage", "Value": "test" },
+        { "Key": "owner", "Value": "fleet-a" },
+    ]);
+    let untouched = vec![
+        ("owner".to_string(), "fleet-a".to_string()),
+        ("stage".to_string(), "test".to_string()),
+    ];
+
+    /// Create one resource of `kind` carrying `tags`, and answer with the ARN it reports.
+    async fn seed(
+        router: &MultiServiceRouter,
+        case: &str,
+        kind: &super::resource_tags::Kind,
+        tags: &Value,
+    ) -> String {
+        let (status, created) = call(
+            router,
+            Method::POST,
+            kind.uri,
+            Some(body_with(kind, &Some(tags.clone()))),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "case {case:?}: expected 201 from the create, got {status} {created}"
+        );
+        created["Arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no Arn in {created}"))
+            .to_string()
+    }
+
+    for (addressed_kind, witness_kind) in kinds("ScopeA", host)
+        .into_iter()
+        .zip(kinds("ScopeB", host))
+    {
+        let case = addressed_kind.case;
+        // The two resources of a case must be of the SAME kind: the table pairs them by
+        // position, so a kind the table ever reorders would otherwise compare two kinds.
+        assert_eq!(
+            case, witness_kind.case,
+            "the addressed resource and its witness must be of one kind, got {case:?} and {:?}",
+            witness_kind.case
+        );
+        let addressed = seed(&router, case, &addressed_kind, &shared).await;
+        let witness = seed(&router, case, &witness_kind, &shared).await;
+
+        let (status, answered) = untag_resource(&router, &addressed, &["stage"]).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: expected 204 from UntagResource for {addressed}, got {status} \
+             {answered}"
+        );
+
+        let (status, listed) = list_tags(&router, &addressed).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: expected 200 from ListTagsForResource for {addressed}, got {status} \
+             {listed}"
+        );
+        assert_eq!(
+            pairs(&listed["Tags"]),
+            vec![("owner".to_string(), "fleet-a".to_string())],
+            "case {case:?}: expected only the key the removal left, got {listed}"
+        );
+
+        let (status, listed) = list_tags(&router, &witness).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: expected 200 from ListTagsForResource for {witness}, got {status} \
+             {listed}"
+        );
+        assert_eq!(
+            pairs(&listed["Tags"]),
+            untouched,
+            "case {case:?}: expected the sibling's own tags to survive a removal addressed \
+             elsewhere, {untouched:?}, got {listed}"
+        );
+
+        // The removed key, written again: an ordinary write of an ordinary key.
+        let (status, answered) = tag_resource(
+            &router,
+            &addressed,
+            json!([{ "Key": "stage", "Value": "rewritten" }]),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: expected 204 from TagResource for {addressed}, got {status} {answered}"
+        );
+
+        let (status, listed) = list_tags(&router, &addressed).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: expected 200 from ListTagsForResource for {addressed}, got {status} \
+             {listed}"
+        );
+        let expected = vec![
+            ("owner".to_string(), "fleet-a".to_string()),
+            ("stage".to_string(), "rewritten".to_string()),
+        ];
+        assert_eq!(
+            pairs(&listed["Tags"]),
+            expected,
+            "case {case:?}: expected the re-written key back beside the survivor, {expected:?}, \
+             got {listed}"
+        );
+
+        let (_, listed) = list_tags(&router, &witness).await;
+        assert_eq!(
+            pairs(&listed["Tags"]),
+            untouched,
+            "case {case:?}: expected the sibling to keep its own values after a write addressed \
+             elsewhere, {untouched:?}, got {listed}"
+        );
+    }
+}
+
 /// A removal addresses the resource that carries the ARN the request gave: an ARN of this
 /// service no stored record carries is a 404 worded for that ARN, a value that is no ARN of
 /// this service at all is bad input naming that value back, and neither removes anything.

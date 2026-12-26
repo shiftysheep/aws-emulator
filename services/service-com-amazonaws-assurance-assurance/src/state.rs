@@ -9,11 +9,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::ops::types::{ControlGroup, Environment, Framework, ProjectSummary};
+use crate::ops::types::{Control, ControlGroup, Environment, Framework, ProjectSummary, Requirement};
 
 /// The FORM a value naming an environment must take, which every lookup is held to before
 /// this store is asked anything. See that module's own docs.
 pub mod environment_lookup;
+
+/// The evidence a project holds — the document, its versions, and how each refusal about one
+/// is worded. See that module's own docs.
+pub mod evidence;
 
 /// The region an ARN is minted in when the request carries no SigV4 credential scope to
 /// read one from.
@@ -58,11 +62,24 @@ pub const STATUS_PENDING: &str = "PENDING";
 /// the two; `MANAGED` is AWS's own catalogue, which no create mints into.
 pub const CONTROL_TYPE_CUSTOM: &str = "CUSTOM";
 
+/// How an assessment evaluates a leaf control that was classified by control intent without
+/// naming a workflow.
+///
+/// `CreateControlInput$workflowType`: "When omitted and controlIntents are present, the
+/// service defaults this to automated-scan."
+pub const DEFAULT_WORKFLOW_TYPE: &str = "automated-scan";
+
 /// The release status a framework settles in once it has been published.
 ///
 /// `PublishFramework`: "Publishes a custom framework, transitioning its status from PENDING
 /// to ACTIVE. You can enable only ACTIVE frameworks on an environment."
 pub const STATUS_ACTIVE: &str = "ACTIVE";
+
+/// How an assessment runs for a framework a caller enabled without choosing a mode.
+///
+/// `EnableFrameworkInput$assessmentMode`: "The way that assessments run for the framework. The
+/// default is SCHEDULED."
+pub const DEFAULT_ASSESSMENT_MODE: &str = "SCHEDULED";
 
 /// The framework-name prefix AWS keeps for its own managed frameworks.
 ///
@@ -123,6 +140,14 @@ pub const MAX_FRAMEWORKS_PER_ENVIRONMENT: usize = 100;
 /// modelled `length ..1000`.
 pub const MAX_CONTROL_GROUPS_PER_FRAMEWORK: usize = 100;
 
+/// How many leaf controls one framework version holds at once, past which `CreateControl`
+/// refuses rather than growing this process's memory for as long as a caller keeps asking.
+///
+/// An emulator-chosen bound rather than an AWS-published quota. It is no larger than what a
+/// listing can report about one control group at all: `ControlSummaryList` is modelled
+/// `length ..1000`.
+pub const MAX_CONTROLS_PER_FRAMEWORK: usize = 1000;
+
 /// A project of one governance environment: its name, the resource filters that decide
 /// which resources are in its scope, and when it was created.
 #[derive(Debug, Clone)]
@@ -138,6 +163,41 @@ pub struct Project {
     /// When the project was created. Not reported by any operation in this slice;
     /// `ListProjects` orders by name, so this records the fact rather than driving it.
     pub created_at: ::aws_smithy_types::DateTime,
+    /// The framework versions enabled for this project, keyed by the framework's name
+    /// together with its version.
+    ///
+    /// "Enables a compliance framework for a PROJECT in a governance environment"
+    /// (`smithy_query(query="doc",shape="EnableFramework")`), so an enablement belongs to the
+    /// project it was made for: two projects of one environment enable and disable the same
+    /// framework version independently, and a deleted project takes its own enablements with
+    /// it.
+    pub enabled_frameworks: BTreeMap<(String, String), FrameworkEnablement>,
+    /// The evidence added to this project, keyed by `evidenceId`.
+    ///
+    /// Evidence is addressed by an environment, a project and an id
+    /// (`smithy_query(query="operation",operation="GetEvidence")`), so it is held under the
+    /// project it was added to: two projects of one environment hold their own documents, and
+    /// a deleted project takes its evidence with it.
+    pub evidence: BTreeMap<String, evidence::StoredEvidence>,
+}
+
+/// What one project's enablement of one framework version records.
+///
+/// The framework and the version are the key this is held under, so what is held here is only
+/// what the enable itself chose and when it chose it.
+#[derive(Debug, Clone)]
+pub struct FrameworkEnablement {
+    /// "The way that assessments run for the framework"
+    /// (`EnableFrameworkOutput$assessmentMode`), as the enable supplied it — absent when it
+    /// named none, which the model words as the field being empty.
+    pub assessment_mode: Option<String>,
+    /// When the framework was first enabled for this project
+    /// (`EnabledFrameworkSummary$createdAt`).
+    pub created_at: ::aws_smithy_types::DateTime,
+    /// When the enablement was last changed (`EnabledFrameworkSummary$updatedAt`) — the same
+    /// instant as [`Self::created_at`] until a later enable of the same pair changes how its
+    /// assessments run.
+    pub updated_at: ::aws_smithy_types::DateTime,
 }
 
 /// One governance environment: the record every reader reports, plus the projects under
@@ -178,6 +238,15 @@ pub struct StoredFramework {
     /// names one within its framework version — so a lookup is scoped to its owner and a
     /// listing has a stable order to page through.
     pub control_groups: BTreeMap<String, ControlGroupRecord>,
+    /// The framework version's LEAF controls, keyed by `controlId`.
+    ///
+    /// A leaf control is "a control with no child controls, in a custom framework"
+    /// (`smithy_query(query="doc",shape="CreateControl")`) created inside one of the groups
+    /// above, so it is held beside them under the version that owns both: the group it belongs
+    /// to is a member of the record rather than a second map, which is what lets one lookup
+    /// answer both "does this version hold that control" and "does that group still hold
+    /// controls".
+    pub controls: BTreeMap<String, ControlRecord>,
 }
 
 /// What a create supplied about one control group, held under the framework version that
@@ -202,6 +271,46 @@ pub struct ControlGroupRecord {
     /// `ListControlGroups` orders a page by once that operation is implemented — dropping it
     /// here would lose a choice no later call could recover.
     pub display_order: Option<i32>,
+}
+
+/// What a create supplied about one leaf control, held under the framework version that owns
+/// it.
+///
+/// Its identity (`controlId`, the framework and the version) is where it is stored, its `type`
+/// is the one a create mints ([`CONTROL_TYPE_CUSTOM`]) and its `status` is its framework
+/// version's release status, which is the unit `PublishFramework` moves — so neither is held
+/// here. Every reader builds its own reported shape from this one record, so a read and a
+/// listing cannot drift.
+#[derive(Debug, Clone)]
+pub struct ControlRecord {
+    /// The control group this control was created inside: `CreateControlInput$parentControlId`
+    /// is "The identifier of the parent control group", and `Control$groupId` reports it.
+    pub group_id: String,
+    /// The control's display name, which `CreateControl` requires.
+    pub title: String,
+    /// The control's description, absent when the create named none.
+    pub description: Option<String>,
+    /// "The individual checks an assessment scores for this control"
+    /// (`Control$requirements`), as the create supplied them — absent when it supplied none,
+    /// which `Control$requirements` words as "Absent when the control has none".
+    pub requirements: Option<Vec<Requirement>>,
+    /// "The technical control intents classify how an assessment evaluates this leaf control"
+    /// (`Control$controlIntents`), as the create supplied them.
+    pub control_intents: Option<Vec<String>>,
+    /// How an assessment evaluates this control, as [`workflow_type_of`] settled it from what
+    /// the create supplied.
+    pub workflow_type: Option<String>,
+    /// "The ordering key that determines the display sequence within the framework"
+    /// (`CreateControlInput$displayOrder`), as the create supplied it. No modelled control
+    /// shape has a member for it, so it is never reported back: it is held because it is the
+    /// sequence the caller chose, which `ListControls` orders a page by, and dropping it would
+    /// lose a choice no later call could recover.
+    pub display_order: Option<i32>,
+    /// When the control was created (`Control$createdAt`).
+    pub created_at: ::aws_smithy_types::DateTime,
+    /// When the control was last changed (`Control$updatedAt`) — the same instant as
+    /// [`Self::created_at`] until an update rewrites it.
+    pub updated_at: ::aws_smithy_types::DateTime,
 }
 
 impl StoredFramework {
@@ -233,19 +342,67 @@ impl StoredFramework {
     /// bound to it — which is the state a publish refuses.
     ///
     /// A control tree hangs off the framework version: a control group is the node a create
-    /// puts in it, and a leaf control is created inside a group, so a version holding a group
+    /// puts in it, and a leaf control is created inside a group, so a version holding either
     /// holds a control.
     pub fn holds_no_controls(&self) -> bool {
-        self.control_groups.is_empty()
+        self.control_groups.is_empty() && self.controls.is_empty()
+    }
+
+    /// The leaf control this framework version holds under `control_id`, as a read reports it.
+    pub fn control(&self, control_id: &str) -> Option<Control> {
+        let record = self.controls.get(control_id)?;
+        Some(Control {
+            r#type: CONTROL_TYPE_CUSTOM.to_string(),
+            framework: self.framework.framework_name.clone(),
+            control_id: Some(control_id.to_string()),
+            framework_version: self.framework.framework_version.clone(),
+            group_id: Some(record.group_id.clone()),
+            title: Some(record.title.clone()),
+            description: record.description.clone(),
+            requirements: record.requirements.clone(),
+            control_intents: record.control_intents.clone(),
+            workflow_type: record.workflow_type.clone(),
+            // A leaf control has no publish of its own: the framework version is what
+            // `PublishFramework` moves from PENDING to ACTIVE, so the control's lifecycle
+            // status is its framework version's.
+            status: self.framework.status.clone(),
+            created_at: Some(record.created_at),
+            updated_at: Some(record.updated_at),
+        })
+    }
+
+    /// Whether the control group `control_id` names still holds leaf controls.
+    ///
+    /// "The group must be empty (no child controls) before you delete it"
+    /// (`smithy_query(query="doc",shape="DeleteControlGroup")`), and a child control names the
+    /// group it was created inside, so the answer is whether any control of this version names
+    /// that group.
+    pub fn group_holds_controls(&self, control_id: &str) -> bool {
+        self.controls
+            .values()
+            .any(|control| control.group_id == control_id)
+    }
+
+    /// Whether this framework version already holds as many leaf controls as it may
+    /// ([`MAX_CONTROLS_PER_FRAMEWORK`]), past which a create is refused.
+    pub fn controls_are_full(&self) -> bool {
+        self.controls.len() >= MAX_CONTROLS_PER_FRAMEWORK
+    }
+
+    /// Remove the leaf control this framework version holds under `control_id` and answer the
+    /// record that was removed — `None` when the version holds no such control.
+    pub fn remove_control(&mut self, control_id: &str) -> Option<ControlRecord> {
+        self.controls.remove(control_id)
     }
 
     /// Remove the control group this framework version holds under `control_id` and answer
     /// the record that was removed — `None` when the version holds no such group.
     ///
-    /// "The group must be empty (no child controls) before you delete it"
-    /// (`smithy_query(query="doc",shape="DeleteControlGroup")`): a leaf control exists only
-    /// once a create put one inside a group, and this store holds no record of one, so there
-    /// is no non-empty group for that rule to refuse yet.
+    /// The group's own record is all this removes. Whether it may be removed at all is the
+    /// caller's question: "the group must be empty (no child controls) before you delete it"
+    /// (`smithy_query(query="doc",shape="DeleteControlGroup")`) is a precondition answered as
+    /// a conflict, not a cascade that would take the child controls with it (see
+    /// [`Self::group_holds_controls`]).
     pub fn remove_control_group(&mut self, control_id: &str) -> Option<ControlGroupRecord> {
         self.control_groups.remove(control_id)
     }
@@ -276,6 +433,33 @@ impl StoredEnvironment {
     /// ([`MAX_FRAMEWORKS_PER_ENVIRONMENT`]), past which a create is refused.
     pub fn frameworks_are_full(&self) -> bool {
         self.frameworks.len() >= MAX_FRAMEWORKS_PER_ENVIRONMENT
+    }
+
+    /// The version of `name` an enable that named no version is about: the last of the
+    /// versions of that name this environment holds, in the order versions sort in.
+    ///
+    /// `EnableFrameworkInput$frameworkVersion` is the one member of a framework's identity the
+    /// operation does not require, so a call that omits it still has to name one version to
+    /// enable — and the one a caller asking for "that framework" means is the newest it
+    /// created, which is the last version of that name in this store's order.
+    pub fn latest_framework_version(&self, name: &str) -> Option<&str> {
+        self.frameworks
+            .keys()
+            .filter(|(held, _)| held == name)
+            .map(|(_, version)| version.as_str())
+            .next_back()
+    }
+
+    /// Whether any project of this environment currently enables the framework `name` at
+    /// `version`.
+    ///
+    /// `DeleteFramework`: "Before you delete a framework, you must disable it in every project
+    /// where it is enabled", so the question a delete asks is about EVERY project at once.
+    pub fn framework_is_enabled(&self, name: &str, version: &str) -> bool {
+        let identity = (name.to_string(), version.to_string());
+        self.projects
+            .values()
+            .any(|project| project.enabled_frameworks.contains_key(&identity))
     }
 
     /// Remove the framework this environment holds under `name` at `version`, with the control
@@ -583,12 +767,14 @@ pub fn empty_framework_message(framework: &str, version: &str) -> String {
 /// How this service states that the framework version a delete addressed is not empty yet.
 ///
 /// `DeleteFramework`: "A framework in PENDING status must be empty (no control groups or
-/// controls) before you delete it. Otherwise, you receive a ConflictException." The sentence
-/// follows the template this service words a framework's state in — the fixed text naming the
-/// kind of resource and the state it is in, then the identity the request addressed, which for
-/// a framework is its name together with its version.
-pub fn framework_not_empty_message(framework: &str, version: &str) -> String {
-    format!("Framework not empty: {framework} version {version}")
+/// controls) before you delete it. Otherwise, you receive a ConflictException." Like every
+/// other emptiness precondition this service words — a control group that still holds controls,
+/// an environment that still holds projects — the sentence is fixed text: it names the kind of
+/// child that blocks the delete and the remediation, which is the caller's next call, and
+/// interpolates nothing from the request.
+pub fn framework_not_empty_message() -> String {
+    "Framework contains control groups. Delete all control groups before deleting the framework."
+        .to_string()
 }
 
 /// How this service states that the environment already holds that framework version.
@@ -606,10 +792,12 @@ pub fn framework_conflict_message(framework: &str, version: &str) -> String {
 /// framework version it named.
 ///
 /// AWS's template for a resource that was not found: the fixed text naming the kind of
-/// resource, then the identifier the request asked for — here the `controlId`, which is what
-/// names a group within its framework version.
-pub fn control_group_not_found_message(control_id: &str) -> String {
-    format!("Control group not found: {control_id}")
+/// resource, then the identifier the request asked for. A control group, like a leaf control,
+/// is identified by the framework it belongs to together with its own `controlId`, joined by a
+/// literal slash, so both halves of that identity are named — the framework name and the
+/// control id, each taken from the request.
+pub fn control_group_not_found_message(framework: &str, control_id: &str) -> String {
+    format!("Control group not found: {framework}/{control_id}")
 }
 
 /// How this service states that the framework version already holds a control group under
@@ -628,6 +816,97 @@ pub fn control_group_quota_message(framework: &str, version: &str) -> String {
          groups for framework {framework} version {version}. Review your quota and request an \
          increase if needed."
     )
+}
+
+/// How this service states that the control group a delete addressed still holds child
+/// controls.
+///
+/// `DeleteControlGroup`: "The group must be empty (no child controls) before you delete it."
+/// The sentence is fixed text — it names no value from the request — and states the
+/// remediation, which is the caller's next call.
+pub fn control_group_not_empty_message() -> String {
+    "Control group contains controls. Delete all controls in the group first.".to_string()
+}
+
+/// How this service states that the leaf control a request named does not exist within the
+/// framework version it named.
+///
+/// AWS's template for a resource that was not found: the fixed text naming the kind of
+/// resource, then the identifier the request asked for. A control is identified by the
+/// framework it belongs to together with its own `controlId`, joined by a literal slash, so
+/// both halves of that identity are named — the framework name and the control id, each taken
+/// from the request.
+pub fn control_not_found_message(framework: &str, control_id: &str) -> String {
+    format!("Control not found: {framework}/{control_id}")
+}
+
+/// How this service states that the framework version already holds a leaf control under that
+/// identifier.
+pub fn control_conflict_message(control_id: &str) -> String {
+    format!("Control already exists: {control_id}")
+}
+
+/// How this service states that a framework version holds as many leaf controls as it may.
+pub fn control_quota_message(framework: &str, version: &str) -> String {
+    format!(
+        "The request would exceed the quota of {MAX_CONTROLS_PER_FRAMEWORK} controls for \
+         framework {framework} version {version}. Review your quota and request an increase if \
+         needed."
+    )
+}
+
+/// How this service states that the framework version a delete addressed is still enabled in a
+/// project.
+///
+/// `DeleteFramework`: "Before you delete a framework, you must disable it in every project
+/// where it is enabled. Otherwise, you receive a ConflictException." The sentence names the
+/// framework and the version the request addressed — the identity every framework operation
+/// names one by — and states the remediation, which is the caller's next call.
+pub fn framework_enabled_message(framework: &str, version: &str) -> String {
+    format!(
+        "Framework {framework} version {version} is currently enabled and must be disabled \
+         before deletion"
+    )
+}
+
+/// How this service states that a framework version a caller asked to enable has not been
+/// published yet.
+///
+/// `PublishFramework`: "You can enable only ACTIVE frameworks on an environment", so a version
+/// still in [`STATUS_PENDING`] cannot be enabled; the sentence names the identity the request
+/// addressed and the publish that resolves it.
+pub fn framework_not_published_message(framework: &str, version: &str) -> String {
+    format!("Framework {framework} version {version} is not published. Publish it before enabling.")
+}
+
+/// How this service states that the environment a delete addressed still holds projects.
+///
+/// An environment is this service's root resource and a project is its child, and the delete
+/// refuses rather than taking the children with it. The sentence is fixed text — it names no
+/// value from the request — and states the remediation, which is the caller's next call.
+pub fn environment_has_projects_message() -> String {
+    "The environment has projects. Delete the environment's projects, then delete the \
+     environment"
+        .to_string()
+}
+
+/// How an assessment evaluates a leaf control, from what its create supplied.
+///
+/// `CreateControlInput$workflowType`: "The optional evaluation workflow type. When omitted and
+/// controlIntents are present, the service defaults this to automated-scan." So a create that
+/// named one keeps it; one that named none but classified the control by intent gets that
+/// default; and one that named neither leaves the member absent, because nothing has decided
+/// how the control is evaluated.
+pub fn workflow_type_of(
+    workflow_type: Option<String>,
+    control_intents: Option<&Vec<String>>,
+) -> Option<String> {
+    match workflow_type {
+        Some(chosen) => Some(chosen),
+        None => control_intents
+            .is_some_and(|intents| !intents.is_empty())
+            .then(|| DEFAULT_WORKFLOW_TYPE.to_string()),
+    }
 }
 
 /// How this service states that an environment holds as many frameworks as it may.

@@ -4,6 +4,14 @@
 //! Reports the resources of this account that are managed through inventory, one page
 //! at a time, scoped by the documented filters. A pure read: it writes nothing.
 //!
+//! ## The page token is the walk's position
+//!
+//! Every successful read hands the caller back a `NextToken`: it names the position the
+//! walk has reached — the last resource the page reported — so presenting it continues
+//! from there. It is a CURSOR rather than a promise that more resources remain, so a
+//! caller reads the end of the walk off a page shorter than the size it asked for, and a
+//! read of an inventory that holds nothing still names the position it started from.
+//!
 //! ## Where the inventory comes from
 //!
 //! Nothing in this service's API registers a resource, so an inventory kept in this
@@ -469,7 +477,7 @@ fn scoped_filter(filter: InventoryFilter) -> Result<ScopedFilter, ListResourceIn
         // `tag:<key>` is a family rather than one name: what follows the prefix is the
         // tag key the filter scopes on, and a filter naming no key scopes on nothing.
         _ => match name.strip_prefix(FILTER_TAG_PREFIX).unwrap_or_default() {
-            "" => return Err(invalid_parameter(crate::state::unsupported_filter_message(&name))),
+            "" => return Err(invalid_parameter(crate::state::invalid_filter_key_message(&name))),
             key => Scope::Tag(key.to_string()),
         },
     };
@@ -551,8 +559,9 @@ fn scope_fingerprint(region: &str, filters: &[ScopedFilter]) -> u64 {
     hasher.finish()
 }
 
-/// A page token naming the resource the NEXT page starts at, bound to the scope the page
-/// was issued under.
+/// A page token naming the position a walk has REACHED — the last resource it reported —
+/// bound to the scope the page was issued under. The next page starts strictly after that
+/// resource, and the empty position is the start of the walk, before every resource.
 ///
 /// `NextToken` is modelled opaque, so the token is hex-encoded rather than handed back in
 /// the clear — the spelling this service's other paged reads use. That makes it opaque to
@@ -560,12 +569,13 @@ fn scope_fingerprint(region: &str, filters: &[ScopedFilter]) -> u64 {
 /// a fingerprint of the request's own scope and the id of a resource the caller just saw.
 /// The fingerprint is what makes a page a continuation of THIS query: presenting the token
 /// with other `Filters` is refused rather than silently resuming a different walk.
-fn encode_page_token(fingerprint: u64, resource_id: &str) -> String {
-    hex::encode(format!("{fingerprint:016x}:{resource_id}"))
+fn encode_page_token(fingerprint: u64, reached: &str) -> String {
+    hex::encode(format!("{fingerprint:016x}:{reached}"))
 }
 
-/// The resource id a page token names, or a modelled 400 when the token is not one this
-/// operation issued for this scope.
+/// The position a page token names, or a modelled 400 when the token is not one this
+/// operation issued for this scope. The empty position is the start of the walk, which is
+/// what a token issued for a page that reported nothing names.
 fn decode_page_token(
     token: &str,
     fingerprint: u64,
@@ -574,11 +584,10 @@ fn decode_page_token(
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|decoded| {
-            let (issued_for, resource_id) = decoded.split_once(':')?;
-            // Both halves have to be ones this operation wrote: the scope it issued the
-            // token under, and a resource id it could have paged at.
-            (issued_for == format!("{fingerprint:016x}") && !resource_id.is_empty())
-                .then(|| resource_id.to_string())
+            let (issued_for, reached) = decoded.split_once(':')?;
+            // The scope has to be the one this operation issued the token under, so a
+            // token presented against another query names no position in this one.
+            (issued_for == format!("{fingerprint:016x}")).then(|| reached.to_string())
         })
         .ok_or_else(|| invalid_parameter(crate::state::invalid_parameter_message(NEXT_TOKEN_MEMBER)))
 }
@@ -978,11 +987,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = scoped_filters(input.filters)?;
         let page_size = page_size(input.max_results)?;
         let fingerprint = scope_fingerprint(&region, &filters);
-        let start = input
+        // Where this page resumes: the position a token the caller presents names, or the
+        // start of the walk when it presents none.
+        let resumed_at = input
             .next_token
             .as_deref()
             .map(|token| decode_page_token(token, fingerprint))
-            .transpose()?;
+            .transpose()?
+            .unwrap_or_default();
 
         let read = inventoried_resources(ctx, &region).await;
         // A class of resource no owner answered for is a class nothing is known about, so
@@ -992,28 +1004,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let mut resources = read.resources;
         // One stable, total order on every call — the resources' own ids — so a token
-        // naming the id the next page starts at resumes exactly where the page ended.
+        // naming the resource a page last reported resumes exactly where it ended.
         resources.sort_by(|left, right| left.id().cmp(right.id()));
 
         let mut resource_inventory_list = Vec::with_capacity(page_size.min(resources.len()));
-        let mut next_token = None;
+        // The position this page leaves the walk at: the last resource it reports, or the
+        // position it resumed from when it reports none, which is where a caller that
+        // presents the token back continues from.
+        let mut reached = resumed_at.clone();
         for resource in resources
             .iter()
-            .filter(|resource| start.as_deref().is_none_or(|from| resource.id() >= from))
+            .filter(|resource| resource.id() > resumed_at.as_str())
             .filter(|resource| filters.iter().all(|filter| resource.matches(filter)))
         {
-            // The first resource that does not fit becomes the next page's start, and
-            // only then is a `NextToken` emitted — the last page carries none.
             if resource_inventory_list.len() == page_size {
-                next_token = Some(encode_page_token(fingerprint, resource.id()));
                 break;
             }
+            reached = resource.id().to_string();
             resource_inventory_list.push(resource.wire.clone());
         }
 
         Ok(ListResourceInventoryOutput {
             resource_inventory_list: Some(resource_inventory_list),
-            next_token,
+            // A successful read always hands the caller the position its walk reached:
+            // this read's token is the walk's CURSOR, not a flag that more resources
+            // remain, so a caller reads the end of the walk off a page shorter than the
+            // size it asked for rather than off an absent member.
+            next_token: Some(encode_page_token(fingerprint, &reached)),
         })
     }
 }
@@ -1093,21 +1110,25 @@ mod tests {
     }
 
     /// A page token round-trips under the scope that minted it, and names no position
-    /// under any other scope.
+    /// under any other scope. The positions span what the walk reaches: a resource it
+    /// reported, and the start of the walk, which is what a page reporting nothing
+    /// reaches.
     #[test]
     fn page_tokens_name_a_position_in_their_own_scope() {
         let scope = scope_fingerprint("us-east-1", &[]);
         let other = scope_fingerprint("us-west-2", &[]);
-        let token = encode_page_token(scope, "i-0123456789abcdef0");
-        assert_eq!(
-            decode_page_token(&token, scope).ok(),
-            Some("i-0123456789abcdef0".to_string()),
-            "case own scope: expected the resource id back from {token}"
-        );
-        assert!(
-            decode_page_token(&token, other).is_err(),
-            "case another scope: expected {token} to name no position"
-        );
+        for reached in ["i-0123456789abcdef0", "h-0123456789abcdef0", ""] {
+            let token = encode_page_token(scope, reached);
+            assert_eq!(
+                decode_page_token(&token, scope).ok(),
+                Some(reached.to_string()),
+                "case {reached:?}: expected the position back from {token}"
+            );
+            assert!(
+                decode_page_token(&token, other).is_err(),
+                "case {reached:?}: expected {token} to name no position under another scope"
+            );
+        }
         for forged in ["", "zz", &hex::encode("nope"), &hex::encode("0000000000000000:")] {
             assert!(
                 decode_page_token(forged, scope).is_err(),

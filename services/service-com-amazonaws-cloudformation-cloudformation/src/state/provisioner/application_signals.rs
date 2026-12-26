@@ -414,12 +414,14 @@ fn declared_slo_members(declared: &Value) -> Map<String, Value> {
 ///
 /// Named apart from [`renamed_member`], the lower-camel re-casing lookup of
 /// [`super::application_services`]: this is a shallow rename of ONE member of a structure,
-/// which is what the two SLI shapes differ by.
+/// which is what the two SLI shapes differ by — and what any other arm whose type states a
+/// nested member under another name than the owning call takes it under needs, so it is shared
+/// rather than copied (`super::ses_v2_resources`'s route list is the other one).
 ///
 /// A declaration that is not an object, or that does not carry that member, passes through
 /// unchanged: what reaches the owning operation is what the declaration said, so a document
 /// its own validation refuses is refused THERE rather than silently reshaped here.
-fn with_renamed_member(declared: &Value, property: &str, member: &str) -> Value {
+pub(super) fn with_renamed_member(declared: &Value, property: &str, member: &str) -> Value {
     let Some(members) = declared.as_object() else {
         return declared.clone();
     };

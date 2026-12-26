@@ -29,6 +29,13 @@
 //!   name an operator serves it under, a routable bind — the host it is reached at, which is
 //!   the only address of this emulator a client of that deployment can dial.
 //!
+//! And where one IS answered — the per-node and per-role endpoints of a cache placed in a VPC of
+//! the account, which only a client inside that VPC is ever handed — what it publishes is that
+//! NAME ([`super::CacheClusterRecord::node_endpoint_address`],
+//! [`super::ReplicationGroupRecord::role_endpoint_address_of`]): the VPC's own resolver answers it
+//! with the address the node's interface holds there, and this emulator serves the cache at the
+//! name and at that address alike.
+//!
 //! The client-download page is composed on that same endpoint.
 //!
 //! The base URL the emulator is reached at is read ONCE, when the cache is created

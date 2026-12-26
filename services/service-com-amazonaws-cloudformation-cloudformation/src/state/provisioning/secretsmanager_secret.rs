@@ -128,6 +128,11 @@ const NAME: &str = "Name";
 const REPLICA_REGIONS: &str = "ReplicaRegions";
 /// See [`REPLICA_REGIONS`].
 const ADD_REPLICA_REGIONS: &str = "AddReplicaRegions";
+/// The call that puts a secret that ALREADY EXISTS into a further Region, which is the one
+/// member `UpdateSecret` does not carry: "Replicates the secret to a new Regions"
+/// (`ReplicateSecretToRegions`, AWS Secrets Manager's own model), taking the same
+/// `AddReplicaRegions` list the create does ([`replicate`]).
+const REPLICATE_SECRET_TO_REGIONS: &str = "ReplicateSecretToRegions";
 
 /// `DescribeSecret`'s member reporting the Regions a secret is replicated to, and the member
 /// of each entry naming one — the Regions the removal has to take the replicas out of before
@@ -323,10 +328,12 @@ pub(super) async fn removal(
 /// the declared `Tags` asks nothing of this call and the secret keeps its ARN, its name, its
 /// current version and its value.
 ///
-/// `Ok(None)` is a change that call cannot make, so the deployment reports it as not applied
-/// rather than as a success that dropped it: a changed `ReplicaRegions` list, which is
-/// `ReplicateSecretToRegions` and `RemoveRegionsFromReplication` rather than a member of the
-/// update.
+/// The REPLICATION is not this call's either, and it is not a change the deployment leaves
+/// unapplied: a declared `ReplicaRegions` list is put in force through the two calls of the
+/// owning service's that own it ([`replicate`]) — "Replicates the secret to a new Regions"
+/// (`ReplicateSecretToRegions`) and `RemoveRegionsFromReplication` — after the update itself,
+/// so a deployment that adds a Region to a secret the stack already has leaves the secret with
+/// its ARN, its name and its value, and with a replica in that Region.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -337,9 +344,6 @@ pub(super) async fn update(
     // Refused whatever else changed: a declaration stating both value forms describes no
     // single value, so it is no more deployable as an update than as a create.
     let declared_form = value_form(declared)?;
-    if declared.get(REPLICA_REGIONS) != resource.properties.get(REPLICA_REGIONS) {
-        return Ok(None);
-    }
     let mut request = Map::new();
     request.insert(
         "SecretId".to_string(),
@@ -362,9 +366,100 @@ pub(super) async fn update(
         request.insert(SECRET_STRING.to_string(), Value::String(value));
     }
     call_secretsmanager(ctx, region, "UpdateSecret", &Value::Object(request)).await?;
+    replicate(ctx, region, resource, declared).await?;
     // The secret keeps its ARN across an update, so the handle the stack publishes — and
     // every attribute read off it — is unchanged.
     Ok(Some(Created::default()))
+}
+
+/// Put the declared `ReplicaRegions` list in force on the secret the stack already has,
+/// through the two calls of the owning service's that own a secret's replication:
+/// `RemoveRegionsFromReplication` for the Regions the declaration no longer states, and
+/// `ReplicateSecretToRegions` for the ones it states anew.
+///
+/// `UpdateSecret` carries no replica at all — `AddReplicaRegions` is `CreateSecret`'s member
+/// and `ReplicateSecretToRegions`'s, not that call's — so this is where a changed list is
+/// applied, exactly as a changed tag set is applied through the tagging calls ([`retag`]).
+///
+/// What is reconciled is the list CLOUDFORMATION is the source of, read from CloudFormation's
+/// own record of it (the properties in force on the resource) against the one the deployment
+/// declares: a replica a later `ReplicateSecretToRegions` of a client's own added is no Region
+/// this declaration ever named, and taking it away would be this deployment undoing a change it
+/// was not asked about. The DELETE is the path that reads the owning service's own record
+/// instead ([`de_replicate`]), because what a deletion owes is the secret gone from every
+/// Region that holds it.
+///
+/// A Region the declaration states DIFFERENTLY — the same Region under another KMS key — is
+/// taken out and replicated again, because a replica is encrypted under the key its Region was
+/// replicated with: the pair of calls is what changes it, and neither of them edits a replica in
+/// place.
+async fn replicate(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<(), Refusal> {
+    let (withdrawn, added) = replication_changes(&resource.properties, declared);
+    if !withdrawn.is_empty() {
+        let request = serde_json::json!({
+            SECRET_ID: resource.physical_resource_id,
+            REMOVE_REPLICA_REGIONS: Value::Array(withdrawn),
+        });
+        call_secretsmanager(ctx, region, REMOVE_REGIONS_FROM_REPLICATION, &request).await?;
+    }
+    if !added.is_empty() {
+        let request = serde_json::json!({
+            SECRET_ID: resource.physical_resource_id,
+            ADD_REPLICA_REGIONS: Value::Array(added),
+        });
+        call_secretsmanager(ctx, region, REPLICATE_SECRET_TO_REGIONS, &request).await?;
+    }
+    Ok(())
+}
+
+/// What the two replication calls are asked for by a deployment that moves from the list
+/// `in_force` states to the one `declared` states: the Regions to take the replicas out of,
+/// and the replica entries to put in place.
+///
+/// A Region both lists state IDENTICALLY asks for nothing: the replica is already the one the
+/// declaration describes. A Region only the recorded list states is withdrawn, one only the
+/// declaration states is added, and one both state DIFFERENTLY is both — withdrawn and
+/// replicated again — because the pair of calls is all there is to change a replica with.
+fn replication_changes(in_force: &Value, declared: &Value) -> (Vec<Value>, Vec<Value>) {
+    let wanted = declared_replicas(declared);
+    let held = declared_replicas(in_force);
+    let withdrawn = held
+        .iter()
+        .filter(|(region, entry)| wanted.get(*region) != Some(entry))
+        .map(|(region, _)| Value::String(region.clone()))
+        .collect();
+    let added = wanted
+        .iter()
+        .filter(|(region, entry)| held.get(*region) != Some(entry))
+        .map(|(_, entry)| entry.clone())
+        .collect();
+    (withdrawn, added)
+}
+
+/// The replicas a declaration states, keyed by the Region each names: the entries travel as
+/// written, because the list members are spelled identically on both sides
+/// ([`REPLICA_REGIONS`]).
+///
+/// An entry naming no Region names no replica this reconciliation can place or take away, and
+/// is left out; a Region stated twice is one replica, which is what the owning service holds.
+fn declared_replicas(properties: &Value) -> BTreeMap<String, Value> {
+    stated(properties, REPLICA_REGIONS)
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    stated(entry, REGION)
+                        .map(|region| (attribute_text(region), entry.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Bring the secret's tag set back into step with the one CloudFormation gives it, through
@@ -1039,6 +1134,100 @@ mod tests {
                 actual.as_slice(),
                 *expected,
                 "case {case:?}: expected the Regions {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a changed `ReplicaRegions` list is applied in place through the two calls that
+    /// own a secret's replication — the Regions the declaration no longer states are
+    /// withdrawn, the ones it states anew are replicated to, a Region stated identically
+    /// twice asks for neither, and a Region stated DIFFERENTLY is both.
+    ///
+    /// The rows span what the rule generalises over: a list grown, a list shrunk, a list
+    /// unchanged, an entry whose encryption key changed, a replica added to a secret that had
+    /// none and the last replica taken away.
+    #[test]
+    fn a_changed_replica_list_is_applied_through_the_two_replication_calls() {
+        let key = "arn:aws:kms:eu-west-1:000000000000:key/0123abcd-ef45-6789-abcd-ef0123456789";
+        // (case, the list in force, the declared list, the Regions withdrawn, the entries added)
+        let rows: &[(&str, Value, Value, &[&str], Value)] = &[
+            (
+                "a Region added to a secret that had none",
+                serde_json::json!({"Description": "before"}),
+                serde_json::json!({"ReplicaRegions": [{"Region": "eu-west-1"}]}),
+                &[],
+                serde_json::json!([{"Region": "eu-west-1"}]),
+            ),
+            (
+                "a Region added beside one already replicated to",
+                serde_json::json!({"ReplicaRegions": [{"Region": "us-east-1"}]}),
+                serde_json::json!({"ReplicaRegions": [
+                    {"Region": "us-east-1"},
+                    {"Region": "eu-west-1"}
+                ]}),
+                &[],
+                serde_json::json!([{"Region": "eu-west-1"}]),
+            ),
+            (
+                "one of two Regions dropped",
+                serde_json::json!({"ReplicaRegions": [
+                    {"Region": "us-east-1"},
+                    {"Region": "eu-west-1"}
+                ]}),
+                serde_json::json!({"ReplicaRegions": [{"Region": "us-east-1"}]}),
+                &["eu-west-1"],
+                serde_json::json!([]),
+            ),
+            (
+                "the last replica taken away",
+                serde_json::json!({"ReplicaRegions": [{"Region": "eu-west-1"}]}),
+                serde_json::json!({"Description": "after"}),
+                &["eu-west-1"],
+                serde_json::json!([]),
+            ),
+            (
+                "the same list stated again",
+                serde_json::json!({"ReplicaRegions": [{"Region": "eu-west-1"}]}),
+                serde_json::json!({
+                    "Description": "after",
+                    "ReplicaRegions": [{"Region": "eu-west-1"}]
+                }),
+                &[],
+                serde_json::json!([]),
+            ),
+            (
+                "the key a replicated Region is encrypted under changed",
+                serde_json::json!({"ReplicaRegions": [{"Region": "eu-west-1"}]}),
+                serde_json::json!({"ReplicaRegions": [
+                    {"Region": "eu-west-1", "KmsKeyId": key}
+                ]}),
+                &["eu-west-1"],
+                serde_json::json!([{"Region": "eu-west-1", "KmsKeyId": key}]),
+            ),
+            (
+                "no replica stated on either side",
+                serde_json::json!({"Description": "before"}),
+                serde_json::json!({"Description": "after"}),
+                &[],
+                serde_json::json!([]),
+            ),
+        ];
+        for (case, in_force, declared, withdrawn, added) in rows {
+            let (took_out, put_in) = replication_changes(in_force, declared);
+            let named: Vec<String> = took_out.iter().map(attribute_text).collect();
+            let actual: Vec<&str> = named.iter().map(String::as_str).collect();
+            assert_eq!(
+                actual.as_slice(),
+                *withdrawn,
+                "case {case:?}: expected the Regions {withdrawn:?} to be withdrawn, got \
+                 {actual:?}"
+            );
+            assert_eq!(
+                &Value::Array(put_in.clone()),
+                added,
+                "case {case:?}: expected the replicas {added} to be added, got \
+                 {}",
+                Value::Array(put_in)
             );
         }
     }

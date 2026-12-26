@@ -185,22 +185,40 @@ pub const CANNOT_START_CONTAINER_NO_COMMAND_REASON: &str =
 /// them came back would report a coming-up lifecycle nothing could ever act on, and every
 /// stop asked for during it would arrive at a task that had already stopped.
 ///
-/// So it is SEVERAL task transitions wide and no wider: the span this service gives every other
-/// clock-owed wait it chooses itself ([`super::CONTAINER_WORK_SPAN`], and the step spans of a
-/// rollout), which is many round trips of an in-process client and still leaves the whole
-/// verdict of such a launch — the attempt, the stop it earns and the release of the interface it
-/// held — inside the ordinary poll budget a client waiting on a task brings, the same budget
-/// that covers a launch whose fetch was ANSWERED. A wait an order of magnitude above the rest
-/// buys no fidelity: what a caller observes is a task still coming up, which one span of this
-/// kind already gives it.
-pub const FAILED_IMAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
+/// So the FLOOR it has to clear is the cadence a client reads a task back at
+/// ([`TASK_READ_INTERVAL`], the interval the waiters AWS ships for this service poll
+/// `DescribeTasks` at), taken [`OBSERVABLE_TASK_READS`] times over and measured from the instant
+/// the interface is in place — a client polling the way AWS tells it to has to get a read INSIDE
+/// the window to see the attachment at all, and another one after it to act on what that read
+/// named while the interface is still there. A shorter wait leaves the whole attached phase of
+/// such a launch between two consecutive reads of that client, which is a task whose interface it
+/// can never resolve: the Amazon EC2 record is torn down with the task, so the id the attachment
+/// reported stops resolving the moment the stop lands, and nothing of it is left to read
+/// afterwards. It is no wider than that floor: what a caller observes is a task still coming up,
+/// which these reads already give it.
+pub const FAILED_IMAGE_FETCH_TIMEOUT: Duration = TASK_READ_INTERVAL
+    .saturating_mul(OBSERVABLE_TASK_READS)
+    .saturating_add(TRANSITION_SPAN);
+
+/// How many reads of a task at the cadence AWS's own waiters keep
+/// ([`TASK_READ_INTERVAL`]) the attached phase of a launch nothing answers has to span.
+///
+/// TWO, because a client does two things with it and the second one depends on the first: one
+/// read has to land inside the phase to FIND the interface the attachment names, and the call
+/// that resolves that interface — `DescribeNetworkInterfaces`, which answers only while the task
+/// holds it — comes after that read. One read interval would make the find observable and leave
+/// the join to chance.
+pub const OBSERVABLE_TASK_READS: u32 = 2;
 
 /// The relation that span exists to keep, checked here rather than left to the prose: the
-/// attempt outlasts SEVERAL task transitions, so every status such a task publishes while it is
-/// being waited out is one a client reading the task can see.
+/// attempt outlasts the reads above even though the interface it is waited out with is in place
+/// only from one task transition in ([`PlacementSchedule`]), so every status such a task
+/// publishes while it is being waited out is one a client reading the task can see.
 const _: () = assert!(
-    FAILED_IMAGE_FETCH_TIMEOUT.as_nanos() >= TRANSITION_SPAN.as_nanos() * 3,
-    "the attempt a fetch nothing answers is waited out for outlasts several task transitions"
+    FAILED_IMAGE_FETCH_TIMEOUT.as_nanos() - TRANSITION_SPAN.as_nanos()
+        >= TASK_READ_INTERVAL.as_nanos() * OBSERVABLE_TASK_READS as u128,
+    "the attempt a fetch nothing answers is waited out for outlasts the reads a client waiting \
+     on the task makes inside it"
 );
 
 /// The destination of the route that carries traffic OFF a VPC: "a route table contains a

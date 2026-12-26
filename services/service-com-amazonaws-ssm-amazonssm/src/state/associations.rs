@@ -55,7 +55,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     AlarmConfiguration, Association, AssociationDescription, AssociationOverview,
-    AssociationStatus, InstanceAssociation, InstanceAssociationOutputLocation,
+    AssociationStatus, DocumentParameter, InstanceAssociation, InstanceAssociationOutputLocation,
     InstanceAssociationStatusInfo, Target, TargetLocation,
 };
 
@@ -623,6 +623,16 @@ pub fn is_association_filter_key(key: &str) -> bool {
     crate::ops::types::ADMITTED_ASSOCIATION_FILTER_KEYS.contains(&key)
 }
 
+/// The document parameter an association's OWN identity is reserved for, by the name a
+/// document declares it under.
+///
+/// A document State Manager applies may declare a parameter that stands for the association
+/// applying it, so that what the document does can be reported under the association that
+/// asked for it. The service fills that parameter in
+/// ([`AssociationVersionRecord::bind_own_association_id`]); nothing a caller sends for it is
+/// what the association ends up running with.
+pub const OWN_ASSOCIATION_ID_PARAMETER: &str = "AssociationId";
+
 /// One version of an association: everything a create or an update sets, held as that call
 /// supplied it.
 #[derive(Debug, Clone)]
@@ -716,6 +726,46 @@ impl AssociationVersionRecord {
             return;
         }
         self.targets = vec![no_op_automation_target()];
+    }
+
+    /// Bind the document parameter an association's OWN identity is reserved for to the id of
+    /// the association this version belongs to.
+    ///
+    /// A document applied by State Manager may declare a parameter that stands for the
+    /// association applying it — the one named [`OWN_ASSOCIATION_ID_PARAMETER`] — and that
+    /// parameter is the SERVICE's to fill: the runtime configuration a read of the association
+    /// reports binds it to the id the association is held under, rather than to the default the
+    /// document declares for it or to the value the call supplied, so a document that reports
+    /// what it did under the association that applied it (the inventory document Systems Manager
+    /// publishes is written that way) names the association it is actually running for.
+    ///
+    /// Only a document that DECLARES the parameter has one bound: the parameters of a version
+    /// are the ones its document version declares ([`super::automation::resolved_parameters`]),
+    /// so an association of a document that says nothing about its own id carries no such
+    /// parameter.
+    ///
+    /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+    /// `ssm-create-association-compliance-enum-edges` steps `task#4` and `task#5`, and
+    /// `ssm-update-association-compliance-enum-edges` steps `task#6` and `task#8`): every read of
+    /// an association created against a document declaring that parameter reports its single
+    /// value as the association's own `AssociationId` — on the create, on a describe, on an
+    /// update and inside the version history.
+    ///
+    /// Applied where a version is WRITTEN, so the create of one association, the create of a
+    /// batch of them and the update that appends a version bind the same value — and the value is
+    /// PERSISTED with the version rather than projected by a read, which is why the version
+    /// history reports it too.
+    pub fn bind_own_association_id(&mut self, declared: &[DocumentParameter], association_id: &str) {
+        if !declared
+            .iter()
+            .any(|parameter| parameter.name.as_deref() == Some(OWN_ASSOCIATION_ID_PARAMETER))
+        {
+            return;
+        }
+        self.parameters.insert(
+            OWN_ASSOCIATION_ID_PARAMETER.to_string(),
+            vec![association_id.to_string()],
+        );
     }
 
     /// The document version this version is PINNED to: the selector the write supplied, or

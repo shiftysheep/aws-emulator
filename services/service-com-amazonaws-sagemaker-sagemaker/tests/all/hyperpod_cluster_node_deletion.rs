@@ -35,7 +35,7 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// The one sentence this crate answers for a cluster the account does not hold, read from
 /// the crate rather than copied, so the suite pins the SHARED wording every cluster
 /// operation answers rather than a second spelling of it.
-use service_com_amazonaws_sagemaker_sagemaker::state::cluster_not_found;
+use service_com_amazonaws_sagemaker_sagemaker::state::node_scoped_cluster_not_found;
 
 /// The per-node failure message for a node that cannot be deleted right now, in the terms
 /// both of this operation's failure shapes document their subject in (smithy_query
@@ -553,7 +553,7 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
             "unknown-cluster-by-name",
             json!({ "ClusterName": "no-such-cluster", "NodeIds": [node.instance_id.clone()] }),
             "ResourceNotFound",
-            cluster_not_found("no-such-cluster"),
+            node_scoped_cluster_not_found("no-such-cluster"),
         ),
         (
             "unknown-cluster-by-arn",
@@ -562,9 +562,9 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
                 "NodeIds": [node.instance_id.clone()],
             }),
             "ResourceNotFound",
-            // The ARN names no cluster this account holds, so the ARN lookup's own
-            // sentence answers it.
-            cluster_not_found(&missing_arn),
+            // The ARN names no cluster this account holds, and this delete's subject is the
+            // cluster's NODES, so the condition alone answers it.
+            node_scoped_cluster_not_found(&missing_arn),
         ),
     ];
     for (case, request, expected, expected_message) in rows {

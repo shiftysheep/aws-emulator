@@ -21,6 +21,11 @@ pub use alerts::*;
 mod functions;
 pub use functions::*;
 
+/// The source locations this service holds — the containers its sources are
+/// fetched through — and the one rendering every read of one reports.
+mod source_locations;
+pub use source_locations::*;
+
 /// The continuation token every paginated read of this service issues.
 mod page_token;
 pub use page_token::*;
@@ -36,6 +41,12 @@ mod alerts_read_over_the_wire;
 #[cfg(test)]
 #[path = "state/functions_over_the_wire.rs"]
 mod functions_over_the_wire;
+
+/// What the source-location writes store and the source-location reads report,
+/// driven through the router with this service mounted on it.
+#[cfg(test)]
+#[path = "state/source_locations_over_the_wire.rs"]
+mod source_locations_over_the_wire;
 
 /// The number of playback configurations this emulator will hold at once.
 ///
@@ -248,6 +259,13 @@ pub struct ComAmazonawsMediatailorMediatailorState {
     /// the functions in one stable order and a continuation token can name the
     /// page boundary.
     pub functions: BTreeMap<String, FunctionRecord>,
+    /// Every source location this emulator holds, keyed by its
+    /// `SourceLocationName` — the identifier
+    /// `POST /sourceLocation/{SourceLocationName}` creates it under and every
+    /// other source-location route addresses it by. A `BTreeMap` so
+    /// `ListSourceLocations` walks the source locations in one stable order and
+    /// a continuation token can name the page boundary.
+    pub source_locations: BTreeMap<String, SourceLocationRecord>,
 }
 
 impl ComAmazonawsMediatailorMediatailorState {
@@ -306,6 +324,10 @@ impl ComAmazonawsMediatailorMediatailorState {
             Some(("function", function_id)) => self
                 .functions
                 .get(function_id)
+                .map(|record| record.arn.as_str()),
+            Some(("sourceLocation", name)) => self
+                .source_locations
+                .get(name)
                 .map(|record| record.arn.as_str()),
             _ => None,
         };

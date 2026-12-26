@@ -3301,6 +3301,14 @@ pub mod cross_plane_apis;
 
 pub use cross_plane_apis::*;
 
+/// And WHICH apis a custom domain name's two kinds of statement may NAME — the `ProtocolType`
+/// gate on the api a routing rule invokes and on the api a mapping associates with a record
+/// that evaluates rules — is stated in [`custom_domain_api_protocol`], re-exported in full like
+/// every other part of this module.
+pub mod custom_domain_api_protocol;
+
+pub use custom_domain_api_protocol::*;
+
 /// Which data type a model's schema has to declare for a MAPPING TEMPLATE to be generated
 /// from it lives in [`model_template`], re-exported in full like every other part of this
 /// module.
@@ -3467,20 +3475,18 @@ pub struct DomainName {
     /// The resource's ARN, built once at create time from the request's region so it
     /// stays stable for the life of the resource.
     pub domain_name_arn: String,
-    /// The NAME this record publishes for the endpoint that serves it, settled by the
+    /// The ENDPOINT this record publishes for a caller to reach it at, settled by the
     /// create and stable across every update: it is what a caller is handed to reach the
     /// domain name, so changing a certificate or a routing mode cannot move it.
     ///
-    /// The value is the `d-{id}.execute-api.{region}` name minted for the record's endpoint,
-    /// written over the zone this emulator may announce a name of its own in
-    /// ([`published_regional_endpoint_host`]): what a caller DOES with this member is point a
-    /// `CNAME` or a Route 53 ALIAS at it, or hand it to another service as the host of an
-    /// origin, and neither a DNS record's target nor an origin host may carry a port or an
-    /// address literal — so the member is a portless host name and never the `host:port` of a
-    /// socket. The ADDRESS that name stands for is the socket THIS RECORD is served on
-    /// ([`domain_name_transport`], which holds it); both are announced as ones this emulator
-    /// answers at ([`listener_registry::ListenerRegistry::announces`]), which is where a
-    /// resolver of this emulator reads what a record pointed at the name resolves to.
+    /// The value is the `host:port` of the socket THIS RECORD is served on
+    /// ([`domain_name_transport`], which holds the handle that keeps it open): what a caller DOES
+    /// with this member is CONNECT to it, and no resolver on the machine this emulator runs on
+    /// answers for a name in AWS's own zone or in a zone of this emulator's own, so a name
+    /// published here would be an endpoint nothing reaches. The NAME API Gateway gives that
+    /// endpoint is composed all the same ([`published_regional_endpoint_host`]) and is what this
+    /// member falls back to for a record no socket could be opened for; both are announced as
+    /// ones this emulator answers at ([`listener_registry::ListenerRegistry::announces`]).
     pub api_gateway_domain_name: String,
     /// The Region the resource lives in, resolved from the request that CREATED it — the
     /// same Region its ARN and its regional host carry. Held because the hosted zone a
@@ -4248,10 +4254,12 @@ pub fn domain_name_arn(domain_name: &str, region: &str) -> String {
 ///
 /// `endpoint_id` is the id this store minted for the record ([`DomainName::domain_name_id`]) and
 /// `region` the Region it lives in, both stable for the record's life, so every later read reports
-/// the host its create composed. This IS the value the record publishes as its
-/// `DomainNameConfiguration$ApiGatewayDomainName` ([`DomainName::api_gateway_domain_name`]): it is
-/// what a resolver OF this emulator answers with the record's own socket and what a request
-/// carrying it as its host is answered by ([`domain_name_transport`]).
+/// the host its create composed. It is NOT what a record with a socket of its own publishes as its
+/// `DomainNameConfiguration$ApiGatewayDomainName` ([`DomainName::api_gateway_domain_name`], which
+/// carries the ADDRESS that socket answers on, the one value a caller can connect to): the name is
+/// what a resolver OF this emulator answers with the record's own socket, what a request carrying
+/// it as its host is answered by ([`domain_name_transport`]), and what the member falls back to
+/// for a record this emulator could open no socket at all for.
 pub fn published_regional_endpoint_host(endpoint_id: &str, region: &str, zone: &str) -> String {
     ::service_common::regional_custom_domain_host::minted_regional_endpoint_host(
         endpoint_id,

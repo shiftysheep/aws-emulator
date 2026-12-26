@@ -623,6 +623,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::SMS_CONFIGURATION_REQUIRED_MESSAGE.to_string(),
             ));
         }
+        // A first authentication factor a sign-in can START with is one the pool
+        // can deliver: the text-message one-time password travels through the
+        // Amazon SNS caller the pool's `SmsConfiguration` names, so a create
+        // that allows it with no such configuration in the same request is
+        // refused rather than storing a pool that advertises a factor nothing
+        // could send a code for
+        // ([`crate::state::sms_otp_first_factor_without_sms_configuration`], the
+        // same question `UpdateUserPool` asks of the same values).
+        if crate::state::sms_otp_first_factor_without_sms_configuration(
+            Some(&pool.policies),
+            pool.sms_configuration.as_ref(),
+        ) {
+            return Err(invalid_parameter(
+                crate::state::SMS_OTP_FIRST_AUTH_FACTOR_MESSAGE.to_string(),
+            ));
+        }
         // An attribute whose update this pool would hold until the user verifies
         // the new value is one the pool verifies at all, so a create naming one
         // the pool does not auto-verify is refused rather than stored

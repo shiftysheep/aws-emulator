@@ -10,11 +10,11 @@
 //! KEY ATTRIBUTE OUT, carries no attribute at all, or carries exactly that schema's key
 //! attributes while stating one of the TABLE's in another TYPE than the schema declares.
 //! The read that DETAILS a mismatch against the TABLE's key schema (`Scan`) states that
-//! mismatch behind the sentence for the token that IS such a mismatch — one carrying every
-//! declared element with one of them of another type — and the sentence alone for a token that
-//! is no key of
-//! that schema at all, a declared element left out included; on an INDEX cursor the sentence
-//! stands alone either way, since an index
+//! mismatch behind the sentence for every token that STATES a key element the schema does not
+//! match — an attribute it declares no key for, a spare attribute beside the key, a declared
+//! element left out, or one of another type — and the sentence alone for a token carrying no
+//! attribute at all; on an INDEX cursor the sentence
+//! stands alone for a cursor SHORT of an element either schema declares, since an index
 //! cursor carries both schemas' key attributes.
 //!
 //! The one element of an index cursor stated further is a key attribute the KEY SCHEMA of the
@@ -185,7 +185,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: one.clone(),
             token: json!({"nope": {"S": "x"}}),
-            stated: INVALID.to_string(),
+            stated: TYPE_MISMATCH.to_string(),
         },
         Row {
             case: "a single-key table, a spare attribute beside the key",
@@ -193,7 +193,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: one.clone(),
             token: json!({"pk": {"S": "one"}, "spare": {"S": "x"}}),
-            stated: INVALID.to_string(),
+            stated: TYPE_MISMATCH.to_string(),
         },
         Row {
             case: "a single-key table, no attribute at all",
@@ -226,7 +226,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: one.clone(),
             token: json!({"pk": {"S": "one"}}),
-            stated: INVALID.to_string(),
+            stated: TYPE_MISMATCH.to_string(),
         },
         Row {
             case: "a composite table, a third attribute beside both keys",
@@ -234,7 +234,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: one.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            stated: INVALID.to_string(),
+            stated: TYPE_MISMATCH.to_string(),
         },
         Row {
             case: "a composite table, the sort key as a string",
@@ -260,7 +260,7 @@ fn rows() -> Vec<Row> {
             partition: open.clone(),
             token: json!({"tenant": {"S": "OPEN"}, "rank": {"N": "2"},
                           "pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            stated: INVALID.to_string(),
+            stated: TYPE_MISMATCH.to_string(),
         },
         Row {
             case: "a global index, the index sort key as a string",

@@ -392,8 +392,8 @@ async fn an_attribute_is_refused_on_a_topic_whose_kind_does_not_carry_it() {
     // subscriptions, and each subscription must be an Amazon SQS, Amazon Data Firehose,
     // or Lambda subscription" — so the ceiling may be raised while every subscription is
     // eligible and not while one is not.
-    let sized = sns.topic("kind-sized").await;
-    let raised = set_topic_attribute(&sns, &sized, "MaximumMessageSize", "524288").await;
+    let empty = sns.topic("kind-sized").await;
+    let raised = set_topic_attribute(&sns, &empty, "MaximumMessageSize", "524288").await;
     assert_eq!(
         raised.status, 200,
         "a topic with no subscription may raise its ceiling, got {} / {}",
@@ -403,6 +403,11 @@ async fn an_attribute_is_refused_on_a_topic_whose_kind_does_not_carry_it() {
         ("an sqs subscription", "sqs", QUEUE, true),
         ("an email subscription", "email", "ops@example.test", false),
     ] {
+        // Each row subscribes to a topic still holding the DEFAULT ceiling: the pairing is
+        // refused whichever side moves, so a protocol that cannot carry the larger message
+        // is one a topic that already raised its ceiling does not take at all
+        // (`subscribe_over_a_raised_message_size.rs`).
+        let sized = sns.topic(&format!("kind-sized-{protocol}")).await;
         let subscribed = sns
             .call(
                 "Subscribe",

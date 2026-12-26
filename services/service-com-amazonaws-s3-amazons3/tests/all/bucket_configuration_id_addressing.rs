@@ -400,8 +400,9 @@ fn id_rows() -> Vec<IdRow> {
 
 /// Every call that addresses an analytics configuration judges the id by ONE rule: an id the
 /// rule admits round-trips through the write, the read and the listing, and one it does not
-/// is refused by all three with the code and the published sentence for the rule it broke —
-/// having recorded, reported and removed nothing.
+/// is refused by the write with the code and the published sentence for the rule it broke, by the
+/// DELETE where the rule it broke is the length bound, and reported as a configuration that is not
+/// there by the read — having recorded, reported and removed nothing.
 #[tokio::test]
 async fn one_id_rule_governs_the_write_the_read_and_the_delete() {
     let router = router();
@@ -481,19 +482,52 @@ async fn one_id_rule_governs_the_write_the_read_and_the_delete() {
                         vec![("put", &put), ("delete", &deleted)]
                     }
                     false => {
-                        // The id rule bounds what a PUT may RECORD. A read and a delete name
-                        // a configuration the bucket either carries or does not, so they
-                        // report the not-there refusal rather than judging the id.
-                        for (call, answer) in [("read", &read), ("delete", &deleted)] {
-                            assert_eq!(
-                                answer.error_code(),
+                        // The id rule bounds what a PUT may RECORD, and its LENGTH half bounds
+                        // what a DELETE may name as well — recorded behaviour, which that call
+                        // answers under its own code ([`INVALID_CONFIGURATION_ID_CODE`]). A READ
+                        // names a configuration the bucket either carries or does not, so it
+                        // reports the not-there refusal rather than judging the id, and so does
+                        // the delete for every id INSIDE the bound.
+                        assert_eq!(
+                            read.error_code(),
+                            NO_SUCH_CONFIGURATION_CODE,
+                            "case {case:?} (read): a read reports only what the bucket holds; \
+                             expected {NO_SUCH_CONFIGURATION_CODE}, got {} ({})",
+                            read.error_code(),
+                            read.status
+                        );
+                        match message == INVALID_CONFIG_ID_MESSAGE {
+                            true => {
+                                assert_eq!(
+                                    (
+                                        deleted.status,
+                                        deleted.error_code(),
+                                        deleted.error_message()
+                                    ),
+                                    (
+                                        400,
+                                        INVALID_CONFIGURATION_ID_CODE.to_string(),
+                                        INVALID_CONFIGURATION_ID_MESSAGE.to_string()
+                                    ),
+                                    "case {case:?} (delete): an id past the published bound is \
+                                     refused against the id, got {:?} ({})",
+                                    (
+                                        deleted.status,
+                                        deleted.error_code(),
+                                        deleted.error_message()
+                                    ),
+                                    String::from_utf8_lossy(&deleted.body)
+                                );
+                            }
+                            false => assert_eq!(
+                                deleted.error_code(),
                                 NO_SUCH_CONFIGURATION_CODE,
-                                "case {case:?} ({call}): a read and a delete report only what \
-                                 the bucket holds; expected \
+                                "case {case:?} (delete): an id inside the bound reports only \
+                                 what the bucket holds; expected \
                                  {NO_SUCH_CONFIGURATION_CODE}, got {} ({})",
-                                answer.error_code(),
-                                answer.status
-                            );
+                                deleted.error_code(),
+                                deleted.status
+                            ),
                         }
                         vec![("put", &put)]
                     }

@@ -12,8 +12,12 @@
 //! `ValidationException` (400), a well-formed ARN naming a Connect peer this global network
 //! holds no record of — one the service that OWNS Connect peers does not hold, and one on a
 //! transit gateway no live registration of this global network could have carried — is
-//! `ResourceNotFoundException` (404), and a peer already tied to another device
-//! is `ConflictException` (409). This is the ONLY file to touch for this operation.
+//! `ResourceNotFoundException` (404), and a peer already tied to another device or link is
+//! `ValidationException` (400) with `Reason` `Other` and no `Fields` entry — the request is
+//! invalid against the association already held, which only a disassociate clears, so it is
+//! not the retryable `ConflictException` (409). The not-found refusal of the ASSOCIATION
+//! itself reports the peer's own ARN as its `ResourceId`, never the global network joined to
+//! it. This is the ONLY file to touch for this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -325,8 +329,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as of now and writes nothing, which keeps a retried call from restarting the
         // settle span of an association that is already AVAILABLE. "You cannot associate a
         // transit gateway Connect peer with more than one device and link." (same doc), so
-        // the same peer asked for under a DIFFERENT device or link is the conflict this
-        // operation models rather than a silent rewrite of the stored association.
+        // the same peer asked for under a DIFFERENT device or link is refused rather than
+        // silently rewritten — and refused as the request being invalid against stored state
+        // ([`crate::state::already_associated`]), exactly as the sibling associate standing
+        // on the same sentence of its own documentation answers it.
         let key = crate::state::transit_gateway_connect_peer_association_key(
             &input.global_network_id,
             &input.transit_gateway_connect_peer_arn,
@@ -338,21 +344,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
             return Err(
-                AssociateTransitGatewayConnectPeerErrorModeled::ConflictException(
-                    ConflictException {
-                        message: format!(
-                            "transit gateway Connect peer {} is already associated with device {}{}",
-                            existing.transit_gateway_connect_peer_arn,
-                            existing.device_id,
-                            existing
-                                .link_id
-                                .as_deref()
-                                .map_or_else(String::new, |link| format!(" and link {link}"))
-                        ),
-                        resource_id: key,
-                        resource_type: crate::state::TRANSIT_GATEWAY_CONNECT_PEER_ASSOCIATION_KIND
-                            .to_string(),
-                    },
+                AssociateTransitGatewayConnectPeerErrorModeled::ValidationException(
+                    crate::state::already_associated(
+                        crate::state::TRANSIT_GATEWAY_CONNECT_PEER_SUBJECT,
+                        &input.transit_gateway_connect_peer_arn,
+                    ),
                 )
                 .into(),
             );

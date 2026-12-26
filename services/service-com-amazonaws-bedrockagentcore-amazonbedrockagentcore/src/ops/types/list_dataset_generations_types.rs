@@ -26,7 +26,12 @@ pub struct ListDatasetGenerationsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#DatasetGenerationSummary")]
+/// One dataset generation as a listing reports it.
+///
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `createdAt` and `completedAt`
+/// carry `@timestampFormat("date-time")`, which the derive drops, so this shape's schema and
+/// serializer are hand-written in [`super::generation_source_wire`] beside the other
+/// dataset-generation shapes.
 #[derive(Debug, Clone)]
 pub struct DatasetGenerationSummary {
     pub generation_id: String,

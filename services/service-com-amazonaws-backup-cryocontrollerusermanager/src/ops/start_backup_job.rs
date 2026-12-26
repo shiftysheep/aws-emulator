@@ -403,19 +403,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             Vec::new()
         };
-        // Starting the job holds this store's lock; neither the questions above nor
+        let captured = Captured {
+            restore_metadata: captured_restore_metadata,
+            contents: captured_contents,
+            reported_size,
+            composite_members,
+        };
+        // WHETHER THIS START IS STORED AT ALL, settled BEFORE the backup's artefact is created
+        // in the service that owns the protected resource: a start this service refuses — an
+        // absent or unavailable vault, a value outside a parameter's rules, a ceiling of this
+        // store — and a start that only REPLAYS a job an idempotency token already created must
+        // leave nothing behind anywhere, so every such condition is answered here and the
+        // artefact below is created only for a start that goes on to be stored
+        // ([`StartBackupJob::admitted_job`]).
+        let admitted = match self.admitted_job(&input, &region, crate::state::tag_key_origin(ctx), &captured)? {
+            Admission::Replayed(answer) => return Ok(answer),
+            Admission::Admitted(admitted) => admitted,
+        };
+        // WHAT THE RECOVERY POINT IS: for a protected resource Amazon EC2 owns, the recovery
+        // point a backup writes IS the EC2 snapshot (of a volume) or AMI (of an instance) the
+        // backup creates, so that artefact is created NOW, in Amazon EC2 itself, and the point
+        // is addressed by its ARN (`crate::state::ec2_recovery_point`). Asked only for a backup
+        // that will write a point at all, and with no store guard held; a backup whose artefact
+        // Amazon EC2 did not create has produced nothing to name, so the job carries what that
+        // service answered as the reason it failed and writes no point, exactly as a backup of a
+        // resource no service holds does.
+        let mut withheld = withheld;
+        let mut native_recovery_point_arn = None;
+        if withheld.is_none() {
+            match crate::state::ec2_recovery_point(
+                &*self.engine,
+                ctx.callback(),
+                &region,
+                &input.resource_arn,
+                &admitted.job_id,
+            )
+            .await
+            {
+                crate::state::Ec2RecoveryPoint::Created(arn) => {
+                    native_recovery_point_arn = Some(arn);
+                }
+                crate::state::Ec2RecoveryPoint::Failed(failure) => {
+                    withheld = Some(failure);
+                }
+                // A protected resource of a type no other service mints an artefact for, and
+                // every silence that question meets, leave the recovery point this service's
+                // own to name.
+                crate::state::Ec2RecoveryPoint::NotMinted => {}
+            }
+        }
+        // Storing the job holds this store's lock; neither the questions above nor
         // the publication below does, so no lock is held across an await.
         let output = self.started_job(
             input,
             &region,
-            crate::state::tag_key_origin(ctx),
             withheld,
-            Captured {
-                restore_metadata: captured_restore_metadata,
-                contents: captured_contents,
-                reported_size,
-                composite_members,
-            },
+            captured,
+            admitted,
+            native_recovery_point_arn,
         )?;
         crate::state::publish_job_state_changes(ctx, &*self.engine).await;
         // The transition this job is owed falls due on the clock, not on the next
@@ -451,39 +496,66 @@ struct Captured {
     composite_members: Vec<crate::state::CompositeMember>,
 }
 
+/// What this store answered about a start it was asked to admit ([`StartBackupJob::admitted_job`]).
+enum Admission {
+    /// The start REPLAYS an idempotency token this store already created a job for, so this is
+    /// that job's own answer: no second job, no second recovery point, and nothing created in
+    /// any other service.
+    Replayed(StartBackupJobOutput),
+    /// Nothing refuses the start: this is what it was admitted with ([`Admitted`]).
+    Admitted(Box<Admitted>),
+}
+
+/// What an admitted start was given, carried from the admission to the store as one value: the
+/// instant it was admitted at, the vault its backup lands in and the identifiers its job and
+/// recovery point are minted under.
+struct Admitted {
+    /// The instant the start was admitted, which is the one instant the job and the point it
+    /// writes are stamped with: one start is one instant, whatever the backup's artefact took to
+    /// create in between.
+    now: ::std::time::SystemTime,
+    /// The vault the backup is taken into, as this store held it when the start was admitted —
+    /// the backup's landing place, and the key its recovery point is listed under.
+    vault: crate::state::BackupVault,
+    /// `BackupJobId`: the identifier of the job this start creates, minted at admission because
+    /// the artefact Amazon EC2 creates for the backup is named after the job asking for it
+    /// (`crate::state::ec2_recovery_point`).
+    job_id: String,
+    /// The identifier the recovery point is addressed by for a backup whose point this service
+    /// names itself — a protected resource no other service mints an artefact for, and a backup
+    /// that produced none ([`StartBackupJob::started_job`]).
+    point_id: String,
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<Eng> {
-    /// Store the job `input` asks for, the recovery point it writes and the state
-    /// its later moves are published against (`crate::state::events`).
+    /// Judge whether the start `input` asks for is stored at all, and answer what it is admitted
+    /// with ([`Admission`]).
     ///
-    /// `withheld` is why the backup cannot be performed at all, as the role and
-    /// resource questions answered it: a job stored with one writes NO recovery
-    /// point, since a backup nothing performs produces none, and the clock settles
-    /// it `FAILED` with that reason.
+    /// Every condition that REFUSES a start lives here — the parameter rules AWS Backup states
+    /// for this call's own members, the vault the backup would land in, and the ceilings this
+    /// emulator's store is bounded by — and so does the idempotency replay, which answers with
+    /// the job the token already created. Asked FIRST, before anything is created in the service
+    /// that owns the protected resource, so a start that is refused or replayed leaves no
+    /// artefact behind there (`crate::state::ec2_recovery_point`).
     ///
-    /// `captured` is what the capture read off the protected resource ([`Captured`]).
+    /// `captured` is what the capture read off the protected resource ([`Captured`]); its SIZE is
+    /// one of the ceilings judged here. `tag_origin` is where the recovery-point tags this job
+    /// would assign came from, which is what decides whether a key in the namespace AWS keeps for
+    /// itself may be stored (`crate::state::tag_key_origin`): the request carries that fact, and
+    /// this call does not.
     ///
-    /// `tag_origin` is where the recovery-point tags this job would assign came from, which is
-    /// what decides whether a key in the namespace AWS keeps for itself may be stored
-    /// (`crate::state::tag_key_origin`): the request carries that fact, and this call does not.
-    ///
-    /// Separate from `handle` so this store's lock lives for exactly this call: the
-    /// publication `handle` makes afterwards awaits, and a guard must not be held
-    /// across an await. `region` is the Region of the call, which every ARN this
-    /// mints carries.
-    fn started_job(
+    /// Separate from `handle` so this store's lock lives for exactly this call: `handle` awaits
+    /// afterwards, and a guard must not be held across an await. `region` is the Region of the
+    /// call, which every ARN this mints carries.
+    fn admitted_job(
         &self,
-        input: StartBackupJobInput,
+        input: &StartBackupJobInput,
         region: &str,
         tag_origin: crate::state::TagKeyOrigin,
-        withheld: Option<crate::state::BackupFailure>,
-        captured: Captured,
-    ) -> Result<StartBackupJobOutput, StartBackupJobError> {
-        let Captured {
-            restore_metadata: captured_restore_metadata,
-            contents: captured_contents,
-            reported_size,
-            composite_members,
-        } = captured;
+        captured: &Captured,
+    ) -> Result<Admission, StartBackupJobError> {
+        let captured_contents = &captured.contents;
+        let composite_members = &captured.composite_members;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartBackupJobErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
                 message: Some("the backup vault store is unavailable".to_string()),
@@ -639,12 +711,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
                         && job.iam_role_arn == input.iam_role_arn
                 });
             if let Some(job) = replay {
-                return Ok(StartBackupJobOutput {
+                return Ok(Admission::Replayed(StartBackupJobOutput {
                     backup_job_id: Some(job.job_id.clone()),
                     recovery_point_arn: Some(job.recovery_point_arn.clone()),
                     creation_date: Some(crate::state::modelled_timestamp(job.creation_date)),
                     is_parent: job.is_parent,
-                });
+                }));
             }
         }
 
@@ -706,9 +778,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             .into());
         }
 
+        // The two identifiers this start mints: the job's own, which the artefact Amazon EC2
+        // creates for the backup is named after, and the one the recovery point falls back to
+        // when no other service minted an artefact for it to be named by.
         let job_id = store.next_id(now);
         let point_id = store.next_id(now);
-        let point_arn = crate::state::recovery_point_arn(region, &point_id);
+        Ok(Admission::Admitted(Box::new(Admitted {
+            now,
+            vault,
+            job_id,
+            point_id,
+        })))
+    }
+
+    /// Store the job `input` asks for, the recovery point it writes and the state
+    /// its later moves are published against (`crate::state::events`).
+    ///
+    /// `withheld` is why the backup cannot be performed at all, as the role and
+    /// resource questions answered it, and as the service that owns the protected
+    /// resource answered the creation of the backup's artefact: a job stored with
+    /// one writes NO recovery point, since a backup nothing performs produces none,
+    /// and the clock settles it `FAILED` with that reason.
+    ///
+    /// `captured` is what the capture read off the protected resource ([`Captured`]).
+    ///
+    /// `admitted` is what the admission this start was given carried ([`Admitted`]), and
+    /// `native_recovery_point_arn` is the ARN of the artefact the service that owns the
+    /// protected resource created for this backup — the recovery point IS that artefact, so
+    /// that is the ARN the point is stored and reported under
+    /// (`crate::state::ec2_recovery_point`). `None` for a backup no other service mints an
+    /// artefact for, and for one that produced none, which leaves the point this service's own
+    /// to name (`crate::state::recovery_point_arn`).
+    ///
+    /// Separate from `handle` so this store's lock lives for exactly this call: the
+    /// publication `handle` makes afterwards awaits, and a guard must not be held
+    /// across an await. `region` is the Region of the call, which every ARN this
+    /// mints carries.
+    fn started_job(
+        &self,
+        input: StartBackupJobInput,
+        region: &str,
+        withheld: Option<crate::state::BackupFailure>,
+        captured: Captured,
+        admitted: Box<Admitted>,
+        native_recovery_point_arn: Option<String>,
+    ) -> Result<StartBackupJobOutput, StartBackupJobError> {
+        let Captured {
+            restore_metadata: captured_restore_metadata,
+            contents: captured_contents,
+            reported_size,
+            composite_members,
+        } = captured;
+        let Admitted {
+            now,
+            vault,
+            job_id,
+            point_id,
+        } = *admitted;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartBackupJobErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
+                message: Some("the backup vault store is unavailable".to_string()),
+                ..Default::default()
+            })
+        })?;
+        let mut store = state.lock();
+
+        // The ARN the recovery point is addressed by: the artefact's own where the service that
+        // owns the protected resource created one, since the point IS that artefact, and this
+        // service's own identifier for every other backup.
+        let point_arn = native_recovery_point_arn
+            .unwrap_or_else(|| crate::state::recovery_point_arn(region, &point_id));
         let resource_type = crate::state::resource_type_of(&input.resource_arn);
         // Checked arithmetic here too, for consistency with `start_by` below: a
         // clock that cannot express the due instant settles the job at once

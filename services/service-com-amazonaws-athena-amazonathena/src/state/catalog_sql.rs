@@ -3243,7 +3243,8 @@ pub fn glue_catalog_id<Eng: Send + Sync + 'static>(engine: &Eng, catalog: &str) 
     match source {
         crate::state::MetadataSource::GlueDataCatalog(catalog_id)
         | crate::state::MetadataSource::ForeignGlueCatalog(catalog_id) => Some(catalog_id),
-        crate::state::MetadataSource::ExternalMetastore(_)
+        crate::state::MetadataSource::ConnectorFunction(_)
+        | crate::state::MetadataSource::ExternalMetastore(_)
         | crate::state::MetadataSource::Unregistered => None,
     }
 }
@@ -3272,6 +3273,12 @@ fn catalog_id_of<Eng: Send + Sync + 'static>(
     };
     match source {
         crate::state::MetadataSource::GlueDataCatalog(catalog_id) => Ok(catalog_id),
+        // A statement over a connector-served catalog reads its ROWS, which is the
+        // connector's record half rather than the metadata half a metadata read invokes
+        // (`crate::state::federated_metadata`), and no engine here runs over those rows.
+        crate::state::MetadataSource::ConnectorFunction(_) => Err(Failure::emulator(
+            crate::state::metastore_unreachable(catalog, crate::state::DATA_CATALOG_TYPE_LAMBDA),
+        )),
         crate::state::MetadataSource::ExternalMetastore(catalog_type) => Err(Failure::emulator(
             crate::state::metastore_unreachable(catalog, &catalog_type),
         )),

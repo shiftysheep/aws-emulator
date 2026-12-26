@@ -49,6 +49,16 @@ use crate::ops::types::{
 /// ([`MAX_DATA_QUALITY_RESULTS`]).
 pub const MAX_PUBLISHED_DATA_QUALITY_RESULTS: usize = 1_000;
 
+/// The dimension a published result names the Glue JOB its evaluation ran in by, and the one it
+/// names the RUN by ([`PublishedDataQualityResultEntry::job_name`]). The data quality transform
+/// of a job script states these same two labels when it publishes what it evaluated
+/// ([`super::glue_etl`]), which is the one place they are written on this service's own
+/// publishes.
+pub const DIMENSION_JOB_NAME: &str = "JobName";
+
+/// See [`DIMENSION_JOB_NAME`]: the dimension naming the run.
+pub const DIMENSION_JOB_RUN_ID: &str = "JobRunId";
+
 /// One published data quality result: what one `PublishDataQualityResultV2` was handed, under
 /// the id it minted.
 ///
@@ -118,6 +128,28 @@ pub struct PublishedDataQualityResultEntry {
 }
 
 impl PublishedDataQualityResultEntry {
+    /// The Glue JOB the evaluation this result was published out of ran in, or `None` for a
+    /// publish whose dimensions name no job — an evaluation made somewhere that is no job run
+    /// of this service.
+    ///
+    /// `Dimensions` are "a map of platform-specific identifiers … that identify where the data
+    /// quality evaluation ran", so for an evaluation made inside a Glue job run they name that
+    /// run's job ([`DIMENSION_JOB_NAME`]) and the run itself ([`DIMENSION_JOB_RUN_ID`]) — which
+    /// is what the data quality transform of a job script states when it publishes
+    /// ([`super::glue_etl`]). Reading them back here is what makes such a result a result OF
+    /// that run wherever the result store is read: a listing narrowed to a job or a run admits
+    /// it, and a read of it reports the job and the run it came out of.
+    pub fn job_name(&self) -> Option<&str> {
+        self.dimensions.get(DIMENSION_JOB_NAME).map(String::as_str)
+    }
+
+    /// The job RUN that evaluation ran in — see [`Self::job_name`].
+    pub fn job_run_id(&self) -> Option<&str> {
+        self.dimensions
+            .get(DIMENSION_JOB_RUN_ID)
+            .map(String::as_str)
+    }
+
     /// The result one publish hands this service: everything `input` carried, under a freshly
     /// minted result id, published at `published_on`.
     pub fn of(

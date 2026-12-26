@@ -27,7 +27,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state::{
-    ComAmazonawsAcmCertificatemanagerState, VALIDATION_SETTLE_DELAY, VALIDATION_WINDOW,
+    ComAmazonawsAcmCertificatemanagerState, ValidationOutcome, VALIDATION_SETTLE_DELAY,
+    VALIDATION_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -88,6 +89,34 @@ pub(crate) fn make_validation_due_now(engine: &Arc<engine::InMemoryEngine>) {
             pending.due_at = past;
         }
     }
+}
+
+/// Grant the pending request at `arn` the PROOF it is waiting on and apply the issuance that
+/// proof owes it: the stored outcome becomes that issuance, and the service's own
+/// `materialize_due` pass is what applies it — signing the certificate with the key pair ACM
+/// minted for it, exactly as a published validation record leaves the record.
+///
+/// The same seam as [`make_validation_due_now`], one field further in and on ONE record: a
+/// public request's proof arrives out of band (the CNAME published in the account's own DNS,
+/// the approval mail), which only a harness carrying the service that holds the evidence can
+/// supply — see `dns_validation_published_record` for the suites that drive that evidence
+/// itself, since a pass that finds no published record puts a request still waiting back to
+/// waiting. A suite whose subject is what happens AFTER issuance writes the outcome the
+/// emulator stores, lets the emulator's own pass apply it, and reads every certificate fact
+/// back over the wire.
+pub(crate) fn make_validation_succeed_now(engine: &Arc<engine::InMemoryEngine>, arn: &str) {
+    let store = engine.state::<ComAmazonawsAcmCertificatemanagerState>();
+    let mut store = store.lock();
+    let certificate = store
+        .certificates
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("{arn} has no stored certificate"));
+    let now = SystemTime::now();
+    if let Some(pending) = certificate.pending_validation.as_mut() {
+        pending.outcome = ValidationOutcome::Issued;
+        pending.due_at = now - Duration::from_millis(1);
+    }
+    certificate.materialize_due(now);
 }
 
 /// The `DomainValidationOptions` of a described certificate.

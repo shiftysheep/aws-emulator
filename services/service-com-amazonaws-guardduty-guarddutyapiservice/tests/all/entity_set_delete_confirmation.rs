@@ -22,15 +22,14 @@
 //! `Name`:
 //!
 //! 1. A delete reaches a terminal, observable outcome: a loop that reads the
-//!    deleted id until the deletion settles ENDS, and it ends on the terminal
-//!    `DELETED` the clock owes — the condition a confirm-delete
-//!    poll waits for.
-//! 2. Nothing the poll sees on the way there describes a live set: a 200 answered on
-//!    a deleted id may only report a status the set's own enum carries for a deletion
-//!    (`DELETE_PENDING` or `DELETED` — see [`DELETION_STATUSES`]), never one of the
-//!    statuses a set that is still in service reports.
+//!    deleted id until that read is the family's ABSENCE ENDS — the condition a
+//!    confirm-delete poll waits for.
+//! 2. Nothing the poll sees describes a live set: the read of a deleted id is the
+//!    absence refusal, never one of the statuses a set that is still in service reports
+//!    (the pair the status enum carries for a deletion, [`DELETION_STATUSES`], is what
+//!    a live set is checked against before the delete).
 //! 3. The ending is terminal, and the set is no longer one the detector holds: the
-//!    read keeps reporting that terminal status, an update and a repeated delete are
+//!    read, an update and a repeated delete are all
 //!    refused as an id the detector holds no set for, the listing names the id no
 //!    more, and the
 //!    delete-then-recreate orchestration the poll gates proceeds — a create reusing
@@ -295,13 +294,10 @@ impl Family {
         }
     }
 
-    /// The confirm-delete poll itself: read `set_id` until the deletion has SETTLED on
-    /// the terminal `DELETED` the clock owes it, the way a client establishes that a
-    /// deletion has completed. A read that no longer resolves ends the wait too — the
-    /// retained record is bounded, so an evicted one is the family's absence refusal.
+    /// The confirm-delete poll itself: read `set_id` until it is GONE — the family's
+    /// absence refusal — the way a client establishes that a deletion has completed.
     ///
-    /// Rule 1 is that this loop ends; rule 2 is asserted on every read it sees on the
-    /// way there.
+    /// Rule 1 is that this loop ends; rule 2 is asserted on the read that ends it.
     async fn read_until_deleted(&self, router: &Router, detector_id: &str, set_id: &str, case: &str) {
         let deadline = Instant::now() + CONFIRMATION_DEADLINE;
         loop {
@@ -310,20 +306,9 @@ impl Family {
                 assert_entity_set_absent(case, status, &body, set_id);
                 return;
             }
-            // Rule 2: while a read still answers, it may only report the deletion —
-            // never a set still in service.
-            let reported = body["status"].as_str().unwrap_or_default();
-            assert!(
-                DELETION_STATUSES.contains(&reported),
-                "case {case:?}: a read of a deleted set may only report one of \
-                 {DELETION_STATUSES:?}, got {reported:?} {body:?}"
-            );
-            if reported == ENTITY_SET_DELETED {
-                return;
-            }
             assert!(
                 Instant::now() < deadline,
-                "case {case:?}: the delete of {set_id} never settled — the read is still \
+                "case {case:?}: the delete of {set_id} never completed — the read is still \
                  answering {body:?}"
             );
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -348,7 +333,7 @@ fn the_deletion_statuses_are_members_of_both_entity_set_status_enums() {
 }
 
 #[tokio::test]
-async fn a_confirm_delete_poll_ends_on_the_terminal_deleted_status() {
+async fn a_confirm_delete_poll_ends_on_the_absence_of_the_deleted_set() {
     for family in &FAMILIES {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
@@ -403,32 +388,22 @@ async fn a_confirm_delete_poll_ends_on_the_terminal_deleted_status() {
 
             family.delete(&router, &detector_id, &set_id, case).await;
 
-            // Rule 1: the poll a client confirms a deletion with ends, on the terminal
-            // status of a deletion that completed.
+            // Rule 1: the poll a client confirms a deletion with ends, on the absence
+            // of a deletion that completed.
             family
                 .read_until_deleted(&router, &detector_id, &set_id, case)
                 .await;
 
             // Rule 3: that ending does not move, and the set is no longer one the
-            // detector holds — the read keeps reporting the terminal status while a
-            // write that carries its id is refused.
+            // detector holds — every call that carries its id is refused.
             for attempt in 1..=2 {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                if status == 200 {
-                    assert_eq!(
-                        body["status"].as_str().unwrap_or_default(),
-                        ENTITY_SET_DELETED,
-                        "case {case:?}: read {attempt} must still report the terminal status, \
-                         got {body:?}"
-                    );
-                } else {
-                    assert_entity_set_absent(
-                        &format!("{case}: read {attempt}"),
-                        status,
-                        &body,
-                        &set_id,
-                    );
-                }
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt}"),
+                    status,
+                    &body,
+                    &set_id,
+                );
                 let (status, body) = family
                     .update_raw(&router, &detector_id, &set_id, json!({"name": "must-not-land"}))
                     .await;
@@ -453,8 +428,8 @@ async fn a_confirm_delete_poll_ends_on_the_terminal_deleted_status() {
             );
 
             // Rule 3: the orchestration the poll gates proceeds — the same create is
-            // served again and mints a resource of its own, while the confirmed id
-            // keeps reporting its completed deletion rather than the new set.
+            // served again and mints a resource of its own, while the confirmed id goes
+            // on answering the absence rather than the new set.
             let replacement = family
                 .create(&router, &detector_id, row.create.clone(), case)
                 .await;
@@ -472,15 +447,7 @@ async fn a_confirm_delete_poll_ends_on_the_terminal_deleted_status() {
             );
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
             let case = format!("{case}: the confirmed id after the recreate");
-            if status == 200 {
-                assert_eq!(
-                    body["status"].as_str().unwrap_or_default(),
-                    ENTITY_SET_DELETED,
-                    "case {case:?}: the confirmed id must still report its deletion, got {body:?}"
-                );
-            } else {
-                assert_entity_set_absent(&case, status, &body, &set_id);
-            }
+            assert_entity_set_absent(&case, status, &body, &set_id);
         }
     }
 }

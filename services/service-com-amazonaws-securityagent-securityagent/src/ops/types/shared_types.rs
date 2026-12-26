@@ -176,6 +176,93 @@ pub struct Assets {
     pub client_certificates: Option<Vec<ClientCertificate>>,
 }
 
+/// The asset bag as a RESPONSE reports it: the very lists [`Assets`] declares, with every
+/// one of them PRESENT — an empty array when the configuration named no entry of it — plus
+/// the two further lists the recorded wire carries under `assets`.
+///
+/// RECORDED, not modelled: `Assets` declares seven list members
+/// (`smithy_query(query="shape",shape="Assets",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`)
+/// and nothing about how an unset one is rendered, but the recorded reads of a threat model
+/// render `assets` with each of those seven present and with `excludePaths` and
+/// `allowedDomains` beside them — so a client iterates a list rather than telling "not
+/// returned" from "returned empty". The two unmodelled members are declared in the
+/// `com.amazonaws.securityagent.recorded` namespace rather than the service's own, exactly
+/// as every other recorded-but-unmodelled member of this service is (see
+/// [`super::wire_shape`]).
+///
+/// A structure of its OWN rather than [`Assets`] widened, because `Assets` is an operation
+/// INPUT as well: its derived member schemas carry the `@length` the validating walk
+/// enforces on a request (`clientCertificates` is `@length(max: 10)`), and a hand-written
+/// schema cannot carry a constraint trait. So the input shape stays derived and the response
+/// projects onto this one ([`crate::state::reported_assets`]).
+///
+/// `excludePaths` and `allowedDomains` are reported EMPTY: no member of this service's model
+/// carries an entry for either, so the store holds none to report.
+#[derive(Debug, Clone, Default)]
+pub struct ReportedAssets {
+    pub endpoints: Vec<Endpoint>,
+    pub actors: Vec<Actor>,
+    pub documents: Vec<DocumentInfo>,
+    pub source_code: Vec<SourceCodeRepository>,
+    pub integrated_repositories: Vec<IntegratedRepository>,
+    pub trusted_ca_certificates: Vec<TrustedCaCertificate>,
+    pub client_certificates: Vec<ClientCertificate>,
+    /// Recorded, not modelled: the paths the analysis leaves out.
+    pub exclude_paths: Vec<String>,
+    /// Recorded, not modelled: the domains the analysis may reach.
+    pub allowed_domains: Vec<String>,
+}
+
+sa_schema_and_codec!(
+    ReportedAssets,
+    REPORTED_ASSETS_SCHEMA,
+    "com.amazonaws.securityagent#Assets",
+    "com.amazonaws.securityagent",
+    "Assets",
+    modelled: [
+        (M_ENDPOINTS, endpoints, "endpoints", 0, req, list_of_struct(Endpoint)),
+        (M_ACTORS, actors, "actors", 1, req, list_of_struct(Actor)),
+        (M_DOCUMENTS, documents, "documents", 2, req, list_of_struct(DocumentInfo)),
+        (
+            M_SOURCE_CODE,
+            source_code,
+            "sourceCode",
+            3,
+            req,
+            list_of_struct(SourceCodeRepository)
+        ),
+        (
+            M_INTEGRATED_REPOSITORIES,
+            integrated_repositories,
+            "integratedRepositories",
+            4,
+            req,
+            list_of_struct(IntegratedRepository)
+        ),
+        (
+            M_TRUSTED_CA_CERTIFICATES,
+            trusted_ca_certificates,
+            "trustedCaCertificates",
+            5,
+            req,
+            list_of_struct(TrustedCaCertificate)
+        ),
+        (
+            M_CLIENT_CERTIFICATES,
+            client_certificates,
+            "clientCertificates",
+            6,
+            req,
+            list_of_struct(ClientCertificate)
+        ),
+    ],
+    recorded: [
+        (M_EXCLUDE_PATHS, exclude_paths, "excludePaths", 7, req, list_of_string),
+        (M_ALLOWED_DOMAINS, allowed_domains, "allowedDomains", 8, req, list_of_string),
+    ],
+);
+
 #[smithy_macros::smithy(shape = "com.amazonaws.securityagent#Endpoint")]
 #[derive(Debug, Clone, Default)]
 pub struct Endpoint {

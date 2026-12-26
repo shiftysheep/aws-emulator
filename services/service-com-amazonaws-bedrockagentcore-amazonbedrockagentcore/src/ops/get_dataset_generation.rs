@@ -9,8 +9,10 @@
 //! from the instant the generation was started, so a read states the transition that was
 //! already due at this instant whether or not anybody called.
 //!
-//! A generation is a resource OF the dataset the path names, so a `generationId` this plane
-//! holds none of under that dataset is the modelled 404.
+//! A generation is a resource OF the dataset the path names, so the DATASET is resolved first,
+//! against the component that owns datasets: a `datasetId` the account holds no dataset under
+//! is the modelled 404 about the dataset, and a `generationId` that dataset holds none of is the
+//! same 404 about the generation.
 //!
 //! ## Shape of an operation
 //!
@@ -203,21 +205,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        if !crate::state::generation_dataset_is_held(&*self.engine, &input.dataset_id, now) {
+            return Err(not_found(
+                crate::state::GENERATION_DATASET_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        }
+
         let store = state.lock();
-        // A generation is a resource OF the dataset the path names, so a `generationId` of
-        // another dataset resolves nothing here.
+        // A generation is a resource OF the dataset the path names: the dataset is resolved
+        // first, by the component that owns it, so a read addressed to a dataset the account
+        // does not hold is refused about the DATASET, and only a dataset that holds no such
+        // generation is refused about the generation.
         let held = store
             .resolve_dataset_generation(&input.dataset_id, &input.generation_id)
-            .map_err(|message| {
-                GetDatasetGenerationErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(message),
-                    },
-                )
-            })?;
+            .map_err(not_found)?;
 
         Ok(reported_generation(held, now))
     }
+}
+
+/// This operation's modelled 404, for the resource of the path that did not resolve.
+fn not_found(message: String) -> GetDatasetGenerationError {
+    GetDatasetGenerationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
 }
 
 /// A stored dataset generation as this operation reports it, as of `now`.
@@ -228,8 +240,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `generationResults` counts what each stage of the generation produced and `errorDetails`
 /// lists what went wrong, both read off the generation itself
 /// ([`crate::state::DatasetGenerationRecord::generation_results`]). `failureReason` is absent:
-/// the generation did not fail. `redactionSummary` is absent because nothing was scanned — a
-/// scan summary is produced by scanning scenarios, and no scenario was generated.
+/// the generation did not fail. `redactionSummary` is "present only when the generation was
+/// started with redaction", and nothing here is scanned for sensitive data, so it is absent.
 fn reported_generation(
     record: &crate::state::DatasetGenerationRecord,
     now: ::std::time::SystemTime,

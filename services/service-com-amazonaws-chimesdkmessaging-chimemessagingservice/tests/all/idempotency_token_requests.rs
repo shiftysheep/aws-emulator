@@ -21,14 +21,29 @@
 
 use serde_json::{json, Value};
 
-use crate::channel_membership::{Emulator, Reply, APP_INSTANCE, BOT, CREATOR, MEMBER, OUTSIDER};
+use crate::channel_membership::{
+    Emulator, Reply, APP_INSTANCE, BANNED, BOT, CREATOR, INSUFFICIENT_ACCESS, MEMBER, OUTSIDER,
+};
 use crate::channel_messaging::encode;
+use crate::sub_channels::{
+    add_member as add_elastic_member, channel as elastic_channel, configuration,
+    member as numbered_member,
+};
 
 /// The `Message` a request whose `ClientRequestToken` already stands for a DIFFERENT
 /// request is refused with, as AWS words that refusal: fixed text, with nothing of the
 /// request in it.
 const TOKEN_CONFLICT: &str =
     "The provided ClientRequestToken is already associated with an existing resource.";
+
+/// The sentence a send whose `Target` the channel cannot address is refused with, and the one
+/// a message operation on an ELASTIC channel that addresses no sub-channel of it is refused
+/// with. Stated here rather than read from the implementation for the reason the sibling
+/// suites state it: the sentence is what the service owes its callers, so a suite that read it
+/// from the implementation could not tell a changed sentence from an unchanged one.
+const TARGET_NOT_A_MEMBER: &str = "Target must be a member of the channel.";
+/// The elastic half of that pair, stated for the same reason.
+const ELASTIC_SUB_CHANNEL_REQUIRED: &str = "Elastic channel must specify SubChannelId.";
 
 /// A processor Lambda ARN inside the modelled `LambdaFunctionArn` pattern, for the channel
 /// flows the flow table creates.
@@ -1201,6 +1216,361 @@ async fn a_channel_flow_token_answers_from_the_first_request_whatever_becomes_of
             flows_after_fate,
             "case {fate:?}: neither the replay nor the conflicting create may change how many \
              channel flows are held"
+        );
+    }
+}
+
+/// What happens to the CHANNEL between the send a remembered `SendChannelMessage` token
+/// stands for and the next presentation of that token.
+#[derive(Debug, Clone, Copy)]
+enum SendFate {
+    /// Nothing: the sender still belongs to the channel and so does its target.
+    Untouched,
+    /// A `CreateChannelBan` puts the SENDER outside the channel.
+    SenderBanned,
+    /// A `DeleteChannelMembership` takes the SENDER's membership away.
+    SenderRemoved,
+    /// A `DeleteChannelMembership` takes the TARGET's membership away.
+    TargetRemoved,
+    /// A `CreateChannelBan` bans the TARGET out of the channel.
+    TargetBanned,
+}
+
+/// One row of the send-fate table: what becomes of the channel, whether the send addresses a
+/// `Target`, and what a send carrying a FRESH token — one the channel remembers no message
+/// for — is answered with once that fate has landed.
+#[derive(Debug)]
+struct SendFateCase {
+    label: &'static str,
+    fate: SendFate,
+    /// Whether the send addresses [`OUTSIDER`] as its `Target`, which puts the
+    /// target-must-be-a-member gate in the request's way as well as the write gate.
+    targeted: bool,
+    /// `(status, error code, Message)` a fresh token earns, and `None` where the request is
+    /// still served.
+    fresh: Option<(u16, &'static str, &'static str)>,
+}
+
+/// RULE: an `@idempotencyToken` stands for the REQUEST it was first carried on, so a
+/// presentation of a token the service already holds a result for is answered from that
+/// record and not from the resource's present state — which means every gate the first
+/// request passed is weighed only for a request the service has NOT seen before. On
+/// `SendChannelMessage` that makes a replay answer with the `MessageId`, `Status` and
+/// `SubChannelId` of the message the first send appended even where the channel has since
+/// moved against the sender or the target, while appending nothing.
+///
+/// The rows span what can happen to the channel in between, over every gate a send passes:
+/// nothing at all, a ban and a membership removal of the SENDER (the write gate,
+/// `smithy_query(query="doc", shape="CreateChannelMembershipRequest")` — sending is a
+/// member's action), and a removal and a ban of the `Target` (the gate the model's "Must be a
+/// member of the channel" states, `smithy_query(query="doc",
+/// shape="SendChannelMessageRequest", member="Target")`). Each row also pins the two halves
+/// the ordering must NOT weaken: the same token carrying a DIFFERENT message is still the
+/// modelled `ConflictException`, and a FRESH token carrying that very request is still
+/// refused by the gate the fate raised.
+#[tokio::test]
+async fn a_send_channel_message_token_answers_from_the_first_request_whatever_becomes_of_the_channel(
+) {
+    let cases = [
+        SendFateCase {
+            label: "nothing happens to the channel",
+            fate: SendFate::Untouched,
+            targeted: false,
+            fresh: None,
+        },
+        SendFateCase {
+            label: "the sender is banned from the channel",
+            fate: SendFate::SenderBanned,
+            targeted: false,
+            fresh: Some((403, "ForbiddenException", BANNED)),
+        },
+        SendFateCase {
+            label: "the sender's membership is removed",
+            fate: SendFate::SenderRemoved,
+            targeted: false,
+            fresh: Some((403, "ForbiddenException", INSUFFICIENT_ACCESS)),
+        },
+        SendFateCase {
+            label: "nothing happens to the channel, with a target",
+            fate: SendFate::Untouched,
+            targeted: true,
+            fresh: None,
+        },
+        SendFateCase {
+            label: "the target's membership is removed",
+            fate: SendFate::TargetRemoved,
+            targeted: true,
+            fresh: Some((400, "BadRequestException", TARGET_NOT_A_MEMBER)),
+        },
+        SendFateCase {
+            label: "the target is banned out of the channel",
+            fate: SendFate::TargetBanned,
+            targeted: true,
+            fresh: Some((400, "BadRequestException", TARGET_NOT_A_MEMBER)),
+        },
+    ];
+
+    let emulator = Emulator::new();
+    for (index, case) in cases.iter().enumerate() {
+        // A channel of its own per row, because a ban and a removal are not undone between
+        // rows and the row after would read another row's channel.
+        let channel = emulator
+            .channel(
+                &format!("send-fate-{index}"),
+                &format!("send-fate-chan-{index}"),
+                "UNRESTRICTED",
+                "PUBLIC",
+            )
+            .await;
+        // The sender and the identity its `Target` addresses both belong to the channel when
+        // the FIRST send is made: a target "must be a member of the channel", so every row
+        // starts from a send the channel accepts.
+        for who in [MEMBER, OUTSIDER] {
+            let added = emulator.add_member(CREATOR, &channel, who, "DEFAULT").await;
+            assert_eq!(
+                added.status, 201,
+                "case {:?}: seeding member {who} must answer 201, got {} {:?}",
+                case.label, added.status, added.body
+            );
+        }
+        let messages_uri = format!("/channels/{}/messages", encode(&channel));
+        let mut request = json!({
+            "Content": "sent once",
+            "Type": "STANDARD",
+            "Persistence": "PERSISTENT",
+            "ClientRequestToken": format!("send-fate-tok-{index}"),
+        });
+        if case.targeted {
+            request["Target"] = json!([{ "MemberArn": OUTSIDER }]);
+        }
+
+        let sent = emulator
+            .call(MEMBER, "POST", &messages_uri, Some(&request))
+            .await;
+        assert_eq!(
+            sent.status, 201,
+            "case {:?}: the first SendChannelMessage must answer 201, got {} {:?}",
+            case.label, sent.status, sent.body
+        );
+        let message_id = sent.body["MessageId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: no MessageId, body {:?}", case.label, sent.body))
+            .to_string();
+        // A targeted message is visible to its target and its sender only, so the row that
+        // sends one reads the channel back as the SENDER; the rows whose fate falls on the
+        // sender send an untargeted message and read it back as the channel's creator.
+        let reader = if case.targeted { MEMBER } else { CREATOR };
+        let listed_before = emulator.list_messages(reader, &channel).await;
+        assert_eq!(
+            listed_before.status, 200,
+            "case {:?}: ListChannelMessages must answer 200, got {} {:?}",
+            case.label, listed_before.status, listed_before.body
+        );
+
+        match case.fate {
+            SendFate::Untouched => {}
+            SendFate::SenderBanned | SendFate::TargetBanned => {
+                let who = if matches!(case.fate, SendFate::SenderBanned) {
+                    MEMBER
+                } else {
+                    OUTSIDER
+                };
+                let banned = emulator.ban(CREATOR, &channel, who).await;
+                assert_eq!(
+                    banned.status, 201,
+                    "case {:?}: CreateChannelBan must answer 201, got {} {:?}",
+                    case.label, banned.status, banned.body
+                );
+            }
+            SendFate::SenderRemoved | SendFate::TargetRemoved => {
+                let who = if matches!(case.fate, SendFate::SenderRemoved) {
+                    MEMBER
+                } else {
+                    OUTSIDER
+                };
+                let removed = emulator.remove_member(CREATOR, &channel, who).await;
+                assert_eq!(
+                    removed.status, 204,
+                    "case {:?}: DeleteChannelMembership must answer 204, got {} {:?}",
+                    case.label, removed.status, removed.body
+                );
+            }
+        }
+
+        let replay = emulator
+            .call(MEMBER, "POST", &messages_uri, Some(&request))
+            .await;
+        assert_eq!(
+            (replay.status, replay.body["MessageId"].as_str()),
+            (201, Some(message_id.as_str())),
+            "case {:?}: a replay of the first send must answer 201 with {message_id:?}, got {} {:?}",
+            case.label,
+            replay.status,
+            replay.body
+        );
+        assert_eq!(
+            replay.body["Status"], sent.body["Status"],
+            "case {:?}: the replay must report the stored message's Status, got {:?}",
+            case.label, replay.body
+        );
+        assert_eq!(
+            replay.body["SubChannelId"], sent.body["SubChannelId"],
+            "case {:?}: the replay must report the sub-channel the first send placed the \
+             message in, got {:?}",
+            case.label, replay.body
+        );
+        let listed_after = emulator.list_messages(reader, &channel).await;
+        assert_eq!(
+            listed_after.body, listed_before.body,
+            "case {:?}: the replay must append no second message and change none",
+            case.label
+        );
+
+        // The token still stands for ONE request: the same token carrying another message is
+        // the modelled conflict rather than the first message or a second one.
+        let mut other = request.clone();
+        other["Content"] = json!("sent twice");
+        let reused = emulator
+            .call(MEMBER, "POST", &messages_uri, Some(&other))
+            .await;
+        assert_token_conflict(case.label, &reused);
+        assert_eq!(
+            emulator.list_messages(reader, &channel).await.body,
+            listed_before.body,
+            "case {:?}: the conflicting send must append no message",
+            case.label
+        );
+
+        // And the gates themselves still stand: the very same request on a token the channel
+        // remembers no message for is weighed as the new send it is.
+        let mut fresh = request.clone();
+        fresh["ClientRequestToken"] = json!(format!("send-fate-fresh-{index}"));
+        let attempted = emulator
+            .call(MEMBER, "POST", &messages_uri, Some(&fresh))
+            .await;
+        match case.fresh {
+            None => assert_eq!(
+                attempted.status, 201,
+                "case {:?}: a fresh token on an untouched channel must be served, got {} {:?}",
+                case.label, attempted.status, attempted.body
+            ),
+            Some((status, code, message)) => assert_eq!(
+                (
+                    attempted.status,
+                    attempted.error_code(),
+                    attempted.error_message()
+                ),
+                (status, code, message),
+                "case {:?}: a fresh token must still be refused by the gate the fate raised, \
+                 got {} {:?}",
+                case.label,
+                attempted.status,
+                attempted.body
+            ),
+        }
+    }
+}
+
+/// RULE: the same ordering on an ELASTIC channel, where a send addresses the SUB-CHANNEL its
+/// sender's own membership was placed in: a replay is answered from the remembered record —
+/// which carries the sub-channel the first send placed the message in — rather than from a
+/// placement the channel no longer holds, so a sender whose membership has since been removed
+/// still gets its `MessageId` and `SubChannelId` back instead of the refusal a request naming
+/// no sub-channel of an elastic channel earns.
+#[tokio::test]
+async fn a_send_channel_message_token_on_an_elastic_channel_answers_with_its_remembered_sub_channel(
+) {
+    let emulator = Emulator::new();
+    // `MaximumSubChannels` 2 and `TargetMembershipsPerSubChannel` 2, inside the model's own
+    // bounds (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`), filled one
+    // member past the first sub-channel's target so the channel really holds more than one.
+    let channel = elastic_channel(
+        &emulator,
+        "elastic-send-fate",
+        "elastic-send-fate-chan",
+        "UNRESTRICTED",
+        "PUBLIC",
+        Some(configuration(2, 2)),
+    )
+    .await;
+    let senders: Vec<String> = (0..3).map(numbered_member).collect();
+    for who in &senders {
+        let added = add_elastic_member(&emulator, CREATOR, &channel, who).await;
+        assert_eq!(
+            added.status, 201,
+            "seeding member {who} must answer 201, got {} {:?}",
+            added.status, added.body
+        );
+    }
+
+    let messages_uri = format!("/channels/{}/messages", encode(&channel));
+    for (index, sender) in senders.iter().enumerate() {
+        let case = format!("the membership of {sender} is removed");
+        let request = json!({
+            "Content": "sent once",
+            "Type": "STANDARD",
+            "Persistence": "PERSISTENT",
+            "ClientRequestToken": format!("elastic-send-fate-tok-{index}"),
+        });
+        let sent = emulator
+            .call(sender, "POST", &messages_uri, Some(&request))
+            .await;
+        assert_eq!(
+            sent.status, 201,
+            "case {case:?}: the first SendChannelMessage must answer 201, got {} {:?}",
+            sent.status, sent.body
+        );
+        let sub_channel = sent.body["SubChannelId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: an elastic send must answer with a SubChannelId, body {:?}", sent.body)
+            })
+            .to_string();
+
+        let removed = emulator.remove_member(CREATOR, &channel, sender).await;
+        assert_eq!(
+            removed.status, 204,
+            "case {case:?}: DeleteChannelMembership must answer 204, got {} {:?}",
+            removed.status, removed.body
+        );
+        // The removal is what makes the request address no sub-channel any more: the same
+        // request on a FRESH token is refused for exactly that reason.
+        let mut fresh = request.clone();
+        fresh["ClientRequestToken"] = json!(format!("elastic-send-fate-fresh-{index}"));
+        let attempted = emulator
+            .call(sender, "POST", &messages_uri, Some(&fresh))
+            .await;
+        assert_eq!(
+            (
+                attempted.status,
+                attempted.error_code(),
+                attempted.error_message()
+            ),
+            (400, "BadRequestException", ELASTIC_SUB_CHANNEL_REQUIRED),
+            "case {case:?}: a fresh token must still be refused for naming no sub-channel, got \
+             {} {:?}",
+            attempted.status,
+            attempted.body
+        );
+
+        let replay = emulator
+            .call(sender, "POST", &messages_uri, Some(&request))
+            .await;
+        assert_eq!(
+            (
+                replay.status,
+                replay.body["MessageId"].as_str(),
+                replay.body["SubChannelId"].as_str()
+            ),
+            (
+                201,
+                sent.body["MessageId"].as_str(),
+                Some(sub_channel.as_str())
+            ),
+            "case {case:?}: the replay must answer with the remembered message and its \
+             sub-channel, got {} {:?}",
+            replay.status,
+            replay.body
         );
     }
 }

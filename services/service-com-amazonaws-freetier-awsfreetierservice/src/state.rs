@@ -43,11 +43,21 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{ActivityReward, MonetaryAmount, LANGUAGE_CODE_VALUES};
 
+/// The in-process emulator and the one call the `#[cfg(test)]` modules below drive it with.
+#[cfg(test)]
+mod test_harness;
+
 /// Which of an activity's two lifecycle instants a row reports, driven over the
 /// wire through the accessors below ([`Activity::reports_started_at`] and
 /// [`Activity::reports_completed_at`]).
 #[cfg(test)]
 mod activity_timestamp_reporting;
+
+/// The one notion of magnitude equality both options that compare magnitudes
+/// answer with, driven over the wire through the one statement of that rule this
+/// module keeps ([`DimensionValue::matches`]).
+#[cfg(test)]
+mod magnitude_comparison;
 
 /// `AccountPlanType` values, from the model's enum of the same name
 /// (`shared_types::ACCOUNT_PLAN_TYPE_VALUES`).
@@ -439,8 +449,11 @@ impl DimensionValue {
     /// prefix ([`MATCH_STARTS_WITH`]), suffix ([`MATCH_ENDS_WITH`]), inner run
     /// ([`MATCH_CONTAINS`]) or the whole value ([`MATCH_EQUALS`]), and a
     /// magnitude by order ([`MATCH_GREATER_THAN_OR_EQUAL`]) or by equality,
-    /// which for a magnitude means the two numbers differ by less than a
-    /// double's step. `GetFreeTierUsage` evaluates every `Dimensions`
+    /// which for a magnitude means the two numbers ARE one number — neither
+    /// option widens a comparison by any tolerance, so the option that ORDERS
+    /// magnitudes selects every record the option that EQUATES them selects,
+    /// and distinct numbers are never equated however close they lie.
+    /// `GetFreeTierUsage` evaluates every `Dimensions`
     /// comparison through it, and the suites that pin those comparisons call it
     /// here instead of restating the mapping — the counterpart, for the
     /// COMPARISON, of what [`Self::dimension_value`]'s owner states for the
@@ -464,13 +477,16 @@ impl DimensionValue {
                 MATCH_CONTAINS => value.contains(wanted),
                 _ => value == wanted,
             },
-            (Self::Number(value), Self::Number(wanted)) => {
-                if option == MATCH_GREATER_THAN_OR_EQUAL {
-                    value >= wanted
-                } else {
-                    (value - wanted).abs() < f64::EPSILON
-                }
-            }
+            // One notion of magnitude equality for both options: the numbers
+            // themselves. `>=` holds for every pair `==` holds for, so the
+            // option that orders magnitudes selects every record the one that
+            // equates them does — and neither admits a near miss, which would
+            // make the records a filter selects depend on how far from 1.0 the
+            // magnitude compared happens to lie.
+            (Self::Number(value), Self::Number(wanted)) => match option {
+                MATCH_GREATER_THAN_OR_EQUAL => value >= wanted,
+                _ => value == wanted,
+            },
             (Self::Text(_), Self::Number(_)) | (Self::Number(_), Self::Text(_)) => false,
         }
     }

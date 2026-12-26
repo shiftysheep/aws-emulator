@@ -3028,12 +3028,8 @@ pub fn addressable_access_point_name(name: &str) -> bool {
 /// Whether `name` is short enough for one path segment to CARRY as an access
 /// point name: at most [`ACCESS_POINT_NAME_LEN`]'s maximum characters.
 ///
-/// Half of [`addressable_access_point_name`], named on its own because a segment
-/// LONGER than this is not something the service can read as a name at all —
-/// there is no resource for the path to name — while a segment of a length it can
-/// read names a resource whether or not the name is one it will accept. That is
-/// what decides which of the two a refusal states in its `URI` member (see
-/// `crate::service::envelope`).
+/// Half of [`addressable_access_point_name`], named on its own because the
+/// length and the character set are two separate readings of the same segment.
 pub fn access_point_name_within_addressable_length(name: &str) -> bool {
     name.chars().count() <= *ACCESS_POINT_NAME_LEN.end()
 }
@@ -3587,9 +3583,10 @@ pub const NO_SUCH_ACCESS_POINT_MESSAGE: &str = "The specified accesspoint does n
 /// A refusal of the URI rather than of a member: it is answered by
 /// `crate::service::envelope`, which reads the path before any operation is
 /// named, so no access point is looked up, created or deleted. The message is
-/// fixed text and the path the caller sent travels in the `URI` member beside
-/// it — a path this service could not parse resolves to no resource, so there is
-/// nothing to name but the request target.
+/// fixed text and the path the caller addressed travels in the `URI` member
+/// beside it, under the service root: the request path without this service's
+/// API version segment and without a leading separator, which is the form a
+/// caller re-derives the resource it addressed from.
 ///
 /// The wire `<Code>` a client branches on.
 pub const INVALID_URI_CODE: &str = "InvalidURI";

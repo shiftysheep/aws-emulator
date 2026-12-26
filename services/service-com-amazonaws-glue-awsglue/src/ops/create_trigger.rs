@@ -341,7 +341,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // started for it: the firings then happen with no request waiting on any of them,
         // which is what a schedule is. It returns at once, and a store that owes nothing has
         // the pump stand straight down again.
-        crate::state::drive_clock(ctx.callback(), &state);
+        crate::state::drive_clock(
+            ctx.callback(),
+            &state,
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
+        );
 
         Ok(CreateTriggerOutput {
             // "The name of the trigger."

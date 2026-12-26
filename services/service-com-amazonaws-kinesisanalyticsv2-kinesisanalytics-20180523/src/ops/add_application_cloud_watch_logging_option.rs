@@ -209,6 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let token_in_force = application.conditional_token.clone();
         let runtime_environment = application.runtime_environment.clone();
         let attached = application.described_logging_options();
+        // The state the restart below captures, read off the application as it STILL STANDS:
+        // a change to a running application is applied by stopping its job and starting it
+        // again, and an application whose snapshots are enabled is restarted from the state it
+        // was running under (`crate::state::system_snapshot_of`, which answers `None` for an
+        // application no restart captures).
+        let captured_state = (status == crate::state::STATUS_RUNNING)
+            .then(|| crate::state::system_snapshot_of(application))
+            .flatten();
 
         // The change is made against a NAMED version of the application, by whichever of
         // the two members the caller supplied — the rule every operation of this service
@@ -300,6 +308,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The version this change minted is part of what the operation DID, so it is recorded
         // on the operation's own record, which `DescribeApplicationOperation` reports.
         store.record_version_change(&name, &operation_id);
+
+        // The restart a RUNNING application goes through is taken behind a SYSTEM snapshot of
+        // the state its job was running under, recorded against the operation that caused the
+        // restart (`crate::state::system_snapshots`).
+        if let Some(captured_state) = captured_state {
+            store.begin_system_snapshot(captured_state, &operation_id, now);
+        }
 
         // Answered out of the store, so what the caller receives is exactly what a later
         // DescribeApplication will report.

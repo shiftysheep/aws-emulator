@@ -108,7 +108,7 @@ async fn certificate_in_status(
         Fixture::HeldPending => hold_pending_validations(&engine),
         Fixture::Settled => make_validation_due_now(&engine),
         Fixture::Revoked => {
-            make_validation_due_now(&engine);
+            crate::certificate_validation_state_machine::make_validation_succeed_now(&engine, &arn);
             mark_exported(&engine, &arn);
             let (status, response) = call(
                 &router,
@@ -206,11 +206,7 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
     ));
     cases.push((
         "a certificate whose revocation is recorded",
-        json!({
-            "DomainName": "revoked.probe-domain.net",
-            "ValidationMethod": "DNS",
-            "CertificateAuthorityArn": PRIVATE_CA_ARN,
-        }),
+        crate::certificate_revocation::revocable_request("revoked.probe-domain.net", &[]),
         Fixture::Revoked,
         "REVOKED",
         json!({ "ValidationMethod": "EMAIL" }),
@@ -219,11 +215,7 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
     ));
     cases.push((
         "a revoked certificate asked only about transparency logging",
-        json!({
-            "DomainName": "revoked-logging.probe-domain.net",
-            "ValidationMethod": "DNS",
-            "CertificateAuthorityArn": PRIVATE_CA_ARN,
-        }),
+        crate::certificate_revocation::revocable_request("revoked-logging.probe-domain.net", &[]),
         Fixture::Revoked,
         "REVOKED",
         json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),

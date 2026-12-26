@@ -173,6 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // pattern, `Tags`' 1..200 and the `ClientRequestToken` pattern — are refused
         // BEFORE this handler runs, and `service.rs` words that refusal as this service's
         // 400 `BadRequestException`.
+        //
+        // The tags a create carries are a tag WRITE like any other, so the namespace the
+        // platform reserves for its own tags is closed to it as well: a request naming a key
+        // in it is refused as a whole, before anything is minted, so neither the resource nor
+        // an ordinary key sent beside the reserved one is left behind.
+        if crate::state::writes_a_system_tag(input.tags.as_deref()) {
+            return Err(CreateMediaInsightsPipelineErrorModeled::BadRequestException(
+                crate::state::bad_request(crate::state::SYSTEM_TAG_MUTATION_REFUSED),
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateMediaInsightsPipelineErrorModeled::ServiceFailureException(
                 crate::state::service_failure("The media pipeline store is unavailable."),

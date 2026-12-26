@@ -48,13 +48,30 @@ const MAX_ARTIFACT_KEY: usize = 100;
 /// (`PipelineName` `^[A-Za-z0-9.@\-_]+$`, `ArtifactName` `^[a-zA-Z0-9_\-]+$`), so a
 /// character of either is one character of the key.
 pub(super) fn artifact_key(pipeline_name: &str, artifact_name: &str) -> String {
-    let unique = artifact_key_unique_part();
+    format!(
+        "{}{}",
+        artifact_key_prefix(pipeline_name, artifact_name),
+        artifact_key_unique_part()
+    )
+}
+
+/// The part of [`artifact_key`] that is the same for every object written for
+/// `artifact_name` of `pipeline_name`: the pipeline's folder and the artifact's folder
+/// inside it, closed with the separator the unique object name follows.
+///
+/// It is the whole key but for that unique name, so every object one artifact of one
+/// pipeline is ever written as is under it — which is what lets a credential vended for that
+/// artifact be scoped to exactly those objects
+/// ([`crate::state::artifact_session::ArtifactScope`]) while the key itself stays unique per
+/// production. The two names are fitted here, so the prefix and the keys written under it
+/// cannot be composed differently.
+pub(crate) fn artifact_key_prefix(pipeline_name: &str, artifact_name: &str) -> String {
     // The two separators and the unique id are what the names share the key with.
     let budget = MAX_ARTIFACT_KEY
-        .saturating_sub(unique.chars().count())
+        .saturating_sub(ARTIFACT_KEY_UNIQUE_LENGTH)
         .saturating_sub(2);
     let (pipeline, artifact) = fitted_names(pipeline_name, artifact_name, budget);
-    format!("{pipeline}/{artifact}/{unique}")
+    format!("{pipeline}/{artifact}/")
 }
 
 /// As much of each name as `budget` characters hold: both whole when they fit, and
@@ -114,6 +131,47 @@ mod tests {
         let mut segments = key.split('/');
         let composed = (segments.next()?, segments.next()?, segments.next()?);
         segments.next().is_none().then_some(composed)
+    }
+
+    /// RULE: every object written for one artifact of one pipeline is under the prefix the
+    /// scope of a credential vended for that artifact names — the key with its unique object
+    /// name taken off — whatever the lengths of the two names.
+    ///
+    /// The rows differ along the same thing the key's own rule generalises over: the lengths
+    /// of the two names, from a pair that fits whole to both of them at their modelled
+    /// maximum of 100 characters.
+    #[test]
+    fn every_key_of_one_artifact_is_under_the_prefix_a_scope_names_it_by() {
+        let rows: [(&str, usize, usize); 4] = [
+            ("two names that fit whole", 27, 6),
+            ("a pipeline name at its modelled maximum", 100, 6),
+            ("an artifact name at its modelled maximum", 12, 100),
+            ("both names at their modelled maximum", 100, 100),
+        ];
+        for (case, pipeline_length, artifact_length) in rows {
+            let pipeline = name_of(pipeline_length);
+            let artifact = name_of(artifact_length);
+            let prefix = artifact_key_prefix(&pipeline, &artifact);
+            assert!(
+                prefix.ends_with('/'),
+                "case {case:?}: the prefix is closed with the separator the unique name \
+                 follows, got {prefix:?}"
+            );
+            for production in 0..4 {
+                let key = artifact_key(&pipeline, &artifact);
+                assert!(
+                    key.starts_with(&prefix),
+                    "case {case:?}: production {production} of the artifact is under the \
+                     prefix, got {key:?} for {prefix:?}"
+                );
+                assert_eq!(
+                    key.len(),
+                    prefix.len() + ARTIFACT_KEY_UNIQUE_LENGTH,
+                    "case {case:?}: the key is the prefix and the unique object name, got \
+                     {key:?} for {prefix:?}"
+                );
+            }
+        }
     }
 
     /// RULE: every composed key states the pipeline, the artifact and a unique object name,

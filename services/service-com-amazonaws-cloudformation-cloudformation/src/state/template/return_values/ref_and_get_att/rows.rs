@@ -296,9 +296,14 @@ pub(crate) fn return_values(
         // (`crate::state::provisioner::s3_bucket_address_attributes`) so the value resolved
         // before the bucket exists and the one its create reports are the same address. An
         // Amazon S3 bucket ARN carries neither a region nor an account id
-        // (`arn:aws:s3:::<bucket>`).
+        // (`arn:aws:s3:::<bucket>`), read through the ONE spelling of that form beside those
+        // addresses (`crate::state::provisioner::s3_bucket_arn`), so the attribute resolved
+        // before the bucket exists and the one its READ MODEL reports are one value.
         S3_BUCKET => {
-            attributes.insert("Arn".to_string(), format!("arn:{PARTITION}:s3:::{name}"));
+            attributes.insert(
+                "Arn".to_string(),
+                crate::state::provisioner::s3_bucket_arn(name),
+            );
             attributes.extend(crate::state::provisioner::s3_bucket_address_attributes(
                 region, name,
             ));
@@ -3887,9 +3892,11 @@ pub(crate) fn return_values(
         // AWS CodeConnections' own control plane: the CONNECTION an
         // `AWS::CodeConnections::Connection` declares and the HOST an `AWS::CodeConnections::Host`
         // declares, whose identity is in each case the ARN that service minted — carried beside
-        // the rest of their own naming ([`codeconnections`]) rather than inline here.
+        // the rest of their own naming ([`codeconnections`]) rather than inline here, the
+        // connection of that API's EARLIER endpoint with them.
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION
-        | crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
+        | crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST
+        | crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
             codeconnections::codeconnections_return_values(resource_type, region, name, attributes)
         }
         // AWS Auto Scaling's own control plane: the SCALING PLAN an
@@ -4978,6 +4985,12 @@ pub(crate) fn return_values(
         // "Ref returns the profiling group name"; its one attribute is the ARN that service
         // identifies the group by ([`codeguru_profiler`]).
         CODEGURUPROFILER_PROFILING_GROUP => codeguru_profiler::row(region, name, attributes),
+        // Amazon Transcribe's own control plane: the custom vocabulary, the medical custom
+        // vocabulary, the vocabulary filter and the Call Analytics category, whose rows live
+        // beside each other ([`transcribe`]) rather than inline here.
+        other if crate::state::provisioner::transcribe_resources::resource_of(other).is_some() => {
+            transcribe::transcribe_return_values(other, region, name, attributes)
+        }
         _ => (name.to_string(), attributes),
     }
 }

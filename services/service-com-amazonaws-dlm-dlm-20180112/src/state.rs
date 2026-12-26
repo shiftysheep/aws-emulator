@@ -42,6 +42,15 @@ pub use cron_schedule_interval::{
     CRON_SCHEDULE_INTERVAL_MIN_HOURS,
 };
 
+/// The values a schedule's variable tags may carry — the two formats
+/// `Schedule$VariableTags` enumerates for them — which
+/// [`schedule_rule_violation`] judges beside the form rules, as the sibling
+/// member's value set is judged by
+/// [`schedule_with_unsupported_create_interval`].
+mod variable_tag_value;
+
+pub use variable_tag_value::{variable_tag_value_violation, VARIABLE_TAG_VALUE_FORMATS};
+
 /// A span of time a schedule rule states, and the arithmetic every documented
 /// bound on such a span — the ceilings and the floors the modules below judge —
 /// compares it by.
@@ -3438,6 +3447,14 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 ///   beside this), so it is judged right after the form rule decided the rule
 ///   states the cron form at all, and before the sentences that read the same
 ///   frequency as a magnitude.
+/// * `Schedule$VariableTags`, for the value set the member itself publishes on
+///   each tag it collects — "Values must be in one of the two following formats:
+///   `$(instance-id)` or `$(timestamp)`" — see
+///   [`variable_tag_value_violation`]. It is the schedule-member counterpart of
+///   the supported value set `CreateRule$Interval` publishes
+///   ([`schedule_with_unsupported_create_interval`], which both write paths run
+///   beside this), and it is judged on every element of the list the schedule
+///   states.
 /// * `CreateRule` again, for the SECOND bullet of its note — "If you need to
 ///   specify an ArchiveRule for the schedule, then you must specify a creation
 ///   frequency of at least 28 days." A schedule carrying an `ArchiveRule` states
@@ -3486,6 +3503,7 @@ pub fn schedule_rule_violation(details: Option<&PolicyDetails>) -> Option<Invali
                 .or_else(|| archive_tier_violation(&label, &path, schedule))
                 .or_else(|| archive_creation_frequency_violation(&label, schedule))
                 .or_else(|| archive_tier_magnitude_violation(&label, schedule))
+                .or_else(|| variable_tag_value_violation(&label, schedule))
         })
 }
 

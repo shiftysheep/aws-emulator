@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyDBClusterGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyDBClusterGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyDBClusterGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: this operation writes the settings a request supplies onto the DB cluster group
+//! this service holds — the windows, the backup retention period, the copy-tags and
+//! deletion-protection settings and the admin user — turns its routing endpoint on or off, and
+//! stages the engine-version upgrade its members are owed. It is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -194,18 +190,391 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyDBClusterGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyDBClusterGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyDBClusterGroup"))
+        // RDS is regional: only the Region the request was signed for holds the group this
+        // modification names.
+        let region =
+            crate::state::request_region(ctx).map_err(ModifyDBClusterGroupError::validation)?;
+        // `DBClusterGroupIdentifier` "is stored as a lowercase string", so the reference is
+        // folded the way `CreateDBClusterGroup` folded the record's key
+        // ([`crate::state::db_cluster_group_key`]) and a modify spelling the identifier in
+        // another case addresses the one record.
+        let identifier = crate::state::db_cluster_group_key(&input.db_cluster_group_identifier);
+
+        // Nothing caller-sized reaches the store unchecked: every free-form value this request
+        // stores is length-bounded here.
+        for (member, value) in [
+            ("AdminUsername", input.admin_username.as_deref()),
+            (
+                "PreferredBackupWindow",
+                input.preferred_backup_window.as_deref(),
+            ),
+            (
+                "PreferredMaintenanceWindow",
+                input.preferred_maintenance_window.as_deref(),
+            ),
+        ] {
+            if let Some(value) = value {
+                crate::state::check_free_form(member, value)
+                    .map_err(ModifyDBClusterGroupError::invalid_parameter_value)?;
+            }
+        }
+        // `BackupRetentionPeriod`: "Constraints: Must be a value from 1 to 35."
+        if let Some(period) = input.backup_retention_period {
+            crate::state::check_backup_retention_period(
+                period,
+                &crate::state::DB_CLUSTER_GROUP_BACKUP_RETENTION_RANGE,
+            )
+            .map_err(ModifyDBClusterGroupError::invalid_parameter_value)?;
+        }
+        // Both halves of the admin user or neither: "If you specify AdminUsername, you must also
+        // specify AdminUserPassword", and the converse. The password is `@sensitive` and no
+        // member reports it, so it is validated and never stored.
+        for (named, named_present, missing, missing_present) in [
+            (
+                "AdminUsername",
+                input.admin_username.is_some(),
+                "AdminUserPassword",
+                input.admin_user_password.is_some(),
+            ),
+            (
+                "AdminUserPassword",
+                input.admin_user_password.is_some(),
+                "AdminUsername",
+                input.admin_username.is_some(),
+            ),
+        ] {
+            if named_present && !missing_present {
+                return Err(ModifyDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::admin_user_pair_message(named, missing),
+                ));
+            }
+        }
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a modification reported but not performed.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let key = (region.clone(), identifier.clone());
+
+        // Everything this modification is REFUSED for is decided here, under the state lock,
+        // which is released at the end of this block: the routing endpoint's placement is
+        // resolved below against the services that own subnets and security groups, and a state
+        // guard cannot be held across an await. NOTHING is written in this scope, so a
+        // modification refused here changes nothing — the same shape `ModifyDBCluster` decides
+        // its own refusals in.
+        let accepted = {
+            let mut store = state.lock();
+            // A modify materialises the transitions the clock already made due first, so a
+            // group whose own removal was owed is gone by the time this call looks for it, and
+            // one whose provisioning has come due is reported as it now stands.
+            store.settle_due_transitions(&region);
+            let Some(current) = store.db_cluster_groups.get(&key) else {
+                return Err(ModifyDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
+                    DBClusterGroupNotFoundFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            };
+            // A delete "can't be canceled or reverted after it begins", so a group on its way
+            // out takes no modification: that is the modelled state fault, worded by the status
+            // the group reports now. Every other status accepts the change, exactly as
+            // `DeleteDBClusterGroup` takes a group that is still coming up.
+            if current.is_deleting() {
+                return Err(
+                    ModifyDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                        InvalidDBClusterGroupStateFault {
+                            message: Some(
+                                crate::state::db_cluster_group_not_available_for_modification_message(
+                                    &current.status,
+                                ),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // "Specifies whether to enable or disable routing for the DB cluster group": a
+            // request that says nothing about it leaves the group's own setting where it is.
+            let routing_enabled = input.enable_routing.unwrap_or(current.routing_enabled);
+            // "Specify this parameter with EnableRouting set to true … or to change Parameters
+            // while routing is enabled", so settings for an endpoint this group will not have
+            // name nothing.
+            if !routing_enabled && input.routing_endpoint_configuration.is_some() {
+                return Err(ModifyDBClusterGroupError::invalid_parameter_combination(
+                    "RoutingEndpointConfiguration can be specified only while routing is \
+                     enabled for the DB cluster group"
+                        .to_string(),
+                ));
+            }
+            // The admin user the routing endpoint connects to the member DB clusters as: the
+            // one this request names, else the one the group already carries. "An admin user is
+            // required when you enable routing."
+            let admin_username = input
+                .admin_username
+                .clone()
+                .or_else(|| current.admin_username.clone());
+            let endpoint_now = current.routing_endpoint.clone();
+            let configuration = input.routing_endpoint_configuration.clone();
+            // What the endpoint is placed by: the members this request named, and for the ones
+            // it did not the values the endpoint already has — so a request that changes only
+            // `Parameters` keeps the subnets, security groups and address families the endpoint
+            // answers in, and one that names subnets re-places it.
+            let requested_routing = match (routing_enabled, configuration) {
+                (true, Some(configuration)) => {
+                    let named_subnets = configuration.vpc_subnet_ids.unwrap_or_default();
+                    let named_security_groups =
+                        configuration.vpc_security_group_ids.unwrap_or_default();
+                    let named_parameters = configuration.parameters.map(|parameters| {
+                        parameters
+                            .into_iter()
+                            .collect::<::std::collections::BTreeMap<String, String>>()
+                    });
+                    let placed = crate::state::RequestedRoutingEndpoint {
+                        vpc_subnet_ids: match named_subnets.is_empty() {
+                            true => endpoint_now
+                                .as_ref()
+                                .map(|endpoint| endpoint.vpc_subnet_ids.clone())
+                                .unwrap_or_default(),
+                            false => named_subnets,
+                        },
+                        vpc_security_group_ids: match named_security_groups.is_empty() {
+                            true => endpoint_now
+                                .as_ref()
+                                .map(|endpoint| endpoint.vpc_security_group_ids.clone())
+                                .unwrap_or_default(),
+                            false => named_security_groups,
+                        },
+                        network_type: configuration.network_type.or_else(|| {
+                            endpoint_now
+                                .as_ref()
+                                .map(|endpoint| endpoint.network_type.clone())
+                        }),
+                        parameters: named_parameters.unwrap_or_else(|| {
+                            endpoint_now
+                                .as_ref()
+                                .map(|endpoint| endpoint.parameters.clone())
+                                .unwrap_or_default()
+                        }),
+                    };
+                    Some(placed)
+                }
+                // Routing turned ON by a request that named no settings at all: "when you
+                // enable routing, you must specify VpcSubnetIds in
+                // RoutingEndpointConfiguration", and a group that had none has no placement to
+                // fall back on.
+                (true, None) => match endpoint_now.is_some() {
+                    true => None,
+                    false => {
+                        return Err(ModifyDBClusterGroupError::invalid_parameter_combination(
+                            crate::state::routing_requires_message(
+                                "RoutingEndpointConfiguration.VpcSubnetIds",
+                            ),
+                        ))
+                    }
+                },
+                (false, _) => None,
+            };
+            if routing_enabled && requested_routing.is_some() {
+                // "When you enable routing, you must specify VpcSubnetIds in
+                // RoutingEndpointConfiguration, and you must specify AdminUsername and
+                // AdminUserPassword": the subnets may be the endpoint's own, but the admin user
+                // has to be there — the request's or the group's.
+                for (member, named) in [
+                    (
+                        "RoutingEndpointConfiguration.VpcSubnetIds",
+                        requested_routing
+                            .as_ref()
+                            .is_some_and(|routing| !routing.vpc_subnet_ids.is_empty()),
+                    ),
+                    ("AdminUsername", admin_username.is_some()),
+                ] {
+                    if !named {
+                        return Err(ModifyDBClusterGroupError::invalid_parameter_combination(
+                            crate::state::routing_requires_message(member),
+                        ));
+                    }
+                }
+            }
+            // "The engine version to upgrade the member DB clusters of the DB cluster group
+            // to": resolved against the catalogue of versions this service publishes for the
+            // group's engine, the same resolution every other operation that takes one does, so
+            // a version no member DB cluster could run is refused before anything is staged.
+            let engine_version = match &input.engine_version {
+                Some(requested) => {
+                    let resolved = crate::ops::describe_db_engine_versions::resolve_version(
+                        &current.engine,
+                        Some(requested.as_str()),
+                    )
+                    .map_err(ModifyDBClusterGroupError::invalid_parameter_combination)?;
+                    Some(match resolved {
+                        Some(entry) => entry.engine_version.to_string(),
+                        // An engine the catalogue publishes no available version for: there is
+                        // nothing to resolve against, so what the request named stands.
+                        None => requested.clone(),
+                    })
+                }
+                None => None,
+            };
+            AcceptedModification {
+                routing_enabled,
+                requested_routing,
+                engine_version,
+            }
+        };
+
+        // The endpoint's placement is resolved with no guard held, against the services that
+        // own subnets and security groups, and before anything is written: a request this
+        // service refuses leaves the group exactly as it was.
+        let resolved_routing = match accepted.requested_routing {
+            Some(requested) => Some(
+                crate::state::resolve_routing_endpoint(ctx, &region, requested)
+                    .await
+                    .map_err(|refusal| match refusal {
+                        crate::state::RoutingRefusal::InvalidParameterValue(message) => {
+                            ModifyDBClusterGroupError::invalid_parameter_value(message)
+                        }
+                        crate::state::RoutingRefusal::InvalidParameterCombination(message) => {
+                            ModifyDBClusterGroupError::invalid_parameter_combination(message)
+                        }
+                        crate::state::RoutingRefusal::InvalidSubnet(message) => {
+                            ModifyDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
+                                message: Some(message),
+                            })
+                            .into()
+                        }
+                    })?,
+            ),
+            None => None,
+        };
+
+        let mut store = state.lock();
+        // The clock again, because the guard was released for the hops above: the group this
+        // write lands on is the one as it stands NOW.
+        store.settle_due_transitions(&region);
+        // The mint a routing endpoint this call CREATES takes its DNS label from, taken before
+        // the record below borrows the store and consumed only where this request places an
+        // endpoint at all.
+        let mint = resolved_routing.as_ref().map(|_| store.next_mint());
+        let Some(record) = store.db_cluster_groups.get_mut(&key) else {
+            return Err(ModifyDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
+                DBClusterGroupNotFoundFault {
+                    message: Some(crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+        if record.is_deleting() {
+            return Err(
+                ModifyDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(
+                            crate::state::db_cluster_group_not_available_for_modification_message(
+                                &record.status,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // Every setting the request supplied is written onto the stored record, and the ones it
+        // left out stay as they were — "modifies the settings of a DB cluster group", so a
+        // member a request does not carry asks for no change. They are applied at once:
+        // `ApplyImmediately` governs the ENGINE VERSION UPGRADE alone ("specifies whether to
+        // apply the engine version upgrade as soon as possible"), which is staged below.
+        if let Some(value) = input.preferred_maintenance_window {
+            // Stored in the form this front door reports it in, the day abbreviations as the
+            // member publishes its valid days
+            // ([`crate::state::published_maintenance_window`]).
+            record.preferred_maintenance_window =
+                crate::state::published_maintenance_window(&value);
+        }
+        if let Some(value) = input.preferred_backup_window {
+            record.preferred_backup_window = value;
+        }
+        if let Some(value) = input.backup_retention_period {
+            record.backup_retention_period = value;
+        }
+        if let Some(value) = input.copy_tags_to_snapshot {
+            record.copy_tags_to_snapshot = value;
+        }
+        if let Some(value) = input.deletion_protection {
+            record.deletion_protection = value;
+        }
+        record.admin_username = match input.admin_username {
+            // "The name of the admin user that the routing endpoint uses to connect to the
+            // member DB clusters": the one this request named.
+            Some(value) => Some(value),
+            // A request that named none leaves the group's own where it is.
+            None => record.admin_username.take(),
+        };
+        // The routing endpoint: one this request placed replaces the group's — keeping the DNS
+        // label an endpoint that was already there publishes, since the same endpoint is being
+        // changed rather than replaced by another — and routing turned OFF leaves the group
+        // publishing none, which is what `RoutingEnabled` false means.
+        let was_routing = record.routing_enabled;
+        record.routing_enabled = accepted.routing_enabled;
+        if !accepted.routing_enabled {
+            record.routing_endpoint = None;
+        }
+        if let Some(routing) = resolved_routing {
+            // The endpoint keeps the DNS label it already publishes — the same endpoint is
+            // being changed, not replaced by another — and one this call creates takes the
+            // label minted for it above.
+            let endpoint_label = match record.routing_endpoint.as_ref() {
+                Some(endpoint) => endpoint.endpoint_label.clone(),
+                None => crate::state::mint_endpoint_host(mint.unwrap_or_default()),
+            };
+            let status = record
+                .routing_endpoint
+                .as_ref()
+                .map(|endpoint| endpoint.status.clone())
+                .unwrap_or_else(|| crate::state::ROUTING_ENDPOINT_STATUS_CREATING.to_string());
+            record.routing_endpoint = Some(crate::state::RoutingEndpointRecord {
+                vpc_subnet_ids: routing.vpc_subnet_ids,
+                vpc_security_group_ids: routing.vpc_security_group_ids,
+                network_type: routing.network_type,
+                vpc_id: routing.vpc_id,
+                parameters: routing.parameters,
+                endpoint_label,
+                status,
+            });
+        }
+        // A routing endpoint this call CREATED is a change the group is taken out of service
+        // for: it reports `modifying` for the span, and the endpoint reaches its own `available`
+        // when the group comes back ([`crate::state::DbClusterGroupRecord::settle`]). Every
+        // other setting here needs no such span, so the group keeps the status it had.
+        if accepted.routing_enabled && !was_routing {
+            record.begin_modifying();
+        }
+        // "Until the upgrade is applied, the version is shown in the PendingModifiedValues of
+        // the DB cluster group": the upgrade is STAGED rather than applied here, and the clock
+        // applies it to the member DB clusters — as soon as possible where `ApplyImmediately`
+        // asked for that, else "during the next maintenance window".
+        if let Some(engine_version) = accepted.engine_version {
+            record.begin_engine_version_upgrade(
+                engine_version,
+                input.apply_immediately.unwrap_or(false),
+            );
+        }
+        Ok(ModifyDBClusterGroupOutput {
+            db_cluster_group: Some(record.to_wire()),
+        })
     }
+}
+
+/// What the refusal pass established about an accepted modification, carried out of the state
+/// lock to the hops that resolve the routing endpoint.
+struct AcceptedModification {
+    /// Whether routing is enabled once this modification is applied.
+    routing_enabled: bool,
+    /// The routing endpoint to resolve and place, where this request asks for one.
+    requested_routing: Option<crate::state::RequestedRoutingEndpoint>,
+    /// The engine version the staged upgrade resolves to, where the request asked for one.
+    engine_version: Option<String>,
 }

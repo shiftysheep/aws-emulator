@@ -7,8 +7,9 @@
 //! RULE under test: a domain validation summary's `ValidationChallenge` carries the
 //! evidence the domain's current validation method asks the caller for — the `DNS` arm is
 //! reported for a DNS-validated name, and the CNAME ACM creates for it
-//! (`DnsValidationChallenge$ResourceRecord`) is carried by the configuration currently IN
-//! EFFECT and by neither the configuration that was merely requested nor the summary itself
+//! (`DnsValidationChallenge$ResourceRecord`) is carried by every validation configuration
+//! the summary reports, the one currently IN EFFECT and the one that was merely requested
+//! alike, and by the summary itself under neither name
 //! — and it is the SAME record the certificate's own detail reports at
 //! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name from the moment it is
@@ -79,8 +80,8 @@ async fn paged_summaries(
 
 /// Assert the summary for `domain` publishes the DNS challenge carrying `record` — the
 /// CNAME the certificate's own detail reports for the same name, which is the record a
-/// client publishes — through the configuration IN EFFECT, while the configuration that was
-/// merely requested names the arm and carries no record.
+/// client publishes — through the configuration IN EFFECT and through the one that was
+/// merely requested alike, both arms carrying the one stored record.
 fn assert_dns_challenge_carries_the_record(
     case: &str,
     list: &[Value],
@@ -97,11 +98,9 @@ fn assert_dns_challenge_carries_the_record(
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"));
     let requested = &summary[CONFIGURATION_MEMBER];
     assert!(
-        requested["ValidationChallenge"]["DnsValidationChallenge"].is_object()
-            && requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"]
-                .is_null(),
-        "case {case}: the requested configuration names the DNS arm and publishes no record, \
-         got {requested}"
+        requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"].is_null(),
+        "case {case}: the requested configuration names the method and carries none of the \
+         record ACM minted for the name, got {requested}"
     );
     let configuration = &summary[ACTIVE_CONFIGURATION_MEMBER];
     let arm = &configuration["ValidationChallenge"]["DnsValidationChallenge"];

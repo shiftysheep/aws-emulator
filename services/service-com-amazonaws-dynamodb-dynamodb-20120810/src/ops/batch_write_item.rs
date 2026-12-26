@@ -385,6 +385,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::DuplicateCollectionForm::Bare,
                     )
                     .map_err(crate::state::unenveloped)
+                    // ...and this surface names a rejected text only where the request carried
+                    // one, ending the sentence where it carried none
+                    // ([`crate::state::naming_only_a_text_the_request_carried`]).
+                    .map_err(crate::state::naming_only_a_text_the_request_carried)
                     .map_err(lift)?;
                 }
                 crate::state::canonicalize_item_as(
@@ -392,6 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::DuplicateCollectionForm::Bare,
                 )
                 .map_err(crate::state::unenveloped)
+                .map_err(crate::state::naming_only_a_text_the_request_carried)
                 .map_err(lift)?;
                 if crate::state::item_size(&item) > crate::state::MAX_ITEM_SIZE_BYTES {
                     return Err(crate::scaffolded::Scaffolded::validation(
@@ -499,6 +504,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             crate::state::DuplicateCollectionForm::Bare,
                         )
                         .map_err(crate::state::unenveloped)
+                        .map_err(crate::state::naming_only_a_text_the_request_carried)
                         .map_err(lift)?;
                         let table = store.active_table(&region, &name, now).map_err(lift)?;
                         // The HALF of the item-size quota that needs the table: what the
@@ -526,6 +532,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::DuplicateCollectionForm::Bare,
                             )
                             .map_err(crate::state::unenveloped)
+                            .map_err(crate::state::naming_only_a_text_the_request_carried)
                             .map_err(lift)?;
                         }
                         let table = store.active_table(&region, &name, now).map_err(lift)?;

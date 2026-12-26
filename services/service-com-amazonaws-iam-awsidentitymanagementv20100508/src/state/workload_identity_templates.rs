@@ -145,12 +145,31 @@ pub fn workload_identity_template_arn(collection: &str, name: &str) -> String {
 }
 
 /// The message a read addressing an ARN the collection holds no workload identity template
-/// under is refused with — the `NoSuchEntityException` message, whose fixed text closes on the
-/// ARN the request carried, exactly as the sibling provider's reader words its own
-/// ([`workload_identity_provider_not_found`]).
+/// under is refused with — the `NoSuchEntityException` message.
+///
+/// IAM states an absent entity as `The <Entity> with name <name> cannot be found.`: the
+/// entity's own resource name, spaced and in title case
+/// ([`WORKLOAD_IDENTITY_TEMPLATE_ENTITY_NAME`]), then the NAME of the resource the request
+/// addressed and a closing period — the form this service's other absent-entity refusals are
+/// worded in (`The role with name … cannot be found.`, `The Server Certificate with name …
+/// cannot be found.`). The name is read off the ARN the request carried
+/// ([`workload_identity_template_name_addressed`]), so the sentence carries nothing of the
+/// collection the ARN names — which is environment-specific — and nothing of the ARN's form.
 #[must_use]
 pub fn workload_identity_template_not_found(arn: &str) -> String {
-    format!("WorkloadIdentityTemplate not found for arn {arn}")
+    let name = workload_identity_template_name_addressed(arn);
+    format!("The {WORKLOAD_IDENTITY_TEMPLATE_ENTITY_NAME} with name {name} cannot be found.")
+}
+
+/// The template NAME the ARN `arn` addresses: the leaf of its resource part, since the name is
+/// "the leaf of the template's own resource ARN" (`$Name`) and
+/// [`workload_identity_template_arn`] is what put it there.
+///
+/// A value carrying no resource part at all is its own leaf: there is no name to read out of
+/// it, and the refusal still states the value the request addressed rather than nothing.
+#[must_use]
+pub fn workload_identity_template_name_addressed(arn: &str) -> &str {
+    arn.rsplit_once('/').map_or(arn, |(_, name)| name)
 }
 
 /// The message a create naming a template name its collection already holds is refused with —
@@ -171,13 +190,16 @@ pub fn workload_identity_template_name_taken(name: &str) -> String {
 pub const WORKLOAD_IDENTITY_TEMPLATE_ENTITY_NAME: &str = "Workload Identity Template";
 
 /// The message a create in template definition mode is refused with — the
-/// `NoSuchEntityException` message, whose fixed text closes on the ARN the request carried,
-/// exactly as this family's other readers word theirs
-/// ([`workload_identity_template_not_found`]).
+/// `NoSuchEntityException` message, whose fixed text closes on the ARN the request carried.
 ///
 /// A template definition is a SERVICE-owned resource — "the service-owned template definition
 /// to render from" (`WorkloadIdentityTemplateDefinitionType$TemplateDefinitionArn`) — and this
-/// emulator publishes none, so no ARN that member carries resolves to one.
+/// emulator publishes none, so no ARN that member carries resolves to one. It is addressed by
+/// an ARN whose resource part is the service's own path rather than a name in the caller's
+/// collection, so it is worded around that ARN, the way this service words its other
+/// ARN-addressed absences (`OpenId connect Provider … cannot be found.`, `Role Template …
+/// cannot be found.`) and unlike the per-NAME sentence a template's own absence carries
+/// ([`workload_identity_template_not_found`]).
 #[must_use]
 pub fn workload_identity_template_definition_not_found(arn: &str) -> String {
     format!("WorkloadIdentityTemplateDefinition not found for arn {arn}")
@@ -194,6 +216,112 @@ pub fn workload_identity_template_definition_not_found(arn: &str) -> String {
 pub const WORKLOAD_IDENTITY_TEMPLATE_NEEDS_ORGANIZATION_PROVIDER: &str =
     "An ORGANIZATION-scoped workload identity template must reference an organization-scoped \
      workload identity provider.";
+
+/// The characters a PLACEHOLDER segment's attestation context key is written in:
+/// `[A-Za-z0-9:/._-]`, the class `WorkloadIdentityTemplatePathPatternType`'s pattern puts
+/// inside the braces. It carries the slash, because "a placeholder can contain slashes of its
+/// own" (that shape's documentation).
+fn is_path_pattern_placeholder_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, ':' | '/' | '.' | '_' | '-')
+}
+
+/// The characters a LITERAL segment is written in: `[A-Za-z0-9._-]`, the class that same
+/// pattern puts outside the braces. Narrower than the placeholder's: a literal carries no
+/// colon, and no slash, since the slash is what delimits one segment from the next.
+fn is_path_pattern_literal_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+}
+
+/// A literal segment that names the current directory, which the published form forbids —
+/// the first of the two the pattern's `(?!\.{1,2}(?:/|$))` lookahead rules out.
+const PATH_PATTERN_SELF_SEGMENT: &str = ".";
+
+/// A literal segment that names the parent directory, the second of them.
+const PATH_PATTERN_PARENT_SEGMENT: &str = "..";
+
+/// Whether `path_pattern` is in the published form of
+/// `WorkloadIdentityTemplatePathPatternType`: "slash-delimited segments with no leading slash,
+/// no trailing slash and no empty segment. Each segment is either a plain literal or exactly
+/// one whole placeholder, never a mix of the two, and at least one placeholder is required. A
+/// placeholder is an attestation context key wrapped in braces" (that shape's documentation,
+/// which is the prose of its pattern), with a literal segment that is `.` or `..` ruled out.
+///
+/// Read HERE rather than by the model-level constraint walk for the reason the account
+/// alias's form is ([`is_account_alias_shape`]): that pattern's "at least one brace" and "not
+/// a dot segment" clauses are lookaheads, which the walk's regex engine does not compile — and
+/// a pattern it cannot compile is treated as satisfied — so the FORM half of this member
+/// reaches no model-level check at all and a pattern outside it would otherwise be stored.
+/// The member's declared LENGTH is taken by that walk, which runs before any handler, so the
+/// bound is not restated here; the shortest value this predicate admits (one single-character
+/// placeholder) is the shortest the bound admits too.
+///
+/// Segments are read left to right rather than by splitting on the slash, because a
+/// placeholder may carry slashes of its own: "you cannot find the number of segments in a
+/// pattern by splitting the value on the slash character".
+#[must_use]
+pub fn is_workload_identity_template_path_pattern(path_pattern: &str) -> bool {
+    // "At least one placeholder is required", which the pattern states as a lookahead for an
+    // opening brace anywhere in the value.
+    if !path_pattern.contains('{') {
+        return false;
+    }
+    let mut rest = path_pattern;
+    loop {
+        let after_segment = if let Some(opened) = rest.strip_prefix('{') {
+            // A whole placeholder: the closing brace is outside the key's own character
+            // class, so the placeholder ends at the FIRST one, and the key it wraps carries
+            // at least one character.
+            let Some((key, after)) = opened.split_once('}') else {
+                return false;
+            };
+            if key.is_empty()
+                || !key
+                    .chars()
+                    .all(is_path_pattern_placeholder_character)
+            {
+                return false;
+            }
+            after
+        } else {
+            // A plain literal: every character up to the next delimiter, and a segment that
+            // mixes a literal with a brace is neither of the two forms a segment may take.
+            let length = rest
+                .find(|character| !is_path_pattern_literal_character(character))
+                .unwrap_or(rest.len());
+            let (literal, after) = rest.split_at(length);
+            if literal.is_empty()
+                || literal == PATH_PATTERN_SELF_SEGMENT
+                || literal == PATH_PATTERN_PARENT_SEGMENT
+            {
+                return false;
+            }
+            after
+        };
+        match after_segment.strip_prefix('/') {
+            // A delimiter opens ANOTHER segment, so a value ending on one has an empty
+            // segment and is outside the form.
+            Some(next) => rest = next,
+            // The end of the value closes the last segment; every other character after one
+            // belongs to neither form a segment may take.
+            None => return after_segment.is_empty(),
+        }
+    }
+}
+
+/// How this service refuses a `PathPattern` whose form is wrong: AWS's one sentence for that
+/// member, under the code IAM answers a value it cannot accept with — the same code and
+/// sentence the refusal seam answers when a member breaks a pattern the walk DOES take
+/// ([`super::member_forms`]), so one logical failure has one answer however it was reached.
+pub fn invalid_workload_identity_template_path_pattern<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::validation_error(
+        super::member_forms::WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_REFUSAL
+            .replace("{member}", WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_MEMBER),
+    )
+}
+
+/// How a refusal names the member the pattern was supplied for: its wire spelling, which is
+/// the lowerCamel form every refusal of this service names a member by.
+const WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_MEMBER: &str = "pathPattern";
 
 impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// The id the NEXT workload identity template created at `resource_scope` carries: the

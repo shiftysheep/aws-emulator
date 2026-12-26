@@ -210,10 +210,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `rest_api_stage_referenceable`), which is why a reference created in that window
         // outlives the API it names.
         let removed = store.rest_apis.remove(&input.rest_api_id);
-        let stages = removed
+        // The Region the api was created in, which is the Region every ARN of a stage of
+        // it carries — read off the record before it is given up, because a stage's ARN is
+        // the key each reference released below was recorded under.
+        let region = removed
+            .as_ref()
+            .map(|api| api.arn_region().to_string())
+            .unwrap_or_default();
+        let stages: ::std::collections::BTreeSet<String> = removed
             .map(|api| api.stages.keys().cloned().collect())
             .unwrap_or_default();
-        store.accept_rest_api_delete(&input.rest_api_id, stages);
+        store.accept_rest_api_delete(&input.rest_api_id, stages.clone());
+        // Both records below are ANOTHER service's, so they are released with this service's
+        // store given up.
+        drop(store);
+        // A stage that went with the api presents nothing, so a Certificate Manager
+        // certificate any of them was presenting is no longer in use by it, and a stage a web
+        // ACL was in front of is no longer a resource to protect — the two releases
+        // `DeleteStage` records, for every stage this removal took. See
+        // `crate::state::stage_client_certificate` and
+        // [`crate::state::release_web_acl_association`].
+        for stage_name in &stages {
+            crate::state::stage_client_certificate::release_stage_certificate(
+                &*self.engine,
+                &crate::state::stage_arn(&region, &input.rest_api_id, stage_name),
+            );
+            crate::state::release_web_acl_association(
+                &*self.engine,
+                &region,
+                &input.rest_api_id,
+                stage_name,
+            );
+        }
         Ok(DeleteRestApiOutput)
     }
 }

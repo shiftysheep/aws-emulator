@@ -144,9 +144,9 @@ pub struct V2FrontDoor<Eng: Send + Sync + 'static> {
     v2: elbv2::EmulatedService<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> V2FrontDoor<Eng> {
+impl V2FrontDoor<::engine::InMemoryEngine> {
     /// Build the ELBv2 service this front door serves, from the shared engine.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             v2: elbv2::EmulatedService::new(engine),
         }
@@ -171,7 +171,7 @@ impl<Eng: Send + Sync + 'static> V2FrontDoor<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> ErasedOperation for V2FrontDoor<Eng> {
+impl ErasedOperation for V2FrontDoor<::engine::InMemoryEngine> {
     fn run<'r>(
         &'r self,
         _svc: &'r dyn Service,

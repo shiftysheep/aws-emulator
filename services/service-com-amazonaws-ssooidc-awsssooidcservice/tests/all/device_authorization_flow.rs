@@ -187,6 +187,16 @@ impl Emulator {
         ssooidc::state::service_state(&*self.engine).expect("the service state is reachable")
     }
 
+    /// IAM Identity Center's own state in this same engine, for a case whose fixture is an
+    /// administrator-managed record of THAT service — an application a registration is
+    /// entitled by — rather than anything an operation of this service creates.
+    pub(crate) fn identity_center_state(
+        &self,
+    ) -> engine::ServiceState<identity_center::ComAmazonawsSsoadminSwbexternalserviceState> {
+        identity_center::state::service_state(&*self.engine)
+            .expect("the IAM Identity Center state is reachable")
+    }
+
     /// Stand in for the user who approves `user_code` at the verification page:
     /// the step this API does not serve, and the only thing that makes a device
     /// code redeemable.

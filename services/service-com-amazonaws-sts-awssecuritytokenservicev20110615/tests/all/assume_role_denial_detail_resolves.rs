@@ -6,10 +6,11 @@
 //! action it asked to perform and the ARN the request addressed, and nothing after it — no
 //! authorization id, no console address and no API to read a record of the decision from — EXCEPT
 //! where the grant the decision could not find was narrowed by a `Condition` over the calling
-//! credential's multi-factor claim that the request answers no value for: no grant about the
-//! action is in force for such a credential at all, so that refusal closes with the pointer at
-//! the authorization detail of the decision, and the id it hands out RESOLVES to the record of
-//! that very decision. An id no refusal handed out resolves to nothing.
+//! credential's multi-factor claim that the request answers no value for AND the account holds a
+//! multi-factor device for the principal that signed: the enrolment and the trust document are
+//! then both in place, so that refusal rests on a decision about this request, closes with the
+//! pointer at its authorization detail, and the id it hands out RESOLVES to the record of that
+//! very decision. An id no refusal handed out resolves to nothing.
 //!
 //! The service that owns those records is not this one: they belong to IAM Toolbox
 //! (`service-com-amazonaws-iamtoolbox-authrequestservice`, restJson1,
@@ -17,15 +18,17 @@
 //! the identity service on the one shared engine, as the router mounts them, and the read is made
 //! over its own wire rather than against a store this suite reached into.
 //!
-//! The rows span the two classes a refusal is told apart by: an assume whose grant a
-//! multi-factor `Condition` of the trust policy withheld from a credential that answers nothing
-//! for it, and one whose trust policy names another principal entirely.
+//! The rows span the classes a refusal is told apart by: an assume whose grant a multi-factor
+//! `Condition` of the trust policy withheld from a credential that answers nothing for it, whose
+//! principal the account holds a device for and whose principal it does not, and one whose trust
+//! policy names another principal entirely.
 
 use std::sync::Arc;
 
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::mfa_challenged_mints::given_enabled_device;
 use super::sts_sessions::{
     authorization_id, call, element, emulator_account, iam_fixture, member,
     AUTHORIZATION_DETAILS_API, AUTHORIZATION_DETAILS_CONSOLE,
@@ -53,6 +56,11 @@ const UNHANDED_ID: &str = "noassumedetailwashandedout";
 /// The action an assume is decided on, and the session name every assume here carries.
 const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
 const SESSION_NAME: &str = "resolve-probe";
+
+/// The IAM user the account holds a multi-factor device for, the device enrolled for it, and
+/// the user it holds no device for: whose refusal hands out an id is decided by that enrolment.
+const ENROLLED_USER: &str = "AssumeDetailResolveEnrolled";
+const ENROLLED_DEVICE: &str = "assume-detail-resolve-device";
 
 /// The emulator these rows drive: this service, the identity service whose documents the decision
 /// is read from, and the service that OWNS the authorization details of a refused request, on ONE
@@ -108,25 +116,61 @@ async fn a_refused_assume_hands_out_an_authorization_id_only_where_its_class_pub
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
 
-    // The caller every row's assume is signed as, read back from this emulator rather than
-    // written down here: it is the principal the refusals name.
+    // The caller the account-signed rows are refused as, read back from this emulator rather than
+    // written down here: it is the principal those refusals name. The identity service holds no
+    // user record of this credential, so it holds no multi-factor device for it either.
     let (status, identity) = call(&router, ACCOUNT_KEY, "GetCallerIdentity", &[]).await;
     assert_eq!(
         status, 200,
         "GetCallerIdentity must answer, got {status}: {identity}"
     );
-    let caller_arn = member("the calling identity", &identity, "Arn");
+    let account_arn = member("the calling identity", &identity, "Arn");
 
-    // (case, the role's trust policy, whether the refusal points at its authorization detail)
-    let rows: Vec<(&str, String, bool)> = vec![
+    // ... and the user the account DOES hold a device for, with a long-term key of its own,
+    // created and enrolled through the identity service's own operations.
+    let setup = "the user the account holds a device for";
+    let created = iam_fixture(
+        &router,
+        ACCOUNT_KEY,
+        setup,
+        "CreateUser",
+        &[("UserName", ENROLLED_USER.to_string())],
+    )
+    .await;
+    let enrolled_arn = member(setup, &created, "Arn");
+    let key = iam_fixture(
+        &router,
+        ACCOUNT_KEY,
+        setup,
+        "CreateAccessKey",
+        &[("UserName", ENROLLED_USER.to_string())],
+    )
+    .await;
+    let enrolled_key = member(setup, &key, "AccessKeyId");
+    given_enabled_device(&router, ENROLLED_USER, ENROLLED_DEVICE).await;
+
+    // The clause every multi-factor row's grant is narrowed by.
+    let multi_factor_demanded = format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+         \"Principal\":{{\"AWS\":\"{root}\"}},\"Action\":\"{ASSUME_ROLE_ACTION}\",\
+         \"Condition\":{{\"Bool\":{{\"aws:MultiFactorAuthPresent\":\"true\"}}}}}}]}}"
+    );
+
+    // (case, the role's trust policy, whether the enrolled user's key signs it, whether the
+    // refusal points at its authorization detail)
+    let rows: Vec<(&str, String, bool, bool)> = vec![
         (
-            "the assume gated on multi-factor authentication the request does not present",
-            format!(
-                "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
-                 \"Principal\":{{\"AWS\":\"{root}\"}},\"Action\":\"{ASSUME_ROLE_ACTION}\",\
-                 \"Condition\":{{\"Bool\":{{\"aws:MultiFactorAuthPresent\":\"true\"}}}}}}]}}"
-            ),
+            "the assume gated on multi-factor authentication the request does not present, by a \
+             caller the account holds a device for",
+            multi_factor_demanded.clone(),
             true,
+            true,
+        ),
+        (
+            "the same clause, by a caller the account holds no device for",
+            multi_factor_demanded,
+            false,
+            false,
         ),
         (
             "a trust policy admitting a service principal and not the caller",
@@ -135,11 +179,19 @@ async fn a_refused_assume_hands_out_an_authorization_id_only_where_its_class_pub
                  \"Principal\":{{\"Service\":\"lambda.amazonaws.com\"}},\
                  \"Action\":\"{ASSUME_ROLE_ACTION}\"}}]}}"
             ),
+            true,
             false,
         ),
     ];
 
-    for (index, (case, trust, points_at_its_detail)) in rows.into_iter().enumerate() {
+    for (index, (case, trust, by_the_enrolled_user, points_at_its_detail)) in
+        rows.into_iter().enumerate()
+    {
+        let (signing_key, caller_arn) = if by_the_enrolled_user {
+            (enrolled_key.as_str(), enrolled_arn.as_str())
+        } else {
+            (ACCOUNT_KEY, account_arn.as_str())
+        };
         let role_name = format!("AssumeDetailResolve{index}");
         let created = iam_fixture(
             &router,
@@ -156,7 +208,7 @@ async fn a_refused_assume_hands_out_an_authorization_id_only_where_its_class_pub
 
         let (status, body) = call(
             &router,
-            ACCOUNT_KEY,
+            signing_key,
             "AssumeRole",
             &[
                 ("RoleArn", role_arn.clone()),

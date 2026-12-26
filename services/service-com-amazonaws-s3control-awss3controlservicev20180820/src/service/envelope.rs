@@ -962,15 +962,13 @@ fn refused_as_unreadable(refusal: &str) -> bool {
 /// [`crate::state::valid_access_point_name`]). `None` for a path that names no
 /// access point at all.
 ///
-/// The two refusals name what the stage that answered them can name. A segment
-/// LONGER than the wire can carry as a name
-/// ([`crate::state::access_point_name_within_addressable_length`]) is not
-/// something this service can read as a resource name at all, so the refusal
-/// echoes the request target it was handed, verbatim. A segment of a length it
-/// can read names a resource — whether or not the name is one an access point
-/// may be given — so the refusal names that resource under the service root
-/// ([`addressed_resource`]), which is what a caller reads the offending identity
-/// out of.
+/// Both refusals name the resource the request ADDRESSED, under the service root
+/// ([`addressed_resource`]) — the path without this service's API version
+/// segment and without a leading separator — whatever the segment's length and
+/// whichever of the two rules it broke. That member exists so a caller can read
+/// the resource it addressed back out of the refusal, so it carries the
+/// resource-relative path the caller would have sent, never the raw request
+/// target the stage prefix is part of.
 ///
 /// On the SCOPE sub-resource neither rule is the name's
 /// ([`addresses_access_point_scope`]): the access point it addresses is one of a
@@ -991,10 +989,7 @@ fn access_point_name_refusal(path: &str) -> Option<(u16, &'static str, &'static 
     if addresses_access_point_scope(path) {
         return None;
     }
-    let named = match crate::state::access_point_name_within_addressable_length(name) {
-        true => addressed_resource(path),
-        false => path,
-    };
+    let named = addressed_resource(path);
     if !crate::state::addressable_access_point_name(name) {
         return Some((
             crate::state::INVALID_URI_STATUS,
@@ -1445,10 +1440,8 @@ impl ErasedOperation for Dispatch {
             // an operation is named, and so before anything is read, created or
             // deleted.
             if let Some((status, code, message, named)) = access_point_name_refusal(path) {
-                // What the `URI` member carries is the stage's own: the resource
-                // the request addressed for a path whose segment this service
-                // could read as a name, and the request target verbatim for one
-                // too long to read as a name at all — see
+                // What the `URI` member carries is the resource the request
+                // addressed, under the service root — see
                 // [`access_point_name_refusal`]. A path this service could not
                 // parse names no resource, so the refusal is stated in the
                 // service's own envelope rather than in any resource's.
@@ -1780,15 +1773,14 @@ mod tests {
                     "case {case:?} ({} characters) at {path:?}: expected {refusal:?}",
                     name.chars().count()
                 );
-                // The `URI` member names what the stage that refused can name:
-                // the resource for a path whose segment this service could read
-                // as a name, and the request target verbatim for a segment too
-                // long to read as a name at all.
-                let expected_uri = match stated {
-                    None => None,
-                    Some(_) if name.chars().count() > longest => Some(path.as_str()),
-                    Some(_) => Some(addressed_resource(&path)),
-                };
+                // The `URI` member names the resource the request addressed,
+                // under the service root: the path without the API-version
+                // segment and without a leading separator, whatever the
+                // segment's length and whichever rule it broke.
+                let expected_uri = stated.map(|_| {
+                    path.strip_prefix("/v20180820/")
+                        .expect("the path carries the API version segment")
+                });
                 assert_eq!(
                     answered.map(|(.., named)| named),
                     expected_uri,

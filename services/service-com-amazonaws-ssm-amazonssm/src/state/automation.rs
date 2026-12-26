@@ -3975,8 +3975,30 @@ pub fn signal_step_not_defined_message(
 /// is worded here, because the wording of that is the service's and is recorded nowhere this
 /// emulator can read; it is recorded beside the refusal in the operation's own trace event
 /// instead.
+///
+/// This is the refusal of a state that is not about the automation's STATUS: a status that
+/// does not admit the signal is stated as the status it is
+/// ([`signal_needs_waiting_message`]).
 pub fn signal_not_valid_message(signal_type: &str, execution_id: &str) -> String {
     format!("Failed to process signal {signal_type}, automation {execution_id}. {SIGNAL_NOT_VALID}.")
+}
+
+/// The refusal a signal that only a WAITING automation admits is answered with when the
+/// automation it named is in another status.
+///
+/// Systems Manager states the status that refused the signal: the status the automation IS
+/// in, and the status the signal can be sent in — so a caller can tell a signal sent before
+/// the run parked from one sent after the run ended, which the bare
+/// [`signal_not_valid_message`] leaves it unable to.
+///
+/// The signal type and the execution id are the variable parts the request carries and the
+/// status is the one this emulator's own state holds; everything else is fixed text.
+pub fn signal_needs_waiting_message(signal_type: &str, execution_id: &str, status: &str) -> String {
+    format!(
+        "Failed to process signal {signal_type}, automation {execution_id} is in {status} \
+         status. {signal_type} signal can only be sent to automations in {STATUS_WAITING} \
+         status."
+    )
 }
 
 /// The fixed sentence every invalid-signal refusal carries, as the modelled

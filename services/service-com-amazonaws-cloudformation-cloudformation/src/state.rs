@@ -307,6 +307,11 @@ pub mod import_identifiers;
 /// before anything reads the template.
 pub mod sam;
 
+/// The Secrets Manager transform: the rotation function an
+/// `AWS::SecretsManager::RotationSchedule` asks Secrets Manager to HOST, expanded into the
+/// resources that function is before anything is provisioned.
+pub mod hosted_rotation;
+
 /// The `AWS::Include` transform: the Amazon S3 snippet an `Fn::Transform` names, read and
 /// spliced into the template by the operation that submits it, before anything is
 /// provisioned.
@@ -2389,6 +2394,16 @@ pub struct StoredRequestToken {
     /// answered: a retry under this token re-answers that same operation rather than
     /// minting a second one.
     pub operation_id: Option<String>,
+    /// The change set the operation that claimed it is the EXECUTION of, by id, or `None`
+    /// for an operation no change set was executed for (a create, an update, a delete, a
+    /// rollback a caller asked for).
+    ///
+    /// What says WHICH plan a token spoke for: a repeat of `ExecuteChangeSet` under it that
+    /// addresses this same change set is a retry of that one execution, while the same token
+    /// presented for another change set is the duplicate submission the modelled
+    /// `TokenAlreadyExistsException` refuses
+    /// ([`ComAmazonawsCloudformationCloudformationState::replayed_change_set_execution`]).
+    pub change_set_id: Option<String>,
 }
 
 /// One stack, as this emulator persists it: the record, the status transitions it lives
@@ -3517,6 +3532,48 @@ impl ComAmazonawsCloudformationCloudformationState {
             .map(|index| &self.change_sets[index])
     }
 
+    /// Whether a request to execute the change set `name_or_id` addresses the very execution
+    /// that `client_request_token` already started — a RETRY of that one call.
+    ///
+    /// "A unique identifier for this `ExecuteChangeSet` request": the token names ONE
+    /// operation on ONE stack ([`StoredRequestToken`]), so a repeat carrying the token the
+    /// execution of this same change set was started under is that same request and is
+    /// answered as it was, with nothing applied a second time; a token presented for ANOTHER
+    /// change set names another operation, which is the duplicate submission the modelled
+    /// `TokenAlreadyExistsException` refuses ([`reused_client_request_token`]).
+    ///
+    /// The record is addressed as every other lookup addresses one
+    /// ([`StoredChangeSet::addressed_by`]) but WITHOUT asking whether the stack still holds a
+    /// change set under that name: an execution that was carried out retires the plan it
+    /// applied ([`StoredChangeSet::name_addresses_it`]), and a retry of that execution names
+    /// it by exactly the name the first call did.
+    ///
+    /// `false` for a request that sent no token, which asked for no idempotency at all.
+    pub fn replayed_change_set_execution(
+        &self,
+        region: &str,
+        name_or_id: &str,
+        stack_name_or_id: Option<&str>,
+        client_request_token: Option<&str>,
+    ) -> bool {
+        let Some(token) = client_request_token else {
+            return false;
+        };
+        self.change_sets
+            .iter()
+            .filter(|change_set| change_set.addressed_by(name_or_id, stack_name_or_id))
+            .any(|change_set| {
+                // The change set is this Region's only where the stack it plans changes for
+                // is, exactly as [`Self::resolve_change_set`] reads it.
+                self.resolve(region, &change_set.stack_id)
+                    .and_then(|stack| stack.client_request_token_claim(token))
+                    .is_some_and(|claimed| {
+                        claimed.change_set_id.as_deref()
+                            == Some(change_set.change_set_id.as_str())
+                    })
+            })
+    }
+
     /// The DISCARDED record a request names, for the one caller that must still answer on one:
     /// `ExecuteChangeSet`, which refuses a change set whose execution was already carried out
     /// on that execution rather than as a change set that never existed.
@@ -3557,7 +3614,9 @@ impl ComAmazonawsCloudformationCloudformationState {
             Records::Discarded => change_set.discarded,
         };
         // The change set's own ARN identifies it; a stack named beside it must be the
-        // stack it belongs to, or the pair names nothing.
+        // stack it belongs to, or the pair names nothing — the one reading of that, shared
+        // with the lookup that answers for a RETIRED record
+        // ([`StoredChangeSet::addressed_by`]).
         if let Some(index) = self.change_sets.iter().rposition(|change_set| {
             change_set.change_set_id == name_or_id && considered(change_set)
         }) {
@@ -3565,10 +3624,9 @@ impl ComAmazonawsCloudformationCloudformationState {
             // The change set is this Region's only where the stack it plans changes for
             // is.
             self.resolve(region, &change_set.stack_id)?;
-            let stack_matches = stack_name_or_id.is_none_or(|stack| {
-                stack == change_set.stack_id || stack == change_set.stack_name
-            });
-            return stack_matches.then_some(index);
+            return change_set
+                .addressed_by(name_or_id, stack_name_or_id)
+                .then_some(index);
         }
         // A bare name is resolved within one stack ("If you specify the name of a change
         // set, you must also specify the stack name"), among the records that stack still has

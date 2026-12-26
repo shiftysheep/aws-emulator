@@ -759,7 +759,7 @@ async fn the_emulators_own_failure_is_answered_as_the_modelled_500() {
     let mut router = MultiServiceRouter::new();
     router
         .set_request_authentication(false)
-        .register_service(EmulatedService::new(Arc::new(())));
+        .register_service(EmulatedService::with_engine(Arc::new(())));
     let arn = job_arn(
         "aws",
         "us-east-1",

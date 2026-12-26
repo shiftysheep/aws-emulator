@@ -11,8 +11,13 @@
 //! * `CampaignSummary$channelSubtypes` is DERIVED from the stored
 //!   `channelSubtypeConfig`, one entry per channel block present;
 //! * `GetCampaignState` reports the state the last legal `Start`/`Pause`/`Stop`
-//!   wrote, and an illegal transition is refused with HTTP 409
-//!   `InvalidCampaignStateException` leaving the state alone;
+//!   wrote, and the clock's own `Completed` once a campaign that entered its run has
+//!   reached the end of its schedule, with nothing having had to write it;
+//! * a request a campaign's own state does not permit is refused with HTTP 409 under
+//!   the error the gate that refused it declares: a lifecycle action the transition
+//!   table does not permit is `ConflictException` naming the campaign and that state,
+//!   leaving the state alone, while a CONFIGURATION change the campaign's state takes
+//!   no more of is `InvalidCampaignStateException` naming the state;
 //! * paging over any page size walks every campaign exactly once, with no
 //!   `nextToken` on the last page;
 //! * an id the store does not hold is HTTP 404 `ResourceNotFoundException` on every
@@ -24,7 +29,10 @@ use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::sta
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, error_code, onboard_instance, router, Harness};
+use super::common::{
+    call, campaign_state, create_campaign, drive_lifecycle, error_code, error_shape,
+    onboard_instance, router, Harness,
+};
 
 /// Onboard the Connect instance a `CreateCampaign` body names, so the create has a
 /// campaign target: `CreateCampaign` mints a campaign only for an instance whose
@@ -507,6 +515,159 @@ async fn get_campaign_state_reports_what_the_lifecycle_calls_wrote() {
         assert_eq!(
             actual, *expected_state,
             "case {case:?}: expected state {expected_state:?} afterwards, got {actual:?}"
+        );
+    }
+}
+
+/// A state a campaign is reachable at through the API, how a case gets it there, and
+/// what each of the two state gates answers from there.
+#[derive(Debug, Clone, Copy)]
+struct StateGate {
+    /// The state `GetCampaignState` reports once `setup` has run, in the model's own
+    /// `CampaignState` spelling.
+    state: &'static str,
+    /// The lifecycle actions that take the campaign there, each asserted to succeed.
+    setup: &'static [&'static str],
+    /// The lifecycle actions the transition table does NOT permit from `state`.
+    illegal: &'static [&'static str],
+    /// Whether a campaign at `state` still takes a configuration change.
+    configurable: bool,
+}
+
+/// The states this suite weighs the two gates against each other at — the DELTA, not a
+/// third copy of the lifecycle table: which action is legal from which state is driven
+/// over every state crossed with all four operations by
+/// `campaign_lifecycle_is_one_rule.rs`, the configuration gate over every configuration
+/// writer by `campaign_configuration_is_one_rule.rs`, and the CLOCK-derived `Completed`
+/// campaign against all three gates by
+/// `campaign_schedule_completion.rs::a_campaign_past_its_window_refuses_every_state_gated_operation`.
+/// What none of those reads is the SAME campaign at the SAME state put to both gates,
+/// which needs only a state each side of the configuration gate's line: one whose run the
+/// lifecycle can still move (`Paused`, which takes a configuration change and still
+/// refuses an action its transition table does not permit) and one a call ended
+/// (`Stopped`), where both gates refuse.
+const STATE_GATES: &[StateGate] = &[
+    StateGate {
+        state: "Paused",
+        setup: &["start", "pause"],
+        illegal: &["pause"],
+        configurable: true,
+    },
+    StateGate {
+        state: "Stopped",
+        setup: &["start", "stop"],
+        illegal: &["start", "pause", "resume", "stop"],
+        configurable: false,
+    },
+];
+
+/// Both 409s are declared by each of these operations, so which one a refusal carries
+/// is the gate's answer and not the status': a lifecycle action the transition table
+/// does not permit is `ConflictException` from all four operations, while the
+/// configuration gate refusing the SAME campaign at the SAME state is
+/// `InvalidCampaignStateException` naming it — and in a state that still takes a
+/// change, that configuration call is served while the lifecycle action is still
+/// refused.
+#[tokio::test]
+async fn a_state_refusal_carries_the_error_of_the_gate_that_refused_it() {
+    let region = "eu-central-1";
+    let instance = "lifecycle-state-gates";
+    let router = router();
+
+    for gate in STATE_GATES {
+        let case = format!("a {} campaign", gate.state);
+        let id = create_campaign(
+            &router,
+            region,
+            instance,
+            &format!("state-gates-{}", gate.state),
+            None,
+        )
+        .await;
+        drive_lifecycle(&router, region, &id, gate.setup, &case).await;
+        let at = campaign_state(&router, region, &id, &case).await;
+        assert_eq!(
+            at, gate.state,
+            "case {case:?}: expected the setup to leave the campaign at {:?}, got {at:?}",
+            gate.state
+        );
+
+        for action in gate.illegal {
+            let case = format!("{action} on a {} campaign", gate.state);
+            let (status, body) = call(
+                &router,
+                region,
+                "POST",
+                &format!("/v2/campaigns/{id}/{action}"),
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected HTTP 409, got {status} {body}"
+            );
+            assert_eq!(
+                error_shape(&body),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {}",
+                error_code(&body)
+            );
+            let expected_message =
+                format!("Campaign: {id} is in invalid state: {}", gate.state.to_uppercase());
+            assert_eq!(
+                body["message"].as_str(),
+                Some(expected_message.as_str()),
+                "case {case:?}: expected the refusal to read {expected_message:?}, got {:?}",
+                body["message"]
+            );
+        }
+
+        // The other gate on the same campaign at the same state: a configuration
+        // change, which `DeleteCampaignEntryLimits` is one of. A campaign that holds no
+        // entry limits takes the removal as the no-op the model's `@idempotent` makes
+        // it, so what a case reads here is the GATE and not the removal.
+        let case = format!("a configuration change to a {} campaign", gate.state);
+        let (status, body) = call(
+            &router,
+            region,
+            "DELETE",
+            &format!("/v2/campaigns/{id}/entry-limits"),
+            &Value::Null,
+        )
+        .await;
+        if gate.configurable {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected HTTP 409, got {status} {body}"
+            );
+            assert_eq!(
+                error_shape(&body),
+                "InvalidCampaignStateException",
+                "case {case:?}: expected InvalidCampaignStateException, got {}",
+                error_code(&body)
+            );
+            assert_eq!(
+                body["state"].as_str(),
+                Some(gate.state),
+                "case {case:?}: expected the refusal to name state {:?}, got {}",
+                gate.state,
+                body["state"]
+            );
+        }
+
+        // Neither gate moved the campaign: a refusal writes nothing, and a served
+        // configuration change is not a lifecycle call.
+        let case = format!("a {} campaign after both gates answered", gate.state);
+        let after = campaign_state(&router, region, &id, &case).await;
+        assert_eq!(
+            after, gate.state,
+            "case {case:?}: expected the campaign still at {:?}, got {after:?}",
+            gate.state
         );
     }
 }

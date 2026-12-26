@@ -22,6 +22,10 @@
 //! are to be MIGRATED onto it, each in the change that owns its service. Nothing new should
 //! build the client by hand.
 
+/// The ARN vendor a data stream's ARN carries, which is also the service namespace this client
+/// addresses — read to resolve a stream in the Region its own ARN names ([`stream_is_absent`]).
+const KINESIS_VENDOR: &str = "kinesis";
+
 /// The Kinesis client a service reaches a data stream through, addressed to `region`.
 ///
 /// The transport is in-process, so there is nothing to retry, time out or watch for a stalled
@@ -70,6 +74,13 @@ pub async fn stream_is_absent(
     region: &str,
     stream_arn: &str,
 ) -> bool {
+    // The stream is resolved where Kinesis HOLDS it, which is the Region its own ARN names: a
+    // data stream "is also scoped by Amazon Web Services Region" and an endpoint serves one
+    // Region, so an endpoint handed an ARN of another Region refuses it for that Region instead
+    // of looking it up — and an answer about the stream is only had from the Region the ARN
+    // names. `region` is what an ARN naming no Region at all is asked at, which is the caller's
+    // own.
+    let region = crate::arn::region_of(stream_arn, KINESIS_VENDOR).unwrap_or(region);
     match kinesis_client(ctx, region)
         .describe_stream_summary()
         .stream_arn(stream_arn)

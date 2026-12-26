@@ -198,9 +198,12 @@ impl Emulator {
 /// Percent-encode one URI path segment, exactly as an SDK sends a non-greedy `@httpLabel`: a
 /// store ARN carries `:` and `/`, both of which must arrive escaped.
 ///
+/// `pub(crate)` so the sibling suite that drives the same import on a VERIFYING emulator
+/// ([`crate::key_value_store_import_bucket_region`]) addresses the data plane the same way.
+///
 /// The encoding is the `percent-encoding` crate's, over RFC 3986's unreserved set, so this
 /// suite states WHICH characters survive and nothing about how one is escaped.
-fn segment(raw: &str) -> String {
+pub(crate) fn segment(raw: &str) -> String {
     /// RFC 3986's unreserved set: every other character of a path segment is escaped.
     const UNRESERVED: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
         .remove(b'-')
@@ -220,7 +223,9 @@ fn segment(raw: &str) -> String {
 /// `SourceType` is the one value `ImportSourceType` declares, and `SourceARN` is the Amazon S3
 /// object ARN of the staged document — the form an import source's ARN takes, whose Region and
 /// account fields are empty.
-fn request_xml(name: &str, source_arn: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`segment`] is: one request document, written once.
+pub(crate) fn request_xml(name: &str, source_arn: &str) -> String {
     format!(
         "<CreateKeyValueStoreRequest \
          xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\

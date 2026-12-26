@@ -26,8 +26,9 @@
 //!
 //! Every bound the run is held to is still the engine's ([`super::calculation_engine`]), and
 //! the task applies the same ceiling the submission used to: a run nothing answered for inside
-//! it records NO outcome, which leaves the calculation running only for as long as a run of it
-//! could still report ([`super::CALCULATION_RUN_REPORT_CEILING`]).
+//! it records NO outcome, and the calculation stops running at the instant that is known —
+//! which, for a calculation no run of it ever answers for, is the instant a run of it could no
+//! longer report ([`super::CALCULATION_RUN_REPORT_CEILING`]).
 
 use ::std::sync::Arc;
 
@@ -90,8 +91,9 @@ pub struct SubmittedCalculation {
 /// A run a BOUND of this emulator cut short, or one nothing answered for, says nothing about
 /// what the code block came to, so NO outcome is recorded for it and no object is saved under
 /// the session's working directory: nothing claims a result for work that produced none. Such a
-/// calculation is RUNNING for as long as a run of it could still report and FAILED from then on
-/// ([`super::CalculationRecord::state_at`]).
+/// calculation is no longer RUNNING either — nothing is running its code block — so the instant
+/// its run answered that is recorded on it, and it is FAILED with the reason that change was
+/// made for from then on ([`super::CalculationRecord::state_at`]).
 pub async fn run_submitted_calculation<Eng: Send + Sync + 'static>(
     engine: Arc<Eng>,
     held: ::engine::ServiceState<super::ComAmazonawsAthenaAmazonathenaState>,
@@ -116,6 +118,17 @@ pub async fn run_submitted_calculation<Eng: Send + Sync + 'static>(
     .await
     .unwrap_or_else(|_| super::calculation_engine::not_answered());
     if run.stopped {
+        // A run a BOUND of this emulator cut short, or one no interpreter performed, says
+        // nothing about what the code block came to — so no outcome is recorded for it and no
+        // object is saved under the session's working directory. What it DOES say is that
+        // nothing is running the code block any more, which is recorded on the calculation at
+        // this instant: "RUNNING - The calculation is running" is not a state a calculation
+        // nothing runs rests in, so it stops running here rather than waiting out the span a
+        // run of it could still have answered inside
+        // ([`super::CalculationRecord::run_reported_nothing`]).
+        if let Some(record) = held.lock().calculations.calculation_mut(&run_id) {
+            record.run_reported_nothing(::std::time::SystemTime::now());
+        }
         return;
     }
     // What the run produced is first RECORDED on the calculation and then SAVED under the

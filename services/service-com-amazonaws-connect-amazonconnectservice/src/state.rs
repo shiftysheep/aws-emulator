@@ -30,6 +30,22 @@ mod attached_files;
 pub use attached_files::{
     requested_extensions, AttachedFilesConfigurationRecord, DEFAULT_MAXIMUM_SIZE_LIMIT_IN_BYTES,
 };
+
+/// The attached FILES an instance holds — what an upload mints, the pre-signed targets
+/// published for it and the bytes that arrive there — beside the configuration above that
+/// says what may be attached at all. Its own file because it is one concern of its own, and
+/// it is re-exported so a handler reaches it through `crate::state` like everything else
+/// here.
+mod attached_file_uploads;
+pub use attached_file_uploads::{
+    attached_file_arn, attached_file_limits, attached_file_object_path, attached_file_url,
+    attachment_scope_of, download_url_metadata, parse_attached_file_path, upload_headers,
+    url_expiry, AttachedFileRecord, ATTACHED_FILES_PER_INSTANCE_QUOTA,
+    ATTACHED_FILE_CONTENT_ELEMENT, ATTACHED_FILE_PATH_PREFIX, ATTACHED_FILE_SEGMENT,
+    CASE_ATTACHMENT_SCOPE, DEFAULT_URL_EXPIRY_SECONDS, FILE_STATUS_APPROVED,
+    FILE_STATUS_PROCESSING, MAX_ATTACHED_FILE_BYTES, MAX_URL_EXPIRY_SECONDS,
+    MIN_URL_EXPIRY_SECONDS, TASK_ATTACHMENT_SCOPE, TOTAL_ATTACHED_FILE_BYTES_PER_INSTANCE,
+};
 /// The chat half of the instance: what `StartChatContact` records here and what it
 /// hands the Connect Participant Service. Its own file because it is one concern of
 /// its own, and it is re-exported so a handler reaches it through `crate::state` like
@@ -63,6 +79,14 @@ pub use chat_streaming::{
 /// through `crate::state` like everything else here.
 mod contact_attributes;
 pub use contact_attributes::{merged_attributes, stored_attributes_problem};
+
+/// The references a contact of an instance carries, whichever start recorded it: the one
+/// lookup that reaches them and the one projection that reports them. Its own file for the
+/// same reason the attributes above are in theirs — it is one concern of its own, shared by
+/// every operation that addresses a contact's references — and it is re-exported so a
+/// handler reaches it through `crate::state` like everything else here.
+mod contact_references;
+pub use contact_references::reference_summary;
 
 /// The task half of the instance: what `StartTaskContact` records here, and the one reader
 /// of a contact of an instance whatever started it. Its own file because it is one concern
@@ -217,7 +241,8 @@ pub use phone_number_syntax::{
 mod refusals;
 pub use refusals::{
     addressed_instance_not_found, analytics_name_already_exists, analytics_name_already_taken,
-    at_least_rule, at_most_rule, constraint_violation, constraint_violation_clause,
+    at_least_rule, at_most_rule, attached_file_not_found, constraint_violation,
+    constraint_violation_clause,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
     duplicate_routing_profile_name, duplicate_username,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
@@ -231,6 +256,7 @@ pub use refusals::{
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
     not_null_rule, page_size_below_minimum, prompt_not_found, quoted_constraint_violation_clause,
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
+    resource_not_found_without_a_sentence,
     specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
     storage_type_not_supported,
     user_not_found,
@@ -349,8 +375,9 @@ pub use data_tables::{
 mod quick_connects;
 pub use quick_connects::{
     missing_destination_member, QuickConnectRecord, LIST_QUEUE_QUICK_CONNECTS_DEFAULT_PAGE_SIZE,
-    QUICK_CONNECTS_PER_INSTANCE_QUOTA, QUICK_CONNECT_DESTINATIONS, QUICK_CONNECT_SEARCH_FIELDS,
-    SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE, TRANSFER_DESTINATION_SEGMENT,
+    QUICK_CONNECTS_PER_INSTANCE_QUOTA, QUICK_CONNECTS_PER_QUEUE_QUOTA, QUICK_CONNECT_DESTINATIONS,
+    QUICK_CONNECT_SEARCH_FIELDS, SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE,
+    TRANSFER_DESTINATION_SEGMENT,
 };
 
 /// The routing profiles an instance holds, the rule a channel's concurrency is held to and
@@ -1475,6 +1502,13 @@ pub struct InstanceRecord {
     /// Bounded without a quota of its own: one record per `AttachmentScope`, and that
     /// enum is finite.
     pub attached_files_configurations: BTreeMap<String, AttachedFilesConfigurationRecord>,
+    /// This instance's attached files, keyed by `FileId` — the records
+    /// `StartAttachedFileUpload` mints, `CompleteAttachedFileUpload` confirms,
+    /// `GetAttachedFile` projects and `DeleteAttachedFile` removes, each holding the content
+    /// that arrived at the target published for it. Bounded by
+    /// [`ATTACHED_FILES_PER_INSTANCE_QUOTA`] and
+    /// [`TOTAL_ATTACHED_FILE_BYTES_PER_INSTANCE`].
+    pub attached_files: BTreeMap<String, AttachedFileRecord>,
     /// The feature toggles `UpdateInstanceAttribute` has changed on this instance, keyed
     /// by `InstanceAttributeType`. A type nobody has updated holds no entry and reports
     /// its default, and the two call directions are never keyed here because they are the
@@ -1582,6 +1616,7 @@ impl InstanceRecord {
             task_contacts: BTreeMap::new(),
             storage_configs: BTreeMap::new(),
             attached_files_configurations: BTreeMap::new(),
+            attached_files: BTreeMap::new(),
             instance_attributes: BTreeMap::new(),
             integration_associations: BTreeMap::new(),
             lambda_functions: BTreeMap::new(),

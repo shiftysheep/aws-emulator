@@ -16,9 +16,10 @@
 //! The rows span what the rule generalises over: which protocol and port the path analyses,
 //! how the admitting rule names its source (another security group, or an address range), and
 //! which component on the path is the one that stops the packet (a security group, a network
-//! ACL). A path this emulator traces no components for — one neither end of which is a
-//! resource this account holds — still ends `failed` reporting no result at all, which is the
-//! last test here: nothing reports a verdict about components nothing walked.
+//! ACL). A path one end of which the account RELEASED since the path was created is analysed to
+//! completion and reports the destination unreachable with nothing walked, while a path neither
+//! end of which is a resource this account holds at all still ends `failed` reporting no result:
+//! nothing reports a verdict about components nothing walked.
 
 use ec2::state::{
     ANALYSIS_STATUS_FAILED, ANALYSIS_STATUS_RUNNING, ANALYSIS_STATUS_SUCCEEDED, TRANSITION_DELAY,
@@ -489,6 +490,120 @@ async fn a_network_acl_on_the_path_decides_the_verdict_too() {
         (ANALYSIS_STATUS_SUCCEEDED, Some("true")),
         "case {case:?}: an ACL entry that allows the packet puts the path back, got {allowed:?}"
     );
+}
+
+/// A path one end of which names a resource of THIS account that the account no longer holds —
+/// a network interface released since the path was created, as a deleted load balancer's is —
+/// is analysed to completion and reports NOTHING about either end: no verdict on whether the
+/// destination is reachable, no component walked and nothing explained, rather than an analysis
+/// that produced no result at all.
+///
+/// The ends differ from the test above in the one way that matters: an end given as a bare id
+/// "names a resource of this account" (`CreateNetworkInsightsPathRequest$Source`) and the create
+/// resolved it, so an id that no longer resolves names a resource that was RELEASED — there is
+/// nothing at that end for a packet to reach, which is a verdict about the network. The rows are
+/// each end of the path, so neither is treated as the other.
+#[tokio::test]
+async fn a_path_to_a_released_interface_reports_no_source_or_destination() {
+    // (the case, whether the DESTINATION end is the one released)
+    for (index, (case, release_destination)) in [
+        ("the destination interface released", true),
+        ("the source interface released", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let router = super::ec2_query::emulator().0;
+        let network = network(case, &router, &format!("released-{index}")).await;
+        // The destination's own group admits the packet, so while both ends are held the path is
+        // reachable — which is what the released end is told apart from.
+        ok(
+            case,
+            &router,
+            "AuthorizeSecurityGroupIngress",
+            &[
+                param("GroupId", &network.destination_group),
+                param("IpPermissions.1.IpProtocol", "tcp"),
+                param("IpPermissions.1.FromPort", "443"),
+                param("IpPermissions.1.ToPort", "443"),
+                param("IpPermissions.1.IpRanges.1.CidrIp", "0.0.0.0/0"),
+            ],
+        )
+        .await;
+        // An interface of its own at one end, so the path can be analysed before and after that
+        // interface is released: a network interface is what a load balancer's node is reached
+        // at, and deleting the load balancer releases it.
+        let created = ok(
+            case,
+            &router,
+            "CreateNetworkInterface",
+            &[
+                param("SubnetId", &network.destination_subnet),
+                param("SecurityGroupId.1", &network.destination_group),
+            ],
+        )
+        .await;
+        let interface = member(case, &created, "networkInterfaceId");
+        let (source, destination) = if release_destination {
+            (network.source_instance.clone(), interface.clone())
+        } else {
+            (interface.clone(), network.destination_instance.clone())
+        };
+        let path_id = path(
+            case,
+            &router,
+            &source,
+            &destination,
+            "tcp",
+            443,
+            &format!("released-path-{index}"),
+        )
+        .await;
+
+        // While the account still holds both ends the analysis walks the path.
+        let held = analyse(case, &router, &path_id, &format!("held-{index}")).await;
+        assert_eq!(
+            held.status.as_str(),
+            ANALYSIS_STATUS_SUCCEEDED,
+            "case {case:?}: expected the path to be analysed while both ends are held, got \
+             {held:?}"
+        );
+        assert!(
+            held.components > 0,
+            "case {case:?}: expected the components the packet met while both ends are held, got \
+             {held:?}"
+        );
+
+        ok(
+            case,
+            &router,
+            "DeleteNetworkInterface",
+            &[param("NetworkInterfaceId", &interface)],
+        )
+        .await;
+
+        let released = analyse(case, &router, &path_id, &format!("released-{index}")).await;
+        assert_eq!(
+            (
+                released.status.as_str(),
+                released.network_path_found.as_deref()
+            ),
+            (ANALYSIS_STATUS_SUCCEEDED, None),
+            "case {case:?}: expected the analysis to complete reporting no source or \
+             destination, got {released:?}"
+        );
+        assert_eq!(
+            (released.explanations, released.components),
+            (0, 0),
+            "case {case:?}: nothing at the released end was crossed, so no component and no \
+             explanation is reported, got {released:?}"
+        );
+        assert_eq!(
+            released.status_message, None,
+            "case {case:?}: the analysis produced its result, so there is no failure to report, \
+             got {released:?}"
+        );
+    }
 }
 
 /// A path neither end of which this account holds is traced by no component of this emulator,

@@ -887,25 +887,21 @@ async fn list_query_executions_reports_the_persisted_ids_newest_first_per_work_g
         );
     }
 
-    // `MaxResults` of 0 is inside the modelled range (0..50) and asks for no ids.
-    let (status, none) = call(
+    // `MaxResults` of 0 asks for a page of no ids, which is below the smallest page this
+    // listing returns: it is refused with this service's own page-size sentence rather than
+    // answered with an empty page (`tests/all/unmeasured_input_requirements.rs`). The smallest
+    // page asserted here is therefore one id.
+    let (status, one) = call(
         &router,
         "ListQueryExecutions",
-        &json!({ "MaxResults": 0, "WorkGroup": DEFAULT_WORK_GROUP }),
+        &json!({ "MaxResults": 1, "WorkGroup": DEFAULT_WORK_GROUP }),
     )
     .await;
-    assert_eq!(status, 200, "MaxResults 0 must answer 200: {none:?}");
+    assert_eq!(status, 200, "MaxResults 1 must answer 200: {one:?}");
     assert_eq!(
-        none["QueryExecutionIds"],
-        json!([]),
-        "MaxResults 0 asks for no ids, so the member is reported as an empty list, got \
-         {none:?}"
-    );
-    assert_eq!(
-        none["NextToken"],
-        Value::Null,
-        "a page of no ids must hand back no token, or a caller following it never \
-         progresses, got {none:?}"
+        one["QueryExecutionIds"].as_array().map(Vec::len),
+        Some(1),
+        "MaxResults 1 asks for one id, so the page holds exactly one, got {one:?}"
     );
 
     // A listing token is scoped to the workgroup it was minted for.

@@ -185,7 +185,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             DescribeDBClusterGroupsErrorModeled::DBClusterGroupNotFoundFault(
                                 DBClusterGroupNotFoundFault {
                                     message: Some(
-                                        crate::state::db_cluster_group_not_found_message(requested),
+                                        crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE
+                                            .to_string(),
                                     ),
                                 },
                             )

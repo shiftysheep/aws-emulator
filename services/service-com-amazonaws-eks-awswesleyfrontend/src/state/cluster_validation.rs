@@ -243,6 +243,16 @@ pub const AUTO_MODE_NODE_ROLE_REQUIRED: &str =
 pub const AUTO_MODE_NODE_POOLS_REQUIRED: &str =
     "When Compute Config nodeRoleArn is not null or empty, nodePool value(s) must be provided.";
 
+/// The refusal a compute capability whose node role IAM does not hold earns.
+///
+/// Naming the member is not enough: the value has to name a role that EXISTS, because
+/// it is the role Amazon EKS assigns to the instances it runs the node pools on — "The
+/// ARN of the IAM Role EKS will assign to EC2 Managed Instances in your EKS Auto Mode
+/// cluster" (`ComputeConfigRequest$nodeRoleArn`) — and no instance can be launched as a
+/// role that is not there. The whole sentence is fixed text: it says which of the
+/// request's roles is missing by naming its purpose, and carries nothing of the request.
+pub const AUTO_MODE_NODE_ROLE_ABSENT: &str = "Provided NodeRole does not exist";
+
 /// The refusal a `kubernetesNetworkConfig.serviceIpv4Cidr` earns, or `None` when
 /// the block is one Amazon EKS assigns Kubernetes services from.
 ///
@@ -319,6 +329,154 @@ pub fn service_ipv4_cidr_vpc_overlap_refusal(
 /// request named, the cluster it was named for, and the constraint it broke.
 fn invalid_service_cidr(cluster_name: &str, cidr: &str, why: &str) -> String {
     format!("Invalid Cluster Service Ipv4 CIDR {cidr} for the cluster {cluster_name}, {why}")
+}
+
+/// How a sentence that names SUBNETS of the request renders them: the ids EC2
+/// reported them under, in the order EC2 reported them, comma-separated inside
+/// brackets.
+///
+/// That is the list form this API's RECORDED sentences use where a refusal names
+/// several resources of the request — "Security group(s) [sg-…, sg-…] are not
+/// (in/associated to) the same VPC as the subnets"
+/// ([`security_groups_not_in_vpc_message`]) — so a caller reading a list out of one of
+/// this service's refusals reads it the same way whichever resource it names.
+fn subnet_list(subnet_ids: &[&str]) -> String {
+    format!("[{}]", subnet_ids.join(", "))
+}
+
+/// The refusal an `ipv6` cluster earns when the subnets it would be placed in do
+/// not all carry an IPv6 CIDR, or `None` when its network can carry the family it
+/// asked for.
+///
+/// "If you specify `ipv6`, the VPC and subnets that you specify for cluster
+/// creation must have both `IPv4` and `IPv6` CIDR blocks assigned to them"
+/// (`KubernetesNetworkConfigRequest$ipFamily`) — and "Pod addresses are assigned
+/// from the subnet's `IPv6` CIDR", so a subnet with no such range can address no
+/// Pod of that cluster. Whether a subnet carries one is EC2's to report
+/// ([`ReportedSubnet::has_ipv6_cidr`]), so the refusal is grounded in what EC2
+/// answered and names exactly the subnets it reported without one; a request this
+/// emulator could resolve no subnet for grounds no refusal, for the reason every
+/// other reading of a peer's silence here does not.
+///
+/// The family is read the way the member documents it — "If you don't specify a
+/// value, `ipv4` is used by default" — so only a request that asks for `ipv6` is
+/// judged by this rule.
+///
+/// THE SENTENCE is the member's own documented requirement, quoted: its fixed text is
+/// the clause `KubernetesNetworkConfigRequest$ipFamily` states the rule in — "must
+/// have both `IPv4` and `IPv6` CIDR blocks assigned to them" — and its one variable
+/// part is the subnets EC2 reported without an IPv6 range, taken from the request and
+/// from what EC2 answered. No recording in this checkout discloses the literal
+/// sentence Amazon EKS answers for this class, so the documented rule is what the
+/// refusal states.
+pub fn ipv6_family_subnet_refusal(ip_family: &str, subnets: &[ReportedSubnet]) -> Option<String> {
+    if !ip_family.eq_ignore_ascii_case(IP_FAMILY_IPV6) {
+        return None;
+    }
+    let without: Vec<&str> = subnets
+        .iter()
+        .filter(|subnet| !subnet.has_ipv6_cidr)
+        .map(|subnet| subnet.subnet_id.as_str())
+        .collect();
+    if without.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Subnets {} must have both IPv4 and IPv6 CIDR blocks assigned to them",
+        subnet_list(&without)
+    ))
+}
+
+/// The refusal a LOCAL cluster earns when the subnets it would be placed in are not
+/// the named Outpost's, or `None` when every subnet EC2 reported sits on it.
+///
+/// A request carrying `outpostConfig` asks for "your local Amazon EKS cluster on
+/// Outposts" (`OutpostConfigRequest$outpostArns`, "Only a single Outpost ARN is
+/// supported"), whose control plane instances run on that Outpost: a subnet of the
+/// Region reaches none of them, so the subnets of such a cluster are the Outpost's
+/// own. Which Outpost a subnet was created on is EC2's to report
+/// ([`ReportedSubnet::outpost_arn`]), so the refusal names exactly the subnets EC2
+/// reported outside the one the request asked for; a request naming no Outpost, or
+/// one this emulator could resolve no subnet for, grounds no refusal.
+///
+/// THE SENTENCE states that rule in the member's own words: its fixed text is built
+/// from the phrase `OutpostConfigRequest$outpostArns` names the resource with — "your
+/// local Amazon EKS cluster on Outposts" — and its variable parts are the Outpost the
+/// request asked for and the subnets EC2 reported outside it. No recording in this
+/// checkout discloses the literal sentence Amazon EKS answers for this class, so the
+/// documented rule is what the refusal states.
+pub fn outpost_subnet_refusal(
+    outpost_arns: &[String],
+    subnets: &[ReportedSubnet],
+) -> Option<String> {
+    let outpost_arn = outpost_arns.first()?;
+    let outside: Vec<&str> = subnets
+        .iter()
+        .filter(|subnet| subnet.outpost_arn.as_deref() != Some(outpost_arn.as_str()))
+        .map(|subnet| subnet.subnet_id.as_str())
+        .collect();
+    if outside.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Subnets {} are not in the Outpost {outpost_arn} specified for your local Amazon EKS \
+         cluster on Outposts",
+        subnet_list(&outside)
+    ))
+}
+
+/// The refusal a hybrid-node remote network earns for overlapping the address space
+/// of the VPC the cluster is created in, or `None` when none of `cidrs` overlaps any
+/// of `vpc_cidr_blocks`.
+///
+/// "Each block cannot overlap with the range of the VPC CIDR blocks for your EKS
+/// resources" (`RemoteNetworkConfigRequest$remoteNodeNetworks`, and the same
+/// sentence on `remotePodNetworks`): a remote range inside the VPC's would be
+/// routed inside the VPC instead of to the hybrid nodes that hold it. A VPC's
+/// address space is EVERY block associated with it, the secondary associations
+/// included ([`super::resolve_vpc_cidr_blocks`] reports them all), and the overlap
+/// itself is read through the ONE overlap reading of this service
+/// ([`overlapping_vpc_cidr`], shared with the service CIDR's rule).
+///
+/// The sentence names the KIND of remote network the block arrived in — a node
+/// network or a pod network, which is the member the caller has to repair — then the
+/// block it asked for and the VPC range it collides with, which are its only variable
+/// parts.
+pub fn remote_network_cidr_vpc_overlap_refusal(
+    kind: RemoteNetworkKind,
+    cidrs: &[&str],
+    vpc_cidr_blocks: &[String],
+) -> Option<String> {
+    cidrs.iter().find_map(|cidr| {
+        let overlapping = overlapping_vpc_cidr(cidr, vpc_cidr_blocks)?;
+        Some(format!(
+            "Invalid remote {} network: CIDR {cidr} overlaps with VPC CIDR {overlapping}",
+            kind.as_str()
+        ))
+    })
+}
+
+/// Which of the two hybrid-node networks a remote CIDR arrived in: the member a
+/// refusal names, and the one thing that differs between the two readings of the one
+/// rule they share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteNetworkKind {
+    /// `remoteNetworkConfig.remoteNodeNetworks` — "The list of network CIDRs that can
+    /// contain hybrid nodes".
+    Node,
+    /// `remoteNetworkConfig.remotePodNetworks` — "The list of network CIDRs that can
+    /// contain pods that run Kubernetes webhooks on hybrid nodes".
+    Pod,
+}
+
+impl RemoteNetworkKind {
+    /// How a refusal names this network.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Pod => "pod",
+        }
+    }
 }
 
 /// The three capabilities that make a cluster an EKS Auto Mode cluster, as one

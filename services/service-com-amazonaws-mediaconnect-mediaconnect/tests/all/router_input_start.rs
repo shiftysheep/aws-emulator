@@ -638,7 +638,9 @@ async fn a_start_is_refused_while_a_state_change_is_in_flight() {
         "case \"start while creating\": the refusal scheduled no window, got {read_back}"
     );
 
-    tokio::time::sleep(past_transition_span()).await;
+    // What the store owes is made due by rewriting the instant it falls due at rather than by
+    // waiting the span out (see `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, _, accepted) = start_router_input(&emulator, &arn).await;
     assert_eq!(
         (status, accepted["state"].as_str()),
@@ -662,7 +664,7 @@ async fn a_start_is_refused_while_a_state_change_is_in_flight() {
          {repeated}"
     );
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, running) = start_router_input(&emulator, &arn).await;
     assert_eq!(
         (status, code.as_deref(), running["state"].as_str()),
@@ -679,7 +681,7 @@ async fn a_start_is_refused_while_a_state_change_is_in_flight() {
     let (status, _, deleted) = delete_router_input(&emulator, &arn).await;
     assert_eq!(
         (status, deleted["state"].as_str()),
-        (200, Some(mc::ROUTER_INPUT_STATE_DELETING)),
+        (202, Some(mc::ROUTER_INPUT_STATE_DELETING)),
         "DeleteRouterInput accepts the delete, got {deleted}"
     );
     let (status, code, refused) = start_router_input(&emulator, &arn).await;

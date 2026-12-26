@@ -172,11 +172,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_gateways_and_targets(now);
         store.expire_deleted_gateway_rate_limits(now);
 
+        // The resource the PATH addresses is resolved before this operation judges
+        // any other value the request carries: a rate limit is addressed only
+        // through its gateway, so an identifier this service holds no gateway under
+        // names nothing to page over — the modelled 404, never an empty page (which
+        // would say the gateway is there and holds nothing) and never a refusal
+        // about some other part of the request.
+        let gateway = store.gateways.get(&input.gateway_identifier).ok_or_else(|| {
+            ListGatewayRateLimitsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
+            )
+        })?;
+
         // The token is opaque on the wire: it carries the rate-limit id the
         // previous page ended on, and the next page starts strictly after it. A
         // continuation token this service never issued is a fault of the REQUEST —
-        // it names a place in no listing of this service — so it is judged BEFORE
-        // anything is resolved, ahead of the gateway the page would be of.
+        // it names a place in no listing of this service — judged once the gateway
+        // the page is OF has been resolved, because a cursor only means anything
+        // inside a listing that exists.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -185,15 +198,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?),
         };
-
-        // A rate limit is addressed only through its gateway, so a listing for a
-        // gateway that does not exist is the modelled 404 — never an empty page,
-        // which would say the gateway is there and holds nothing.
-        let gateway = store.gateways.get(&input.gateway_identifier).ok_or_else(|| {
-            ListGatewayRateLimitsErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
-            )
-        })?;
 
         // `maxResults` has the modelled range 1..100; absent, a page holds that
         // same documented maximum. The page walk is `crate::state`'s, so every

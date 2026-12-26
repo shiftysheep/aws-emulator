@@ -4,14 +4,15 @@
 //! VPC's resolver answers for the node's own NAME.
 //!
 //! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — the information a client
-//! program needs in order to connect — so what a cache this emulator serves publishes for each of
-//! its nodes is an ADDRESS this emulator answers at for that node, carrying the port its engine was
-//! configured on. A cache placed in a VPC of the account is NAMED there BESIDE that address: the
-//! node's own name, which that VPC's resolver answers with exactly ONE `A` record, the address that
-//! node's own interface holds there, inside the CIDR of the subnet of the member's
-//! `PreferredAvailabilityZone` and distinct from every other node's. A client INSIDE the VPC that
-//! resolves the name reaches the same node's engine the published address leads to, and a cache in
-//! NO VPC of the account is named by no resolver of this emulator at all.
+//! program needs in order to connect — so a MEMBER of a replication group placed in a VPC of the
+//! account publishes the node's own DNS NAME, which that VPC's resolver answers with exactly ONE
+//! `A` record: the address that node's own interface holds there, inside the CIDR of the subnet of
+//! the member's `PreferredAvailabilityZone` and distinct from every other node's. A client INSIDE
+//! the VPC that resolves the name reaches the same node's engine the name itself leads to. A cache
+//! in NO VPC of the account is named by no resolver of this emulator at all, and a standalone
+//! Valkey or Redis OSS cluster is served at one socket whose pair every client of the cache is
+//! handed — so both publish an address of this emulator's own instead, carrying the port their
+//! engine was configured on.
 //!
 //! And the endpoint is ONE endpoint per node, whichever operation reports it: the endpoint
 //! `DescribeCacheClusters` publishes for a member's node and the `ReadEndpoint`
@@ -367,23 +368,37 @@ async fn a_placed_members_node_is_published_at_an_own_address_and_named_by_its_v
                 row.case
             );
 
-            // What is PUBLISHED for a node this emulator serves is an ADDRESS this emulator
-            // answers at for it, whatever the cache's placement: a name this service composes is
-            // answered by no resolver a client of this emulator has.
+            // What is PUBLISHED for a node AWS gives an endpoint of its own in the account's VPC
+            // — a member of a replication group — is the NAME that VPC's own resolver answers
+            // for it; a standalone Valkey or Redis OSS cluster is one socket whose pair every
+            // client of the cache is handed, and a cache in no VPC of the account is named by no
+            // resolver a client of it has, so both publish an address of this emulator's own.
             {
-                let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
-                    panic!(
-                        "case {:?}: {what} is served by this emulator, so it must be an address \
-                         this emulator answers at, got the name {address:?}",
-                        row.case
-                    )
-                });
-                assert!(
-                    parsed.is_loopback(),
-                    "case {:?}: {what} must be on the interface this emulator's listeners are \
-                     bound on, got {address:?}",
+                let named = row.placed && row.group;
+                let parsed = address.parse::<::std::net::IpAddr>();
+                assert_eq!(
+                    parsed.is_err(),
+                    named,
+                    "case {:?}: {what} is {address:?}; a member of a group in a VPC of the \
+                     account publishes the DNS name that VPC resolves for the node, and every \
+                     other cache publishes an address of this emulator's own",
                     row.case
                 );
+                assert!(
+                    ::service_common::data_plane_addressing::names_the_loopback_interface(
+                        &address
+                    ),
+                    "case {:?}: {what} must be a host this emulator answers at, got {address:?}",
+                    row.case
+                );
+                if let Ok(parsed) = parsed {
+                    assert!(
+                        parsed.is_loopback(),
+                        "case {:?}: {what} must be on the interface this emulator's listeners are \
+                         bound on, got {address:?}",
+                        row.case
+                    );
+                }
             }
 
             // A member of a group placed in the account's VPC is NAMED there BESIDE that address:

@@ -413,10 +413,13 @@ async fn restart_refuses_an_arn_the_store_holds_no_output_for() {
         .await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
+        (202, None),
         "the delete must be accepted, got {status} {code:?}"
     );
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // The removal the accepted delete owes is made due by rewriting the instant it falls due at
+    // rather than by waiting it out (see
+    // `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     for (case, arn) in [
         ("an id no create minted", UNKNOWN_ARN),

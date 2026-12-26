@@ -379,6 +379,31 @@ impl StoredChangeSet {
         }
     }
 
+    /// Whether a request naming `name_or_id`, with `stack_name_or_id` beside it, addresses
+    /// THIS record.
+    ///
+    /// How `ChangeSetName` is read ("if you specified the name of a change set, specify the
+    /// stack name or ID that's associated with the change set"): the change set's own ARN
+    /// identifies it, and a stack named beside an ARN must be the stack it belongs to; a bare
+    /// name addresses it only within that stack. Whether the record is one the stack still
+    /// holds is a separate question, asked by the lookups that ask it
+    /// ([`Self::name_addresses_it`]) — this is the addressing alone, which is what a caller
+    /// asking about a RETIRED record (the plan an execution carried out) needs.
+    ///
+    /// The stack beside the name is read as the TEXT the request sent, which is what a caller
+    /// with no stack of its own to resolve has: the store's own lookup resolves that member
+    /// first and matches the resolved stack's records
+    /// ([`ComAmazonawsCloudformationCloudformationState::resolve_change_set`]), so a name an
+    /// alias resolves addresses a change set there and not here.
+    pub fn addressed_by(&self, name_or_id: &str, stack_name_or_id: Option<&str>) -> bool {
+        let names_its_stack =
+            |stack: &str| stack == self.stack_id || stack == self.stack_name;
+        if self.change_set_id == name_or_id {
+            return stack_name_or_id.is_none_or(names_its_stack);
+        }
+        self.change_set_name == name_or_id && stack_name_or_id.is_some_and(names_its_stack)
+    }
+
     /// The `InvalidChangeSetStatusException` message `ExecuteChangeSet` answers for this
     /// change set, or `None` when it is executable ([`Self::is_executable`]).
     ///

@@ -159,7 +159,15 @@ fn form_encode(value: &str) -> String {
 }
 
 /// One awsQuery call to IAM, answered with the HTTP status and the XML body.
-async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+///
+/// `pub(crate)`: the suite that drives WHICH service-role trust policies CodeBuild accepts
+/// (`super::service_role_trust`) creates its roles through the same call, so it shares this one
+/// rather than writing a second copy of the form wire.
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in params {
         body.push('&');

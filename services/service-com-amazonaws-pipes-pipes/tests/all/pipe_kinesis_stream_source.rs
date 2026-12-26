@@ -34,12 +34,23 @@
 //!    than the lifecycle move that put the pipe where it is. The rows differ along the batch
 //!    size configured, the position read from, the state the caller asked for, and whether
 //!    the reader has processed a batch.
+//! 4. A pipe whose stream source configures a `MaximumRecordAgeInSeconds` discards every
+//!    record older than that age, and one configuring none delivers a record however old it
+//!    is. The rows differ along the cap and the age of the record against it.
+//! 5. The mirror topology, a stream as the TARGET: a RUNNING pipe whose `Target` names a
+//!    Kinesis data stream puts each event its target stage was handed on that stream under
+//!    the `PartitionKey` it configured. The rows differ along whether that key is a literal
+//!    value or a path, what the path names, whether the target renders an `InputTemplate`,
+//!    and how many messages one batch covers.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_kinesis_kinesis_20131202::state::{
+    shard_id, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+};
 use service_com_amazonaws_pipes_pipes::state::{
     NO_RECORDS_PROCESSED_STATE_REASON, RECORDS_PROCESSED_STATE_REASON,
 };
@@ -86,6 +97,13 @@ const FAR_AHEAD: Duration = Duration::from_secs(3_600);
 
 /// Pipes and the services a Kinesis-sourced pipe reaches, on one engine.
 fn emulator() -> MultiServiceRouter {
+    emulator_and_engine().0
+}
+
+/// [`emulator`] with the engine it was built on handed back beside it, for a row that has to
+/// reach a mounted service's own store rather than call it — the arrival instant of a stored
+/// record, which no API sets.
+fn emulator_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -98,7 +116,7 @@ fn emulator() -> MultiServiceRouter {
     router.register_service(
         service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
 }
 
 /// One `awsJson` RPC call against Kinesis.
@@ -1080,6 +1098,638 @@ async fn a_pattern_and_a_template_read_the_decoded_data_of_a_kinesis_record() {
             wanted.len(),
             "case {case:?}: expected {} delivery(ies), got {bodies:?}",
             wanted.len()
+        );
+    }
+}
+
+/// The published bounds of a stream source's `MaximumRecordAgeInSeconds`. The member's own
+/// range is `@range(min: -1, max: 604800)`
+/// (`smithy_query(query="shape",shape="PipeSourceKinesisStreamParameters")`), and the service
+/// accepts either `-1`, the documented "maximum age to infinite", or a span of at least a
+/// minute inside that range — so a minute is the shortest cap a pipe can be created with.
+const LONGEST_RECORD_AGE_CAP: i64 = 604_800;
+/// See [`LONGEST_RECORD_AGE_CAP`].
+const SHORTEST_RECORD_AGE_CAP: i64 = 60;
+
+/// How much earlier than it was put the aged row's record is made to have arrived: far past
+/// [`SHORTEST_RECORD_AGE_CAP`], and far short of [`LONGEST_RECORD_AGE_CAP`].
+const AGED_BY: Duration = Duration::from_secs(600);
+
+/// Set every stream the engine holds, and every record on it, back by `by`, so the source
+/// reports a record that arrived that long ago.
+///
+/// `ApproximateArrivalTimestamp` is "the approximate time that the record was inserted into
+/// the stream", which is what a stream source measures a record's age from, and the service
+/// accepts no cap shorter than a minute — so the only way to have a record a cap puts past,
+/// without a test waiting out that minute, is for the record to have arrived earlier. The
+/// instants are moved in the Kinesis store that holds the record, so every reader of it, the
+/// pipe included, sees one record that arrived then. The STREAM is set back with its records
+/// because nothing is retained from before a stream existed, so a record older than its own
+/// stream would be a record no read answers.
+fn aged_the_records(engine: &Arc<engine::InMemoryEngine>, case: &str, by: Duration) {
+    let store = service_com_amazonaws_kinesis_kinesis_20131202::state::service_state(&**engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the Kinesis store must be mounted"));
+    let mut held = store.lock();
+    let mut aged = 0_usize;
+    for stream in held.streams.values_mut() {
+        if let Some(earlier) = stream.created_at.checked_sub(by) {
+            stream.created_at = earlier;
+        }
+        for shard in &mut stream.shards {
+            for record in &mut shard.records {
+                if let Some(earlier) = record.arrived_at.checked_sub(by) {
+                    record.arrived_at = earlier;
+                    aged += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        aged > 0,
+        "case {case:?}: expected a stored record to set back, the store holds none"
+    );
+}
+
+/// One row of the record-age table: the cap the pipe configures, when its record was put and
+/// how long before that the record is reported to have arrived.
+struct RecordAge {
+    case: &'static str,
+    /// `MaximumRecordAgeInSeconds`, `None` for a pipe whose parameters name none — the
+    /// documented default of `-1`, the infinite age.
+    cap: Option<i64>,
+    put: PutWhen,
+    /// How much earlier than it was put the record is made to have arrived, `None` for a
+    /// record left at the instant it was put.
+    aged_by: Option<Duration>,
+    /// Whether the record reaches the pipe's target at all.
+    delivered: bool,
+}
+
+/// RULE: a stream source's `MaximumRecordAgeInSeconds` is documented "Discard records older
+/// than the specified age. The default value is -1, which sets the maximum age to infinite",
+/// so a pipe DISCARDS every record whose source reports it arrived longer than that ago — it
+/// reaches no stage and no target — while a pipe configuring no cap delivers a record however
+/// old it is, and a cap no record is past discards nothing.
+///
+/// The rows differ along what the rule generalises over: the cap the pipe configures (none,
+/// the longest the member admits, the shortest the service accepts), the age of the record
+/// against it, and when the record was put relative to the pipe that reads it.
+///
+/// Every row configures a cap the service ACCEPTS, and no test waits out the minute the
+/// shortest of them states: the record's own arrival instant — what the source reports its
+/// age from — is set back instead ([`aged_the_records`]), which is a record that arrived then
+/// as far as every reader is concerned.
+///
+/// This rule used to be read, over these rows, by a suite of the router crate
+/// (`core/router/tests/all/pipes_kinesis_source_record_age_cap.rs`); it is read here now
+/// because every service it mounts — EventBridge Pipes, Kinesis Data Streams and Amazon SQS —
+/// is one this crate's own test target already links, and that router target has to stay
+/// inside the link budget the merge gate measures.
+#[tokio::test]
+async fn a_kinesis_sourced_pipe_discards_the_records_its_maximum_age_puts_past_its_cap() {
+    let rows: &[RecordAge] = &[
+        RecordAge {
+            case: "no-cap-at-all",
+            cap: None,
+            put: PutWhen::BeforeThePipe,
+            aged_by: None,
+            delivered: true,
+        },
+        RecordAge {
+            case: "no-cap-over-a-record-that-arrived-long-ago",
+            cap: None,
+            put: PutWhen::BeforeThePipe,
+            aged_by: Some(AGED_BY),
+            delivered: true,
+        },
+        RecordAge {
+            case: "the-longest-cap-the-member-admits",
+            cap: Some(LONGEST_RECORD_AGE_CAP),
+            put: PutWhen::BeforeThePipe,
+            aged_by: Some(AGED_BY),
+            delivered: true,
+        },
+        RecordAge {
+            case: "the-shortest-cap-the-service-admits-over-a-record-past-it",
+            cap: Some(SHORTEST_RECORD_AGE_CAP),
+            put: PutWhen::BeforeThePipe,
+            aged_by: Some(AGED_BY),
+            delivered: false,
+        },
+        RecordAge {
+            case: "a-cap-no-record-is-past",
+            cap: Some(SHORTEST_RECORD_AGE_CAP),
+            put: PutWhen::BeforeThePipe,
+            aged_by: None,
+            delivered: true,
+        },
+        RecordAge {
+            case: "a-cap-over-a-record-that-arrives-while-the-pipe-runs",
+            cap: Some(SHORTEST_RECORD_AGE_CAP),
+            put: PutWhen::WhileItRuns,
+            aged_by: None,
+            delivered: true,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let (router, engine) = emulator_and_engine();
+        let stream = given_stream(&router, &format!("{case}-stream"), 1).await;
+        let (url, queue_arn) = given_queue(&router, &format!("{case}-sink"), false).await;
+        let payload = format!(r#"{{"case":"{case}"}}"#);
+
+        if row.put == PutWhen::BeforeThePipe {
+            put_records(&router, &stream, case, &[("orders", &payload)]).await;
+            if let Some(by) = row.aged_by {
+                aged_the_records(&engine, case, by);
+            }
+        }
+
+        let mut source_parameters = json!({
+            "KinesisStreamParameters": {
+                "StartingPosition": "TRIM_HORIZON",
+                "BatchSize": BATCH_SIZE_MIN,
+            },
+        });
+        if let Some(cap) = row.cap {
+            source_parameters["KinesisStreamParameters"]["MaximumRecordAgeInSeconds"] = json!(cap);
+        }
+        let created = create_pipe(
+            &router,
+            case,
+            json!({
+                "Source": stream,
+                "Target": queue_arn,
+                "RoleArn": ROLE,
+                "DesiredState": RUNNING,
+                "SourceParameters": source_parameters,
+            }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe must succeed, got {created:?}"
+        );
+        wait_until_running(&router, case).await;
+
+        if row.put == PutWhen::WhileItRuns {
+            put_records(&router, &stream, case, &[("orders", &payload)]).await;
+        }
+
+        if row.delivered {
+            let bodies = delivered(&router, &url, case, 1).await;
+            let carried: Vec<String> = bodies
+                .iter()
+                .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+                .map(|envelope| decoded_data(&envelope, case))
+                .collect();
+            assert!(
+                carried.iter().any(|data| data == &payload),
+                "case {case:?}: expected the record to reach the target carrying {payload:?}, \
+                 got {carried:?} from {bodies:?}"
+            );
+        } else {
+            // A record the pipe discarded is one no target ever receives: the quiet window is
+            // what makes that absence an answer rather than a race.
+            let held = nothing_more(&router, &url, case).await;
+            assert!(
+                held.is_empty(),
+                "case {case:?}: expected the discarded record to reach no target, the sink \
+                 holds {held:?}"
+            );
+        }
+    }
+}
+
+/// The error class a Kinesis data-plane call answers when the shard it addressed is past a rate
+/// it is metered at — `GetShardIterator` "has a limit of five transactions per second per
+/// account per open shard" — and the identical request is served again once that rate has
+/// refilled.
+const RATE_EXCEEDED: &str = "ProvisionedThroughputExceededException";
+
+/// The most `GetRecords` pages one read of a target stream walks. Each row below puts a handful
+/// of records on a single shard, so this bounds the READ rather than the stream.
+const MAX_RECORD_PAGES: usize = 10;
+
+/// The queue attributes that together say how many messages a source still HOLDS: the ones
+/// waiting on it plus the ones a consumer has taken and not deleted.
+const HELD_ATTRIBUTES: [&str; 2] = [
+    "ApproximateNumberOfMessages",
+    "ApproximateNumberOfMessagesNotVisible",
+];
+
+/// One Kinesis call that must answer 200, looking again while the shard meters it.
+///
+/// A shard meters how often it hands out an iterator, so a read that looks at a stream again
+/// and again can pass that rate; the refusal says only "look again", exactly as it does for an
+/// AWS client with retries, so this LOOKS AGAIN until the shard admits the call or the budget
+/// lapses rather than taking a metered refusal for a failed delivery.
+async fn kinesis_served(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let (status, answered) = kinesis(router, operation, body).await;
+        let metered = status == 400
+            && answered
+                .get("__type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.contains(RATE_EXCEEDED));
+        if !metered || Instant::now() >= deadline {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: Kinesis {operation} answered {status} {answered}"
+            );
+            return answered;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// One record a target stream holds: the key it was put under and the payload it carries.
+#[derive(Debug, Clone)]
+struct Delivered {
+    key: String,
+    data: String,
+}
+
+/// Every record the one-shard stream `name` holds, oldest first, read from its oldest record.
+///
+/// A read of a stream consumes nothing, so each pass reads from `TRIM_HORIZON` again rather
+/// than holding an iterator: what this answers is everything the pipe has put so far.
+async fn records_on(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<Delivered> {
+    let answered = kinesis_served(
+        router,
+        case,
+        "GetShardIterator",
+        &json!({
+            "StreamName": name,
+            "ShardId": shard_id(0),
+            "ShardIteratorType": SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+        }),
+    )
+    .await;
+    let mut iterator = answered["ShardIterator"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: GetShardIterator reports an iterator"))
+        .to_string();
+    let mut held: Vec<Delivered> = Vec::new();
+    for _ in 0..MAX_RECORD_PAGES {
+        let answered = kinesis_served(
+            router,
+            case,
+            "GetRecords",
+            &json!({ "ShardIterator": iterator, "Limit": 100 }),
+        )
+        .await;
+        let page = answered["Records"].as_array().cloned().unwrap_or_default();
+        for record in &page {
+            let encoded = record["Data"].as_str().unwrap_or_default();
+            let decoded = aws_smithy_types::base64::decode(encoded).unwrap_or_else(|error| {
+                panic!("case {case:?}: a record's Data is not base64 ({error}): {record}")
+            });
+            held.push(Delivered {
+                key: record["PartitionKey"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: a record carries a PartitionKey"))
+                    .to_string(),
+                data: String::from_utf8_lossy(&decoded).into_owned(),
+            });
+        }
+        match answered["NextShardIterator"].as_str() {
+            Some(next) if !page.is_empty() => iterator = next.to_string(),
+            _ => break,
+        }
+    }
+    held
+}
+
+/// The records the stream `name` holds once there are at least `want` of them, or everything it
+/// holds when the budget lapses — a LOOK AGAIN until the condition holds, never a fixed pause.
+async fn waited_for_records(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    want: usize,
+) -> Vec<Delivered> {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let held = records_on(router, case, name).await;
+        if held.len() >= want || Instant::now() >= deadline {
+            return held;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// How many messages the queue at `url` still holds: the visible ones plus the ones a consumer
+/// has taken and not deleted.
+async fn held_by(router: &MultiServiceRouter, case: &str, url: &str) -> i64 {
+    let (status, answered) = sqs(
+        router,
+        "GetQueueAttributes",
+        &json!({ "QueueUrl": url, "AttributeNames": HELD_ATTRIBUTES }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetQueueAttributes answered {status} {answered}"
+    );
+    HELD_ATTRIBUTES
+        .iter()
+        .map(|attribute| {
+            answered["Attributes"][*attribute]
+                .as_str()
+                .and_then(|count| count.parse::<i64>().ok())
+                .unwrap_or_default()
+        })
+        .sum()
+}
+
+/// Wait until the queue at `url` holds nothing, and answer what the last read said.
+async fn waited_until_drained(router: &MultiServiceRouter, case: &str, url: &str) -> i64 {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let held = held_by(router, case, url).await;
+        if held == 0 || Instant::now() >= deadline {
+            return held;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// The key a delivered record must be put under.
+enum Key {
+    /// Exactly this text, whichever message the record came from.
+    Literal(&'static str),
+    /// The message id Amazon SQS minted for the message the record came from, which the
+    /// envelope reports — what a `$.messageId` key resolves to for that record.
+    MessageId,
+}
+
+/// One message a target row sends and the record the stream must hold for it.
+struct Put {
+    /// The `MessageBody` the row sends to the source queue.
+    body: &'static str,
+    /// A text that occurs in the payload the target must receive for THIS message and in no
+    /// other of the row, which is what tells the row's deliveries apart.
+    marker: &'static str,
+    key: Key,
+    /// The payload the record must carry, for a row whose target renders an `InputTemplate`.
+    /// `None` is the record envelope itself, asserted member by member.
+    rendered: Option<&'static str>,
+}
+
+/// One row of the target table: the target parameters the pipe puts under, the batch its source
+/// is polled in, and the messages it moves.
+struct Target {
+    case: &'static str,
+    /// `TargetParameters` as the pipe carries them.
+    parameters: Value,
+    /// `BatchSize`: how many messages one poll takes.
+    batch_size: usize,
+    records: &'static [Put],
+}
+
+/// RULE: a RUNNING pipe whose `Target` names a Kinesis data stream puts each event its target
+/// stage was handed on that stream as one record whose `Data` is that payload, under the
+/// `PartitionKey` the pipe configured — the value as configured, or the value the record itself
+/// resolves it to where that value is a JSON path into the event — and the source message then
+/// leaves the queue.
+///
+/// The rows differ along what the rule generalises over: whether the key is a literal value or
+/// a path, what the path names (a member of the message's body, a member of the envelope the
+/// poller built), whether the target renders an `InputTemplate`, and how many messages one
+/// batch covers.
+///
+/// Nothing here puts anything on the target stream: the only data-plane call a row makes is the
+/// `SendMessage` that puts one message on the source queue, so every record read back off the
+/// stream got there because the pipe put it.
+///
+/// This rule used to be read, over these rows, by a suite of the router crate
+/// (`core/router/tests/all/pipes_sqs_source_kinesis_target_delivery.rs`); it is read here now
+/// because every service it mounts — EventBridge Pipes, Amazon SQS and Kinesis Data Streams —
+/// is one this crate's own test target already links, and that router target has to stay inside
+/// the link budget the merge gate measures.
+#[tokio::test]
+async fn an_sqs_sourced_pipe_puts_each_message_on_its_kinesis_target_under_its_partition_key() {
+    let rows: &[Target] = &[
+        Target {
+            case: "a-literal-partition-key",
+            parameters: json!({ "KinesisStreamParameters": { "PartitionKey": "orders" } }),
+            batch_size: 10,
+            records: &[
+                Put {
+                    body: r#"{"tenant": "tenant-amber", "run": "literal"}"#,
+                    marker: "tenant-amber",
+                    key: Key::Literal("orders"),
+                    rendered: None,
+                },
+                Put {
+                    body: r#"{"tenant": "tenant-birch", "run": "literal"}"#,
+                    marker: "tenant-birch",
+                    key: Key::Literal("orders"),
+                    rendered: None,
+                },
+            ],
+        },
+        Target {
+            // One key per message, read from that message's own body, with the whole batch
+            // covered by one poll.
+            case: "a-partition-key-read-from-each-messages-body",
+            parameters: json!({
+                "KinesisStreamParameters": { "PartitionKey": "$.body.tenant" },
+            }),
+            batch_size: 10,
+            records: &[
+                Put {
+                    body: r#"{"tenant": "tenant-amber", "run": "per-message"}"#,
+                    marker: "tenant-amber",
+                    key: Key::Literal("tenant-amber"),
+                    rendered: None,
+                },
+                Put {
+                    body: r#"{"tenant": "tenant-birch", "run": "per-message"}"#,
+                    marker: "tenant-birch",
+                    key: Key::Literal("tenant-birch"),
+                    rendered: None,
+                },
+                Put {
+                    body: r#"{"tenant": "tenant-cedar", "run": "per-message"}"#,
+                    marker: "tenant-cedar",
+                    key: Key::Literal("tenant-cedar"),
+                    rendered: None,
+                },
+            ],
+        },
+        Target {
+            // A path into the envelope the poller built rather than into the body, under a
+            // batch size that takes one message per poll.
+            case: "a-partition-key-read-from-the-envelope",
+            parameters: json!({
+                "KinesisStreamParameters": { "PartitionKey": "$.messageId" },
+            }),
+            batch_size: 1,
+            records: &[
+                Put {
+                    body: r#"{"tenant": "tenant-amber", "run": "envelope"}"#,
+                    marker: "tenant-amber",
+                    key: Key::MessageId,
+                    rendered: None,
+                },
+                Put {
+                    body: r#"{"tenant": "tenant-birch", "run": "envelope"}"#,
+                    marker: "tenant-birch",
+                    key: Key::MessageId,
+                    rendered: None,
+                },
+            ],
+        },
+        Target {
+            // What the stage is HANDED is the template's render, so that is the record's data —
+            // while the key is still resolved against the record itself.
+            case: "a-payload-rendered-by-the-targets-input-template",
+            parameters: json!({
+                "InputTemplate": r#"{"tenant": "<$.body.tenant>"}"#,
+                "KinesisStreamParameters": { "PartitionKey": "$.body.tenant" },
+            }),
+            batch_size: 10,
+            records: &[
+                Put {
+                    body: r#"{"tenant": "tenant-amber", "run": "rendered"}"#,
+                    marker: "tenant-amber",
+                    key: Key::Literal("tenant-amber"),
+                    rendered: Some(r#"{"tenant": "tenant-amber"}"#),
+                },
+                Put {
+                    body: r#"{"tenant": "tenant-cedar", "run": "rendered"}"#,
+                    marker: "tenant-cedar",
+                    key: Key::Literal("tenant-cedar"),
+                    rendered: Some(r#"{"tenant": "tenant-cedar"}"#),
+                },
+            ],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = emulator();
+        let (source_url, source_arn) = given_queue(&router, &format!("{case}-src"), false).await;
+        let stream_name = format!("{case}-target");
+        let stream_arn = given_stream(&router, &stream_name, 1).await;
+
+        let created = create_pipe(
+            &router,
+            case,
+            json!({
+                "Source": source_arn,
+                "Target": stream_arn,
+                "RoleArn": ROLE,
+                "DesiredState": RUNNING,
+                "SourceParameters": {
+                    "SqsQueueParameters": { "BatchSize": row.batch_size },
+                },
+                "TargetParameters": row.parameters.clone(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe must succeed, got {created:?}"
+        );
+        wait_until_running(&router, case).await;
+
+        // The one data-plane call of the row: everything else the stream holds, the pipe put.
+        let mut sent_ids: Vec<String> = Vec::new();
+        for record in row.records {
+            let (status, answered) = sqs(
+                &router,
+                "SendMessage",
+                &json!({ "QueueUrl": source_url, "MessageBody": record.body }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: SendMessage answered {status} {answered}"
+            );
+            sent_ids.push(
+                answered["MessageId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: no MessageId in {answered}"))
+                    .to_string(),
+            );
+        }
+
+        let delivered = waited_for_records(&router, case, &stream_name, row.records.len()).await;
+        assert_eq!(
+            delivered.len(),
+            row.records.len(),
+            "case {case:?}: expected one record per message, got {delivered:?}"
+        );
+
+        for (record, sent_id) in row.records.iter().zip(&sent_ids) {
+            let put = delivered
+                .iter()
+                .find(|put| put.data.contains(record.marker))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: no record carrying {:?} reached the stream, got \
+                         {delivered:?}",
+                        record.marker
+                    )
+                });
+            let expected_key = match record.key {
+                Key::Literal(key) => key.to_string(),
+                Key::MessageId => sent_id.clone(),
+            };
+            assert_eq!(
+                put.key, expected_key,
+                "case {case:?}: expected the record carrying {:?} under the partition key \
+                 {expected_key:?}, got {put:?}",
+                record.marker
+            );
+            match record.rendered {
+                Some(rendered) => {
+                    assert_eq!(
+                        canonical(&put.data),
+                        canonical(rendered),
+                        "case {case:?}: expected the template's render as the record's data, \
+                         got {put:?}"
+                    );
+                }
+                None => {
+                    let envelope: Value =
+                        serde_json::from_str(&put.data).unwrap_or_else(|error| {
+                            panic!("case {case:?}: a record's data is not JSON ({error}): {put:?}")
+                        });
+                    assert_eq!(
+                        envelope["body"].as_str(),
+                        Some(record.body),
+                        "case {case:?}: expected the message's body as sent, got {envelope}"
+                    );
+                    assert_eq!(
+                        envelope["messageId"].as_str(),
+                        Some(sent_id.as_str()),
+                        "case {case:?}: expected the message's own id in the envelope, got \
+                         {envelope}"
+                    );
+                    assert_eq!(
+                        envelope["eventSourceARN"].as_str(),
+                        Some(source_arn.as_str()),
+                        "case {case:?}: expected the source the message came off, got {envelope}"
+                    );
+                }
+            }
+        }
+
+        let left = waited_until_drained(&router, case, &source_url).await;
+        assert_eq!(
+            left, 0,
+            "case {case:?}: expected every delivered message to leave the source, it holds {left}"
         );
     }
 }

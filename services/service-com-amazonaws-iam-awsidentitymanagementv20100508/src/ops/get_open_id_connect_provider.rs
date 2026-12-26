@@ -178,6 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The address this read ANNOUNCES the provider's issuer at, read BEFORE the store's
+        // lock is taken because it is a property of this process and of the request, not of
+        // the store (`crate::state::announced_endpoint_authority`).
+        let announced_authority = crate::state::announced_endpoint_authority(ctx);
+
         // A pure read: nothing is written, so two calls report the same provider. The
         // provider is keyed by the ARN `CreateOpenIDConnectProvider` derived from its URL,
         // which is the handle this request names it by. "The error message describes the
@@ -214,12 +219,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         Ok(GetOpenIDConnectProviderOutput {
             // "The URL that the IAM OIDC provider resource object is associated with"
-            // (`$Url`): the issuer the create REGISTERED, with its scheme stripped and
-            // nothing else rewritten, so the host, the port it does or does not carry and
-            // the path are the registered issuer's rather than those of the endpoint
-            // serving this read
-            // (`crate::state::OpenIdConnectProviderRecord::reported_url`).
-            url: Some(provider.reported_url()),
+            // (`$Url`): the issuer the create REGISTERED, with its scheme stripped and its
+            // path kept, announced at the address this emulator is reached at where the
+            // registered host is one of AWS's own endpoints — a locator a relying party
+            // DEREFERENCES has to lead back to the emulator that answered this read
+            // (`crate::state::OpenIdConnectProviderRecord::reported_url`, over
+            // `crate::state::announced_endpoint_authority`). Every other issuer is reported
+            // exactly as registered: nothing here hosts a provider outside AWS's endpoint
+            // zones, and an emulator served on no port has no address of its own to announce.
+            url: Some(provider.reported_url(announced_authority.as_deref())),
             client_id_list: Some(provider.client_id_list.clone()),
             thumbprint_list: Some(provider.thumbprint_list.clone()),
             create_date: Some(provider.create_date),

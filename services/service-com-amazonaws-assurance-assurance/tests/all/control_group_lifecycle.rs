@@ -355,7 +355,7 @@ async fn each_framework_version_holds_its_own_control_groups() {
         &missing,
         404,
         "ResourceNotFoundException",
-        &state::control_group_not_found_message("A.2"),
+        &state::control_group_not_found_message(FRAMEWORK, "A.2"),
     );
 
     let unknown_version =
@@ -511,7 +511,7 @@ async fn a_framework_version_holds_a_bounded_number_of_control_groups() {
         &read,
         404,
         "ResourceNotFoundException",
-        &state::control_group_not_found_message(&past),
+        &state::control_group_not_found_message(FRAMEWORK, &past),
     );
 
     // The bound is per framework VERSION, so another version of the same name still takes a
@@ -613,8 +613,8 @@ fn the_fixed_text_of_every_control_group_message_is_pinned() {
     for (case, worded, expected) in [
         (
             "an identifier its framework version does not hold",
-            state::control_group_not_found_message("A.1"),
-            "Control group not found: A.1".to_string(),
+            state::control_group_not_found_message("payments-controls", "A.1"),
+            "Control group not found: payments-controls/A.1".to_string(),
         ),
         (
             "an identifier the framework version already holds",

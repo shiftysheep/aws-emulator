@@ -2293,3 +2293,136 @@ fn a_runtime_identifier_names_the_release_the_run_reports() {
         );
     }
 }
+
+/// RULE: a core module this runtime supplies states the NAMES the managed Node release
+/// documents it exports, so an `import { X } from 'node:<module>'` of a documented binding
+/// LINKS and `X` is the value the module holds under that name — including for a module whose
+/// whole capability this runtime has none of, where only the CALL that needs the capability is
+/// refused.
+///
+/// The rows differ along what the rule generalises over: which module the bindings come from
+/// (a PURE one and one of the absent-capability group), whether they are functions or classes,
+/// how many modules one handler imports from at once, and the form the import takes (named
+/// bindings, a namespace, the default object). The names asserted are the ones Node's own
+/// documentation lists for `util` ("util.debuglog(section[, callback])", "util.debug" — "an
+/// alias for util.debuglog", "util.format", "util.isDeepStrictEqual", "util.promisify") and
+/// for `http2` ("Class: Http2ServerRequest", "Class: Http2ServerResponse", "Class:
+/// Http2Stream", "Class: Http2SecureServer", "http2.connect"), none of which the module
+/// registry derives: a name a module does not export cannot be imported, which the last row
+/// pins.
+#[test]
+fn a_documented_core_module_binding_is_importable_by_name() {
+    let cases: &[ModuleCase<'_>] = &[
+        (
+            "the diagnostic logger and its documented alias, beside the formatter",
+            &[(
+                "index.mjs",
+                "import { debuglog, debug, format, isDeepStrictEqual } from 'node:util';\n\
+                 export const handler = async () => ({\n\
+                     debuglog: typeof debuglog,\n\
+                     sectionLogger: typeof debug,\n\
+                     logger: typeof debuglog('probe'),\n\
+                     enabled: debuglog('probe').enabled,\n\
+                     formatted: format('%s=%d', 'n', 7),\n\
+                     equal: isDeepStrictEqual({ a: [1, 2] }, { a: [1, 2] }),\n\
+                     unequal: isDeepStrictEqual({ a: [1, 2] }, { a: [1, 3] }) });\n",
+            )],
+            r#"{"debuglog":"function","sectionLogger":"function","logger":"function",
+                "enabled":false,"formatted":"n=7","equal":true,"unequal":false}"#,
+        ),
+        (
+            "the classes of a module whose capability this runtime has none of",
+            &[(
+                "index.mjs",
+                "import { Http2ServerRequest, Http2ServerResponse, Http2Stream, \
+                 Http2SecureServer, connect } from 'node:http2';\n\
+                 export const handler = async () => ({\n\
+                     serverRequest: typeof Http2ServerRequest,\n\
+                     serverResponse: typeof Http2ServerResponse,\n\
+                     stream: typeof Http2Stream,\n\
+                     secureServer: typeof Http2SecureServer,\n\
+                     connect: typeof connect });\n",
+            )],
+            r#"{"serverRequest":"function","serverResponse":"function","stream":"function",
+                "secureServer":"function","connect":"function"}"#,
+        ),
+        (
+            "both modules imported by one handler, as the reported run does",
+            &[(
+                "index.mjs",
+                "import { debuglog, debug } from 'node:util';\n\
+                 import { Http2ServerRequest, Http2ServerResponse } from 'node:http2';\n\
+                 export const handler = async () => ({\n\
+                     debuglog: typeof debuglog,\n\
+                     sectionLogger: typeof debug,\n\
+                     serverRequest: typeof Http2ServerRequest,\n\
+                     serverResponse: typeof Http2ServerResponse });\n",
+            )],
+            r#"{"debuglog":"function","sectionLogger":"function",
+                "serverRequest":"function","serverResponse":"function"}"#,
+        ),
+        (
+            "the same bindings reached through the namespace and the default object",
+            &[(
+                "index.mjs",
+                "import * as http2 from 'node:http2';\n\
+                 import util from 'node:util';\n\
+                 export const handler = async () => ({\n\
+                     serverRequest: typeof http2.Http2ServerRequest,\n\
+                     serverResponse: typeof http2.Http2ServerResponse,\n\
+                     debuglog: typeof util.debuglog,\n\
+                     sectionLogger: typeof util.debug });\n",
+            )],
+            r#"{"serverRequest":"function","serverResponse":"function",
+                "debuglog":"function","sectionLogger":"function"}"#,
+        ),
+        (
+            // The import LOADS and the object reports what it was built with; what needs the
+            // session this runtime holds none of is the write, which is refused as the system
+            // call that is not there.
+            "an instance of one of those classes, whose write is the refused call",
+            &[(
+                "index.mjs",
+                "import { Http2ServerResponse } from 'node:http2';\n\
+                 export const handler = async () => {\n\
+                     const response = new Http2ServerResponse(null);\n\
+                     response.setHeader('content-type', 'application/json');\n\
+                     let refused = null;\n\
+                     try { response.write('{}'); } catch (error) { refused = error.code; }\n\
+                     return { header: response.getHeader('content-type'),\n\
+                         status: response.statusCode, refused };\n\
+                 };\n",
+            )],
+            r#"{"header":"application/json","status":200,"refused":"ENOSYS"}"#,
+        ),
+    ];
+    for (case, entries, expected) in cases {
+        let finished = ran_package(entries, "index.handler", None);
+        let actual = returned(&finished, case);
+        let wanted: ::serde_json::Value =
+            ::serde_json::from_str(expected).expect("the expected JSON");
+        assert_eq!(
+            actual, wanted,
+            "case {case}: expected {wanted}, got {actual}"
+        );
+    }
+
+    // The control: a name no module of this runtime exports cannot be imported, so the row
+    // above is about the names the modules really hold rather than about an import that
+    // resolves anything.
+    let undocumented = ran_package(
+        &[(
+            "index.mjs",
+            "import { aNameNoCoreModuleExports } from 'node:util';\n\
+             export const handler = async () => ({ linked: true });\n",
+        )],
+        "index.handler",
+        None,
+    );
+    assert!(
+        !matches!(undocumented.completion, Completion::Returned(_)),
+        "case {:?}: expected the import of a name the module does not export to fail, got {:?}",
+        "an undocumented binding",
+        undocumented.completion
+    );
+}

@@ -205,20 +205,14 @@ async fn granted(emulator: &Emulator, region: Option<&str>, bucket: &str) -> Vec
         .collect()
 }
 
-/// The store the object-storage plane serves `bucket` from, as that bucket's
-/// own support code names it: the field after the account the code opens with.
-/// It is what every entry of a call that plane serves details.
+/// The store the object-storage plane serves `bucket` from: the handle it minted
+/// for that bucket's record, which every entry of a call that plane serves
+/// details.
 async fn store_of(emulator: &Emulator, region: Option<&str>, bucket: &str) -> String {
     let reported = read_bucket(emulator, region, bucket, false).await;
-    reported["supportCode"]
-        .as_str()
-        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
-        .unwrap_or_else(|| {
-            panic!(
-                "case reading the store of {bucket}: expected an <account>/<store> support \
-                 code, got {reported:?}"
-            )
-        })
+    crate::bucket_store_identity::bucket_store_handle(&reported).unwrap_or_else(|| {
+        panic!("case reading the store of {bucket}: expected a bucket record, got {reported:?}")
+    })
 }
 
 /// Assert the PAIR of operation-log entries a `SetResourceAccessForBucket` call

@@ -65,6 +65,23 @@ const DELETED: &str = "DELETED";
 /// (`smithy_query(query="shape", shape="InputState")`).
 const DETACHED: &str = "DETACHED";
 
+/// What a polled read reports once the transition the clock owed has happened:
+/// the channel in a `State`, or — for the collection listing of a channel whose
+/// delete has settled — no channel at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Settled {
+    /// The read reports the channel, in this `State`.
+    State(String),
+    /// The read no longer reports the channel: the account's listing carries
+    /// what it currently holds, and a settled tombstone is not one of them.
+    Gone,
+}
+
+/// The read answering a channel in `state`.
+fn in_state(state: &str) -> Settled {
+    Settled::State(state.to_string())
+}
+
 /// A read that reports a CHANNEL's `State`, which a client polls to learn that a
 /// transition has completed.
 #[derive(Debug, Clone, Copy)]
@@ -87,8 +104,25 @@ impl ChannelRead {
         }
     }
 
-    /// The `State` this read reports for `channel_id`.
-    async fn reported_state(self, router: &MultiServiceRouter, case: &str, channel_id: &str) -> String {
+    /// What this read converges on once the delete of a channel has settled: the
+    /// single-resource describe keeps reporting the tombstone in the terminal
+    /// `DELETED` state (which is what an SDK waiter polls for), while the
+    /// collection listing reports the channels the account currently holds and
+    /// so stops reporting it.
+    fn settled_delete(self) -> Settled {
+        match self {
+            Self::Describe => in_state(DELETED),
+            Self::List => Settled::Gone,
+        }
+    }
+
+    /// What this read reports for `channel_id` right now.
+    async fn reported_state(
+        self,
+        router: &MultiServiceRouter,
+        case: &str,
+        channel_id: &str,
+    ) -> Settled {
         let projection = match self {
             Self::Describe => {
                 let (status, body) =
@@ -105,44 +139,44 @@ impl ChannelRead {
                     status, 200,
                     "case {case:?}: ListChannels: expected 200, got {status}: {body}"
                 );
-                body["channels"]
-                    .as_array()
-                    .and_then(|channels| {
-                        channels
-                            .iter()
-                            .find(|channel| channel["id"] == json!(channel_id))
-                            .cloned()
-                    })
-                    .unwrap_or_else(|| {
-                        panic!("case {case:?}: ListChannels reported no channel {channel_id}: {body}")
-                    })
+                let Some(listed) = body["channels"].as_array().and_then(|channels| {
+                    channels
+                        .iter()
+                        .find(|channel| channel["id"] == json!(channel_id))
+                        .cloned()
+                }) else {
+                    return Settled::Gone;
+                };
+                listed
             }
         };
-        projection["state"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
+        Settled::State(
+            projection["state"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
     }
 
-    /// The channel `channel_id` once this read reports it in `expected` — a poll
-    /// on the condition, driven by this read ALONE.
+    /// The channel `channel_id` once this read answers `expected` — a poll on the
+    /// condition, driven by this read ALONE.
     async fn polled_until(
         self,
         router: &MultiServiceRouter,
         case: &str,
         channel_id: &str,
-        expected: &str,
+        expected: &Settled,
     ) {
         let deadline = Instant::now() + POLL_DEADLINE;
         loop {
             let reported = self.reported_state(router, case, channel_id).await;
-            if reported == expected {
+            if &reported == expected {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "case {case:?}: polling {} alone never reported channel {channel_id} in \
-                 {expected:?}, it still reports {reported:?}",
+                "case {case:?}: polling {} alone never answered {expected:?} for channel \
+                 {channel_id}, it still answers {reported:?}",
                 self.name()
             );
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -290,9 +324,9 @@ async fn channel_on_a_new_input(emulator: &Medialive, case: &str, name: &str) ->
 }
 
 /// Rule: a read reports the channel state the clock has already made due, so a
-/// client polling ANY read that carries a channel's `State` sees the terminal
-/// state and stops polling — whichever read it chose, and for either transient
-/// state a channel passes through.
+/// client polling ANY read that carries a channel's `State` sees what that read
+/// owes a settled channel and stops polling — whichever read it chose, and for
+/// either transient state a channel passes through.
 ///
 /// The rows span what the rule generalises over: the read being polled
 /// (a single-resource describe and the collection listing, which carry the same
@@ -301,6 +335,12 @@ async fn channel_on_a_new_input(emulator: &Medialive, case: &str, name: &str) ->
 /// STORE through the seam: the polled read is the only call that could have
 /// materialised the transition, because the call that started it ran before the
 /// transition was due.
+///
+/// What a settled DELETE owes differs by read, and the row says which
+/// ([`ChannelRead::settled_delete`]): the describe keeps reporting the tombstone
+/// in the terminal `DELETED` state, the listing reports the channels the account
+/// currently holds and so stops reporting it. Either way the poll terminates and
+/// the STORE is in `DELETED`.
 #[tokio::test]
 async fn each_polled_channel_read_reports_the_state_the_clock_owes() {
     for read in [ChannelRead::Describe, ChannelRead::List] {
@@ -310,7 +350,8 @@ async fn each_polled_channel_read_reports_the_state_the_clock_owes() {
 
         // The create's transition: polling this read alone has to reach IDLE,
         // and leave the STORE in it.
-        read.polled_until(&emulator, case, &channel_id, IDLE).await;
+        read.polled_until(&emulator, case, &channel_id, &in_state(IDLE))
+            .await;
         let stored = stored_state(&emulator, case, &channel_id);
         assert_eq!(
             stored, IDLE,
@@ -337,7 +378,7 @@ async fn each_polled_channel_read_reports_the_state_the_clock_owes() {
             "case {case:?}: expected the accepted delete to report {DELETING}, got {:?}",
             deleting["state"]
         );
-        read.polled_until(&emulator, case, &channel_id, DELETED)
+        read.polled_until(&emulator, case, &channel_id, &read.settled_delete())
             .await;
         let stored = stored_state(&emulator, case, &channel_id);
         assert_eq!(

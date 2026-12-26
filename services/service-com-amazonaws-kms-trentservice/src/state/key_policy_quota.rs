@@ -47,15 +47,16 @@ pub fn measured_key_policy_bytes(policy: &str) -> usize {
 /// Why `policy` is past KMS's key-policy quota ([`MAX_KEY_POLICY_BYTES`]), or `None` when
 /// it is within it.
 ///
-/// The sentence names the bound and what the request carried, so a caller is told how far
-/// over the quota its document is — measured the way the quota measures it.
+/// The sentence is KMS's own for this refusal: entirely fixed text but for the bound and
+/// the size of the document the REQUEST carried, which is the one thing about the request
+/// it reports — measured the way the quota measures it.
 #[must_use]
 pub fn key_policy_quota_refusal(policy: &str) -> Option<String> {
     let measured = measured_key_policy_bytes(policy);
     (measured > MAX_KEY_POLICY_BYTES).then(|| {
         format!(
-            "A key policy document can be at most {MAX_KEY_POLICY_BYTES} bytes, but the \
-             request carried {measured}."
+            "Keys support only policies up to {MAX_KEY_POLICY_BYTES} characters long in this \
+             region. The supplied policy was {measured} characters long."
         )
     })
 }
@@ -126,8 +127,9 @@ mod tests {
                 assert_eq!(
                     message,
                     format!(
-                        "A key policy document can be at most {MAX_KEY_POLICY_BYTES} bytes, \
-                         but the request carried {counted}."
+                        "Keys support only policies up to {MAX_KEY_POLICY_BYTES} characters \
+                         long in this region. The supplied policy was {counted} characters \
+                         long."
                     ),
                     "case {case:?}: the sentence must name the bound and what was carried"
                 );

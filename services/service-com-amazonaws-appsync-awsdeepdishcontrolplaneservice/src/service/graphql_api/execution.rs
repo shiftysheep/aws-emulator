@@ -186,8 +186,8 @@ pub struct Answer {
 /// field sits, what resolved it, how long that took, and the request and response each step
 /// of the resolution GENERATED.
 ///
-/// Collected only for an API whose `logConfig` captures field-level logs — the `fieldLogLevel`
-/// rule ([`super::field_logs`]) — so an API that logs none pays nothing for it.
+/// Collected only for an API that REPORTS what each field's resolution came to: field-level
+/// logs ([`super::field_logs`]) or a span per resolver at X-Ray ([`super::xray_tracing`]).
 #[derive(Debug, Clone)]
 pub struct FieldTrace {
     /// Where in the result the field sits, as a GraphQL error's own `path` names it.
@@ -751,14 +751,16 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         return Answer::invalid(invalid);
     }
     // Both read off ONE guard of the store, taken and released before the execution starts:
-    // whether the API captures field-level logs, and which of its ENHANCED series this
-    // request publishes ([`super::enhanced_metrics`]) — read ONCE here so every field of the
-    // request is reported under the configuration the request met, and read AHEAD of the
-    // cache because a request the cache answers is still a request the API reports on.
+    // whether the API collects what each field's resolution came to (field-level logs, or a
+    // span per resolver at X-Ray), and which of its ENHANCED series this request publishes
+    // ([`super::enhanced_metrics`]) — read ONCE here so every field of the request is reported
+    // under the configuration the request met, and read AHEAD of the cache because a request
+    // the cache answers is still a request the API reports on.
     let (traced, enhanced) = {
         let store = context.state.lock();
         (
-            super::field_logs::captures_field_logs(&store, &context.api_id),
+            super::field_logs::captures_field_logs(&store, &context.api_id)
+                || super::xray_tracing::records(&store, &context.api_id),
             Enhanced::of_api(&store, &context.api_id),
         )
     };
@@ -1063,8 +1065,8 @@ struct Execution<'a> {
     errors: Vec<Json>,
     /// When this execution began, which every field's own offset is measured from.
     started: ::std::time::Instant,
-    /// Whether the API captures field-level logs at all: a field's trace is collected only
-    /// then, so an API that logs none pays nothing for the collection.
+    /// Whether the API REPORTS what each field came to (field-level logs, or a span per
+    /// resolver at X-Ray): a field's trace is collected only then, and costs nothing otherwise.
     traced: bool,
     /// What resolving each field came to, in the order the fields were resolved.
     traces: Vec<FieldTrace>,

@@ -192,22 +192,15 @@ fn create_request(case: &Case<'_>) -> Value {
 }
 
 /// Assert that `rule` — a create response or a described rule — reports what the row says.
-/// Assert that `rule` — a create response or a described rule — reports what the row says.
 ///
-/// `reports_upstream_registry` is false for a DESCRIBED rule: that read answers without the
-/// member whatever the create was given (see `src/ops/describe_pull_through_cache_rules.rs`),
-/// so the row's value is expected only of the create that echoed it.
-fn assert_rule(case: &Case<'_>, label: &str, rule: &Value, reports_upstream_registry: bool) {
+/// No answer about a rule carries `upstreamRegistry`, whatever the create was given: the
+/// upstream identity an answer carries is `upstreamRegistryUrl`.
+fn assert_rule(case: &Case<'_>, label: &str, rule: &Value) {
     let expectations = [
         ("/ecrRepositoryPrefix", json!(case.prefix)),
         ("/upstreamRegistryUrl", json!(case.upstream_registry_url)),
         ("/registryId", json!(REGISTRY_ID)),
-        (
-            "/upstreamRegistry",
-            case.upstream_registry
-                .filter(|_| reports_upstream_registry)
-                .map_or(Value::Null, |registry| json!(registry)),
-        ),
+        ("/upstreamRegistry", Value::Null),
         (
             "/upstreamRepositoryPrefix",
             case.upstream_repository_prefix
@@ -288,7 +281,7 @@ async fn a_created_rule_is_what_describe_reports() {
             &create_request(&case),
         )
         .await;
-        assert_rule(&case, "the create response", &created, true);
+        assert_rule(&case, "the create response", &created);
 
         // The round trip: the rule read back through the reporting operation, asked for
         // by the prefix the create was given.
@@ -307,7 +300,7 @@ async fn a_created_rule_is_what_describe_reports() {
             "case {:?}: exactly the one rule created for this prefix, got {rules:?}",
             case.name
         );
-        assert_rule(&case, "the described rule", &rules[0], false);
+        assert_rule(&case, "the described rule", &rules[0]);
         assert_eq!(
             at(&rules[0], "/createdAt"),
             at(&created, "/createdAt"),
@@ -315,13 +308,15 @@ async fn a_created_rule_is_what_describe_reports() {
             case.name,
             at(&rules[0], "/createdAt")
         );
-        // Nothing has updated the rule since it was created, so it reports no updatedAt at
-        // all: the member is "the date and time ... when the pull through cache rule was
-        // last updated" (smithy_query shape=PullThroughCacheRule, member updatedAt).
+        // Nothing has updated the rule since it was created, so no update has happened for
+        // `updatedAt` to state: it is "the date and time, in JavaScript date format, when
+        // the pull through cache rule was last updated" (smithy_query
+        // shape=PullThroughCacheRule, member updatedAt), so the only instant a rule nothing
+        // has updated reports is the one it was created at.
         assert_eq!(
             at(&rules[0], "/updatedAt"),
             Value::Null,
-            "case {:?}: a rule nothing has updated carries no updatedAt, got {:?}",
+            "case {:?}: a rule nothing has updated reports no updatedAt, got {:?}",
             case.name,
             at(&rules[0], "/updatedAt")
         );
@@ -487,8 +482,8 @@ async fn an_upstream_registry_the_url_does_not_name_is_refused() {
     assert_eq!(
         at(&created, "/upstreamRegistry"),
         Value::Null,
-        "the URL resolved to a supported registry, but the request named none, so the \
-         answer reports none, got {created:?}"
+        "the URL resolved to a supported registry, and no answer about a rule carries the \
+         member anyway, got {created:?}"
     );
 }
 
@@ -674,14 +669,17 @@ struct CredentialCase<'a> {
 }
 
 /// The credential-requirement table. One row per value of the model's `UpstreamRegistry`
-/// enum (smithy_query shape=UpstreamRegistry: ecr, ecr-public, quay, k8s, docker-hub,
-/// github-container-registry, azure-container-registry, gitlab-container-registry,
-/// chainguard) carrying NO credential, so each row's verdict is its upstream's own
-/// requirement, plus rows differing in which credential member the request carries: a
-/// Secrets Manager secret, the IAM role an Amazon ECR upstream is reached through, an
-/// empty role (a legal `customRoleArn` that names none) and both at once. Which upstreams
-/// ECR caches from without authenticating is the ECR user guide's supported-upstream
-/// table: Amazon ECR Public, Kubernetes and Quay.
+/// enum (smithy_query shape=UpstreamRegistry: ecr, ecr-public, ecr-public-premium, quay,
+/// k8s, docker-hub, github-container-registry, azure-container-registry,
+/// gitlab-container-registry, chainguard) carrying NO credential, so each row's verdict is
+/// its upstream's own requirement, plus rows differing in which credential member the
+/// request carries: a Secrets Manager secret, the IAM role an Amazon ECR upstream may be
+/// reached through, an empty role (a legal `customRoleArn` that names none) and both at
+/// once. A credential on the rule is what an upstream holding its OWN accounts is reached
+/// with; the upstreams that need none are the ones ECR caches from anonymously — the ECR
+/// user guide's supported-upstream table: Amazon ECR Public, Kubernetes and Quay — and the
+/// ones ECR authenticates to with an Amazon Web Services identity: Amazon ECR and Amazon ECR
+/// Public Premium.
 fn credential_cases() -> Vec<CredentialCase<'static>> {
     vec![
         CredentialCase {
@@ -741,12 +739,25 @@ fn credential_cases() -> Vec<CredentialCase<'static>> {
             accepted: false,
         },
         CredentialCase {
-            name: "an ecr upstream authenticates and no credential is carried",
+            // Amazon ECR authenticates the identities of this partition, so ECR reaches
+            // another of this account's registries with an identity rather than with a
+            // credential stored on the rule.
+            name: "an ecr upstream is reached with an identity, so no credential is needed",
             upstream_registry: Some("ecr"),
             upstream_registry_url: "000000000000.dkr.ecr.us-east-2.amazonaws.com",
             credential_arn: None,
             custom_role_arn: None,
-            accepted: false,
+            accepted: true,
+        },
+        CredentialCase {
+            // "If you omit both customRoleArn and upstreamRoleArn, Amazon ECR uses its
+            // service-linked role" (UpdatePullThroughCacheRuleRequest$upstreamRoleArn).
+            name: "ecr-public-premium is reached with the service's own role",
+            upstream_registry: Some("ecr-public-premium"),
+            upstream_registry_url: "ecr-premium.aws.com",
+            credential_arn: None,
+            custom_role_arn: None,
+            accepted: true,
         },
         CredentialCase {
             name: "chainguard authenticates and no credential is carried",
@@ -808,8 +819,9 @@ fn credential_cases() -> Vec<CredentialCase<'static>> {
 }
 
 /// A rule is created only when it could authenticate to the upstream it caches from: an
-/// upstream that authenticates its callers needs a credential on the request, and one ECR
-/// caches from anonymously needs none.
+/// upstream that authenticates its callers with a credential of its own needs one on the
+/// request, and one ECR caches from anonymously or reaches with an identity of its own needs
+/// none.
 #[tokio::test]
 async fn an_upstream_that_authenticates_its_callers_needs_a_credential_to_cache_from() {
     let router = emulator();

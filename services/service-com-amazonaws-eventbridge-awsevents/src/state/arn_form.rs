@@ -65,9 +65,10 @@ pub const MAX_ARCHIVE_NAME_CHARS: usize = 48;
 /// Whether `name` is a name an archive can be CREATED under
 /// ([`MAX_ARCHIVE_NAME_CHARS`]).
 ///
-/// It is not what decides whether an ARN addresses an archive
-/// ([`super::archive_name_in_arn`]): a name outside this grammar names an archive
-/// that does not exist rather than no archive resource at all.
+/// It is also what decides whether an ARN addresses an archive
+/// ([`super::archive_name_in_arn`]): a name outside this grammar is a name no
+/// archive of any account carries, so an ARN whose `archive/` segment holds one
+/// names no archive resource at all, as the module header states.
 pub fn is_archive_name(name: &str) -> bool {
     let length = name.chars().count();
     (1..=MAX_ARCHIVE_NAME_CHARS).contains(&length) && name.chars().all(is_name_character)

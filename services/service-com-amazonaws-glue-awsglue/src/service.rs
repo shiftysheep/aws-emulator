@@ -66,11 +66,15 @@
 //!   [`Service::definition`] hands back, which covers a response NO operation produced: a
 //!   routing failure, a transport failure detected up front, and a pre-dispatch
 //!   authentication refusal — none of which carries a sentence of this service's own, so
-//!   each is named by an id minted as it is rendered.
+//!   each is named by an id minted as it is rendered. That wrapper is itself wrapped in
+//!   [`presigned_download_refusal::PresignedDownloadRefusalDefinition`], which answers a
+//!   refused PRESIGNED LOG DOWNLOAD in the object store's own error document — the one class
+//!   of request of this service that is no API call at all (see that module).
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
 
+use presigned_download_refusal::PresignedDownloadRefusalDefinition;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use served_request_id::{ServedOperation, ServedTableOperation};
 use service_common::validation::SubmittedEcho;
@@ -129,10 +133,11 @@ pub mod served_request_id;
 /// envelope rather than of any one operation.
 pub mod quoted_values;
 
-/// The refusal DOCUMENT the front end serving this service's business-metadata surface
+/// The DETAIL MEMBER the front end serving this service's business-metadata surface
 /// carries beside the body it answered with: a refusal of a business glossary, a glossary
 /// term, a metadata form type or an attachment states its sentence in the modelled `Message`
-/// and the whole answered document under the lowercase `message` that front end adds.
+/// and under the lowercase `message` that front end adds — the member an SDK reads an error's
+/// text out of first, so it holds the sentence itself and nothing wrapping it.
 ///
 /// It sits in front of the operations that surface serves
 /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`], read in [`Service::override_operation`]
@@ -153,6 +158,11 @@ pub mod unreadable_values;
 /// request is read as one of those addresses, and how the bytes at one are answered. Shared by
 /// the routes below, which are claimed in [`Service::override_operation`].
 pub mod presigned_downloads;
+
+/// How a request on one of the presigned LOG DOWNLOAD addresses above is REFUSED: such an
+/// address stands for an object of the object store, so a refusal of one is answered in that
+/// store's own REST error document rather than in this service's API envelope.
+pub mod presigned_download_refusal;
 
 /// Serves the presigned address `GetSystemLogsForSession` hands out for a session's SYSTEM
 /// LOG: the model binds no operation to that path, so the route is claimed in
@@ -186,6 +196,25 @@ pub mod worker_types;
 #[path = "state/script_languages.rs"]
 pub mod script_languages;
 
+/// The connection types a connection may be created with, and the clause a value outside them
+/// is refused with: the one statement of that set, which every operation that reads a
+/// connection's definition judges a request against — the model's own connectors plus the
+/// CUSTOM ones this account registered, which no enumerated type can hold.
+///
+/// Declared from here for the same reason [`worker_types`] is, and its source file sits with
+/// the rest of this service's state.
+#[path = "state/connection_types.rs"]
+pub mod connection_types;
+
+/// The JSON path expressions this service admits where a request names one, and the clause a
+/// value outside them is refused with: the one statement of that grammar, which is WIDER than
+/// the expression the model declares for such a member.
+///
+/// Declared from here for the same reason [`worker_types`] is, and its source file sits with
+/// the rest of this service's state.
+#[path = "state/json_paths.rs"]
+pub mod json_paths;
+
 /// This service's HAND-AUTHORED type module: the shapes AWS answers with a member the model
 /// snapshot does not declare, generated from the overlay model beside it.
 ///
@@ -203,7 +232,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers. Identity, the
     /// protocol and the operations are the generated entry's untouched.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    entry: PresignedDownloadRefusalDefinition<
+        RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// One [`GlueInputValidation`] per operation whose own input validation this service
     /// words itself, keyed by the routing key the model names that operation by
     /// ([`Operation::NAME`], the key the generated routing table uses). Built once here,
@@ -250,27 +281,29 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Serves the operations of the BUSINESS-METADATA surface
     /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`]) exactly as the generated routing table
     /// would, and reports the request id on the answer the same way [`Self::request_id`] does —
-    /// with the refusal DOCUMENT that surface's front end carries additionally put on the
-    /// answer ([`with_stated_front_door_document`]), which no handler can state because it is
-    /// handed no response. Held for the same reason.
+    /// with the refusal's sentence additionally reported in the member that surface's front end
+    /// carries it in ([`with_stated_front_door_sentence`]), which no handler can state because
+    /// it is handed no response. Held for the same reason.
     metadata_front_door: ServedTableOperation,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
-                Arc::clone(&engine),
-            )),
-            input_refusals: glue_input_validation_table::<Eng>(),
+            entry: PresignedDownloadRefusalDefinition::wrapping(
+                RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(Arc::clone(
+                    &engine,
+                ))),
+            ),
+            input_refusals: glue_input_validation_table::<::engine::InMemoryEngine>(),
             declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
             quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
             request_id: ServedTableOperation::header(),
             rest_json_media_type: ServedTableOperation::new(with_stated_rest_json_media_type),
-            metadata_front_door: ServedTableOperation::new(with_stated_front_door_document),
+            metadata_front_door: ServedTableOperation::new(with_stated_front_door_sentence),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
                 &engine,
             )),
@@ -390,15 +423,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if quoted_values::refuses::<Eng>(key, self.entry.protocol(), req) {
             return Some(&self.quoted_values as &dyn ErasedOperation);
         }
-        // The operations served by the front end that carries the answered refusal DOCUMENT
-        // ([`metadata_front_door`]): the same service, through the same generated routing
-        // table, with the one member of the body that front end adds stated here rather than
-        // in the handler, which is handed no response to state it on. Read AFTER the layers
-        // above, so a refusal one of THEM answers — the front end's own, rendered before the
-        // request was passed on — keeps its own words.
+        // The operations served by the front end that reports the refusal's SENTENCE in its
+        // own member ([`metadata_front_door`]): the same service, through the same generated
+        // routing table, with the one member of the body that front end adds stated here
+        // rather than in the handler, which is handed no response to state it on. Read AFTER
+        // the layers above, so a refusal one of THEM answers — the front end's own, rendered
+        // before the request was passed on — keeps its own words.
         if metadata_front_door::serves(key) {
             return self
                 .entry
+                .inner()
                 .routes(req)
                 .then_some(&self.metadata_front_door as &dyn ErasedOperation);
         }
@@ -410,6 +444,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if REST_JSON_MEDIA_TYPE_OPERATIONS.contains(&key) {
             return self
                 .entry
+                .inner()
                 .routes(req)
                 .then_some(&self.rest_json_media_type as &dyn ErasedOperation);
         }
@@ -422,6 +457,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // routing-error path (which names the request itself, through the definition
         // wrapper) unchanged.
         self.entry
+            .inner()
             .routes(req)
             .then_some(&self.request_id as &dyn ErasedOperation)
     }
@@ -524,13 +560,13 @@ fn with_stated_rest_json_media_type(
 
 /// A response of one of [`metadata_front_door::FRONT_DOOR_OPERATIONS`] as this service sends
 /// it: the request id reported exactly as on every other response of this service
-/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the refusal
-/// document the front end serving that surface carries
+/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the refusal's
+/// sentence reported in the member the front end serving that surface carries it in
 /// ([`metadata_front_door::as_the_front_door_carries_it`]).
 ///
 /// Nothing else about the response changes: the status, the headers and every other byte of
 /// the body stay as the renderer wrote them, and a success is answered untouched.
-fn with_stated_front_door_document(
+fn with_stated_front_door_sentence(
     resp: aws_smithy_runtime_api::http::Response,
     request_id: &str,
 ) -> aws_smithy_runtime_api::http::Response {
@@ -2206,7 +2242,7 @@ fn stated_then_served<'r>(
         // here. What that operation answered is then carried as the front end serving its
         // surface carries it ([`metadata_front_door`]) — the refusal THIS wrapper rendered
         // above is the front end's own answer and is left in its own words, which is why the
-        // document is put on here rather than around the whole wrapper.
+        // member is put on here rather than around the whole wrapper.
         match svc.definition().routing_table().get(operation) {
             Some(served) => {
                 let answered = served.run(svc, req, ctx).await;

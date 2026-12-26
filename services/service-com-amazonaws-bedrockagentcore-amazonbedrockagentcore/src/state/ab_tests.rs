@@ -148,6 +148,41 @@ pub fn normalize_ab_test_name(name: &str) -> String {
 /// shape="Variant", member="weight").
 pub const TOTAL_VARIANT_WEIGHT: i64 = 100;
 
+/// The principal an A/B test's execution role has to admit: the service that assumes it.
+///
+/// The same principal the plane that owns the other AgentCore resources resolves an
+/// execution role against, so one account's roles are judged one way whichever plane reads
+/// them.
+pub const AB_TEST_SERVICE_PRINCIPAL: &str =
+    ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::SERVICE_PRINCIPAL;
+
+/// The request member an A/B test's execution role arrives in.
+pub const AB_TEST_ROLE_ARN_MEMBER: &str = "roleArn";
+
+/// Why a role this service could not assume is refused, in the `fieldList` entry the refusal
+/// carries for `roleArn`.
+pub const AB_TEST_ROLE_UNASSUMABLE: &str =
+    "names a role that does not exist in this account, or whose trust policy does not allow \
+     this service to assume it";
+
+/// How this service words the refusal of an A/B test whose execution role it could not
+/// assume: that the role it was given cannot be assumed, and the two things to check.
+///
+/// An A/B test RUNS AS the role the request names — `roleArn` is "the IAM role ARN that
+/// grants permissions for the A/B test to access gateway and evaluation resources" — so the
+/// role is resolved when the test is WRITTEN and a test naming a role nothing can assume is
+/// never created. RECORDED: the sentence has NO variable part at all — neither the ARN the
+/// request carried nor the test it would have created is named — but for the service
+/// principal the trust policy has to admit, which is this service's own
+/// ([`AB_TEST_SERVICE_PRINCIPAL`]) rather than anything of the request's. One sentence for
+/// both the create and the update, so the same condition cannot be worded two ways.
+pub fn ab_test_role_validation_failed_message() -> String {
+    format!(
+        "Unable to assume the provided IAM role. Verify the role exists and its trust policy \
+         allows {AB_TEST_SERVICE_PRINCIPAL} to assume it."
+    )
+}
+
 /// The control variant's name, and the treatment variant's: `VariantName` is pattern
 /// `^(C|T1)$`, documented as "must be `C` for control or `T1` for treatment" (source:
 /// smithy_query query="shape" shape="Variant", member="name").

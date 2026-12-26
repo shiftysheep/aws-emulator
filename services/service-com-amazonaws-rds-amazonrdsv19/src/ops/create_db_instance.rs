@@ -1199,6 +1199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint_port,
             // Filled in below, once the core has assigned the engine listener its port.
             served_endpoint: None,
+            // The address THIS create reached this emulator at, which is what the instance
+            // publishes where no plane of its own is opened for it
+            // ([`crate::state::DbInstanceRecord::reached_endpoint`]).
+            reached_endpoint: crate::state::reached_emulator_endpoint(ctx),
             // And the interface the instance answers on inside its DB subnet group's VPC,
             // placed once this scope has released the store's guard: it is Amazon EC2's to
             // create, and a record built here holds none yet

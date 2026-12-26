@@ -192,6 +192,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if pool.deletion_protection == "ACTIVE" {
             return Err(invalid_parameter(DELETION_PROTECTION_MESSAGE.to_string()));
         }
+        // A pool's hosted domain is a resource the pool still HOLDS — "the domain
+        // prefix, if the user pool has a domain associated with it"
+        // (`UserPoolType.Domain`, with `CustomDomain` beside it in this service's
+        // model) — and the managed login pages and OAuth2 endpoints it serves are
+        // registered for the pool that holds it, so deleting the pool while a
+        // domain is configured would strand that registration. The domain is
+        // removed first, by the operation that owns one
+        // (`DeleteUserPoolDomain`), and until it is, this delete is refused and
+        // the pool, its domain included, stays exactly as it was
+        // ([`crate::state::UserPool::holds_a_domain`]).
+        if pool.holds_a_domain() {
+            return Err(invalid_parameter(CONFIGURED_DOMAIN_MESSAGE.to_string()));
+        }
         // A pool is the PRIMARY replica of a replication set — "the primary
         // replica supports all end user and administrator operations"
         // (`UserPoolReplicaType.Role` in this service's model) — so while another
@@ -220,6 +233,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// blocks the delete and what has to happen before a delete can succeed, and
 /// names no pool.
 const DELETION_PROTECTION_MESSAGE: &str = "The user pool cannot be deleted because deletion protection is activated. Deletion protection must be inactivated first.";
+
+/// The message this operation's `InvalidParameterException` carries when the pool
+/// it was asked to delete still holds a hosted domain.
+///
+/// Fixed text in full, with no variable part: it reports what blocks the delete
+/// and what has to happen before one can succeed, and names neither the pool nor
+/// the domain it holds.
+const CONFIGURED_DOMAIN_MESSAGE: &str =
+    "User pool cannot be deleted. It has a domain configured that should be deleted first.";
 
 /// The message this operation's `InvalidParameterException` carries when the pool
 /// it was asked to delete still holds a secondary replica in another Region.

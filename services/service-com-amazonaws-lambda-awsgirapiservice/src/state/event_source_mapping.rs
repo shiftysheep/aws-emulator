@@ -680,6 +680,18 @@ pub const STARTING_POSITION_MEMBER: &str = "StartingPosition";
 /// (`StartingPositionTimestamp`).
 pub const STARTING_POSITION_TIMESTAMP_MEMBER: &str = "StartingPositionTimestamp";
 
+/// How Lambda refuses a mapping asked for from a stated INSTANT that states no instant: the
+/// position `AT_TIMESTAMP` reads from the time the request names, so a request asking for it
+/// and naming none has asked to read from nowhere.
+///
+/// Entirely FIXED text, carrying nothing of the request: it names neither the member nor the
+/// source, because there is one thing such a request has to add. Recorded behaviour: corpus
+/// `simparity-wire-aws-v1`, fixture
+/// `lambda-esm-unrecognized-source-and-missing-start-timestamp-refused`, step `task#8`, where a
+/// create asking for `AT_TIMESTAMP` with no `StartingPositionTimestamp` is answered `400
+/// InvalidParameterValueException` with `message` exactly this.
+pub const ABSENT_STARTING_POSITION_TIMESTAMP_MESSAGE: &str = "Need to specify a timestamp";
+
 /// How a refusal of one of the two POSITION members names the member and the source it was
 /// stated for: the fixed sentence AWS words that refusal in, over the member the caller has to
 /// drop and the service the mapping's source belongs to, as AWS names that service

@@ -1850,7 +1850,7 @@ async fn the_refusal_of_a_mount_holding_no_store_states_the_models_sentence() {
 
     let mut router = smithy_server_runtime::MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(EngineHoldingNoStore)));
+    router.register_service(EmulatedService::with_engine(Arc::new(EngineHoldingNoStore)));
 
     let mut answers: Vec<(&str, WireAnswer)> = Vec::new();
     for row in &rows {

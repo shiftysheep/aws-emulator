@@ -5,13 +5,15 @@
 //! is assembled.
 //!
 //! RULE: **which refusal WAFv2 answers for a protected resource that is not there follows
-//! from the CALL and not from the kind of resource the ARN names: the association
+//! from the KIND of resource the ARN names and not from the request: the association
 //! (`AssociateWebACL`), the call that has to RETRIEVE the resource itself, answers HTTP 400
-//! `WAFUnavailableEntityException` for every documented resource form whose owning service
-//! reports that it holds no such resource — however that service words the report — while
-//! the reads of a binding WAFv2 itself holds (`GetWebACLForResource`,
-//! `DisassociateWebACL`) answer HTTP 400 `WAFNonexistentItemException`, and nothing is
-//! bound either way.**
+//! in the class the catalogue of protected-resource forms carries for that kind — the
+//! terminal `WAFNonexistentItemException` for a kind whose owner answers for the resource
+//! itself, the propagation-aware `WAFUnavailableEntityException` for the others — for every
+//! documented resource form whose owning service reports that it holds no such resource,
+//! however that service words the report, while the reads of a binding WAFv2 itself holds
+//! (`GetWebACLForResource`, `DisassociateWebACL`) answer HTTP 400
+//! `WAFNonexistentItemException` for every kind alike, and nothing is bound either way.**
 //!
 //! The existence of a protected resource is the owning service's answer and nobody else's,
 //! so only a cross-service suite can pin this. The rows differ along the dimension the rule
@@ -292,6 +294,9 @@ struct Row {
     resource_type: &'static str,
     /// An ARN of the documented layout for this kind naming a resource nothing created.
     ghost: String,
+    /// The error code and the whole sentence the ASSOCIATION refuses an unresolvable ARN of
+    /// this kind with, which is the class the kind carries.
+    absent_association: (&'static str, &'static str),
 }
 
 /// Every ARN layout below is the one `AssociateWebACLRequest$ResourceArn` publishes for that
@@ -306,6 +311,9 @@ fn rows(account: &str) -> Vec<Row> {
             resource_type: "API_GATEWAY",
             // `arn:partition:apigateway:region::/restapis/<api-id>/stages/<stage-name>`
             ghost: format!("arn:aws:apigateway:{REGION}::/restapis/a1b2c3d4e5/stages/prod"),
+            // API Gateway answers for the stage itself, so the stage is a resource WAF
+            // reports as not existing rather than as one it could not retrieve.
+            absent_association: (NONEXISTENT_ITEM, NONEXISTENT_ITEM_SENTENCE),
         },
         Row {
             case: "an App Runner service nothing created",
@@ -315,6 +323,7 @@ fn rows(account: &str) -> Vec<Row> {
                 "arn:aws:apprunner:{REGION}:{account}:service/never-created/\
                  8fe1e10304f44ed3a03a4b0b1aa7d4a0"
             ),
+            absent_association: (UNAVAILABLE_ENTITY, UNAVAILABLE_ENTITY_SENTENCE),
         },
         Row {
             case: "a Verified Access instance nothing created",
@@ -323,6 +332,7 @@ fn rows(account: &str) -> Vec<Row> {
             ghost: format!(
                 "arn:aws:ec2:{REGION}:{account}:verified-access-instance/vai-0ce000c0b7643abcd"
             ),
+            absent_association: (UNAVAILABLE_ENTITY, UNAVAILABLE_ENTITY_SENTENCE),
         },
         Row {
             case: "a Bedrock AgentCore gateway nothing created",
@@ -331,13 +341,14 @@ fn rows(account: &str) -> Vec<Row> {
             ghost: format!(
                 "arn:aws:bedrock-agentcore:{REGION}:{account}:gateway/never-created-abcdef0123"
             ),
+            absent_association: (UNAVAILABLE_ENTITY, UNAVAILABLE_ENTITY_SENTENCE),
         },
     ]
 }
 
-/// The association refuses a resource its owner does not hold with the unavailable-entity
-/// class for EVERY kind WAF can ask an owner about, the binding reads refuse the same ARN
-/// with the nonexistent-item class, and the resource its owner DOES hold binds.
+/// The association refuses a resource its owner does not hold in the class that resource's
+/// KIND carries, for EVERY kind WAF can ask an owner about, the binding reads refuse the same
+/// ARN with the nonexistent-item class, and the resource its owner DOES hold binds.
 #[tokio::test]
 async fn an_absent_protected_resource_is_refused_the_same_way_whatever_kind_it_is() {
     let router = emulator();
@@ -346,13 +357,14 @@ async fn an_absent_protected_resource_is_refused_the_same_way_whatever_kind_it_i
 
     for row in rows(account) {
         let case = row.case;
+        let (code, sentence) = row.absent_association;
         waf_refused(
             &router,
             case,
             "AssociateWebACL",
             json!({ "ResourceArn": &row.ghost, "WebACLArn": &web_acl_arn }),
-            UNAVAILABLE_ENTITY,
-            UNAVAILABLE_ENTITY_SENTENCE,
+            code,
+            sentence,
         )
         .await;
         for read in ["GetWebACLForResource", "DisassociateWebACL"] {

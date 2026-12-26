@@ -257,13 +257,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // set the model declares for it and resolved to what the operation documents for
         // a request that names none ([`requested_members`]).
         let request = requested_members(&input)?;
-        // WHAT this export's criteria STATE, read by the languages of the members the request
-        // stated them in ([`crate::state::StatedExportFilter`]). Every rule those criteria are
-        // held to that the REQUEST alone decides is settled HERE, before the table they will
-        // be read against is looked up: criteria no table could be exported with are the
-        // malformed request they are, not a table that is not there.
-        let criteria = crate::state::StatedExportFilter::of(input.filter_specification.as_ref())
-            .map_err(bad_request)?;
 
         // WHO this request speaks for, resolved before this service's store is locked: a
         // control-plane call on a table is authorized exactly as a read or a write of its
@@ -279,6 +272,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let table = store
                 .table(&region, &name)
                 .map_err(|error| lift(&input.table_arn, error))?;
+            // WHAT this export's criteria STATE, read by the languages of the members the
+            // request stated them in ([`crate::state::StatedExportFilter`]) — and read HERE,
+            // once the table this export addresses has been found: the SOURCE TABLE is what
+            // this operation exports, so a request naming a table this account holds none of
+            // is told that and not what else it got wrong, which is why the existence check
+            // above precedes every rule about the criteria (the operation models
+            // `TableNotFoundException` of its own for exactly that request). Everything the
+            // criteria themselves decide is settled before anything else this table is asked,
+            // so a request whose criteria no table could be exported with is the malformed
+            // request it is whatever state that table is in.
+            let criteria =
+                crate::state::StatedExportFilter::of(input.filter_specification.as_ref())
+                    .map_err(bad_request)?;
             // A caller the policies in force do not let export this table is refused
             // before any export is recorded.
             if let Some(denial) = crate::state::authorization::control_denial(
@@ -311,11 +317,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             // WHICH of the table's items this export writes and which of their attributes:
-            // the criteria the request stated, BOUND to the table the export reads
+            // the criteria read above BOUND to the table the export reads
             // ([`crate::state::StatedExportFilter::bound_to`]) — the key schema a key
             // condition binds to is that table's, and so are the attributes a path may reach
-            // inside. Every fact of the criteria the request alone decides was settled above,
-            // before this table was resolved.
+            // inside.
             let selection = criteria.bound_to(table).map_err(bad_request)?;
             // "The table must have point in time recovery enabled, and you can export data
             // from any time within the point in time recovery window" (this operation's

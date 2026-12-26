@@ -250,6 +250,110 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let configuration = &input.metadata_configuration;
 
+        // The DOCUMENT this create carries, judged as a whole before anything in it is acted on:
+        // the codec reads an element it does not know by IGNORING it, so a document that
+        // misspells, misnests or invents one — a member of one of this family's TABLE-UPDATE
+        // documents, or one of this document's own nested where the schema does not declare it —
+        // parses to a configuration MISSING what that element was meant to carry, and a caller
+        // would be answered about a rule the REMAINDER breaks instead of about the document it
+        // sent. Judged from the bytes the request carried, which is the only place such an element
+        // still exists, by the one reading of that question this service has
+        // ([`crate::state::metadata_configuration_document_is_malformed`], over this document's
+        // own published schema), and answered as the request this family cannot carry out as
+        // given.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(|document| {
+                crate::state::metadata_configuration_document_is_malformed(
+                    METADATA_CONFIGURATION_DOCUMENT,
+                    document,
+                )
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE,
+            ));
+        }
+
+        // What the request's own ARGUMENTS are, judged before the resource they would be
+        // applied to and before every rule about the state they ask for: a value that is wrong
+        // IN ITSELF — an ARN outside the form its member publishes, a pair of members one of
+        // which rules the other out — can never be carried out on any bucket, so S3 answers it
+        // rather than reporting what the bucket does or does not already carry.
+        //
+        // "If you include an `AnnotationTableConfiguration` with an IAM role" (this operation's
+        // own documentation), that role is named by an ARN: a value outside that form names no
+        // role the annotation table could be managed through, judged through the one place that
+        // owns the rule ([`crate::state::metadata_annotation_role::role_form_refusal`], which
+        // the update that re-points the same role is judged by too).
+        if let Some(message) = crate::state::metadata_annotation_role::role_form_refusal(
+            configuration
+                .annotation_table_configuration
+                .as_ref()
+                .and_then(|table| table.role.as_deref())
+                // A create's annotation configuration that states no role — no member, or one
+                // written blank — is answered about the member the state it asks for REQUIRES
+                // ([`crate::state::metadata_annotation_role::missing_role_refusal`], below)
+                // rather than about the form of a value it does not state.
+                .filter(|role| !role.trim().is_empty()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
+        // And whether its caller may hand that role to S3 Metadata at all: "if you are
+        // specifying or changing the IAM role, you must also have iam:PassRole permission for
+        // the role" (the update of the same role states the same requirement), which only the
+        // account owning the role can grant — judged through the one place that owns the rule
+        // ([`crate::state::metadata_annotation_role::names_another_accounts_role`]) and answered
+        // as the authorization failure it is.
+        if crate::state::metadata_annotation_role::names_another_accounts_role(
+            configuration
+                .annotation_table_configuration
+                .as_ref()
+                .and_then(|table| table.role.as_deref()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                ACCESS_DENIED_CODE,
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_MESSAGE,
+            ));
+        }
+
+        // And the VALUES of the encryption container each of the three tables may carry, by the
+        // one place that rule lives
+        // ([`crate::state::metadata_table_encryption_argument_refusal`], which each update that
+        // carries one is judged by too).
+        for encryption in [
+            configuration
+                .journal_table_configuration
+                .encryption_configuration
+                .as_ref(),
+            configuration
+                .inventory_table_configuration
+                .as_ref()
+                .and_then(|table| table.encryption_configuration.as_ref()),
+            configuration
+                .annotation_table_configuration
+                .as_ref()
+                .and_then(|table| table.encryption_configuration.as_ref()),
+        ] {
+            if let Some(message) =
+                crate::state::metadata_table_encryption_argument_refusal(encryption)
+            {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::INVALID_REQUEST_CODE,
+                    crate::state::INVALID_REQUEST_STATUS,
+                    message,
+                ));
+            }
+        }
+
         // Every refusal below is decided BEFORE anything is written, so a refused create
         // leaves the bucket carrying exactly the configuration it carried — in this
         // operation's case, usually none at all.
@@ -259,8 +363,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`RecordExpiration$Days`): the model bounds that member at neither end and makes
         // it optional, so an unusable retention period — one outside the published range,
         // and an enabled expiration naming no period at all — reaches this handler, and the
-        // class S3 answers it with is `InvalidRequest` (HTTP 400) carrying that class's own
-        // fixed sentence. Checked wherever a `RecordExpiration` is carried, which on this
+        // class S3 answers it with is `InvalidRequest` (HTTP 400) carrying that condition's own
+        // sentence. Checked wherever a `RecordExpiration` is carried, which on this
         // operation is the journal table's own — the shared rule, so this create and the
         // update that changes the same setting judge it identically.
         if let Some(message) = crate::state::metadata_record_expiration_refusal(
@@ -278,7 +382,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`MetadataTableEncryptionConfiguration$KmsKeyArn`): the same rule for every table
         // of the configuration, since all three carry that one container — and the same
         // class every semantic refusal of this family answers, `InvalidRequest` (HTTP 400),
-        // under that rule's own fixed sentence.
+        // under that rule's own fixed sentence. The member one algorithm REQUIRES, where the
+        // values themselves were judged above, ahead of everything about the state asked for.
         for encryption in [
             configuration
                 .journal_table_configuration
@@ -293,7 +398,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|table| table.encryption_configuration.as_ref()),
         ] {
-            if let Some(message) = crate::state::metadata_table_encryption_refusal(encryption) {
+            if let Some(message) =
+                crate::state::metadata_table_encryption_requirement_refusal(encryption)
+            {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::INVALID_REQUEST_CODE,
                     crate::state::INVALID_REQUEST_STATUS,
@@ -596,3 +703,8 @@ const ACCESS_DENIED_CODE: &str = "AccessDenied";
 const ACCESS_DENIED_STATUS: u16 = 403;
 /// See [`ACCESS_DENIED_CODE`] — the text Amazon S3 "Error responses" publishes for it.
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
+
+/// The input member this operation carries its document on, which is what names the published
+/// schema that document is judged against
+/// ([`crate::state::metadata_configuration_document`] is keyed by it).
+const METADATA_CONFIGURATION_DOCUMENT: &str = "MetadataConfiguration";

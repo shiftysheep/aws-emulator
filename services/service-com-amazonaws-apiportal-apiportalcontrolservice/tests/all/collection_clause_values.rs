@@ -12,12 +12,16 @@
 //! own echo ceiling. Those are wire text no caller ever sent, so a client, a test or a
 //! support tool reading the message cannot tell WHICH value was rejected.
 //!
-//! The rows differ along the kind of collection (a list of enums, of ids, of ARNs, of tag
-//! keys, a map), along where the request carries it (a JSON body member, a nested structure
-//! member, a repeated query parameter), along the bound that was broken (the declared
-//! minimum and the declared maximum), along the collection's size (empty, one past the
-//! maximum) and along the operation that binds it. Every bound is the model's own
-//! (`smithy_query(query="shape", shape="NonEmptyDiscoverySourceList,ManagedApiIdList,RuleFilterValueList,ProductPageArnList,Tags,TagKeys")`).
+//! The rows differ along the kind of collection (a list of enums, of ids, of ARNs, a map),
+//! along where the request carries it (a JSON body member, a nested structure member), along
+//! the bound that was broken (the declared minimum and the declared maximum), along the
+//! collection's size (empty, one past the maximum) and along the operation that binds it. Every
+//! bound is the model's own
+//! (`smithy_query(query="shape", shape="NonEmptyDiscoverySourceList,ManagedApiIdList,RuleFilterValueList,ProductPageArnList,Tags")`).
+//!
+//! A collection bound to the QUERY STRING carries no such clause: this endpoint does not apply
+//! the declared length of such a member at all, so a request past it is served rather than
+//! refused (`unapplied_query_collection_bounds.rs`, and `resource_tags.rs` for what it answers).
 
 use serde_json::{json, Value};
 
@@ -46,9 +50,6 @@ const PRODUCT_PAGE_ARNS_MAX: usize = 40;
 /// `Tags`' modelled `@length` floor.
 const TAGS_MIN: usize = 1;
 
-/// `TagKeys`' modelled `@length` ceiling.
-const TAG_KEYS_MAX: usize = 50;
-
 /// `count` well-formed Managed API ids (`ManagedApiId`: `^[a-z0-9]+$`, 10..30 characters).
 fn managed_api_ids(count: usize) -> Vec<String> {
     (0..count).map(|at| format!("api{at:08}")).collect()
@@ -68,11 +69,6 @@ fn product_page_arns(product_id: &str, count: usize) -> Vec<String> {
             )
         })
         .collect()
-}
-
-/// `count` tag keys (`TagKey`: 1..128 characters).
-fn tag_keys(count: usize) -> Vec<String> {
-    (0..count).map(|at| format!("tag{at:03}")).collect()
 }
 
 /// `elements` as an AWS constraint clause quotes a list.
@@ -125,13 +121,10 @@ fn assert_clause(case: &str, answer: &Answer, value: &str, member: &str, require
 async fn a_collection_clause_quotes_the_collection_that_was_sent() {
     let emulator = Emulator::new();
     let product_id = emulator.product_with_name("Collection clauses").await;
-    let resource_arn =
-        format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:products/{product_id}");
 
     let too_many_ids = managed_api_ids(MANAGED_API_IDS_MAX + 1);
     let too_many_values = rule_filter_values(RULE_FILTER_VALUES_MAX + 1);
     let too_many_arns = product_page_arns(&product_id, PRODUCT_PAGE_ARNS_MAX + 1);
-    let too_many_keys = tag_keys(TAG_KEYS_MAX + 1);
 
     // (case, method, uri, body, the quoted value, the member path, the requirement)
     let rows: Vec<(&str, &str, String, Value, String, &str, String)> = vec![
@@ -196,30 +189,16 @@ async fn a_collection_clause_quotes_the_collection_that_was_sent() {
             at_most(PRODUCT_PAGE_ARNS_MAX),
         ),
         (
+            // The one MAP this model declares, on a create that carries it in its body: the
+            // tagging write's own empty-map refusal is that surface's fixed sentence rather
+            // than a clause (`resource_tags.rs`).
             "an empty tag map, below its floor",
             "POST",
-            format!("/tags/{}", encode(&resource_arn)),
-            json!({"tags": {}}),
+            "/products".to_string(),
+            json!({"displayName": "Empty tag map", "tags": {}}),
             "{}".to_string(),
             "tags",
             at_least(TAGS_MIN),
-        ),
-        (
-            "one tag key past the ceiling, bound to the query string",
-            "DELETE",
-            format!(
-                "/tags/{}?{}",
-                encode(&resource_arn),
-                too_many_keys
-                    .iter()
-                    .map(|key| format!("tagKeys={}", encode(key)))
-                    .collect::<Vec<String>>()
-                    .join("&")
-            ),
-            Value::Null,
-            as_list(&too_many_keys),
-            "tagKeys",
-            at_most(TAG_KEYS_MAX),
         ),
     ];
 

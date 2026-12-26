@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    FUNCTION_NAME_MAX_CHARS, MAX_MAX_RESULTS, PROVISIONING_DELAY,
+    FUNCTION_ACTIVE_REASON, FUNCTION_NAME_MAX_CHARS, MAX_MAX_RESULTS, PROVISIONING_DELAY,
 };
 use service_com_amazonaws_lambdaweb_lambdaweb::EmulatedService;
 
@@ -398,15 +398,14 @@ async fn a_created_function_is_reported_by_get_and_by_list() {
         );
         assert_eq!(
             created.string("state").as_deref(),
-            Some("Pending"),
-            "case {name:?}: a just-created function is still Pending, got {:?}",
+            Some("Active"),
+            "case {name:?}: a created function is reported in its settled state, got {:?}",
             created.body
         );
-        assert!(
-            created
-                .string("stateReason")
-                .is_some_and(|reason| !reason.is_empty()),
-            "case {name:?}: stateReason is @required, got {:?}",
+        assert_eq!(
+            created.string("stateReason").as_deref(),
+            Some(FUNCTION_ACTIVE_REASON),
+            "case {name:?}: expected the reason that matches the state, got {:?}",
             created.body
         );
         let created_at = created
@@ -1018,11 +1017,14 @@ async fn an_unknown_function_is_a_404_not_a_501() {
 }
 
 #[tokio::test]
-async fn the_pending_to_active_transition_is_owed_to_the_clock() {
-    // The rule: a resource this service reports in a non-terminal state reaches its
-    // terminal one after a span the clock measures — never instantly, and never by
-    // being read. The rows differ in whether the function carries a revision, since
-    // a revision has the same transition.
+async fn a_created_function_is_settled_and_its_revisions_transition_is_owed_to_the_clock() {
+    // The rule: a web function is minted SETTLED — the create reports the state it
+    // resolves to, `Active`, and its `updatedAt` is its `createdAt` until something
+    // mutates it. What the clock still owes belongs to the resources UNDER it: a
+    // revision this service reports in a non-terminal state reaches its terminal one
+    // after a span the clock measures, never instantly and never by being read. The rows
+    // differ in whether the function carries a revision, since only that one has a
+    // transition to wait for.
     for with_revision in [false, true] {
         let emulator = Emulator::new();
         let name = "settling-fn";
@@ -1037,18 +1039,37 @@ async fn the_pending_to_active_transition_is_owed_to_the_clock() {
         let created = emulator.create(request).await;
         assert_eq!(
             created.string("state").as_deref(),
-            Some("Pending"),
-            "case with_revision {with_revision}: the transient state must be observable, got {:?}",
+            Some("Active"),
+            "case with_revision {with_revision}: a created function is settled, got {:?}",
             created.body
         );
         let created_at = created.field("createdAt").cloned().expect("createdAt");
+        assert_eq!(
+            created.field("updatedAt"),
+            Some(&created_at),
+            "case with_revision {with_revision}: a never-updated function reports updatedAt \
+             equal to createdAt, got {:?}",
+            created.body
+        );
+        if with_revision {
+            assert_eq!(
+                created
+                    .field("revision")
+                    .and_then(|revision| revision.get("state"))
+                    .and_then(Value::as_str),
+                Some("Pending"),
+                "case with_revision {with_revision}: the initial revision is still building, \
+                 got {:?}",
+                created.body
+            );
+        }
 
-        // Reading does not move it.
+        // Reading moves nothing.
         let early = emulator.get(name).await;
         assert_eq!(
             early.string("state").as_deref(),
-            Some("Pending"),
-            "case with_revision {with_revision}: a read must not advance the state, got {:?}",
+            Some("Active"),
+            "case with_revision {with_revision}: a read reports the settled state, got {:?}",
             early.body
         );
 
@@ -1058,7 +1079,7 @@ async fn the_pending_to_active_transition_is_owed_to_the_clock() {
         assert_eq!(
             settled.string("state").as_deref(),
             Some("Active"),
-            "case with_revision {with_revision}: the transition was due, got {:?}",
+            "case with_revision {with_revision}: the state a create settled stands, got {:?}",
             settled.body
         );
         assert_eq!(
@@ -1067,10 +1088,11 @@ async fn the_pending_to_active_transition_is_owed_to_the_clock() {
             "case with_revision {with_revision}: createdAt is fixed at creation, got {:?}",
             settled.body
         );
-        assert_ne!(
+        assert_eq!(
             settled.field("updatedAt"),
             Some(&created_at),
-            "case with_revision {with_revision}: the transition is a change, so updatedAt moved, got {:?}",
+            "case with_revision {with_revision}: nothing mutated the function, so updatedAt \
+             is still createdAt, got {:?}",
             settled.body
         );
 
@@ -1095,7 +1117,7 @@ async fn the_pending_to_active_transition_is_owed_to_the_clock() {
             assert_eq!(
                 revision.string("state").as_deref(),
                 Some("Active"),
-                "case with_revision {with_revision}: the revision's transition was due too, got {:?}",
+                "case with_revision {with_revision}: the revision's transition was due, got {:?}",
                 revision.body
             );
         }
@@ -1117,46 +1139,33 @@ async fn the_state_filter_narrows_the_listing() {
         );
     }
 
-    // While they are settling they are all Pending, and none of them is Active.
-    let pending = emulator
-        .list(json!({ "filters": [{ "name": "state", "values": ["Pending"] }] }))
-        .await;
-    assert_eq!(
-        page_names(&pending),
-        vec!["fn-a", "fn-b", "fn-c"],
-        "case Pending: every settling function matches, got {:?}",
-        pending.body
-    );
-    let active = emulator
-        .list(json!({ "filters": [{ "name": "state", "values": ["Active"] }] }))
-        .await;
-    assert!(
-        page_names(&active).is_empty(),
-        "case Active: nothing is active yet, got {:?}",
-        active.body
-    );
-
-    tokio::time::sleep(settle_delay()).await;
-
-    // Once the clock has made the transition due, the same two filters answer the
-    // other way round.
-    let pending = emulator
-        .list(json!({ "filters": [{ "name": "state", "values": ["Pending"] }] }))
-        .await;
-    assert!(
-        page_names(&pending).is_empty(),
-        "case Pending after settling: nothing is pending, got {:?}",
-        pending.body
-    );
-    let active = emulator
-        .list(json!({ "filters": [{ "name": "state", "values": ["Active"] }] }))
-        .await;
-    assert_eq!(
-        page_names(&active),
-        vec!["fn-a", "fn-b", "fn-c"],
-        "case Active after settling: every function matches, got {:?}",
-        active.body
-    );
+    // (case, the states the filter names, the functions it reports)
+    let rows: [(&str, Value, Vec<&str>); 5] = [
+        (
+            "the state every created function is in",
+            json!(["Active"]),
+            vec!["fn-a", "fn-b", "fn-c"],
+        ),
+        ("a state none of them is in", json!(["Pending"]), Vec::new()),
+        ("another state none of them is in", json!(["Failed"]), Vec::new()),
+        ("the deleting state", json!(["Deleting"]), Vec::new()),
+        (
+            "a filter naming several states, one of which they are in",
+            json!(["Pending", "Active"]),
+            vec!["fn-a", "fn-b", "fn-c"],
+        ),
+    ];
+    for (case, states, expected) in rows {
+        let reported = emulator
+            .list(json!({ "filters": [{ "name": "state", "values": states }] }))
+            .await;
+        assert_eq!(
+            page_names(&reported),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reported.body
+        );
+    }
 
     // Several values are an OR, and paginate like any other listing.
     let walked = walk_pages(

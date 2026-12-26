@@ -14,18 +14,26 @@
 //! * the MODEL half, which reads this crate's own model file and states that every
 //!   timestamp it declares carries `date-time` — the fact that makes the rule apply to
 //!   every member, rather than to the ones a list here happens to name;
-//! * the WIRE half, which drives each of those operations through the router and asserts
-//!   the member's JSON value is a date-time string a client's parser accepts. The rows
-//!   span the operation kinds (create, read, listing, update) and both instant forms the
-//!   service holds: a profile's, minted from the clock and carrying a fractional second,
-//!   and a release's, which falls on the second.
+//! * the WIRE half, which drives every operation of this service that SERVES an answer
+//!   reporting an instant
+//!   through the router and asserts each instant it answered is a date-time string a
+//!   client's parser accepts. The answers span the operation kinds (create, read, listing,
+//!   update) and both instant forms the service holds: a profile's and an entry's, minted
+//!   from the clock and carrying a fractional second, and a release's, which falls on the
+//!   second. The members searched for in each answer are the member NAMES the model
+//!   declares as timestamps, so the wire half covers whatever the model declares rather
+//!   than a list of pointers repeated here.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
 use ::aws_smithy_types::date_time::Format;
 use ::aws_smithy_types::DateTime;
 
-use crate::harness::{call, create_entry, create_profile, emulator, id_of, SECRETS_EXTENSION};
+use crate::harness::{
+    call, create_entry, create_profile, emulator, id_of, uri_label, SECRETS_EXTENSION,
+};
 
 /// This service's own Smithy model, as shipped in this crate: the source every expectation
 /// about a member's declared form is read from.
@@ -107,6 +115,39 @@ fn every_timestamp_the_model_declares_carries_the_date_time_form() {
     );
 }
 
+/// Every member NAME this model declares as a timestamp — a profile's and an entry's
+/// `createdAt` and `updatedAt`, a release's `releasedAt` — read off the model rather than
+/// listed here, so an answer is searched for the instants the model says it can carry and a
+/// member the model later adds is covered without a row being added for it.
+fn timestamp_member_names(model: &Value) -> BTreeSet<String> {
+    let shapes = model
+        .get("shapes")
+        .and_then(Value::as_object)
+        .expect("the model must declare shapes");
+    let timestamps: BTreeSet<&str> = shapes
+        .iter()
+        .filter(|(_, shape)| shape.get("type").and_then(Value::as_str) == Some("timestamp"))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let names: BTreeSet<String> = shapes
+        .values()
+        .filter_map(|shape| shape.get("members").and_then(Value::as_object))
+        .flat_map(|members| members.iter())
+        .filter(|(_, member)| {
+            member
+                .get("target")
+                .and_then(Value::as_str)
+                .is_some_and(|target| timestamps.contains(target))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert!(
+        !names.is_empty(),
+        "the model must declare at least one timestamp member, found none"
+    );
+    names
+}
+
 /// One timestamp member of one answer: where it came from, and the value it carried.
 struct Instant {
     /// The case this row names, reported by every assertion about it.
@@ -115,28 +156,55 @@ struct Instant {
     value: Value,
 }
 
-/// The instants `body` reports at `members`, named for the case `case`.
-fn instants(case: &str, body: &Value, members: &[&str]) -> Vec<Instant> {
-    members
-        .iter()
-        .map(|member| Instant {
-            case: format!("{case}.{member}"),
-            value: body
-                .pointer(&format!("/{}", member.replace('.', "/")))
-                .cloned()
-                .unwrap_or(Value::Null),
-        })
-        .collect()
+/// Every instant `body` carries at a member the model declares a timestamp, at any depth —
+/// an answer's own member, a member of a listing's item — each named for the operation
+/// `case` and the path the member sits at.
+///
+/// The search is by member name over the whole answer rather than by a pointer per output
+/// shape, so an operation is covered by driving it; the free-form `settings` documents these
+/// cases submit carry no member of such a name, so nothing but a modelled instant is found.
+fn instants(case: &str, body: &Value, names: &BTreeSet<String>) -> Vec<Instant> {
+    fn walk(path: &str, node: &Value, names: &BTreeSet<String>, found: &mut Vec<Instant>) {
+        match node {
+            Value::Object(members) => {
+                for (name, value) in members {
+                    let member = format!("{path}.{name}");
+                    if names.contains(name.as_str()) {
+                        found.push(Instant {
+                            case: member.clone(),
+                            value: value.clone(),
+                        });
+                    }
+                    walk(&member, value, names, found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    walk(&format!("{path}[{index}]"), item, names, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(case, body, names, &mut found);
+    found
 }
 
 /// RULE over the wire: every instant this service reports is an RFC 3339 date-time string a
 /// client's own date-time parser reads, and never a JSON number.
 ///
-/// The rows are every operation this service serves that reports an instant, with both
-/// instant forms it holds: the profile and entry stamps, minted from the clock, and an
-/// extension release's `releasedAt`, which the catalog publishes on the second.
+/// The answers are every operation this service SERVES that reports an instant — the
+/// profile write and read paths, the entry create and read paths, their listings, and the
+/// published catalog's three reads — so no operation's projection can go out in the
+/// protocol's epoch-seconds default while the others are correct. (`UpdateProfileEntry` is
+/// still scaffolded, so it answers no projection to assert about yet; it joins these rows
+/// when its own issue implements it.) Both instant forms the service holds are covered:
+/// the profile and entry stamps, minted from the clock and carrying a fractional second, and
+/// an extension release's `releasedAt`, which the catalog publishes on the second.
 #[tokio::test]
 async fn every_reported_instant_is_an_iso_8601_date_time_string() {
+    let names = timestamp_member_names(&model());
     let router = emulator();
 
     let created = create_profile(&router, "stamped-profile").await;
@@ -159,51 +227,62 @@ async fn every_reported_instant_is_an_iso_8601_date_time_string() {
         None,
     )
     .await;
+    let (_, listed_entries) = call(
+        &router,
+        "GET",
+        &format!("/profiles/{profile}/entries"),
+        None,
+    )
+    .await;
+    let extension = uri_label(SECRETS_EXTENSION);
     let (_, extensions) = call(&router, "GET", "/extensions", None).await;
+    let (_, read_extension) = call(&router, "GET", &format!("/extensions/{extension}"), None).await;
+    let (_, versions) = call(
+        &router,
+        "GET",
+        &format!("/extensions/{extension}/versions"),
+        None,
+    )
+    .await;
 
-    let stamps = ["createdAt", "updatedAt"];
-    let mut rows = Vec::new();
-    rows.extend(instants("CreateProfile", &created, &stamps));
-    rows.extend(instants("GetProfile", &read, &stamps));
-    rows.extend(instants("ListProfiles", &listed, &["items.0.createdAt", "items.0.updatedAt"]));
-    rows.extend(instants("UpdateProfile", &updated, &stamps));
-    rows.extend(instants("CreateProfileEntry", &entry, &stamps));
-    rows.extend(instants("GetProfileEntry", &read_entry, &stamps));
-    let releases: Vec<Instant> = extensions["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-        .map(|(index, item)| Instant {
-            case: format!("ListExtensions.items.{index}.releasedAt"),
-            value: item["releasedAt"].clone(),
-        })
-        .collect();
-    assert!(
-        !releases.is_empty(),
-        "the catalog listing must report a release, got {extensions}"
-    );
-    rows.extend(releases);
+    let answers = [
+        ("CreateProfile", created),
+        ("GetProfile", read),
+        ("ListProfiles", listed),
+        ("UpdateProfile", updated),
+        ("CreateProfileEntry", entry),
+        ("GetProfileEntry", read_entry),
+        ("ListProfileEntries", listed_entries),
+        ("ListExtensions", extensions),
+        ("GetExtension", read_extension),
+        ("ListExtensionVersions", versions),
+    ];
 
-    for Instant { case, value } in rows {
-        let text = match &value {
-            Value::String(text) => text.clone(),
-            other => panic!(
-                "case {case:?}: a date-time member is a JSON string, got {other} \
-                 (a number is the protocol's epoch-seconds default, which no client of a \
-                 date-time member parses)"
-            ),
-        };
-        let parsed = DateTime::from_str(&text, Format::DateTime);
+    for (case, body) in answers {
+        let rows = instants(case, &body, &names);
         assert!(
-            parsed.is_ok(),
-            "case {case:?}: expected an RFC 3339 date-time, got {text:?} ({parsed:?})"
+            !rows.is_empty(),
+            "case {case:?}: this answer reports an instant, found none in {body}"
         );
-        assert!(
-            text.ends_with('Z'),
-            "case {case:?}: a date-time this service reports is stated in UTC, got {text:?}"
-        );
+        for Instant { case, value } in rows {
+            let text = match &value {
+                Value::String(text) => text.clone(),
+                other => panic!(
+                    "case {case:?}: a date-time member is a JSON string, got {other} \
+                     (a number is the protocol's epoch-seconds default, which no client of a \
+                     date-time member parses)"
+                ),
+            };
+            let parsed = DateTime::from_str(&text, Format::DateTime);
+            assert!(
+                parsed.is_ok(),
+                "case {case:?}: expected an RFC 3339 date-time, got {text:?} ({parsed:?})"
+            );
+            assert!(
+                text.ends_with('Z'),
+                "case {case:?}: a date-time this service reports is stated in UTC, got {text:?}"
+            );
+        }
     }
 }
 

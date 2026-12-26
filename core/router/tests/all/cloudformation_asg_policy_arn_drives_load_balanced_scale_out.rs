@@ -63,6 +63,16 @@ const ELBV2_VERSION: &str = "2015-12-01";
 const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
+/// The program the guest of every instance the declared group launches runs at boot: it
+/// installs the Apache package of the Amazon Linux family, starts its unit and writes the
+/// document the target group's health check asks for at its own default path — so every member
+/// of the declared group is LISTENING on the port that group's checks connect to, which is what
+/// a stack declaring a load-balanced group gives its instances.
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+     yum install -y httpd\n\
+     echo CFN-ASG-POLICY-GUEST > /var/www/html/index.html\n\
+     systemctl enable --now httpd\n";
+
 /// The stack status a create must finish in, and the ones it is still in flight in.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 const CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
@@ -298,6 +308,9 @@ async fn elbv2(
 /// internal Application Load Balancer and its listener, the Auto Scaling group that names the
 /// target group under `TargetGroupARNs`, and the scaling policy declared on that group.
 fn template(row: &Row) -> String {
+    // "User data must be base64-encoded" (`RequestLaunchTemplateData$UserData`), which is what a
+    // template that carries a program for its instances declares.
+    let user_data = aws_smithy_types::base64::encode(SERVING_USER_DATA);
     format!(
         r##"Resources:
   Vpc:
@@ -336,6 +349,7 @@ fn template(row: &Row) -> String {
       LaunchTemplateData:
         ImageId: {IMAGE_ID}
         InstanceType: {INSTANCE_TYPE}
+        UserData: {user_data}
         SecurityGroupIds:
           - !Ref InstanceSecurityGroup
   TargetGroup:

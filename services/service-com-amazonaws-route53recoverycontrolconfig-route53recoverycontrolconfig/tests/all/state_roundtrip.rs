@@ -70,7 +70,7 @@ struct StorelessEngine;
 fn storeless_router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(StorelessEngine)));
+    router.register_service(EmulatedService::with_engine(Arc::new(StorelessEngine)));
     router
 }
 

@@ -224,6 +224,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_request(crate::state::SESSION_TAGS_NOT_ALLOWED));
         }
 
+        // The constraints the key shape of every map the engine configuration carries
+        // declares, which no walk ahead of a handler measures
+        // (`crate::state::engine_configuration_map_key_refusal`): a key AWS refuses is the
+        // caller's own input to repair, so it is judged before anything is read or stored and
+        // the refused start begins nothing.
+        if let Some(message) = crate::state::engine_configuration_map_key_refusal(
+            crate::state::ENGINE_CONFIGURATION_MEMBER,
+            &input.engine_configuration,
+        ) {
+            return Err(invalid_request(message));
+        }
+
         // The engine and monitoring configurations carry the collections the model bounds in
         // neither length nor element count, and a started session holds them for as long as
         // the registry keeps its record — so they are measured against the same ceiling a

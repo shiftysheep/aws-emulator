@@ -214,9 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         })?;
         let mut store = state.lock();
 
-        // A trail is deleted in its own Region: a trail of this name in another
-        // Region, or one addressed by an ARN from another Region, exists but cannot
-        // be deleted from here.
+        // A trail is deleted in its own Region: "DeleteTrail must be called from the
+        // Region in which the trail was created", so a trail the account homes in
+        // another Region — named by a bare name or pinned by an ARN from there — is
+        // refused with the Region to call again in rather than as a trail that does not
+        // exist (`crate::state::home_region_elsewhere`).
         let key = store
             .addressed_key(&input.name, &region)
             .map_err(|rejection| {
@@ -232,42 +234,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
                     })
                 }
             })?;
-        let (name, addressed) = key.clone();
-        if addressed != region {
-            // An identifier pinning another Region addresses that Region's trail, which
-            // a call made here reaches only as the shadow copy of a multi-Region trail;
-            // a single-Region trail there is no part of this Region's CloudTrail, so
-            // the identifier names no trail at all
-            // (`crate::state::TrailRecord::addressable_from`).
-            let shadow = store
-                .trails
-                .get(&key)
-                .is_some_and(|record| record.is_multi_region_trail);
-            return Err(if shadow {
-                DeleteTrailErrorModeled::InvalidHomeRegionException(InvalidHomeRegionException {
-                    message: Some(crate::state::invalid_home_region_message(&region, &addressed)),
-                })
-                .into()
-            } else {
-                // The model says 404 for a not-found trail; CloudTrail answers 400. See
-                // `crate::state::TRAIL_NOT_FOUND_STATUS`.
-                crate::scaffolded::Scaffolded::modeled_with_status(
-                    DeleteTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                        message: Some(crate::state::trail_not_found_arn_message(&addressed, &name)),
-                    }),
-                    crate::state::TRAIL_NOT_FOUND_STATUS,
-                )
-            });
-        }
-
-        if store.trails.remove(&key).is_some() {
-            return Ok(DeleteTrailOutput {});
-        }
-        // Only a MULTI-Region trail of this name casts a shadow into this Region for the
-        // bare name to address; a single-Region trail elsewhere is not addressable from
-        // here, so the name names no trail at all.
-        Err(match store.shadow_home_regions_of(&name).into_iter().next() {
-            Some(home_region) => DeleteTrailErrorModeled::InvalidHomeRegionException(
+        if let Some(home_region) = store.home_region_elsewhere(&key, &region) {
+            return Err(DeleteTrailErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
                     message: Some(crate::state::invalid_home_region_message(
                         &region,
@@ -275,15 +243,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
                     )),
                 },
             )
-            .into(),
-            // The model says 404 for a not-found trail; CloudTrail answers 400. See
-            // `crate::state::TRAIL_NOT_FOUND_STATUS`.
-            None => crate::scaffolded::Scaffolded::modeled_with_status(
-                DeleteTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                    message: Some(crate::state::trail_not_found_arn_message(&region, &name)),
-                }),
-                crate::state::TRAIL_NOT_FOUND_STATUS,
-            ),
-        })
+            .into());
+        }
+
+        let (name, addressed) = key.clone();
+        if store.trails.remove(&key).is_some() {
+            return Ok(DeleteTrailOutput {});
+        }
+        // The model says 404 for a not-found trail; CloudTrail answers 400. See
+        // `crate::state::TRAIL_NOT_FOUND_STATUS`. The subject is the ARN in the Region
+        // the identifier ADDRESSED, so a call by a trail ARN is refused for the trail
+        // that ARN names.
+        Err(crate::scaffolded::Scaffolded::modeled_with_status(
+            DeleteTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
+                message: Some(crate::state::trail_not_found_arn_message(&addressed, &name)),
+            }),
+            crate::state::TRAIL_NOT_FOUND_STATUS,
+        ))
     }
 }

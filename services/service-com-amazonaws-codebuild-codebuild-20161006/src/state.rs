@@ -492,12 +492,24 @@ pub fn report_export_config_violation(config: &ReportExportConfig) -> Option<Str
         .as_ref()
         .and_then(|destination| destination.bucket.as_deref())
         .is_some_and(|bucket| !bucket.is_empty());
-    (exports_to_bucket && !names_a_bucket).then(|| {
-        format!(
-            "exportConfig.s3Destination.bucket must be set when \
-             exportConfig.exportConfigType is {REPORT_EXPORT_TYPE_S3}"
-        )
-    })
+    (exports_to_bucket && !names_a_bucket).then(s3_export_config_required_message)
+}
+
+/// What CodeBuild states as the reason an export configuration asking for an `S3` export does
+/// not name the destination the raw data is exported to, carried by the modelled
+/// `InvalidInputException`.
+///
+/// The sentence names the configuration BLOCK that is missing rather than the member path
+/// inside it, and quotes nothing of the request: the one value it carries is the export config
+/// type the configuration asked for, which is the very value that requires a destination
+/// ([`REPORT_EXPORT_TYPE_S3`]) — so one sentence serves every way of leaving it unnamed, on
+/// the create that stores such a configuration and on the update that would leave one behind.
+/// Recorded behaviour — the model states no message for the error.
+///
+/// Named, because the suites of this crate assert it: the text lives once.
+#[must_use]
+pub fn s3_export_config_required_message() -> String {
+    format!("S3 export config is required when export config type is {REPORT_EXPORT_TYPE_S3}")
 }
 
 /// Report groups this emulator holds for the account.

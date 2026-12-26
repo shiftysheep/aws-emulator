@@ -167,9 +167,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The policy ARN is matched as the caller spelled it, exactly as a read of the
         // policy itself matches it; the test is then looked up under that policy, so an id
         // minted under another policy names no test here.
+        //
+        // The sentence is the one THIS read is recorded answering that class with
+        // ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`]): Amazon Bedrock
+        // words a missing policy per operation, so the read of a policy's TEST states it in
+        // its own words rather than in the one a read of the policy ITSELF answers.
         if store.automated_reasoning_policy(&input.policy_arn).is_none() {
             return Err(not_found(
-                crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND,
+                crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE,
             ));
         }
         let Some(test_case) =

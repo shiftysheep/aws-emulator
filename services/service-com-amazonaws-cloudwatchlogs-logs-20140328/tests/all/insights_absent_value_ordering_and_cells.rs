@@ -15,10 +15,10 @@
 //! * a `stats` aggregate no record of the group supplied a value for reports NO cell on that
 //!   group's row — not an empty one and not a zero — so a reader can tell a group that has no
 //!   value for the field from one whose value is zero or empty;
-//! * a scalar function computed over the value of one subject answers nothing for a record
-//!   carrying no value for that subject, so the projection defines no cell on it — while the
-//!   functions the query language documents as reporting on absence (`isPresent`, `isEmpty`,
-//!   `coalesce`) still answer for it.
+//! * a scalar function computing a value from the text of one subject answers nothing for a
+//!   record carrying no value for that subject, so the projection defines no cell on it — while
+//!   the functions that JUDGE what the field carries (`isPresent`, `isEmpty`, `coalesce` and the
+//!   address tests) still answer for it.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a response
@@ -539,14 +539,15 @@ async fn an_aggregate_the_group_supplies_no_value_for_reports_no_cell() {
     }
 }
 
-/// RULE: a scalar function computed over the value of ONE SUBJECT answers nothing for a record
-/// carrying no value for that subject, so the projection defines no cell on it — while the
-/// functions the query language documents as reporting on absence answer for it.
+/// RULE: a scalar function computing a value from the text of ONE SUBJECT answers nothing for a
+/// record carrying no value for that subject, so the projection defines no cell on it — while a
+/// function that JUDGES what the field carries answers for it, the tests of absence and the
+/// address tests alike.
 ///
 /// The table spans the functions the rule covers — a substring test, a length, a re-casing, a
-/// cut, a trim, a substitution and an address test — against the three the language documents
-/// over a missing field (`isPresent`, `isEmpty`, `coalesce`), over a record carrying every
-/// subject, one carrying the text but no address, and one carrying neither.
+/// cut, a trim and a substitution — against the ones that judge a missing field (`isPresent`,
+/// `isEmpty`, `coalesce` and `isValidIp`), over a record carrying every subject, one carrying
+/// the text but no address, and one carrying neither.
 #[tokio::test]
 async fn a_function_over_a_subject_the_record_lacks_defines_no_cell() {
     let logs = Logs::new();
@@ -611,14 +612,14 @@ async fn a_function_over_a_subject_the_record_lacks_defines_no_cell() {
                 ("tail", Some("eta")),
                 ("trimmed", Some("beta")),
                 ("swapped", Some("betx")),
-                ("valid", None),
+                ("valid", Some("0")),
                 ("present", Some("1")),
                 ("empty", Some("0")),
                 ("either", Some("beta")),
             ],
         ),
         (
-            "a record carrying neither subject, which reports only the tests of absence",
+            "a record carrying neither subject, which reports only the judgements",
             "c",
             vec![
                 ("has_et", None),
@@ -627,7 +628,7 @@ async fn a_function_over_a_subject_the_record_lacks_defines_no_cell() {
                 ("tail", None),
                 ("trimmed", None),
                 ("swapped", None),
-                ("valid", None),
+                ("valid", Some("0")),
                 ("present", Some("0")),
                 ("empty", Some("1")),
                 ("either", Some("none")),

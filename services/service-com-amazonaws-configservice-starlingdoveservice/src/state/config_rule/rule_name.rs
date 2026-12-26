@@ -13,7 +13,9 @@
 //! with the request-validation refusal advertising that expression and never with the
 //! operation's own "no such resource". So only a value the set admits reaches a LOOKUP at
 //! all, and a value the set admits that nothing is held under is that operation's own
-//! not-found.
+//! not-found. A rule name carried inside a request FILTER is held to the same rule, stated at
+//! the position it was carried at ([`filter_config_rule_name_refusal`]), so a value outside
+//! the set is a malformed request there too rather than a filter that selects nothing.
 //!
 //! The refusal below is the one request-validation refusal for that character rule: the
 //! request boundary judges `@length` and `@pattern` as the MODEL declares them, which leaves
@@ -39,6 +41,11 @@ use ::smithy_server_runtime::{Violation, ViolationKind};
 /// operation="DeleteConfigRule,GetCustomRulePolicy,PutExternalEvaluation")`: every one of
 /// them declares it as `ConfigRuleName`).
 const CONFIG_RULE_NAME_MEMBER: &str = "ConfigRuleName";
+
+/// The model's own name for the member a request carries a FILTER naming one Config rule
+/// inside (`smithy_query(query="shape", shape="ConfigRuleComplianceFilters")` is the
+/// structure it targets, declared as `Filters` on the request).
+const FILTERS_MEMBER: &str = "Filters";
 
 /// The most characters a Config rule name carries: the member's own `@length` maximum
 /// (`smithy_query(query="shape", shape="ConfigRuleName")` gives `@length(1, 128)`).
@@ -111,8 +118,29 @@ pub fn is_config_rule_name(name: &str) -> bool {
 /// The quoted value is the one the caller sent, VERBATIM, padding and all: that quoted
 /// text is the only place the refusal reports the rejected input back.
 pub fn config_rule_name_refusal(name: &str) -> Option<String> {
+    refusal_at(&path::member(CONFIG_RULE_NAME_MEMBER), name)
+}
+
+/// The refusal the rule-name member of a request FILTER answers `name` with, or `None` when
+/// `name` names a rule ([`is_config_rule_name`]).
+///
+/// The same rule and the same wording as [`config_rule_name_refusal`] — a rule name is held to
+/// the characters Config writes one with wherever it travels — stated at the position the
+/// value was carried at: the filter member, then the name inside it, as the protocol boundary
+/// spells that position for the very same member ([`path::join`] over [`path::member`]).
+pub fn filter_config_rule_name_refusal(name: &str) -> Option<String> {
+    let position = path::join(&[
+        path::member(FILTERS_MEMBER),
+        path::member(CONFIG_RULE_NAME_MEMBER),
+    ]);
+    refusal_at(&position, name)
+}
+
+/// AWS's envelope over the one clause `name` broke at `position`, or `None` when it broke
+/// none: the one wording both positions a rule name is judged at state it with.
+fn refusal_at(position: &str, name: &str) -> Option<String> {
     let clause = Violation {
-        path: path::member(CONFIG_RULE_NAME_MEMBER),
+        path: position.to_string(),
         kind: broken_requirement(name)?,
         value: Some(name.to_string()),
         sensitive: false,
@@ -210,5 +238,35 @@ mod tests {
             "configRuleName",
             "expected the lowerCamel path spelling of {CONFIG_RULE_NAME_MEMBER:?}"
         );
+    }
+
+    /// A rule name carried inside a request FILTER is held to the same character rule, and
+    /// the clause names the position it was carried at.
+    #[test]
+    fn a_rule_name_inside_a_filter_is_held_to_the_same_rule() {
+        // Rows differ along HOW the value leaves the set, as above, plus the values the set
+        // admits — which earn no refusal at the filter either.
+        for value in [" ", "my rule", " rule ", "norule.dotted", "rule/one"] {
+            let refusal = filter_config_rule_name_refusal(value)
+                .unwrap_or_else(|| panic!("case {value:?}: expected a refusal"));
+            assert_eq!(
+                refusal,
+                format!(
+                    "1 validation error detected: Value '{value}' at 'filters.configRuleName' \
+                     failed to satisfy constraint: Member must satisfy regular expression \
+                     pattern: {CONFIG_RULE_NAME_EXPRESSION}"
+                ),
+                "case {value:?}: expected the clause to name the filter position, got \
+                 {refusal:?}"
+            );
+        }
+        for value in ["rule", "a-b_c-1", "RULE1"] {
+            let refusal = filter_config_rule_name_refusal(value);
+            assert!(
+                refusal.is_none(),
+                "case {value:?}: a value the character rule admits is not refused at the \
+                 filter either, got {refusal:?}"
+            );
+        }
     }
 }

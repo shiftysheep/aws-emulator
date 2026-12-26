@@ -816,7 +816,7 @@ impl ShellSession {
         let piped = (redirections.out.is_none() && !redirections.out_to_error)
             .then(|| self.captures.last())
             .flatten()
-            .map(|capture| capture.limit.saturating_sub(capture.text.len()));
+            .map(|capture| capture.limit.saturating_sub(capture.held.len()));
         piped
             .unwrap_or(MAX_REPEATED_OUTPUT_BYTES)
             .min(MAX_REPEATED_OUTPUT_BYTES)

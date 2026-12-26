@@ -40,10 +40,10 @@
 //!   (HTTP 403).
 
 use service_com_amazonaws_s3_amazons3::state::{
-    canonical_user_id, ALL_USERS_GROUP_URI, AUTHENTICATED_USERS_GROUP_URI, GRANTEE_CANONICAL_USER,
-    GRANTEE_GROUP, LOG_DELIVERY_GROUP_URI, MAX_ACL_GRANTS, OBJECT_CANNED_A_C_L_VALUES,
-    PERMISSION_FULL_CONTROL, PERMISSION_READ, PERMISSION_READ_ACP, PERMISSION_WRITE,
-    PERMISSION_WRITE_ACP,
+    canonical_user_id, ec2_canonical_user_id, ALL_USERS_GROUP_URI, AUTHENTICATED_USERS_GROUP_URI,
+    GRANTEE_CANONICAL_USER, GRANTEE_GROUP, LOG_DELIVERY_GROUP_URI, MAX_ACL_GRANTS,
+    OBJECT_CANNED_A_C_L_VALUES, PERMISSION_FULL_CONTROL, PERMISSION_READ, PERMISSION_READ_ACP,
+    PERMISSION_WRITE, PERMISSION_WRITE_ACP,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -248,13 +248,16 @@ fn round_trip_rows() -> Vec<AclRow> {
             default_acl(),
         ),
         (
-            // "aws-exec-read — Owner gets FULL_CONTROL" (same table); the READ that row
-            // also gives goes to an Amazon EC2 grantee whose canonical user id AWS
-            // publishes nowhere, so none is invented for it.
-            "the canned ACL aws-exec-read: the owner's FULL_CONTROL",
+            // "aws-exec-read — Owner gets FULL_CONTROL. Amazon EC2 gets READ access to GET an
+            // Amazon Machine Image (AMI) bundle from Amazon S3" (same table): two grants, the
+            // second to the EC2 service's own canonical user.
+            "the canned ACL aws-exec-read: the owner's FULL_CONTROL and EC2's READ",
             vec![("x-amz-acl", "aws-exec-read".to_string())],
             String::new(),
-            default_acl(),
+            vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
+                user_grant(&ec2_canonical_user_id(), PERMISSION_READ),
+            ],
         ),
         (
             "one grant header naming the log-delivery group by its URI",
@@ -1321,6 +1324,19 @@ async fn a_write_that_names_an_acl_stores_it_on_the_object_it_writes() {
             ],
         ),
         (
+            // "aws-exec-read — Owner gets FULL_CONTROL. Amazon EC2 gets READ access to GET an
+            // Amazon Machine Image (AMI) bundle from Amazon S3" (Amazon S3 User Guide, Canned
+            // ACL): the write stores both grants, the second naming the EC2 service's own
+            // canonical user, so a bundle written under it is readable by the service that
+            // canned ACL exists for.
+            "the canned ACL aws-exec-read",
+            vec![("x-amz-acl", "aws-exec-read".to_string())],
+            vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
+                user_grant(&ec2_canonical_user_id(), PERMISSION_READ),
+            ],
+        ),
+        (
             "a grant header REPLACING the owner's grant with one of its own",
             vec![(
                 "x-amz-grant-read",
@@ -1442,10 +1458,11 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
     // bucket-owner-full-control canned ACL or an equivalent form of this ACL expressed in the
     // XML format … PUT requests that contain other ACLs … fail and return a 400 error with the
     // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`) — so such a bucket
-    // admits a write naming NO ACL and one naming a canned value whose ACL leaves the bucket
-    // owner in full control. The sentence's third form is a DOCUMENT, which an object write
-    // carries none of — its payload is the object's bytes — so an ACL named through the
-    // explicit grant headers is refused whatever it grants.
+    // admits a write naming NO ACL and one naming an ACL whose grants leave the bucket
+    // owner in full control, in either form the member is spelled in: a canned value, and the
+    // explicit grant headers, which are the equivalent form of that ACL an object write has,
+    // its payload being the object's bytes rather than a document. An ACL that leaves the owner
+    // with less, or reaches anyone else, is refused in either form.
     let enforced = "object-acl-write-enforced";
     bucket_holding(&router, enforced, key).await;
     let disabled = put_ownership_controls(&router, enforced, &["BucketOwnerEnforced"]).await;
@@ -1464,10 +1481,10 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
             true,
         ),
         (
-            "a write naming the owner's FULL_CONTROL in an explicit grant header, a form such a \
-             bucket takes no ACL in",
+            "a write naming the owner's FULL_CONTROL in an explicit grant header, the equivalent \
+             form of the ACL such a bucket admits",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            false,
+            true,
         ),
         (
             "a write naming the owner's READ in an explicit grant header, the same form and \

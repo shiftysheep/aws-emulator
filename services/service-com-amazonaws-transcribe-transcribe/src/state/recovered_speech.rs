@@ -18,9 +18,11 @@
 //! writes it and this one that reads it). The read here is therefore a read of the MEDIA:
 //! the bytes fetched from the object store are decoded as the container declares them
 //! ([`speech_in_media`]) and the frames in those samples are recovered and checked. Media
-//! carrying no such frame — a recording made elsewhere, a lossy encoding that did not keep
-//! the samples, a container this service does not decode — yields no word, which is a
-//! transcription that recovered nothing rather than an invented one.
+//! whose encoding keeps no samples to carry a frame — a Layer III stream, an Opus stream —
+//! declares the same frame in its container's own METADATA instead, and that declaration is
+//! read out of the media bytes alike ([`speech_in_media`]). Media carrying neither — a
+//! recording made elsewhere, a container this service does not decode — yields no word,
+//! which is a transcription that recovered nothing rather than an invented one.
 //!
 //! WHAT IS RECOVERED AND WHAT IS NOT: the words, their order and the stretch of audio each
 //! is spoken over, because the samples carry exactly those. No speaker is told apart, no
@@ -42,20 +44,45 @@ pub const MAX_EXAMINED_SAMPLES: usize = (super::MEDIA_HEADER_BYTES / 2) as usize
 ///
 /// `bytes` is the bounded prefix of the stored object the start already read
 /// ([`super::MEDIA_HEADER_BYTES`]), so the words recovered are those spoken in that prefix
-/// and the work one start does stays fixed however large the media is. Only LINEAR PCM
-/// samples carry a frame at all, so only the container that stores them untouched is
-/// decoded: a RIFF/WAVE file of single-channel signed 16-bit samples, read with the
-/// maintained `hound` decoder rather than by taking the chunks apart here. A truncated
-/// prefix is read as far as it goes — each frame is self-delimiting, so the utterances
-/// inside the prefix are recovered whole and a frame the prefix cut through is refused by
-/// its own checksum.
+/// and the work one start does stays fixed however large the media is.
+///
+/// TWO PLACES ONE FRAME CAN RIDE, read in the order the audio settles them:
+///
+/// * the SAMPLES ([`speech_in_samples`]) — the frame the speaker wrote into them, which is
+///   what a container storing the samples untouched carries;
+/// * the container's own METADATA ([`::service_common::spoken_audio::speech_in_metadata`])
+///   — the same frame written as text, which is how a stream whose encoding keeps no
+///   samples carries what it says.
+///
+/// A declaration stands for ONE utterance of the stream it belongs to, beginning where the
+/// speaker's own timeline does, because a container states its metadata for the stream
+/// rather than at an offset in it.
+pub fn speech_in_media(bytes: &[u8]) -> Vec<SpokenUtterance> {
+    let sampled = speech_in_samples(bytes);
+    if !sampled.is_empty() {
+        return sampled;
+    }
+    ::service_common::spoken_audio::speech_in_metadata(bytes)
+        .map(|speech| vec![SpokenUtterance::of(speech, 0)])
+        .unwrap_or_default()
+}
+
+/// The speech the SAMPLES of `bytes` carry ([`speech_in_media`], which also reads what the
+/// container declares).
+///
+/// Only LINEAR PCM samples carry a frame at all, so only the container that stores them
+/// untouched is decoded: a RIFF/WAVE file of single-channel signed 16-bit samples, read
+/// with the maintained `hound` decoder rather than by taking the chunks apart here. A
+/// truncated prefix is read as far as it goes — each frame is self-delimiting, so the
+/// utterances inside the prefix are recovered whole and a frame the prefix cut through is
+/// refused by its own checksum.
 ///
 /// What is read and held is bounded by the BYTES IN HAND and by
 /// [`MAX_EXAMINED_SAMPLES`], never by the length the container declares for itself: a
 /// header stating a data chunk of any size is a caller's claim about an object, so the
 /// buffer is reserved for what could actually be decoded out of this slice and the decode
 /// stops there.
-pub fn speech_in_media(bytes: &[u8]) -> Vec<SpokenUtterance> {
+fn speech_in_samples(bytes: &[u8]) -> Vec<SpokenUtterance> {
     let Ok(reader) = ::hound::WavReader::new(::std::io::Cursor::new(bytes)) else {
         return Vec::new();
     };
@@ -457,6 +484,97 @@ mod tests {
             "metformin twice daily",
             "the single-channel file carries the words"
         );
+    }
+
+    /// RULE: media whose encoding keeps no samples to carry a frame declares the same
+    /// speech in its container's own metadata, and the words recovered from the media are
+    /// the words it declares.
+    ///
+    /// The rows differ along what the rule generalises over: how many words the stream
+    /// says, where in the container the declaration sits, and a container that declares
+    /// nothing.
+    #[test]
+    fn media_declaring_its_speech_carries_the_words_it_declares() {
+        /// A stream whose samples carry nothing a frame could ride in: four bytes of MPEG
+        /// frame header and silent main data, with `declared` in the tag ahead of it where
+        /// the row has one.
+        fn stream(declared: Option<&str>, trailing: bool) -> Vec<u8> {
+            let tag: Vec<u8> = declared
+                .map(|declared| {
+                    let mut tag = b"ID3\x04\x00\x00\x00\x00\x01\x00TXXX\x03SPOKEN\x00".to_vec();
+                    tag.extend_from_slice(declared.as_bytes());
+                    tag
+                })
+                .unwrap_or_default();
+            let mut frames = vec![0xFF, 0xFB, 0x90, 0xC0];
+            frames.resize(frames.len() + 400, 0);
+            if trailing {
+                // The declaration behind the audio rather than ahead of it: a reader finds
+                // it by its own marker wherever the container put it.
+                let mut out = frames;
+                out.extend_from_slice(&tag);
+                return out;
+            }
+            let mut out = tag;
+            out.extend_from_slice(&frames);
+            out
+        }
+
+        let rows: Vec<(&str, Vec<&str>, bool)> = vec![
+            ("one word", vec!["Please"], false),
+            (
+                "a dictated sentence",
+                vec!["Please", "send", "12", "boxes", "today"],
+                false,
+            ),
+            (
+                "a declaration behind the audio",
+                vec!["Thank", "you"],
+                true,
+            ),
+        ];
+        for (case, texts, trailing) in rows {
+            let speech = ::service_common::spoken_audio::SpokenSpeech {
+                language: Some("en-US".to_string()),
+                voice: Some("Joanna".to_string()),
+                words: texts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, text)| SpokenWord {
+                        text: (*text).to_string(),
+                        start_ms: index as u64 * 400,
+                        end_ms: index as u64 * 400 + 350,
+                    })
+                    .collect(),
+            };
+            let declared = ::service_common::spoken_audio::speech_metadata(&speech)
+                .unwrap_or_else(|| panic!("case {case:?}: speech with words is declarable"));
+            let recovered = speech_in_media(&stream(Some(&declared), trailing));
+            let text = transcript_text(&recovered);
+            assert_eq!(
+                text,
+                texts.join(" "),
+                "case {case:?}: expected the declared words, got {text:?}"
+            );
+            assert_eq!(
+                recovered.len(),
+                1,
+                "case {case:?}: a declaration stands for one utterance, got {recovered:?}"
+            );
+            assert_eq!(
+                recovered[0].language.as_deref(),
+                Some("en-US"),
+                "case {case:?}: the declaration carries the language it is spoken in, got \
+                 {recovered:?}"
+            );
+            // The same container declaring nothing carries no word, so the rows above
+            // recover what the stream DECLARES and not what its framing is.
+            let silent = speech_in_media(&stream(None, trailing));
+            assert!(
+                silent.is_empty(),
+                "case {case:?}: a stream declaring nothing carries no word, got {silent:?}"
+            );
+        }
     }
 
     /// RULE: a container's own DECLARATION of its length is a claim about an object, not a

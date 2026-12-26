@@ -696,12 +696,17 @@ const fn body(id: &'static str, elements: usize) -> BodySegment {
     BodySegment { id, elements }
 }
 
-/// How many elements the CUR (Currency) segment carries in a generated template.
+/// How many elements the CUR (Currency) segment carries: the entity and the currency the
+/// transaction is priced in, the exchange rate, the second party's entity and currency, the
+/// market the rate is quoted on, and then the five date/time triplets — a qualifier, a date
+/// and a time each — the segment ends with.
 ///
-/// Read off the recorded template rather than off the X12 segment directory, which gives
-/// CUR twenty-one elements: the recorded purchase-order template carries `CUR_01` through
-/// `CUR_09`, so nine is what a caller writing a mapping against this template addresses.
-const CUR_ELEMENTS: usize = 9;
+/// Source: the ASC X12 segment directory entry for the currency segment, which gives it
+/// twenty-one elements at every release this service's `X12Version` declares. A count may
+/// never be read off a REPLAY EXCERPT of a recorded template instead: a replay clips the
+/// value it reports, so the last position such an excerpt shows is where the report stopped,
+/// not where the segment ends.
+const CUR_ELEMENTS: usize = 21;
 
 /// How many elements the N4 (Geographic Location) segment carries BEFORE the release that
 /// grows it ([`RELEASE_GROWN_SEGMENTS`]): the city, the state or province, the postal code,
@@ -749,10 +754,9 @@ fn release_elements(segment: &BodySegment, release: u32) -> usize {
 /// repeats, and the totals of its summary table.
 ///
 /// Source: the heading, detail and summary tables of each named transaction set in the ASC
-/// X12 standard, and the element count the X12 segment directory gives each segment, except
-/// for the currency segment: the recorded template of a purchase order carries CUR with NINE
-/// elements (`CUR_01`..`CUR_09`) where the directory gives it twenty-one, so that count is
-/// taken from the recorded document ([`CUR_ELEMENTS`]). A count the directory GREW at a
+/// X12 standard, and the element count the X12 segment directory gives each segment at the
+/// requested release — the directory is the ONLY source of a count, never how far a recorded
+/// template was quoted. A count the directory GREW at a
 /// release is the one that release's entry gives rather than a later one's, which is applied
 /// per request ([`RELEASE_GROWN_SEGMENTS`]), so the entry here is the count below every such
 /// release. The segment a transaction set's detail table REPEATS belongs in its entry: the
@@ -1957,9 +1961,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // kept for a sample that genuinely cannot be read.
         if let Some(sample) = input.output_sample_location.as_ref() {
             let region = crate::state::request_region(ctx.parts());
-            let text = crate::state::read_edi_object(ctx, &region, sample, "outputSampleLocation")
-                .await
-                .map_err(sample_unreadable)?;
+            let text =
+                crate::state::read_edi_object(ctx.callback(), &region, sample, "outputSampleLocation")
+                    .await
+                    .map_err(sample_unreadable)?;
             // Parsing a caller-supplied document is synchronous CPU work, so it runs on a
             // blocking thread: the `.await` leaves a cancelled request, a request timeout and
             // graceful shutdown a point to land on while it runs.

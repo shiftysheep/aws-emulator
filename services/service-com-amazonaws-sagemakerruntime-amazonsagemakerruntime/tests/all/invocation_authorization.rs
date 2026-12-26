@@ -127,20 +127,33 @@ struct Answer {
     body: Value,
 }
 
-/// The SageMaker control plane that owns the endpoint, this data plane that invokes it, and
-/// the IAM and STS services the callers are made with — all on ONE shared engine.
+/// The SageMaker control plane that owns the endpoint, this data plane that invokes it, the
+/// IAM and STS services the callers are made with, and the Amazon S3 that holds a
+/// deployment's own objects — all on ONE shared engine.
 ///
 /// `crate::endpoint_invocation::Emulator` mounts the two SageMaker services alone and signs
 /// every call with one key, which is right for a suite about what this service serves; a
-/// suite about WHO is calling needs the services that hold principals and their policies,
-/// and a credential scope naming a different key per call, so it assembles the router here.
-struct Aws {
+/// suite about WHO is calling, or about what a deployment WRITES, needs the services that
+/// hold principals, their policies and their objects, and a credential scope naming a
+/// different key and Region per call, so it assembles the router here — once, for every
+/// suite of this crate that needs that shape ([`crate::data_capture_delivery`] is the other).
+pub(crate) struct Aws {
     engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
+    /// The Region every call this harness builds is signed for unless the caller names
+    /// another, and so the Region its ARNs and its buckets live in.
+    region: &'static str,
 }
 
 impl Aws {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
+        Self::in_region(REGION)
+    }
+
+    /// The same emulator with every call signed for `region`: a suite whose resources live in
+    /// one Region drives the whole flow there, which is what a bucket created outside the
+    /// default Region needs (it is served at its own Region's endpoint).
+    pub(crate) fn in_region(region: &'static str) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Nothing here signs: the `Authorization` header carries only the credential scope,
@@ -164,7 +177,19 @@ impl Aws {
                 Arc::clone(&engine),
             ),
         );
-        Self { engine, router }
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        Self {
+            engine,
+            router,
+            region,
+        }
+    }
+
+    /// The Region this emulator's calls are signed for.
+    pub(crate) fn region(&self) -> &'static str {
+        self.region
     }
 
     /// How many invocations this data plane has logged, and how many asynchronous
@@ -176,7 +201,53 @@ impl Aws {
     }
 
     /// One data-plane invocation, signed for `region` with `access_key_id` in the credential
-    /// scope.
+    /// scope: the raw status and bytes it answered, for a caller that reads the body itself.
+    pub(crate) async fn invoke_payload(
+        &self,
+        access_key_id: &str,
+        region: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> (u16, Vec<u8>) {
+        let (status, _, answered) = self
+            .invoke_parts(access_key_id, region, path, headers, body)
+            .await;
+        (status, answered)
+    }
+
+    /// The same invocation with the response HEADERS, which is where restJson1 names the error
+    /// shape of a refusal.
+    async fn invoke_parts(
+        &self,
+        access_key_id: &str,
+        region: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> (u16, http::HeaderMap, Vec<u8>) {
+        let mut request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://runtime.sagemaker.{region}.amazonaws.com{path}"))
+            .header("host", format!("runtime.sagemaker.{region}.amazonaws.com"))
+            .header("authorization", authorization(access_key_id, region, ACTION_PREFIX));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = self
+            .router
+            .dispatch(
+                request
+                    .body(bytes::Bytes::copy_from_slice(body))
+                    .expect("a well-formed test request"),
+            )
+            .await;
+        let (parts, answered) = response.into_parts();
+        (parts.status.as_u16(), parts.headers, answered.to_vec())
+    }
+
+    /// One data-plane invocation of `route`, as the refusal tables read it: the status, the
+    /// error shape the answer names and the sentence it carries.
     async fn invoke(
         &self,
         access_key_id: &str,
@@ -185,28 +256,14 @@ impl Aws {
         endpoint: &str,
     ) -> Answer {
         let path = (route.path)(endpoint);
-        let mut request = http::Request::builder()
-            .method("POST")
-            .uri(format!("https://runtime.sagemaker.{region}.amazonaws.com{path}"))
-            .header("host", format!("runtime.sagemaker.{region}.amazonaws.com"))
-            .header("authorization", authorization(access_key_id, region, ACTION_PREFIX));
-        for (name, value) in route.headers {
-            request = request.header(*name, *value);
-        }
-        let response = self
-            .router
-            .dispatch(
-                request
-                    .body(bytes::Bytes::copy_from_slice(route.body))
-                    .expect("a well-formed test request"),
-            )
+        let (status, headers, body) = self
+            .invoke_parts(access_key_id, region, &path, route.headers, route.body)
             .await;
-        let (parts, body) = response.into_parts();
         let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         // restJson1 names the error shape in `x-amzn-errortype`, which this service
         // qualifies with its own locator after a `:`; a client resolves the shape from the
         // text before that separator.
-        let named = match parts.headers.get("x-amzn-errortype") {
+        let named = match headers.get("x-amzn-errortype") {
             Some(value) => value.to_str().unwrap_or_default().to_string(),
             None => parsed
                 .get("__type")
@@ -215,7 +272,7 @@ impl Aws {
                 .to_string(),
         };
         Answer {
-            status: parts.status.as_u16(),
+            status,
             code: named
                 .rsplit('#')
                 .next()
@@ -236,15 +293,17 @@ impl Aws {
 
     /// One SageMaker control-plane call (`awsJson1_1`), made with the account's own
     /// credential, that must be served.
-    async fn control(&self, target: &str, body: &Value) -> Value {
+    pub(crate) async fn control(&self, target: &str, body: &Value) -> Value {
+        let region = self.region;
         let request = http::Request::builder()
             .method("POST")
-            .uri("https://api.sagemaker.us-east-1.amazonaws.com/")
+            .uri(format!("https://api.sagemaker.{region}.amazonaws.com/"))
+            .header("host", format!("api.sagemaker.{region}.amazonaws.com"))
             .header("content-type", "application/x-amz-json-1.1")
             .header("x-amz-target", format!("SageMaker.{target}"))
             .header(
                 "authorization",
-                authorization(ACCOUNT_KEY, REGION, ACTION_PREFIX),
+                authorization(ACCOUNT_KEY, region, ACTION_PREFIX),
             )
             .body(bytes::Bytes::from(
                 serde_json::to_vec(body).expect("the request body serializes"),
@@ -260,9 +319,24 @@ impl Aws {
         parsed
     }
 
+    /// One raw path-style request to the emulator's own Amazon S3 front door, at this
+    /// emulator's own Region — the endpoint a bucket created in that Region is served at.
+    pub(crate) async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let region = self.region;
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://s3.{region}.amazonaws.com{path}"))
+            .header("host", format!("s3.{region}.amazonaws.com"))
+            .header("authorization", authorization(ACCOUNT_KEY, region, "s3"))
+            .body(bytes::Bytes::copy_from_slice(body))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        (response.status().as_u16(), response.body().to_vec())
+    }
+
     /// One awsQuery call to IAM or STS, made with the account's own credential, that must be
     /// served.
-    async fn query(
+    pub(crate) async fn query(
         &self,
         signing_name: &str,
         version: &str,
@@ -282,7 +356,7 @@ impl Aws {
             .header("content-type", "application/x-www-form-urlencoded")
             .header(
                 "authorization",
-                authorization(ACCOUNT_KEY, REGION, signing_name),
+                authorization(ACCOUNT_KEY, self.region, signing_name),
             )
             .body(bytes::Bytes::from(body))
             .expect("a well-formed awsQuery request");
@@ -344,26 +418,21 @@ impl Aws {
         );
     }
 
-    /// Create an IAM role carrying `policies` as its inline policies, assume it through STS,
-    /// and answer the session's access key id with the session ARN.
-    async fn assumed_role(&self, role_name: &str, policies: &[String]) -> Principal {
-        let account = engine::emulator_account_id();
-        let trust = json!({
-            "Version": "2012-10-17",
-            "Statement": [{
-                "Effect": "Allow",
-                "Principal": {"AWS": format!("arn:aws:iam::{account}:root")},
-                "Action": "sts:AssumeRole",
-            }],
-        })
-        .to_string();
+    /// Hold `role_name` in IAM through its own `CreateRole`, trusting `trust`, with `policies`
+    /// as its inline policies — and answer the role's ARN.
+    pub(crate) async fn role_carrying(
+        &self,
+        role_name: &str,
+        trust: &Value,
+        policies: &[String],
+    ) -> String {
         self.query(
             "iam",
             "2010-05-08",
             "CreateRole",
             &[
                 ("RoleName", role_name.to_string()),
-                ("AssumeRolePolicyDocument", trust),
+                ("AssumeRolePolicyDocument", trust.to_string()),
             ],
         )
         .await;
@@ -380,6 +449,22 @@ impl Aws {
             )
             .await;
         }
+        format!("arn:aws:iam::{}:role/{role_name}", engine::emulator_account_id())
+    }
+
+    /// Create an IAM role carrying `policies` as its inline policies, assume it through STS,
+    /// and answer the session's access key id with the session ARN.
+    async fn assumed_role(&self, role_name: &str, policies: &[String]) -> Principal {
+        let account = engine::emulator_account_id();
+        let trust = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"AWS": format!("arn:aws:iam::{account}:root")},
+                "Action": "sts:AssumeRole",
+            }],
+        });
+        self.role_carrying(role_name, &trust, policies).await;
         let assumed = self
             .query(
                 "sts",

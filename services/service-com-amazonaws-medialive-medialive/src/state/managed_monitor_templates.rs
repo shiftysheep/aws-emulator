@@ -71,13 +71,16 @@
 //!   reads of one published template report the same settings, but nothing
 //!   should read a chosen one as AWS's published alarm threshold.
 //! * `CreatedAt`/`ModifiedAt` are the instant the catalog publishes THAT ENTRY
-//!   at ([`PublishedGroup::published_at_millis`]) rather than the instant the
-//!   store came up: a published catalog's timestamps are a property of the
-//!   catalog, so they are the same on every call, in every region and on every
-//!   run, and what a caller caches about one entry stays true — and they are
-//!   carried per published group rather than shared by the whole catalog, so a
-//!   client that sorts or filters the catalog by `CreatedAt` reads the groups
-//!   apart instead of seeing one bucket.
+//!   at rather than the instant the store came up: a published catalog's
+//!   timestamps are a property of the catalog, so they are the same on every
+//!   call, in every region and on every run, and what a caller caches about one
+//!   entry stays true. They belong to the ENTRY and not to the catalog or to a
+//!   whole group: a group reports the instant it was published at
+//!   ([`PublishedGroup::published_at_millis`]) and each template inside it
+//!   reports its own ([`published_template_at_millis`]), which falls after its
+//!   group's because the catalog publishes a group and then publishes templates
+//!   into it. So a client that sorts or filters the catalog by `CreatedAt` reads
+//!   the entries apart instead of seeing one bucket.
 //! * The NUMBER of templates each group publishes is the catalog's own, as the
 //!   recordings of this catalog report it in that group's `TemplateCount`: the
 //!   rows below give each published group that many templates, so
@@ -276,8 +279,9 @@ pub struct PublishedGroup {
     pub id: &'static str,
     /// The group's `Name`, as the service publishes it.
     pub name: &'static str,
-    /// The instant the catalog publishes THIS group at — what the group and the
-    /// templates inside it report as their `CreatedAt` and `ModifiedAt` — in
+    /// The instant the catalog publishes THIS group at — what the group reports
+    /// as its `CreatedAt` and `ModifiedAt`, and the instant the templates
+    /// published into it are placed after ([`published_template_at_millis`]) — in
     /// milliseconds since the Unix epoch.
     ///
     /// Carried per group rather than once for the catalog, and written as the
@@ -462,13 +466,56 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The text `table` publishes for the template `id`, or `None` when the catalog
+/// The value `table` publishes for the template `id`, or `None` when the catalog
 /// discloses none for it.
-fn published_text(table: &[(&str, &'static str)], id: &str) -> Option<&'static str> {
+///
+/// ONE reading for every published-data table of this catalog, whatever the
+/// value is: the prose a template is published under ([`PUBLISHED_NAMES`],
+/// [`PUBLISHED_DESCRIPTIONS`]) and the instant it is published at
+/// ([`PUBLISHED_TEMPLATE_INSTANTS`]) are looked up by the same rule.
+fn published_value<T: Copy>(table: &[(&str, T)], id: &str) -> Option<T> {
     table
         .iter()
         .find(|(published_for, _)| *published_for == id)
-        .map(|(_, text)| *text)
+        .map(|(_, value)| *value)
+}
+
+/// The instant the catalog publishes a TEMPLATE at, in milliseconds since the
+/// Unix epoch, by the id of the template it publishes — for the rows a recording
+/// of this catalog reports the `createdAt` of.
+///
+/// A published template's publication instant is its OWN, not the one its group
+/// carries: the catalog publishes a group and then publishes templates into it,
+/// so a template's instant falls after its group's. The two rows below are the
+/// instants the recordings of this catalog report, each seconds after the
+/// `createdAt` of the group that publishes it. A row this table says nothing
+/// about is published at the instant [`published_template_at_millis`] places it
+/// at.
+const PUBLISHED_TEMPLATE_INSTANTS: &[(&str, u64)] = &[
+    // 2024-04-09T16:13:18.908Z, in the group published at 16:13:16.138Z.
+    ("aws-0253256", 1_712_679_198_908),
+    // 2024-04-09T16:13:43.927Z, in the group published at 16:13:38.831Z.
+    ("aws-0563153", 1_712_679_223_927),
+];
+
+/// How long after its group — or after the template published before it — the
+/// catalog publishes a template whose own instant no recording of the catalog
+/// discloses, in milliseconds.
+///
+/// CHOSEN, as the alarm settings of an undisclosed row are: what the recordings
+/// settle is that a template is published AFTER its group and that two templates
+/// of one group carry different instants, not how long after. A step of one
+/// second keeps both, and makes a row's instant a pure function of its place in
+/// the group, so two reads of one published template report the same instant.
+const PUBLISHED_TEMPLATE_STEP_MILLIS: u64 = 1_000;
+
+/// The instant the catalog publishes the template at `position` of `group` at:
+/// the one a recording of the catalog reports for it, and otherwise one step per
+/// place in the group after the group's own instant.
+fn published_template_at_millis(group: &PublishedGroup, position: usize, id: &str) -> u64 {
+    published_value(PUBLISHED_TEMPLATE_INSTANTS, id).unwrap_or_else(|| {
+        group.published_at_millis + PUBLISHED_TEMPLATE_STEP_MILLIS * (position as u64 + 1)
+    })
 }
 
 /// The published catalog, written in the order the groups' names sort in.
@@ -1363,24 +1410,26 @@ pub fn published_groups(region: &str) -> Vec<CloudWatchAlarmTemplateGroupRecord>
 
 /// The published templates of `region`, as the records a region's partition is
 /// seeded with: the templates of each catalog group, in catalog order, each
-/// carrying the id of the group that publishes it and the instant that group is
-/// published at — a template is published with its group, so the two report one
-/// instant.
+/// carrying the id of the group that publishes it and the instant the catalog
+/// publishes THAT TEMPLATE at — a template is published into its group after the
+/// group itself, so it reports its own instant rather than the group's
+/// ([`published_template_at_millis`]).
 pub fn published_templates(region: &str) -> Vec<CloudWatchAlarmTemplateRecord> {
     let mut templates = Vec::new();
     for group in CATALOG {
-        let published = published_at(group.published_at_millis);
-        for template in group.templates {
+        for (position, template) in group.templates.iter().enumerate() {
             let id = template.id.to_string();
+            let published =
+                published_at(published_template_at_millis(group, position, template.id));
             templates.push(CloudWatchAlarmTemplateRecord {
                 arn: service_owned_arn(region, &format!("cloudwatch-alarm-template:{id}")),
                 id,
                 region: region.to_string(),
                 group_id: group.id.to_string(),
-                name: published_text(PUBLISHED_NAMES, template.id)
+                name: published_value(PUBLISHED_NAMES, template.id)
                     .map_or_else(|| template.name(group.name), ToString::to_string),
                 description: Some(
-                    published_text(PUBLISHED_DESCRIPTIONS, template.id)
+                    published_value(PUBLISHED_DESCRIPTIONS, template.id)
                         .map_or_else(|| template.description(), ToString::to_string),
                 ),
                 comparison_operator: template.comparison_operator.to_string(),

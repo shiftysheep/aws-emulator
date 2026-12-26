@@ -5,15 +5,16 @@
 //! Issues a mount session for an existing file system: the endpoints a client can mount it
 //! at, each with its address, the port it answers on and a mount token the client presents.
 //!
-//! An endpoint is not minted here. The place a file system is reachable at is its mount
-//! target, so the session reports one endpoint per mount target that SERVES — an `available`
-//! mount target of an `available` file system — at the address the service that owns network
-//! interfaces assigned it, which is the same set the data plane answers a mount at (the
-//! mount-session rules in [`crate::state`]). `preferredAvailabilityZoneId` is best effort: it
-//! ORDERS those endpoints and never removes one, so a preference nothing matches still
-//! answers with the endpoints the file system has. A file system reachable at none has no
-//! session to issue, which is the modelled 409; a file system this service does not hold is
-//! the modelled 404; and the `EXTERNAL_NETWORK` connection the model documents as
+//! An endpoint is not minted per request. The places a file system is mountable are the
+//! endpoints the SERVICE provisioned for it as it was brought to `available` — one per
+//! Availability Zone of its Region, each at an address of the service's own network (the
+//! mount-session rules in [`crate::state`]) — so a client that created a file system, waited
+//! for it to be available and asked for a session is handed those endpoints without creating
+//! anything else first. `preferredAvailabilityZoneId` is best effort: it ORDERS those
+//! endpoints and never removes one, so a preference nothing matches still answers with the
+//! endpoints the file system has. A file system this service is still configuring has no
+//! session to issue yet, which is the modelled 409; a file system this service does not hold
+//! is the modelled 404; and the `EXTERNAL_NETWORK` connection the model documents as
 //! unsupported is the modelled 400.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
@@ -168,11 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .to_string();
 
         // "External network (EXTERNAL_NETWORK) connections are not supported": every endpoint
-        // this service reports is a private address inside the mount target's VPC, so a
-        // request asking to connect from outside the Amazon Web Services Cloud asks for an
-        // endpoint there is none of. `AWS_NETWORK` is the origin served, a request that named
-        // none is answered for it, and a value the enum does not declare names no origin at
-        // all.
+        // this service reports is a private address of its own network inside the Amazon Web
+        // Services Cloud, so a request asking to connect from outside it asks for an endpoint
+        // there is none of. `AWS_NETWORK` is the origin served, a request that named none is
+        // answered for it, and a value the enum does not declare names no origin at all.
         if let Some(network_origin) = input.network_origin.as_deref() {
             if network_origin == crate::state::NETWORK_ORIGIN_EXTERNAL_NETWORK {
                 return Err(CreateMountSessionErrorModeled::ValidationException(
@@ -188,39 +188,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let placements = {
+        let endpoints = {
             let mut store = state.lock();
             // The move to `available` every resource was already owed: owed at its own instant
-            // whether or not anybody called, and it is what decides whether an endpoint
-            // serves.
+            // whether or not anybody called, and it is what provisions the endpoints a session
+            // is issued over.
             store.settle(now);
-            if !store.file_systems.contains_key(&file_system_id) {
+            let Some(file_system) = store.file_systems.get(&file_system_id) else {
                 return Err(CreateMountSessionErrorModeled::ResourceNotFoundException(
                     crate::state::not_found(crate::state::FILE_SYSTEM_NOT_FOUND_MESSAGE),
                 )
                 .into());
+            };
+            // A file system is provisioned with its endpoints as it is brought to
+            // `available`, so one the service is still configuring has no session to issue
+            // yet — the modelled 409, which clears on its own.
+            if file_system.status != crate::state::STATUS_AVAILABLE {
+                return Err(CreateMountSessionErrorModeled::ConflictException(
+                    crate::state::file_system_still_configuring(&file_system_id),
+                )
+                .into());
             }
-            // The endpoints the file system is REACHABLE at, read off the mount targets this
-            // store holds for it — never a value this handler composes — with the request's
-            // zone preference ordering them.
-            store.mount_session_placements(
+            // The endpoints the file system IS reachable at, read off its own record — never
+            // a value this handler composes — with the request's zone preference ordering
+            // them.
+            store.mount_session_endpoints(
                 &file_system_id,
                 input.preferred_availability_zone_id.as_deref(),
             )
         };
 
-        // A file system no endpoint serves has no mount session to issue: reporting one with
-        // an empty endpoint list would hand the caller a session it cannot mount anything
-        // with.
-        if placements.is_empty() {
-            return Err(CreateMountSessionErrorModeled::ConflictException(
-                crate::state::file_system_not_mountable(&file_system_id),
-            )
-            .into());
-        }
-
-        let mut endpoints = Vec::with_capacity(placements.len());
-        for placement in &placements {
+        let mut reported = Vec::with_capacity(endpoints.len());
+        for endpoint in &endpoints {
             // Each endpoint carries its own token, minted by the emulator's credential store;
             // nothing here constructs a secret.
             let Some(mount_token) = crate::state::mint_mount_token(ctx.credential_store()) else {
@@ -229,8 +228,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            endpoints.push(crate::state::mount_session_endpoint(
-                placement,
+            reported.push(crate::state::mount_session_endpoint(
+                endpoint,
                 mount_token,
                 now,
             ));
@@ -244,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // any" — the preference as asked for, which an individual endpoint's own zone may
             // differ from.
             preferred_availability_zone_id: input.preferred_availability_zone_id,
-            endpoints: Some(endpoints),
+            endpoints: Some(reported),
         })
     }
 }

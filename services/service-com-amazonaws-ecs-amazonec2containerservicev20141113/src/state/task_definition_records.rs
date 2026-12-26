@@ -10,6 +10,37 @@
 
 use super::*;
 
+/// `InvalidParameterException$message` for a `taskDefinition` that names a revision this store
+/// holds in a status that cannot run new work — the `DeregisterTaskDefinition` doc: "You can't
+/// use an `INACTIVE` task definition to run new tasks or create new services, and you can't
+/// update an existing service to reference an `INACTIVE` task definition", which a revision a
+/// delete was requested for cannot either.
+///
+/// The sentence names the STATUS the revision stands in, in lower case: a client branches on it
+/// to tell a revision it may re-register from one that is on its way out, so a revision whose
+/// delete is in progress is not reported as an inactive one. The fixed text is the subject and
+/// the verb; the variable part is the status, which is one of the values
+/// `TaskDefinition$status` publishes ([`unusable_task_definition_status`]) and never anything
+/// the request carried.
+pub fn task_definition_unusable_message(status: &str) -> String {
+    format!("TaskDefinition is {}", status.to_ascii_lowercase())
+}
+
+/// The `TaskDefinitionStatus` a stored revision stands in, as one of the values that enum
+/// publishes (`crate::ops::types::TASK_DEFINITION_STATUS_VALUES`) — the catalogue the refusal
+/// above names the status from.
+///
+/// A stored status outside that catalogue is reported as [`TASK_DEFINITION_INACTIVE`], the
+/// status every revision that can run no new work has passed through: the refusal states a
+/// status this API publishes rather than a value no `TaskDefinition$status` carries.
+pub fn unusable_task_definition_status(status: &str) -> &'static str {
+    crate::ops::types::TASK_DEFINITION_STATUS_VALUES
+        .iter()
+        .copied()
+        .find(|published| *published == status)
+        .unwrap_or(TASK_DEFINITION_INACTIVE)
+}
+
 /// A task-definition revision, as `RegisterTaskDefinition` stored it.
 #[derive(Debug, Clone)]
 pub struct TaskDefinitionRecord {

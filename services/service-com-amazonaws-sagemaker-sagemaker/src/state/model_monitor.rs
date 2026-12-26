@@ -74,25 +74,27 @@ pub const MODEL_MONITOR_CONFIG_ACTIVE_AFTER: Duration = Duration::from_secs(3);
 /// finds nothing. Stored as an instant and never slept on ([`ModelMonitorConfig::is_released`]).
 pub const MODEL_MONITOR_CONFIG_DELETED_AFTER: Duration = Duration::from_secs(3);
 
-/// The entity label this family's not-found sentences name a model monitor configuration by
-/// — the resource as the API itself spells it (`ModelMonitorConfig`, `model-monitor-config`
-/// in its ARN).
-pub const MODEL_MONITOR_CONFIG_ENTITY: &str = "ModelMonitorConfig";
+/// The entity label this family's not-found sentence names a model monitor configuration by:
+/// the subject as the SENTENCE words it, which is shorter than the resource name its ARN and
+/// its shapes spell (`model-monitor-config`, `ModelMonitorConfig`).
+pub const MODEL_MONITOR_CONFIG_ENTITY: &str = "Config";
 
 /// Why a reader could not resolve a model monitor configuration — named once here so every
 /// operation that reads one refuses an unknown identifier the same way.
 ///
-/// The `<Entity> '<arn>' does not exist.` sentence SageMaker states for the resources a
-/// request addresses by NAME OR BY ARN: `ModelMonitorConfigNameOrArn` is exactly such a
-/// member, so the refusal reports the ARN the identifier resolves to in the Region the
-/// request signed for, whichever form arrived — the same identifier a successful call would
-/// have answered with. See [`does_not_exist`], whose rule this follows, and
-/// [`arn_from_name_or_arn`], which decides the name-or-ARN split for every refusal of this
-/// shape.
+/// The `<Entity> [<arn>] does not exist` sentence, with the subject in SQUARE BRACKETS and no
+/// closing period — the shape this family of SageMaker configuration refusals is worded in,
+/// and the one a parser that cuts on the brackets finds the identifier in.
+///
+/// The bracketed identifier is the ARN, because `ModelMonitorConfigNameOrArn` is addressed by
+/// NAME OR BY ARN: the refusal reports the ARN the identifier resolves to in the Region the
+/// request signed for, whichever form arrived, so the identifier a consumer extracts is the
+/// one a successful call would have answered with. See [`arn_from_name_or_arn`], which decides
+/// the name-or-ARN split for every refusal of this shape.
 pub fn model_monitor_config_not_found(region: &str, identifier: &str) -> Option<String> {
-    Some(does_not_exist(
-        MODEL_MONITOR_CONFIG_ENTITY,
-        &arn_from_name_or_arn(region, MODEL_MONITOR_CONFIG_KIND, identifier),
+    Some(format!(
+        "{MODEL_MONITOR_CONFIG_ENTITY} [{}] does not exist",
+        arn_from_name_or_arn(region, MODEL_MONITOR_CONFIG_KIND, identifier)
     ))
 }
 

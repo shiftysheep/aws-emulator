@@ -35,6 +35,10 @@ pub const DB_CLUSTER_GROUP_STATUS_AVAILABLE: &str = "available";
 /// applying a change to the DB cluster group".
 pub const DB_CLUSTER_GROUP_STATUS_MODIFYING: &str = "modifying";
 
+/// `DBClusterGroup$Status` while an engine-version upgrade is being applied: "`upgrading` -
+/// Amazon RDS is upgrading the DB cluster group".
+pub const DB_CLUSTER_GROUP_STATUS_UPGRADING: &str = "upgrading";
+
 /// `DBClusterGroup$Status` while it is being deleted: "`deleting` - Amazon RDS is deleting the
 /// DB cluster group".
 pub const DB_CLUSTER_GROUP_STATUS_DELETING: &str = "deleting";
@@ -129,24 +133,39 @@ pub fn db_cluster_group_key(identifier: &str) -> String {
 
 /// The message a `DBClusterGroupAlreadyExistsFault` carries.
 ///
-/// This family words an already-exists refusal as a sentence ABOUT the resource the request
-/// named: the resource type, the requested identifier unquoted, then "already exists" with no
-/// terminal period — the shape a global database's own collision carries
-/// ([`global_cluster_already_exists_message`]). The identifier is the only variable part, and
-/// it is the one the request carried.
-pub fn db_cluster_group_already_exists_message(identifier: &str) -> String {
-    format!("DB cluster group {identifier} already exists")
-}
+/// The Aurora front door words this refusal as the state of affairs it found and the two ways
+/// out of it, and the sentence has NO variable part: the identifier the request named is not in
+/// it. So it is a constant rather than a `format!` over the request, the way this service holds
+/// every refusal whose text interpolates nothing
+/// ([`DB_CLUSTER_GROUP_STILL_HAS_MEMBERS_MESSAGE`]) — a caller that matches on the sentence
+/// reads the same one from this emulator as from Amazon RDS.
+pub const DB_CLUSTER_GROUP_ALREADY_EXISTS_MESSAGE: &str =
+    "Aurora can't create the DB cluster group because a DB cluster group with the specified \
+     identifier already exists. Specify a different DB cluster group identifier and try again, \
+     or use the existing DB cluster group.";
 
-/// The message a `DBClusterGroupNotFoundFault` carries: "the specified DB cluster group wasn't
-/// found. Verify that the DB cluster group identifier is correct."
+/// The message a `DBClusterGroupNotFoundFault` carries, at every front door that answers it.
 ///
-/// Worded as the not-found sentences of this front door's other resource families are — the
-/// resource type, the value the request named, "not found" — so `named` is echoed as the
-/// request spelled it rather than in the folded spelling the record is keyed under.
-pub fn db_cluster_group_not_found_message(named: &str) -> String {
-    format!("DBClusterGroup {named} not found.")
-}
+/// Aurora words the fault as what it could not find and what to check — the resource and the
+/// Region it is looked for in — and the sentence has no variable part: it names neither the
+/// identifier nor the resource id the request carried. One wording for every call that resolves
+/// a DB cluster group, so the read, the modify and the delete cannot drift from one another.
+pub const DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE: &str =
+    "Aurora can't find the specified cluster group. Verify that the resource exists and is \
+     available in your Region.";
+
+/// The message the `InvalidDBClusterGroupStateFault` of a delete blocked by the group's own
+/// `DeletionProtection` carries.
+///
+/// "You can't delete the DB cluster group when deletion protection is enabled" — a SETTING the
+/// request conflicts with rather than a state the group is passing through, and the way out is
+/// to turn it off and call again. Aurora words it as one fixed sentence that names neither the
+/// group nor the setting's new value, so nothing of the request or of this store is
+/// interpolated; the DB cluster and DB instance deletes keep their own front doors' wording
+/// ([`deletion_protection_refusal_message`]), because each delete answers the sentence ITS own
+/// front door is recorded giving.
+pub const DELETION_PROTECTED_CLUSTER_GROUP_MESSAGE: &str =
+    "Aurora can't delete cluster group with deletion protection enabled.";
 
 /// The message a `DBClusterGroupQuotaExceededFault` carries: the fault itself states "the
 /// request would result in you exceeding the allowed number of DB cluster groups", and the
@@ -178,6 +197,17 @@ pub const DB_CLUSTER_GROUP_STILL_HAS_MEMBERS_MESSAGE: &str =
 /// acknowledgement — worded as this service words the same refusal for a DB cluster.
 pub fn db_cluster_group_already_deleting_message(identifier: &str, status: &str) -> String {
     format!("DB cluster group {identifier} is already being deleted (status {status})")
+}
+
+/// The message `ModifyDBClusterGroup` answers an `InvalidDBClusterGroupStateFault` with for a
+/// group that is not in a state a modification can be applied in.
+///
+/// Worded as this front door words the same refusal for a DB cluster
+/// ([`db_cluster_not_available_for_modification_message`]): it names the STATUS the group is
+/// in, which is what tells a caller whether waiting will clear the refusal, and nothing else —
+/// neither the identifier the request carried nor the change it asked for.
+pub fn db_cluster_group_not_available_for_modification_message(status: &str) -> String {
+    format!("DB cluster group isn't available for modification with status {status}.")
 }
 
 /// The most `TagSpecifications` entries one request may carry.
@@ -363,8 +393,17 @@ pub struct DbClusterGroupRecord {
     /// `Engine`: "the database engine used by the DB cluster group. All member DB clusters
     /// must use this engine."
     pub engine: String,
-    /// `PreferredMaintenanceWindow`, stored with its day names folded
-    /// ([`stored_maintenance_window`]).
+    /// `PreferredMaintenanceWindow`, stored in the form this front door reports it in: the
+    /// window the request wrote, with its day abbreviations in the `Ddd` form the member
+    /// publishes its valid days in ([`published_maintenance_window`]).
+    ///
+    /// The member is a plain String — "the weekly time range during which system maintenance
+    /// can occur … Format: `ddd:hh24:mi-ddd:hh24:mi`" with "Valid Days: Mon, Tue, Wed, Thu,
+    /// Fri, Sat, Sun" — and a DB cluster group's envelopes carry those abbreviations as the
+    /// member publishes them, which is what lets a caller that diffs its desired configuration
+    /// against the reported one find them equal. The DB instance and DB cluster front doors
+    /// report their own windows folded ([`stored_maintenance_window`]), which is the form THOSE
+    /// resources report.
     pub preferred_maintenance_window: String,
     /// `PreferredBackupWindow`.
     pub preferred_backup_window: String,
@@ -408,6 +447,27 @@ pub struct DbClusterGroupRecord {
     pub associated_resource_tags: ::std::collections::BTreeMap<String, Vec<Tag>>,
     /// The status this record owes the clock, and when; see [`PendingStatus`].
     pub pending_status: Option<PendingStatus>,
+    /// The engine-version upgrade a modify staged and the clock has not applied yet; see
+    /// [`PendingClusterGroupUpgrade`].
+    pub pending_engine_version: Option<PendingClusterGroupUpgrade>,
+}
+
+/// An engine-version upgrade `ModifyDBClusterGroup` accepted and the clock has yet to apply.
+///
+/// `EngineVersion` is "the engine version to upgrade the member DB clusters of the DB cluster
+/// group to. Until the upgrade is applied, the version is shown in the `PendingModifiedValues`
+/// of the DB cluster group", and `ApplyImmediately` decides WHEN it is applied: "whether to
+/// apply the engine version upgrade as soon as possible, regardless of the
+/// `PreferredMaintenanceWindow` setting … If this parameter is disabled, the upgrade is applied
+/// during the next maintenance window." So the version waits here with the instant it is owed
+/// at, and the group reports it as pending until then.
+#[derive(Debug, Clone)]
+pub struct PendingClusterGroupUpgrade {
+    /// The version the member DB clusters are upgraded to when the upgrade is applied.
+    pub engine_version: String,
+    /// The instant the upgrade is due where the request asked for it "as soon as possible", or
+    /// `None` where it left the upgrade for the group's next maintenance window.
+    pub due_at: Option<Instant>,
 }
 
 impl DbClusterGroupRecord {
@@ -448,6 +508,57 @@ impl DbClusterGroupRecord {
         self.pending_status = Some(PendingStatus::removal_in_a_moment());
     }
 
+    /// Report `modifying` — "Amazon RDS is applying a change to the DB cluster group" — for the
+    /// span a change the group has to be taken out of service for takes, after which the clock
+    /// brings it back to `available`. The group's routing endpoint reaches its own `available`
+    /// at that same instant ([`Self::settle`]), which is what a routing endpoint this change
+    /// CREATED waits for.
+    pub fn begin_modifying(&mut self) {
+        self.status = DB_CLUSTER_GROUP_STATUS_MODIFYING.to_string();
+        self.pending_status = Some(PendingStatus::in_a_moment(
+            DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+        ));
+    }
+
+    /// Stage the engine-version upgrade a modify accepted: the group reports it in
+    /// `PendingModifiedValues` until the clock applies it, and reports `upgrading` — "Amazon
+    /// RDS is upgrading the DB cluster group" — for the span of an upgrade asked for as soon as
+    /// possible. An upgrade left for the next maintenance window changes no status: nothing is
+    /// being applied to the group yet.
+    pub fn begin_engine_version_upgrade(&mut self, engine_version: String, immediately: bool) {
+        let due_at = match immediately {
+            true => {
+                let pending = PendingStatus::in_a_moment(DB_CLUSTER_GROUP_STATUS_AVAILABLE);
+                let due_at = pending.due_at;
+                self.status = DB_CLUSTER_GROUP_STATUS_UPGRADING.to_string();
+                self.pending_status = Some(pending);
+                Some(due_at)
+            }
+            false => None,
+        };
+        self.pending_engine_version = Some(PendingClusterGroupUpgrade {
+            engine_version,
+            due_at,
+        });
+    }
+
+    /// The engine version a staged upgrade is owed AT `now`, which is when `ApplyImmediately`
+    /// asked for it or when the group's own maintenance window has come round for one that was
+    /// left for it ([`change_is_due`]) — `None` while nothing is owed.
+    ///
+    /// Reporting it does not apply it: the caller that takes the version is what writes it onto
+    /// the member DB clusters ([`ComAmazonawsRdsAmazonrdsv19State::settle_db_cluster_groups`]),
+    /// because the members are records of their own.
+    pub(super) fn due_engine_version_upgrade(&self, now: Instant) -> Option<String> {
+        let upgrade = self.pending_engine_version.as_ref()?;
+        change_is_due(
+            upgrade.due_at,
+            Some(self.preferred_maintenance_window.as_str()),
+            now,
+        )
+        .then(|| upgrade.engine_version.clone())
+    }
+
     /// Apply a change whose due instant has passed. Returns whether the record is now gone,
     /// exactly as [`GlobalClusterRecord::settle`] does.
     ///
@@ -478,10 +589,36 @@ impl DbClusterGroupRecord {
         false
     }
 
+    /// Whether the group reports POINT-IN-TIME RESTORE bounds.
+    ///
+    /// "The earliest time to which the DB cluster group can be restored with point-in-time
+    /// restore" and the latest are bounds of a restore a caller could make NOW: a group that is
+    /// still being created has no backup to restore from yet, and one whose delete has been
+    /// accepted — a delete that "can't be canceled or reverted after it begins" — is on its way
+    /// out and no longer restorable, so neither reports a bound. Every other status does: the
+    /// group's automated backups cover it while a change is being applied just as they do while
+    /// it is idle.
+    fn reports_a_restorable_window(&self) -> bool {
+        self.status != DB_CLUSTER_GROUP_STATUS_CREATING && !self.is_deleting()
+    }
+
     /// Project the stored record onto the modelled `DBClusterGroup` output shape — the ONE
     /// projection every operation that reports a DB cluster group answers with, so a create
     /// and a read cannot disagree about what it publishes.
     pub fn to_wire(&self) -> DBClusterGroup {
+        // "The earliest and latest time to which you can restore the DB cluster group": the
+        // window its automated backups cover — `BackupRetentionPeriod` days back from the
+        // instant they cover up to, and never before the group was created — read through the
+        // one reading of a restore window this service has, which is also what the group's
+        // automated backups report ([`Self::automated_backup_to_wire`]), so the two cannot
+        // disagree about what a restore can target.
+        let restorable = self.reports_a_restorable_window().then(|| {
+            super::instance_automated_backups::restore_window(
+                now_as_wire_timestamp(),
+                self.create_time,
+                self.backup_retention_period,
+            )
+        });
         DBClusterGroup {
             db_cluster_group_identifier: Some(self.identifier.clone()),
             db_cluster_group_resource_id: Some(self.resource_id.clone()),
@@ -493,19 +630,27 @@ impl DbClusterGroupRecord {
             // reports neither rather than an invented version.
             min_engine_version: None,
             max_engine_version: None,
-            // "Changes to the DB cluster group that are pending": nothing is being applied to
-            // a group no modify has been made to, and only an engine-version upgrade stages a
-            // value here.
-            pending_modified_values: None,
+            // "Changes to the DB cluster group that are pending": the one change this shape
+            // carries is the engine version an upgrade has been asked for and the clock has
+            // not applied yet — "until the upgrade is applied, the version is shown in the
+            // PendingModifiedValues of the DB cluster group" — so a group with nothing
+            // outstanding reports none rather than an empty structure.
+            pending_modified_values: self.pending_engine_version.as_ref().map(|upgrade| {
+                DBClusterGroupPendingModifiedValues {
+                    engine_version: Some(upgrade.engine_version.clone()),
+                }
+            }),
             preferred_maintenance_window: Some(self.preferred_maintenance_window.clone()),
             copy_tags_to_snapshot: Some(self.copy_tags_to_snapshot),
             preferred_backup_window: Some(self.preferred_backup_window.clone()),
             backup_retention_period: Some(self.backup_retention_period),
             // "The earliest time to which the DB cluster group can be restored with
-            // point-in-time restore" and the latest: a restorable point exists only once the
-            // group's members have been backed up, and a group holding no member has none.
-            earliest_restorable_time: None,
-            latest_restorable_time: None,
+            // point-in-time restore" and the latest: the bounds of the window above, reported
+            // for every status that HAS one ([`Self::reports_a_restorable_window`]).
+            earliest_restorable_time: restorable
+                .as_ref()
+                .and_then(|window| window.earliest_time),
+            latest_restorable_time: restorable.as_ref().and_then(|window| window.latest_time),
             db_cluster_group_create_time: Some(self.create_time),
             deletion_protection: Some(self.deletion_protection),
             routing_enabled: Some(self.routing_enabled),
@@ -560,6 +705,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// one place a handler settles a Region's clock from.
     pub(super) fn settle_db_cluster_groups(&mut self, region: &str, now: Instant) {
         let mut gone: Vec<RegionalKey> = Vec::new();
+        // The engine-version upgrades this settle applies, each with the member DB clusters it
+        // is owed to: collected here because those members are records of their own and the
+        // range below borrows the group map mutably.
+        let mut upgraded: Vec<(Vec<String>, String)> = Vec::new();
         for (key, group) in self
             .db_cluster_groups
             .range_mut((region.to_string(), String::new())..)
@@ -567,8 +716,33 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             if key.0 != region {
                 break;
             }
+            // Read BEFORE the status settle, so an upgrade and the status it moves land
+            // together: the group leaves `upgrading` at the same instant its members carry the
+            // new version.
+            if let Some(engine_version) = group.due_engine_version_upgrade(now) {
+                group.pending_engine_version = None;
+                upgraded.push((group.member_cluster_arns.clone(), engine_version));
+            }
             if group.settle(now) {
                 gone.push(key.clone());
+            }
+        }
+        // "The engine version that the member DB clusters of the DB cluster group will be
+        // upgraded to": the upgrade is applied to the MEMBERS, so each one carries the version
+        // from now on and the group's report of its members' versions follows from theirs. The
+        // members are addressed by the ARNs the group itself carries, over a map this Region's
+        // own quotas bound.
+        for (member_arns, engine_version) in upgraded {
+            let members: Vec<RegionalKey> = self
+                .db_clusters
+                .iter()
+                .filter(|(key, cluster)| key.0 == region && member_arns.contains(&cluster.arn()))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in members {
+                if let Some(cluster) = self.db_clusters.get_mut(&key) {
+                    cluster.engine_version = Some(engine_version.clone());
+                }
             }
         }
         for key in gone {

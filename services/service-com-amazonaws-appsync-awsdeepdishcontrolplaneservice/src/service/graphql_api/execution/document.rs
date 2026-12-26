@@ -42,6 +42,24 @@ impl OperationKind {
     }
 }
 
+/// The ROOT OPERATION TYPE the document `request` carries selects — as GraphQL names the three
+/// of them — or `None` for a request that selects no operation of it at all.
+///
+/// What a reader OUTSIDE the execution asks when the kind of operation is part of what it
+/// reports about the request: the segment an API with active tracing records names it
+/// ([`super::super::xray_tracing`]). Read through the one reading of a document the execution
+/// itself performs, so no second reader can disagree with it about which operation a request
+/// selected.
+pub fn selected_operation_type(request: &GraphqlRequest) -> Option<&'static str> {
+    read_operation(
+        &request.query,
+        request.operation_name.as_deref(),
+        &request.variables,
+    )
+    .ok()
+    .map(|read| read.kind.root_operation_type())
+}
+
 /// One operation of a document: which kind it is, the variables it is parameterised by, and
 /// the fields it selects.
 pub(super) struct Operation {

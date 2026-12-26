@@ -1878,6 +1878,19 @@ impl Provisioner {
             Self::StepFunctionsActivity => {
                 Box::pin(update_activity(ctx, region, resource, declared, propagated)).await
             }
+            // Each of the four Amazon Transcribe types has an update of its own —
+            // `UpdateVocabulary`, `UpdateMedicalVocabulary`, `UpdateVocabularyFilter` and
+            // `UpdateCallAnalyticsCategory` — which takes the resource's own name together
+            // with the content it is rebuilt from, so a changed declaration is applied to the
+            // resource the stack created rather than replacing it
+            // ([`transcribe_resources::update_transcribe_resource`]).
+            Self::TranscribeResource(kind) => {
+                Box::pin(update_transcribe_resource(
+                    ctx, region, kind, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
             _ => Ok(None),
         }
     }
@@ -2418,6 +2431,14 @@ impl Provisioner {
             // where the set either of them is to end up carrying is reconciled.
             Self::CodeConnectionsConnection | Self::CodeConnectionsHost => {
                 codeconnections_resources::retag_codeconnections_resource(
+                    ctx, region, resource, declared, propagated,
+                )
+                .await
+            }
+            // The connection of the EARLIER endpoint of that API is retagged the same way, by the
+            // same `ResourceArn` member of that endpoint's own tagging calls.
+            Self::CodeStarConnectionsConnection => {
+                codestarconnections_resources::retag_codestarconnections_connection(
                     ctx, region, resource, declared, propagated,
                 )
                 .await

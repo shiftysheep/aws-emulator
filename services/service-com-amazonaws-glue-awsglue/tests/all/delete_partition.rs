@@ -22,7 +22,9 @@
 //! can fail.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::messages::PARTITION_NOT_FOUND;
+use service_com_amazonaws_glue_awsglue::state::messages::{
+    PARTITION_NOT_FOUND, PARTITION_NOT_FOUND_ON_DELETE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::error_messages::assert_refusal;
@@ -471,7 +473,7 @@ async fn a_delete_of_a_partition_the_table_does_not_hold_is_refused() {
             "DeletePartition",
             &request(&database, &table, &row.delete),
             "EntityNotFoundException",
-            PARTITION_NOT_FOUND,
+            PARTITION_NOT_FOUND_ON_DELETE,
         )
         .await;
 

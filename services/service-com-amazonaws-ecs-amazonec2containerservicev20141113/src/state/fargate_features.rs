@@ -27,8 +27,10 @@ use crate::ops::types::LinuxParameters;
 
 /// The `ResourceType` naming a physical device the container instance attaches
 /// (`smithy_query(query="shape",shape="ResourceType")`: `GPU`, `InferenceAccelerator`,
-/// `NeuronDevice`), of which `GPU` is the one Amazon ECS words a Fargate refusal for.
-const RESOURCE_TYPE_GPU: &str = "GPU";
+/// `NeuronDevice`), of which `GPU` is the one Amazon ECS words a Fargate refusal for. The ONE
+/// spelling of that type in this crate, read by the rule about what a GPU requirement may
+/// RESERVE too ([`super::resource_requirements`]).
+pub const RESOURCE_TYPE_GPU: &str = "GPU";
 
 /// `ClientException$message` for a Fargate registration whose containers reserve a GPU.
 /// One fixed sentence: the member is the same on every container, so nothing of the

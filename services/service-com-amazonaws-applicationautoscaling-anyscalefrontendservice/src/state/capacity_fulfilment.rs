@@ -12,29 +12,26 @@
 //! service gives it ([`super::ACTIVITY_FULFILMENT`]) and reaches `Successful` once the owning
 //! service is serving the scaled property at the capacity the movement set.
 //!
-//! Being GIVEN a capacity is not holding the work it asks for. A scalable dimension "consists of
-//! the service namespace, resource type, and scaling property", and the property this one names is
-//! the task count of an ECS service (`RegisterScalableTarget$ScalableDimension`:
-//! "ecs:service:DesiredCount - The task count of an ECS service") — `Service$desiredCount`,
-//! "the desired number of instantiations of the task definition to keep running on the
-//! service". A service is asked for that count and then "runs and maintains your desired number
-//! of tasks": the tasks it has for the count are the ones `Service$runningCount` counts ("the
-//! number of tasks in the cluster that are in the RUNNING state") plus the ones `$pendingCount`
-//! has on their way to it, and the count it is SHORT of them by is what it has not placed. So the
-//! change is realised once the owning service holds the tasks the movement's capacity asked it
-//! for, which is a fact of that service's own store and is read there — not once each of those
-//! tasks is up, which is the task's own lifecycle and takes longer than the second a recorded
-//! activity of this service ends within.
+//! What is REALISED is the SCALING PROPERTY the dimension names, and nothing downstream of it. A
+//! scalable dimension "consists of the service namespace, resource type, and scaling property",
+//! and the property this one names is the task count of an ECS service
+//! (`RegisterScalableTarget$ScalableDimension`: "ecs:service:DesiredCount - The task count of an
+//! ECS service") — `Service$desiredCount`, "the desired number of instantiations of the task
+//! definition to keep running on the service". So the change this service asked for has landed
+//! once that service HOLDS the count on its own service record, which is a fact of its store and
+//! is read there. What the owning service then does with the count — placing the tasks it asks
+//! for, keeping them running — is that resource's own work, reported by its own counters
+//! (`Service$runningCount`, "the number of tasks in the cluster that are in the RUNNING state",
+//! and `$pendingCount`) and its event stream, not by this service's ledger.
 //!
-//! An estate the work cannot be placed on therefore never ends the movement. A cluster with no
-//! container instance is one "the EC2 launch type", which "runs your tasks on Amazon EC2
-//! instances registered to your cluster", has nowhere to put a task at all: its scheduler places
-//! none of the tasks the new count asks for and says so on the service's event stream, so the
-//! activity goes on reporting that it is waiting for the change to be fulfilled for as long as
-//! that holds. That report is the only signal this ledger gives a client polling it that a
-//! capacity change was requested and has not landed — a movement reported `Successful` is a claim
-//! the capacity it asked for is the one in effect — and the scaled resource's own counters and
-//! event stream are what then explain it.
+//! An estate the work cannot be placed on therefore still ENDS the movement. A cluster with no
+//! container instance — one "the EC2 launch type", which "runs your tasks on Amazon EC2 instances
+//! registered to your cluster", has nowhere to put a task at all — takes the new count on and
+//! places none of the tasks it asks for, and the shortfall is what that service's own
+//! `runningCount` and event stream report; the capacity this service set is in effect, so its
+//! activity ends. Holding the activity open for the placement instead would leave a client
+//! polling this ledger unable ever to tell a delivered capacity change from a scaling engine that
+//! never ran.
 //!
 //! The same goes for a movement whose capacity the owning service is not being driven to at all:
 //! while the resource is held at another capacity the activity is reported `InProgress` with no
@@ -204,27 +201,28 @@ fn owner_has_fulfilled<Eng: Send + Sync + 'static>(
 
 /// Whether the ECS service an `ecs` `ResourceId` names HOLDS the task count a movement set on it:
 /// the property `ecs:service:DesiredCount` scales is `Service$desiredCount`, "the desired number
-/// of instantiations of the task definition to keep running on the service", and realising the
-/// change is holding the tasks that count asks for — the ones `Service$runningCount` counts, "the
-/// number of tasks in the cluster that are in the RUNNING state", together with the ones
-/// `$pendingCount` has on their way to it.
+/// of instantiations of the task definition to keep running on the service", so the capacity this
+/// movement set is in effect once that service's own record carries it.
 ///
-/// Both halves are READ BACK here rather than assumed from the queueing: a movement is queued
-/// for the owning service and delivered with this service's lock released
-/// (`super::policy_execution::deliver_pending_capacity`), so a count the service was not given
-/// yet is a change still on its way, and so is a count it was given but holds no tasks for —
-/// the tasks a cluster with nowhere to put them never gets. A LATER movement of the same target,
-/// which leaves the service driving towards ITS capacity instead, resolves this activity as
-/// overridden rather than fulfilled
+/// That count is READ BACK here rather than assumed from the queueing: a movement is queued for
+/// the owning service and delivered with this service's lock released
+/// (`super::policy_execution::deliver_pending_capacity`), so a count the service was not given yet
+/// is a change still on its way. A LATER movement of the same target, which leaves the service
+/// driving towards ITS capacity instead, resolves this activity as overridden rather than
+/// fulfilled
 /// (`super::ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::override_unfulfilled_activities`).
 ///
-/// What the ECS clock has already made due is materialised by the pass before the counts are
-/// read ([`settle_owner_clocks`]): it was owed at an instant of that service's own, whether or
-/// not anybody called it, so reading without taking it would report a change already realised as
+/// Whether the tasks that count asks for are PLACED is not part of it: that is the owning
+/// service's own work on a capacity already in effect, reported by its `runningCount`,
+/// `pendingCount` and event stream — see the module docs.
+///
+/// What the ECS clock has already made due is materialised by the pass before the count is read
+/// ([`settle_owner_clocks`]): it was owed at an instant of that service's own, whether or not
+/// anybody called it, so reading without taking it would report a change already realised as
 /// outstanding.
 ///
-/// There is nothing to wait on — so the movement is as fulfilled as it will get — where those
-/// counts say nothing about this movement at all: a resource id that names no ECS service, an
+/// There is nothing to wait on — so the movement is as fulfilled as it will get — where that
+/// count says nothing about this movement at all: a resource id that names no ECS service, an
 /// engine that holds no ECS store, and a service that is no longer active.
 fn ecs_has_fulfilled<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -247,14 +245,8 @@ fn ecs_has_fulfilled<Eng: Send + Sync + 'static>(
     else {
         return true;
     };
-    if service.desired_count != capacity {
-        // The service is being driven to another capacity, so this movement's is not the one
-        // in effect.
-        return false;
-    }
-    // And the tasks that count asked for are the ones the service holds for it, running or on
-    // their way to running; a service short of them is one whose scheduler has not placed the
-    // work the change asked for.
-    let tally = store.service_tally(cluster, service_name);
-    tally.running + tally.pending == capacity
+    // The scaling property itself: a service being driven to another capacity is one this
+    // movement's capacity is not in effect on, and one holding this capacity has realised it,
+    // whatever its scheduler has since managed to place for it.
+    service.desired_count == capacity
 }

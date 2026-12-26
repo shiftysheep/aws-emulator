@@ -33,11 +33,20 @@
 //! readings say it holds more than its function allows.
 //!
 //! What the run put on a STORE this process keeps for it that is not the function's memory is
-//! left out of both ([`Held::discount`]): the files a run writes to its function's ephemeral
-//! storage are a disk on the real runtime and are held in this process's memory here, so
-//! counting them would report a function as holding memory it is not. How much may be left out
-//! is the HOST's own decision, bounded per run and for this process together
+//! left out of both: the files a run writes to its function's ephemeral storage
+//! ([`Held::discount_storage`]) are a disk on the real runtime and are held in this process's
+//! memory here, so counting them would report a function as holding memory it is not. How much
+//! may be left out is the HOST's own decision, bounded per run and for this process together
 //! ([`super::python::Bounds::wrote_to_ephemeral_storage`]).
+//!
+//! The environment's own READ-ONLY FILESYSTEM is left out the same way
+//! ([`Held::discount_filesystem`]): the entries of the deployment package and of the function's
+//! layers are held by this process for the paths `/var/task` and `/opt` serve, and they are a
+//! disk on the real runtime too — "the amount of memory available to your function at runtime"
+//! bounds what the function's own code holds, while the package and the layers extracted beside
+//! it are bounded by the unzipped deployment package quota. They are held before the run's own
+//! start is marked, so what is discounted for them stops where that baseline begins
+//! ([`Held::measure_from_here`]): past it the baseline already leaves them out.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -79,10 +88,21 @@ pub(super) struct Held {
     /// Whether that instant has been marked yet, which is the instant from which a reading
     /// says something about THIS RUN.
     measured: AtomicBool,
-    /// How much of what this thread has faulted in since that baseline is NOT the run's
-    /// memory: the bytes the run put on a store this process keeps for it that is not memory
-    /// at all ([`Self::discount`]).
-    discounted: AtomicU64,
+    /// What the run put on its EPHEMERAL STORAGE, which is a disk on the real runtime and is
+    /// held in this process's memory here ([`Self::discount_storage`]).
+    ///
+    /// An ABSOLUTE figure of how much that store holds, never an increment: the faulted-page
+    /// count it comes out of only ever rises, so the host publishes the whole of what it has
+    /// granted the run each time it grants more.
+    storage_discount: AtomicU64,
+    /// What the ENVIRONMENT's own read-only filesystem holds, which is a disk on the real
+    /// runtime too and is held in this process's memory here
+    /// ([`Self::discount_filesystem`]).
+    ///
+    /// An ABSOLUTE figure of the same kind, published by its own host and kept APART from the
+    /// one above so the two are left out TOGETHER ([`Self::discounted`]) rather than one
+    /// standing in for the other.
+    filesystem_discount: AtomicU64,
 }
 
 impl Held {
@@ -94,7 +114,8 @@ impl Held {
             held_floor: AtomicU64::new(process_held_bytes()),
             peak: AtomicU64::new(0),
             measured: AtomicBool::new(false),
-            discounted: AtomicU64::new(0),
+            storage_discount: AtomicU64::new(0),
+            filesystem_discount: AtomicU64::new(0),
         }
     }
 
@@ -105,23 +126,50 @@ impl Held {
         self.baseline.store(faulted_bytes(), Ordering::Relaxed);
         self.held_floor
             .store(process_held_bytes(), Ordering::Relaxed);
+        // Everything either store held before this instant is already outside every later
+        // reading, because the baseline itself leaves it out — so neither is discounted any
+        // further from here. Leaving a figure standing would take those bytes off the run's
+        // reading TWICE and lift its ceiling by what the environment it runs in holds.
+        self.storage_discount.store(0, Ordering::Relaxed);
+        self.filesystem_discount.store(0, Ordering::Relaxed);
         // Last, so no reading is ever judged against a baseline that is still the one taken
         // when this measurement was built.
         self.measured.store(true, Ordering::SeqCst);
     }
 
-    /// Hold `bytes` of what this thread has faulted in since the baseline to be something
-    /// OTHER than the run's own memory, which is what every reading below then leaves out.
+    /// Hold `bytes` to be what the run's EPHEMERAL STORAGE holds rather than its own memory.
     ///
-    /// The figure is an ABSOLUTE one and is only ever raised, because the faulted-page count
-    /// it is taken out of only ever rises as well: pages this run touched for such a store
-    /// stay counted after the run has given the store's bytes back, so a reading that stopped
-    /// leaving them out would report them as the run's memory. How much may be left out is
-    /// decided and bounded by the HOST before this is called
-    /// ([`super::python::Bounds::wrote_to_ephemeral_storage`]), so no guest can discount
-    /// memory of its own.
-    pub(super) fn discount(&self, bytes: u64) {
-        self.discounted.fetch_max(bytes, Ordering::Relaxed);
+    /// `bytes` is an ABSOLUTE figure — the whole of what that store holds now, not what it just
+    /// grew by — and it is only ever raised, because the faulted-page count it is taken out of
+    /// only ever rises as well: pages this run touched for such a store stay counted after the
+    /// run has given the store's bytes back, so a reading that stopped leaving them out would
+    /// report them as the run's memory. How much may be left out is decided and bounded by the
+    /// HOST before this is called ([`super::python::Bounds::wrote_to_ephemeral_storage`], which
+    /// bounds it by the size the function is configured for and by the pool the runs of this
+    /// process share), so no guest can discount memory of its own.
+    pub(super) fn discount_storage(&self, bytes: u64) {
+        self.storage_discount.fetch_max(bytes, Ordering::Relaxed);
+    }
+
+    /// Hold `bytes` to be what the ENVIRONMENT's own read-only filesystem holds rather than the
+    /// run's memory — the entries of the deployment package and of the function's layers, which
+    /// this process holds for the paths `/var/task` and `/opt` serve.
+    ///
+    /// The same ABSOLUTE unit as [`Self::discount_storage`], kept apart from it so the two
+    /// stores are left out together rather than one standing in for the other, and published by
+    /// the host that holds those entries
+    /// ([`super::python::Bounds::holds_the_environments_filesystem`]), which is already bounded
+    /// by the unzipped deployment package quota.
+    pub(super) fn discount_filesystem(&self, bytes: u64) {
+        self.filesystem_discount.fetch_max(bytes, Ordering::Relaxed);
+    }
+
+    /// What this thread has faulted in since the baseline that is NOT the run's own memory:
+    /// both stores above, left out together.
+    fn discounted(&self) -> u64 {
+        self.storage_discount
+            .load(Ordering::Relaxed)
+            .saturating_add(self.filesystem_discount.load(Ordering::Relaxed))
     }
 
     /// Read what the run holds beyond its baseline, keep it if it is the greatest reading so
@@ -130,7 +178,7 @@ impl Held {
     /// Before the run's own start was marked there is no reading that speaks for the run, so
     /// none is kept.
     pub(super) fn sample(&self) -> u64 {
-        let discounted = self.discounted.load(Ordering::Relaxed);
+        let discounted = self.discounted();
         let faulted = faulted_bytes()
             .saturating_sub(self.baseline.load(Ordering::Relaxed))
             .saturating_sub(discounted);

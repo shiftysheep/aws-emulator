@@ -57,7 +57,20 @@ impl Emulator {
 
     /// Call `target` with a SigV4 credential scope naming `region`.
     pub(crate) async fn call_in(&self, region: &str, target: &str, body: &Value) -> (u16, Value) {
-        let request = http::Request::builder()
+        self.call_with_headers(region, target, body, &[]).await
+    }
+
+    /// [`Self::call_in`] with `headers` written on the request as well — what a caller states
+    /// about the address it dialled this emulator at (`Host`, the forwarded fields a front end
+    /// adds), which is what a published address is composed from.
+    pub(crate) async fn call_with_headers(
+        &self,
+        region: &str,
+        target: &str,
+        body: &Value,
+        headers: &[(&str, &str)],
+    ) -> (u16, Value) {
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("content-type", "application/x-amz-json-1.1")
@@ -68,7 +81,11 @@ impl Emulator {
                     "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/sagemaker/\
                      aws4_request, SignedHeaders=host;x-amz-target, Signature=0000"
                 ),
-            )
+            );
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder
             .body(bytes::Bytes::from(
                 serde_json::to_vec(body).expect("the request body serializes"),
             ))

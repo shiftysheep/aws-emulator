@@ -21,9 +21,9 @@
 //! A brief carries one member BEYOND the modelled ones: where this service's own documentation
 //! describes what a connection of the type is configured with, which the catalog publishes for
 //! the connectors the service maintains and documents itself
-//! ([`crate::state::connection_type_documentation_url`]) and for no other — as an ABSOLUTE
-//! address on the origin that documentation is served from, because the member is a URL a client
-//! dereferences. It is declared from
+//! ([`crate::state::connection_type_documentation_url`]) and for no other — as the PATH of that
+//! page, carrying no host, so a client resolves it against the origin it was served from rather
+//! than against one this service does not answer on. It is declared from
 //! this crate's overlay model, like the capability flags beside it
 //! (`smithy-model/LOCAL-ADDITIONS.md`).
 //!
@@ -97,8 +97,8 @@
 use super::types::*;
 
 /// The largest page `MaxResults` accepts, from the member's own range
-/// (`ListConnectionTypesRequest$MaxResults`, range 1..100) — and so the page size for a
-/// request that names none.
+/// (`ListConnectionTypesRequest$MaxResults`, range 1..100). A request that names no page size
+/// is answered with the whole listing instead (see `handle`).
 const MAX_PAGE_SIZE: i32 = 100;
 
 /// One entry of the listing: a connector the service itself ships, or a custom connection
@@ -122,6 +122,18 @@ impl Listed<'_> {
         }
     }
 
+    /// Whether the catalog records this entry's connector as RETRIEVING the resources of its
+    /// source — enumerating the entities reachable through it. It is published per type, so a
+    /// connector the service ships carries its own catalog row's record of it and a connector an
+    /// account registered the one its registration states: this service holds a route to no
+    /// connector's resources, so a registered connector retrieves none.
+    fn retrieves_resources(&self) -> bool {
+        match self {
+            Self::Shipped(entry) => entry.supports_resource_retrieval,
+            Self::Registered(_) => false,
+        }
+    }
+
     /// What a listing reports about this entry: the brief composed from the same summary a
     /// read of this one type is composed from, with the logo published on `endpoint`.
     fn brief(&self, endpoint: &str) -> ConnectionTypeBrief {
@@ -133,7 +145,15 @@ impl Listed<'_> {
         ConnectionTypeBrief {
             connection_type: Some(summary.connection_type),
             description: summary.description,
-            capabilities: Some(summary.capabilities),
+            // Every capability the catalog publishes about the type, the one stating whether the
+            // connector retrieves the resources of its source among them: a brief is the
+            // discovery document a client gates its connector choice on, so a capability left
+            // out of it would read false by omission
+            // ([`crate::state::listed_capabilities`]).
+            capabilities: Some(crate::state::listed_capabilities(
+                summary.capabilities,
+                self.retrieves_resources(),
+            )),
             display_name: summary.display_name,
             vendor: summary.vendor,
             categories: Some(summary.categories),
@@ -245,13 +265,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // "The maximum number of results to return" (`MaxResults`, range 1..100). Absent,
-        // the page is the largest the model accepts for it; the clamp re-states that range
-        // here so the page size is never 0 even if the boundary validator ever stops
-        // enforcing it.
-        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
-            .unwrap_or(MAX_PAGE_SIZE as usize)
-            .clamp(1, MAX_PAGE_SIZE as usize);
+        // "The maximum number of results to return" (`MaxResults`, range 1..100): the member
+        // bounds the page a caller asked to have bounded, and a request that names none asks
+        // for no bound at all, so the whole discovery listing is answered in one page — a
+        // client learning what it may create a connection with reads the supported types
+        // without having to page for them. The clamp re-states the member's range here so a
+        // page size is never 0 even if the boundary validator ever stops enforcing it.
+        let page_size = match input.max_results {
+            Some(max_results) => usize::try_from(max_results)
+                .unwrap_or(MAX_PAGE_SIZE as usize)
+                .clamp(1, MAX_PAGE_SIZE as usize),
+            None => usize::MAX,
+        };
 
         // Reporting only: the catalog and the registered records are projected out and
         // nothing is written.

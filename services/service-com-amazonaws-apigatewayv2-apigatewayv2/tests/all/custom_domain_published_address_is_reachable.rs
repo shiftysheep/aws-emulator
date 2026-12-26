@@ -6,12 +6,11 @@
 //! whose published endpoint a client was then asked to point an origin and a DNS record at):
 //!
 //! > A member that hands a caller the endpoint of a resource to reach later
-//! > (`DomainNameConfiguration$ApiGatewayDomainName`) carries the NAME of that endpoint, carrying
-//! > no port and no address literal, because what a caller does with the value is write it into a
-//! > DNS record or into another service's origin configuration and neither admits one. That name
-//! > is announced as a host this emulator ANSWERS at, standing for the `host:port` of the socket it
-//! > opened for the record, so a client that resolves the published name through a resolver of this
-//! > emulator and opens a connection to the address it stands for ARRIVES.
+//! > (`DomainNameConfiguration$ApiGatewayDomainName`) carries an address this emulator is reached
+//! > at — the `host:port` of the socket it opened for the record — because no resolver a client of
+//! > this machine has answers for a name in AWS's own zone or in a zone of this emulator's own
+//! > invention. That address is announced as one this emulator ANSWERS at, so a client that opens
+//! > a connection to the published endpoint ARRIVES.
 //!
 //! The rows span what the rule generalises over: the form of the domain name (a plain name, a
 //! wildcard record, a single label), the Region the record was created in (one carrying a digit,
@@ -30,8 +29,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::api_lifecycle::{
-    as_str, call_in_region, emulator_with_engine, names_an_endpoint_host,
-    publishes_an_endpoint_address, served_domain_name_authority,
+    as_str, call_in_region, emulator_with_engine, publishes_an_endpoint_address,
+    served_domain_name_authority,
 };
 use crate::domain_name_lifecycle::certificate_arn;
 
@@ -108,9 +107,9 @@ fn published_addresses(case: &str, record: &Value) -> Vec<String> {
         .collect()
 }
 
-/// RULE: a client that resolves the published endpoint through this emulator's own register and
-/// opens a connection to the address it stands for arrives — on every entry of the record's
-/// configuration list, whatever the record is named and whichever Region it was created in.
+/// RULE: a client that opens a connection to the published endpoint arrives — on every entry of
+/// the record's configuration list, whatever the record is named and whichever Region it was
+/// created in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_handed_the_published_endpoint_can_open_a_connection_to_it() {
     let (emulator, engine) = emulator_with_engine();
@@ -157,13 +156,12 @@ async fn a_client_handed_the_published_endpoint_can_open_a_connection_to_it() {
         );
         for (index, address) in published.iter().enumerate() {
             assert!(
-                names_an_endpoint_host(address),
-                "case {case:?}: expected configuration {index} to publish the endpoint's own DNS \
-                 host name, got {address:?}"
+                publishes_an_endpoint_address(address),
+                "case {case:?}: expected configuration {index} to publish the address this \
+                 emulator serves the record at, got {address:?}"
             );
-            // What a client resolving that name through a resolver OF this emulator is answered:
-            // this service's own plane, which is what makes the name one a caller may point an
-            // origin or an alias record at.
+            // What a client handed that address is answered by: this service's own plane, which
+            // is what the register of announced addresses stands behind.
             let answering = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
                 .expect("the engine vends the register of announced names")
                 .answering_service(address);
@@ -174,20 +172,19 @@ async fn a_client_handed_the_published_endpoint_can_open_a_connection_to_it() {
                  answers at, got {answering:?} for {address:?}"
             );
             let served_at = served_domain_name_authority(&engine, row.domain);
-            assert!(
-                publishes_an_endpoint_address(&served_at),
-                "case {case:?}: expected configuration {index} to stand for the address this \
-                 emulator serves the record at, got {served_at:?}"
+            assert_eq!(
+                *address, served_at,
+                "case {case:?}: expected configuration {index} to publish the address this \
+                 emulator serves the record at ({served_at:?}), got {address:?}"
             );
 
-            // The property the recorded case lost: a connection to the endpoint the published
-            // name stands for is ACCEPTED, so the caller arrives somewhere rather than at a name
-            // nothing stands behind. The host is asserted to be the loopback interface the core
-            // binds its listeners on before it is dialled, and the dial itself names that
-            // interface.
+            // The property the recorded case lost: a connection to the published endpoint is
+            // ACCEPTED, so the caller arrives somewhere rather than at a name nothing stands
+            // behind. The host is asserted to be the loopback interface the core binds its
+            // listeners on before it is dialled, and the dial itself names that interface.
             let dialled: std::net::SocketAddr = served_at.parse().unwrap_or_else(|error| {
                 panic!(
-                    "case {case:?}: expected configuration {index} to stand for an address, got \
+                    "case {case:?}: expected configuration {index} to publish an address, got \
                      {served_at:?}: {error}"
                 )
             });

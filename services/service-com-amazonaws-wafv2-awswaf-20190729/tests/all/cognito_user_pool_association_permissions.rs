@@ -14,7 +14,9 @@
 //! single action covering both (`crate::protected_resource_association_authorization`). So
 //! a caller holding WAF's own actions, or the pool's action for the OTHER direction, is
 //! refused with the AWS-common `AccessDeniedException`, the binding is left exactly as it
-//! was, and a caller holding the action for the direction it asked for is served.
+//! was, and a caller holding the action for the direction it asked for is served. The
+//! refusal is the POOL OWNER's, so it reaches the caller as Amazon Cognito answered it
+//! (`crate::relayed_owner_refusal`, where that envelope is the rule under test).
 //!
 //! The decision is the real one: the principals below are IAM's OWN records, written
 //! through IAM's own operations over the same engine, and the evaluation is
@@ -33,6 +35,9 @@ use crate::protected_resource_association_authorization::{
     allow, assert_access_denied, no_policy_allows, not_authorized, role_session, user,
     web_acl_in_front_of, EXPLICIT_DENY,
 };
+use crate::relayed_owner_refusal::{
+    assert_relayed, COGNITO_RELAY_CODE, COGNITO_RELAY_SERVICE, COGNITO_RELAY_STATUS,
+};
 use crate::web_acl_lifecycle::{create_web_acl, Waf};
 
 /// The action Amazon Cognito publishes for putting a web ACL in front of one of its user
@@ -48,7 +53,7 @@ const DISASSOCIATE: &str =
 /// `AssociateWebACLRequest$ResourceArn` documents for an Amazon Cognito user pool
 /// ("arn:partition:cognito-idp:region:account-id:userpool/user-pool-id"), which is both what
 /// the request carries and what a policy statement about that pool names.
-fn pool_arn(region: &str, pool_id: &str) -> String {
+pub(crate) fn pool_arn(region: &str, pool_id: &str) -> String {
     format!(
         "arn:aws:cognito-idp:{region}:{}:userpool/{pool_id}",
         ::engine::emulator_account_id()
@@ -121,7 +126,7 @@ async fn attaching_to_a_user_pool_needs_the_pools_own_association_action() {
         ),
         (
             "a role holding the pool owner's actions account-wide",
-            pool_arn("us-east-1", "us-east-1_cDeFgHiJk"),
+            pool_arn("us-west-2", "us-west-2_cDeFgHiJk"),
             vec![allow(json!("cognito-idp:*"), json!("*"))],
             None,
         ),
@@ -157,11 +162,16 @@ async fn attaching_to_a_user_pool_needs_the_pools_own_association_action() {
             Some(reason) => {
                 assert_access_denied(case, status, &body);
                 // Which of IAM's two rules refused is part of the sentence, and the row says
-                // which one its policies earn.
-                assert_eq!(
+                // which one its policies earn — reaching the caller as Amazon Cognito's own
+                // refusal of the call WAF made on its behalf
+                // (`crate::relayed_owner_refusal`).
+                assert_relayed(
+                    case,
                     body["Message"].as_str().unwrap_or_default(),
-                    not_authorized(&principal.arn, ASSOCIATE, pool, reason),
-                    "case {case:?}: expected IAM's refusal sentence, got {body}"
+                    &not_authorized(&principal.arn, ASSOCIATE, pool, reason),
+                    COGNITO_RELAY_SERVICE,
+                    COGNITO_RELAY_STATUS,
+                    COGNITO_RELAY_CODE,
                 );
                 assert_eq!(
                     bound, None,
@@ -284,7 +294,7 @@ async fn detaching_from_a_user_pool_needs_the_pools_own_removal_action() {
         ),
         (
             "only WAF's own actions",
-            pool_arn("eu-central-1", "eu-central-1_jKlMnOpQr"),
+            pool_arn("us-west-2", "us-west-2_jKlMnOpQr"),
             allow(json!("wafv2:*"), json!("*")),
             Some(no_policy_allows(DISASSOCIATE)),
         ),
@@ -333,10 +343,13 @@ async fn detaching_from_a_user_pool_needs_the_pools_own_removal_action() {
         match refusal {
             Some(reason) => {
                 assert_access_denied(case, status, &body);
-                assert_eq!(
+                assert_relayed(
+                    case,
                     body["Message"].as_str().unwrap_or_default(),
-                    not_authorized(&principal.arn, DISASSOCIATE, pool, reason),
-                    "case {case:?}: expected IAM's refusal sentence, got {body}"
+                    &not_authorized(&principal.arn, DISASSOCIATE, pool, reason),
+                    COGNITO_RELAY_SERVICE,
+                    COGNITO_RELAY_STATUS,
+                    COGNITO_RELAY_CODE,
                 );
                 assert_eq!(
                     left.as_deref(),
@@ -385,15 +398,18 @@ async fn every_kind_of_principal_is_judged_on_its_own_policies_for_a_pool() {
         .await;
     let case = "an IAM user holding only WAF's actions";
     assert_access_denied(case, status, &body);
-    assert_eq!(
+    assert_relayed(
+        case,
         body["Message"].as_str().unwrap_or_default(),
-        not_authorized(
+        &not_authorized(
             &refused_user.arn,
             ASSOCIATE,
             &pool,
-            &no_policy_allows(ASSOCIATE)
+            &no_policy_allows(ASSOCIATE),
         ),
-        "case {case:?}: expected IAM's sentence naming the user, got {body}"
+        COGNITO_RELAY_SERVICE,
+        COGNITO_RELAY_STATUS,
+        COGNITO_RELAY_CODE,
     );
 
     // An IAM user holding the pool's own action is served.

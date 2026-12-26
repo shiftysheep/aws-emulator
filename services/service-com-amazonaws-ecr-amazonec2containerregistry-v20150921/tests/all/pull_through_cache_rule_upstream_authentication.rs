@@ -14,10 +14,12 @@
 //! assumed by Amazon ECR to authenticate to the ECR upstream registry. This role must be in
 //! the same account as the registry that you are configuring" (`customRoleArn`) — while the
 //! `credentialArn` secret holds "the credentials to authenticate to the upstream registry",
-//! an account AT that registry. A rule whose credential is not authenticated where it is
-//! presented reports `isValid: false` with the failure code for that step, and the code for
-//! a credential that cannot be RETRIEVED stays reserved for a secret that cannot be read, so
-//! an operator can tell the two apart.
+//! an account AT that registry. An upstream ECR reaches with an Amazon Web Services identity,
+//! or one it caches from anonymously, presents no credential OF THE RULE, so a credential
+//! such a rule also carries decides nothing. A rule whose credential is not authenticated
+//! where it is presented reports `isValid: false` with the failure code for that step, and
+//! the code for a credential that cannot be RETRIEVED stays reserved for a secret that cannot
+//! be read, so an operator can tell the two apart.
 
 use serde_json::{json, Value};
 
@@ -104,13 +106,14 @@ fn cases() -> Vec<Case<'static>> {
             failure_code: None,
         },
         Case {
-            name: "an Amazon ECR upstream is not reached with a credential of a secret",
+            name: "an Amazon ECR upstream is reached by an identity, so a secret it does not \
+                   need changes nothing",
             prefix: "ecr-secret-cache",
             upstream_registry: Some("ecr"),
             upstream_registry_url: "000000000000.dkr.ecr.us-east-2.amazonaws.com",
             credential_arn: Some(SECRET),
             custom_role_arn: None,
-            failure_code: Some(ACCESS_DENIED),
+            failure_code: None,
         },
         Case {
             name: "Docker Hub holds its own accounts, so this account's credential is not one",

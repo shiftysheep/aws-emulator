@@ -8,9 +8,13 @@
 //! diagnosis is appended to it. Four rules, each driven over a TABLE of inputs rather than
 //! one request:
 //!
-//! RULE 1 — a resume token (`ExclusiveStartKey`) that is no key of the schema being paged is
-//! refused with the fixed invalid-token sentence ALONE: no attribute name, no schema, and no
-//! trailing reason clause. The rows span HOW the token fails to be that key (a key attribute
+//! RULE 1 — a resume token (`ExclusiveStartKey`) that states no key element at all, and an
+//! INDEX cursor short of an element either schema declares, are refused with the fixed
+//! invalid-token sentence ALONE: no attribute name, no schema, and no trailing reason clause.
+//! A token that STATES a key element the schema being paged does not match carries that
+//! schema's own mismatch clause behind the sentence on the read that details a mismatch
+//! (`Scan`), and the sentence alone on the read that does not (`Query`). The rows span HOW the
+//! token fails to be that key (a key attribute
 //! left out, an attribute the schema declares no key for, a spare attribute beside the key, a
 //! key attribute of another type, no attribute at all), the schema being paged (a composite
 //! base table and a global secondary index), the read carrying it (`Query` and `Scan`) and the
@@ -160,19 +164,19 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_a
             "a key attribute left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "an attribute the schema declares no key for",
             None,
             json!({"title": {"S": "river song"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a key attribute of another type",
@@ -192,7 +196,7 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_a
             Some(INDEX),
             json!({"gpk": {"S": "g"}, "pk": {"S": "p"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
     ];
 

@@ -370,7 +370,11 @@ async fn a_finished_jobs_metadata_object_indexes_what_the_job_really_wrote() {
             "case {:?}: the segment reports whether a blueprint extracted it, got {metadata}",
             case.name
         );
-        let custom_uri = output_uri(case, &job_id, insights::CUSTOM_OUTPUT_OBJECT);
+        // The one segment's custom extraction, addressed by its segment and by the one
+        // blueprint the row runs under.
+        let custom_object =
+            insights::custom_output_object(insights::ONLY_SEGMENT_INDEX, 0);
+        let custom_uri = output_uri(case, &job_id, &custom_object);
         assert_eq!(
             segment.get("custom_path").and_then(Value::as_str),
             case.under_a_blueprint.then_some(custom_uri.as_str()),
@@ -399,11 +403,7 @@ async fn a_finished_jobs_metadata_object_indexes_what_the_job_really_wrote() {
             );
         }
         if !case.under_a_blueprint {
-            let (status, _, _) = s3_get(
-                &router,
-                &output_key(case, &job_id, insights::CUSTOM_OUTPUT_OBJECT),
-            )
-            .await;
+            let (status, _, _) = s3_get(&router, &output_key(case, &job_id, &custom_object)).await;
             assert_eq!(
                 status, 404,
                 "case {:?}: a job no blueprint extracted writes no custom output, got HTTP \

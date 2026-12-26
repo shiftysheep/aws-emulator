@@ -244,6 +244,23 @@ pub(crate) async fn poll_until_terminal(
         if ["SUCCEEDED", "FAILED"].contains(&reported.as_str()) {
             return document;
         }
+        // Every member a terminal status carries belongs to that status: a failure states
+        // why an export encountered an error and a manifest, a cutoff and an itemsCount
+        // describe what a completed one left behind, so an export the service is still
+        // processing publishes none of them — whatever its own write has already run into.
+        for member in [
+            "failureCode",
+            "failureMessage",
+            "exportManifest",
+            "exportDataCutoffTime",
+            "itemsCount",
+        ] {
+            assert!(
+                document.get(member).is_none(),
+                "case {case:?}: {member} belongs to a terminal export, got it on a \
+                 {reported} one: {document:?}"
+            );
+        }
         if seen.last() != Some(&reported) {
             seen.push(reported);
         }

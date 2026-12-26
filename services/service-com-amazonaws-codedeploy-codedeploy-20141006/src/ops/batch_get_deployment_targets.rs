@@ -13,13 +13,18 @@
 //! differently. A deployment the clock has not started yet has no target state
 //! to report, which is its `DeploymentNotStartedException`.
 //!
-//! Every id the request names has to BE a target of that deployment: unlike the
-//! other batch readers of this service, this one models
+//! Every id the request names is RESOLVED against that deployment's own targets:
+//! the batch answers the targets the deployment holds, so an id naming none of
+//! them is left out of the answer rather than refusing the call, and a client
+//! batch-reading a set of candidate ids learns which of them this deployment
+//! touched. The exception is an id naming a HOST — an EC2/on-premises instance,
+//! which this service resolves for itself — which is why the operation models
+//! `InstanceDoesNotExistException` beside
 //! `DeploymentTargetDoesNotExistException` ("The provided target ID does not
-//! belong to the attempted deployment"), so an id the deployment does not hold
-//! is refused rather than dropped from the answer. An id outside the FORM a
-//! target of the deployment's compute platform is reported under names no
-//! target anywhere, which is `InvalidDeploymentTargetIdException`; see
+//! belong to the attempted deployment"); see
+//! [`crate::state::host_target_refusal`]. An id outside the FORM a target of the
+//! deployment's compute platform is reported under names no target anywhere,
+//! which is `InvalidDeploymentTargetIdException`; see
 //! [`crate::state::check_deployment_target_id`].
 //!
 //! This is the ONLY file to touch for this operation.

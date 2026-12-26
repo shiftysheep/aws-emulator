@@ -10,7 +10,10 @@
 //! configuration data — the store `LocationUri` selects with `hosted`. A request that would
 //! leave a profile of any other location naming a key is refused `BadRequestException` (400,
 //! `smithy_query(query="operation",operation="CreateConfigurationProfile")`) and stores
-//! nothing, whether it is the create or a later update that names it.
+//! nothing, whether it is the create or a later update that names it. The refusal is
+//! AppConfig's own FIXED sentence for the rule — the cross-member semantic rule has a
+//! sentence of its own rather than the validation template an input-shape constraint
+//! violation renders — so it carries nothing of the request.
 //!
 //! The rows span what the rule generalises over: every location kind the model's
 //! `LocationUri` documentation lists, crossed with each of the forms `KmsKeyIdentifier`
@@ -19,6 +22,8 @@
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_appconfig_amazonappconfig::state::configuration_key::NON_HOSTED_KEY_MESSAGE;
 
 use super::appconfig_workflow::{
     create_application, create_profile_from, json_call, router, with_required_retrieval_role,
@@ -157,7 +162,8 @@ async fn listed_profiles(router: &MultiServiceRouter, application: &str) -> Vec<
 }
 
 /// The refusal a request naming a key for a non-hosted location must carry: 400, the modelled
-/// `BadRequestException`, and a message naming the member and the location that forbids it.
+/// `BadRequestException`, and AppConfig's own fixed sentence for the rule — which carries
+/// nothing of the request, neither the key named nor the location that forbids it.
 fn assert_refused(case: &str, answer: &Answer, location_uri: &str, identifier: &str) {
     assert_eq!(
         answer.status,
@@ -172,10 +178,14 @@ fn assert_refused(case: &str, answer: &Answer, location_uri: &str, identifier: &
         answer.error_code()
     );
     let message = answer.string("Message").unwrap_or_default();
-    for expected in ["kmsKeyIdentifier", identifier, location_uri] {
+    assert_eq!(
+        message, NON_HOSTED_KEY_MESSAGE,
+        "case {case:?}: expected {NON_HOSTED_KEY_MESSAGE:?}, got {message:?}"
+    );
+    for withheld in [identifier, location_uri] {
         assert!(
-            message.contains(expected),
-            "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"
+            !message.contains(withheld),
+            "case {case:?}: the sentence withholds {withheld:?}, got {message:?}"
         );
     }
 }

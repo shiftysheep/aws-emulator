@@ -23,16 +23,17 @@
 //!
 //! 2. A member the model leaves OPTIONAL but this operation requires for the event source or
 //!    the starting position the request names — `StartingPosition`, "Required for Amazon
-//!    Kinesis and Amazon DynamoDB Stream event sources", and `StartingPositionTimestamp`,
-//!    "With StartingPosition set to AT_TIMESTAMP, the time from which to start reading" — is
-//!    refused, when absent, as the request validation error it is: AWS's envelope over that
-//!    member's lowerCamel path. The member a SOURCE's own configuration structure requires —
-//!    `DocumentDBEventSourceConfig$DatabaseName`, "the name of the database to consume within
-//!    the DocumentDB cluster" — is refused as the parameters that are wrong instead, naming
-//!    the structure and the member inside it, on both calls that state that structure. The
-//!    rows differ along which member is absent, which source the mapping names (each source
-//!    that needs it and sources that do not), which starting position it asks for and which
-//!    call states the structure.
+//!    Kinesis and Amazon DynamoDB Stream event sources" — is refused, when absent, as the
+//!    request validation error it is: AWS's envelope over that member's lowerCamel path. The
+//!    INSTANT that position reads from — `StartingPositionTimestamp`, "With StartingPosition
+//!    set to AT_TIMESTAMP, the time from which to start reading" — is refused with the fixed
+//!    sentence naming what such a request has to add instead. The member a SOURCE's own
+//!    configuration structure requires — `DocumentDBEventSourceConfig$DatabaseName`, "the name
+//!    of the database to consume within the DocumentDB cluster" — is refused as the parameters
+//!    that are wrong, naming the structure and the member inside it, on both calls that state
+//!    that structure. The rows differ along which member is absent, which source the mapping
+//!    names (each source that needs it and sources that do not), which starting position it
+//!    asks for and which call states the structure.
 //!
 //! 3. `TumblingWindowInSeconds` is "(Kinesis and DynamoDB Streams only) The duration in
 //!    seconds of a processing window for DynamoDB and Kinesis Streams event sources. A value
@@ -309,12 +310,9 @@ async fn a_wrong_shaped_event_source_arn_is_refused_with_the_format_its_service_
     }
 }
 
-/// The lowerCamel member paths AWS's validation error names the two conditionally required
-/// members by, from the model's own member names (`StartingPosition`,
-/// `StartingPositionTimestamp`).
+/// The lowerCamel member path AWS's validation error names the conditionally required member
+/// by, from the model's own member name (`StartingPosition`).
 const STARTING_POSITION_PATH: &str = "startingPosition";
-/// See [`STARTING_POSITION_PATH`].
-const STARTING_POSITION_TIMESTAMP_PATH: &str = "startingPositionTimestamp";
 
 /// See [`STARTING_POSITION_PATH`]: the member a mapping onto a DocumentDB cluster
 /// requires, nested in the structure it arrives in (`DocumentDBEventSourceConfig`,
@@ -329,6 +327,14 @@ fn absent_member_refusal(member_path: &str) -> String {
          constraint: Member must not be null."
     )
 }
+
+/// The whole refusal a request asking for the position that reads from a stated INSTANT and
+/// stating no instant answers: the fixed sentence naming the one thing it has to add, rather
+/// than the envelope above.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-esm-unrecognized-source-and-missing-start-timestamp-refused`, step `task#8`.
+const ABSENT_TIMESTAMP_REFUSAL: &str = "Need to specify a timestamp";
 
 /// The whole refusal a request that left out the member nested inside its source's own
 /// configuration structure answers: the parameters that are wrong, outermost member first.
@@ -369,13 +375,13 @@ fn member_rows() -> Vec<MemberRow> {
             case: "a kinesis data stream read from a timestamp that is not stated",
             event_source: Some(KINESIS_SOURCE),
             extras: json!({ "StartingPosition": "AT_TIMESTAMP" }),
-            absent: Some(absent_member_refusal(STARTING_POSITION_TIMESTAMP_PATH)),
+            absent: Some(ABSENT_TIMESTAMP_REFUSAL.to_string()),
         },
         MemberRow {
             case: "a documentdb change stream read from a timestamp that is not stated",
             event_source: Some(DOCDB_SOURCE),
             extras: json!({ "StartingPosition": "AT_TIMESTAMP" }),
-            absent: Some(absent_member_refusal(STARTING_POSITION_TIMESTAMP_PATH)),
+            absent: Some(ABSENT_TIMESTAMP_REFUSAL.to_string()),
         },
         MemberRow {
             case: "a kinesis data stream read from the latest records",
@@ -457,11 +463,11 @@ fn member_rows() -> Vec<MemberRow> {
 }
 
 /// RULE: a member this operation requires for the source or the position a request names,
-/// though the model leaves it optional, is refused when absent with the modelled 400 —
-/// AWS's request-validation envelope over the member's own path for the two members of the
-/// input itself, and the parameters-are-wrong sentence for the one nested inside a source's
-/// own configuration structure — and nothing is stored; a request that needs no member it
-/// left out is accepted.
+/// though the model leaves it optional, is refused when absent with the modelled 400 — AWS's
+/// request-validation envelope over the member's own path for the POSITION, the fixed sentence
+/// naming what it has to add for the INSTANT that position reads from, and the
+/// parameters-are-wrong sentence for the one nested inside a source's own configuration
+/// structure — and nothing is stored; a request that needs no member it left out is accepted.
 #[tokio::test]
 async fn a_member_required_for_the_named_source_is_refused_as_a_validation_error_when_absent() {
     let router = emulator();

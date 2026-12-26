@@ -228,7 +228,7 @@ fn assert_reported(case: &str, row: &Row, key_pair: &Value) {
             .unwrap_or_default()
             .contains(ACCOUNT),
         "case {case}: a support code names the account the service holds the key pair in, not \
-         the caller's, got {key_pair:?}"
+         the one the call was signed for, got {key_pair:?}"
     );
     assert!(
         key_pair["createdAt"].as_f64().unwrap_or_default() > 0.0,

@@ -21,7 +21,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{array, call, member, ok};
+use crate::support::{array, assets_as_reported, call, member, ok};
 
 /// The IAM roles the agent space of this suite associates with itself, so an update may
 /// point a threat model at either of them.
@@ -32,17 +32,21 @@ const OTHER_LISTED_ROLE: &str = "arn:aws:iam::000000000000:role/SecurityAgentThr
 /// The members `UpdateThreatModelOutput` and `ThreatModel` share, which an update's echo and
 /// a later read must therefore agree on
 /// (`smithy_query(query="shape",shape="ThreatModel",
-/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
-const SHARED_MEMBERS: [&str; 9] = [
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// plus the two the recorded wire carries on both. `assets` is checked beside this list
+/// rather than inside it, because a response reports the asset bag PROJECTED (see
+/// [`assets_as_reported`]) rather than as the request spelled it.
+const SHARED_MEMBERS: [&str; 10] = [
     "threatModelId",
     "agentSpaceId",
     "title",
     "description",
-    "assets",
     "scopeDocs",
     "serviceRole",
     "logConfig",
     "createdAt",
+    "ownerId",
+    "agentInstanceId",
 ];
 
 /// An agent space listing both roles of this suite, as the id of the record it minted.
@@ -119,6 +123,10 @@ async fn an_update_persists_to_the_stored_threat_model() {
         (
             "new inputs to analyse",
             json!({
+                // A write that supplies documents names the role the agent reads them under
+                // (`tests/all/threat_model_documents_need_a_service_role.rs` owns that rule),
+                // so an update that rewrites the scoped documents names it too.
+                "serviceRole": LISTED_ROLE,
                 "assets": {
                     "sourceCode": [{"s3Location": "s3://sec-agent/updated.zip"}],
                     "integratedRepositories": [{
@@ -178,6 +186,21 @@ async fn an_update_persists_to_the_stored_threat_model() {
                  {updated}"
             );
         }
+        // The asset bag the update leaves in effect, reported with every one of its lists
+        // present: the bag the request named, or the one the create left when it named none.
+        let expected_assets = match changes.get("assets") {
+            Some(assets) => assets_as_reported(Some(assets)),
+            None => created
+                .get("assets")
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: the create answered no assets")),
+        };
+        assert_eq!(
+            updated.get("assets"),
+            Some(&expected_assets),
+            "case {case:?}: expected the update to answer assets as {expected_assets}, got \
+             {updated}"
+        );
         // The record was written, so it says when: `updatedAt` moves, `createdAt` does not.
         assert_eq!(
             updated.get("createdAt"),
@@ -192,7 +215,7 @@ async fn an_update_persists_to_the_stored_threat_model() {
         // The read of the store answers the SAME record the update echoed, member for
         // member: the update went to the one stored threat model rather than to a copy.
         let stored = read_threat_model(&router, &agent_space_id, &threat_model_id, case).await;
-        for name in SHARED_MEMBERS {
+        for name in SHARED_MEMBERS.iter().chain(["assets"].iter()) {
             assert_eq!(
                 stored.get(name),
                 updated.get(name),
@@ -385,7 +408,7 @@ async fn a_refused_update_writes_nothing() {
         // Nothing the refusal named was written: the stored record still reads back exactly
         // as the create answered it.
         let stored = read_threat_model(&router, &here, &threat_model_id, case).await;
-        for name in SHARED_MEMBERS {
+        for name in SHARED_MEMBERS.iter().chain(["assets"].iter()) {
             assert_eq!(
                 stored.get(name),
                 created.get(name),

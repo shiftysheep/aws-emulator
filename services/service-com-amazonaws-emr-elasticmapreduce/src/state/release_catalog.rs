@@ -269,6 +269,9 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 15), "3.3.6"),
             ((7, 5), "3.4.0"),
             ((7, 6), "3.4.1"),
+            // The 7.14 line carries the next Hadoop patch release, as the Release Guide's
+            // release-version table lists it for that line.
+            ((7, 14), "3.4.2"),
         ],
         removed_from: None,
     },

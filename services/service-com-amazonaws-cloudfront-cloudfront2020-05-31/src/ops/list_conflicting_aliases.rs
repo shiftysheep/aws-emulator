@@ -187,27 +187,26 @@ fn conflict_position(conflict: &ConflictingAlias) -> (String, String) {
     )
 }
 
-/// The sentence CloudFront refuses a `ListConflictingAliases` whose `Alias` it will not act on
-/// with — the one it states for an alternate domain name parameter it will not act on, naming the
-/// member the alias travels in a distribution configuration as (`CNAME`, the XML name of
-/// `AliasList`'s member).
+/// The model's name for the member an alternate domain name travels in a distribution
+/// configuration as (`CNAME`, the XML name of `AliasList`'s member), which is the member this
+/// listing names when it refuses the `Alias` it was asked to search on.
+const ALIAS_PARAMETER_MEMBER: &str = "CNAME";
+
+/// The modelled `InvalidArgument` (HTTP 400) this listing refuses an `Alias` it will not search
+/// on with: the one sentence this service refuses a parameter it will not act on with
+/// ([`crate::state::invalid_parameter_member_message`]), naming the member the alias travels in
+/// a distribution configuration as ([`ALIAS_PARAMETER_MEMBER`]).
 ///
 /// ONE sentence for both readings of that parameter this operation refuses: a value that is no
 /// domain name at all ([`crate::state::domain_name_refusal`]) and a domain name the caller has
 /// shown no control of
 /// ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::alias_control_is_shown`]).
 /// Either way the parameter is one this listing will not search on.
-///
-/// Fixed service text: it states what was wrong with the parameter rather than which value
-/// carried it, so nothing the request supplied reaches the wire.
-const INVALID_ALIAS_PARAMETER_MESSAGE: &str =
-    "The parameter CNAME contains one or more parameters that are not valid.";
-
-/// The modelled `InvalidArgument` (HTTP 400) this listing refuses an `Alias` it will not search
-/// on with ([`INVALID_ALIAS_PARAMETER_MESSAGE`]).
 fn invalid_alias_parameter() -> ListConflictingAliasesError {
     ListConflictingAliasesErrorModeled::InvalidArgument(InvalidArgument {
-        message: Some(INVALID_ALIAS_PARAMETER_MESSAGE.to_string()),
+        message: Some(crate::state::invalid_parameter_member_message(
+            ALIAS_PARAMETER_MEMBER,
+        )),
     })
     .into()
 }

@@ -76,6 +76,12 @@
 //! clause names the service's ([`at_requested_capacity_bound`]), because a bound a client is
 //! told to satisfy is the one the service applies.
 //!
+//! A requirement the walk never measures at all — a character constraint the boundary cannot
+//! apply, one the model declares on no shape, or a CEILING an operation's own validation
+//! enforces below the modelled one — is stated in that same envelope by the handler that takes
+//! the member ([`pattern_refusal`], [`enforced_length_refusal`]), so one broken requirement
+//! reads alike whichever layer measured the value.
+//!
 //! # Why two seams
 //!
 //! The framework refuses the request before any handler runs, and asks this service for the
@@ -161,7 +167,11 @@ const CODE_BLOCK_MEMBER: &str = "codeBlock";
 /// src/ops/*.rs` names exactly these, one per operation file; one missing from this list is
 /// not a wrong clause, only a clause stating the constraint that failed at the element's own
 /// path.
-const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = {
+///
+/// `pub(crate)` because the request-DESERIALIZATION layer in front of these same operations
+/// ([`super::unreadable_values`]) reads a body against the addressed operation's input through
+/// this one list, so the two layers cannot resolve an operation's input differently.
+pub(crate) const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = {
     use crate::ops::types;
 
     &[
@@ -551,7 +561,7 @@ fn published_resource_arn_clause(stated: &[Violation]) -> Option<Violation> {
 /// clause a handler states for a constraint of the service's own quote an expression the same
 /// way. No expression of this service anchors its own branches, so what every pattern but the
 /// ones above is quoted as is the expression inside its whole-value pair.
-fn quoted_pattern(pattern: &str) -> String {
+pub(crate) fn quoted_pattern(pattern: &str) -> String {
     service_common::validation::unanchored_unless_published_as_declared(
         pattern,
         PATTERNS_PUBLISHED_AS_DECLARED,
@@ -653,6 +663,40 @@ pub fn pattern_refusal(member: &str, pattern: &str, value: &str) -> Option<Strin
         &Refusal::Invalid(vec![violation]),
         quoted_pattern,
         withholds_value,
+    )
+    .map(|stated| stated.message)
+}
+
+/// The sentence a value LONGER than the ceiling the service enforces at `member` is refused
+/// with, in the SAME envelope and clause every other broken input requirement of this service
+/// is stated in ([`stated_refusal`]) — one validation error, naming the member and the
+/// maximum — and QUOTING the value the request carried.
+///
+/// It exists for the same reason [`pattern_refusal`] does: a requirement the framework's
+/// boundary applies is not the only one a value is measured against. Where the service
+/// enforces a ceiling NARROWER than the one the member's shape declares, the walk admits the
+/// value and the handler that takes the member measures it, so the refusal a client sees is
+/// the length clause it would have seen whichever layer measured it.
+///
+/// The value IS quoted, unlike the clause the framework writes for the modelled `@length` of
+/// the same member ([`withholds_value`]): a ceiling the service enforces of its own is stated
+/// as that layer states it, and it hands the offending value back. It is held to the one
+/// ceiling a clause of this tree quotes within (`service_common::validation::quoted_echo`), so
+/// no response is sized by the request.
+#[must_use]
+pub fn enforced_length_refusal(member: &str, maximum: i64, value: &str) -> Option<String> {
+    let violation = Violation {
+        path: member.to_string(),
+        kind: ViolationKind::MaxLength(maximum),
+        value: Some(service_common::validation::quoted_echo(value).into_owned()),
+        sensitive: false,
+    };
+    service_common::validation_message::aws_validation_refusal_withholding_violations_with(
+        &Refusal::Invalid(vec![violation]),
+        quoted_pattern,
+        // The clause states the value: that is the whole difference between a ceiling this
+        // service enforces itself and the modelled bound the walk measures.
+        |_| false,
     )
     .map(|stated| stated.message)
 }

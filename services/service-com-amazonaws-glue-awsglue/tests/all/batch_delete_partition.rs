@@ -23,7 +23,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages::{
-    BATCH_PARTITION_NOT_FOUND, PARTITION_NOT_FOUND,
+    PARTITION_NOT_FOUND, PARTITION_NOT_FOUND_ON_DELETE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -435,8 +435,8 @@ async fn an_item_the_table_holds_no_partition_for_fails_only_itself() {
             );
             assert_eq!(
                 detail["ErrorMessage"].as_str(),
-                Some(BATCH_PARTITION_NOT_FOUND),
-                "case {case}: error {position} must carry the batch's partition miss wording, \
+                Some(PARTITION_NOT_FOUND_ON_DELETE),
+                "case {case}: error {position} must carry the delete's partition miss wording, \
                  got {entry}"
             );
             assert_eq!(

@@ -263,23 +263,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing of the store outlives the block.
         let (database_name, table_name, updated) = {
             let mut store = state.lock();
-            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name)
-            else {
-                return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::database_not_found(
-                            &input.database_name,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+            // A call addressed to a RESOURCE LINK acts on the TARGET it points at, followed
+            // exactly one hop ([`crate::state::resource_links`]): an update through a table
+            // link writes the definition of a partition of the target table.
+            let address = match store.table_address_through_links(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            ) {
+                Ok(address) => address,
+                Err(fault) => {
+                    return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(fault.message()),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
             };
-            let database_name = database.name.clone();
-            let Some(table) = database
-                .tables
-                .get_mut(&crate::state::fold_name(&input.table_name))
-            else {
+            let database_name = address.database_name.clone();
+            let Some(table) = store.table_at_mut(&address) else {
                 return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::table_not_found(&input.table_name)),

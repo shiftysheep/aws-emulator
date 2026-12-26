@@ -1506,6 +1506,15 @@ pub(super) enum Provisioner {
     ///
     /// Its identity is the ARN that service mints too, for the same reason.
     CodeConnectionsHost,
+    /// `AWS::CodeStarConnections::Connection`: the same connection at the EARLIER endpoint of
+    /// that API, which CloudFormation publishes a type of its own for. `CreateConnection` makes
+    /// it there and `DeleteConnection` removes it; that endpoint publishes no call that
+    /// reconfigures one either, so every property of the type is create-only
+    /// ([`codestarconnections_resources`]).
+    ///
+    /// Its identity is the ARN that endpoint MINTS, for the reason the renamed endpoint's
+    /// connection's is.
+    CodeStarConnectionsConnection,
     /// `AWS::AutoScalingPlans::ScalingPlan`: the scaling plan AWS Auto Scaling holds, which
     /// `CreateScalingPlan` makes, `UpdateScalingPlan` rewrites and `DeleteScalingPlan` removes.
     ///
@@ -2831,6 +2840,15 @@ pub(super) enum Provisioner {
     /// `DisassociateServiceActionFromProvisioningArtifact` removes. It declares no resource of
     /// its own, so its identity is the triple it binds.
     ServiceCatalogServiceActionAssociation,
+    /// One of the four Amazon Transcribe CUSTOM-INPUT types [`transcribe_resources`] creates
+    /// in that service: the custom vocabulary, the medical custom vocabulary, the vocabulary
+    /// filter and the Call Analytics category. Each is made by that service's own `Create…`,
+    /// changed by its own `Update…` and removed by its own `Delete…`, and none of those
+    /// creates mints an identifier — every one of them takes the NAME the declaration states
+    /// — so what the stack publishes for one is the ARN built around that name. Which of the
+    /// four the declaration is travels with the variant, the four sharing one set of arms
+    /// ([`transcribe_resources::Resource`]).
+    TranscribeResource(transcribe_resources::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -3330,6 +3348,11 @@ pub(in crate::state) mod arc_region_switch_plans;
 /// recognised types, the return-value catalogue, the primary-identifier reading and the
 /// replacement rules each key their entries by.
 pub(in crate::state) mod codeconnections_resources;
+/// The arm of the EARLIER endpoint of that same API: the connection an
+/// `AWS::CodeStarConnections::Connection` declares, beside the type's own name — which the
+/// registry of recognised types, the return-value catalogue, the primary-identifier reading and
+/// the replacement rules each key their entries by.
+pub(in crate::state) mod codestarconnections_resources;
 /// The AWS Auto Scaling SCALING PLAN arm: the plan an `AWS::AutoScalingPlans::ScalingPlan`
 /// declares, beside the type's own name and the attributes it publishes — which the registry of
 /// recognised types, the return-value catalogue and the primary-identifier reading each key
@@ -3839,6 +3862,12 @@ pub(in crate::state) use data_and_storage::{
     LIFECYCLE_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
     OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION,
 };
+// ...and the SECURITY CONTROLS that same type declares, for the same half
+// ([`data_and_storage::bucket_security_controls`] states what each of them is).
+pub(in crate::state) use data_and_storage::{
+    declared_abac_status, declared_canned_acl, declared_object_lock_configuration, put_bucket_abac,
+    ABAC_STATUS, ACCESS_CONTROL, OBJECT_LOCK_CONFIGURATION,
+};
 // The bucket POLICY type and the property naming the bucket whose policy it is, re-exported for
 // the catalogue of create-only properties ([`crate::state::template::replacement_properties`]):
 // that catalogue says a policy cannot be moved to another bucket, and it names the property
@@ -3914,6 +3943,18 @@ use enclave_certificate_associations::*;
 /// their entries for them by those names.
 pub(in crate::state) mod rekognition_resources;
 use rekognition_resources::*;
+
+/// The Amazon Transcribe CUSTOM-INPUT family — a custom vocabulary, a medical custom
+/// vocabulary, a vocabulary filter and a Call Analytics category — whose arms are
+/// [`transcribe_resources`]'s. Visible to the rest of this service's state because all four
+/// types' own NAMES live there, beside the arms that provision them, and the catalogue of
+/// declarable types, the naming rules and the return-value catalogue key their entries for
+/// them by those names.
+pub(in crate::state) mod transcribe_resources;
+use transcribe_resources::{
+    create_transcribe_resource, delete_transcribe_resource, describe_transcribe_resource,
+    transcribe_ready_attributes, transcribe_resource_readiness, update_transcribe_resource,
+};
 
 /// The AWS End User Messaging SMS and Voice family — the configuration set, the opt-out
 /// list, the protect configuration, the resource policy, the RCS agent, the registration and
@@ -4169,7 +4210,7 @@ pub(in crate::state) use data_and_storage::{declared_website_configuration, WEBS
 /// that creates the bucket and reports them: the naming rules that resolve an `Fn::GetAtt` of one
 /// before the bucket exists ([`super::template::return_values`]) read the same rule, so a stack
 /// cannot publish two different addresses for one bucket.
-pub(in crate::state) use data_and_storage::s3_bucket_address_attributes;
+pub(in crate::state) use data_and_storage::{s3_bucket_address_attributes, s3_bucket_arn};
 
 /// The TRANSFER ACCELERATION state and the SERVER ACCESS LOGGING an `AWS::S3::Bucket` declares,
 /// read by that same UPDATE half and by the schema catalogue that judges which members those

@@ -5,11 +5,12 @@
 //!
 //! The rules under test:
 //!
-//! 1. An update writes every member it names onto the stored gateway and leaves every member it
-//!    does not exactly as it was, so a read after the update reports the gateway the caller
-//!    asked for — including the network configuration the CREATE resolved, which an update
-//!    naming neither of its members must not lose. An update that states NO change at all is
-//!    refused for the member it has to carry and writes nothing.
+//! 1. An update writes every member it names onto the stored gateway and leaves every member its
+//!    own shape carries no value for exactly as it was — including the network configuration the
+//!    CREATE resolved, which an update naming neither of its members must not lose. A member the
+//!    update's shape DOES carry and the request leaves out takes that member's own documented
+//!    value, which [`crate::gateway_update_member_defaults`] holds the rule over. An update that
+//!    states NO change at all is refused for the member it has to carry and writes nothing.
 //! 2. "UpdateGateway is an asynchronous operation ... the gateway reports a status of
 //!    UPDATE_IN_PROGRESS until the update completes": the call answers `UPDATE_IN_PROGRESS`
 //!    (`UpdateGatewayResponse$status`: "After a successful update request, the status is

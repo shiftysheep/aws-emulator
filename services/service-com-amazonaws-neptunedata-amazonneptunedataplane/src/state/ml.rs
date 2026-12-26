@@ -196,30 +196,61 @@ pub fn invalid_ml_iam_role_arn() -> InvalidParameterException {
     }
 }
 
-/// The `neptuneIamRoleArn` member's wire name, which the refusal for a request that names
-/// no role has to name for the caller to fix the request from it.
+/// The `neptuneIamRoleArn` member's wire name.
 pub const ML_NEPTUNE_IAM_ROLE_MEMBER: &str = "neptuneIamRoleArn";
 
-/// The IAM role an ML read that enumerates SageMaker's own resources runs under, from the
-/// request's `neptuneIamRoleArn`, or the modelled refusal a request that names none earns.
+/// What Neptune answers an ML call it can load no credentials for.
 ///
-/// Listing the inference endpoints ENUMERATES them from SageMaker rather than resolving one
-/// id, and the member documents the role as the one "that provides Neptune access to
-/// SageMaker and Amazon S3 resources", which "must be listed in your DB cluster parameter
-/// group or an error will occur": with no role named there is nothing for Neptune to reach
-/// SageMaker through, so the request is missing the parameter that names one. A blank value
-/// names no role, the same as naming none.
+/// RECORDED BEHAVIOUR: the message is wholly fixed text with no variable part — it names
+/// the IAM role as the source the credentials would have come from, and neither the member
+/// the request could have carried a role in nor any value the caller sent.
+pub const ML_CREDENTIALS_UNAVAILABLE_MESSAGE: &str =
+    "Unable to load credentials from the IAM role attached to this request.";
+
+/// The `MissingParameterException` payload for an ML call the cluster holds no usable role
+/// for: there are no credentials for Neptune to reach SageMaker and Amazon S3 with, so what
+/// the request is missing is the role itself rather than a parameter the caller can spell.
+pub fn ml_credentials_unavailable() -> MissingParameterException {
+    MissingParameterException {
+        detailed_message: ML_CREDENTIALS_UNAVAILABLE_MESSAGE.to_string(),
+        request_id: super::new_request_id(),
+    }
+}
+
+/// The IAM role an ML call that reaches SageMaker and Amazon S3 runs under, or the modelled
+/// refusal a cluster that holds no usable role earns.
 ///
-/// RECORDED BEHAVIOUR: this is the one Neptune ML read refused that way — a request naming a
-/// single resource by id (`GetMLEndpoint`, the per-job reads) and the job lists, which are
-/// answered from Neptune's own records, are served without a role.
-pub fn required_ml_iam_role(
+/// `neptuneIamRoleArn` is "the ARN of an IAM role that provides Neptune access to SageMaker
+/// and Amazon S3 resources", and it "must be listed in your DB cluster parameter group or an
+/// error will occur": the credentials come from a role the CLUSTER holds, so a role the
+/// cluster is not associated with yields none however well formed its ARN is, and a request
+/// that names no role runs under the role the cluster holds. With no usable role at all
+/// there is nothing to load credentials from, so the call is refused
+/// ([`ML_CREDENTIALS_UNAVAILABLE_MESSAGE`]) rather than answered.
+///
+/// `cluster` is what the control plane recorded for the cluster this plane answers for (see
+/// [`super::provisioned_cluster`]), and `None` is a plane no cluster was provisioned on,
+/// which holds no role either. A blank value names no role, the same as naming none.
+///
+/// RECORDED BEHAVIOUR: enumerating the inference endpoints is the one Neptune ML read
+/// refused this way — a request naming a single resource by id (`GetMLEndpoint`, the per-job
+/// reads) and the job lists, which are answered from Neptune's own records rather than from
+/// SageMaker's, are served without any role at all.
+pub fn ml_credential_role(
     neptune_iam_role_arn: Option<&str>,
-) -> Result<&str, MissingParameterException> {
-    neptune_iam_role_arn
+    cluster: Option<&super::GraphClusterConfiguration>,
+    now: SystemTime,
+) -> Result<String, MissingParameterException> {
+    let held = cluster.map(|cluster| cluster.roles_in_force(now)).unwrap_or_default();
+    let named = neptune_iam_role_arn
         .map(str::trim)
-        .filter(|role_arn| !role_arn.is_empty())
-        .ok_or_else(|| super::missing_parameter(ML_NEPTUNE_IAM_ROLE_MEMBER))
+        .filter(|role_arn| !role_arn.is_empty());
+    match named {
+        Some(named) => held.into_iter().find(|held| *held == named),
+        None => held.into_iter().next(),
+    }
+    .map(str::to_string)
+    .ok_or_else(ml_credentials_unavailable)
 }
 
 /// The page of ids one ML list serves for a request, or the modelled refusal the request
@@ -559,4 +590,161 @@ pub fn default_ml_endpoint_id(created_at: SystemTime) -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since_epoch| since_epoch.as_millis());
     format!("neptune-ml-endpoint-{millis}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{GraphClusterConfiguration, GraphClusterRole};
+
+    /// A role the cluster this plane answers for holds, and two it does not.
+    const HELD_ROLE: &str = "arn:aws:iam::000000000001:role/NeptuneMLRole";
+    const OTHER_HELD_ROLE: &str = "arn:aws:iam::000000000001:role/service-role/NeptuneMLOther";
+    const UNHELD_ROLE: &str = "arn:aws:iam::000000000001:role/NobodyAssociatedThis";
+
+    /// The cluster this plane answers for, holding `roles` as of `in_force_at`.
+    fn cluster(roles: &[(&str, SystemTime)]) -> GraphClusterConfiguration {
+        GraphClusterConfiguration {
+            engine_version: "1.4.8.0".to_string(),
+            iam_database_authentication_enabled: true,
+            audit_log_enabled: false,
+            slow_query_log_enabled: false,
+            provisioned_at: UNIX_EPOCH,
+            writer_instance_class: None,
+            associated_roles: roles
+                .iter()
+                .map(|(role_arn, in_force_at)| GraphClusterRole {
+                    role_arn: (*role_arn).to_string(),
+                    in_force_at: *in_force_at,
+                })
+                .collect(),
+        }
+    }
+
+    /// One row of the role-gate table: the case name, what the request named, the cluster
+    /// this plane answers for, and the role the call must run under — `None` where the call
+    /// must be refused.
+    struct Case {
+        name: &'static str,
+        requested: Option<&'static str>,
+        cluster: Option<GraphClusterConfiguration>,
+        expected: Option<&'static str>,
+    }
+
+    /// RULE: an ML call that reaches SageMaker runs under a role the CLUSTER holds — the
+    /// request's own value when the cluster is associated with it, the cluster's role when
+    /// the request names none — and with no usable role it is refused with the fixed
+    /// credential-load sentence.
+    #[test]
+    fn the_ml_role_is_one_the_cluster_holds() {
+        let now = UNIX_EPOCH + Duration::from_secs(10_000);
+        let settled = now - Duration::from_secs(1);
+        let owed = now + Duration::from_secs(3);
+
+        // The rows span what the rule generalises over: whether the request names a role at
+        // all and how (named, blank, absent), whether the cluster holds roles and which, and
+        // whether an association is in force yet.
+        let rows = [
+            Case {
+                name: "a role the cluster holds",
+                requested: Some(HELD_ROLE),
+                cluster: Some(cluster(&[(HELD_ROLE, settled)])),
+                expected: Some(HELD_ROLE),
+            },
+            Case {
+                name: "one of several roles the cluster holds",
+                requested: Some(OTHER_HELD_ROLE),
+                cluster: Some(cluster(&[(HELD_ROLE, settled), (OTHER_HELD_ROLE, settled)])),
+                expected: Some(OTHER_HELD_ROLE),
+            },
+            Case {
+                name: "no role named, on a cluster that holds one",
+                requested: None,
+                cluster: Some(cluster(&[(HELD_ROLE, settled)])),
+                expected: Some(HELD_ROLE),
+            },
+            Case {
+                name: "a blank value, on a cluster that holds one",
+                requested: Some("   "),
+                cluster: Some(cluster(&[(HELD_ROLE, settled)])),
+                expected: Some(HELD_ROLE),
+            },
+            Case {
+                name: "no role named, on a cluster that holds none",
+                requested: None,
+                cluster: Some(cluster(&[])),
+                expected: None,
+            },
+            Case {
+                name: "a well-formed role ARN the cluster does not hold",
+                requested: Some(UNHELD_ROLE),
+                cluster: Some(cluster(&[(HELD_ROLE, settled)])),
+                expected: None,
+            },
+            Case {
+                name: "a role whose association is not in force yet",
+                requested: Some(HELD_ROLE),
+                cluster: Some(cluster(&[(HELD_ROLE, owed)])),
+                expected: None,
+            },
+            Case {
+                name: "no role named, on a cluster whose only association is not in force yet",
+                requested: None,
+                cluster: Some(cluster(&[(HELD_ROLE, owed)])),
+                expected: None,
+            },
+            Case {
+                name: "no cluster provisioned at all",
+                requested: Some(HELD_ROLE),
+                cluster: None,
+                expected: None,
+            },
+        ];
+
+        for Case {
+            name: case,
+            requested,
+            cluster: held,
+            expected,
+        } in &rows
+        {
+            let answered = ml_credential_role(*requested, held.as_ref(), now);
+            match expected {
+                Some(role_arn) => assert_eq!(
+                    answered.as_deref().ok(),
+                    Some(*role_arn),
+                    "case {case:?}: expected the call to run under {role_arn:?}, got \
+                     {answered:?}"
+                ),
+                None => {
+                    let refusal = answered.expect_err(&format!(
+                        "case {case:?}: expected the credential-load refusal"
+                    ));
+                    assert_eq!(
+                        refusal.detailed_message, ML_CREDENTIALS_UNAVAILABLE_MESSAGE,
+                        "case {case:?}: expected {ML_CREDENTIALS_UNAVAILABLE_MESSAGE:?}, got \
+                         {:?}",
+                        refusal.detailed_message
+                    );
+                }
+            }
+        }
+    }
+
+    /// The refusal states the credential source and nothing of the request: no member name
+    /// and no value the caller sent.
+    #[test]
+    fn the_credential_refusal_names_the_iam_role_and_nothing_of_the_request() {
+        let message = ml_credentials_unavailable().detailed_message;
+        assert!(
+            message.starts_with("Unable to load credentials")
+                && message.contains("IAM role")
+                && message.ends_with("to this request."),
+            "expected the fixed credential-load sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(ML_NEPTUNE_IAM_ROLE_MEMBER) && !message.contains(UNHELD_ROLE),
+            "the refusal names neither the member nor a value the caller sent, got {message:?}"
+        );
+    }
 }

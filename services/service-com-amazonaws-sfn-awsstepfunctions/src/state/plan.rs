@@ -578,6 +578,10 @@ pub fn plan_job_reply(
 /// owed after the reply — and the next `Wait` it parks at, when the definition declares
 /// one.
 ///
+/// `retries_taken` is what makes it the other park this record carries: a span that was a
+/// retry INTERVAL rather than a `Wait` state's own resumes at the state whose attempt is
+/// now due, which RUNS its work again with that budget behind it ([`asl::resume_retry`]).
+///
 /// `start` is the execution's own start, which the context object (`$$`) reports; `now` is
 /// the instant the wait ran out, which the continuation's own events are stamped from.
 ///
@@ -593,25 +597,42 @@ pub fn plan_wait_reply(
     from: &asl::RedriveStep,
     frames: &[asl::ParkedFrame],
     entered_at: Option<i64>,
+    retries_taken: &[u64],
     previous_event_id: i64,
     tasks: &dyn integration::Tasks,
 ) -> Option<Planned> {
     // What the execution has already spent, which a definition-level `TimeoutSeconds`
     // counts: the span a `Wait` state held it is part of this execution's run.
     let elapsed = now.duration_since(start).unwrap_or_default();
-    let run = asl::resume_wait(
-        definition,
-        input,
-        start,
-        context,
-        from,
-        frames,
-        entered_at,
-        elapsed,
-        first_walked_event_id(previous_event_id, false),
-        EXECUTION_SETTLE_DELAY,
-        tasks,
-    )?;
+    let run = match retries_taken.is_empty() {
+        true => asl::resume_wait(
+            definition,
+            input,
+            start,
+            context,
+            from,
+            frames,
+            entered_at,
+            elapsed,
+            first_walked_event_id(previous_event_id, false),
+            EXECUTION_SETTLE_DELAY,
+            tasks,
+        )?,
+        false => asl::resume_retry(
+            definition,
+            input,
+            start,
+            context,
+            from,
+            frames,
+            entered_at,
+            retries_taken,
+            elapsed,
+            first_walked_event_id(previous_event_id, false),
+            EXECUTION_SETTLE_DELAY,
+            tasks,
+        )?,
+    };
     Some(plan_from_run(
         run,
         now,
@@ -1168,6 +1189,9 @@ fn plan_from_run(
             // The `Parallel` states it sits inside, which the continuation re-enters to
             // reach it ([`asl::ParkedWait::frames`]).
             frames: parked.frames,
+            // And the retrier budget a park that is a retry INTERVAL carries, which the
+            // continuation's own attempt is counted against.
+            retries_taken: parked.retries_taken,
         };
         return Planned {
             opening: history,
@@ -1318,21 +1342,25 @@ fn record_what_was_scheduled(events: &mut [HistoryEvent], scheduled: &PlannedAct
     };
 }
 
-/// One `Wait` state a walk parked at, ready for the clock to continue the execution
-/// from: [`asl::ParkedWait`] with the walk's offset turned into the instant its span
-/// runs out at.
+/// One state a walk parked at for a span the CLOCK carries on from: a `Wait` state's own
+/// span, or the INTERVAL before the next attempt of a retried state
+/// ([`asl::ParkedWait::retries_taken`]) — [`asl::ParkedWait`] with the walk's offset turned
+/// into the instant that span runs out at.
 #[derive(Debug, Clone)]
 pub struct PlannedWait {
-    /// The `Wait` state the walk stopped at.
+    /// The state the walk stopped at.
     pub state_name: String,
     /// The RAW input that state was entered with, as its text: what the continuation
     /// enters it with again.
     pub state_input: String,
     /// The instant the wait runs out at, which is when the continuation happens.
     pub resumes_at: SystemTime,
-    /// The `Parallel` states that `Wait` state is nested inside, outermost first, as the
+    /// The `Parallel` states that state is nested inside, outermost first, as the
     /// walk recomputed them ([`asl::ParkedWait::frames`]).
     pub frames: Vec<asl::ParkedFrame>,
+    /// The budget the state's retriers have spent, for a park that is a retry INTERVAL;
+    /// empty for a `Wait` state's own span ([`asl::ParkedWait::retries_taken`]).
+    pub retries_taken: Vec<u64>,
 }
 
 impl PlannedWait {
@@ -1343,6 +1371,7 @@ impl PlannedWait {
         std::mem::size_of::<Self>()
             + self.state_name.len()
             + self.state_input.len()
+            + self.retries_taken.len() * std::mem::size_of::<u64>()
             + super::frames_bytes(&self.frames)
     }
 }

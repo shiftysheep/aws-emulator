@@ -886,6 +886,38 @@ pub fn require_known_instances<E>(
     }
 }
 
+/// Resolve every instance id a BATCH named, refusing the FIRST id the account holds no instance
+/// for — after refusing any id outside the form EC2 issues, wherever it sits in the list.
+///
+/// The resolution the batches whose recorded refusal names ONE id make: `Enable` and
+/// `DisableInstanceSqlHaStandbyDetections` are recorded answering
+/// `InvalidInstanceID.NotFound` for a single id of a request that named several, where the
+/// describes resolve their whole selection together and name every id at fault
+/// ([`require_known_instances`]). Both halves are the same rule as there — syntax is a fact of
+/// the request where existence is a fact of the account, so an id the service cannot read is
+/// refused wherever it sits among ids that merely name nothing — and only HOW MANY ids the
+/// not-found sentence names differs.
+///
+/// The ONE place that resolution lives, so the handlers that make it and the front door that
+/// makes it ahead of a refusal the request has already earned
+/// (`crate::service::resolution_order`) cannot drift apart.
+pub fn require_known_instances_in_order<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_ids: &[String],
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_well_formed_instance_ids(instance_ids)?;
+    match instance_ids
+        .iter()
+        .find(|instance_id| instance_record_in_region(store, region, instance_id).is_none())
+    {
+        Some(absent) => Err(crate::scaffolded::Scaffolded::invalid_instance_id_not_found(
+            absent,
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The ids of `instance_ids` this account holds no instance for in this Region, in the order
 /// the request named them and each named once — or the MALFORMED refusal for the first id whose
 /// long-form identifier this service spent on a resource of another kind, which is no instance
@@ -1080,7 +1112,7 @@ pub fn require_looked_up_instance_record<'store, E>(
 /// The reading of the operations whose recorded refusals carry that one code for an id that
 /// resolves to nothing, whatever its form: `CreateReplaceRootVolumeTask`
 /// (`ec2-instance-dependent-ops-error-paths#task#4`, a 17-hexadecimal-digit id of the issued
-/// shape), the two Mac modification task creates ([`require_mac_instance`], whose own
+/// shape), `CreateDelegateMacVolumeOwnershipTask` ([`require_mac_instance`], whose own
 /// recorded refusals carry it for the all-zero placeholder AND for an unallocated id of the
 /// issued form), and `GetInstanceTpmEkPub`, recorded answering it for a well-formed id the
 /// account never held an instance under as well as for a value in no id form at all. Such an
@@ -1225,6 +1257,47 @@ pub fn private_dns_domain(region: &str) -> String {
 pub fn private_dns_name(private_ip: &str, region: &str) -> String {
     let host = private_ip.replace('.', "-");
     format!("ip-{host}.{domain}", domain = private_dns_domain(region))
+}
+
+/// The private IPv4 DNS hostname EC2 gives the instance `instance_id` holding `private_ip`
+/// under the hostname type `hostname_type`.
+///
+/// "The type of hostname for EC2 instances. For IPv4 only subnets, an instance DNS name must be
+/// based on the instance IPv4 address. … For dual-stack subnets, you can specify whether DNS
+/// names use the instance IPv4 address or the instance ID" (`HostnameType`): an `ip-name`
+/// hostname is built from the ADDRESS ([`private_dns_name`]) and a `resource-name` hostname from
+/// the instance's own ID, each under the Region's private DNS domain
+/// ([`private_dns_domain`]) — so the name an instance answers to follows the hostname type in
+/// force for it ([`hostname_type_in_force`]) rather than always naming the address.
+///
+/// A word outside the `HostnameType` catalog cannot reach this — every writer of the setting
+/// resolves it against that catalog first ([`requested_word`]) — and is given the address-based
+/// name, which is the type every IPv4 subnet assigns.
+pub fn private_dns_name_of_hostname_type(
+    hostname_type: &str,
+    instance_id: &str,
+    private_ip: &str,
+    region: &str,
+) -> String {
+    if hostname_type == HOSTNAME_TYPE_RESOURCE_NAME {
+        return format!("{instance_id}.{domain}", domain = private_dns_domain(region));
+    }
+    private_dns_name(private_ip, region)
+}
+
+/// The hostname type in force for one instance: the type its own launch chose, the on-launch
+/// type of the SUBNET it runs in for a launch that chose none, and [`HOSTNAME_TYPE_IP_NAME`]
+/// where neither states one.
+///
+/// "The options for the instance hostname" (`Instance$PrivateDnsNameOptions`) are the launch's
+/// own (`RunInstancesRequest$PrivateDnsNameOptions`), and a launch that named none takes the
+/// subnet's (`Subnet$PrivateDnsNameOptionsOnLaunch`), whose own default is the address-based
+/// type ([`HOSTNAME_TYPE_IP_NAME`]). The ONE reading of that precedence, so the name an
+/// instance is GIVEN and the options a read REPORTS for it cannot disagree.
+pub fn hostname_type_in_force<'a>(chosen: Option<&'a str>, subnet_on_launch: Option<&'a str>) -> &'a str {
+    chosen
+        .or(subnet_on_launch)
+        .unwrap_or(HOSTNAME_TYPE_IP_NAME)
 }
 
 /// The `ArchitectureValues` member every Apple silicon Mac instance type reports: the
@@ -3651,7 +3724,7 @@ pub(super) fn supported_boot_modes(architecture: &str, nitro: bool) -> Vec<Strin
 /// the size that has the whole host's cards carries more than one — so the entries name full
 /// instance types, not families: the bare metal size of a host whose widest virtualized size
 /// carries two cards IS that whole host, so it carries the same two.
-pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 38] = [
+pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 40] = [
     ("c6in.32xlarge", 2),
     ("c6in.metal", 2),
     ("c8gb.48xlarge", 2),
@@ -3663,6 +3736,8 @@ pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 38] = [
     ("g6e.24xlarge", 2),
     ("g6e.48xlarge", 4),
     ("g7.48xlarge", 2),
+    ("g7e.24xlarge", 2),
+    ("g7e.48xlarge", 4),
     ("i7ie.48xlarge", 2),
     ("i7ie.metal-48xl", 2),
     ("i8ge.48xlarge", 2),

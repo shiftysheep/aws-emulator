@@ -33,7 +33,7 @@
 //! that created it and no wire call records one another user owns
 //! ([`crate::harness::attribute_project_to`]). Nothing is ASSERTED from a store.
 
-use crate::harness::{attribute_project_to, Answer, Emulator};
+use crate::harness::{attribute_project_to, Answer, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // The listing fixture every subscription suite shares, so nothing here carries a second
 // copy of it.
 use crate::subscription_request_decisions::publish_asset_listing;
@@ -84,6 +84,15 @@ async fn catalog(
     let (_, listing) = publish_asset_listing(dz, &domain, &producer, asset_type).await;
     if reviewed {
         attribute_project_to(engine, &domain, &producer, ANOTHER_USER);
+        // The caller still holds a non-owner MEMBERSHIP in the producing project, which is
+        // who a decision over what that project publishes is taken by.
+        dz.add_member(
+            &domain,
+            &producer,
+            service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID,
+            DESIGNATION_PROJECT_CONTRIBUTOR,
+        )
+        .await;
     }
     Catalog {
         domain,

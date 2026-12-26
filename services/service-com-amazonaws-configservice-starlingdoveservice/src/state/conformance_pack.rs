@@ -135,17 +135,6 @@ pub struct ConformancePackEntry {
     /// [`CONFORMANCE_PACK_STATE_CREATE_FAILED`] rather than reporting a deployment that
     /// created nothing as complete.
     pub failure_reason: Option<String>,
-    /// Whether the deployment this entry reports UPDATES a pack this account already
-    /// held, as opposed to being the one that CREATED it.
-    ///
-    /// "PutConformancePack is an idempotent API. Subsequent requests won't create a
-    /// duplicate resource if one was already created": a call naming a pack that exists
-    /// redeploys that pack, which is an update of it, and the states its deployment moves
-    /// through are the update's
-    /// ([`CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS`]) rather than a creation's. It is
-    /// taken from whether the pack was in the store when the deployment was requested, so
-    /// the pack reports the kind of deployment that is actually running on it.
-    pub deployment_updates_the_pack: bool,
     /// "Last time when conformation pack creation and update was requested" — the
     /// instant of the call that last deployed this pack.
     pub last_update_requested_at: SystemTime,
@@ -180,32 +169,24 @@ pub struct ConformancePackEntry {
 }
 
 impl ConformancePackEntry {
-    /// The `ConformancePackState` the pack is in at `now`: WHICH deployment of the pack is
-    /// being reported — the one that created it, or a later one that updates it
-    /// ([`Self::deployment_updates_the_pack`]) — and how far that deployment has got. It is
-    /// in progress until the instant it is due to have settled, and from then on it is what
-    /// it settled to: complete, or failed where it could not create what the template
-    /// declares ([`Self::failure_reason`]).
+    /// The `ConformancePackState` the pack is in at `now`: how far the deployment the pack
+    /// last had requested has got. It is in progress until the instant that deployment is
+    /// due to have settled, and from then on it is what it settled to: complete, or failed
+    /// where it could not create what the template declares ([`Self::failure_reason`]).
+    ///
+    /// The states a pack of this store reports are its CREATION states, whichever
+    /// deployment is running on it: a pack Config has already created keeps reporting them
+    /// when a later deployment redeploys it, and what says that re-requested deployment ran
+    /// is `LastUpdateCompletedTime` advancing ([`Self::last_deployment_finished_at`]) —
+    /// "last time when conformation pack creation and update was successful" — rather than
+    /// the state being relabelled.
     pub fn state_at(&self, now: SystemTime) -> &'static str {
-        let (in_progress, failed, complete) = if self.deployment_updates_the_pack {
-            (
-                CONFORMANCE_PACK_STATE_UPDATE_IN_PROGRESS,
-                CONFORMANCE_PACK_STATE_UPDATE_FAILED,
-                CONFORMANCE_PACK_STATE_UPDATE_COMPLETE,
-            )
-        } else {
-            (
-                CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS,
-                CONFORMANCE_PACK_STATE_CREATE_FAILED,
-                CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
-            )
-        };
         if now < self.deployment_completes_at {
-            in_progress
+            CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS
         } else if self.failure_reason.is_some() {
-            failed
+            CONFORMANCE_PACK_STATE_CREATE_FAILED
         } else {
-            complete
+            CONFORMANCE_PACK_STATE_CREATE_COMPLETE
         }
     }
 

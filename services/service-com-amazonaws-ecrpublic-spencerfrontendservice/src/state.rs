@@ -95,9 +95,9 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    AssociatedRepository, ImageDetail, ImageIdentifier, ImageTagDetail, ReferencedImageDetail,
-    RegistryCatalogData, Repository, RepositoryCatalogData, RepositoryCatalogDataInput, Tag,
-    UnsupportedCommandException,
+    AssociatedRepository, ImageDetail, ImageIdentifier, ImageTagDetail, PremiumRepository,
+    ReferencedImageDetail, RegistryCatalogData, Repository, RepositoryCatalogData,
+    RepositoryCatalogDataInput, Tag, UnsupportedCommandException,
 };
 
 /// The `ecr-public` ARN namespace, as the Smithy model's `awsService` trait declares it
@@ -1218,6 +1218,34 @@ impl StoredRepository {
         }
     }
 
+    /// This repository as the modelled `PremiumRepository` shape a DELETE of it reports.
+    ///
+    /// "Only the `registryId`, `repositoryName`, `repositoryArn`, `repositoryUri`, and
+    /// `createdAt` fields are returned"
+    /// (`smithy_query(query="shape", shape="DeletePremiumRepositoryResponse")`), so the three
+    /// members a premium repository otherwise carries — its Marketplace products, the
+    /// association it was in and the gallery state it was in — are ABSENT here rather than
+    /// reported from the record that was just removed: the repository is gone, so there is
+    /// nothing for them to describe.
+    ///
+    /// The five that ARE reported are the labels the removed record carried: its ARN, in the
+    /// premium tier's own resource type ([`premium_repository_arn`]), the registry it sat in,
+    /// its name, and when it was created — with `repositoryUri` composed per answer from the
+    /// registry URI and the name, exactly as [`Self::as_repository`] composes a free
+    /// repository's.
+    pub fn as_premium_repository_deleted(&self, registry_uri: &str) -> PremiumRepository {
+        PremiumRepository {
+            repository_arn: Some(premium_repository_arn(&self.name)),
+            registry_id: Some(self.registry_id.clone()),
+            repository_name: Some(self.name.clone()),
+            repository_uri: Some(registry_address::repository_uri(registry_uri, &self.name)),
+            created_at: Some(as_timestamp(self.created_at)),
+            marketplace_products: None,
+            associated_repositories: None,
+            state: None,
+        }
+    }
+
     /// Whether this repository is associated with the repository `name` names in tier
     /// `repository_type`.
     ///
@@ -1579,6 +1607,58 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
             .filter(|repository| repository.repository_type == repository_type)
     }
 
+    /// What `RepositoryNotEmptyException` states for a repository a caller asked to delete
+    /// while it still holds images: the repository and the registry the caller asked about,
+    /// and nothing else — how many images remain is state the caller did not ask for.
+    ///
+    /// One clause for both deletes, because it is one rule: a repository that still contains
+    /// images is deleted only when the caller said so, and the free tier is the only one with
+    /// a way to say it ("for a free repository, you can also delete the repository and its
+    /// images with the `force` parameter of `DeleteRepository`. `DeletePremiumRepository`
+    /// doesn't support `force`" — `smithy_query(query="shape",
+    /// shape="RepositoryNotEmptyException")`).
+    pub fn repository_not_empty_message(&self, repository_name: &str) -> String {
+        format!(
+            "The repository with name '{repository_name}' in registry with id '{}' cannot be \
+             deleted because it still contains images",
+            self.registry_id
+        )
+    }
+
+    /// Take the repository `repository_name` names in the tier `repository_type` out of this
+    /// registry, answering the record that was removed, or `None` when this registry holds no
+    /// such repository in that tier ([`Self::repository_in`]).
+    pub fn remove_repository_in(
+        &mut self,
+        repository_name: &str,
+        repository_type: &str,
+    ) -> Option<StoredRepository> {
+        self.repository_in(repository_name, repository_type)?;
+        self.remove_repository(repository_name)
+    }
+
+    /// Take the repository `repository_name` names out of this registry, answering the record
+    /// that was removed, or `None` when this registry holds no repository of that name.
+    ///
+    /// The association the repository was in goes with it: "a repository can have only one
+    /// associated repository" and the association is a fact about the PAIR, so both records
+    /// carry the end naming the other ([`StoredRepository::associated_repository`]) and a
+    /// repository that has left the registry holds none. Clearing the partner's end here is
+    /// what keeps a later reader of that partner from being told about an association with a
+    /// repository this registry no longer holds — the same pairing
+    /// `DisassociateRepositories` keeps in step when it breaks an association on purpose.
+    pub fn remove_repository(&mut self, repository_name: &str) -> Option<StoredRepository> {
+        let removed = self.repositories.remove(repository_name)?;
+        if let Some(end) = &removed.associated_repository {
+            if let Some(partner) = self.repositories.get_mut(&end.name) {
+                if partner.associated_with(repository_name, &removed.repository_type) {
+                    partner.associated_repository = None;
+                }
+            }
+        }
+        Some(removed)
+    }
+
     /// What `RepositoryNotFoundException` states for a name this registry does not hold:
     /// the name asked for and the registry it was looked for in, which is the pair the
     /// modelled description names ("Check the spelling of the specified repository and
@@ -1710,6 +1790,23 @@ pub enum ResourceArnProblem {
 /// repository that may not exist yet, so neither can spell it differently.
 pub fn repository_arn(repository_name: &str) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("repository/{repository_name}"))
+}
+
+/// The ARN a PREMIUM repository of this registry carries.
+///
+/// The two tiers are two resource types rather than one: a premium repository's ARN "has the
+/// format `arn:aws:ecr-public::012345678910:premium-repository/repository-name`"
+/// (`smithy_query(query="shape", shape="PremiumRepository")`, member `repositoryArn`), while
+/// a free repository's carries the `repository` resource type ([`repository_arn`]) — which is
+/// what keeps the two ARNs of one NAME apart, a registry holding a repository of that name in
+/// each tier. Minted from the same account contract as every other ARN this service reports
+/// (`engine::emulator_arn`), so only the resource type differs.
+pub fn premium_repository_arn(repository_name: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        "",
+        &format!("premium-repository/{repository_name}"),
+    )
 }
 
 /// The PARTITION the ARNs this service mints are written in: the partition field of the ARN

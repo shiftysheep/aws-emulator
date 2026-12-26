@@ -13,26 +13,28 @@
 //!
 //! 1. an OpenID Connect endpoint the request STATES is the one stored, and one it leaves
 //!    out is the one the configured issuer announces in its OpenID Connect discovery
-//!    document — so a client handed `AuthorizationEndpoint` or `TokenEndpoint` by a read
-//!    is handed the endpoint that issuer itself serves;
+//!    document, named on the authority that issuer PUBLISHES its authorization server at —
+//!    so `AuthorizationEndpoint` and `TokenEndpoint` identify the provider the app signs its
+//!    users in through, and never the address this emulator happens to be reached on;
 //! 2. a request that leaves an endpoint out and names an issuer publishing no such
 //!    document to this emulator cannot be completed: it is refused with the operation's
 //!    modelled `ValidationException` and leaves the configuration in force untouched;
 //! 3. `TokenType`, `GrantType` and `RefreshTokenStrategy` a request does not state resolve
 //!    to this service's own defaults, and ones it does state are stored as stated;
-//! 4. a written configuration is reported `UPDATING` until the span applying it takes has
-//!    passed and `ACTIVE` from then on, and a retry carrying the same `ClientToken` is the
-//!    same request rather than a second one;
+//! 4. a written configuration is in force when the write answers, so both the write and the
+//!    read report `ACTIVE`, and a retry carrying the same `ClientToken` is the same request
+//!    rather than a second one;
 //! 5. the configuration round-trips through `GetIdentityProviderConfig` — never reporting
 //!    the client secret — and a delete removes it, after which a read reports that the app
-//!    has none.
+//!    has none;
+//! 6. the delete is idempotent: deleting an app's configuration leaves the app signing
+//!    nobody in however often it is called, including when the app never had one, while an
+//!    app this service holds no record of is refused.
 //!
 //! The rows differ along what the rules generalise over: which endpoints the request
 //! states, what the issuer is (a pool this emulator serves, a pool it no longer serves, an
 //! id no pool ever had, an issuer outside the emulator entirely), and which of the three
 //! enum settings the request states.
-
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -44,10 +46,9 @@ const ACCOUNT: &str = "000000000000";
 /// The Region every call below is signed for, and so the Region of the pools it mints.
 const REGION: &str = "us-west-2";
 
-/// `IdentityProviderStatus`'s two values a written configuration passes through, from
-/// `state::IDENTITY_PROVIDER_STATUS_UPDATING` / `..._ACTIVE`. Written out here rather than
-/// read from the crate so a change of what a write reports is caught rather than followed.
-const STATUS_UPDATING: &str = "UPDATING";
+/// `IdentityProviderStatus`'s value for a configuration in force, from
+/// `state::IDENTITY_PROVIDER_STATUS_ACTIVE`. Written out here rather than read from the crate
+/// so a change of what a write reports is caught rather than followed.
 const STATUS_ACTIVE: &str = "ACTIVE";
 
 /// The settings an `Oidc` configuration takes when the request states none, from
@@ -60,13 +61,6 @@ const DEFAULT_SETTINGS: Settings = ("ID", "CODE_WITH_PKCE", "NO_SCOPE");
 /// defaults.
 type Settings = (&'static str, &'static str, &'static str);
 
-/// How long a case may wait for the transition the clock owes a written configuration.
-/// Generous against the span itself so a loaded or slow host does not fail a case that is
-/// only waiting for a condition to hold.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
-
-/// How long a poll waits between two looks at a condition.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Amplify Gen 3 and Amazon Cognito user pools over ONE engine, addressed through the
 /// production router.
@@ -303,24 +297,17 @@ impl Emulator {
             .clone()
     }
 
-    /// The configuration the app reports, polled until it is `ACTIVE`: the transition the
-    /// clock owes a written configuration, waited for by LOOKING AGAIN rather than by
-    /// sleeping out the span.
+    /// The configuration the app reports, asserting it is in force: a write applies the
+    /// configuration it states before it answers, so the very next read reports `ACTIVE`.
     async fn active_config(&self, case: &str, app_name: &str) -> Value {
-        let deadline = Instant::now() + SETTLE_DEADLINE;
-        loop {
-            let reply = self.get(app_name).await;
-            let body = reply.ok(case).clone();
-            if body["Status"].as_str() == Some(STATUS_ACTIVE) {
-                return body;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "case {case:?}: the configuration never reached {STATUS_ACTIVE}, last read \
-                 {body:?}"
-            );
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
+        let reply = self.get(app_name).await;
+        let body = reply.ok(case).clone();
+        assert_eq!(
+            body["Status"].as_str(),
+            Some(STATUS_ACTIVE),
+            "case {case:?}: expected a configuration in force, got {body:?}"
+        );
+        body
     }
 }
 
@@ -349,13 +336,34 @@ fn reported_oidc<'r>(case: &str, read: &'r Value) -> &'r Value {
     oidc
 }
 
+/// The host Amazon Cognito serves the hosted authorization server of a pool whose prefix
+/// domain is `prefix` on: "a prefix value of myprefix for a user pool in the us-east-1 Region
+/// results in a domain of myprefix.auth.us-east-1.amazoncognito.com"
+/// (`CreateUserPoolDomain.Domain` in the Amazon Cognito user pools model). That host is the
+/// authority such an issuer PUBLISHES its endpoints at.
+fn hosted_ui_host(domain_prefix: &str) -> String {
+    format!("{domain_prefix}.auth.{REGION}.amazoncognito.com")
+}
+
+/// The endpoint `announced` names as the issuer publishes it: the PATH the issuer's own
+/// discovery document announces for that endpoint, under the authority `host` — the one the
+/// issuer publishes its authorization server at.
+fn published_as(announced: &str, host: &str) -> String {
+    let path = announced
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_string()))
+        .unwrap_or_default();
+    format!("https://{host}{path}")
+}
+
 /// The string `member` of `document`, or the empty string when it names none.
 fn member(document: &Value, member: &str) -> String {
     document[member].as_str().unwrap_or_default().to_string()
 }
 
 /// RULE 1: an endpoint the request states is stored as stated, and one it leaves out is
-/// taken from the OpenID Connect discovery document the configured issuer publishes.
+/// taken from the OpenID Connect discovery document the configured issuer publishes, named on
+/// the authority that issuer publishes its own authorization server at.
 #[tokio::test]
 async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
     let emulator = Emulator::new();
@@ -368,6 +376,11 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
         !announced_authorization.is_empty() && !announced_token.is_empty(),
         "the pool's discovery document must announce both endpoints, got {announced:?}"
     );
+    // The endpoints that issuer PUBLISHES: the paths its document announces, on the authority
+    // its hosted authorization server is published at.
+    let published_authorization =
+        published_as(&announced_authorization, &hosted_ui_host("idp-discovery-pool"));
+    let published_token = published_as(&announced_token, &hosted_ui_host("idp-discovery-pool"));
 
     /// An endpoint a request may state, and the endpoint the stored configuration then
     /// carries.
@@ -442,8 +455,8 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
         let read = emulator.active_config(case, app_name).await;
         let oidc = reported_oidc(case, &read);
         let expected_authorization =
-            stated_authorization.map_or(announced_authorization.clone(), ToString::to_string);
-        let expected_token = stated_token.map_or(announced_token.clone(), ToString::to_string);
+            stated_authorization.map_or(published_authorization.clone(), ToString::to_string);
+        let expected_token = stated_token.map_or(published_token.clone(), ToString::to_string);
         assert_eq!(
             member(oidc, "AuthorizationEndpoint"),
             expected_authorization,
@@ -468,12 +481,80 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
     }
 }
 
+/// RULE 1, in the AUTHORITY the endpoints carry: a read's `AuthorizationEndpoint` and
+/// `TokenEndpoint` identify the provider the app signs its users in through, so each is named
+/// on the authority THAT issuer publishes its hosted authorization server at — a different
+/// authority per issuer, and never the address this emulator is reached on, which names no
+/// provider at all.
+#[tokio::test]
+async fn reported_oidc_endpoints_name_the_issuers_published_authority() {
+    let emulator = Emulator::new();
+    // The rows differ along the one thing the rule generalises over: WHICH issuer of this
+    // emulator the configuration names, each publishing an authorization server of its own.
+    let rows = [
+        ("one provider", "idp-authority-one", "idp-authority-pool-one"),
+        (
+            "another provider",
+            "idp-authority-two",
+            "idp-authority-pool-two",
+        ),
+    ];
+
+    for (case, app_name, domain_prefix) in rows {
+        let user_pool_id = emulator.create_pool(domain_prefix).await;
+        let served = emulator.discovery_document(&user_pool_id).await;
+        emulator.create_app(app_name).await;
+        emulator
+            .put_oidc(
+                app_name,
+                "PoolSignIn",
+                json!({
+                    "IssuerUrl": pool_issuer(&user_pool_id),
+                    "ClientId": "client-for-authority",
+                    "ClientSecret": "secret-for-authority",
+                }),
+            )
+            .await
+            .ok(case);
+
+        let read = emulator.active_config(case, app_name).await;
+        let oidc = reported_oidc(case, &read);
+        let published = hosted_ui_host(domain_prefix);
+        for (reported, announced_member) in [
+            ("AuthorizationEndpoint", "authorization_endpoint"),
+            ("TokenEndpoint", "token_endpoint"),
+        ] {
+            let actual = member(oidc, reported);
+            let expected = published_as(&member(&served, announced_member), &published);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {reported} {expected:?} on the issuer's own \
+                 authority, got {actual:?}"
+            );
+            assert!(
+                actual.starts_with(&format!("https://{published}/")),
+                "case {case:?}: expected {reported} under the issuer's published authority \
+                 {published:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
 /// RULE 2: a request that leaves an endpoint out and names an issuer publishing no
 /// discovery document to this emulator is refused, and the configuration in force stands.
 #[tokio::test]
 async fn an_issuer_publishing_no_discovery_document_is_refused_and_changes_nothing() {
     let emulator = Emulator::new();
     let deleted_pool = emulator.create_pool("idp-deleted-pool").await;
+    // A pool holding a hosted domain refuses deletion until that domain is deleted, so the
+    // domain the pool was created with goes first.
+    emulator
+        .cognito(
+            "DeleteUserPoolDomain",
+            &json!({"UserPoolId": &deleted_pool, "Domain": "idp-deleted-pool"}),
+        )
+        .await
+        .ok("DeleteUserPoolDomain");
     emulator
         .cognito("DeleteUserPool", &json!({"UserPoolId": deleted_pool}))
         .await
@@ -539,6 +620,119 @@ async fn an_issuer_publishing_no_discovery_document_is_refused_and_changes_nothi
             &before,
             "case {case:?}: a refused write must leave the configuration in force, got {:?}",
             after.body
+        );
+    }
+}
+
+/// The sentence this service states for an issuer whose OpenID Connect discovery document it
+/// could not read: fixed text apart from the issuer, quoted, which is the `IssuerUrl` the
+/// request stated. Written out here rather than read from the crate, as
+/// [`not_configured_message`] below, so a change of the wording is caught rather than
+/// followed.
+fn discovery_failure_message(issuer_url: &str) -> String {
+    format!(
+        "OIDC discovery failed for issuer '{issuer_url}'. Ensure the issuer URL responds to \
+         .well-known/openid-configuration within 3 seconds."
+    )
+}
+
+/// RULE 2, in the WORDING of the refusal: a request that leaves an endpoint out and names an
+/// issuer publishing no discovery document is refused with the operation's modelled
+/// `ValidationException` (400) carrying the one sentence this service states for a failed
+/// discovery — the request's own `IssuerUrl` quoted in its only variable slot, and the
+/// well-known path and the bound the issuer has to answer within as fixed text — whatever the
+/// issuer is and whichever endpoint the request left out.
+#[tokio::test]
+async fn a_failed_discovery_says_the_issuer_must_serve_its_well_known_document() {
+    let emulator = Emulator::new();
+    let deleted_pool = emulator.create_pool("idp-wording-pool").await;
+    // A pool holding a hosted domain refuses deletion until that domain is deleted.
+    emulator
+        .cognito(
+            "DeleteUserPoolDomain",
+            &json!({"UserPoolId": &deleted_pool, "Domain": "idp-wording-pool"}),
+        )
+        .await
+        .ok("DeleteUserPoolDomain");
+    emulator
+        .cognito("DeleteUserPool", &json!({"UserPoolId": deleted_pool}))
+        .await
+        .ok("DeleteUserPool");
+
+    /// One refused write: the issuer it names and the endpoints it states, if any.
+    struct Row {
+        case: &'static str,
+        app_name: &'static str,
+        issuer: String,
+        stated_authorization: Option<&'static str>,
+        stated_token: Option<&'static str>,
+    }
+
+    // The rows differ along what the rule generalises over: which issuer publishes no
+    // document (a pool this emulator served until it was deleted, an id no pool of this
+    // Region ever had, a provider outside this emulator, one carrying a port and a deep
+    // path) and which endpoint the request left for discovery to supply.
+    let rows = [
+        Row {
+            case: "neither endpoint stated, the issuer of a pool that was deleted",
+            app_name: "idp-wording-deleted",
+            issuer: pool_issuer(&deleted_pool),
+            stated_authorization: None,
+            stated_token: None,
+        },
+        Row {
+            case: "only the authorization endpoint stated, an issuer whose pool id no pool \
+                   ever had",
+            app_name: "idp-wording-unknown",
+            issuer: pool_issuer(&format!("{REGION}_nosuchpool")),
+            stated_authorization: Some("https://stated.example.test/authorize"),
+            stated_token: None,
+        },
+        Row {
+            case: "only the token endpoint stated, an issuer outside this emulator",
+            app_name: "idp-wording-foreign",
+            issuer: "https://login.example.test/oidc".to_string(),
+            stated_authorization: None,
+            stated_token: Some("https://stated.example.test/token"),
+        },
+        Row {
+            case: "neither endpoint stated, an issuer carrying a port and a deep path",
+            app_name: "idp-wording-deep",
+            issuer: "https://login.example.test:8443/tenants/one/oidc".to_string(),
+            stated_authorization: None,
+            stated_token: None,
+        },
+    ];
+
+    for Row {
+        case,
+        app_name,
+        issuer,
+        stated_authorization,
+        stated_token,
+    } in &rows
+    {
+        emulator.create_app(app_name).await;
+        let mut config = json!({
+            "IssuerUrl": issuer,
+            "ClientId": "client-for-wording",
+            "ClientSecret": "secret-for-wording",
+        });
+        if let Some(endpoint) = stated_authorization {
+            config["AuthorizationEndpoint"] = json!(endpoint);
+        }
+        if let Some(endpoint) = stated_token {
+            config["TokenEndpoint"] = json!(endpoint);
+        }
+
+        let refusal = emulator.put_oidc(app_name, "PoolSignIn", config).await;
+        refusal.refused(case, 400, "ValidationException");
+        let actual = refusal.message();
+        assert_eq!(
+            actual,
+            discovery_failure_message(issuer),
+            "case {case:?}: expected the sentence for an issuer serving no discovery \
+             document, got {actual:?}"
         );
     }
 }
@@ -629,8 +823,8 @@ async fn unstated_oidc_settings_take_this_services_defaults() {
     }
 }
 
-/// RULES 4 and 5: a written configuration applies over a span, round-trips through the
-/// read, is left alone by a retry of the same request, and is gone once deleted.
+/// RULES 4 and 5: a written configuration is in force when the write answers, round-trips
+/// through the read, is left alone by a retry of the same request, and is gone once deleted.
 #[tokio::test]
 async fn a_written_configuration_applies_round_trips_and_is_deleted() {
     let emulator = Emulator::new();
@@ -652,14 +846,13 @@ async fn a_written_configuration_applies_round_trips_and_is_deleted() {
     let written = emulator.put(app_name, &request).await;
     assert_eq!(
         member(written.ok(case), "Status"),
-        STATUS_UPDATING,
-        "case {case:?}: the write that starts applying a configuration must report \
-         {STATUS_UPDATING}, got {:?}",
+        STATUS_ACTIVE,
+        "case {case:?}: the write that applies a configuration must report {STATUS_ACTIVE}, \
+         got {:?}",
         written.body
     );
 
-    // The read reports the configuration the write stored, and the status the clock owes
-    // it once the span applying it has passed.
+    // The read reports the configuration the write stored, in force from that write on.
     let active = emulator.active_config(case, app_name).await;
     assert_eq!(
         member(&active, "AppName"),
@@ -695,22 +888,111 @@ async fn a_written_configuration_applies_round_trips_and_is_deleted() {
         after_retry.body
     );
 
-    // Deleting it leaves the app signing nobody in: the read, and a second delete, report
-    // that the app has no configuration.
+    // Deleting it leaves the app signing nobody in: the read reports that the app has no
+    // configuration, while the delete itself succeeds again (RULE 6).
     emulator.delete(app_name).await.ok(case);
     emulator
         .get(app_name)
         .await
         .refused(case, 404, "ResourceNotFoundException");
-    emulator
-        .delete(app_name)
-        .await
-        .refused(case, 404, "ResourceNotFoundException");
+    emulator.delete(app_name).await.ok(case);
     // An app this service holds none of is a different 404, on the app itself.
     emulator
         .get("idp-no-such-app")
         .await
         .refused(case, 404, "ResourceNotFoundException");
+}
+
+/// RULE 6: `DeleteIdentityProviderConfig` is `@idempotent`
+/// (`smithy_query query="operation" operation="DeleteIdentityProviderConfig"`), so repeating
+/// it reaches the same end state — the app signs nobody in — and answers 200 with an empty
+/// body whether or not the app held a configuration when the call arrived; only an app this
+/// service holds no record of is refused, which is the resource the request names.
+#[tokio::test]
+async fn deleting_an_absent_identity_provider_configuration_succeeds() {
+    let emulator = Emulator::new();
+    let user_pool_id = emulator.create_pool("idp-idempotent-pool").await;
+    let issuer = pool_issuer(&user_pool_id);
+    // `AppName`'s modelled @length maximum (len 1..40), so the rule holds at the bound too.
+    let longest_app_name = "d".repeat(40);
+    // The rows differ along what the rule generalises over: how the app came to hold no
+    // configuration, how many deletes are made, and the app's name.
+    let rows: [(&str, &str, Absence, usize); 5] = [
+        ("never written", "idp-delete-never", Absence::NeverWritten, 1),
+        (
+            "never written, deleted three times over",
+            "idp-delete-thrice",
+            Absence::NeverWritten,
+            3,
+        ),
+        (
+            "never written, a one-character name",
+            "d",
+            Absence::NeverWritten,
+            2,
+        ),
+        (
+            "never written, a name of the modelled maximum length",
+            &longest_app_name,
+            Absence::NeverWritten,
+            2,
+        ),
+        (
+            "one written and deleted since",
+            "idp-delete-deleted",
+            Absence::Deleted,
+            2,
+        ),
+    ];
+
+    for (case, app_name, absence, deletes) in rows {
+        emulator.create_app(app_name).await;
+        if matches!(absence, Absence::Deleted) {
+            emulator
+                .put_oidc(
+                    app_name,
+                    "PoolSignIn",
+                    json!({
+                        "IssuerUrl": issuer,
+                        "ClientId": "client-for-idempotent-delete",
+                        "ClientSecret": "secret-for-idempotent-delete",
+                    }),
+                )
+                .await
+                .ok(case);
+        }
+
+        for attempt in 1..=deletes {
+            let reply = emulator.delete(app_name).await;
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: delete {attempt} of {deletes} must answer HTTP 200, got {} \
+                 {:?} {:?}",
+                reply.status, reply.error_code, reply.body
+            );
+            assert!(
+                reply.body.is_null() || reply.body == json!({}),
+                "case {case:?}: delete {attempt} of {deletes} must answer an empty body, got \
+                 {:?}",
+                reply.body
+            );
+            // The end state every repetition reaches: the app holds no configuration.
+            emulator
+                .get(app_name)
+                .await
+                .refused(case, 404, "ResourceNotFoundException");
+        }
+    }
+
+    let case = "an app this service holds no record of";
+    let reply = emulator.delete("idp-delete-no-such-app").await;
+    reply.refused(case, 404, "ResourceNotFoundException");
+    let actual = reply.message();
+    assert_eq!(
+        actual,
+        app_not_found_message("idp-delete-no-such-app"),
+        "case {case:?}: expected the sentence for an app that does not exist, got {actual:?}"
+    );
 }
 
 /// The sentence this service states for an app that holds no identity provider

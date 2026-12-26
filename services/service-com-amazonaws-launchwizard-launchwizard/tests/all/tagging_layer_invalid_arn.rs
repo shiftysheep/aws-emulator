@@ -36,13 +36,13 @@ use serde_json::json;
 /// The wire code the shared tagging layer answers an ARN it cannot parse with, which this
 /// service's model declares no shape for — written out here rather than imported from the
 /// crate, so an assertion cannot agree with a constant that is wrong.
-const BAD_REQUEST: &str = "BadRequestException";
+pub(crate) const BAD_REQUEST: &str = "BadRequestException";
 
 /// The status that answer carries.
-const BAD_REQUEST_STATUS: u16 = 400;
+pub(crate) const BAD_REQUEST_STATUS: u16 = 400;
 
 /// And the whole sentence it states.
-const BAD_REQUEST_MESSAGE: &str = "Invalid input resource arn";
+pub(crate) const BAD_REQUEST_MESSAGE: &str = "Invalid input resource arn";
 
 /// The modelled error the SERVICE refuses a tag map or tag-key list it cannot use with
 /// (`smithy_query(query="shape",shape="ValidationException")`: `errorKind: client`,
@@ -130,7 +130,7 @@ fn payloads() -> Vec<(&'static str, Vec<(String, String)>)> {
 
 /// Require `reply` to be the tagging layer's own malformed-ARN refusal: its wire code,
 /// its status and its fixed sentence, with nothing the caller sent echoed back.
-fn assert_bad_request(case: &str, reply: &Reply, probe: &str) {
+pub(crate) fn assert_bad_request(case: &str, reply: &Reply, probe: &str) {
     let actual = error_message(&reply.body);
     assert_eq!(
         (reply.status, reply.error_code.as_deref(), actual.as_str()),

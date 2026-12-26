@@ -454,6 +454,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // from it where the request states none of its own.
             let group_auto_scaling_groups = group.auto_scaling_groups.clone();
             let group_ec2_deployment_options = group.ec2_deployment_options.clone();
+            // The MODE the request names is judged FIRST of the deployment it
+            // describes: a restart deployment deploys the revision the deployment
+            // group last deployed successfully rather than one the caller supplies,
+            // so it is a different deployment from a standard one — the members it
+            // excludes are refused for the mode rather than read, and a group
+            // holding no revision for it to restart leaves the request describing a
+            // deployment that cannot be created at all
+            // ([`crate::state::restart_mode`]). Both are verdicts on the deployment
+            // the REQUEST describes, so both are reached before anything about the
+            // group's capacity to run another deployment right now.
+            let restarts =
+                crate::state::restart_mode::is_restart(input.deployment_mode.as_deref());
+            if let Some(refusal) = crate::state::restart_mode::restart_refusal(
+                input.deployment_mode.as_deref(),
+                &compute_platform,
+                group_style
+                    .as_ref()
+                    .and_then(|style| style.deployment_type.as_deref()),
+                requested_revision.is_some(),
+                input.update_outdated_instances_only,
+            ) {
+                return Err(match refusal {
+                    crate::state::restart_mode::RestartRefusal::Revision(message) => {
+                        CreateDeploymentErrorModeled::InvalidRevisionException(
+                            InvalidRevisionException {
+                                message: Some(message.to_string()),
+                            },
+                        )
+                    }
+                    crate::state::restart_mode::RestartRefusal::UpdateOutdatedInstancesOnly(
+                        message,
+                    ) => CreateDeploymentErrorModeled::InvalidUpdateOutdatedInstancesOnlyValueException(
+                        InvalidUpdateOutdatedInstancesOnlyValueException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                    crate::state::restart_mode::RestartRefusal::ComputePlatform(message) => {
+                        CreateDeploymentErrorModeled::InvalidComputePlatformException(
+                            InvalidComputePlatformException {
+                                message: Some(message),
+                            },
+                        )
+                    }
+                    crate::state::restart_mode::RestartRefusal::Unsupported(message) => {
+                        CreateDeploymentErrorModeled::InvalidInputException(InvalidInputException {
+                            message: Some(message),
+                        })
+                    }
+                });
+            }
+            // The revision a restart deployment runs, which it supplies none of:
+            // it is RESOLVED from the deployment group's own history, and a group
+            // that never deployed anything successfully holds no target revision —
+            // so there is nothing to restart, which is a revision that does not
+            // exist rather than one the request forgot to state.
+            let restart_revision = restarts
+                .then(|| {
+                    crate::state::restart_mode::restart_revision(
+                        state,
+                        &application_name,
+                        &deployment_group_name,
+                    )
+                })
+                .flatten();
+            if restarts && restart_revision.is_none() {
+                return Err(
+                    CreateDeploymentErrorModeled::RevisionDoesNotExistException(
+                        RevisionDoesNotExistException {
+                            message: Some(
+                                crate::state::restart_mode::RESTART_WITHOUT_TARGET_REVISION
+                                    .to_string(),
+                            ),
+                        },
+                    ),
+                );
+            }
             // A deployment group runs ONE deployment at a time: while a
             // deployment of this group has not reached an outcome, a second one
             // is refused rather than started beside it. `with_state` has brought
@@ -518,57 +594,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => group_config,
             };
 
-            // Only now that every resource the request NAMES has been resolved are
-            // its own members validated: a request against an application or a
-            // deployment group that does not exist is answered for that resource,
-            // not for a member it also got wrong.
+            // Only now that every resource the request NAMES has been resolved, and
+            // the deployment its mode describes judged, are its remaining members
+            // validated: a request against an application or a deployment group that
+            // does not exist is answered for that resource, not for a member it also
+            // got wrong.
             //
-            // The MODE comes first of them: a restart deployment runs the revision
-            // the deployment group last deployed successfully rather than one the
-            // caller supplies, so it is a different deployment from a standard one
-            // and the members it excludes are refused for the mode rather than read
-            // ([`crate::state::restart_mode`]).
-            let restarts =
-                crate::state::restart_mode::is_restart(input.deployment_mode.as_deref());
-            if let Some(refusal) = crate::state::restart_mode::restart_refusal(
-                input.deployment_mode.as_deref(),
-                &compute_platform,
-                group_style
-                    .as_ref()
-                    .and_then(|style| style.deployment_type.as_deref()),
-                requested_revision.is_some(),
-                input.update_outdated_instances_only,
-            ) {
-                return Err(match refusal {
-                    crate::state::restart_mode::RestartRefusal::Revision(message) => {
-                        CreateDeploymentErrorModeled::InvalidRevisionException(
-                            InvalidRevisionException {
-                                message: Some(message.to_string()),
-                            },
-                        )
-                    }
-                    crate::state::restart_mode::RestartRefusal::UpdateOutdatedInstancesOnly(
-                        message,
-                    ) => CreateDeploymentErrorModeled::InvalidUpdateOutdatedInstancesOnlyValueException(
-                        InvalidUpdateOutdatedInstancesOnlyValueException {
-                            message: Some(message.to_string()),
-                        },
-                    ),
-                    crate::state::restart_mode::RestartRefusal::ComputePlatform(message) => {
-                        CreateDeploymentErrorModeled::InvalidComputePlatformException(
-                            InvalidComputePlatformException {
-                                message: Some(message),
-                            },
-                        )
-                    }
-                    crate::state::restart_mode::RestartRefusal::Unsupported(message) => {
-                        CreateDeploymentErrorModeled::InvalidInputException(InvalidInputException {
-                            message: Some(message),
-                        })
-                    }
-                });
-            }
-            // And the Auto Scaling PROCESSES this deployment asks to have
+            // The Auto Scaling PROCESSES this deployment asks to have
             // suspended while it runs: they are suspended on the deployment group's
             // own Auto Scaling groups, so a deployment naming processes for a group
             // that has none asks for nothing that could happen — the same reading
@@ -598,18 +630,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A deployment needs something to deploy. The revision is STORED
             // VERBATIM — nothing about it is inferred into the record — so it is
             // only inspected far enough to tell an empty one from a usable one. A
-            // restart deployment supplies none, so the one it deploys is RESOLVED
-            // from the deployment group's own history, and a group that never
-            // deployed anything successfully leaves it with nothing to restart.
-            let restart_revision = restarts
-                .then(|| {
-                    crate::state::restart_mode::restart_revision(
-                        state,
-                        &application_name,
-                        &deployment_group_name,
-                    )
-                })
-                .flatten();
+            // restart deployment supplies none and deploys the one resolved for it
+            // above, so what is left here is a standard deployment that named no
+            // revision at all.
             let Some(revision) = requested_revision.or(restart_revision) else {
                 return Err(CreateDeploymentErrorModeled::RevisionRequiredException(
                     RevisionRequiredException {

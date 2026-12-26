@@ -390,8 +390,8 @@ enum Fate {
 /// bound it is held to (a length at the modelled maximum of 255 characters and one past it,
 /// a range at the modelled minimum of 0 and one below it, each also far past the bound) and
 /// along what a member states at all \u2014 a `Step` the request omits states no value to judge,
-/// and a name that states no value is the `INTERNAL_ERROR` this service already reports,
-/// which is judged ahead of the modelled bounds.
+/// and a name of blanks is a name the modelled expression finds, so it is ingested like any
+/// other key while a name carrying no character at all is outside that expression.
 #[tokio::test]
 async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_index() {
     let (router, engine) = emulator_with_engine();
@@ -461,16 +461,16 @@ async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_in
             Some(-7),
             Fate::Refused("VALIDATION_ERROR"),
         ),
-        // A member that states no value is read as unset rather than as a value to judge,
-        // so it is the per-index code this service already reports for a point naming no
-        // series at all.
-        ("a name stating nothing", "", Some(6), Fate::Refused("INTERNAL_ERROR")),
+        // `^.+$` is a run of one or more characters that are not line breaks, so a name of
+        // blanks is a value every modelled constraint admits and a name carrying no
+        // character at all is not.
         (
-            "a name of blanks",
-            "   ",
-            Some(7),
-            Fate::Refused("INTERNAL_ERROR"),
+            "a name stating nothing",
+            "",
+            Some(6),
+            Fate::Refused("VALIDATION_ERROR"),
         ),
+        ("a name of blanks", "   ", Some(7), Fate::Ingested),
     ];
 
     for (index, (case, metric_name, step, fate)) in cases.iter().enumerate() {

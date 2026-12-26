@@ -2,13 +2,19 @@
 
 //! @op ListProvisioningTemplateVersions
 //!
-//! Every version a fleet provisioning template holds, oldest-first, in pages.
+//! Every version a fleet provisioning template holds, oldest-first, in ONE answer.
 //!
 //! A version hangs off the template it is a version of, so the listing is that template's
 //! own version set: a `templateName` the account holds no template under names no version
-//! set to page through and is the modelled `ResourceNotFoundException` (HTTP 404), and the
+//! set to list and is the modelled `ResourceNotFoundException` (HTTP 404), and the
 //! listing is a pure READ — it reports what the creates and deletes of versions persisted
 //! and changes nothing a later caller sees.
+//!
+//! The version set of one template is BOUNDED by the service's own cap on it
+//! ([`crate::state::MAX_PROVISIONING_TEMPLATE_VERSIONS`]), so the whole set is one answer:
+//! `maxResults` asks for at most that many results and the set never exceeds it, no
+//! `nextToken` is issued because there is no next set to retrieve, and one a request carries
+//! names no set this listing left off at.
 //!
 //! ## Shape of an operation
 //!
@@ -152,35 +158,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the listing needs no request metadata of its own.
         let _ = ctx;
 
-        // WHICH position the request resumes after is resolved BEFORE any store is
-        // reached: a `nextToken` this listing never issued is refused whatever the store
-        // holds.
-        let scope = token_scope(&input.template_name);
-        let resume_after = match input.next_token.as_deref() {
-            Some(token) => match crate::state::decode_page_marker(token, &scope) {
-                Some(resume_after) => Some(resume_after),
-                None => {
-                    return Err(
-                        ListProvisioningTemplateVersionsErrorModeled::InvalidRequestException(
-                            InvalidRequestException {
-                                message: Some(UNREADABLE_NEXT_TOKEN_MESSAGE.to_string()),
-                            },
-                        )
-                        .into(),
-                    )
-                }
-            },
-            None => None,
-        };
-
-        // `maxResults` is "The maximum number of results to return at one time", modelled
-        // `range 1..250` and refused outside it before this handler runs, so a request
-        // that names it asks for at least one version and one that does not asks for every
-        // version the template holds. The clamp is defensive rather than load-bearing.
-        let page_size = input
-            .max_results
-            .map_or(usize::MAX, |max| max.clamp(1, MAX_PAGE_SIZE) as usize);
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListProvisioningTemplateVersionsErrorModeled::InternalFailureException(
                 InternalFailureException {
@@ -191,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         // The versions are the template's own, so a name the account holds no template
-        // under names no version set to page through: the modelled
+        // under names no version set to list: the modelled
         // `ResourceNotFoundException` (HTTP 404), worded the way THIS listing states that
         // miss — the template is not found
         // (`crate::state::provisioning_templates::missing_template_for_version_listing_message`),
@@ -211,74 +188,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // One row per version the template holds, keyed by the POSITION it occupies in the
-        // listing's order — the `versionId`, handed out ascending as versions are created,
-        // so the listing runs oldest-first. A position rather than a record is what lets a
-        // page resume where the last one ended even if the version it named has since been
-        // deleted.
-        let indexed: ::std::collections::BTreeMap<String, ProvisioningTemplateVersionSummary> =
-            template
-                .version_summaries()
-                .into_iter()
-                .filter_map(|summary| {
-                    summary
-                        .version_id
-                        .map(|version_id| (version_listing_row(version_id), summary))
-                })
-                .collect();
+        // EVERY version the template holds, oldest-first — the `versionId` order they were
+        // handed out in. A template's version set is bounded by the service's own cap on it
+        // ([`crate::state::MAX_PROVISIONING_TEMPLATE_VERSIONS`], the limit
+        // `VersionsLimitExceededException` is declared for), so the whole set is one answer
+        // and this listing cuts no page in it: `maxResults` asks for at most that many
+        // results and the set never exceeds it, and `nextToken` names a next set that never
+        // exists — so neither member changes what is reported, and no `nextToken` is issued
+        // for a reader to follow.
+        let mut versions = template.version_summaries();
+        // `version_summaries` reports them in the template's own version order; the sort
+        // states that order here as well, so this listing's order does not rest on how the
+        // store happens to be keyed.
+        versions.sort_by_key(|summary| summary.version_id);
         drop(store);
-
-        let rows: Vec<String> = indexed.keys().cloned().collect();
-        let (page, next_token) =
-            crate::state::page_of(rows, &scope, resume_after.as_deref(), page_size);
-
         Ok(ListProvisioningTemplateVersionsOutput {
-            // `ProvisioningTemplateVersionListing` carries no length constraint, so a page
-            // past the last version answers with an EMPTY list rather than an absent
-            // member: "nothing further" is an answer, not a missing one.
-            versions: Some(
-                page.iter()
-                    .filter_map(|row| indexed.get(row).cloned())
-                    .collect(),
-            ),
-            // `nextToken` is "A token to retrieve the next set of results", so it is issued
-            // only while there is a next set.
-            next_token,
+            // `ProvisioningTemplateVersionListing` carries no length constraint, so a
+            // template holding no version at all answers with an EMPTY list rather than an
+            // absent member: "nothing further" is an answer, not a missing one.
+            versions: Some(versions),
+            // "A token to retrieve the next set of results": there is no next set, so no
+            // token is issued.
+            next_token: None,
         })
     }
 }
 
 /// The largest page `MaxResults` admits (`range 1..250`,
-/// `smithy_query(query="operation",operation="ListProvisioningTemplateVersions")`).
-const MAX_PAGE_SIZE: i32 = 250;
+/// `smithy_query(query="operation",operation="ListProvisioningTemplateVersions")`): more
+/// than the [`crate::state::MAX_PROVISIONING_TEMPLATE_VERSIONS`] versions a template holds,
+/// which is why the whole version set is one answer and this listing cuts no page in it.
+const LARGEST_REQUESTABLE_RESULTS: usize = 250;
 
-/// What this listing refuses a `nextToken` it never issued with: the modelled
-/// `InvalidRequestException` (HTTP 400, "The request is not valid").
+/// Whether the version set of a template can exceed what one answer carries.
 ///
-/// The sentence states that the token is not one of this listing's and echoes nothing the
-/// request sent: what is wrong is the token's provenance, not any value inside it.
-const UNREADABLE_NEXT_TOKEN_MESSAGE: &str = "nextToken is not a continuation token of this listing";
-
-/// The LISTING a continuation token belongs to: the template whose versions it pages
-/// through, which is what decides what "the next set of results" means. A token issued for
-/// one template's versions is refused by another's.
-fn token_scope(template_name: &str) -> String {
-    format!("ListProvisioningTemplateVersions/{template_name}")
+/// It cannot: a template's versions are capped at
+/// [`crate::state::MAX_PROVISIONING_TEMPLATE_VERSIONS`], which is why this listing issues no
+/// `nextToken` — there is never a next set of results to retrieve.
+const fn one_answer_holds_every_version() -> bool {
+    crate::state::MAX_PROVISIONING_TEMPLATE_VERSIONS <= LARGEST_REQUESTABLE_RESULTS
 }
 
-/// The row one version occupies in this listing: its position is the `versionId`, which is
-/// handed out ascending (`crate::state::RegisteredProvisioningTemplate::add_version`), so
-/// the rows sort oldest-first.
-///
-/// The one position encoding every position-ordered listing of this service shares
-/// ([`crate::state::position_listing_row`]), so this order and the pager that walks it
-/// cannot drift. A `versionId` is a counter that starts at
-/// [`crate::state::FIRST_TEMPLATE_VERSION_ID`] and only grows, so the conversion cannot
-/// lose a value the store holds.
-fn version_listing_row(version_id: i32) -> String {
-    crate::state::position_listing_row(
-        u64::try_from(version_id).unwrap_or_default(),
-        true,
-        &version_id.to_string(),
-    )
-}
+const _: () = assert!(
+    one_answer_holds_every_version(),
+    "a template's versions must fit the largest result set this listing may be asked for"
+);
+

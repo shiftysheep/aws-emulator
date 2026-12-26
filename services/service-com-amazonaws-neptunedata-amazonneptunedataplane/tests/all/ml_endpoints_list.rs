@@ -8,28 +8,42 @@
 //! of them (the member's documented default when the request names none), and it changes
 //! nothing a later caller sees. A job id another ML registry holds is not an endpoint id,
 //! and an engine that holds no inference endpoint lists none. Enumerating the endpoints
-//! needs the IAM role that gives Neptune access to SageMaker and Amazon S3, so a request
-//! that names none in `neptuneIamRoleArn` is refused as a missing parameter, and one whose
-//! value is no IAM role ARN as an invalid one.
+//! needs the IAM role that gives Neptune access to SageMaker and Amazon S3, and that role
+//! is one the CLUSTER holds: a cluster with no Neptune ML role associated with it can load
+//! no credentials for the read, and neither can a request naming a well-formed role ARN the
+//! cluster is not associated with, so both are refused with Neptune's fixed credential-load
+//! sentence; a value that is no IAM role ARN at all is refused as an invalid parameter.
 //!
 //! Every case goes through the router, so it exercises routing, deserialization, the
 //! handler, the persisted state and serialization — the same path a client takes. The
 //! registry is either seeded the way `CreateMLEndpoint` writes a record or filled by that
 //! operation itself over HTTP, which is the only place these ids can come from.
-
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_neptunedata_amazonneptunedataplane::state::{
     ml_endpoint_arn, ml_endpoint_config_arn, ComAmazonawsNeptunedataAmazonneptunedataplaneState,
     MlEndpointRecord, DEFAULT_ML_INSTANCE_COUNT, DEFAULT_ML_INSTANCE_TYPE,
-    DEFAULT_ML_LIST_MAX_ITEMS, ML_ENDPOINT_PROVISIONING, ML_NEPTUNE_IAM_ROLE_MEMBER,
+    DEFAULT_ML_LIST_MAX_ITEMS, ML_CREDENTIALS_UNAVAILABLE_MESSAGE, ML_ENDPOINT_PROVISIONING,
+    ML_NEPTUNE_IAM_ROLE_MEMBER,
 };
 
 use crate::ml_job_list_harness::{
-    emulator, seed, Answer, Emulator, Job, JobRegistry, MAX_ITEMS_BOUNDS, NEPTUNE_ROLE_ARN, REGION,
-    SIGNED_FOR_NEPTUNE_DB,
+    emulator, provision_cluster_holding, seed, Answer, Emulator, Job, JobRegistry,
+    MAX_ITEMS_BOUNDS, NEPTUNE_ROLE_ARN, REGION, SIGNED_FOR_NEPTUNE_DB,
 };
+
+/// A second role the cluster holds, written under an IAM path: what a role ARN looks like
+/// does not decide whether the cluster holds it.
+const ROLE_UNDER_A_PATH: &str = "arn:aws:iam::000000000001:role/service-role/NeptuneMLRole";
+
+/// The emulator every SERVED case drives: this service over one engine, answering for a
+/// cluster the control plane recorded with both Neptune ML roles associated with it.
+fn emulator_for_a_cluster_holding_its_ml_role() -> Emulator {
+    let emulator = emulator();
+    provision_cluster_holding(&emulator.engine, &[NEPTUNE_ROLE_ARN, ROLE_UNDER_A_PATH]);
+    emulator
+}
 
 /// The route this list answers on.
 /// Source: smithy_query(query="operation", operation="ListMLEndpoints") — GET
@@ -230,7 +244,7 @@ async fn post(
 
 #[tokio::test]
 async fn an_engine_holding_no_inference_endpoint_lists_none() {
-    let Emulator { router, engine } = emulator();
+    let Emulator { router, engine } = emulator_for_a_cluster_holding_its_ml_role();
     // Jobs are held, endpoints are not: a job is not an endpoint, so this list is empty.
     seed(&engine, JobRegistry::ModelTraining, &TRAINING_JOBS);
 
@@ -250,7 +264,7 @@ async fn an_engine_holding_no_inference_endpoint_lists_none() {
 
 #[tokio::test]
 async fn the_list_reports_the_endpoints_the_registry_holds_newest_first() {
-    let Emulator { router, engine } = emulator();
+    let Emulator { router, engine } = emulator_for_a_cluster_holding_its_ml_role();
     seed_registries(&engine);
 
     let ordered = newest_first(&ENDPOINTS);
@@ -286,13 +300,11 @@ async fn the_list_reports_the_endpoints_the_registry_holds_newest_first() {
         );
     }
 
-    // The same page for a role ARN written under an IAM path: the role is the credential
-    // Neptune reaches SageMaker through, not a filter on the endpoints.
-    let under_a_path = list_endpoints_raw(
-        &router,
-        "?neptuneIamRoleArn=arn:aws:iam::000000000001:role/service-role/NeptuneMLRole",
-    )
-    .await;
+    // The same page for a role ARN written under an IAM path, which the cluster holds as
+    // well: the role is the credential Neptune reaches SageMaker through, not a filter on
+    // the endpoints.
+    let under_a_path =
+        list_endpoints_raw(&router, &format!("?neptuneIamRoleArn={ROLE_UNDER_A_PATH}")).await;
     assert_eq!(
         under_a_path.listed_ids(),
         default_page,
@@ -328,7 +340,7 @@ async fn the_list_reports_the_endpoints_the_registry_holds_newest_first() {
 
 #[tokio::test]
 async fn max_items_takes_the_newest_endpoints_and_is_bounded_by_the_published_range() {
-    let Emulator { router, engine } = emulator();
+    let Emulator { router, engine } = emulator_for_a_cluster_holding_its_ml_role();
     seed_registries(&engine);
 
     let ordered = newest_first(&ENDPOINTS);
@@ -415,7 +427,7 @@ const ROLE_ARNS_THAT_NAME_NO_ROLE: &[&str] = &[
 
 #[tokio::test]
 async fn a_role_arn_that_names_no_iam_role_is_refused() {
-    let Emulator { router, engine } = emulator();
+    let Emulator { router, engine } = emulator_for_a_cluster_holding_its_ml_role();
     seed_registries(&engine);
 
     for role_arn in ROLE_ARNS_THAT_NAME_NO_ROLE {
@@ -445,25 +457,37 @@ async fn a_role_arn_that_names_no_iam_role_is_refused() {
     );
 }
 
-/// The requests that name NO role at all. The rows differ along what else the request
-/// carries, so the refusal does not depend on the rest of the request being empty.
-const NAMES_NO_ROLE: &[(&str, &str)] = &[
+/// The requests a cluster with NO Neptune ML role associated with it cannot load
+/// credentials for. The rows differ along what the request carries — nothing, a page at each
+/// published bound, and a well-formed role ARN of its own — so the refusal depends on the
+/// cluster rather than on the shape of the request.
+const NO_CREDENTIALS_TO_LOAD: &[(&str, &str)] = &[
     ("no parameters at all", ""),
     ("a page at the published maximum", "?maxItems=1024"),
     ("a page of one", "?maxItems=1"),
+    (
+        "a well-formed role ARN the cluster does not hold",
+        "?neptuneIamRoleArn=arn:aws:iam::000000000001:role/NobodyAssociatedThis",
+    ),
+    (
+        "a role under an IAM path the cluster does not hold",
+        "?maxItems=1024&neptuneIamRoleArn=arn:aws:iam::000000000001:role/service-role/Unassociated",
+    ),
 ];
 
 #[tokio::test]
-async fn a_request_naming_no_role_is_refused_as_a_missing_parameter() {
+async fn a_cluster_holding_no_ml_role_can_load_no_credentials_for_the_read() {
     let Emulator { router, engine } = emulator();
+    // The cluster this plane answers for exists and has NO IAM role associated with it.
+    provision_cluster_holding(&engine, &[]);
     seed_registries(&engine);
 
-    for (case, query) in NAMES_NO_ROLE {
+    for (case, query) in NO_CREDENTIALS_TO_LOAD {
         let answer = list_endpoints_raw(&router, query).await;
         assert_eq!(
             answer.status, 400,
-            "case {case:?}: listing the endpoints needs the role Neptune reaches SageMaker \
-             through, got {} with body {:?}",
+            "case {case:?}: a cluster holding no ML role can load no credentials for this \
+             read, got {} with body {:?}",
             answer.status, answer.body
         );
         assert_eq!(
@@ -472,21 +496,60 @@ async fn a_request_naming_no_role_is_refused_as_a_missing_parameter() {
             "case {case:?}: expected MissingParameterException, got {:?}",
             answer.body
         );
+        assert_eq!(
+            answer.message(),
+            ML_CREDENTIALS_UNAVAILABLE_MESSAGE,
+            "case {case:?}: expected {ML_CREDENTIALS_UNAVAILABLE_MESSAGE:?}, got {:?}",
+            answer.message()
+        );
         assert!(
-            answer.message().contains(ML_NEPTUNE_IAM_ROLE_MEMBER),
-            "case {case:?}: the refusal must name the member that would have carried the \
-             role, got {:?}",
+            !answer.message().contains(ML_NEPTUNE_IAM_ROLE_MEMBER),
+            "case {case:?}: the refusal states the credential source, not a member of the \
+             request, got {:?}",
             answer.message()
         );
     }
 
-    // The refusals persisted nothing: the registry still reports exactly what it held.
-    let after = list_endpoints(&router, &format!("maxItems={}", ENDPOINTS.len())).await;
+    // A page above the published ceiling is still the page refusal: the page is checked
+    // before the credentials the read would need are loaded.
+    let (_, max_items) = MAX_ITEMS_BOUNDS;
+    let above_the_ceiling =
+        list_endpoints_raw(&router, &format!("?maxItems={}", max_items + 1)).await;
     assert_eq!(
-        after.listed_ids(),
+        above_the_ceiling.error_code(),
+        "InvalidParameterException",
+        "case \"a page above the ceiling on a cluster holding no role\": expected the page \
+         refusal, got {:?}",
+        above_the_ceiling.body
+    );
+
+    // Associating a role with the cluster is what makes the read serveable — the request is
+    // unchanged, so the refusal was about the cluster's state and nothing else.
+    provision_cluster_holding(&engine, &[NEPTUNE_ROLE_ARN]);
+    let served = list_endpoints_raw(&router, "?maxItems=1024").await;
+    assert_eq!(
+        served.status, 200,
+        "case \"the same request once the cluster holds a role\": expected 200, got {} with \
+         body {:?}",
+        served.status, served.body
+    );
+    assert_eq!(
+        served.listed_ids(),
         newest_first(&ENDPOINTS),
-        "a refused request must not change the endpoints the list reports, got {:?}",
-        after.body
+        "case \"the same request once the cluster holds a role\": expected the endpoints the \
+         registry holds, got {:?}",
+        served.body
+    );
+
+    // And a request that names no role at all is served from the role the cluster holds:
+    // the role "must be listed in your DB cluster parameter group", so that is where the
+    // credentials come from when the caller names none.
+    let no_role_named = list_endpoints_raw(&router, "").await;
+    assert_eq!(
+        no_role_named.status, 200,
+        "case \"no role named, on a cluster that holds one\": expected 200, got {} with body \
+         {:?}",
+        no_role_named.status, no_role_named.body
     );
 }
 
@@ -500,7 +563,7 @@ const CREATES: &[(&str, Option<&str>)] = &[
 
 #[tokio::test]
 async fn an_endpoint_a_create_minted_is_listed_and_read_back() {
-    let Emulator { router, engine } = emulator();
+    let Emulator { router, engine } = emulator_for_a_cluster_holding_its_ml_role();
     seed(&engine, JobRegistry::ModelTraining, &TRAINING_JOBS);
 
     let mut minted: Vec<String> = Vec::new();
@@ -561,7 +624,7 @@ async fn an_endpoint_a_create_minted_is_listed_and_read_back() {
 
 #[tokio::test]
 async fn listing_the_endpoints_changes_nothing_a_later_caller_sees() {
-    let Emulator { router, engine } = emulator();
+    let Emulator { router, engine } = emulator_for_a_cluster_holding_its_ml_role();
     seed_registries(&engine);
 
     let whole = format!("maxItems={}", ENDPOINTS.len());

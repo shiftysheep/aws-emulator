@@ -601,10 +601,10 @@ async fn the_metadata_statements_report_what_the_catalog_holds_for_the_table() {
             "case {case:?}: expected the listed columns {names:?}, got {listed:?}"
         );
 
-        // SHOW TBLPROPERTIES: every property the catalog holds for the table, and the value
-        // of the one a narrowed statement names. A table that declared none still carries the
-        // properties its registration materialised, so what is asserted is that each declared
-        // property is among them.
+        // SHOW TBLPROPERTIES: every property the catalog holds for the table, and the
+        // property a narrowed statement names as its name, a TAB and its value. A table that
+        // declared none still carries the properties its registration materialised, so what is
+        // asserted is that each declared property is among them.
         let held = catalog_rows(
             &router,
             case,
@@ -628,8 +628,9 @@ async fn the_metadata_statements_report_what_the_catalog_holds_for_the_table() {
             .await;
             assert_eq!(
                 one,
-                vec![vec![Some((*value).to_string())]],
-                "case {case:?}: expected the value of {name} alone, got {one:?}"
+                vec![vec![Some(format!("{name}\t{value}"))]],
+                "case {case:?}: expected the property {name} as its name, a tab and its \
+                 value, got {one:?}"
             );
         }
         // Every table a Hive registration defined carries the property that marks it

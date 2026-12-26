@@ -23,10 +23,11 @@
 //! fault is on its second line, which is what puts the reported position under test). The
 //! position is where the offending TOKEN BEGINS, not where the reading of it ran out, so a
 //! payload whose very first character already starts no document is reported at column 1
-//! however far into the word the parse walked. A UNIVERSAL target is held to the rule as well, and has its own
-//! suite below: its `Input` IS the named operation's own request, which is a JSON document
-//! whichever operation that is — WHICH members that request has to carry being a requirement
-//! of its own, stated in its own sentence
+//! however far into the word the parse walked. A UNIVERSAL target is OUTSIDE this rule, and has
+//! its own suite below: its `Input` IS the named operation's own REQUEST, which has to be a
+//! document too but earns that family's own fixed sentence about an invalid request document
+//! rather than this one — WHICH members that request has to carry being a requirement of its
+//! own, stated in its own sentence
 //! (`tests/all/universal_target_written_form.rs` drives that family over its own table).
 
 use smithy_server_runtime::MultiServiceRouter;
@@ -473,12 +474,18 @@ async fn one_text_is_refused_for_a_function_and_taken_for_a_queue() {
 
 /// A UNIVERSAL target's `Input` IS the REQUEST of the operation its ARN names, and a request
 /// is a JSON document: text that is no document could never be handed over as one, so such a
-/// write is refused in this same sentence and nothing is stored, while the operation's own
-/// request is taken and read back verbatim. WHICH members that request has to carry is a
-/// requirement of its own, stated in its own sentence
-/// (`tests/all/universal_target_written_form.rs`).
+/// write is refused and nothing is stored, while the operation's own request is taken and
+/// read back verbatim. The SENTENCE such a write earns is that family's own fixed statement
+/// about an invalid request document rather than this suite's clause about a target's
+/// payload, and WHICH members the request has to carry is a requirement of its own
+/// (`tests/all/universal_target_written_form.rs` drives both).
 #[tokio::test]
 async fn a_universal_targets_input_is_read_as_the_requests_own_document() {
+    /// The sentence a universal target's unparseable request document earns, pinned here
+    /// the way [`expected_refusal`] is: the wire contract rather than what serves it.
+    const INVALID_REQUEST_JSON: &str =
+        "Invalid RequestJson provided. Reason The request json provided is invalid.";
+
     let router = scheduler_router();
     let universal = TargetKind {
         case: "a universal target",
@@ -503,7 +510,7 @@ async fn a_universal_targets_input_is_read_as_the_requests_own_document() {
         "CreateSchedule",
         status,
         &answer,
-        &expected_refusal(1, 1),
+        INVALID_REQUEST_JSON,
     );
     let (read_status, read) = read_schedule(&router, "universal-handed-text").await;
     assert_eq!(

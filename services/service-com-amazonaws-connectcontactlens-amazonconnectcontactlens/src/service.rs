@@ -115,13 +115,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     front_door: front_door::FrontDoor<ListRealtimeContactAnalysisSegments<Eng>, Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`. The front-door
     /// layer is handed the SAME engine, so the identity it judges and the state the handler
     /// reads come from one store.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             front_door: front_door::FrontDoor::new(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(engine),

@@ -2,9 +2,11 @@
 
 //! @op UpdateGateway
 //! Changes the configuration of ONE gateway of this account: every member the request names is
-//! written onto the stored record and every member it leaves out is left exactly as it was ("If
-//! you don't specify a value, the gateway's existing setting is unchanged"), so a read after
-//! this call reports the gateway the caller asked for
+//! written onto the stored record, and a member it leaves out takes that member's OWN documented
+//! value rather than the one the gateway was carrying — `deletionProtection` back to the service
+//! default the create documents for it, while `propagateTags`, whose own doc states the omission
+//! ("If you don't specify a value, the gateway's existing setting is unchanged"), stands — so a
+//! read after this call reports the gateway the caller asked for
 //! ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::update_gateway`]).
 //!
 //! The update is ASYNCHRONOUS — "the changes are applied to each load balancer the gateway

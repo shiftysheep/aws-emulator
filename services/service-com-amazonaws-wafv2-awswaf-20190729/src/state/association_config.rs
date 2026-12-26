@@ -17,12 +17,128 @@
 //! arrived at ([`associated_resource_type`]).
 
 use super::*;
-use crate::ops::types::AssociationConfig;
+use crate::ops::types::{AssociationConfig, ManagedRuleGroupConfig};
 
 /// The `AssociatedResourceType` of an Amazon CloudFront distribution
 /// (`smithy_query(query="shape",shape="AssociatedResourceType")` declares `CLOUDFRONT`),
 /// which is the ONE resource type the global namespace covers.
 pub const RESOURCE_TYPE_CLOUDFRONT: &str = "CLOUDFRONT";
+
+/// The `InspectionLevel` at which the Bot Control managed rule group QUALIFIES a web ACL
+/// for challenge SDK injection.
+///
+/// `AWSManagedRulesBotControlRuleSet$InspectionLevel` declares two levels
+/// (`smithy_query(query="shape",shape="InspectionLevel")`), and the targeted one
+/// "includes all common level rules and adds rules with more advanced inspection" —
+/// which is the inspection the injected SDK's challenge serves.
+pub const INSPECTION_LEVEL_TARGETED: &str = "TARGETED";
+
+/// The sentence WAF answers a save that asks for challenge SDK injection without a
+/// managed rule group that qualifies the web ACL for it.
+///
+/// Fixed text in full, with no part taken from the request: what is wrong is a rule the
+/// saved document does not carry, so there is no value to echo — WAF states the
+/// requirement and both ways a save can break it instead, as the member's own
+/// documentation states them
+/// (`smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`:
+/// "your web ACL must also contain at least one of the following qualifying managed rule
+/// groups… if you remove the last qualifying managed rule group from the web ACL, or lower
+/// the WAF Bot Control inspection level from `TARGETED` to `COMMON`, you must remove this
+/// setting in the same update. Otherwise, WAF rejects the update"). It is the modelled
+/// `WAFInvalidOperationException` ("the operation isn't valid"), the refusal for a call the
+/// configuration cannot support, rather than a bad-parameter one: every member the request
+/// carries is well formed on its own.
+pub const CHALLENGE_SDK_INJECTION_UNQUALIFIED_MESSAGE: &str =
+    "ChallengeJavascriptSdkInjection requires at least one qualifying managed rule group \
+     in the web ACL: AWSManagedRulesBotControlRuleSet with the inspection level set to \
+     TARGETED, AWSManagedRulesATPRuleSet, or AWSManagedRulesACFPRuleSet. Remove this \
+     setting in the same update that removes the last qualifying managed rule group from \
+     the web ACL, or that lowers the WAF Bot Control inspection level from TARGETED to \
+     COMMON: WAF rejects an update removing the last qualifying managed rule group or \
+     lowering its InspectionLevel.";
+
+/// `WAFInvalidOperationException` as WAF returns it for such a save: nothing but
+/// [`CHALLENGE_SDK_INJECTION_UNQUALIFIED_MESSAGE`].
+pub fn challenge_sdk_injection_unqualified_exception() -> WAFInvalidOperationException {
+    WAFInvalidOperationException {
+        message: Some(CHALLENGE_SDK_INJECTION_UNQUALIFIED_MESSAGE.to_string()),
+    }
+}
+
+/// Whether one `ManagedRuleGroupConfig` puts a QUALIFYING managed rule group in force.
+///
+/// The three the member's own documentation lists: "the WAF Bot Control managed rule group
+/// `AWSManagedRulesBotControlRuleSet`, with the inspection level set to `TARGETED`"
+/// ("WAF Bot Control qualifies only at the `TARGETED` inspection level, not at `COMMON`"),
+/// "the WAF Fraud Control account takeover prevention (ATP) managed rule group
+/// `AWSManagedRulesATPRuleSet`" and "the WAF Fraud Control account creation fraud
+/// prevention (ACFP) managed rule group `AWSManagedRulesACFPRuleSet`". Each of them is a
+/// group whose own configuration is what puts it in force, which is why the configuration
+/// rather than the group's name is what this reads.
+fn qualifying_group(config: &ManagedRuleGroupConfig) -> bool {
+    let targeted_bot_control = config
+        .aws_managed_rules_bot_control_rule_set
+        .as_ref()
+        .is_some_and(|bot_control| bot_control.inspection_level == INSPECTION_LEVEL_TARGETED);
+    targeted_bot_control
+        || config.aws_managed_rules_atp_rule_set.is_some()
+        || config.aws_managed_rules_acfp_rule_set.is_some()
+}
+
+/// Whether `rules` carries a managed rule group that QUALIFIES the web ACL for challenge
+/// SDK injection.
+///
+/// Walked over the whole rule tree with an explicit worklist, like every other
+/// statement judgement of a save ([`nested_statements`]), so a managed rule group run
+/// from inside a logical statement counts too.
+pub fn qualifies_for_challenge_sdk_injection(rules: &[Rule]) -> bool {
+    let mut pending: Vec<&Statement> = rules.iter().map(|rule| &rule.statement).collect();
+    while let Some(statement) = pending.pop() {
+        let qualifying = statement
+            .managed_rule_group_statement
+            .as_deref()
+            .and_then(|managed| managed.managed_rule_group_configs.as_deref())
+            .is_some_and(|configs| configs.iter().any(qualifying_group));
+        if qualifying {
+            return true;
+        }
+        pending.extend(nested_statements(statement));
+    }
+    false
+}
+
+/// The refusal a save earns from the CHALLENGE SDK INJECTION setting it carries, or
+/// `None` when the web ACL being saved runs what the setting requires.
+///
+/// `AssociationConfig$ChallengeJavascriptSdkInjection` has WAF insert the challenge SDK
+/// into the HTML responses a CloudFront distribution serves, and the SDK's challenge is
+/// only meaningful where the web ACL runs an inspection that asks for one: "your web ACL
+/// must also contain at least one of the following qualifying managed rule groups"
+/// (`smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`),
+/// so the setting requires at least one of them in the SAME web ACL
+/// ([`qualifies_for_challenge_sdk_injection`]).
+///
+/// A save is a whole-document write, so this ONE precondition covers both ways a caller
+/// can break it: turning the setting on while no group qualifies, and removing the last
+/// qualifying group — or lowering Bot Control's inspection level — while the setting stays
+/// on, which is the case the member's own doc spells out ("you must remove this setting in
+/// the same update. Otherwise, WAF rejects the update"). Judged before anything is written,
+/// so a refused save stores nothing and rotates no lock token.
+///
+/// WHERE the setting may be written at all is the other reading the member documents, and
+/// it is the resource-type coverage every entry of an `AssociationConfig` is judged by
+/// ([`association_config_refusal`], which narrows that coverage for this map to the one
+/// global resource type): a save refused there never reaches this one.
+pub fn challenge_sdk_injection_refusal(
+    association_config: Option<&AssociationConfig>,
+    rules: &[Rule],
+) -> Option<WAFInvalidOperationException> {
+    let asked_for = association_config
+        .and_then(|config| config.challenge_javascript_sdk_injection.as_ref())
+        .is_some_and(|injection| !injection.is_empty());
+    (asked_for && !qualifies_for_challenge_sdk_injection(rules))
+        .then(challenge_sdk_injection_unqualified_exception)
+}
 
 /// The `AssociatedResourceType` of an Application Load Balancer, whose forwarded body has
 /// a default of its own ([`default_body_inspection_limit`]) and is the one type
@@ -68,21 +184,29 @@ pub fn scope_covers_resource_type(scope: &str, resource_type: &str) -> bool {
 pub const RESOURCE_TYPE_OUTSIDE_SCOPE_REASON: &str =
     "The resource type isn't valid for the scope of the web ACL.";
 
+/// Whether the challenge-SDK injection map may be keyed by `resource_type` in `scope`.
+///
+/// A NARROWING of [`scope_covers_resource_type`] for that one map: "you can configure this
+/// setting only for CloudFront distributions, using the `CLOUDFRONT` map key. WAF rejects
+/// any other resource type, and the setting is not available for regional resources. To
+/// configure it, use the CloudFront scope"
+/// (`smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`)
+/// — so the one key it takes is the global resource type, and the one namespace that covers
+/// that key is the global one. The body-inspection limit keeps the wider coverage, which is
+/// per resource type and applies in both namespaces.
+fn scope_covers_injection_type(scope: &str, resource_type: &str) -> bool {
+    scope == SCOPE_CLOUDFRONT && resource_type == RESOURCE_TYPE_CLOUDFRONT
+}
+
 /// The refusal a save earns from the `AssociationConfig` it carries, or `None` when every
-/// entry of it names a resource type `scope` covers.
+/// entry of it names a resource type `scope` covers for the map that holds it.
 ///
 /// Run by every operation that SAVES a web ACL, before anything is written, so a refused
-/// save stores nothing: the setting keys the body-inspection limit (and the challenge SDK
-/// injection) BY RESOURCE TYPE, and a web ACL is only ever put in front of the types its
-/// own namespace covers ([`scope_covers_resource_type`]) — so an entry outside it names a
-/// limit that could never apply, and a client reading the web ACL back would be told of a
-/// limit the edge never honours.
-///
-/// The SDK injection map is keyed the same way: "you can configure this setting only for
-/// CloudFront distributions, using the `CLOUDFRONT` map key … the setting is not available
-/// for regional resources" (`AssociationConfig$ChallengeJavascriptSdkInjection`), which is
-/// the same coverage read from the other side — the global namespace is the one that covers
-/// that key.
+/// save stores nothing: both settings key BY RESOURCE TYPE, and a web ACL is only ever put
+/// in front of the types its own namespace covers ([`scope_covers_resource_type`]) — so an
+/// entry outside it names a limit or an injection that could never apply, and a client
+/// reading the web ACL back would be told of one the edge never honours. The injection map
+/// is narrower still ([`scope_covers_injection_type`]).
 ///
 /// The refusal is the modelled `WAFInvalidParameterException` naming `Field`
 /// [`FIELD_SCOPE_VALUE`] and, as its `Parameter`, the `Scope` the request wrote: the
@@ -90,26 +214,24 @@ pub const RESOURCE_TYPE_OUTSIDE_SCOPE_REASON: &str =
 /// response reports.
 ///
 /// Both maps are judged, so one request earns one refusal whichever of them carries the
-/// entry outside the scope.
+/// entry outside the scope. WHAT the web ACL must RUN to carry the injection at all is the
+/// other reading that member documents ([`challenge_sdk_injection_refusal`]).
 pub fn association_config_refusal(
     scope: &str,
     association_config: Option<&AssociationConfig>,
 ) -> Option<WAFInvalidParameterException> {
     let config = association_config?;
-    let outside_the_scope = config
+    let body_limits_outside = config
         .request_body
         .iter()
         .flatten()
-        .map(|(resource_type, _limit)| resource_type)
-        .chain(
-            config
-                .challenge_javascript_sdk_injection
-                .iter()
-                .flatten()
-                .map(|(resource_type, _injection)| resource_type),
-        )
-        .any(|resource_type| !scope_covers_resource_type(scope, resource_type));
-    outside_the_scope.then(|| {
+        .any(|(resource_type, _limit)| !scope_covers_resource_type(scope, resource_type));
+    let injection_outside = config
+        .challenge_javascript_sdk_injection
+        .iter()
+        .flatten()
+        .any(|(resource_type, _injection)| !scope_covers_injection_type(scope, resource_type));
+    (body_limits_outside || injection_outside).then(|| {
         invalid_parameter_exception(
             FIELD_SCOPE_VALUE,
             scope,
@@ -308,16 +430,24 @@ mod tests {
         }
     }
 
-    /// RULE: the challenge-SDK injection setting is keyed by resource type too, so the same
-    /// coverage decides it — "you can configure this setting only for CloudFront
-    /// distributions, using the `CLOUDFRONT` map key" — and a configuration carrying no
-    /// entry at all is refused in neither namespace.
+    /// RULE: the challenge-SDK injection setting may be keyed ONLY for the global resource
+    /// type, and so only in the namespace that covers it — "you can configure this setting
+    /// only for CloudFront distributions, using the `CLOUDFRONT` map key. WAF rejects any
+    /// other resource type, and the setting is not available for regional resources" —
+    /// while a configuration carrying no entry at all is refused in neither namespace. It
+    /// is the same coverage refusal every `AssociationConfig` entry outside its scope earns,
+    /// narrowed for this map.
+    ///
+    /// The rows span both namespaces against the global key and a regional one, each beside
+    /// a qualifying managed rule group so the only thing a row can be refused for is where
+    /// the setting was keyed.
     #[test]
-    fn the_sdk_injection_setting_is_keyed_by_the_same_coverage() {
+    fn the_sdk_injection_setting_is_keyed_only_where_its_doc_allows() {
         let rows: &[InjectionRow] = &[
             ("the global namespace naming the global type", SCOPE_CLOUDFRONT, Some(RESOURCE_TYPE_CLOUDFRONT), false),
             ("the global namespace naming a regional type", SCOPE_CLOUDFRONT, Some("API_GATEWAY"), true),
             ("the regional namespace naming the global type", SCOPE_REGIONAL, Some(RESOURCE_TYPE_CLOUDFRONT), true),
+            ("the regional namespace naming a regional type", SCOPE_REGIONAL, Some("API_GATEWAY"), true),
             ("the global namespace naming nothing", SCOPE_CLOUDFRONT, None, false),
             ("the regional namespace naming nothing", SCOPE_REGIONAL, None, false),
         ];
@@ -337,7 +467,159 @@ mod tests {
                 *refused,
                 "case {case:?}: expected a refusal {refused}, got {refusal:?}"
             );
+            if let Some(refusal) = refusal {
+                assert_eq!(
+                    (refusal.field.as_deref(), refusal.parameter.as_deref()),
+                    (Some(FIELD_SCOPE_VALUE), Some(*scope)),
+                    "case {case:?}: expected the scope reported under SCOPE_VALUE, got \
+                     {refusal:?}"
+                );
+            }
+            // Beside a qualifying group, so the other reading of the setting refuses none
+            // of these rows: what it judges is what the web ACL RUNS.
+            let runs = challenge_sdk_injection_refusal(Some(&config), &qualifying_rules());
+            assert!(
+                runs.is_none(),
+                "case {case:?}: a qualifying group is there, so nothing is owed for what the \
+                 web ACL runs, got {runs:?}"
+            );
         }
+    }
+
+    /// One rule running a QUALIFYING managed rule group, so a case about WHERE the setting
+    /// may be written is not refused for what the web ACL runs.
+    fn qualifying_rules() -> Vec<Rule> {
+        vec![Rule {
+            name: "bot-control".to_string(),
+            priority: 0,
+            statement: Statement {
+                managed_rule_group_statement: Some(Box::new(
+                    crate::ops::types::ManagedRuleGroupStatement {
+                        vendor_name: "AWS".to_string(),
+                        name: "AWSManagedRulesBotControlRuleSet".to_string(),
+                        managed_rule_group_configs: Some(vec![ManagedRuleGroupConfig {
+                            aws_managed_rules_bot_control_rule_set: Some(
+                                crate::ops::types::AWSManagedRulesBotControlRuleSet {
+                                    inspection_level: INSPECTION_LEVEL_TARGETED.to_string(),
+                                    enable_machine_learning: true,
+                                },
+                            ),
+                            ..ManagedRuleGroupConfig::default()
+                        }]),
+                        ..crate::ops::types::ManagedRuleGroupStatement::default()
+                    },
+                )),
+                ..Statement::default()
+            },
+            override_action: Some(crate::ops::types::OverrideAction {
+                none: Some(crate::ops::types::NoneAction {}),
+                count: None,
+            }),
+            ..Rule::default()
+        }]
+    }
+
+    /// RULE, the other precondition: with the setting written where it may be, the web ACL
+    /// still has to run at least one of the three qualifying managed rule groups the
+    /// member's doc lists — Bot Control at `TARGETED` only, not at `COMMON`.
+    #[test]
+    fn the_sdk_injection_setting_needs_a_qualifying_managed_rule_group() {
+        let config = AssociationConfig {
+            request_body: None,
+            challenge_javascript_sdk_injection: Some(HashMap::from([(
+                RESOURCE_TYPE_CLOUDFRONT.to_string(),
+                crate::ops::types::ChallengeJavascriptSdkInjectionConfig {},
+            )])),
+        };
+        // (case, the configuration the group runs with, whether it qualifies)
+        let rows: &[(&str, ManagedRuleGroupConfig, bool)] = &[
+            (
+                "Bot Control at TARGETED",
+                ManagedRuleGroupConfig {
+                    aws_managed_rules_bot_control_rule_set: Some(
+                        crate::ops::types::AWSManagedRulesBotControlRuleSet {
+                            inspection_level: INSPECTION_LEVEL_TARGETED.to_string(),
+                            enable_machine_learning: true,
+                        },
+                    ),
+                    ..ManagedRuleGroupConfig::default()
+                },
+                true,
+            ),
+            (
+                "Bot Control at COMMON",
+                ManagedRuleGroupConfig {
+                    aws_managed_rules_bot_control_rule_set: Some(
+                        crate::ops::types::AWSManagedRulesBotControlRuleSet {
+                            inspection_level: "COMMON".to_string(),
+                            enable_machine_learning: true,
+                        },
+                    ),
+                    ..ManagedRuleGroupConfig::default()
+                },
+                false,
+            ),
+            (
+                "the account-takeover-prevention group",
+                ManagedRuleGroupConfig {
+                    aws_managed_rules_atp_rule_set: Some(
+                        crate::ops::types::AWSManagedRulesATPRuleSet {
+                            login_path: "/login".to_string(),
+                            ..crate::ops::types::AWSManagedRulesATPRuleSet::default()
+                        },
+                    ),
+                    ..ManagedRuleGroupConfig::default()
+                },
+                true,
+            ),
+            (
+                "the account-creation-fraud-prevention group",
+                ManagedRuleGroupConfig {
+                    aws_managed_rules_acfp_rule_set: Some(
+                        crate::ops::types::AWSManagedRulesACFPRuleSet {
+                            creation_path: "/signup".to_string(),
+                            registration_page_path: "/register".to_string(),
+                            ..crate::ops::types::AWSManagedRulesACFPRuleSet::default()
+                        },
+                    ),
+                    ..ManagedRuleGroupConfig::default()
+                },
+                true,
+            ),
+            (
+                "a group with no qualifying configuration",
+                ManagedRuleGroupConfig::default(),
+                false,
+            ),
+        ];
+        for (case, group, qualifies) in rows {
+            let mut rules = qualifying_rules();
+            if let Some(statement) = rules[0].statement.managed_rule_group_statement.as_deref_mut()
+            {
+                statement.managed_rule_group_configs = Some(vec![group.clone()]);
+            }
+            let refusal = challenge_sdk_injection_refusal(Some(&config), &rules);
+            assert_eq!(
+                refusal.is_none(),
+                *qualifies,
+                "case {case:?}: expected the save to be {}, got {refusal:?}",
+                if *qualifies { "served" } else { "refused" }
+            );
+            if let Some(refusal) = refusal {
+                assert_eq!(
+                    refusal.message.as_deref(),
+                    Some(CHALLENGE_SDK_INJECTION_UNQUALIFIED_MESSAGE),
+                    "case {case:?}: expected the requirement stated, got {refusal:?}"
+                );
+            }
+        }
+
+        // A web ACL with no rule at all qualifies for nothing.
+        let refusal = challenge_sdk_injection_refusal(Some(&config), &[]);
+        assert!(
+            refusal.is_some(),
+            "case \"no rule at all\": expected the save to be refused, got {refusal:?}"
+        );
     }
 
     /// RULE: the body-inspection limit is read UNDER THE RESOURCE TYPE the request arrived

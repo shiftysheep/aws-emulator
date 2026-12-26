@@ -374,6 +374,11 @@ pub use owed_source_deliveries::*;
 /// checks across two members.
 pub mod parameter_pairs;
 
+/// The `fieldSelectionCriteria` a metric or subscription filter selects the log events it
+/// processes by, and whether one is written in the syntax the service reads it in.
+mod field_selection_criteria;
+pub use field_selection_criteria::*;
+
 /// What a request's member COLLECTION has to hold beyond the size the model declares: the
 /// entries of a set that each name a separate thing, and the keys a removal acts on.
 pub mod member_collections;

@@ -4,16 +4,19 @@
 //! Mints and PERSISTS an `IdentityId` in a stored pool, and is idempotent per federated
 //! login: the same `Logins` entry resolves to the identity already linked to it.
 //!
-//! ## What this slice does not resolve yet: AccountId
+//! ## The account a call is made for: AccountId
 //!
 //! `AccountId` is documented as "A standard Amazon Web Services account ID (9+ digits)"
 //! (`smithy_query(query="doc", shape="GetIdInput", member="AccountId")`) — the account the
 //! pool belongs to, not an identifier of a user, so it cannot select one identity over
-//! another. What it does reach in the real service is the standard (classic) flow's
-//! developer-provider linking, which `GetOpenIdTokenForDeveloperIdentity` owns (and
-//! `Lookup`/`Merge`/`UnlinkDeveloperIdentity`, still scaffolded at HTTP 501). This slice
-//! therefore keys an identity on its pool and its `Logins` only; sending `AccountId`
-//! changes nothing, exactly as sending it to a pool in the caller's own account does.
+//! another. What it decides is whether the call reaches the pool at all: an identity is
+//! minted in a pool of the caller's OWN account, so a request naming another account reaches
+//! a pool it does not own and is refused
+//! ([`crate::state::forbidden_identity_pool_message`]) before any identity is resolved or
+//! created. What `AccountId` reaches in the real service beyond that is the standard
+//! (classic) flow's developer-provider linking, which
+//! `GetOpenIdTokenForDeveloperIdentity` owns — so an admitted call keys its identity on the
+//! pool and its `Logins` alone.
 //!
 //! ## Shape of an operation
 //!
@@ -231,6 +234,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
         };
 
         let logins = input.logins.unwrap_or_default();
+        // The account the call is made FOR decides whether it reaches the pool at all: every
+        // identity pool this service holds belongs to the account the emulator serves, so an
+        // `AccountId` naming another one names a pool the caller does not own and the call
+        // reaches nothing of it — decided before any identity is resolved or minted, so such a
+        // call leaves the pool's identities as they were. A request carrying no `AccountId`
+        // names no other account either, and is refused for nothing here.
+        if input
+            .account_id
+            .as_deref()
+            .is_some_and(|account_id| !crate::state::names_the_pools_account(account_id))
+        {
+            return Err(GetIdErrorModeled::NotAuthorizedException(NotAuthorizedException {
+                message: Some(crate::state::forbidden_identity_pool_message(
+                    &input.identity_pool_id,
+                )),
+            })
+            .into());
+        }
         // Which issuers the pool trusts is partly IAM's record — an `OpenIdConnectProviderARNs`
         // entry names an IAM OpenID Connect provider — so the account's providers are read
         // BEFORE this service's own store is locked, and only for a call that presents a
@@ -273,10 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
         // therefore names no public provider at all, which is the bad input parameter it is
         // ([`crate::state::NO_PUBLIC_PROVIDER_MESSAGE`]) — decided before anything is
         // resolved or minted, so such a call leaves the pool's identities as they were.
-        if logins
-            .keys()
-            .any(|provider| pool.names_developer_provider(provider))
-        {
+        if pool.logins_key_the_developer_provider(&logins) {
             return Err(GetIdErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(crate::state::NO_PUBLIC_PROVIDER_MESSAGE.to_string()),

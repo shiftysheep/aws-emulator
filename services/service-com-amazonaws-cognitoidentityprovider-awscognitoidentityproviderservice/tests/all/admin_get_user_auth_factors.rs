@@ -77,6 +77,11 @@ const SMS_OTP: &str = "SMS_OTP";
 const WEB_AUTHN: &str = "WEB_AUTHN";
 const SOFTWARE_TOKEN: &str = "SOFTWARE_TOKEN";
 
+/// The IAM role a pool publishes its text messages as
+/// (`SmsConfigurationType.SnsCallerArn`), which a pool allowing the text-message
+/// one-time password as a first factor has to name.
+const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
+
 /// The one `WebAuthnFactorConfigurationType` value under which a passkey
 /// satisfies an MFA requirement
 /// (`WebAuthnConfigurationType.FactorConfiguration` in this service's model); its
@@ -179,6 +184,15 @@ async fn pool(
     }
     if !alias_attributes.is_empty() {
         body.insert("AliasAttributes".to_string(), json!(alias_attributes));
+    }
+    // A pool may allow the text-message one-time password as a first factor only
+    // where it names the Amazon SNS caller that would send the code, so a row
+    // listing that factor is created with one.
+    if first_auth_factors.contains(&SMS_OTP) {
+        body.insert(
+            "SmsConfiguration".to_string(),
+            json!({ "SnsCallerArn": SNS_CALLER_ARN }),
+        );
     }
     let created = ok(router, "CreateUserPool", &Value::Object(body)).await;
     created["UserPool"]["Id"]

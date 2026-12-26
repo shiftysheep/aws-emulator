@@ -231,6 +231,19 @@ pub struct Forecast {
     pub load: Vec<LoadForecast>,
     /// "The capacity forecast": the minimum capacity each forecast hour needs.
     pub capacity: CapacityForecast,
+    /// Whether a forecast was MADE for the policy at all: whether any series its metric
+    /// specifications name gave a daily pattern to forecast from
+    /// ([`daily_profile`]), which is the policy holding the history the operation documents
+    /// as the minimum — "A minimum of 24 hours of data is required to create the initial
+    /// forecasts" ([`MIN_HISTORY_PERIODS`]).
+    ///
+    /// A policy below that minimum has no forecast: the hours it was asked about are still
+    /// reported, each carrying no value, and nothing was predicted for any of them. It is a
+    /// fact of the POLICY rather than of the window asked for, so a window whose hours of the
+    /// day a pattern happens to say nothing about does not make a policy's forecast
+    /// unmade — which is what tells "this policy has no forecast yet" from "these hours are
+    /// unpredicted".
+    pub computed: bool,
 }
 
 /// Why a forecast could not be computed for a metric specification: the form it names is one
@@ -340,6 +353,10 @@ pub fn forecast<Eng: Send + Sync + 'static>(
         })
         .collect();
 
+    // Whether a forecast was made at all: a policy none of whose series gave a pattern has no
+    // forecast, whichever hours were asked about ([`Forecast::computed`]).
+    let computed = per_specification.iter().any(Option::is_some);
+
     let mut capacity = CapacityForecast::default();
     for period in &periods {
         let needed =
@@ -349,7 +366,11 @@ pub fn forecast<Eng: Send + Sync + 'static>(
         capacity.timestamps.push(super::to_date_time(*period));
         capacity.values.push(needed.unwrap_or(f64::NAN));
     }
-    Ok(Forecast { load, capacity })
+    Ok(Forecast {
+        load,
+        capacity,
+        computed,
+    })
 }
 
 /// What makes two [`TrackedSeries`] the SAME series read the same way: the metric it names,

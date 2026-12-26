@@ -47,6 +47,11 @@ automod = { workspace = true }
 # are the ones those services wrote.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# Amazon S3, mounted beside the two SageMaker services on one engine by
+# `tests/all/data_capture_delivery.rs`: an endpoint's data capture is an object written into
+# the caller's own bucket, so the suite holds both the artifact and the capture destination in
+# that service's own store and reads the capture records back with `ListObjectsV2`/`GetObject`.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [lints]
 workspace = true

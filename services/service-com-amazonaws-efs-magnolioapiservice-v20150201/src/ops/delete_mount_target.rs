@@ -172,25 +172,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_server_error());
         };
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // The mount target this request names, and the network interface it is reached
+        // through, under one short hold of the guard — released again before the owner of
+        // that interface is asked anything.
+        let network_interface_id = {
+            let mut state = state.lock();
+            state.materialize_due_transitions(now);
+            let Some(mount_target) = state.mount_targets.get(&input.mount_target_id) else {
+                return Err(mount_target_not_found(&input.mount_target_id));
+            };
+            mount_target.network_interface_id.clone()
+        };
+
+        // "Deletes the specified mount target. This operation forcibly breaks any mounts of
+        // the file system by using the mount target that is being deleted, which might
+        // disrupt instances or applications using those mounts" — the interface the mount
+        // target was reached through is an EC2 resource created FOR it, so the delete takes
+        // it away THERE rather than leaving it holding an address of the caller's subnet.
+        crate::state::release_mount_target_interface(ctx, &region, &network_interface_id).await;
 
         let mut state = state.lock();
         state.materialize_due_transitions(now);
 
         let Some(removed) = state.mount_targets.remove(&input.mount_target_id) else {
-            return Err(DeleteMountTargetErrorModeled::MountTargetNotFound(
-                MountTargetNotFound {
-                    error_code: "MountTargetNotFound".to_string(),
-                    message: Some(crate::state::mount_target_not_found_message(
-                        &input.mount_target_id,
-                    )),
-                },
-            )
-            .into());
+            return Err(mount_target_not_found(&input.mount_target_id));
         };
         if let Some(file_system) = state.file_systems.get_mut(&removed.file_system_id) {
             file_system
@@ -199,6 +210,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         Ok(DeleteMountTargetOutput)
     }
+}
+
+/// The modelled 404 for a `MountTargetId` the account has no mount target under, with the
+/// sentence every operation of this service that resolves one builds.
+fn mount_target_not_found(mount_target_id: &str) -> DeleteMountTargetError {
+    DeleteMountTargetErrorModeled::MountTargetNotFound(MountTargetNotFound {
+        error_code: "MountTargetNotFound".to_string(),
+        message: Some(crate::state::mount_target_not_found_message(
+            mount_target_id,
+        )),
+    })
+    .into()
 }
 
 /// A 500 `InternalServerError`, for the one case this handler cannot serve: the engine

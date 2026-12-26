@@ -200,10 +200,14 @@ const ROWS: &[Row] = &[
         exit: 0,
     },
     Row {
-        case: "no operand and no HOME changes nothing",
+        // The boundary the utility states: the change happens only where "the HOME environment
+        // variable is set to a non-empty value", so a revision that sets the name to nothing
+        // leaves the session where it was — the container runtime injects the home of the user
+        // the container runs as, and a revision's own `environment` is what its process sees.
+        case: "no operand and an empty HOME changes nothing",
         program: "cd && pwd",
         working_directory: Some("/opt"),
-        environment: &[],
+        environment: &[("HOME", "")],
         delivered: &["/opt"],
         exit: 0,
     },

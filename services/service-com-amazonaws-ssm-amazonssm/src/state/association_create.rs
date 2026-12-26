@@ -500,6 +500,10 @@ impl ComAmazonawsSsmAmazonssmState {
             &document_version.parsed.parameters,
             &version.parameters,
         );
+        // Which of those parameters stands for the association ITSELF, read off the document
+        // version here, where it is resolved, and bound once the id this create mints is known
+        // ([`super::associations::AssociationVersionRecord::bind_own_association_id`]).
+        let declared_parameters = document_version.parsed.parameters.clone();
         // "A cron expression when the association will be applied to the targets"
         // (`ScheduleExpression`): a value in neither of the two forms such an expression is
         // written in names no schedule at all.
@@ -573,12 +577,19 @@ impl ComAmazonawsSsmAmazonssmState {
         // one created FOR a node against the criteria that name that node
         // ([`super::associations::AssociationVersionRecord::registered_targets`]).
         version.registered_targets(instance_id);
+        // The id this association is held under, minted before the version is written because
+        // the version carries it: a document parameter reserved for the association's own
+        // identity is bound to it
+        // ([`super::associations::AssociationVersionRecord::bind_own_association_id`]), so the
+        // create, the describe and every stored version report one value for it.
+        let association_id = super::new_uuid();
+        version.bind_own_association_id(&declared_parameters, &association_id);
         // The version the association is created with is also the version it is DESCRIBED
         // from, so it is read here rather than selected back out of the record: a create
         // reports the version it minted, never none.
         let first = version.clone();
         let mut record = AssociationRecord::new(
-            super::new_uuid(),
+            association_id,
             region.to_string(),
             instance_id.map(str::to_string),
             now,

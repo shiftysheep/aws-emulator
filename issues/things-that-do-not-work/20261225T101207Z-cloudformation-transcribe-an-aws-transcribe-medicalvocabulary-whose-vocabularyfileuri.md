@@ -1,0 +1,41 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudformation__transcribe.deploy-transcribe-medical-vocabulary-round-trip-and-delete
+Issue-Key: cloudformation__transcribe.deploy-transcribe-medical-vocabulary-round-trip-and-delete|run#18|AssertionError|assert status == "CREATE_COMPLETE", (
+Issue-Finder-Service: com.amazonaws.transcribe#Transcribe
+Issue-Trace-Services: com.amazonaws.cloudformation#CloudFormation com.amazonaws.transcribe#Transcribe
+Issue-Commit: 1648c772ddc05541dd9d0f49a10b283d42fddf18
+
+# cloudformation__transcribe: an AWS::Transcribe::MedicalVocabulary whose VocabularyFileUri is the HTTPS form of the S3 object never reaches READY, so the stack rolls back
+
+> _Note: this issue was identified against the code base at commit `1648c772ddc05541dd9d0f49a10b283d42fddf18`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateMedicalVocabulary
+
+## Description
+Cause 1 of 1: Amazon Transcribe resolves a custom-vocabulary file ONLY from an `s3://bucket/key` URI, so the HTTP(S) S3 object form the member's own pattern admits is treated as "not an Amazon S3 object", the vocabulary build settles FAILED, and the CloudFormation resource that waits for READY fails the stack. Failing check: cloudformation__transcribe.deploy-transcribe-medical-vocabulary-round-trip-and-delete.
+
+AWS: `CreateMedicalVocabulary$VocabularyFileUri` is `@required` and targets `Uri`, whose own constraints are `@length(min 1, max 2000)` and `@pattern "^(s3://|http(s*)://).+$"` (Smithy: services/service-com-amazonaws-transcribe-transcribe/smithy-model/com-amazonaws-transcribe-transcribe.json, shapes `Uri` and `CreateMedicalVocabularyRequest`). The pattern therefore admits BOTH the `s3://` spelling the doc gives as an example and the `http(s)://` spelling of the same object — the ordinary S3 object URL (`https://s3.<region>.amazonaws.com/<bucket>/<key>` path style, `https://<bucket>.s3.<region>.amazonaws.com/<key>` virtual-hosted). The recording shows AWS resolving that HTTPS form: the vocabulary is created, `GetMedicalVocabulary` reports `VocabularyState` READY with `LanguageCode` en-US and a `DownloadUri` that serves the uploaded entry rows, `ListMedicalVocabularies(NameContains=<name>)` lists it, and the stack that declares it settles `StackStatus` CREATE_COMPLETE with `Ref` and `Fn::GetAtt Arn` both equal to `arn:<partition>:transcribe:<region>:<account>:medical-vocabulary/<name>`. The same `Uri` shape backs `CreateVocabulary$VocabularyFileUri` and `CreateVocabularyFilter$VocabularyFilterFileUri`, so the admitted spellings are identical there.
+
+Emulator: Transcribe resolves the file through `resolve_vocabulary_file`, which addresses the object only via `s3_object_address` → `s3_bucket_and_path`, and that parse requires a literal `s3://` prefix and nothing else. An `https://s3.<region>.amazonaws.com/<bucket>/<key>` value therefore yields no (bucket, key) at all and is not of the `s3://` scheme, so the verdict is `VocabularyFileVerdict::NotRead` carrying the detail "it does not address an Amazon S3 object": the create is accepted, the `MedicalVocabularyRecord` is stored PENDING with that failure reason, and its one clock-owed transition settles it `VocabularyState` FAILED (never READY, with no `DownloadUri`), even though the object really is in this emulator's own object store and was uploaded by the same check through PutObject. CloudFormation's `AWS::Transcribe::MedicalVocabulary` provider holds the resource's create open until Transcribe reports READY, so it fails the resource instead: the stack's decisive events are ('Voc','CREATE_FAILED'), ('Voc','DELETE_COMPLETE'), (<stack-name>,'ROLLBACK_COMPLETE') and `DescribeStacks` reports StackStatus 'ROLLBACK_COMPLETE' where AWS reports 'CREATE_COMPLETE'.
+
+Why: a client that deploys a template declaring a medical custom vocabulary from an HTTPS S3 object URL — the URL the S3 console and `GetObject` addresses hand out, and a spelling the API's own pattern accepts — gets a stack that always rolls back and a vocabulary it can never name in a transcription request, with no refusal at request time to tell it the URI form is the problem. The same blind spot refuses direct `CreateVocabulary`, `CreateMedicalVocabulary`, `UpdateMedicalVocabulary` and `CreateVocabularyFilter` calls written with the HTTPS form, which are accepted and then silently end FAILED rather than being refused or resolved.
+
+Fix: in Amazon Transcribe's URI resolution — `s3_object_address` / `s3_bucket_and_path`, with `s3_uri_addresses_no_object` beside them (services/service-com-amazonaws-transcribe-transcribe/src/state/jobs.rs, the functions documented at lines ~846-892, reached from `resolve_vocabulary_file` in services/service-com-amazonaws-transcribe-transcribe/src/state.rs ~line 3050) — resolve every object spelling the `Uri` pattern admits to the same (bucket, key) pair and read it over the existing in-process S3 callback: path-style `http(s)://s3.<region>.amazonaws.com/<bucket>/<key>` and `http(s)://s3.amazonaws.com/<bucket>/<key>`, and virtual-hosted `http(s)://<bucket>.s3[.<region>].amazonaws.com/<key>`; a URI of one of those forms naming a bucket with no key addresses no object, exactly as the `s3://` branch already decides. The CloudFormation provider (services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioner/transcribe_resources.rs) needs no change: once Transcribe reports READY the resource completes and publishes the ARN the naming rules already compute.
+
+Traces: cloudformation__transcribe.deploy-transcribe-medical-vocabulary-round-trip-and-delete.
+
+## Evidence
+Expected (AWS, as recorded): wait_stack → StackStatus 'CREATE_COMPLETE'; Outputs VocRef == VocArn == arn:<partition>:transcribe:<region>:<account>:medical-vocabulary/<VocabularyName>; ListMedicalVocabularies(NameContains=<name>) == [<name>]; GetMedicalVocabulary → (VocabularyState, LanguageCode) == ('READY', 'en-US'); the DownloadUri serves the uploaded row [['Afib','','','Afib']]; after DeleteStack, GetMedicalVocabulary is refused BadRequestException "The requested vocabulary couldn't be found. Check the vocabulary name and try your request again."
+
+Actual (emulator): the create of resource 'Voc' (AWS::Transcribe::MedicalVocabulary, VocabularyName=<name>, LanguageCode=en-US, VocabularyFileUri=https://s3.<region>.amazonaws.com/<bucket>/vocabulary.txt) fails and the stack rolls back —
+AssertionError: stack ended 'ROLLBACK_COMPLETE': [('Voc', 'CREATE_FAILED'), ('Voc', 'DELETE_COMPLETE'), ('<stack-name>', 'ROLLBACK_COMPLETE')]
+(the stack name in that row is the run's generated name and is not part of the requirement). The underlying Transcribe record is settled VocabularyState 'FAILED' with the emulator-authored FailureReason detail "it does not address an Amazon S3 object" for a VocabularyFileUri whose object the emulator's own S3 holds, because `s3_object_address` accepts only the `s3://` spelling; the member's own pattern ^(s3://|http(s*)://).+$ admits the HTTPS spelling.
+
+## Steps to Reproduce
+1. Create a bucket and PutObject key 'vocabulary.txt' with body "Phrase\tSoundsLike\tIPA\tDisplayAs\nAfib\t\t\tAfib\n".
+2. CreateStack with a template declaring one resource of type AWS::Transcribe::MedicalVocabulary with Properties VocabularyName=<unique name>, LanguageCode=en-US, VocabularyFileUri=https://s3.<region>.amazonaws.com/<bucket>/vocabulary.txt, and Outputs {Ref Voc, Fn::GetAtt [Voc, Arn]}.
+3. Poll DescribeStacks(StackName=<StackId>) to a terminal status: the emulator reaches ROLLBACK_COMPLETE (AWS reaches CREATE_COMPLETE); DescribeStackEvents shows Voc CREATE_FAILED.
+4. Equivalent minimal repro without CloudFormation: call CreateMedicalVocabulary(VocabularyName=<name>, LanguageCode=en-US, VocabularyFileUri=https://s3.<region>.amazonaws.com/<bucket>/vocabulary.txt) and poll GetMedicalVocabulary — the emulator settles VocabularyState FAILED with a FailureReason, AWS settles READY with a DownloadUri serving the uploaded rows. Passing the same object as s3://<bucket>/vocabulary.txt succeeds in the emulator, which isolates the URI-form blind spot.

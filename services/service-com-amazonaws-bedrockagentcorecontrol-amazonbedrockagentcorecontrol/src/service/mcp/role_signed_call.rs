@@ -61,7 +61,7 @@ const MAX_SESSION_DURATION_RANGE: ::std::ops::RangeInclusive<i32> = 3600..=43_20
 /// resolves says that the call came from a gateway's invocation of a target rather than
 /// from anything else that role is assumed for — which is what a policy condition and a
 /// refusal of such a call are read against.
-const ROLE_SESSION_NAME: &str = "gateway-session-invocation";
+pub(super) const ROLE_SESSION_NAME: &str = "gateway-session-invocation";
 
 /// What one call a gateway made on a target's behalf came to.
 #[derive(Debug)]

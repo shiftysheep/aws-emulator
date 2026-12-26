@@ -297,12 +297,14 @@ fn empty_index_key(kind: &str, index: &str, attribute: &str) -> String {
 /// whole, where the read states nothing behind it ([`START_KEY_NOT_THE_SCHEMA`]).
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// That refusal for a token that is no key of the schema being paged: the sentence alone.
+/// That refusal where the read states nothing behind it: the sentence alone — what a `Query`
+/// states for every token it cannot place, and what either read states for a token that states
+/// no key element at all.
 const START_KEY_NOT_THE_SCHEMA: &str = START_KEY_INVALID;
 
 /// The same sentence with the key schema's own mismatch behind it, which is what the read that
-/// DETAILS a mismatch (`Scan`) states for a token of the TABLE's key attributes that is not
-/// that key.
+/// DETAILS a mismatch (`Scan`) states for a token that STATES a key element the TABLE's key
+/// schema does not match.
 const START_KEY_MISMATCH_DETAILED: &str =
     "The provided starting key is invalid: The provided key element does not match the schema";
 
@@ -528,19 +530,19 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_invalid_token_se
             "an attribute the schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a declared key element left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a spare element beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"S": "s"}, "spare": {"S": "x"}}),
-            START_KEY_NOT_THE_SCHEMA,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "no element at all",

@@ -13,11 +13,11 @@
 //!    carrying other source content — is refused with the modelled `ConflictException` (400)
 //!    in Amazon Bedrock's fixed sentence, and starts nothing; only a start whose content is
 //!    the one that token accepted is answered with the workflow it already started.
-//! 2. **A policy a build is still working on is named in the refusal, and nothing else is.**
-//!    The second start is refused with the modelled `ResourceInUseException` (400) whose
-//!    fixed text is "Existing build workflow in progress for policy arn: " and whose only
-//!    variable part is the `policyArn` the request carried — so neither the in-flight
-//!    workflow's id nor its status word appears in it.
+//! 2. **A policy already holding as many build workflows as it may is refused the next
+//!    start.** The start past the per-policy cap is refused with the modelled
+//!    `ServiceQuotaExceededException` (400), whose sentence names the policy the request
+//!    addressed and the maximum it holds and nothing of the workflows holding it — so neither
+//!    a workflow's id nor its status word appears in it.
 //!
 //! # What the tables below generalise over
 //!
@@ -27,8 +27,8 @@
 //! the build would start from. Each row runs the same three calls (the start, the identical
 //! replay, the divergent replay) against its own policy, so the refusal is about the token's
 //! binding rather than about one payload. Rule 2 is asserted over policies whose ARNs differ
-//! (the variable part of the sentence) and over pairs of workflow types, with the aged-out
-//! control asserting that the guard still admits a start once the build is terminal.
+//! (the variable part of the sentence) and over several workflow types, with the control that
+//! deleting one of the policy's workflows admits the next start.
 
 use std::time::Duration;
 
@@ -43,9 +43,15 @@ use crate::support::{age_build_workflow, emulator, label, Emulator, Reply, REGIO
 const TOKEN_CONFLICT: &str =
     "A different request was previously submitted with the same ClientRequestToken";
 
-/// The fixed text of the `ResourceInUseException` sentence, which the `policyArn` the request
-/// carried completes.
-const IN_PROGRESS_PREFIX: &str = "Existing build workflow in progress for policy arn: ";
+/// The sentence Amazon Bedrock refuses a start past the per-policy cap with, written out here
+/// rather than read off the crate so this suite pins what a client reads: the fixed text around
+/// the `policyArn` the request carried and the maximum the policy holds.
+fn quota_refusal(policy_arn: &str) -> String {
+    format!(
+        "automated reasoning policy {policy_arn} already holds the maximum of 2 build \
+         workflows; delete one or request a quota increase"
+    )
+}
 
 /// A source document's bytes on the wire: `AutomatedReasoningPolicyBuildDocumentBlob` is a
 /// `blob` (`@length(1, 5000000)`), which this protocol carries base64-encoded — this is
@@ -424,10 +430,10 @@ async fn the_same_content_is_accepted_under_another_token() {
     }
 }
 
-/// RULE 2: the busy-policy refusal names the policy the request addressed, in fixed text, and
-/// carries nothing of the build that is holding it.
+/// RULE 2: the refusal of the start past the per-policy cap names the policy the request
+/// addressed and the maximum it holds, and carries nothing of the workflows holding it.
 #[tokio::test]
-async fn the_busy_policy_refusal_names_the_policy_and_nothing_else() {
+async fn the_full_policy_refusal_names_the_policy_and_nothing_else() {
     let emu = emulator();
 
     // Rows differ in the pair of workflow types asked for and in the policy (so the ARN the
@@ -456,24 +462,32 @@ async fn the_busy_policy_refusal_names_the_policy_and_nothing_else() {
             first.status, first.body
         );
         let first_id = first.text("buildWorkflowId");
+        // As many build workflows as the policy may hold are accepted, so the refusal below is
+        // the start PAST that cap: this one fills it.
+        let alongside = start(&emu, &policy_arn, first_type, baseline_source(), None).await;
+        assert_eq!(
+            alongside.status, 200,
+            "case {case:?}: a policy holding one build workflow takes another, got {} {:?}",
+            alongside.status, alongside.body
+        );
 
         let refused = start(&emu, &policy_arn, second_type, baseline_source(), None).await;
         assert_eq!(
             (refused.status, refused.error.as_deref()),
-            (400, Some("ResourceInUseException")),
-            "case {case:?}: a policy a build is working on cannot take another (400 \
-             ResourceInUseException), got {} {:?}",
+            (400, Some("ServiceQuotaExceededException")),
+            "case {case:?}: a policy holding as many build workflows as it may cannot take \
+             another (400 ServiceQuotaExceededException), got {} {:?}",
             refused.status,
             refused.body
         );
         let answered = message(&refused);
-        let expected = format!("{IN_PROGRESS_PREFIX}{policy_arn}");
+        let expected = quota_refusal(&policy_arn);
         assert_eq!(
             answered, expected,
             "case {case:?}: expected {expected:?}, got {answered:?}"
         );
-        // Nothing of the in-flight build appears in it: not its id, and no status word of
-        // the progression a build passes through.
+        // Nothing of the workflows holding the policy appears in it: not an id, and no status
+        // word of the progression a build passes through.
         for forbidden in [
             first_id.as_str(),
             bedrock::state::BUILD_WORKFLOW_STATUS_SCHEDULED,
@@ -486,14 +500,49 @@ async fn the_busy_policy_refusal_names_the_policy_and_nothing_else() {
             );
         }
 
-        // The detection itself is unchanged: once the first workflow is terminal the policy
-        // takes another start. It is aged past the progression the start armed rather than
-        // waited out.
-        age_build_workflow(&emu, &policy_arn, &first_id, PAST_THE_BUILD);
+        // The detection itself is about what the policy still HOLDS: deleting one of its
+        // workflows frees it for another start. The workflow's `updatedAt` is the concurrency
+        // token the delete carries.
+        let read = emu
+            .call(
+                "GET",
+                &format!(
+                    "/automated-reasoning-policies/{}/build-workflows/{first_id}",
+                    label(&policy_arn)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the workflow to delete must read back, got {} {:?}",
+            read.status, read.body
+        );
+        let dropped = emu
+            .call(
+                "DELETE",
+                &format!(
+                    "/automated-reasoning-policies/{}/build-workflows/{first_id}?updatedAt={}",
+                    label(&policy_arn),
+                    label(
+                        read.body
+                            .get("updatedAt")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                    )
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            dropped.status, 202,
+            "case {case:?}: the delete of the workflow must answer 202, got {} {:?}",
+            dropped.status, dropped.body
+        );
         let admitted = start(&emu, &policy_arn, second_type, baseline_source(), None).await;
         assert_eq!(
             admitted.status, 200,
-            "case {case:?}: a policy whose build is terminal takes another, got {} {:?}",
+            "case {case:?}: a policy one of whose workflows is deleted takes another, got {} {:?}",
             admitted.status, admitted.body
         );
     }

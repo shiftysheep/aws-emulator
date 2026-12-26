@@ -3,10 +3,10 @@
 //! What a create of an event bus answers, read where a client reads it: off the `rpcv2Cbor`
 //! wire, member by member.
 //!
-//! Every request below states a `ClientToken`, which is what a code-generated client sends
-//! ("The SDK generates one automatically when the field is omitted") and what makes each row
-//! replayable; that a create stating NO token is served just the same is pinned by
-//! `crate::a_create_is_served_whether_or_not_it_states_a_token`. What is pinned HERE is the
+//! Every request below states a `ClientToken`, the member every call of this service that is
+//! idempotent on a token requires and what makes each row replayable; that a create stating NO
+//! token is refused for the member is pinned by
+//! `crate::an_idempotency_token_is_required`. What is pinned HERE is the
 //! whole
 //! BODY a served create answers.
 //!

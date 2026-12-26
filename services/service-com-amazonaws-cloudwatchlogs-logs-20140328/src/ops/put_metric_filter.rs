@@ -263,6 +263,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(message));
         }
 
+        // "A filter expression that specifies which log events should be processed by this
+        // metric filter": the criteria is READ at configuration time, like the filter pattern
+        // beside it, so one the service cannot read in the selection criteria syntax is refused
+        // here rather than stored as a selection that never selects
+        // ([`crate::state::check_field_selection_criteria`]).
+        if let Some(criteria) = input.field_selection_criteria.as_deref() {
+            if let Err(message) = crate::state::check_field_selection_criteria(criteria) {
+                return Err(invalid(message));
+            }
+        }
+
         // "Using regular expressions in filter patterns is supported. For these filters,
         // there is a quota of two regular expression patterns within a single filter
         // pattern."
@@ -318,6 +329,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(
                 crate::state::METRIC_FILTER_PATTERN_WITHOUT_DIMENSIONS.to_string(),
             ));
+        }
+
+        // The same rule over the transformation's `metricValue`, which is the other member
+        // read against the filter pattern: the value either states the number to publish or
+        // selects the field of the event carrying it, in the syntax of the pattern it is put
+        // with ([`crate::state::check_metric_value`]). A filter whose value selects nothing the
+        // pattern resolves could never publish a datapoint, so the put is refused rather than
+        // stored.
+        for transformation in &transformations {
+            if let Err(message) = crate::state::check_metric_value(
+                &input.filter_pattern,
+                &transformation.metric_value,
+            ) {
+                return Err(invalid(message));
+            }
         }
 
         // "Creates or updates a metric filter and associates it with the specified log

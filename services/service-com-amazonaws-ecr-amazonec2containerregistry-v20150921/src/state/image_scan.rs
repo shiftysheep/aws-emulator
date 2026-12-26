@@ -19,13 +19,6 @@ pub struct LayerFilesystem {
     /// The package manager whose installed-package database the layer carries (see
     /// [`PACKAGE_DATABASE_PATHS`]), or `None` where it carries none.
     pub package_manager: Option<String>,
-    /// Whether the layer's bytes READ as a filesystem archive, so that a scan of them saw
-    /// the image's filesystem at all — an archive carrying none of the two above included.
-    ///
-    /// It is what tells the two unsupported outcomes apart: a run that read the filesystem
-    /// and identified no operating system in it is a different answer from one whose image
-    /// is not a filesystem basic scanning can read ([`basic_scan_outcome`]).
-    pub read_as_archive: bool,
 }
 
 impl LayerFilesystem {
@@ -38,8 +31,7 @@ impl LayerFilesystem {
 
     /// Take over whatever `other` identified that this one has not: an image's
     /// filesystem is the union of its layers', so a release file in one layer and a
-    /// package database in another identify the same image between them — and an image one
-    /// of whose layers read as an archive is one whose filesystem a scan read.
+    /// package database in another identify the same image between them.
     pub(super) fn absorb(&mut self, other: &Self) {
         if self.operating_system.is_none() {
             self.operating_system = other.operating_system.clone();
@@ -47,7 +39,6 @@ impl LayerFilesystem {
         if self.package_manager.is_none() {
             self.package_manager = other.package_manager.clone();
         }
-        self.read_as_archive |= other.read_as_archive;
     }
 }
 
@@ -115,9 +106,7 @@ pub(super) const MAX_RELEASE_FILE_BYTES: u64 = 64 * 1024;
 /// they carry the gzip magic and then walked as a tar: a release file in them names the
 /// operating system, and a package manager's database in them is the installed-package
 /// set the scan would report on. Bytes that are not a readable archive identify nothing,
-/// which is the answer for anything that is not a filesystem layer at all — and that is
-/// recorded as such ([`LayerFilesystem::read_as_archive`]), because an archive carrying
-/// neither of the two is a filesystem the scan DID read.
+/// which is the answer for anything that is not a filesystem layer at all.
 ///
 /// Entry names are compared after their leading `./` or `/` is dropped, because a layer
 /// built by one tool lists `etc/os-release` and one built by another lists
@@ -137,20 +126,12 @@ pub fn scan_layer_filesystem(blob: &[u8]) -> LayerFilesystem {
     let Ok(entries) = archive.entries() else {
         return found;
     };
-    // The bytes read as a filesystem archive until a member says otherwise: an archive that
-    // ENDS at its first header is one carrying no members, while bytes whose first header
-    // cannot be read are no archive at all.
-    found.read_as_archive = true;
-    let mut read_a_member = false;
     for entry in entries.take(MAX_SCANNED_LAYER_ENTRIES) {
         // A member this archive cannot read is where the archive ends: what was read
-        // before it still stands, and bytes whose FIRST member is unreadable are not a
-        // filesystem at all.
+        // before it still stands.
         let Ok(entry) = entry else {
-            found.read_as_archive = read_a_member;
             break;
         };
-        read_a_member = true;
         let Ok(path) = entry.path() else {
             continue;
         };
@@ -423,12 +404,12 @@ pub fn basic_scan_findings(
 /// image's filesystem ([`scanned_filesystem`]) — that is what basic scanning reports
 /// operating-system package vulnerabilities against, and the installed-package database
 /// only decides WHICH packages such a run enumerates, so a filesystem carrying none lists
-/// no package rather than ending the run. An image whose filesystem names no operating
-/// system is one basic scanning does not support, and the run ends `FAILED` with the
-/// description of WHY it could not be examined —
-/// [`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`] where the scan read the image's filesystem
-/// and found no operating system in it, and [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`] where
-/// the image's layers are no filesystem it can read at all. None of the three outcomes is
+/// no package rather than ending the run. An image whose layers name no operating system is
+/// one basic scanning does not support, and the run ends `FAILED` carrying the one sentence
+/// Amazon ECR words that class of failure with ([`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`]):
+/// the sentence names what was not supported — the operating system and/or the package
+/// manager — rather than how the layers failed to yield one, so layers that are no readable
+/// archive and a filesystem naming no operating system report it alike. Neither outcome is
 /// the default: each follows from what the layers carry.
 pub fn basic_scan_outcome(
     image: &ImageRecord,
@@ -441,14 +422,9 @@ pub fn basic_scan_outcome(
             description: Some(SCAN_COMPLETE_DESCRIPTION.to_string()),
         };
     }
-    let description = if identified.read_as_archive {
-        UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION
-    } else {
-        UNSUPPORTED_IMAGE_SCAN_DESCRIPTION
-    };
     ImageScanStatus {
         status: Some(SCAN_STATUS_FAILED.to_string()),
-        description: Some(description.to_string()),
+        description: Some(UNSUPPORTED_IMAGE_SCAN_DESCRIPTION.to_string()),
     }
 }
 
@@ -585,3 +561,235 @@ pub fn unsupported_artifact_message(media_type: Option<&str>) -> String {
 /// document names no media type to state: the error class's own wording, which says the
 /// same thing without naming a type.
 pub const UNSUPPORTED_IMAGE_TYPE_MESSAGE: &str = "The image is of a type that cannot be scanned.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sentence a terminal run that identified no operating system reports, spelled out
+    /// here rather than imported so a change to the constant the handler reads fails this
+    /// test.
+    const UNSUPPORTED: &str =
+        "UnsupportedImageError: The operating system and/or package manager are not supported.";
+
+    /// The sentence a run that examined the image reports, spelled out for the same reason.
+    const COMPLETED: &str = "The scan was completed successfully.";
+
+    /// An `os-release` file naming Alpine Linux in its own `ID=` field, the field the
+    /// os-release specification states the operating system in.
+    const ALPINE_OS_RELEASE: &str = "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.18.4\n";
+
+    /// One layer's bytes, in the form a client pushes them: a tar archive of `files`, gzip
+    /// compressed where `compressed` — the form both `...tar+gzip` layer media types carry.
+    fn archive(files: &[(&str, &str)], compressed: bool) -> Vec<u8> {
+        use ::std::io::Write as _;
+
+        let mut builder = ::tar::Builder::new(Vec::new());
+        for (path, content) in files {
+            let mut header = ::tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_mtime(0);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, content.as_bytes())
+                .expect("the test archive takes the entry");
+        }
+        let bytes = builder.into_inner().expect("the test archive closes");
+        if !compressed {
+            return bytes;
+        }
+        let mut encoder =
+            ::flate2::write::GzEncoder::new(Vec::new(), ::flate2::Compression::fast());
+        encoder
+            .write_all(&bytes)
+            .expect("the test archive compresses");
+        encoder.finish().expect("the test archive compresses")
+    }
+
+    /// One layer of a test image: the bytes the client pushed for it, and whether the
+    /// repository holds a registered blob for it — a digest the repository holds no blob for
+    /// contributes no content to the scan.
+    struct TestLayer {
+        /// The bytes pushed for the layer.
+        bytes: Vec<u8>,
+        /// Whether the repository registered a blob for them.
+        registered: bool,
+    }
+
+    /// One row of the outcome table.
+    struct Case {
+        /// What the row is about.
+        case: &'static str,
+        /// The layers the image's manifest declares, in order.
+        layers: Vec<TestLayer>,
+        /// The `imageScanStatus.status` a scan of that image ends at.
+        status: &'static str,
+        /// The `imageScanStatus.description` it reports beside it.
+        description: &'static str,
+    }
+
+    /// A layer the repository holds a registered blob for.
+    fn held(bytes: Vec<u8>) -> TestLayer {
+        TestLayer {
+            bytes,
+            registered: true,
+        }
+    }
+
+    /// Where a basic scan of an image built on `layers` ends.
+    fn outcome_of(layers: &[TestLayer]) -> ImageScanStatus {
+        let mut blobs: BTreeMap<String, LayerBlob> = BTreeMap::new();
+        let mut descriptors: Vec<String> = Vec::new();
+        for TestLayer { bytes, registered } in layers {
+            let digest = content_digest(bytes);
+            let size = i64::try_from(bytes.len()).expect("a test layer fits in an i64");
+            descriptors.push(format!(
+                "{{\"mediaType\":\"application/vnd.docker.image.rootfs.diff.tar.gzip\",\
+                 \"digest\":\"{digest}\",\"size\":{size}}}"
+            ));
+            if *registered {
+                blobs.insert(
+                    digest.clone(),
+                    LayerBlob {
+                        digest,
+                        size: Some(size),
+                        media_type: None,
+                        filesystem: scan_layer_filesystem(bytes),
+                        content: bytes.clone(),
+                    },
+                );
+            }
+        }
+        let manifest = format!(
+            "{{\"schemaVersion\":2,\
+             \"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\
+             \"layers\":[{}]}}",
+            descriptors.join(",")
+        );
+        let image = ImageRecord::pushed(
+            manifest_digest(&manifest),
+            manifest,
+            None,
+            SystemTime::UNIX_EPOCH,
+        );
+        basic_scan_outcome(&image, &blobs)
+    }
+
+    /// A terminal basic scan reports `COMPLETE` and the completion sentence exactly where it
+    /// identified the operating system of the scanned image's filesystem, and `FAILED` with
+    /// the ONE unsupported-image sentence wherever it identified none — whatever the layers
+    /// carried instead, which is what that sentence names the class of rather than the shape
+    /// of one image.
+    #[test]
+    fn a_run_that_identifies_no_operating_system_reports_one_unsupported_sentence() {
+        let cases = vec![
+            Case {
+                case: "a release file and an installed-package database",
+                layers: vec![held(archive(
+                    &[
+                        ("etc/os-release", ALPINE_OS_RELEASE),
+                        ("lib/apk/db/installed", "the apk database"),
+                    ],
+                    true,
+                ))],
+                status: SCAN_STATUS_COMPLETE,
+                description: COMPLETED,
+            },
+            Case {
+                case: "a release file and no package database to enumerate",
+                layers: vec![held(archive(
+                    &[("etc/os-release", ALPINE_OS_RELEASE)],
+                    true,
+                ))],
+                status: SCAN_STATUS_COMPLETE,
+                description: COMPLETED,
+            },
+            Case {
+                case: "the release file and the database in different layers",
+                layers: vec![
+                    held(archive(&[("etc/os-release", "ID=debian\n")], true)),
+                    held(archive(
+                        &[("var/lib/dpkg/status", "Package: bash\n\n")],
+                        false,
+                    )),
+                ],
+                status: SCAN_STATUS_COMPLETE,
+                description: COMPLETED,
+            },
+            Case {
+                case: "a package database and no release file",
+                layers: vec![held(archive(
+                    &[("var/lib/dpkg/status", "Package: bash\n\n")],
+                    true,
+                ))],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+            Case {
+                case: "a filesystem carrying neither",
+                layers: vec![held(archive(&[("usr/bin/app", "the application")], true))],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+            Case {
+                case: "a compressed archive carrying no member at all",
+                layers: vec![held(archive(&[], true))],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+            Case {
+                case: "an uncompressed archive carrying no member at all",
+                layers: vec![held(archive(&[], false))],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+            Case {
+                case: "bytes that are no archive at all",
+                layers: vec![held(b"these bytes are no tar archive".to_vec())],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+            Case {
+                case: "bytes that are no archive beside an archive naming no operating system",
+                layers: vec![
+                    held(b"these bytes are no tar archive".to_vec()),
+                    held(archive(&[("usr/bin/app", "the application")], true)),
+                ],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+            Case {
+                case: "an image declaring a layer the repository holds no blob for",
+                layers: vec![TestLayer {
+                    bytes: archive(&[("etc/os-release", ALPINE_OS_RELEASE)], true),
+                    registered: false,
+                }],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED,
+            },
+        ];
+
+        for Case {
+            case,
+            layers,
+            status,
+            description,
+        } in cases
+        {
+            let outcome = outcome_of(&layers);
+            assert_eq!(
+                outcome.status.as_deref(),
+                Some(status),
+                "case {case:?}: expected the terminal status {status:?}, got {:?}",
+                outcome.status
+            );
+            assert_eq!(
+                outcome.description.as_deref(),
+                Some(description),
+                "case {case:?}: expected the description {description:?}, got {:?}",
+                outcome.description
+            );
+        }
+    }
+}

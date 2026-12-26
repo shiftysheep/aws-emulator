@@ -48,7 +48,11 @@
 //! are taken at that same point here — ahead of the rules below and ahead of the
 //! IAM decision, so the catalog only ever decides about ids that are platform ids,
 //! the identifier band below only ever decides about entries the route takes, and
-//! either endpoint of the route refuses one request for the same member.
+//! either endpoint of the route refuses one request for the same member. A request
+//! that violates one of them BESIDE a constraint this copy of the model DOES carry
+//! is refused by that walk before this handler runs at all, so those same clauses
+//! are stated beside the walk's own at the boundary itself, in the model's member
+//! order (`crate::service`'s gate over this operation).
 //!
 //! Every other value this read cannot act on is refused for the VALUE it
 //! carried, named by the member that carried it
@@ -225,6 +229,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // platform, an entry outside that length is not an entry this route takes,
         // and one request is refused for the same member at either endpoint of the
         // route.
+        //
+        // This is the request whose OTHER published constraints that walk admitted.
+        // One that violates these BESIDE a constraint this copy of the model does
+        // carry never reaches this handler — the walk refuses it first — so its
+        // clauses are stated beside the walk's own, at the boundary itself
+        // (`crate::service`'s gate), out of the same violations this call states
+        // ([`crate::state::omitted_published_constraint_violations`]). Either way
+        // the clause, the member it names and its place in the model's member order
+        // are the same, which is what makes the two endpoints of the route answer
+        // one request alike.
         if let Some(message) = crate::state::omitted_published_constraint_refusal(
             PLATFORM_ID_QUERY,
             &input.platform_id,
@@ -405,11 +419,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The wire name of the `certificateHashes` input member, as `@httpQuery` binds
 /// it (`smithy_query(query="operation",operation="GetRevocationStatus")`) — the
 /// name a refusal of that member states.
-const CERTIFICATE_HASHES_QUERY: &str = "certificateHashes";
+///
+/// `pub(crate)` because the published constraint on an ENTRY of this member is
+/// judged at the request boundary as well as here — at the one point the
+/// framework's walk judges the constraints this copy of the model carries
+/// ([`crate::service`]) — and a member stated at two points has to be stated under
+/// one name.
+pub(crate) const CERTIFICATE_HASHES_QUERY: &str = "certificateHashes";
 
 /// The wire name of the `platformId` input member, as `@httpQuery` binds it —
-/// the name a refusal of that member states.
-const PLATFORM_ID_QUERY: &str = "platformId";
+/// the name a refusal of that member states (`pub(crate)` for the reason
+/// [`CERTIFICATE_HASHES_QUERY`] states).
+pub(crate) const PLATFORM_ID_QUERY: &str = "platformId";
 
 /// The wire name of the `profileVersionArn` input member, as `@httpQuery` binds
 /// it — the name a refusal of that member states.

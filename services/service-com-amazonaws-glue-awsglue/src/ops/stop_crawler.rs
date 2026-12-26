@@ -203,7 +203,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // crawler state change onto the account's default event bus — so a client that reacts
         // to the stopped crawl through EventBridge alone still observes it. The same seam the
         // start hands its own finish to.
-        crate::state::drive_clock(ctx.callback(), &state);
+        crate::state::drive_clock(
+            ctx.callback(),
+            &state,
+            crate::state::ec2_inventory(&*self.engine).as_ref(),
+        );
 
         ::tracing::info!(
             operation = "StopCrawler",

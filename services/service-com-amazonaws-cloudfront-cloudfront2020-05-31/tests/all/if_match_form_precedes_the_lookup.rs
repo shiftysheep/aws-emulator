@@ -23,10 +23,11 @@
 //!
 //! WHERE each ordering holds is each operation's own recorded contract, and this suite states
 //! it per route rather than assuming one ordering for the service: every route below answers a
-//! header that names no version on the HEADER, and every one of them answers a header that CAN
-//! name a version the other way round — the identifier is resolved first and the resource is
-//! reported absent, the connection function publish included, whose precondition can only be
-//! checked against a version the store holds.
+//! header that names no version on the HEADER, and what each answers a header that CAN name a
+//! version is that route's own — six of them resolve the identifier and report the resource
+//! absent, while the connection function's PUBLISH weighs the token against the version that
+//! resource stands at, and a function the store holds nothing for stands at no version, so its
+//! refusal is about the version too (`InvalidIfMatchVersion`, HTTP 400).
 //!
 //! The rows span what the rule generalises over: seven operations over seven different resource
 //! kinds (an Anycast static IP list, a connection function, a distribution tenant, a public key,
@@ -39,7 +40,8 @@
 //! namespace has no value for. Each row is driven against an identifier of that kind's own
 //! readable form that the store holds nothing under, so a refusal on the header can be told
 //! apart from a refusal on the identifier — and the control row of every operation, the same
-//! request under a header that IS a version token, is the absent resource instead.
+//! request under a header that IS a version token, is that route's own answer for an identifier
+//! the store holds nothing under.
 //!
 //! The MISSING half of "missing or not valid" is the same statement about the same header, so it
 //! is answered the same way and equally early — on the routes whose model leaves `If-Match`
@@ -49,10 +51,10 @@
 //! A route that requires the member never reaches its handler without one, which is
 //! [`crate::absent_required_header`]'s rule rather than this suite's.
 //!
-//! RULE, the other half: a header that CAN name a version leaves the answer to the
-//! IDENTIFIER, so the same request under a readable token is the resource reported absent — on
-//! every route here, since a stored version is the only thing a precondition can be checked
-//! against.
+//! RULE, the other half: a header that CAN name a version leaves the answer to the route's own
+//! contract for an identifier the store holds nothing under — the resource reported absent on
+//! the six routes that resolve it first, and the version reported not valid for the resource on
+//! the connection function's publish, which weighs the token against that resource's version.
 //!
 //! The other half of each operation's contract — the resource that EXISTS, answered on the
 //! comparison with its stored version — is each operation's own suite:
@@ -164,12 +166,16 @@ impl Route {
     ///
     /// The identifier is resolved and the resource is reported absent, each under the code its
     /// own kind models for it: a precondition is checked against the version the STORE holds, so
-    /// a resource that is not there is what the refusal is about.
+    /// a resource that is not there is what the refusal is about. The one route that departs
+    /// from it is the connection function's PUBLISH, whose recorded answer reports the VERSION
+    /// instead: a function the store holds nothing for stands at no version, so no token is one
+    /// that is valid "for the resource" — see `ops/publish_connection_function.rs`.
     fn under_a_readable_token(self) -> (u16, &'static str) {
         match self {
-            Route::AnycastIpListUpdate
-            | Route::ConnectionFunctionPublish
-            | Route::DistributionTenantUpdate => (404, NOT_FOUND_CODE),
+            Route::AnycastIpListUpdate | Route::DistributionTenantUpdate => {
+                (404, NOT_FOUND_CODE)
+            }
+            Route::ConnectionFunctionPublish => (400, "InvalidIfMatchVersion"),
             // Each of these kinds models its own absent-resource error
             // (`smithy_query(query="operation",operation="DeletePublicKey,\
             // DeleteResponseHeadersPolicy,DeleteContinuousDeploymentPolicy,DeleteTrustStore")`),

@@ -84,6 +84,14 @@ rquickjs = "0.15"
 # delivered through (`state::agent_runtime_run`). The only filesystem either run sees is an
 # in-memory one, and neither is given a seam to dispatch an AWS call on.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# The ONE `python3` CLI this workspace has, which the Systems Manager crate installs into the
+# session a node's command runs in: an agent runtime deployed from a managed Python runtime is
+# served out of a container that ships that interpreter, so a command line sent to such a
+# runtime and naming it is performed by THAT program rather than by a second interpreter CLI
+# stood up here (`state::agent_runtime_programs`). It runs in the same contained Python engine
+# this crate already runs a deployed agent and a submitted code-interpreter program in, so no
+# execution substrate arrives with this declaration.
+service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # `png`: encodes a browser session's viewport as the PNG image `InvokeBrowser`'s
 # `screenshot` action answers with — the one format `ScreenshotFormat` declares — so the
 # image is a real PNG of the session's own dimensions rather than bytes shaped like one.
@@ -182,6 +190,12 @@ service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice = { workspace 
 # taken on trust (src/state/presented_user_tokens.rs). Only its `state` accessor is used, and
 # only PUBLIC key parameters are read.
 service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
+# Amazon EFS, which owns the access points a tools session mounts a filesystem through:
+# `StartCodeInterpreterSession` and `StartBrowserSession` carry `filesystemConfigurations`
+# naming access points this plane creates none of, so each one is resolved against the
+# component that owns it rather than taken on trust (src/state/session_filesystem_mounts.rs).
+# Only its `state` accessor is used.
+service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # `rust_iso3166`: the published ISO 3166-1 table, which `InvokeWebSearch`'s `userLocation` is
 # read against — the model says the value "is checked against assigned ISO 3166-1 alpha-2
 # codes" — so the register comes from the maintained table rather than from a country list

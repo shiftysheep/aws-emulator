@@ -214,7 +214,8 @@ struct Word {
     byte_end: usize,
     lowercase: String,
     /// Whether something other than whitespace stood between this word and the one
-    /// before it — a punctuation mark, which ends a candidate phrase.
+    /// before it — a punctuation mark, which ends a candidate phrase — or the LINE BREAK
+    /// the document wrote there, which ends the sentence and so ends the phrase too.
     break_before: bool,
 }
 
@@ -259,7 +260,11 @@ fn words(text: &str) -> Vec<Word> {
                 break_before = true;
             }
         }
-        break_before |= !character.is_whitespace();
+        // A line break ends a sentence, and no phrase spans two sentences, so it breaks
+        // a candidate run exactly as a punctuation mark does — named here because a line
+        // break IS whitespace and the first disjunct therefore passes over it.
+        let ends_a_sentence = character == '\n';
+        break_before |= !character.is_whitespace() || ends_a_sentence;
     }
     if let Some(word) = current {
         if word.lowercase.chars().any(char::is_alphanumeric) {
@@ -437,6 +442,14 @@ impl KeyPhraseAnalyser {
 /// a coordination can gather (`Bob Zinn and Eve Sayx` is two), so a conjunction
 /// between either of those joins nothing.
 ///
+/// And the SENTENCE bounds every phrase: a noun phrase is a phrase OF one sentence, so
+/// a run of nominal material ends where the sentence it stands in ends. A sentence the
+/// document closes with a mark is already bounded by that mark's own token, which heads
+/// no phrase; one the document closes with a LINE BREAK carries no token at all
+/// ([`crate::ops::detect_syntax::AnalysedToken::opens_a_sentence`]), so the run is closed
+/// at the word opening the next line and a document written as lines comes back as the
+/// phrases its lines hold rather than as one phrase reaching across them.
+///
 /// `Score` is the confidence of the detection, and the detection is that THIS span is a
 /// key noun phrase of THIS document, so the tally carries what the document says about
 /// THAT span and nothing about the other spans it holds. The chunk asserts one membership
@@ -512,6 +525,14 @@ fn noun_phrase_runs(
     let mut head: Option<usize> = None;
     for (position, token) in tokens.iter().enumerate() {
         let tag = token.tag();
+        // A phrase is a phrase of ONE sentence: the run in front of a word that opens a
+        // sentence is complete, whether the document closed that sentence with a mark or
+        // with a line break, which carries no token to close it with.
+        if token.opens_a_sentence() {
+            if let (Some(opened), Some(closed)) = (first.take(), head.take()) {
+                runs.push((opened, closed));
+            }
+        }
         if !token.predicative()
             && !token.written_unbroken()
             && crate::ops::detect_syntax::NOUN_PHRASE_MODIFIER_TAGS.contains(&tag)
@@ -554,6 +575,11 @@ fn noun_phrase_runs(
 /// nominal from two noun phrases a conjunction merely stands between. A conjunction
 /// coordinating anything else — two clauses, a verb and its sibling — does not stand
 /// in that position at all, so it joins nothing.
+///
+/// And nothing joins two runs standing in DIFFERENT sentences: a phrase is a phrase of
+/// one sentence, so a conjunction the document leaves at the end of a line coordinates
+/// nothing with the line behind it
+/// ([`crate::ops::detect_syntax::AnalysedToken::opens_a_sentence`]).
 fn coordinated(
     tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
     runs: Vec<(usize, usize)>,
@@ -573,6 +599,13 @@ fn coordinated(
             .get(position)
             .is_some_and(|token| token.tag() == COORDINATION_TAG)
     };
+    // Whether a sentence of the document opens anywhere in `from..=to`, which is what
+    // puts the two runs the span reaches over in two sentences.
+    let crosses_a_sentence = |from: usize, to: usize| {
+        tokens
+            .get(from..=to)
+            .is_some_and(|span| span.iter().any(|token| token.opens_a_sentence()))
+    };
     let mut phrases: Vec<(usize, usize)> = Vec::new();
     for (first, head) in runs {
         let coordinates_the_phrase_before = phrases.last().is_some_and(|(opened, closed)| {
@@ -582,6 +615,7 @@ fn coordinated(
                 && !opens_with_determiner(first)
                 && headed_by_a_common_noun(*closed)
                 && headed_by_a_common_noun(head)
+                && !crosses_a_sentence(closed + 1, first)
         });
         match phrases.last_mut() {
             Some(previous) if coordinates_the_phrase_before => previous.1 = head,

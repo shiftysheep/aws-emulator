@@ -40,7 +40,11 @@
 //!    fresh session under that id rather than reviving the tree the stopped one held.
 //! 5. The COMMAND is PERFORMED, in the one bounded, session-local POSIX shell this workspace
 //!    drives for caller-supplied shell text ([`crate::state::run_runtime_command`]), with the
-//!    deployment's environment variables in scope and the session's tree as its working tree.
+//!    deployment's environment variables in scope, the session's tree as its working tree and
+//!    the programs the deployment's own container provides in scope beside the shell's
+//!    utilities ([`crate::state::runtime_container_programs`]) — a managed language runtime is
+//!    an installation of that language, so its interpreter is a program a command line sent to
+//!    such a runtime may name.
 //!    No host process is started — nothing on this path names `std::process::Command` or any
 //!    other spawn — no host `PATH` is resolved, no host file is opened and no socket is
 //!    reached: a command naming anything that session provides no program for does not run at
@@ -366,12 +370,17 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         // filesystem is not handed to this command: an invocation establishes the session it
         // runs in ([`crate::state::RuntimeSessionRecord`]), and this one establishes a fresh
         // one under the same id rather than reviving what the stopped session held.
-        let files: BTreeMap<String, String> = {
+        let (files, directories): (BTreeMap<String, String>, ::std::collections::BTreeSet<String>) = {
             let store = state.lock();
             store
                 .runtime_session(&addressed.agent_runtime_id, &session_id)
                 .filter(|session| session.is_running())
-                .map(|session| session.session_files.clone())
+                .map(|session| {
+                    (
+                        session.session_files.clone(),
+                        session.session_directories.clone(),
+                    )
+                })
                 .unwrap_or_default()
         };
 
@@ -397,10 +406,22 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         let allowed = crate::state::allowed_command_time(input.body.timeout);
         let command = input.body.command.clone();
         let environment = deployed.environment.clone();
-        let (run, files) = ::tokio::task::spawn_blocking(move || {
-            let mut files = files;
-            let run = crate::state::run_runtime_command(&command, &environment, &mut files, allowed);
-            (run, files)
+        let mounts = deployed.mount_paths.clone();
+        // WHICH programs that line may name: the ones the container this version is served out
+        // of provides, which is what the managed runtime it was deployed on is an installation
+        // of.
+        let runtime = deployed.runtime.clone();
+        let (run, files, directories) = ::tokio::task::spawn_blocking(move || {
+            let mut filesystem = crate::state::SessionFilesystem { files, directories };
+            let run = crate::state::run_runtime_command(
+                &command,
+                &runtime,
+                &environment,
+                &mut filesystem,
+                &mounts,
+                allowed,
+            );
+            (run, filesystem.files, filesystem.directories)
         })
         .await
         .map_err(|error| internal(format!("the command could not be performed: {error}")))?;
@@ -431,6 +452,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
             match running {
                 Some(session) => {
                     session.session_files = files;
+                    session.session_directories = directories;
                     session.written_at = now;
                 }
                 None => {
@@ -441,6 +463,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
                         now,
                     );
                     session.session_files = files;
+                    session.session_directories = directories;
                     store.insert_runtime_session(session);
                 }
             }

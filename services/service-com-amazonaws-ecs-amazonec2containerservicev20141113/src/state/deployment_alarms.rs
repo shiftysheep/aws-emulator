@@ -409,6 +409,44 @@ pub fn settle_deployment_alarms<Eng: Send + Sync + 'static>(engine: &Eng) {
     store.fail_rollouts_on_triggered_alarms(SystemTime::now(), &triggered);
 }
 
+/// `InvalidParameterException$message` for DEPLOYMENT ALARMS asked for on a service that does
+/// not deploy through the rolling update.
+///
+/// `DeploymentAlarms`' own note states the rule: "You can only use the `DeploymentAlarms`
+/// method to detect failures when the `DeploymentController` is set to `ECS`." The alarms
+/// FAIL a rollout the ECS scheduler owns, and the other controllers deploy by shifting traffic
+/// between task sets instead, so there is no rollout for them to watch — exactly the reason
+/// the sibling monitor is held to the same controller
+/// ([`super::CIRCUIT_BREAKER_ECS_CONTROLLER_ONLY_MESSAGE`]), which is why this API words the
+/// two refusals alike: fixed text naming the feature, the controller it needs and what the
+/// caller has to do about it, and carrying nothing from the request.
+pub const DEPLOYMENT_ALARMS_ECS_CONTROLLER_ONLY_MESSAGE: &str =
+    "Deployment alarms feature is only supported with ECS (rolling update) deployment \
+     controller. Update to ECS deployment controller and try again.";
+
+/// The refusal a deployment configuration and a deployment controller earn TOGETHER when the
+/// pair the request would MAKE is one the alarms cannot watch, or `None` when that pair turns
+/// no alarms on (and for the rolling update, which is the controller the method is for).
+///
+/// The arguments, and why both halves are read, are the sibling monitor's
+/// ([`super::circuit_breaker_controller_violation`]): `requested` is the configuration the
+/// request names, `stored` the one the service already holds — passed only when THIS request is
+/// what moves the controller — and `controller` the controller the service will deploy through.
+/// So turning the alarms on under another controller and moving an alarm-watched service onto
+/// another controller are refused alike, and a request that changes neither half is served.
+pub fn deployment_alarms_controller_violation(
+    controller: &str,
+    requested: Option<&DeploymentConfiguration>,
+    stored: Option<&DeploymentConfiguration>,
+) -> Option<&'static str> {
+    let alarms = [requested, stored]
+        .into_iter()
+        .flatten()
+        .find_map(|configuration| configuration.alarms.as_ref())?;
+    (alarms.enable && controller != DEPLOYMENT_CONTROLLER_ECS)
+        .then_some(DEPLOYMENT_ALARMS_ECS_CONTROLLER_ONLY_MESSAGE)
+}
+
 /// The instant an alarm MOVED into the state it reports, from the epoch seconds CloudWatch
 /// holds it at (`MetricAlarm$stateTransitionedTimestamp`, "the timestamp of the last change to
 /// the alarm's `StateValue`").
@@ -422,4 +460,69 @@ fn moved_at(transitioned_secs: Option<f64>) -> Option<SystemTime> {
     let seconds = transitioned_secs.filter(|secs| secs.is_finite() && *secs >= 0.0)?;
     let since_epoch = Duration::try_from_secs_f64(seconds).ok()?;
     ::std::time::UNIX_EPOCH.checked_add(since_epoch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::DeploymentAlarms;
+    use crate::ops::types::DEPLOYMENT_CONTROLLER_TYPE_VALUES;
+
+    /// A configuration whose alarms are `enable`d or not, for a configuration that names them.
+    fn watching(enable: Option<bool>) -> DeploymentConfiguration {
+        DeploymentConfiguration {
+            alarms: enable.map(|enable| DeploymentAlarms {
+                alarm_names: vec!["rollout-errors".to_string()],
+                rollback: true,
+                enable,
+            }),
+            ..DeploymentConfiguration::default()
+        }
+    }
+
+    /// RULE: deployment alarms watch a rollout the ECS scheduler owns, so a request that would
+    /// leave them ON under any other deployment controller is refused — whichever half of the
+    /// pair it carries.
+    ///
+    /// The rows span every controller `DeploymentController$type` declares (the generated
+    /// `DEPLOYMENT_CONTROLLER_TYPE_VALUES` catalogue), against a configuration that turns the
+    /// alarms on, one that names them off, and one that names none.
+    #[test]
+    fn deployment_alarms_are_refused_under_every_other_controller() {
+        for controller in DEPLOYMENT_CONTROLLER_TYPE_VALUES {
+            let other = *controller != DEPLOYMENT_CONTROLLER_ECS;
+            // (case, the configuration the request names, the one the service holds, refused)
+            let rows: &[(&str, Option<bool>, Option<bool>, bool)] = &[
+                ("the request turns the alarms on", Some(true), None, other),
+                ("the request names the alarms off", Some(false), None, false),
+                ("the request names no alarms", None, None, false),
+                (
+                    "the service already holds them on and this moves the controller",
+                    None,
+                    Some(true),
+                    other,
+                ),
+                (
+                    "the service holds them off and this moves the controller",
+                    None,
+                    Some(false),
+                    false,
+                ),
+            ];
+            for (case, requested, stored, refused) in rows {
+                let requested = requested.map(|enable| watching(Some(enable)));
+                let stored = stored.map(|enable| watching(Some(enable)));
+                let answer = deployment_alarms_controller_violation(
+                    controller,
+                    requested.as_ref(),
+                    stored.as_ref(),
+                );
+                let expected = refused.then_some(DEPLOYMENT_ALARMS_ECS_CONTROLLER_ONLY_MESSAGE);
+                assert_eq!(
+                    answer, expected,
+                    "case {case:?} under {controller}: expected {expected:?}, got {answer:?}"
+                );
+            }
+        }
+    }
 }

@@ -179,6 +179,11 @@ pub use intermediate_table_versions::*;
 mod intermediate_table_analysis_rules;
 pub use intermediate_table_analysis_rules::*;
 
+/// What the per-item error ROW of a batched read carries in `code`: the HTTP status of the
+/// refusal the single read of that item would have answered.
+mod batch_item_errors;
+pub use batch_item_errors::*;
+
 /// The analysis templates of a COLLABORATION: the stored templates its members created,
 /// projected onto the collaboration-scoped shape and addressed by ARN.
 mod collaboration_analysis_templates;
@@ -331,6 +336,18 @@ pub const PROTECTED_QUERY_SETTLE_DELAY: Duration = Duration::from_millis(500);
 /// call performs it and nothing the clock owes is dropped. The same bound
 /// [`MAX_PROTECTED_JOB_RUNS_PER_CALL`] puts on a job's run.
 pub const MAX_PROTECTED_QUERY_RUNS_PER_CALL: usize = 1;
+
+/// Whether a protected query's results are written as ONE object when the S3 output
+/// configuration in effect does not say.
+///
+/// `ProtectedQueryS3OutputConfiguration$singleFileOutput` "indicates whether files should be
+/// output as a single file (TRUE) or output as multiple files (FALSE)", and is "only
+/// supported for analyses with the Spark analytics engine", so single-file output is the
+/// OPT-IN: a configuration that does not ask for it has the results unloaded as the service
+/// writes them by default, which is the FALSE of that pair. The flag in effect is always one
+/// of the two, so it is reported rather than dropped — absent and false are different values
+/// to a client.
+pub const DEFAULT_SINGLE_FILE_OUTPUT: bool = false;
 
 /// The segment a query's results are PARTITIONED by under the key prefix its result
 /// configuration names: the collaboration the query ran in, in the `name=value` form a
@@ -2096,7 +2113,8 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// A query's completion falls due [`PROTECTED_QUERY_SETTLE_DELAY`] after the call that
     /// started it, whether or not anybody calls again, so a reporting operation applies
     /// the ones already owed before it answers. A cancellation owes no run: the query it
-    /// abandoned settles in CANCELLED here, with no result and no statistics. A submitted
+    /// abandoned settles in CANCELLED here, with no result but with the duration it
+    /// occupied ([`record_protected_query_end`]). A submitted
     /// query's run, which is the work this holds no guard for, is CLAIMED instead — the
     /// query enters the catalog's running status (`STARTED`) and is owed nothing further,
     /// so exactly one caller runs it and a reader meanwhile sees it running — and the
@@ -2112,16 +2130,23 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// sees it SUBMITTED, and a query that has already settled is left where it is.
     pub fn claim_due_protected_queries(&mut self, now: SystemTime) -> Vec<ProtectedQuery> {
         // A cancellation settles without a run: the work it abandoned never happened, so
-        // there is nothing to report a result or a duration for, and nothing this call has
-        // to do beyond moving the status.
+        // there is no result to report, and nothing this call has to do beyond moving the
+        // status — at which point the query has stopped being processed, so the duration it
+        // occupied is recorded ([`record_protected_query_end`]) and every read from here on
+        // reports it.
         for record in self.protected_queries.values_mut() {
-            if record.terminal_due.is_none_or(|due| due > now)
-                || record.terminal_status == PROTECTED_QUERY_STATUS_SUCCESS
-            {
+            let Some(due) = record.terminal_due.filter(|due| *due <= now) else {
+                continue;
+            };
+            if record.terminal_status == PROTECTED_QUERY_STATUS_SUCCESS {
                 continue;
             }
             record.terminal_due = None;
             record.query.status = record.terminal_status.clone();
+            // Measured to the instant the transition fell DUE, not to the instant somebody
+            // called: a query that settled an hour ago took as long as it took whether or
+            // not anybody has read it since.
+            record_protected_query_end(&mut record.query, due);
         }
         // The runs that have fallen due, oldest first and no more of them than one call
         // performs.
@@ -2166,24 +2191,20 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         if record.query.status != PROTECTED_QUERY_STATUS_STARTED {
             return;
         }
-        let elapsed = protected_query_elapsed(&record.query, completed);
         match run {
             QueryRun::Succeeded(result) => {
                 record.query.status = PROTECTED_QUERY_STATUS_SUCCESS.to_string();
                 record.query.result = result;
-                // "The duration of the protected query, from creation until query
-                // completion, in milliseconds"
-                // (`ProtectedQueryStatistics$totalDurationInMillis`).
-                record.query.statistics = Some(ProtectedQueryStatistics {
-                    total_duration_in_millis: Some(elapsed),
-                    billed_resource_utilization: None,
-                });
             }
             QueryRun::Failed(error) => {
                 record.query.status = PROTECTED_QUERY_STATUS_FAILED.to_string();
                 record.query.error = Some(error);
             }
         }
+        // The run is over either way it ended, so the query completed at `completed` and
+        // reports the duration it occupied from then on
+        // ([`record_protected_query_end`]).
+        record_protected_query_end(&mut record.query, completed);
     }
 
     /// The protected query `query_id`, but only when the membership that started it is
@@ -4197,6 +4218,31 @@ fn protected_query_elapsed(query: &ProtectedQuery, completed: SystemTime) -> i64
     i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// Record on `query` that its processing ENDED at `ended`, which is the statistics every read
+/// of it reports from then on.
+///
+/// `ProtectedQueryStatistics$totalDurationInMillis` is "the duration of the protected query,
+/// from creation until query completion, in milliseconds", so the member exists once a query
+/// has completed — however it completed. A query whose statement ran carries the duration of
+/// that run whether it SUCCEEDED or FAILED, because the duration is the time the query
+/// occupied and not a property of what it produced; a query a caller cancelled stopped at the
+/// instant its cancellation settled, abandoning the run it was waiting on, so that is the
+/// instant its duration is measured to and every later read reports the same one. A query
+/// still being processed (SUBMITTED, STARTED or CANCELLING) has not completed, so nothing
+/// records a duration for it and a read of it reports none.
+///
+/// What the query was BILLED (`ProtectedQueryStatistics$billedResourceUtilization`) is not a
+/// duration, so it is left exactly as it stands.
+pub fn record_protected_query_end(query: &mut ProtectedQuery, ended: SystemTime) {
+    query.statistics = Some(ProtectedQueryStatistics {
+        total_duration_in_millis: Some(protected_query_elapsed(query, ended)),
+        billed_resource_utilization: query
+            .statistics
+            .as_ref()
+            .and_then(|statistics| statistics.billed_resource_utilization.clone()),
+    });
+}
+
 /// Where a protected query's results are written, and under which prefix.
 ///
 /// The configuration IN EFFECT for a query is the one the call carried
@@ -4206,10 +4252,14 @@ fn protected_query_elapsed(query: &ProtectedQuery, completed: SystemTime) -> i64
 /// result configuration" — projected onto the query-side shape. `None` when the request
 /// named none and the membership holds no default.
 ///
-/// An Amazon S3 location's `keyPrefix` is then the PARTITIONED prefix the results really
-/// go under: the configured prefix followed by the collaboration the query ran in
-/// ([`RESULT_COLLABORATION_PARTITION`]), so a reader of the returned configuration
-/// computes the same address the service wrote to.
+/// An Amazon S3 location is then stated as the configuration really IN FORCE for the query
+/// rather than as the caller wrote it: its `keyPrefix` is the PARTITIONED prefix the results
+/// really go under — the configured prefix followed by the collaboration the query ran in
+/// ([`RESULT_COLLABORATION_PARTITION`]), so a reader of the returned configuration computes
+/// the same address the service wrote to — and its `singleFileOutput` is the flag the results
+/// are written under, the one the configuration named else [`DEFAULT_SINGLE_FILE_OUTPUT`],
+/// because the service writes them one way or the other and a client cannot read that off an
+/// absent member.
 pub fn effective_result_configuration(
     requested: Option<ProtectedQueryResultConfiguration>,
     membership: &Membership,
@@ -4227,16 +4277,17 @@ pub fn effective_result_configuration(
             output_configuration,
         })
     })?;
-    let partitioned = |mut s3: ProtectedQueryS3OutputConfiguration| {
+    let in_force = |mut s3: ProtectedQueryS3OutputConfiguration| {
         s3.key_prefix = Some(partitioned_key_prefix(
             s3.key_prefix.as_deref(),
             &membership.collaboration_id,
         ));
+        s3.single_file_output = Some(s3.single_file_output.unwrap_or(DEFAULT_SINGLE_FILE_OUTPUT));
         s3
     };
     let output_configuration = match configured.output_configuration {
         ProtectedQueryOutputConfiguration::S3(s3) => {
-            ProtectedQueryOutputConfiguration::S3(partitioned(s3))
+            ProtectedQueryOutputConfiguration::S3(in_force(s3))
         }
         ProtectedQueryOutputConfiguration::Distribute(mut distribute) => {
             distribute.locations = distribute
@@ -4244,7 +4295,7 @@ pub fn effective_result_configuration(
                 .into_iter()
                 .map(|location| match location {
                     ProtectedQueryDistributeOutputConfigurationLocation::S3(s3) => {
-                        ProtectedQueryDistributeOutputConfigurationLocation::S3(partitioned(s3))
+                        ProtectedQueryDistributeOutputConfigurationLocation::S3(in_force(s3))
                     }
                     member => member,
                 })

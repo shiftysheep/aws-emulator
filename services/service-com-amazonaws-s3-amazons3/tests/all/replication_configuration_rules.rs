@@ -38,7 +38,9 @@
 //!   one key to one value, so a predicate with no key selects nothing.
 //! * S3 Replication Time Control "must be specified together with a `Metrics` block"
 //!   (`Destination$ReplicationTime`) — the metrics measure the control, so their status has to
-//!   agree with it and they carry the threshold it is measured against — and a
+//!   agree with it and they carry the threshold it is measured against, which is why a block
+//!   stating that threshold where the destination states no control states one nothing measures
+//!   — and a
 //!   `ReplicationTimeValue` has one published value: "Valid value: 15"
 //!   (`ReplicationTimeValue$Minutes`).
 //! * "By default, Amazon S3 doesn't replicate objects that are stored at rest using server-side
@@ -58,7 +60,7 @@ use service_com_amazonaws_s3_amazons3::state::{
     INVALID_EVENT_THRESHOLD_MINUTES_MESSAGE, INVALID_REQUEST_CODE, INVALID_TIME_MINUTES_MESSAGE,
     MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE, MAX_REPLICATION_DOCUMENT_DEPTH,
     MAX_REPLICATION_DOCUMENT_SIBLING_NAMES, MAX_RULE_ID_CHARS, METRICS_STATUS_MUST_MATCH_MESSAGE,
-    MISSING_REPLICA_KEY_MESSAGE, NON_ASCII_RULE_ID_MESSAGE,
+    MISSING_REPLICA_KEY_MESSAGE, NON_ASCII_RULE_ID_MESSAGE, REPLICATION_TIME_AND_METRICS_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -526,9 +528,19 @@ fn rows() -> Vec<Case> {
             outcome: Outcome::malformed_xml(),
         },
         Case {
-            case: "replication metrics on their own, with no time control to measure",
+            // The threshold is the TIME CONTROL's: a block stating one where the destination
+            // states no control states a threshold nothing is measured against — while metrics on
+            // their own, with no threshold, are a setting of their own and are stored (the row
+            // below).
+            case: "replication metrics with an event threshold and no time control",
             rules: vec![Rule::identified("metrics-alone")
                 .with_destination_members(&metrics(ENABLED, threshold))],
+            outcome: Outcome::invalid_request(REPLICATION_TIME_AND_METRICS_MESSAGE),
+        },
+        Case {
+            case: "replication metrics on their own, enabling metrics without the time control",
+            rules: vec![Rule::identified("metrics-no-threshold")
+                .with_destination_members(&metrics(ENABLED, ""))],
             outcome: Outcome::Stored,
         },
         Case {

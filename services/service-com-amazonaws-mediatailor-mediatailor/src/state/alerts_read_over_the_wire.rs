@@ -75,6 +75,12 @@ fn playback_configuration_not_found_message(name: &str) -> String {
     format!("PlaybackConfiguration {name} not found")
 }
 
+/// The sentence a source-location route answers a miss with, around the
+/// `SourceLocationName` the request addressed.
+fn source_location_not_found_message(name: &str) -> String {
+    format!("SourceLocation {name} not found")
+}
+
 /// The refusal this service answers a request value its model cannot constrain
 /// with: `BadRequestException`, HTTP 400 — the one client error the MediaTailor
 /// model declares.
@@ -722,8 +728,13 @@ async fn an_arn_that_addresses_no_resource_is_refused_as_not_found() {
         ),
         (
             "a resource type this service does not persist",
-            format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:sourceLocation/absent"),
+            format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:vodSource/absent"),
             RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a source location name never created",
+            format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:sourceLocation/absent"),
+            source_location_not_found_message("absent"),
         ),
         (
             "another service's ARN",

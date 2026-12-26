@@ -45,7 +45,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    create_baseline, error_code, Answer, Emulator, BASELINE_SERVICE_SOFTWARE, PREFIX,
+    create_baseline, error_code, poll_until, Answer, Emulator, BASELINE_SERVICE_SOFTWARE, PREFIX,
     RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 
@@ -224,23 +224,27 @@ async fn the_available_release_is_deployed_and_the_clock_lands_it() {
         );
         let options = answer.body["ServiceSoftwareOptions"].clone();
         assert_eq!(
-            software_summary(&options),
+            (software_summary(&options), cancellable(&options)),
             (
-                Some(current),
-                Some(available),
-                Some("IN_PROGRESS"),
-                Some(false)
+                (
+                    Some(current),
+                    Some(available),
+                    Some("PENDING_UPDATE"),
+                    Some(false)
+                ),
+                Some(true)
             ),
-            "case StartServiceSoftwareUpdate({name:?}): expected the deployment in flight onto \
-             the available release, got {options:?}"
+            "case StartServiceSoftwareUpdate({name:?}): expected the update scheduled onto the \
+             available release and still callable off, got {options:?}"
         );
 
-        // The answer is the STORED record: `DescribeDomain` reports the same deployment,
-        // and the domain is processing it.
+        // The answer is the STORED record: `DescribeDomain` reports the same update, and
+        // the domain is not applying anything yet — the update has been requested, not
+        // begun.
         let status = reported_status(&emulator, name).await;
         assert_eq!(
             status["ServiceSoftwareOptions"], options,
-            "case DescribeDomain({name:?}, deploying): expected the record the start answered \
+            "case DescribeDomain({name:?}, scheduled): expected the record the start answered \
              with, got {:?}",
             status["ServiceSoftwareOptions"]
         );
@@ -249,14 +253,19 @@ async fn the_available_release_is_deployed_and_the_clock_lands_it() {
                 status["Processing"].as_bool(),
                 status["DomainProcessingStatus"].as_str(),
             ),
-            (Some(true), Some("UpdatingServiceSoftware")),
-            "case DescribeDomain({name:?}, deploying): a domain applying a service software \
-             deployment is processing it, got {status:?}"
+            (Some(false), Some("Active")),
+            "case DescribeDomain({name:?}, scheduled): a domain whose update has not begun is \
+             applying nothing, got {status:?}"
         );
 
-        // The clock, not the reader, lands the deployment: afterwards the domain runs
-        // the release it was moving onto, with nothing further available.
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // The clock, not the reader, picks the update up and lands the deployment it
+        // becomes: afterwards the domain runs the release it was moving onto, with
+        // nothing further available. The CONDITION is what the case waits for, so it
+        // holds on a fast host and on a loaded one.
+        poll_until(&format!("the update of {name:?} lands"), || async {
+            reported_software(&emulator, name).await["UpdateStatus"].as_str() == Some("COMPLETED")
+        })
+        .await;
         let status = reported_status(&emulator, name).await;
         let landed = status["ServiceSoftwareOptions"].clone();
         assert_eq!(
@@ -635,7 +644,12 @@ async fn the_release_a_rollback_left_available_is_what_a_start_deploys() {
         "case RollbackServiceSoftwareUpdate({name:?}): expected 200, got {} with {:?}",
         rolled.status, rolled.body
     );
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The rollback is landed by the clock: the case waits for that CONDITION — the
+    // domain back on the release it returned to — rather than for a span.
+    poll_until(&format!("the rollback of {name:?} lands"), || async {
+        reported_software(&emulator, name).await["UpdateStatus"].as_str() == Some("ELIGIBLE")
+    })
+    .await;
     let available = reported_software(&emulator, name).await;
     assert_eq!(
         software_summary(&available),
@@ -660,15 +674,18 @@ async fn the_release_a_rollback_left_available_is_what_a_start_deploys() {
         (
             Some("R20241001"),
             Some("R20250101"),
-            Some("IN_PROGRESS"),
+            Some("PENDING_UPDATE"),
             Some(false)
         ),
-        "case StartServiceSoftwareUpdate({name:?}): expected the deployment onto the release the \
-         rollback left available, got {:?}",
+        "case StartServiceSoftwareUpdate({name:?}): expected the update scheduled onto the \
+         release the rollback left available, got {:?}",
         answer.body
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    poll_until(&format!("the update of {name:?} lands"), || async {
+        reported_software(&emulator, name).await["UpdateStatus"].as_str() == Some("COMPLETED")
+    })
+    .await;
     let landed = reported_software(&emulator, name).await;
     assert_eq!(
         software_summary(&landed),

@@ -196,10 +196,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let now = ::std::time::SystemTime::now();
 
+        // The resource the PATH addresses is resolved before this operation judges a
+        // value the BODY carries against anything stored: an `evaluatorId` this account
+        // holds no evaluator under names nothing to change, whatever the body
+        // references. Read under its own guard, which is DROPPED before the
+        // cross-service call below — a lock is not held across an await — and read
+        // again under the guard that WRITES, because nothing promises the evaluator is
+        // still there.
+        {
+            let mut store = state.lock();
+            // An evaluator whose deletion the clock has already made due is gone before
+            // this call looks for it, so a change asked of it past that span is the
+            // modelled 404.
+            store.expire_deleted_evaluators(now);
+            if !store.evaluators.contains_key(&input.evaluator_id) {
+                return Err(UpdateEvaluatorErrorModeled::ResourceNotFoundException(
+                    crate::state::evaluator_not_found(),
+                )
+                .into());
+            }
+        }
+
         // A change to a CODE-BASED configuration is resolved against Lambda for the same
         // reason the create is: the evaluator evaluates by invoking the function it names,
         // so one naming a function that is not there could never evaluate anything. Asked
-        // before the store is touched, so a refused change leaves the evaluator as it was.
+        // before the store is written to, so a refused change leaves the evaluator as it
+        // was.
         if let Some(lambda_arn) = input
             .evaluator_config
             .as_ref()

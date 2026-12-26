@@ -276,18 +276,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An application's identity is its (`Namespace`, `Name`) pair, so a create whose
-        // pair is taken is refused and persists nothing. The sentence is the ONE this
+        // pair is taken is refused and persists nothing. Which pairs collide is decided by
+        // the ONE predicate this service keeps for that invariant
+        // ([`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::application_pair_taken`]),
+        // asked here with nothing excluded because a create competes with every stored
+        // application. The sentence is the ONE this
         // service answers a breach of that pair's uniqueness with, wherever the breach
         // comes from ([`crate::state::APPLICATION_NAME_ALREADY_IN_USE`], which documents
         // why it carries nothing from the request and why it is reported as the
         // invalid-request error the model declares here alongside
         // `DuplicateResourceException`); `UpdateApplication` refuses a rename onto a
         // taken pair with exactly this answer.
-        if state
-            .applications
-            .values()
-            .any(|record| record.namespace == input.namespace && record.name == input.name)
-        {
+        if state.application_pair_taken(&input.namespace, &input.name, None) {
             return Err(CreateApplicationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(crate::state::APPLICATION_NAME_ALREADY_IN_USE.to_string()),

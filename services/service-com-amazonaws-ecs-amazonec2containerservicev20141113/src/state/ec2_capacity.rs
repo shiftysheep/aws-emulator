@@ -56,9 +56,11 @@
 //! LOCK ORDER: no two store locks are ever held at once — each is RELEASED before the next is
 //! taken, which is what keeps a lock cycle between the stores unreachable, the same contract
 //! [`super::evaluate_image_pulls`] has. The pass takes them in the order it needs them: the
-//! Amazon EC2 store's for what the account's instances say, then this service's for the cluster
-//! an associated provider's group names ([`provided_capacity_clusters`]), then IAM's for whose
-//! call each registration is, then this service's again for the write.
+//! Amazon EC2 store's for what the account's instances say, that store's again for what is
+//! published about the agent each of them runs ([`reported_agent_versions`]), then this
+//! service's for the cluster an associated provider's group names
+//! ([`provided_capacity_clusters`]), then IAM's for whose call each registration is, then this
+//! service's again for the write.
 
 use super::*;
 
@@ -152,10 +154,17 @@ struct AgentRegistration {
     registered_at: SystemTime,
     /// `totalResources`, as the agent reports them for this instance type.
     resources: Vec<Resource>,
+    /// The image the machine BOOTED, which is what the agent facts it reports are published
+    /// about. `None` for a machine whose record names none, which reports the release this
+    /// emulator recommends.
+    image_id: Option<String>,
     /// What the agent reports about ITSELF and the Docker daemon beside it: the release the
     /// image this machine booted ships ([`super::published_agent_catalog`]). `None` where
     /// nothing is published about the agent of such a host, which leaves the instance with no
     /// version recorded at all.
+    ///
+    /// Resolved AFTER the instances have been read ([`reported_agent_versions`]), because the
+    /// publication it comes out of is read once per publication rather than once per pass.
     version_info: Option<VersionInfo>,
     /// The built-in attributes the agent reports about the instance it runs on.
     attributes: Vec<Attribute>,
@@ -189,6 +198,11 @@ pub fn settle_ec2_capacity<Eng: Send + Sync + 'static>(engine: &Eng, now: System
     if registrations.is_empty() && departed.is_empty() {
         return;
     }
+    // What each reporting agent says about ITSELF, read out of the publication the Amazon EC2
+    // service renders about its images — once per publication rather than once per pass
+    // ([`reported_agent_versions`]). Taken with the Amazon EC2 store's lock released and this
+    // store's not yet held, like every other step of this pass.
+    let registrations = reported_agent_versions(engine, registrations);
     // Which cluster a machine whose launch configured the agent with none is capacity of is this
     // store's own fact — the capacity provider binding its group, and the cluster that provider
     // is associated with ([`provided_capacity_clusters`]) — so it is resolved before the
@@ -327,6 +341,84 @@ fn provided_cluster(
         .map(|cluster| cluster.name.clone())
 }
 
+/// The registrations of `registrations` with what each reporting agent says about ITSELF filled
+/// in: the container-agent and runtime releases published about the image its machine booted
+/// ([`super::published_agent_catalog`]).
+///
+/// The publication those facts come out of is rendered from the WHOLE published image catalogue
+/// of the Amazon EC2 service, so it is read ONCE PER PUBLICATION rather than once per pass
+/// ([`super::memoised_agent_catalog`]): this pass runs on every reporting call of this service
+/// and on every wake-up of its clock, and re-rendering that catalogue each time would make each
+/// of those cost a walk of another service's whole catalogue — and hold that service's lock for
+/// it, so its own callers would queue behind this service's clock. Nothing of WHAT is reported
+/// changes with it: the same publication yields the same facts whether it was just read or read
+/// for an earlier pass, and a publication that has changed has a fingerprint of its own.
+///
+/// A pass with no registration to report reads nothing at all, which is every account holding no
+/// running instance that joins a cluster.
+///
+/// LOCK ORDER: takes the Amazon EC2 store's lock and holds no other while it does, and hands back
+/// owned values — the same contract every cross-store step of this pass has (see the module's
+/// note).
+fn reported_agent_versions<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    mut registrations: Vec<AgentRegistration>,
+) -> Vec<AgentRegistration> {
+    if registrations.is_empty() {
+        return registrations;
+    }
+    let Some(ec2_state) = ec2::service_state(engine) else {
+        return registrations;
+    };
+    let agents = {
+        let store = ec2_state.lock();
+        let fingerprint = agent_publication_fingerprint(&store);
+        super::memoised_agent_catalog(fingerprint, || {
+            store.public_ssm_parameter_values(::engine::emulator_account_id())
+        })
+    };
+    for registration in &mut registrations {
+        registration.version_info = agents.reported_version_info(registration.image_id.as_deref());
+    }
+    registrations
+}
+
+/// A key for the PUBLICATION the agent catalogue is read from: a hash of the members of the
+/// Amazon EC2 image catalogue that publication is rendered from.
+///
+/// What the publication resolves to is rendered from the images this account can see — the
+/// parameter name each one is published under, the id, name and creation date it publishes, and
+/// whether it is still an image the account resolves at all — so a catalogue read under this key
+/// answers for exactly that publication: an image registered, deregistered or republished since
+/// gives a different key, and the catalogue is read again for it
+/// ([`super::AgentCatalogMemo`]). It is a key and nothing else: no value of it is ever reported.
+///
+/// Cheap by design — a walk of the catalogue's own members, with nothing rendered and nothing
+/// allocated — which is the whole point of reading it instead of the publication itself.
+fn agent_publication_fingerprint(
+    store: &::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
+) -> u64 {
+    use ::std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = ::std::collections::hash_map::DefaultHasher::new();
+    for (held_under, image) in &store.images {
+        // Only an image a public parameter resolves to is part of the publication; every other
+        // image of the account leaves it untouched.
+        let Some(parameter) = image.public_ssm_parameter_name.as_deref() else {
+            continue;
+        };
+        held_under.hash(&mut hasher);
+        parameter.hash(&mut hasher);
+        image.image_id.hash(&mut hasher);
+        image.name.hash(&mut hasher);
+        image.creation_date.hash(&mut hasher);
+        image.state.hash(&mut hasher);
+        image.public.hash(&mut hasher);
+        image.owner_id.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// Read what the account's instances say about the clusters' capacity: the registrations
 /// the agents on the RUNNING ones have made, and the instances that are no longer running.
 ///
@@ -342,12 +434,6 @@ fn read_launched_capacity(
 ) -> (Vec<AgentRegistration>, DepartedInstances) {
     let mut registrations = Vec::new();
     let mut departed = DepartedInstances::new();
-    // What the agent on a host reports about itself is published about the IMAGE that host
-    // booted, so the publication is read ONCE for the whole pass, under the lock this store is
-    // already read under ([`super::published_agent_catalog`]).
-    let agents = published_agent_catalog(
-        &store.public_ssm_parameter_values(::engine::emulator_account_id()),
-    );
     for instance in store.instances.values() {
         match reached_state(instance) {
             ReachedState::Running => {
@@ -386,7 +472,10 @@ fn read_launched_capacity(
                     registered_at,
                     resources: reported_resources(store, instance),
                     attributes: reported_attributes(instance),
-                    version_info: agents.reported_version_info(instance.image_id.as_deref()),
+                    image_id: instance.image_id.clone(),
+                    // Filled in once the instances have been read, out of the publication read
+                    // once per publication ([`reported_agent_versions`]).
+                    version_info: None,
                 });
             }
             ReachedState::Stopped => {
@@ -1073,4 +1162,116 @@ mod tests {
         }
     }
 
+    /// RULE: the key a publication's catalogue is held under identifies that publication —
+    /// it moves exactly when a member the publication is rendered from moves, and stands when
+    /// the catalogue the account holds changes in a way the publication does not read.
+    #[test]
+    fn the_publication_key_moves_with_the_publication_and_with_nothing_else() {
+        use ::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State as Ec2Store;
+        use ::service_com_amazonaws_ec2_amazonec2::ops::types::Image;
+
+        /// The id of the first image the published catalogue holds under a public parameter,
+        /// which is the one each row below changes.
+        fn published_image(store: &Ec2Store) -> String {
+            store
+                .images
+                .iter()
+                .find(|(_, image)| image.public_ssm_parameter_name.is_some())
+                .map(|(held_under, _)| held_under.clone())
+                .expect("the published catalogue holds an image under a public parameter")
+        }
+
+        // The rows differ along WHICH member of the publication a change touches: each of the
+        // members it is rendered from, and the changes it does not read at all.
+        type Change = fn(&mut Ec2Store, &str);
+        let rows: [(&str, Change, bool); 8] = [
+            ("nothing changed at all", |_, _| {}, false),
+            (
+                "the image a published parameter resolves to",
+                |store, held_under| {
+                    if let Some(image) = store.images.get_mut(held_under) {
+                        image.image_id = Some("ami-0ffffffffffffffff".to_string());
+                    }
+                },
+                true,
+            ),
+            (
+                "the parameter an image is published under",
+                |store, held_under| {
+                    if let Some(image) = store.images.get_mut(held_under) {
+                        image.public_ssm_parameter_name =
+                            Some("/aws/service/ecs/optimized-ami/elsewhere/image_id".to_string());
+                    }
+                },
+                true,
+            ),
+            (
+                "an image published under no parameter any longer",
+                |store, held_under| {
+                    if let Some(image) = store.images.get_mut(held_under) {
+                        image.public_ssm_parameter_name = None;
+                    }
+                },
+                true,
+            ),
+            (
+                "the instant a published image was created at",
+                |store, held_under| {
+                    if let Some(image) = store.images.get_mut(held_under) {
+                        image.creation_date = Some("2020-01-01T00:00:00.000Z".to_string());
+                    }
+                },
+                true,
+            ),
+            (
+                "a published image taken out of the catalogue",
+                |store, held_under| {
+                    store.images.remove(held_under);
+                },
+                true,
+            ),
+            (
+                "an image added under a parameter of its own",
+                |store, _| {
+                    store.images.insert(
+                        "ami-0eeeeeeeeeeeeeeee".to_string(),
+                        Image {
+                            image_id: Some("ami-0eeeeeeeeeeeeeeee".to_string()),
+                            public_ssm_parameter_name: Some(
+                                "/aws/service/ecs/optimized-ami/added/image_id".to_string(),
+                            ),
+                            ..Image::default()
+                        },
+                    );
+                },
+                true,
+            ),
+            (
+                "an image of the account that no public parameter resolves to",
+                |store, _| {
+                    store.images.insert(
+                        "ami-0dddddddddddddddd".to_string(),
+                        Image {
+                            image_id: Some("ami-0dddddddddddddddd".to_string()),
+                            ..Image::default()
+                        },
+                    );
+                },
+                false,
+            ),
+        ];
+        for (case, change, expected_move) in rows {
+            let mut store = Ec2Store::default();
+            let held_under = published_image(&store);
+            let before = agent_publication_fingerprint(&store);
+            change(&mut store, &held_under);
+            let after = agent_publication_fingerprint(&store);
+            assert_eq!(
+                after != before,
+                expected_move,
+                "case {case:?}: expected the key to move {expected_move}, got {before} then \
+                 {after}"
+            );
+        }
+    }
 }

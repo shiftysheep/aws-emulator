@@ -296,9 +296,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The session the payment is made IN, resolved under the manager that owns it.
+        // The session the payment is made IN, resolved under the manager that owns it and
+        // the user it belongs to.
         store
-            .resolve_payment_session(&input.payment_manager_arn, &input.payment_session_id)
+            .resolve_payment_session(
+                &input.payment_manager_arn,
+                &input.payment_session_id,
+                input.user_id.as_deref(),
+            )
             .map_err(not_found)?;
 
         // The instrument it is drawn ON. The service-managed AWS Billing instrument is held by
@@ -315,6 +320,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &input.payment_instrument_id,
                         None,
                     )
+                    // An instrument a delete has taken out of use is kept for the record and
+                    // is not one a payment may be drawn on, so it is as absent to this call
+                    // as an id nothing was ever created under.
+                    .filter(|held| held.is_live())
                     .ok_or_else(|| {
                         // The plane's ONE instrument-level sentence
                         // ([`crate::state::payment_instrument_not_found`]), so a payment and a

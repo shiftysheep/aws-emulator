@@ -40,6 +40,13 @@
 //! presigned download URLs this service hands out, which is an object-store address rather
 //! than either this API or a function URL: that class, and the envelope it travels in, are
 //! [`super::download_refusal`]'s.
+//!
+//! And ONE refusal of the modelled API itself is restated: the request that presented its
+//! SigV4 credential in the QUERY alone, which this endpoint reads no authentication of at all
+//! ([`super::query_signed_request`] holds that rule and the sentence). It is restated here as
+//! well as refused at dispatch because the two paths answer the same request: the dispatch
+//! gate sees it when its signature VERIFIED, and this one when the authentication layer would
+//! have answered about the signature instead.
 
 use std::sync::Arc;
 
@@ -107,8 +114,8 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for FunctionUrlRefusals
         chosen: Option<Refused>,
         req: &RtRequest,
     ) -> RtResponse {
-        // TWO refusals are restated, each for the request space it belongs to, and each only
-        // for the caller the authentication layer did not admit. Everything else — every
+        // THREE refusals are restated, each for the request space it belongs to, and each only
+        // for the caller the authentication layer did not admit. Everything else — every other
         // refusal of the modelled API, the emulator's own cross-site guard, and every refusal
         // a handler or this service worded itself — is the generated definition's.
         if let ProtocolError::Unauthenticated { code, .. } = &error {
@@ -123,6 +130,24 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for FunctionUrlRefusals
                 // words Lambda's own front door answers an unauthenticated caller with.
                 if self.addresses_function_url(req) {
                     return self.unadmitted(req, code);
+                }
+                // What is left is the modelled API, which authenticates by the `Authorization`
+                // header alone: a request that presented its credential in the QUERY presented
+                // this endpoint nothing it reads, so it is answered as carrying no
+                // authentication token whatever the authentication layer made of the signature
+                // itself (see [`super::query_signed_request`], which refuses the same request
+                // at dispatch when the signature DID verify). Stated here as well so one rule
+                // answers both.
+                if super::query_signed_request::presents_its_credential_in_the_query_alone(req) {
+                    return self.inner.refusal_response(
+                        ProtocolError::Unauthenticated {
+                            code: super::query_signed_request::MISSING_AUTHENTICATION_TOKEN_CLASS,
+                            message:
+                                super::query_signed_request::MISSING_AUTHENTICATION_TOKEN_MESSAGE,
+                        },
+                        None,
+                        req,
+                    );
                 }
             }
         }

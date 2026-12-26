@@ -335,16 +335,20 @@ fn check_statement_exponent(text: &str) -> Result<(), RequestError> {
 /// that reader states the magnitude the text denotes.
 ///
 /// The reader is the 32-bit one this surface coerces a number through
-/// ([`MAX_STATEMENT_EXPONENT`]), and it finds two faults the item API's wider reader does
+/// ([`MAX_STATEMENT_EXPONENT`]), and it finds three faults the item API's wider reader does
 /// not. An exponent that integer cannot state at all is text this surface cannot read as a
 /// number ([`NumberFault::NotNumeric`]) — which each caller words for the position the text
 /// stood in: a `Parameters` entry is the parameter it cannot convert, and a literal the
 /// statement SPELLS is text the scanner could not read. And the SHIFT the exponent states is
-/// carried in that same integer — the decimal point sits after the mantissa's integral
-/// digits, shifted by the exponent ([`NumberKey::try_parse`] is where the item API carries
-/// that sum in a wider one) — so a sum past the top of it WRAPS, and the magnitude read
-/// after it is below the documented range rather than above it, which is the direction this
-/// surface reports.
+/// carried in that same integer, FROM BOTH ENDS — the decimal point sits after the
+/// mantissa's integral digits, shifted up by the exponent, and the digits below it are the
+/// mantissa's fractional digits shifted down by it ([`NumberKey::try_parse`] is where the
+/// item API carries those sums in a wider one) — so a literal whose mantissa and exponent
+/// together state a decimal place past either end of that integer states no decimal this
+/// reader can hold. A sum past the TOP of it WRAPS, and the magnitude read after it is below
+/// the documented range rather than above it, which is the direction this surface reports;
+/// a run of fractional digits shifted past the BOTTOM wraps the other way, which is the
+/// direction reported for it.
 pub fn statement_number_fault(text: &str) -> Option<NumberFault> {
     let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
     // A text that states no exponent at all states none outside this width; whether it is a
@@ -357,8 +361,15 @@ pub fn statement_number_fault(text: &str) -> Option<NumberFault> {
         }
         _ => return Some(NumberFault::NotNumeric),
     };
-    let integral =
-        i64::try_from(mantissa.split('.').next().unwrap_or(mantissa).len()).unwrap_or(i64::MAX);
-    (integral.saturating_add(exponent) > MAX_STATEMENT_EXPONENT)
-        .then_some(NumberFault::Underflow)
+    let digits = |run: Option<&str>| {
+        i64::try_from(run.unwrap_or_default().len()).unwrap_or(i64::MAX)
+    };
+    let mut places = mantissa.split('.');
+    let integral = digits(places.next());
+    let fractional = digits(places.next());
+    if integral.saturating_add(exponent) > MAX_STATEMENT_EXPONENT {
+        return Some(NumberFault::Underflow);
+    }
+    (fractional.saturating_sub(exponent) > MAX_STATEMENT_EXPONENT)
+        .then_some(NumberFault::Overflow)
 }

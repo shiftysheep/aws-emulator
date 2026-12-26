@@ -677,9 +677,12 @@ const PROJECT_IDENTIFIER_PATH: &str = "projectName";
 /// project") — the one input member of this service that does, so an entry keyed to it names no
 /// input shape.
 ///
-/// A project ARN names its project through the ARN's resource name, so the value is judged by
-/// the one rule this service states for that member (`crate::state::project_arn_violation`),
-/// which reads the ARN's fields and the project name behind them.
+/// The model constrains the member by `NonEmptyString`'s `@length(min: 1)`, so the EMPTY value
+/// is the whole of what reaches this walk, and it is judged by the one rule this service states
+/// for that member (`crate::state::project_arn_violation`) — the ARN's fields and the project
+/// name behind them. Whether a value that clears that rule is a project ARN of this service is
+/// not an input question: the handler resolves it, and a value identifying no project is that
+/// operation's missing resource.
 const PROJECT_ARN_MEMBER: &str = "projectArn";
 
 /// What CodeBuild states as the reason a list request asked for a sort order it does

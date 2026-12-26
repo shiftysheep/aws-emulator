@@ -921,14 +921,15 @@ async fn the_describe_pages_in_id_order() {
 }
 
 /// A `MaxResults` outside the range the model publishes (`TransitGatewayMaxResults`,
-/// `range 5..1000`) is refused one past each published bound, while each bound itself is
-/// served.
+/// `range 5..1000`) is refused one past the published MAXIMUM, while each published bound and a
+/// page size below the published minimum — which this read is recorded serving
+/// ([`service_com_amazonaws_ec2_amazonec2::service::page_size_window`]) — are served.
 #[tokio::test]
 async fn a_page_size_outside_the_published_range_is_refused() {
     let fixture = Fixture::new().await;
 
     for (case, page_size, expected_status, expected_code) in [
-        ("one below the published minimum", 4, 400, "InvalidMaxResults"),
+        ("one below the published minimum", 4, 200, ""),
         ("the published minimum", 5, 200, ""),
         ("the published maximum", 1000, 200, ""),
         ("one above the published maximum", 1001, 400, "InvalidMaxResults"),
@@ -953,7 +954,8 @@ async fn a_page_size_outside_the_published_range_is_refused() {
 /// gateway describes give an unrecognised filter — AWS's parameter-validation sentence,
 /// naming the filter the REQUEST sent, under EC2's `InvalidParameterValue`. Each name the
 /// operation DOES document is then served, so what is refused is membership of the catalog
-/// rather than filtering as such.
+/// rather than filtering as such — and the TAG FILTER FAMILY every EC2 describe of a taggable
+/// resource answers is served too, an attachment carrying tags of its own.
 #[tokio::test]
 async fn an_undocumented_filter_is_refused() {
     let fixture = Fixture::new().await;
@@ -963,8 +965,7 @@ async fn an_undocumented_filter_is_refused() {
         "resource-type ",
         "Resource-Type",
         "State",
-        "tag:Name",
-        "tag-key",
+        "tag:",
         "",
     ] {
         let case = format!("the filter {name:?}");
@@ -1000,6 +1001,10 @@ async fn an_undocumented_filter_is_refused() {
         "transit-gateway-attachment-id",
         "transit-gateway-id",
         "transit-gateway-owner-id",
+        // The tag filter family, which an attachment carries tags for.
+        "tag:Name",
+        "tag-key",
+        "tag-value",
     ] {
         let case = format!("the documented filter {name:?}");
         let (status, body) = describe(&fixture.router, &filters(&[(name, &["anything"])])).await;

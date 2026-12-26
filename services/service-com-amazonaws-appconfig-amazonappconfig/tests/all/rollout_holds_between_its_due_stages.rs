@@ -173,23 +173,21 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
              not instant"
         );
         let intervals = deployment.rollout_duration().as_nanos() / interval.as_nanos();
-        let delivery = state::growth_delivery::delivery_span(interval);
-        // Each interval's share receives the configuration INSIDE that interval, one delivery
-        // after it opens, so those are the instants the rollout advances at, and the end of
-        // the window is the last instant of all.
+        // Each interval's share has received the configuration once that interval has
+        // ELAPSED, so those are the instants the rollout advances at, and the end of the
+        // window is the last instant of all.
         let window_ends_at = started_at + deployment.rollout_duration();
 
         for step in 0..intervals {
             let step = u32::try_from(step).expect("the interval count fits the span arithmetic");
-            let delivered_at = (started_at + interval * step + delivery).min(window_ends_at);
+            let delivered_at = (started_at + interval * (step + 1)).min(window_ends_at);
             deployment.materialize(delivered_at);
             let opened = reading(&deployment);
 
             // The next instant the schedule makes due: the share the NEXT interval receives,
-            // which falls due one delivery into it, or the end of the window when that is the
-            // nearer of the two.
-            let next_due_at =
-                (started_at + interval * (step + 1) + delivery).min(window_ends_at);
+            // which falls due when that interval has elapsed, or the end of the window when
+            // that is the nearer of the two.
+            let next_due_at = (started_at + interval * (step + 2)).min(window_ends_at);
             let span = next_due_at
                 .duration_since(delivered_at)
                 .expect("a share is delivered before the instant the next one is");

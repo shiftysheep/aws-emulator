@@ -37,7 +37,8 @@ use crate::harness::{
 /// them published identities — `report-073F0fUCdVVNKJrF`, `report-5eevElBv6MyRmQsD`,
 /// `report-6tWXUYrEgWzLlxAR` and `report-CKWRe4CwVxUEA8yg`, and `report-0QjvdIs6Bsw4uPxb`,
 /// `report-0c1IXmudeXuTlHJJ`, `report-7e9Lry5mRqaZefUf`,
-/// `report-7g5j2DTVeNXWx7St`, `report-AHwka8cgwSd8kbj5`, `report-EoPCqoQjoEEMygkU` and
+/// `report-7g5j2DTVeNXWx7St`, `report-AHwka8cgwSd8kbj5`, `report-DqUA3nN9SgiaZDRm`,
+/// `report-EoPCqoQjoEEMygkU` and
 /// `report-G1t3WuRDBH148xiD` of the
 /// accessibility-conformance class, plus `report-6V7DLoWXc5DU5VeM`, which the catalog
 /// publishes under an accepted term, and `report-ACMviMe3x6fbaA9b`,
@@ -46,7 +47,9 @@ use crate::harness::{
 /// and those keys are quoted in
 /// `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
 /// whose entries report the acceptance published for them rather than one their class file
-/// chose — `PASSTHROUGH` for those three, as `harness::CATALOG` carries it. Spelled out here,
+/// chose — `PASSTHROUGH` for those three, as `harness::CATALOG` carries it — and
+/// `report-CBwlYI1PGW4jKnah`, a further key of that listing whose recorded entry discloses
+/// its title and series. Spelled out here,
 /// independently of `harness::CATALOG` (which carries each one's published members), so a
 /// catalog that grows an entry under an id nothing published fails this suite.
 const PUBLISHED_IDS: &[&str] = &[
@@ -60,9 +63,11 @@ const PUBLISHED_IDS: &[&str] = &[
     "report-7g5j2DTVeNXWx7St",
     "report-ACMviMe3x6fbaA9b",
     "report-AHwka8cgwSd8kbj5",
+    "report-CBwlYI1PGW4jKnah",
     "report-CKWRe4CwVxUEA8yg",
     "report-Cd8YrsCXl2dESBcz",
     "report-Ci1od57vfDdFobb2",
+    "report-DqUA3nN9SgiaZDRm",
     "report-EoPCqoQjoEEMygkU",
     "report-G1t3WuRDBH148xiD",
 ];

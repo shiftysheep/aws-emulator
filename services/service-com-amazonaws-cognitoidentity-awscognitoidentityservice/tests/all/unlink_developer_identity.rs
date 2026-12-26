@@ -11,7 +11,9 @@
 //!   identifier no longer resolves it, the identifiers the call did not name still do, and
 //!   presenting the unlinked identifier again is seen as a NEW identity;
 //! * the identity record survives, keeping the developer provider only while it still has
-//!   an identifier registered under it, and keeping every federated login it had;
+//!   an identifier registered under it, and keeping every federated login it had — and an
+//!   identity the unlink left linked to nothing at all is a DISABLED one, whose read projects
+//!   the sentinel in place of the providers taken off it;
 //! * a call naming a developer provider that is not the pool's configured one is an
 //!   `InvalidParameterException` — a bad input parameter, not an access decision — while
 //!   one naming an identifier the pool has registered against no identity has nothing left
@@ -47,6 +49,11 @@ const ABSENT_IDENTITY_ID: &str = "us-east-1:55555555-5555-5555-5555-555555555555
 /// not by the code under test. One fixed sentence: it names neither the identifier the
 /// request carried nor any identity.
 const NO_ACCESS_MESSAGE: &str = "You do not have access to this identity";
+
+/// The sentinel a read of an identity an unlink left linked to NOTHING opens its `Logins` list
+/// with (`crate::state::DISABLED_LOGIN_PROJECTION`) — asserted against the literal for the same
+/// reason.
+const DISABLED_PROJECTION: &str = "DISABLED";
 
 /// The `message` an error response carries.
 fn error_message(case: &str, body: &Value) -> String {
@@ -267,19 +274,15 @@ async fn an_unlinked_developer_identifier_is_forgotten_and_seen_as_new_next_time
             pool_with_developer_provider(&emulator, &format!("unlink-dev-{row}"), Some(developer_provider))
                 .await;
         let identity_id = register(&emulator, &pool_id, developer_provider, registered[0], None).await;
+        // The mint registers ONE developer user per identity per developer provider, so the
+        // rest are registered against that identity the way the service's own join leaves them
+        // ([`crate::identity_pool_flow::Emulator::register_developer_user_identifier`]).
         for identifier in &registered[1..] {
-            let linked = register(
-                &emulator,
+            emulator.register_developer_user_identifier(
                 &pool_id,
                 developer_provider,
                 identifier,
-                Some(&identity_id),
-            )
-            .await;
-            assert_eq!(
-                linked, identity_id,
-                "case {case:?}: {identifier:?} must register under the identity the call named, \
-                 got {linked}"
+                &identity_id,
             );
         }
         assert_eq!(
@@ -314,10 +317,12 @@ async fn an_unlinked_developer_identifier_is_forgotten_and_seen_as_new_next_time
         );
 
         // The identity is still stored, carrying the developer provider only while an
-        // identifier of it is left.
+        // identifier of it is left — and an identity the unlink left linked to NOTHING is a
+        // disabled one, whose read projects the sentinel in place of the providers taken off
+        // it.
         let described = description(&emulator, &pool_id, &identity_id).await;
         let expected_providers = if kept.is_empty() {
-            Vec::new()
+            vec![DISABLED_PROJECTION.to_string()]
         } else {
             vec![(*developer_provider).to_string()]
         };
@@ -727,14 +732,12 @@ async fn repeating_the_call_forgets_nothing_more() {
     let developer_provider = "login.example.app";
     let pool_id = pool_with_developer_provider(&emulator, "repeat", Some(developer_provider)).await;
     let identity_id = register(&emulator, &pool_id, developer_provider, "user-1", None).await;
-    register(
-        &emulator,
+    emulator.register_developer_user_identifier(
         &pool_id,
         developer_provider,
         "user-2",
-        Some(&identity_id),
-    )
-    .await;
+        &identity_id,
+    );
 
     let request = unlink_request(
         Some(&pool_id),

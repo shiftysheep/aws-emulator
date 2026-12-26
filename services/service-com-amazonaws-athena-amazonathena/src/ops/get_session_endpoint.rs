@@ -6,8 +6,10 @@
 //! (`crate::state::session_connection_url`), an authentication token of that grant's own kind
 //! and the instant the token expires
 //! — after judging the request's own input: a `SessionId` outside the character constraint the
-//! service applies is stated as that constraint, a session id this account holds none under is
-//! refused as a reference this service will not act on, a session whose resources are not
+//! service applies is stated as that constraint, an id longer than the ceiling this read's own
+//! validation enforces is stated as that length constraint, a session id this account holds
+//! none under is refused as a reference this service will not act on, a session whose resources
+//! are not
 //! up has nothing to connect to and is refused for the state it is in, and a session of the
 //! engine line whose sessions serve no connection
 //! (`crate::state::session_line_grants_a_connection`) is refused as a request this service
@@ -155,6 +157,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than as the authorization refusal a well-formed id nothing was issued under
         // keeps.
         if let Some(refused) = crate::state::session_id_pattern_refusal(&input.session_id) {
+            return Err(refused);
+        }
+        // The CEILING this read's own validation holds a `SessionId` to, which is narrower
+        // than the modelled one (`crate::state::MAX_GRANTED_SESSION_ID_LENGTH`): an id longer
+        // than a grant is ever issued for is refused as the length constraint it broke, before
+        // the id is resolved against anything this account holds — so a caller is told its
+        // argument can never name a session rather than that it lacks permission.
+        if let Some(refused) = crate::state::session_id_length_refusal(&input.session_id) {
             return Err(refused);
         }
         let Some(state) = crate::state::service_state(&*self.engine) else {

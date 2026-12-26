@@ -717,6 +717,51 @@ pub fn firewall_rule_block_option_not_valid(member: &str) -> ValidationException
     }
 }
 
+/// The Route 53 Resolver service error code for a `Qtype` that names no DNS
+/// query type the service evaluates.
+///
+/// Carried for the same reason as
+/// [`RSLVR_CODE_FIREWALL_RULE_BLOCK_OPTION_NOT_VALID`]: the HTTP status (400)
+/// and the `ValidationException` shape name together do not say which Resolver
+/// fault occurred, and the model states no message text.
+pub const RSLVR_CODE_FIREWALL_RULE_QTYPE_NOT_VALID: &str = "RSLVR-02043";
+
+/// The `ValidationException` a rule write or a rule selector carrying a `Qtype`
+/// the service does not evaluate is refused with.
+///
+/// ENTIRELY fixed text: the sentence the service states for this fault
+/// ([`RSLVR_CODE_FIREWALL_RULE_QTYPE_NOT_VALID`]) names neither the value the
+/// request carried nor the member it carried it in.
+pub fn firewall_rule_qtype_not_valid() -> ValidationException {
+    ValidationException {
+        message: Some(rslvr_message(
+            RSLVR_CODE_FIREWALL_RULE_QTYPE_NOT_VALID,
+            "The Qtype is not valid",
+        )),
+    }
+}
+
+/// The `ValidationException` this `Qtype` is refused with, or `None` for one the
+/// service evaluates — a request that names none is asked nothing.
+///
+/// A `Qtype` is a DNS query type: one of the mnemonics `FirewallRule$Qtype`
+/// lists as allowed values, or the generic `TYPENUMBER` form that member also
+/// admits ("the values must be defined as TYPENUMBER, where the NUMBER can be
+/// 1-65534"). Which spellings name a type is answered in the ONE place the
+/// firewall reads a rule's query type from ([`qtype_number`]), so a value a rule
+/// can be written with and a value the firewall can evaluate are the same set.
+///
+/// The LENGTH the model bounds the value to is not asked here: the front door's
+/// validating walk judges it, at a top-level member and inside one entry of a
+/// batch alike, and answers the sentence it states for a constraint the model
+/// declares.
+pub fn firewall_rule_qtype_fault(qtype: Option<&str>) -> Option<ValidationException> {
+    let qtype = qtype?;
+    qtype_number(qtype)
+        .is_none()
+        .then(firewall_rule_qtype_not_valid)
+}
+
 /// The block settings one rule write STATES, as the request carries them.
 ///
 /// These are the four members whose meaning is "how DNS Firewall blocks the
@@ -1172,14 +1217,21 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             qtype: request.qtype,
             firewall_rule_type: request.firewall_rule_type,
         };
+        // The value of a member the request carries is judged BEFORE the
+        // resources the request names are resolved: a `Qtype` that names no DNS
+        // query type is refused for itself, whether or not the group it was
+        // asked of exists ([`firewall_rule_qtype_fault`]).
+        if let Some(fault) = firewall_rule_qtype_fault(request.qtype) {
+            return Err(FirewallRuleCreateRefusal::Validation(fault));
+        }
         // A create DECLARES the source the rule matches on, and the three ways
         // of declaring one exclude each other
-        // ([`firewall_rule_match_source_fault`]). It is asked FIRST, because
-        // every other requirement of a rule's settings is a requirement of the
-        // source it declared: an entry that declares two of them has not stated
-        // one rule for those requirements to be read against. An update names a
-        // rule by the source it already matches, so it is asked nothing of the
-        // kind.
+        // ([`firewall_rule_match_source_fault`]). It is asked before every
+        // requirement of a rule's settings, because each of those is a
+        // requirement of the source it declared: an entry that declares two of
+        // them has not stated one rule for those requirements to be read
+        // against. An update names a rule by the source it already matches, so
+        // it is asked nothing of the kind.
         if let Some(fault) = firewall_rule_match_source_fault(&settings) {
             return Err(FirewallRuleCreateRefusal::Validation(fault));
         }
@@ -1506,6 +1558,13 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         request: FirewallRuleUpdate<'_>,
         now: Instant,
     ) -> Result<FirewallRule, FirewallRuleUpdateRefusal> {
+        // The value of a member the request carries is judged BEFORE the
+        // resources the request names are resolved, so a `Qtype` that names no
+        // DNS query type is refused for itself rather than looked for among the
+        // rules of a group ([`firewall_rule_qtype_fault`]).
+        if let Some(fault) = firewall_rule_qtype_fault(request.qtype) {
+            return Err(FirewallRuleUpdateRefusal::Validation(fault));
+        }
         let Some(group) = self.firewall_rule_groups.get(request.firewall_rule_group_id) else {
             return Err(FirewallRuleUpdateRefusal::ResourceNotFound(
                 firewall_rule_group_not_found(request.firewall_rule_group_id, request.trace_root),
@@ -1925,6 +1984,14 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         named: FirewallRuleMatchSource<'_>,
         now: Instant,
     ) -> Result<FirewallRule, FirewallRuleDeleteRefusal> {
+        // The value of a member the request carries is judged BEFORE the
+        // resources the request names are resolved: a `Qtype` the service does
+        // not evaluate is no rule's query type, so it is refused for itself and
+        // not reported as a rule the group holds none of
+        // ([`firewall_rule_qtype_fault`]).
+        if let Some(fault) = firewall_rule_qtype_fault(named.qtype) {
+            return Err(FirewallRuleDeleteRefusal::Validation(fault));
+        }
         let Some(group) = self
             .firewall_rule_groups
             .get_mut(named.firewall_rule_group_id)

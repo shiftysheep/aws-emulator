@@ -329,16 +329,17 @@ async fn created_domain(
         .unwrap_or_default()
         .to_string();
     let served_at = crate::api_lifecycle::served_domain_name_authority(engine, DOMAIN);
-    // The member publishes the NAME of the endpoint serving the record, and that name stands for
-    // the address this emulator serves it at — which is what the cases below dial.
+    // The member publishes the endpoint serving the record: the address this emulator serves it
+    // at — which is what the cases below dial.
     assert!(
-        crate::api_lifecycle::names_an_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own DNS host name, got {published:?}"
+        crate::api_lifecycle::publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the address this emulator serves the record at, got \
+         {published:?}"
     );
-    assert!(
-        crate::api_lifecycle::publishes_an_endpoint_address(&served_at),
-        "case {case:?}: expected the published name to stand for the address this emulator serves \
-         the record at, got {served_at:?}"
+    assert_eq!(
+        published, served_at,
+        "case {case:?}: expected the record to publish the address it is served at \
+         ({served_at:?}), got {published:?}"
     );
     served_at
 }

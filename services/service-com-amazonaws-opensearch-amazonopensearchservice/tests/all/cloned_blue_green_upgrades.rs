@@ -82,6 +82,14 @@ const ONE_OPTION: &str =
 const SHIFT_WITH_CUTOVER: &str =
     "TrafficSplitOptions and CutoverOptions cannot be provided together.";
 
+/// The whole sentence a request carrying the retention ACTION together with a cutover is
+/// refused with: the action ends a period that does not begin until cutover completes
+/// (`RetentionOptions$RetentionAction`, "Valid only after cutover completes"), so the
+/// refusal names the premature union member. Fixed text whose one variable part is that
+/// member name, spelled out here so the wording is the expectation.
+const ACTION_WITH_CUTOVER: &str =
+    "RetentionAction is only valid post-cutover; it cannot be provided with a cutover.";
+
 /// The whole sentence a request carrying `RetentionInHours` outside a cutover onto the
 /// cloned cluster is refused with: fixed text naming the input member the request carries.
 const RETENTION_NEEDS_CLONE_CUTOVER: &str =
@@ -518,15 +526,28 @@ async fn update_clone_refuses_what_it_cannot_manage() {
             VALIDATION,
             SHIFT_WITH_CUTOVER,
         ),
+        // The retention ACTION beside the cutover whose completion the period it ends waits
+        // on: refused by naming the premature member, whichever cluster the cutover targets
+        // and whichever of the two actions is asked for.
         (
-            "a cutover and a retention action",
+            "a cutover to the cloned cluster and a retention action",
             json!({
                 "CutoverOptions": { "Target": CLONED_CLUSTER },
                 "RetentionOptions": { "RetentionAction": DELETE_PRIMARY_CLUSTER },
             }),
             400,
             VALIDATION,
-            ONE_OPTION,
+            ACTION_WITH_CUTOVER,
+        ),
+        (
+            "a cutover back to the primary cluster and a retention action",
+            json!({
+                "CutoverOptions": { "Target": PRIMARY_CLUSTER },
+                "RetentionOptions": { "RetentionAction": ROLLBACK_TO_PRIMARY_CLUSTER },
+            }),
+            400,
+            VALIDATION,
+            ACTION_WITH_CUTOVER,
         ),
         (
             "all three",

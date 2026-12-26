@@ -7,9 +7,9 @@
 //! `add` of it, and a `copy` as the `add` alone. A `from` the model does not carry resolves to
 //! NO VALUE, so the `add` writes a null at `path`, and the document is not refused for it: what
 //! the model then HOLDS is judged by the resource's own validation, which is where a refusal
-//! about a value belongs. So a member the resource type types is refused for the null, naming
-//! that member, and a member the type admits a null at is applied — the document's later
-//! operations included.**
+//! about a value belongs. So a member the resource type requires a value for is refused for the
+//! null, naming that member, and a member the type admits a null at is applied — the document's
+//! later operations included.**
 //!
 //! A caller told its patch is structurally impossible rewrites the patch; a caller told the
 //! resulting value is wrong rewrites the value. Only the second is true of an operation reading
@@ -32,7 +32,7 @@
 use serde_json::{json, Value};
 
 use super::emulator::{code, message, progress, text, Emulator, STATUS_SUCCESS};
-use super::tag_entry_members::tag_member_type_refusal;
+use super::tag_entry_members::null_tag_member_refusal;
 
 /// The type whose model carries a tag list of `{ Key, Value }` objects, in the CloudWatch Logs
 /// service's own store.
@@ -93,17 +93,17 @@ async fn an_absent_source_leaves_a_null_the_resources_own_validation_judges() {
                 { "op": "add", "path": "/Tags/1/Value", "value": "moved" },
                 { "op": "replace", "path": "/RetentionInDays", "value": 3 },
             ]),
-            tag_member_type_refusal(1, "Key", "Null"),
+            null_tag_member_refusal("Key"),
         ),
         (
             "moving from a top-level property the model does not carry",
             json!([{ "op": "move", "from": "/NoSuchProperty", "path": "/Tags/0/Value" }]),
-            tag_member_type_refusal(0, "Value", "Null"),
+            null_tag_member_refusal("Value"),
         ),
         (
             "moving from an index past the end of the list",
             json!([{ "op": "move", "from": "/Tags/9", "path": "/Tags/0/Key" }]),
-            tag_member_type_refusal(0, "Key", "Null"),
+            null_tag_member_refusal("Key"),
         ),
         (
             "moving into a property the schema types out of a published set",

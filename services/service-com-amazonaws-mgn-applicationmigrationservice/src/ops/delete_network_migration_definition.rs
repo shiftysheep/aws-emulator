@@ -169,67 +169,114 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account = crate::state::account_key(None);
         let definition_id = input.network_migration_definition_id;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
+        // The store is borrowed for the removal alone, and the guard is released before the
+        // hop below: the artifacts this removal takes with it are read under the SAME borrow
+        // the record is removed with, so nothing can be written under the definition in
+        // between.
+        let artifacts = {
+            let mut store = state.lock();
 
-        // The removal is keyed by the account AND the id, exactly as every accessor of
-        // this record is: the store is keyed by id alone, so an unscoped removal would
-        // reach another account's definition. An id this account holds no record of names
-        // nothing to remove — including the id of a definition an earlier call already
-        // removed, which is why a repeat of this call answers the not-found refusal
-        // rather than a second success.
-        if store
-            .network_migration_definition_of(&account, &definition_id)
-            .is_none()
-        {
-            crate::state::audit(
-                ctx.parts(),
-                Self::NAME,
-                &account,
-                &definition_id,
-                "refused: ResourceNotFoundException",
-            );
-            return Err(
-                DeleteNetworkMigrationDefinitionErrorModeled::ResourceNotFoundException(
-                    crate::state::network_migration_definition_not_found(&definition_id),
-                )
-                .into(),
-            );
-        }
+            // The removal is keyed by the account AND the id, exactly as every accessor of
+            // this record is: the store is keyed by id alone, so an unscoped removal would
+            // reach another account's definition. An id this account holds no record of
+            // names nothing to remove — including the id of a definition an earlier call
+            // already removed, which is why a repeat of this call answers the not-found
+            // refusal rather than a second success.
+            if store
+                .network_migration_definition_of(&account, &definition_id)
+                .is_none()
+            {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &definition_id,
+                    "refused: ResourceNotFoundException",
+                );
+                return Err(
+                    DeleteNetworkMigrationDefinitionErrorModeled::ResourceNotFoundException(
+                        crate::state::network_migration_definition_not_found(&definition_id),
+                    )
+                    .into(),
+                );
+            }
 
-        // Work in flight under the definition blocks its removal: a job of ANY pipeline
-        // stage that is still running runs under an execution of this definition, which
-        // this removal would drop, so the request conflicts with the definition's current
-        // state. Once that job's work is due to have finished nothing is in flight any
-        // more and the removal proceeds.
-        if let Some(running) =
-            store.running_network_migration_job_of_definition(&account, &definition_id, now)
-        {
-            crate::state::audit(
-                ctx.parts(),
-                Self::NAME,
-                &account,
-                &definition_id,
-                "refused: ConflictException",
-            );
-            return Err(
-                DeleteNetworkMigrationDefinitionErrorModeled::ConflictException(
-                    crate::state::network_migration_definition_job_in_progress(
-                        &definition_id,
-                        running.kind,
-                        &running.job_id,
-                    ),
-                )
-                .into(),
-            );
-        }
+            // Work in flight under the definition blocks its removal: a job of ANY pipeline
+            // stage that is still running runs under an execution of this definition, which
+            // this removal would drop, so the request conflicts with the definition's
+            // current state. Once that job's work is due to have finished nothing is in
+            // flight any more and the removal proceeds.
+            if let Some(running) =
+                store.running_network_migration_job_of_definition(&account, &definition_id, now)
+            {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &definition_id,
+                    "refused: ConflictException",
+                );
+                return Err(
+                    DeleteNetworkMigrationDefinitionErrorModeled::ConflictException(
+                        crate::state::network_migration_definition_job_in_progress(
+                            &definition_id,
+                            running.kind,
+                            &running.job_id,
+                        ),
+                    )
+                    .into(),
+                );
+            }
 
-        // The operation removes the definition AND the metadata recorded under it: the
-        // executions of the definition and the jobs those executions ran go with it, so
-        // nothing stays addressable under a definition the account no longer holds.
-        let removed = store.remove_network_migration_definition(&account, &definition_id);
-        debug_assert!(removed.is_some(), "the record was found above this removal");
+            // The operation removes the definition AND the metadata recorded under it: the
+            // executions of the definition and the jobs those executions ran go with it, so
+            // nothing stays addressable under a definition the account no longer holds.
+            //
+            // The artifacts those mapping runs wrote are that definition's product too,
+            // held under the run's own key prefix in the S3 location the definition named
+            // for the migration's output, so WHERE they are is read here and they are
+            // removed from the object store below: a segment's reported location resolves
+            // to an object exactly while the definition it belongs to is held, and the
+            // bucket the caller configured is left as the caller's own to remove.
+            let artifacts =
+                store.network_migration_mapper_segment_artifacts_of(&account, &definition_id);
+            let removed = store.remove_network_migration_definition(&account, &definition_id);
+            debug_assert!(removed.is_some(), "the record was found above this removal");
+            artifacts
+        };
+        remove_segment_artifacts(ctx, &crate::state::request_region(ctx.parts()), &artifacts).await;
         crate::state::audit(ctx.parts(), Self::NAME, &account, &definition_id, "deleted");
 
         Ok(DeleteNetworkMigrationDefinitionOutput {})
+    }
+}
+
+/// Remove the artifact objects `artifacts` names — each a `(bucket, key)` one of the removed
+/// definition's mapping runs wrote — through this emulator's own Amazon S3.
+///
+/// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
+/// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
+/// is opened and no name is resolved, and the Region is narrowed to a Region LABEL
+/// (`service_common::arn::region_label`) before it can reach the endpoint's authority. Every
+/// bucket and key below is one this service itself recorded for an object it wrote.
+///
+/// What the store answers is not what decides the removal of the RECORD: the record is gone
+/// either way, so an object the store would not drop leaves nothing addressable behind.
+///
+/// Call it with NO state guard held — it awaits.
+async fn remove_segment_artifacts(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    artifacts: &[(String, String)],
+) {
+    if artifacts.is_empty() {
+        return;
+    }
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return;
+    };
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    for (bucket, key) in artifacts {
+        let _removed = client.delete_object().bucket(bucket).key(key).send().await;
     }
 }

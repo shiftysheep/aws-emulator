@@ -41,6 +41,12 @@ emulator-core-build-support = { workspace = true }
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# The OWNER of the meeting a capture source names, mounted beside this service in the suite
+# that drives `CreateMediaCapturePipeline`'s source resolution: the create asks that control
+# plane whether the meeting is still there, so the suite needs the real service to answer —
+# and it lives here rather than in the router's test binary, which stands at the link-size
+# ceiling the merge gate enforces.
+service-com-amazonaws-chimesdkmeetings-chimemeetingssdkservice = { workspace = true }
 
 [lints]
 workspace = true

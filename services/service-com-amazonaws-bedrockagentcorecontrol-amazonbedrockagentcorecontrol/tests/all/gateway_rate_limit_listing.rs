@@ -423,9 +423,10 @@ async fn the_listing_refuses_what_it_cannot_report() {
         bad_token.body
     );
 
-    // A cursor this service never issued names a place in no listing of it, so it is judged
-    // BEFORE the gateway the page would be of: a token nothing issued on an unknown gateway is
-    // still the token's own request-validation refusal, never the gateway's 404.
+    // The resource the PATH addresses is resolved before any cursor the request carries is
+    // judged: a token nothing issued on an unknown gateway is still the gateway's own 404,
+    // never a complaint about the cursor, because a cursor only means anything inside a
+    // listing that exists.
     for (case, query) in [
         ("a token nothing issued", "?nextToken=notatokenthisserviceissued"),
         (
@@ -445,8 +446,8 @@ async fn the_listing_refuses_what_it_cannot_report() {
                 missing_with_token.status,
                 error_code(&missing_with_token.body).as_str()
             ),
-            (400, "ValidationException"),
-            "case {case:?} on an unknown gateway: expected HTTP 400 ValidationException, \
+            (404, "ResourceNotFoundException"),
+            "case {case:?} on an unknown gateway: expected HTTP 404 ResourceNotFoundException, \
              got {} {} ({})",
             missing_with_token.status,
             error_code(&missing_with_token.body),
@@ -454,8 +455,9 @@ async fn the_listing_refuses_what_it_cannot_report() {
         );
         assert_eq!(
             text(&missing_with_token.body, "message"),
-            text(&bad_token.body, "message"),
-            "case {case:?} on an unknown gateway: expected the cursor's own sentence, got {}",
+            GATEWAY_NOT_FOUND,
+            "case {case:?} on an unknown gateway: expected the gateway family's not-found \
+             sentence, got {}",
             text(&missing_with_token.body, "message")
         );
     }

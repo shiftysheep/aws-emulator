@@ -78,22 +78,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-chimesdkmessaging-chime
 // here — hence the `ListTagsForResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-//
-// `NotFoundException` is widened in through `extra_errors`: this SERVICE models the shape
-// (`smithy_query(query="shape",shape="NotFoundException")` — `Code` and `Message`,
-// `@httpError 404`) and this operation's own error list omits it, but these routes serve the
-// whole Chime family, including a member whose refusal for a resource it holds nothing under
-// is the not-found one. The status is part of what that owner answers, so it is carried
-// through rather than re-stated as a refusal of the input.
-#[smithy_macros::operation_error(
-    "com.amazonaws.chimesdkmessaging#ListTagsForResource",
-    extra_errors = ["NotFoundException"]
-)]
+#[smithy_macros::operation_error("com.amazonaws.chimesdkmessaging#ListTagsForResource")]
 #[derive(Debug)]
 pub enum ListTagsForResourceErrorModeled {
     BadRequestException(BadRequestException),
     ForbiddenException(ForbiddenException),
-    NotFoundException(NotFoundException),
     ServiceFailureException(ServiceFailureException),
     ServiceUnavailableException(ServiceUnavailableException),
     ThrottledClientException(ThrottledClientException),
@@ -177,9 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 crate::state::TaggingAddressRefusal::Forbidden(payload) => {
                     ListTagsForResourceErrorModeled::ForbiddenException(payload)
-                }
-                crate::state::TaggingAddressRefusal::NotFound(payload) => {
-                    ListTagsForResourceErrorModeled::NotFoundException(payload)
                 }
             }
             .into());

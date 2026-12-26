@@ -198,13 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The destination's TARGET then has to be there: the topic an `SNSDestination`
         // names and the stream a `KinesisFirehoseDestination` names are other services'
         // resources, so they are resolved against the services that own them — and the
-        // role a destination is published UNDER is taken on before its target resolves —
+        // role a destination is published UNDER is taken on, for THIS configuration set,
+        // before its target resolves, and its access to that target is read after —
         // before anything is stored, so a destination whose target no event could ever
         // reach is refused instead of being attached. Asked with no lock held, because the
         // answer is another service's.
         if let Some(fault) = crate::state::event_destination_targets::unreachable_event_destination(
             ctx,
             &region,
+            &configuration_set_name,
             &destination,
         )
         .await

@@ -189,13 +189,33 @@ async fn an_omitted_cluster_member_is_reported_with_the_value_emr_supplies() {
         );
         // Every collection the cluster carries is reported, empty rather than absent:
         // none of these launches supplied any of them.
-        for member in ["Configurations", "Applications", "Tags", "PlacementGroups"] {
+        for member in ["Configurations", "Tags", "PlacementGroups"] {
             assert_eq!(
                 cluster[member].as_array(),
                 Some(&Vec::new()),
                 "case {label:?}: {member} must be reported as an empty list, got {cluster}"
             );
         }
+        // `Applications` is the one collection a launch that supplied none still carries:
+        // every Amazon EMR cluster runs Hadoop, at the version its release ships.
+        let applications = cluster["Applications"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {label:?}: Applications must be a list, got {cluster}"));
+        assert_eq!(
+            applications
+                .iter()
+                .map(|application| application["Name"].as_str().unwrap_or_default())
+                .collect::<Vec<&str>>(),
+            vec!["Hadoop"],
+            "case {label:?}: a launch that named no application installs Hadoop, got {cluster}"
+        );
+        assert!(
+            applications[0]["Version"]
+                .as_str()
+                .is_some_and(|version| !version.is_empty()),
+            "case {label:?}: the installed application states the version its release ships, \
+             got {cluster}"
+        );
 
         // A read changes nothing: the same cluster reports the same values again.
         let again = emr.describe_cluster(&id).await;

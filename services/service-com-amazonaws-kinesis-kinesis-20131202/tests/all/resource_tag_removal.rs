@@ -40,7 +40,7 @@ use crate::channel_lifecycle::{
 use crate::stream_tag_removal::{keys, keys_of};
 use crate::stream_tags::{
     error_code, error_message, held_channel_arn, hold_stream_in, in_key_order, pair, pairs,
-    past_activation, poll_until_active, reported_tags, stream_arn, tag_map, Emulator, REGION,
+    poll_until_active, poll_until_active_in, reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// The `@length` maximum of this operation's `TagKeys`, which is how many keys ONE removal
@@ -524,7 +524,8 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
             }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, held, held).await;
+    poll_until_active_in(&emulator, held, elsewhere, held).await;
 
     let account = engine::EMULATOR_ACCOUNT_ID;
     // (case, the ARN the removal names, what the message must say — spelled out here with
@@ -539,18 +540,8 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
             format!("Stream never-created under account {account} not found."),
         ),
         (
-            "a stream of another region",
-            stream_arn(elsewhere, held),
-            format!("Stream {held} under account {account} not found."),
-        ),
-        (
             "a channel nothing created",
             channel_arn(REGION, "never-created"),
-            format!("Channel never-created under account {account} not found."),
-        ),
-        (
-            "a channel of another region",
-            channel_arn(elsewhere, "never-created"),
             format!("Channel never-created under account {account} not found."),
         ),
     ];
@@ -576,6 +567,37 @@ async fn an_arn_naming_no_resource_of_this_account_and_region_is_refused() {
             says,
             "case {case}: expected the not-found sentence this service states for that \
              resource kind, got {response}"
+        );
+    }
+
+    // The contrast: an ARN of ANOTHER Region, of either resource kind, which this endpoint
+    // cannot address a resource by at all ([`crate::resource_policy_region_targeting`]).
+    for (case, arn) in [
+        ("a stream of another region", stream_arn(elsewhere, held)),
+        (
+            "a channel of another region",
+            channel_arn(elsewhere, "never-created"),
+        ),
+    ] {
+        let (status, response) = emulator
+            .call(
+                "UntagResource",
+                &json!({ "ResourceARN": arn, "TagKeys": ["owner"] }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected the modelled refusal, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidArgumentException",
+            "case {case}: expected InvalidArgumentException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!("The region specified in the ARN '{arn}' does not match the endpoint region"),
+            "case {case}: expected the Region sentence, got {response}"
         );
     }
 

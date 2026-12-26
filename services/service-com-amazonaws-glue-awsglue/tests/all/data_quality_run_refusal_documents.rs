@@ -9,13 +9,14 @@
 //!
 //! The rule under test: an operation's answer carries exactly the members the service words
 //! for it, so two answers of the same class are not interchangeable across operations. An id
-//! the member admits is an ADDRESS whatever it spells — the operations publish no further
-//! grammar for it — so a run nothing was minted under is an absence, and the two surfaces word
-//! that absence their own way: the BATCH read of ruleset evaluation runs answers 200 reporting
-//! the id in `RunsNotFound` with no error member at all, while each operation that addresses
-//! ONE run answers 400 `EntityNotFoundException` carrying the class and a `Message` naming the
-//! account and the id the request sent, and nothing else. A `RunIds` list the batch will not
-//! read at all is refused with the error class ALONE: no detail message member in any casing.
+//! carrying the spelling every minted run id carries is an ADDRESS, so a run nothing was minted
+//! under is an absence, and the two surfaces word that absence their own way: the BATCH read of
+//! ruleset evaluation runs answers 200 reporting the id in `RunsNotFound` with no error member
+//! at all, while each operation that addresses ONE run answers 400 `EntityNotFoundException`
+//! carrying the class and a `Message` naming the account and the id the request sent, and
+//! nothing else. A `RunIds` list the batch will not read at all — one outside its published
+//! bounds, or one holding an id written in no form a run id takes — is refused with the error
+//! class ALONE: no detail message member in any casing.
 //!
 //! This is the document a caller branches on: a batch rejection that carried a single-run
 //! read's wording would claim to diagnose WHICH element of a `RunIds` list was bad, a
@@ -112,8 +113,11 @@ fn well_formed_id(length: usize) -> String {
 /// and not the `Message` a single-run miss is worded in.
 ///
 /// The rows are the published bounds of the list the refusal is about — one below the minimum
-/// and one past the maximum — because the member set of the refusal is the operation's own and
-/// cannot depend on which bound was broken.
+/// and one past the maximum — and a list holding an id written in no form a run id of this
+/// service takes, because the member set of these two refusals is the operation's own and
+/// cannot depend on which of them the list broke. (A refusal of one ELEMENT's own `@pattern`
+/// is a different answer: it states the clause that fired, which
+/// `tests/all/data_quality_run_id_grammar.rs` pins.)
 #[tokio::test]
 async fn the_batch_refusal_carries_the_error_class_alone() {
     let router = emulator();
@@ -124,6 +128,14 @@ async fn the_batch_refusal_carries_the_error_class_alone() {
     let rows: Vec<(&str, Value)> = vec![
         ("an empty list, one below the minimum", json!([])),
         ("one id past the maximum", json!(over_ceiling)),
+        (
+            "an id written in no form a run id takes",
+            json!(["not-a-run-id"]),
+        ),
+        (
+            "such an id beside one the store could hold",
+            json!([well_formed_id(MINTED_TOKEN_WIDTH), "dqprofile-abcdef"]),
+        ),
     ];
 
     for (case, requested) in rows {

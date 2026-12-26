@@ -218,6 +218,20 @@ fn unassign_tags(
         );
     }
 
+    // And an ARN of another Region addresses no resource this request could reach: a Kinesis
+    // resource "is also scoped by Amazon Web Services Region", so the ARN's own region segment
+    // is compared to the endpoint's ahead of the lookup
+    // ([`crate::state::arn_region_refusal`]) rather than resolved inside this endpoint's own
+    // Region and reported missing.
+    if let Some(stated) = crate::state::arn_region_refusal(region, input.resource_arn.as_str()) {
+        return Err(
+            UntagResourceErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(stated),
+            })
+            .into(),
+        );
+    }
+
     // The ARN is what this operation addresses a resource by; `StreamId` is documented
     // "Not Implemented. Reserved for future use", so no resource carries one and it names
     // nothing. The lookup spans every resource kind an ARN may name, so the stored set this

@@ -1918,10 +1918,22 @@ pub fn absent_parameter_message(member: &str) -> String {
 /// How this service refuses a filter name it does not scope on: fixed text after
 /// the name the request asked for.
 ///
-/// Shared by every list operation that takes `Filters`, so one unsupported filter is
-/// refused the same way whichever of them was called.
+/// Shared by the list operations whose own refusal is worded this way, so one
+/// unsupported filter is refused the same way whichever of them was called. The
+/// resource-inventory read words it differently ([`invalid_filter_key_message`]).
 pub fn unsupported_filter_message(name: &str) -> String {
     format!("{name} is not a supported filter.")
+}
+
+/// How the resource-inventory read refuses a filter name it does not scope on: the
+/// fixed text `Invalid filter key: ` followed by the name the request asked for,
+/// copied from the request verbatim, and nothing else.
+///
+/// A second sentence beside [`unsupported_filter_message`] because this service does
+/// not state the refusal uniformly: each read refuses an unsupported filter key as
+/// its own recorded refusal words it.
+pub fn invalid_filter_key_message(name: &str) -> String {
+    format!("Invalid filter key: {name}")
 }
 
 /// How this service states that a request carried a parameter it requires with a

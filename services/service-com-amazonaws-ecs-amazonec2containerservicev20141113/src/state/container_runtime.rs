@@ -290,9 +290,25 @@ pub struct ContainerLaunch {
     /// emulator does not hold. Such a launch still initialises the container's log driver
     /// (see this module's header) and then reports nothing of its own.
     program: Option<ContainerProgram>,
-    /// The environment it runs with: the revision's `environment` with the launch's
-    /// override applied.
+    /// The environment Amazon ECS INJECTS into this container: its own hostname, the address
+    /// of the task metadata endpoint, the path of its task role's credentials and the platform
+    /// environment of the infrastructure it runs on, together with the HOME directory of the
+    /// user it runs as ([`super::container_process::ContainerProcess::home_directory`]). These
+    /// sit UNDER everything the revision and the launch state, so a name one of those spells is
+    /// what the process sees.
     environment: BTreeMap<String, String>,
+    /// The environment the revision and the launch DECLARE: the container definition's own
+    /// `environment` with the launch's `ContainerOverride$environment` applied. It sits over the
+    /// variables injected above and over the ones the container's environment FILES state, which
+    /// is the precedence `ContainerDefinition$environmentFiles` states — "if there are
+    /// environment variables specified using the `environment` parameter in a container
+    /// definition, they take precedence over the variables contained within an environment
+    /// file".
+    declared_environment: BTreeMap<String, String>,
+    /// The environment FILES it takes its remaining variables from: the Amazon S3 objects its
+    /// `environmentFiles` names, read where the run is performed because reading one is a call
+    /// to the service that holds it ([`super::container_secrets::environment_file_variables`]).
+    environment_files: Vec<ContainerEnvironmentFile>,
     /// Where its output is delivered: the stream its own `awslogs` configuration names, or
     /// the one the task's LOG ROUTER delivers the records of its lines to
     /// ([`super::container_firelens`]); `None` for a container whose `logConfiguration`
@@ -374,6 +390,10 @@ pub struct ContainerLaunch {
     /// that host's capacity while it runs, or its cluster is one Container Insights collects for
     /// ([`ContainerShell::watched_over_published_periods`]).
     watched_over_published_periods: bool,
+    /// `ContainerDefinition$readonlyRootFilesystem`: "when this parameter is true, the container
+    /// is given read-only access to its root file system", which is what the filesystem its
+    /// session runs over is mounted as ([`super::container_filesystem`]).
+    read_only_root_filesystem: bool,
     /// The elastic network INTERFACES the task holds, by the id Amazon EC2 holds each under
     /// ([`AttachmentRecord::network_interface_id`]): where a connection a program of this
     /// container OPENS leaves from, which is what the destination's security groups are read
@@ -620,6 +640,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 {
                     environment.insert(HOSTNAME_VARIABLE.to_string(), hostname);
                 }
+                // What this container's PROCESS runs as, read off the same stored definition its
+                // program is, and off the task's own placement: the user it acts as, whose HOME
+                // directory the runtime puts in its environment beside the names above.
+                let process = ContainerProcess::of(Some(stored), task);
+                environment.insert(
+                    HOME_VARIABLE.to_string(),
+                    process.home_directory().to_string(),
+                );
                 // And the address of the TASK METADATA ENDPOINT this container reads what it
                 // is at, which Amazon ECS injects into every container it launches
                 // ([`super::task_metadata_endpoint`]).
@@ -647,12 +675,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     task.launch_type.as_deref(),
                     &launch_region,
                 ));
-                environment.extend(environment_of(stored.environment.as_deref()));
+                let mut declared_environment = environment_of(stored.environment.as_deref());
                 // `ContainerOverride$environment`: "The environment variables to send to
                 // the container ... This parameter maps to Env in the docker container
                 // create command" — an override of a name the revision also sets is the
                 // value the container's process sees.
-                environment.extend(environment_of(
+                declared_environment.extend(environment_of(
                     override_for.and_then(|over| over.environment.as_deref()),
                 ));
                 let container_id = container
@@ -729,6 +757,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     task_arn: task.task_arn.clone(),
                     program,
                     environment,
+                    declared_environment,
+                    // The environment files this container takes, read where the run is
+                    // performed for the same reason its secrets are: reading one is a call to
+                    // the service that holds the object.
+                    environment_files: container_environment_files(&definition, name),
                     log_target,
                     log_records,
                     // The values the agent fetches for this container, read where the run
@@ -774,9 +807,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     signals,
                     credential: credential.clone(),
                     region: launch_region.clone(),
-                    // What this container's process runs as, read off the same stored
-                    // definition its program is, and off the task's own placement.
-                    process: ContainerProcess::of(Some(stored), task),
+                    // What this container's process runs as, resolved above with the HOME
+                    // directory the runtime injects for it.
+                    process,
+                    // And whether its ROOT FILESYSTEM is mounted read-only, which is what every
+                    // write of its session outside a mounted volume is decided against.
+                    read_only_root_filesystem: stored.readonly_root_filesystem == Some(true),
                     layer,
                     consumption,
                     // The process namespace this container's processes live in, shared with the
@@ -1078,6 +1114,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 /// (`crate::state::container_shell`).
 pub const HOSTNAME_VARIABLE: &str = "HOSTNAME";
 
+/// The variable it puts the HOME DIRECTORY of the user the container runs as in, which is what a
+/// program of it resolves `~` and the paths under its home against
+/// ([`super::container_process::ContainerProcess::home_directory`]).
+///
+/// Injected like the hostname and the platform environment, so a revision or a launch that
+/// spells the name itself — and an environment file the container takes — is what its process
+/// sees for it.
+pub const HOME_VARIABLE: &str = "HOME";
+
 /// The hostname ONE container carries.
 ///
 /// `ContainerDefinition$hostname` is "the hostname to use for your container", so a definition
@@ -1321,6 +1366,17 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
             launch.layer.clone(),
             launch.working_directory.as_deref(),
             mounted_volumes(&**engine, &state, &launch.mounts),
+        )
+        // And the files the container's IMAGE provides UNDER that layer, read-only as the
+        // image's own layers are: the release metadata a base operating-system image publishes
+        // about its distribution, which is what a program of such a container asks it about
+        // itself with ([`super::container_servers::image_release_files`]).
+        .providing(
+            launch
+                .image
+                .as_deref()
+                .map(super::container_servers::image_release_files)
+                .unwrap_or_default(),
         );
         // What the container's IMAGE provides, in place before its program runs — which is
         // what makes a container of a web server image serve its root without a program of
@@ -1348,6 +1404,17 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
         // place, because what the image ships is not something the container's program read
         // or wrote.
         let filesystem = filesystem.accounting_into(Arc::clone(&launch.consumption));
+        // And what the container's own PROCESS may do to that filesystem, applied after the
+        // image's files for the same reason: the user it runs as, whose permissions every write
+        // of its session is decided against, and the read-only root its definition asks for
+        // ([`super::container_filesystem`]). What the image ships is the image's, not a write
+        // the container's process made.
+        let filesystem = filesystem.as_user(launch.process.user_id());
+        let filesystem = if launch.read_only_root_filesystem {
+            filesystem.read_only_root()
+        } else {
+            filesystem
+        };
         let handle = runtime.spawn(async move {
             run_container(
                 run_state,
@@ -1424,9 +1491,18 @@ async fn run_container<Eng: Send + Sync + 'static>(
     // The values the agent fetches for the container, before anything of it runs: a secret
     // it could not retrieve starts NO program, so the container reports no exit code —
     // nothing ran to produce one ([`super::container_secrets::fetched_environment`]).
-    let environment = match fetched_environment(&callback, &launch.environment, &launch.secrets)
-        .await
-    {
+    //
+    // What they are fetched ON TOP OF is the environment the launch composed: the variables
+    // Amazon ECS injects, then the ones the container's environment FILES state
+    // ([`super::container_secrets::environment_file_variables`], read here because reading one
+    // is a call to the service holding the object), then the ones the revision and the launch
+    // declare — "if there are environment variables specified using the `environment` parameter
+    // in a container definition, they take precedence over the variables contained within an
+    // environment file".
+    let mut composed = launch.environment.clone();
+    composed.extend(environment_file_variables(&callback, &launch.environment_files).await);
+    composed.extend(launch.declared_environment.clone());
+    let environment = match fetched_environment(&callback, &composed, &launch.secrets).await {
         Ok(environment) => environment,
         Err(reason) => {
             // What kept the program from starting is the retrieval itself, and the account of

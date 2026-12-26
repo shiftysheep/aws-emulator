@@ -24,6 +24,20 @@ const IGNORE_CASE: &str = "equals-ignore-case";
 /// The match types that compare one END of a leaf against a string.
 const AFFIX_OPERATORS: [&str; 2] = ["prefix", "suffix"];
 
+/// The refusal of an affix comparison `anything-but` NEGATES whose operand is
+/// the empty text.
+///
+/// What `anything-but` negates is a comparison that EXCLUDES a leaf, so the
+/// affix comparison it is handed has to be one that can exclude something: the
+/// empty text is the end of every string, so an affix comparison made with it
+/// excludes every string leaf and the negation admits none — no comparison at
+/// all. The reader that reads the pair of affix forms under `anything-but`
+/// states the refusal for the PAIR, as it states every other requirement of that
+/// operand ([`NEGATED_AFFIX`]); an affix comparison written on its own is not
+/// negated and keeps comparing against the empty text, which every string begins
+/// and ends with.
+const NO_AFFIX_TEXT: &str = "Null prefix/suffix not allowed";
+
 /// How a refusal that states the plain string-operand requirement names the
 /// match type it names.
 ///
@@ -105,17 +119,20 @@ const ANYTHING_BUT_LIST_ONE_KIND: &str = "Inside anything but list, either all v
 /// Why the list of values `anything-but` is handed is not a list of ONE kind of
 /// value, or `Ok` when it is one.
 ///
-/// The kind is established by the list's first value and every later one is held
-/// to it, so the member reported is the first that is of no such kind at all, or
-/// the first that disagrees with the kind established — the reader having
-/// entered that member, and the reader that handed the whole list over stating
-/// the same position again ([`Refusal::restated`]), exactly as a member of the
-/// list the case-folding match type is handed is reported
-/// ([`validate_negated_operator`]).
+/// A member of no kind the list may hold at all is a verdict about that MEMBER:
+/// it is reported where entering the member left the reader, and the reader that
+/// handed the whole list over states the same position again
+/// ([`Refusal::restated`]), exactly as a member of the list the case-folding
+/// match type is handed is reported ([`validate_negated_operator`]).
 ///
-/// A list holding no value at all names no member to report: that verdict is
-/// about the LIST, stated where reading the whole of it left the one reader that
-/// could reach it, the closing bracket included.
+/// Which ONE kind the list is of is a verdict about the LIST instead — a list
+/// mixing the two kinds states two comparisons rather than one, and a list
+/// holding no value at all is of no kind — so neither names a member to report:
+/// both are stated once, where reading the whole of the list left the one reader
+/// that could reach it, the closing bracket included. The kind is established by
+/// the list's first value and every later one is held to it, so a list stops
+/// being of one kind at its first member that disagrees, wherever in the list
+/// that member sits.
 fn negated_list_violation(values: &[Value], at: &At<'_>) -> Result<(), Refusal> {
     // Whether the values read so far are numbers; `None` until one of them says.
     let mut numbers: Option<bool> = None;
@@ -131,9 +148,7 @@ fn negated_list_violation(values: &[Value], at: &At<'_>) -> Result<(), Refusal> 
             }
         };
         if numbers.is_some_and(|established| established != of_this_kind) {
-            return Err(member
-                .refuse(Read::Opening, ANYTHING_BUT_LIST_ONE_KIND)
-                .restated());
+            return Err(at.refuse(Read::Whole, ANYTHING_BUT_LIST_ONE_KIND));
         }
         numbers = Some(of_this_kind);
     }
@@ -1379,6 +1394,9 @@ fn validate_operator(
 /// at all, and that is what the refusal states ([`ANYTHING_BUT_VALUE`]). A
 /// member of the LIST the case-folding match type was handed is refused for
 /// the list it sits in ([`ANYTHING_BUT_IGNORE_CASE_LIST`]).
+///
+/// An affix comparison negated here also has to be one that can EXCLUDE a leaf,
+/// so the empty text is no operand for it ([`NO_AFFIX_TEXT`]).
 fn validate_negated_operator(
     operator: &str,
     argument: &Value,
@@ -1407,6 +1425,13 @@ fn validate_negated_operator(
             at,
             handed,
         ));
+    }
+    // The text an affix comparison is made with is read whole before the reader
+    // can say it is no text at all ([`NO_AFFIX_TEXT`]), so the position is past
+    // that operand — and a member of a LIST of such texts is stated by this
+    // reader and by the one that handed the list over.
+    if AFFIX_OPERATORS.contains(&operator) && argument.as_str().is_some_and(str::is_empty) {
+        return Err(operand_refusal(at.refuse(Read::Whole, NO_AFFIX_TEXT), at, handed));
     }
     validate_operator(operator, argument, at, handed, validator)
 }

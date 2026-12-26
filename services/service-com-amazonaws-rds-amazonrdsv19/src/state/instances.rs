@@ -259,9 +259,21 @@ pub struct DbInstanceRecord {
     /// Where the instance's own engine listener accepts connections IN THIS PROCESS, for
     /// the engines whose wire this emulator speaks: the address the modelled `Endpoint`
     /// publishes, because that is the address and port a client can actually reach the
-    /// engine on. `None` for an engine this emulator serves no data plane for, which keeps
-    /// the DNS-form endpoint and the configured port.
+    /// engine on. `None` for an engine this emulator serves no data plane for, which
+    /// publishes the address this emulator itself was reached at instead
+    /// ([`Self::reached_endpoint`]).
     pub served_endpoint: Option<ServedEndpoint>,
+    /// The address THIS EMULATOR was reached at by the request that created the instance
+    /// ([`crate::state::reached_emulator_endpoint`]), which is the address an instance this
+    /// emulator opened no plane of its own for publishes ([`Self::endpoint_address`],
+    /// [`Self::published_port`]).
+    ///
+    /// Stored at create beside [`Self::served_endpoint`] rather than recomposed per read, so
+    /// every later read reports the pair the create handed out. `None` for an instance
+    /// created by a call that reached this emulator at no address of its own, which keeps the
+    /// DNS form Amazon RDS gives the endpoint and the configured port — there is no address
+    /// of this process to publish for it.
+    pub reached_endpoint: Option<ServedEndpoint>,
     /// The elastic network interface this instance answers on INSIDE the VPC its DB subnet
     /// group sits in, as Amazon EC2 — the service that owns network interfaces — reported it
     /// when the instance was created ([`super::instance_interfaces`]).
@@ -1017,11 +1029,31 @@ impl DbInstanceRecord {
     /// of this service — a DB cluster's ([`super::clusters::DbClusterRecord::endpoint`]) and a
     /// DB proxy's ([`super::db_proxies::DbProxyRecord::endpoint`]) — so no endpoint this
     /// emulator publishes in front of a plane it answers names a zone nothing here resolves.
+    ///
+    /// An instance this emulator opened NO plane for answers that same question the same way:
+    /// the value is dialled as it stands, so what it publishes is the address this emulator
+    /// itself was reached at ([`Self::reached_endpoint`]) — the one address of this process
+    /// there is to hand out. The DNS form Amazon RDS gives the endpoint
+    /// ([`Self::endpoint_name`]) is what an instance created where this emulator holds no
+    /// address of its own at all publishes, since there is nothing else to publish for it.
     pub fn endpoint_address(&self) -> String {
-        match &self.served_endpoint {
-            Some(served) => served.host.clone(),
+        match self.published_endpoint() {
+            Some(published) => published.host.clone(),
             None => self.endpoint_name(),
         }
+    }
+
+    /// The address this instance's endpoint is PUBLISHED at: the plane this emulator opened
+    /// for the instance where it opened one ([`Self::served_endpoint`]), else the address this
+    /// emulator was reached at ([`Self::reached_endpoint`]) — the one pair a client dials
+    /// either way, which is why the host and the port are read off the SAME address.
+    ///
+    /// `None` for an instance this emulator holds no address of its own for, which publishes
+    /// the DNS form of its endpoint and its configured port.
+    fn published_endpoint(&self) -> Option<&ServedEndpoint> {
+        self.served_endpoint
+            .as_ref()
+            .or(self.reached_endpoint.as_ref())
     }
 
     /// The DNS name Amazon RDS gives this instance's endpoint:
@@ -1039,20 +1071,21 @@ impl DbInstanceRecord {
     /// Whether this instance publishes the NAME of its endpoint ([`Self::endpoint_name`])
     /// rather than the address a plane of its own is answered at.
     ///
-    /// It is the instance this emulator answers NO data plane for: there is no address of this
-    /// process in front of its engine, so the DNS form Amazon RDS gives the endpoint is the
+    /// It is the instance this emulator holds NO address of its own for: no plane was opened
+    /// in front of its engine and the create reached this emulator at no address either
+    /// ([`Self::reached_endpoint`]), so the DNS form Amazon RDS gives the endpoint is the
     /// only value there is to publish, and inside the VPC its DB subnet group sits in that name
     /// is answered with the address the instance holds on the interface Amazon EC2 created for
     /// it ([`super::vpc_instance_names`], [`super::instance_interfaces`]).
     ///
-    /// An instance whose engine this emulator DOES serve publishes the address that plane is
-    /// answered at ([`Self::endpoint_address`]) however its network was configured: a client of
+    /// An instance this emulator DOES hold an address for publishes that address
+    /// ([`Self::endpoint_address`]) however its network was configured: a client of
     /// this emulator resolves names through its own machine, which answers no name this process
     /// mints, so a published name would lead such a client nowhere — and `PubliclyAccessible`
     /// decides which clients may reach the instance, not whether the value it publishes is one
     /// a client can dial.
     pub fn publishes_its_endpoint_name(&self) -> bool {
-        self.served_endpoint.is_none()
+        self.published_endpoint().is_none()
     }
 
     /// The address this instance holds inside the VPC its DB subnet group sits in, for an
@@ -1064,7 +1097,7 @@ impl DbInstanceRecord {
     }
 
     /// The port the instance's database engine listens on: the port of the address this
-    /// emulator ANSWERS the instance's data plane at where it answers one
+    /// instance's endpoint is PUBLISHED at where this emulator holds one
     /// ([`Self::served_plane_port`]), else the port the instance is CONFIGURED on.
     ///
     /// `Endpoint$Address` carries no port of its own, so the address and the port have to name
@@ -1074,19 +1107,21 @@ impl DbInstanceRecord {
     /// data plane on its own data port, so the published port is the one that address really
     /// answers on — the listener the core opened for the instance's own engine wire
     /// ([`Self::native_wire_port`]), or the address an API plane is answered at
-    /// ([`crate::state::api_plane_endpoint`]), whose host the instance publishes through
-    /// `Endpoint$Address` ([`Self::endpoint_address`]). For an instance this emulator answers
-    /// no plane for, the configured port ([`Self::endpoint_port`], which `Port` and
-    /// `DBPortNumber` set) is the only port there is to publish.
+    /// ([`crate::state::api_plane_endpoint`]), or the address this emulator was reached at for
+    /// an instance it opened no plane for ([`Self::reached_endpoint`]) — whose host the
+    /// instance publishes through `Endpoint$Address` ([`Self::endpoint_address`]), so the pair
+    /// names one socket. For an instance this emulator holds no address of its own for, the
+    /// configured port ([`Self::endpoint_port`], which `Port` and `DBPortNumber` set) is the
+    /// only port there is to publish.
     pub fn published_port(&self) -> i32 {
         self.served_plane_port().unwrap_or(self.endpoint_port)
     }
 
-    /// The port of the address this emulator answers this instance's data plane at — its own
-    /// engine wire's listener, or the data port an API plane is answered on — or `None` for an
-    /// instance it answers no plane for.
+    /// The port of the address this instance's endpoint is published at — a plane this emulator
+    /// opened for it, or the address this emulator was reached at — or `None` for an instance
+    /// it holds no address of its own for.
     fn served_plane_port(&self) -> Option<i32> {
-        self.served_endpoint.as_ref().map(|served| served.port)
+        self.published_endpoint().map(|published| published.port)
     }
 
     /// The port of the listener this emulator bound for the instance's own engine WIRE, or
@@ -1782,6 +1817,7 @@ pub(super) fn settled_db_instance_for_tests(identifier: &str) -> DbInstanceRecor
         endpoint_port: 5432,
         promotion_tier: DEFAULT_PROMOTION_TIER,
         served_endpoint: None,
+        reached_endpoint: None,
         vpc_interface: None,
         multi_az: false,
         secondary_availability_zone: None,

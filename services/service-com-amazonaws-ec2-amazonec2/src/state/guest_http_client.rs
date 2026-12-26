@@ -35,8 +35,9 @@
 //! what tells a dropped packet from a refused connection. An ADDRESS nothing of the account's
 //! network has is the same thing to the client as a dropped packet — nothing comes back, so the
 //! attempt ends at its deadline — while a NAME nothing resolves is a packet that was never
-//! addressed, which is the transfer program's own could-not-resolve answer
-//! ([`super::guest_agents::downloaded`]).
+//! addressed, which the client answers its own could-not-resolve status for
+//! ([`could_not_resolve`]). Either way the answer is the CLIENT's: a program the machine's image
+//! ships is never reported as a program the shell could not find, whatever the request asked for.
 //!
 //! The command line itself is read by the workspace's ONE reading of that client's invocation
 //! ([`::service_common::instance_metadata_service::Invocation`]) — the same one a node's own
@@ -66,8 +67,8 @@
 use ::std::collections::BTreeMap;
 
 use ::service_common::instance_metadata_service::{
-    lines_of, written_out, Invocation, TransferOutcome, COULD_NOT_CONNECT, FIRST_ERROR_STATUS,
-    HTTP_RETURNED_ERROR, OPERATION_TIMED_OUT, WRITE_ERROR,
+    lines_of, written_out, HttpClient, Invocation, TransferOutcome, COULD_NOT_CONNECT,
+    FIRST_ERROR_STATUS, HTTP_RETURNED_ERROR, OPERATION_TIMED_OUT, WRITE_ERROR,
 };
 use ::service_common::posix_shell_session::{ProgramFiles, ProgramStreams};
 
@@ -199,10 +200,16 @@ pub fn fetched(
                 Some(timed_out(&invocation, &target))
             }
             // A NAME is the other case: nothing resolved it, so no packet was ever addressed at
-            // all, and what the client answers for that is its own could-not-resolve status,
-            // which is the transfer program's answer for a host it cannot reach
-            // ([`super::guest_agents::downloaded`]).
-            GuestFetch::NotServed(_) => None,
+            // all, and what the client answers for that is its own could-not-resolve status
+            // ([`could_not_resolve`]) — the address an agent's own installer is fetched from
+            // excepted, which is no machine of the account either and is served by the program's
+            // own answer for it ([`super::guest_agents::downloaded`]).
+            GuestFetch::NotServed(_)
+                if super::guest_agents::is_agent_installer_address(&invocation.url) =>
+            {
+                None
+            }
+            GuestFetch::NotServed(_) => Some(could_not_resolve(&invocation, &target)),
         };
     }
     let Some(server) = listening.get(&target.port) else {
@@ -323,6 +330,19 @@ fn could_not_connect(invocation: &Invocation, target: &Target) -> ProgramStreams
             "({COULD_NOT_CONNECT}) Failed to connect to {} port {}: Connection refused",
             target.host, target.port
         ),
+    )
+}
+
+/// What the client answers for a host NO RESOLVER answered: no packet was ever addressed, so it
+/// names the host it could not resolve — "Could not resolve host: <host>", behind the status its
+/// own exit codes give one — and writes the three-digit form of a transfer that was never answered
+/// for a line that asked for one ([`answered_nothing`]).
+fn could_not_resolve(invocation: &Invocation, target: &Target) -> ProgramStreams {
+    let status = HttpClient::Transfer.could_not_resolve();
+    answered_nothing(
+        invocation,
+        status,
+        format!("({status}) Could not resolve host: {}", target.host),
     )
 }
 

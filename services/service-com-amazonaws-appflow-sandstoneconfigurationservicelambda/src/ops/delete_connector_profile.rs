@@ -160,20 +160,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let credentials_arn = held.credentials_arn.clone();
 
             // A profile a flow still names is one whose removal would break that flow, so an
-            // UNFORCED delete of it is refused and names the flow in the way: `forceDelete`
+            // UNFORCED delete of it is refused and names the flows in the way: `forceDelete`
             // "indicates whether Amazon AppFlow should delete the profile, even if it is
             // currently in use in one or more flows".
             if !input.force_delete {
-                if let Some(flow_name) = store
-                    .flow_using_connector_profile(&input.connector_profile_name)
-                    .map(ToString::to_string)
-                {
+                let in_use = store.flows_using_connector_profile(&input.connector_profile_name);
+                if !in_use.is_empty() {
+                    let message = crate::state::connector_profile_is_in_use(
+                        &input.connector_profile_name,
+                        &in_use,
+                    );
                     return Err(DeleteConnectorProfileErrorModeled::ConflictException(
                         ConflictException {
-                            message: Some(crate::state::connector_profile_is_in_use(
-                                &input.connector_profile_name,
-                                &flow_name,
-                            )),
+                            message: Some(message),
                         },
                     )
                     .into());

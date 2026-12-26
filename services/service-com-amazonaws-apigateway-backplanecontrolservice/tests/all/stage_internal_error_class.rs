@@ -258,7 +258,13 @@ async fn every_internal_error_a_deployed_stage_answers_names_its_exception_class
         json!({
             "type": "AWS_PROXY",
             "httpMethod": "POST",
-            "uri": not_a_function_uri(),
+            // The backend is the STAGE's to name, so the control plane stores this `uri`
+            // without holding it to the invoking action a proxy integration is published for
+            // — and this stage defines no value for the name, so the configuration has a hole
+            // in it when the method is invoked. (A proxy `uri` that names no invoking action
+            // AND no stage variable is refused when the integration is written, which the
+            // `proxy_invocation_uri_and_transfer_mode` suite pins.)
+            "uri": "arn:aws:apigateway:us-east-1:${stageVariables.backend}:path/bucket/key",
             // The `uri` names no function, so it names a backend whose own resource policy
             // cannot grant this service the call: such an integration carries the role it
             // would be made under, which is what the service stores one at all.
@@ -334,7 +340,7 @@ async fn every_internal_error_a_deployed_stage_answers_names_its_exception_class
             message: Some(CONFIGURATION_ERROR),
         },
         Unservable {
-            case: "an AWS_PROXY uri that names no Lambda function invocation path",
+            case: "an AWS_PROXY uri naming a stage variable this stage defines no value for",
             path: format!("/{STAGE}/elsewhere"),
             headers: Vec::new(),
             message: Some(CONFIGURATION_ERROR),

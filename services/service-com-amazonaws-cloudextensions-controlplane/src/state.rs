@@ -153,41 +153,6 @@ pub fn timestamp(millis: i64) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from_millis(millis)
 }
 
-/// The `scheme://host[:port]` — no path — every address this service ANNOUNCES for a caller
-/// to fetch is rooted at: the endpoint this request reached this emulator on.
-///
-/// An extension's `documentationLink` is such an address — a URL the caller follows — so it
-/// has to lead back to the endpoint the caller is already talking to. A host this emulator
-/// does not serve resolves away from this process or, worse, at genuine AWS infrastructure,
-/// and a client following one leaves the emulated environment carrying the credential it
-/// holds.
-///
-/// WHAT THE ADDRESS LEADS TO. This emulator holds no documentation to deliver, and the
-/// `ControlPlane` model binds no operation that serves a document, so a client that follows
-/// the announced address is answered this emulator's own not-found for a path no modelled
-/// route claims. That is deliberate and is the honest answer: the member states WHERE this
-/// emulator would publish the release's documentation, and the one requirement it carries is
-/// that the host be an address this process answers on rather than a host it does not serve.
-/// Nothing is invented about the document itself — a release the catalog publishes no
-/// documentation for announces no address at all.
-///
-/// The authority carries the PORT this process answers on, because that is the address a
-/// client can actually reach: `Url`'s own pattern admits neither a port nor an address
-/// literal, but no name this emulator could announce instead is answered at the port that
-/// pattern implies, and an address nothing answers at is worse than one that parses.
-///
-/// The reading is the tree's one reading of that question
-/// (`service_common::data_plane_addressing::announced_emulator_base`), so this service
-/// writes no second rule for which address is its own.
-pub fn announced_documentation_base(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> String {
-    ::service_common::data_plane_addressing::announced_emulator_base(
-        ctx.parts(),
-        ctx.endpoint().as_str().trim_end_matches('/'),
-    )
-}
-
 /// The region this request is addressed to: the region field of its SigV4 credential
 /// scope, or [`DEFAULT_REGION`] when the request carries none.
 pub fn request_region(parts: &::http::request::Parts) -> String {

@@ -230,6 +230,8 @@ async fn invoked(
         environment: &environment,
         // The session this run is the only call of, so its filesystem holds nothing yet.
         files: &files,
+        // ...and nothing was delivered to its agent before this run.
+        earlier: &[],
     })
     .await
     .answered

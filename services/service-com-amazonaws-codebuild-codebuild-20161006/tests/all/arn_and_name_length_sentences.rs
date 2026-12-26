@@ -21,7 +21,9 @@
 //!   (`serviceRole`, `resourceAccessRole`);
 //! * a report group's own NAME, on both sides of the length window the model pins on it and
 //!   through the ARN a later request addresses the group by;
-//! * the ARN of the ONE project whose visibility is being changed (`projectArn`).
+//! * the ARN of the ONE project whose visibility is being changed (`projectArn`), whose rule
+//!   stops at the ARN's fields and the project name it carries — a value that clears those is
+//!   RESOLVED instead, which `crate::update_project_visibility_project_arn` spans.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codebuild_codebuild_20161006::state;
@@ -311,22 +313,23 @@ async fn a_report_group_name_outside_its_window_states_codebuilds_own_sentence()
     }
 }
 
-/// RULE: the member that addresses ONE project by its ARN is judged by the same project
-/// identifier rule as every other member that names a project, and a value that names a project
-/// through no ARN of this service addresses none — so a bare name is refused as the ARN it is
-/// not, while the project the ARN really names is served.
+/// RULE: the value that addresses ONE project by its ARN is judged, before anything is looked
+/// up, by the same rules every other value naming a project is — this service's rule for an
+/// ARN's region field and its one project-name rule — so a value no project could be NAMED by
+/// is refused with the sentence of the rule it broke, while the project the ARN really names is
+/// served. A value that clears those rules and still names no project is the OTHER class, the
+/// missing resource `crate::update_project_visibility_project_arn` covers.
 ///
-/// The rows span the forms the value takes: the empty one, a name below the floor the model
-/// gives a project's name, a name carrying a character a project's name may not, a bare but
-/// well-formed project name, an ARN of another CodeBuild resource kind, and an ARN whose region
-/// field is no Region.
+/// The rows span the forms such a value takes: the empty one, a name below the floor the model
+/// gives a project's name, a name carrying a character a project's name may not, an ARN of
+/// another CodeBuild resource kind, and an ARN whose region field is no Region.
 #[tokio::test]
-async fn a_value_that_is_no_project_arn_states_the_rule_it_broke() {
+async fn a_value_no_project_could_be_named_by_states_the_rule_it_broke() {
     let router = emulator();
     create_project(&router, "visibility-probe", json!({})).await;
 
     // (case, the value, the sentence it is refused with)
-    let refused: [(&str, String, String); 6] = [
+    let refused: [(&str, String, String); 5] = [
         (
             "the empty value",
             String::new(),
@@ -341,11 +344,6 @@ async fn a_value_that_is_no_project_arn_states_the_rule_it_broke() {
             "a value carrying a character a project name may not",
             "not a name".to_string(),
             state::INVALID_PROJECT_NAME_MESSAGE.to_string(),
-        ),
-        (
-            "a bare but well-formed project name",
-            "visibility-probe".to_string(),
-            state::INVALID_PROJECT_ARN_MESSAGE.to_string(),
         ),
         (
             // An ARN of something else names a project through no ARN, so it is the NAME it

@@ -97,16 +97,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // The generated entry is built first: its routing table holds the one instance of
         // each generated operation, which is what each door reads the auth schemes of the
         // operation it fronts from.
         let entry = FrontDoorDefinition::new(crate::ServiceDefinition::new(engine));
-        let refusals = input_refusal::refusal_table::<Eng>(&entry);
+        let refusals = input_refusal::refusal_table::<::engine::InMemoryEngine>(&entry);
         Self { entry, refusals }
     }
 }

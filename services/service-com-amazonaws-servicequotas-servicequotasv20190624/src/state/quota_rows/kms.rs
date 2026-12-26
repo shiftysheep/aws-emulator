@@ -8,6 +8,23 @@ use super::*;
 /// name its call counts are published under.
 const KMS_USAGE_SERVICE: &str = "KMS";
 
+/// The clause AWS KMS closes a SHARED quota's sentence with: a shared quota throttles a KIND
+/// of request rather than one operation, so what the clause says is rejected is a request of
+/// this TYPE.
+///
+/// `opening` is the row's own published opening — what the quota bounds, down to its closing
+/// stop — and this is the fixed text that follows it, so every row of a shared class carries
+/// one copy of the clause rather than a spelling of its own.
+///
+/// SOURCE: the recorded default-quota listing of `kms`, whose shared rows all close on
+/// exactly this clause.
+fn shared_rate_description(opening: &str) -> String {
+    format!(
+        "{opening} When you reach this quota, {KMS_USAGE_SERVICE} rejects this type of \
+         request for the remainder of the interval."
+    )
+}
+
 /// One AWS KMS API REQUEST-RATE quota: `<api> request rate`, the most requests to that
 /// one operation KMS serves per second.
 ///
@@ -56,12 +73,11 @@ fn kms_shared_data_key_pair_rate(key_spec: &str, requests_per_second: f64) -> Qu
         KMS_USAGE_SERVICE,
         &format!("GenerateDataKeyPair-{key_spec}"),
     ))
-    .describe(&format!(
+    .describe(&shared_rate_description(&format!(
         "Maximum requests per second to generate {key_spec} data key pairs. This shared \
          quota applies to GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext \
-         requests for {key_spec} data key pairs. When you reach this quota, \
-         {KMS_USAGE_SERVICE} rejects this type of request for the remainder of the interval."
-    ))
+         requests for {key_spec} data key pairs."
+    )))
 }
 
 /// A SHARED cryptographic-operation rate of AWS KMS: the most cryptographic operations per
@@ -70,28 +86,26 @@ fn kms_shared_data_key_pair_rate(key_spec: &str, requests_per_second: f64) -> Qu
 /// It is published as a rate like [`kms_request_rate`] — the one-second window its name's
 /// `request rate` states — but it is not the rate of ONE operation: its name parenthesises
 /// the KEY KIND the quota is shared across, and the sentence KMS publishes for a shared quota
-/// names the operations the quota is shared BY and states that it applies to requests of this
-/// TYPE rather than to one operation, the form its sourced sibling
-/// ([`kms_shared_data_key_pair_rate`]) carries.
+/// closes on the clause its class closes on ([`shared_rate_description`]) rather than on the
+/// per-operation class's.
 ///
 /// `key_kind` is the kind as the quota's own name states it, `series_kind` the same kind as
-/// the `AWS/Usage` series joins it to the operations it covers, and `shared_by` the
-/// operations the sentence names, for a row whose sentence a source available here states;
-/// a row whose own sentence no source states passes `None` and publishes none, because the
-/// operations such a sentence names are the one part of it no other row can supply — the
-/// operations a key kind admits are the kind's own.
+/// the `AWS/Usage` series joins it to the operations it covers, and `bounded` the row's own
+/// published OPENING — what the quota bounds, down to its closing stop. That opening is the
+/// one member of such a sentence no other row can supply: KMS words each shared row around
+/// the operations its own key kind admits, naming them before the keys for one kind and after
+/// the kind itself for another, so no row takes a sibling's wording.
 ///
-/// SOURCE: the recorded default-quota listing of `kms` for each row's name, limit and usage
-/// series and for the operations the RSA row's sentence names, and the "Shared quotas for
-/// cryptographic operations" table of the KMS Developer Guide's "Quotas" chapter for the
-/// class itself.
+/// SOURCE: the recorded default-quota listing of `kms` for each row's name, limit, usage
+/// series and published sentence, and the "Shared quotas for cryptographic operations" table
+/// of the KMS Developer Guide's "Quotas" chapter for the class itself.
 fn kms_shared_cryptographic_rate(
     key_kind: &str,
     series_kind: &str,
-    shared_by: Option<&str>,
+    bounded: &str,
     requests_per_second: f64,
 ) -> QuotaRow {
-    let row = quota(
+    quota(
         format!("Cryptographic operations ({key_kind}) request rate"),
         requests_per_second,
     )
@@ -99,16 +113,8 @@ fn kms_shared_cryptographic_rate(
     .metric(call_count_metric(
         KMS_USAGE_SERVICE,
         &format!("CryptographicOperations{series_kind}"),
-    ));
-    match shared_by {
-        Some(shared_by) => row.describe(&format!(
-            "Maximum requests per second for cryptographic operations with {key_kind} KMS \
-             keys. This shared quota applies to {shared_by} requests with {key_kind} KMS \
-             keys. When you reach this quota, {KMS_USAGE_SERVICE} rejects this type of \
-             request for the remainder of the interval."
-        )),
-        None => row,
-    }
+    ))
+    .describe(&shared_rate_description(bounded))
 }
 
 /// AWS Key Management Service's published default-quota catalog.
@@ -139,9 +145,12 @@ fn kms_shared_cryptographic_rate(
 /// ([`kms_shared_cryptographic_rate`]).
 ///
 /// It states two more: the SHARED cryptographic-operation rate of ECC and SM2 keys
-/// (`L-DC14942D`, under the name, at the limit and over the window it states) and the
-/// data-key-pair rate of the RSA_4096 key spec (`L-FCE4492D`), each published below under its
-/// own code as the second row of its class.
+/// (`L-DC14942D`, under the name, at the limit, over the window, with the usage series and
+/// with the sentence it states) and the
+/// data-key-pair rate of the RSA_4096 key spec (`L-FCE4492D`, at the limit it states), each
+/// published below under its own code as the second row of its class; and the `GetKeyPolicy`
+/// rate (`L-A2A30EC6`, at the limit, over the window and with the usage series it states),
+/// one more row of the per-operation class.
 pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
     vec![
         // The on-demand rotations one customer managed key may be given. KMS publishes
@@ -162,6 +171,7 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         kms_request_rate("ListResourceTags", 2000.0).code("L-FB6513A2"),
         kms_request_rate("GetParametersForImport", 1.0).code("L-515A0541"),
         kms_request_rate("GetPublicKey", 2000.0).code("L-E4FBCA5E"),
+        kms_request_rate("GetKeyPolicy", 1000.0).code("L-A2A30EC6"),
         kms_request_rate("GetKeyRotationStatus", 1000.0).code("L-D7711EF4"),
         kms_request_rate("ReplicateKey", 5.0).code("L-E1C93865"),
         kms_request_rate("EnableKey", 5.0).code("L-BD96F100"),
@@ -206,33 +216,44 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         // operation and at the limit the recorded listing states for it.
         kms_request_rate("ScheduleKeyDeletion", 15.0).code("L-88313D4A"),
         // The SHARED cryptographic-operation rate of RSA KMS keys, published under the code,
-        // under the name, at the limit, with the usage series and with the operations the
-        // sentence the recorded listing states for it names: its own class
+        // under the name, at the limit, with the usage series and with the sentence the
+        // recorded listing states for it: its own class
         // ([`kms_shared_cryptographic_rate`]) rather than one of the per-operation rates
         // above, because the quota is shared by every request that uses a key of that kind.
+        // That sentence states what the quota bounds twice over — the cryptographic
+        // operations themselves and then the requests they are shared by — and words the keys
+        // as the CMKs this row publishes them as.
         kms_shared_cryptographic_rate(
             "RSA",
             "Rsa",
-            Some("Encrypt, Decrypt, ReEncrypt, Sign and Verify"),
+            "Maximum requests for cryptographic operations with RSA CMKs per second. This \
+             shared quota applies to Encrypt, Decrypt, ReEncrypt, Sign, and Verify requests \
+             using RSA CMKs.",
             1000.0,
         )
         .code("L-2AC98190"),
         // The SHARED cryptographic-operation rate of ECC and SM2 KMS keys, published under
-        // the code, under the name, at the limit and over the window the recorded listing
-        // states for it: the second row of the class above, one quota shared across every
-        // request that uses a key of either kind. That listing states neither the usage series
-        // nor the sentence of the row. The series is the form this service publishes the CLASS
-        // in — the one its sourced RSA sibling carries, with this row's kinds in it — and is
-        // replaced the moment the row's own can be sourced; the row publishes NO sentence,
-        // because the operations a shared sentence names are the key kind's own and no other
-        // row supplies them.
-        kms_shared_cryptographic_rate("ECC & SM2", "EccSm2", None, 1000.0).code("L-DC14942D"),
-        // The DATA-KEY-PAIR rate of the RSA_4096 key spec, published under the code and for
-        // the key spec the recorded listing states for it: the second row of the shared
-        // data-key-pair class ([`kms_shared_data_key_pair_rate`]). That listing states no limit
-        // for the row, so it carries the figure this service publishes for the CLASS — the
-        // rate its sourced RSA_3072 sibling (`L-AE57B391`) is published at — rather than a
-        // number chosen here, and is replaced the moment its own figure can be sourced.
-        kms_shared_data_key_pair_rate("RSA_4096", 4.0).code("L-FCE4492D"),
+        // the code, under the name, at the limit, over the window, with the usage series and
+        // with the sentence the recorded listing states for it: the second row of the class
+        // above, one quota shared across every request that uses a key of either kind. Its
+        // sentence names the operations each of the two kinds admits — fewer for an ECC key
+        // than for an SM2 key, whose own clause names the Regions that kind is offered in —
+        // which is why no sibling row's wording fits it, and the series its call count is
+        // published under names the ECC operations the quota is shared across.
+        kms_shared_cryptographic_rate(
+            "ECC & SM2",
+            "Ecc",
+            "Maximum DeriveSharedSecret, Sign, and Verify requests with ECC KMS keys and \
+             Decrypt, DeriveSharedSecret, Encrypt, Sign, and Verify requests with SM2 (China \
+             Regions only) KMS keys per second.",
+            1000.0,
+        )
+        .code("L-DC14942D"),
+        // The DATA-KEY-PAIR rate of the RSA_4096 key spec, published under the code, for the
+        // key spec and at the limit the recorded listing states for it: the second row of the
+        // shared data-key-pair class ([`kms_shared_data_key_pair_rate`]). KMS publishes a
+        // larger key spec at a LOWER rate than its sourced RSA_3072 sibling (`L-AE57B391`),
+        // so the figure is this row's own rather than the class's.
+        kms_shared_data_key_pair_rate("RSA_4096", 1.0).code("L-FCE4492D"),
     ]
 }

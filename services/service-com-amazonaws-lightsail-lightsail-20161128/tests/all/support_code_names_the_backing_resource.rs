@@ -14,13 +14,14 @@
 //! questions about an instance or another resource in Lightsail. This code
 //! enables our support team to look up your Lightsail information"
 //! (`Disk$supportCode`, and the same sentence on every resource that carries
-//! one) — names the AWS resource that BACKS the Lightsail resource: the account
-//! the service holds that resource in, a `/`, and the identifier it has there —
-//! the machine image an instance snapshot is, the volume snapshot a disk
-//! snapshot is, the store the object-storage plane holds a bucket in, and the
-//! resource's own NAME where the backing service addresses it by the name the
-//! Lightsail record carries (an EC2 key pair). It therefore carries neither the
-//! caller's account id nor the Lightsail record's own identifier.
+//! one) — is the ADDRESS of the AWS resource that BACKS the Lightsail resource:
+//! the account the service holds that resource in, a `/`, and the identifier the
+//! service running it knows it by — the machine image an instance snapshot is, the
+//! volume snapshot a disk snapshot is, the store the object-storage plane holds a
+//! bucket in, and the resource's own NAME where the backing service addresses it
+//! by the name the Lightsail record carries (an EC2 key pair). It therefore
+//! publishes neither the account the call was signed for nor the Lightsail
+//! record's own identifier.
 //!
 //! What this suite adds to the sibling's table is the kinds it leaves out, and
 //! the READ the fixtures of this rule's issue exercise:
@@ -50,8 +51,8 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use crate::instance_lifecycle::Emulator;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
-/// carries — and which a support code, naming an account of the service's own,
-/// must not carry.
+/// carries — and which a support code, naming the account the backing resources
+/// are held in, carries ahead of that resource's identifier.
 const ACCOUNT: &str = "000000000000";
 
 /// The Region every row is created in, and the zone its source resource lives
@@ -322,9 +323,10 @@ fn record_id(row: &Row, record: &Value) -> String {
 
 /// RULE: a resource's support code names the AWS resource behind it — by the id
 /// that resource has in the service that runs it, or by the resource's own name
-/// where that service addresses it by name — and never the caller's account or
-/// the Lightsail record's own id. The plural listing reports the same value, and
-/// the same location, the singular read does.
+/// where that service addresses it by name — in the account that service holds it
+/// in, and publishes neither the account the call was signed for nor the
+/// Lightsail record's own id. The plural listing reports the same value, and the
+/// same location, the singular read does.
 #[tokio::test]
 async fn every_kind_publishes_a_support_code_naming_the_resource_behind_it() {
     // ONE account holding every row, so the uniqueness assertion below is made
@@ -351,7 +353,7 @@ async fn every_kind_publishes_a_support_code_naming_the_resource_behind_it() {
         assert!(
             !support_code.contains(ACCOUNT),
             "case {case}: a support code names the account the service holds the backing \
-             resource in, not the caller's, got {support_code:?}"
+             resource in, and never the one the call was signed for, got {support_code:?}"
         );
         assert!(
             !support_code.contains(&id),

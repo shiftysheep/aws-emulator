@@ -345,9 +345,10 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                 },
                 Call {
                     // The identifier is an ARN the CALLER composes for the resource the
-                    // action is applied to. An ARN of this service naming a resource the
-                    // account does not hold is reported as that absent resource, at HTTP 404
-                    // with `ResourceNotFoundFault` naming the identifier the ARN carries.
+                    // action is applied to: it parses as an Amazon RDS resource ARN, so the
+                    // resource it addressed is what is missing — the operation's modelled
+                    // `ResourceNotFoundFault` at HTTP 404, naming the identifier the ARN
+                    // carried.
                     // (What this row pins is that the answer came from RDS; the class
                     // and the wording are that front door's own, asserted in its crate's
                     // suites.)

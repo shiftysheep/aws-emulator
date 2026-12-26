@@ -107,7 +107,8 @@ fn records_column(columns: &[String], column: &str) -> bool {
 /// catalog records none, where nothing is known and so nothing is refused (see the module
 /// docs).
 ///
-/// The two lists are worded apart, because a caller handed one refusal cannot otherwise tell
+/// The two lists are worded apart, each by its own sentence rather than by one sentence with
+/// the list's name swapped into it, because a caller handed one refusal cannot otherwise tell
 /// which of its lists the service read ([`super::INCLUDED_COLUMN_DOES_NOT_EXIST`] and
 /// [`super::EXCLUDED_COLUMN_DOES_NOT_EXIST`]).
 ///

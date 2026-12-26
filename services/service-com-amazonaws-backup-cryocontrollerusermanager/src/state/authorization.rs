@@ -10,8 +10,16 @@
 //! its ARN's account field names, and nothing a principal of another account
 //! holds can grant access to it — only that account's own resource-based policy
 //! could, and this emulator serves exactly one account
-//! ([`engine::emulator_account_id`]). So an ARN whose account field is not that
+//! ([`engine::emulator_account_id`]). So an ARN whose account field names ANOTHER
 //! account is refused for lack of privileges.
+//!
+//! An ARN that names no account at all is not such an ARN. A recovery point IS the
+//! artefact the service that owns the protected resource created for the backup
+//! ([`super::ec2_recovery_point`]), and some of those resource types are written
+//! with an EMPTY account field — an EC2 snapshot and an AMI are, being addressable
+//! across the accounts they are shared with — so a point of this account is
+//! addressed by an ARN carrying no account, and reading that as another account's
+//! would refuse every call about the backups of those resources.
 //!
 //! The SENTENCE that refusal carries is the one IAM states when the resource a
 //! request names grants the calling principal nothing
@@ -41,7 +49,9 @@
 
 /// The authorization decision for a call that addresses the recovery point
 /// `recovery_point_arn` names: `Ok(())` when the ARN names a recovery point of
-/// the account this emulator serves, and the refusal otherwise.
+/// the account this emulator serves — one addressed by this account's id, or one
+/// of the artefact forms that carry no account at all
+/// ([`super::names_ec2_recovery_artefact`]) — and the refusal otherwise.
 ///
 /// `operation` is the operation's own name
 /// ([`smithy_server_runtime::Operation::NAME`]), which names the IAM action
@@ -58,7 +68,7 @@ pub fn authorized_recovery_point<Eng: Send + Sync + 'static>(
 ) -> Result<(), crate::scaffolded::AccessDeniedException> {
     let own_account = ::service_common::arn::parse(recovery_point_arn)
         .is_some_and(|arn| arn.account == ::engine::emulator_account_id());
-    if own_account {
+    if own_account || super::names_ec2_recovery_artefact(recovery_point_arn) {
         return Ok(());
     }
     let action = format!("{}:{operation}", super::ACTION_PREFIX);

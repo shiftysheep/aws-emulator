@@ -215,12 +215,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // What the bucket LETS this service do with it is not read here: the create call starts
-        // a report, and "you must create a bucket policy that grants Amazon Web Services
-        // Private CA permission to access and write to it" is a precondition of the DEPOSIT,
-        // not of the request — the only bucket facts this call answers for are the ones its own
-        // modelled errors name, a bucket the account does not hold ([`crate::state::
-        // bucket_absent`]) and a write object storage would not take (below).
+        // What the bucket LETS this service do with it: "To save the audit report to your
+        // designated Amazon S3 bucket, you must create a bucket policy that grants Amazon Web
+        // Services Private CA permission to access and write to it" (this operation's docs).
+        // The deposit below is made as this service's OWN principal, so a destination whose
+        // policy does not admit it — one naming the principal in no statement, and one whose
+        // grant is scoped by `aws:SourceArn` to an authority other than the one this report is
+        // about — is a destination the report cannot go to. The claim is withdrawn, so nothing
+        // is minted, deposited or recorded for the refused call, and the refusal is the one
+        // sentence this service words a destination it may not write into with. A bucket whose
+        // policy object storage did not state withholds nothing
+        // ([`crate::state::bucket_withholds_deposit`]).
+        let withheld = crate::state::bucket_withholds_deposit(
+            ctx,
+            &region,
+            &deposit.bucket,
+            &deposit.key,
+            &arn,
+            ::emulator_server::emulator_account_id(),
+        )
+        .await;
+        if withheld {
+            self.withdraw_claim(&arn, &report_id, now);
+            return Err(CreateCertificateAuthorityAuditReportError::validation(
+                crate::state::BUCKET_PERMISSION_ERROR_MESSAGE,
+            ));
+        }
 
         // The other half of what the destination has to let this service do: a bucket that
         // SEALS what is written into it with a customer managed KMS key takes the report only

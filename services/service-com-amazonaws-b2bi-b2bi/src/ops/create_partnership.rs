@@ -437,6 +437,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // `state` is dropped before `claim` (it is declared after it), so the claim's
         // `Drop` does not take a lock this scope still holds.
+        drop(state);
+        // A partnership is what gives a trading partner's files somewhere to be dropped, so
+        // this is where the capabilities it binds start being watched: the files written
+        // under their input locations are taken in and transformed with no further call
+        // ([`crate::ops::start_transformer_job::ingestion`]).
+        crate::ops::start_transformer_job::ingestion::watch(&self.engine, ctx);
         Ok(response)
     }
 }

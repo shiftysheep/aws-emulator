@@ -765,9 +765,15 @@ async fn a_statement_reading_a_column_no_analysis_rule_allows_is_refused() {
              {query}"
         );
         assert!(
-            query.get("result").is_none() && query.get("statistics").is_none(),
-            "case {case:?}: a query that did not run reports no result and no statistics, got \
-             {query}"
+            query.get("result").is_none(),
+            "case {case:?}: a query that did not run reports no result, got {query}"
+        );
+        // Its processing still ENDED, so the duration it occupied is reported.
+        assert!(
+            query["statistics"]["totalDurationInMillis"]
+                .as_i64()
+                .is_some_and(|millis| millis > 0),
+            "case {case:?}: a settled query reports the duration it occupied, got {query}"
         );
     }
 }

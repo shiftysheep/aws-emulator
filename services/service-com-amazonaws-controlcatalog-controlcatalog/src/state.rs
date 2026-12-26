@@ -41,17 +41,66 @@ mod published_ontology;
 /// designator a FRAMEWORK control mapping carries for it.
 pub const PUBLISHED_FRAMEWORKS: &[&str] = published_controls::PUBLISHED_FRAMEWORKS;
 
-/// The ARN of every control whose own published mapping set this catalog records.
+/// The ARN of every control whose own published mapping set this catalog records AND whose
+/// published record it also holds.
 ///
 /// These are the controls `ListControlMappings` answers from the catalog's published
-/// mapping table ([`published_control_mappings`]); every other published control is
-/// answered from the cross-walk of the objective it implements, so which of the two a
-/// control is served from is read here rather than guessed from the rows it reports.
+/// mapping table ([`published_control_mappings`]) and `GetControl` reads back; every other
+/// published control whose record this catalog holds is answered from the cross-walk of the
+/// objective it implements, so which of the two a control is served from is read here rather
+/// than guessed from the rows it reports. The counterpart for the sets recorded under the
+/// catalog's own identifier is [`mapping_only_control_arns`].
 pub fn published_mapping_control_arns() -> Vec<String> {
     published_control_mappings::PUBLISHED_CONTROL_MAPPINGS
         .iter()
-        .map(|set| catalog_arn("control", &control_identifier(set.slug)))
+        .filter_map(|set| match set.control {
+            published_control_mappings::PublishedControlRef::Slug(slug) => {
+                Some(catalog_arn("control", &control_identifier(slug)))
+            }
+            published_control_mappings::PublishedControlRef::Identifier(_) => None,
+        })
         .collect()
+}
+
+/// The ARN of every control this catalog records a published mapping set for but holds no
+/// published record of.
+///
+/// A mapping set is published per control ARN rather than per control record (see
+/// [`published_control_mappings`]), so `ListControlMappings` answers these ARNs from their
+/// recorded rows while `ListControls` and `GetControl`, which report a control's published
+/// record, do not reach them. Reading the two apart here is what lets a caller — a test, or
+/// the seed's own invariants — tell a row served for such an ARN from one served for a
+/// control the catalog's control table publishes.
+pub fn mapping_only_control_arns() -> Vec<String> {
+    published_control_mappings::mapping_only_sets()
+        .map(|(identifier, _)| catalog_arn("control", identifier))
+        .collect()
+}
+
+/// Every control ARN this catalog holds PUBLISHED content for, whether that content is the
+/// control's record, its mapping set or a mapping row naming it.
+///
+/// A mapping names a control by the identifier the catalog publishes its ARN under: read
+/// from the control's published record where this crate holds one, and otherwise recorded
+/// verbatim in the published mapping table. This is that whole set, so a mapping naming an
+/// ARN outside it is one carrying an identifier derived here ([`catalog_id`]) rather than
+/// published — the defect a client joining mappings to the catalog cannot detect.
+///
+/// The published tables are static, so the set they describe is too: it is built on first
+/// use and borrowed from there, because `canonical_control_arn` reads it on a caller's ARN
+/// and so is on a request path.
+pub fn catalog_published_control_arns() -> &'static BTreeSet<String> {
+    static PUBLISHED_CONTROL_ARNS: std::sync::OnceLock<BTreeSet<String>> =
+        std::sync::OnceLock::new();
+    PUBLISHED_CONTROL_ARNS.get_or_init(|| {
+        published_controls::published_controls()
+            .map(|seed| catalog_arn("control", &control_identifier(seed.slug)))
+            .chain(
+                published_control_mappings::recorded_control_identifiers()
+                    .map(|identifier| catalog_arn("control", identifier)),
+            )
+            .collect()
+    })
 }
 
 /// A catalog domain — the top of the catalog hierarchy.
@@ -273,11 +322,27 @@ impl ComAmazonawsControlcatalogControlcatalogState {
     /// that is per-kind here, so a filter reading a control ARN names only the dimension
     /// it is reading. The counterpart for every other kind is
     /// [`canonical_catalog_arn`].
+    ///
+    /// A `controlcatalog` ARN resolves on the identifier it carries whenever that
+    /// identifier is one the catalog publishes a control under, which is wider than the
+    /// controls this catalog holds a RECORD of: it also covers a control the catalog
+    /// publishes a mapping set for without this emulator holding its record (see
+    /// [`catalog_published_control_arns`]). The catalog is global, so the same control
+    /// written in any partition of the `aws` family has to narrow a filter to the same
+    /// rows, whichever of the two kinds of published content this emulator answers it
+    /// from.
     pub fn canonical_control_arn(&self, requested_arn: &str) -> String {
         canonical_arn(
             requested_arn,
             self.resolve_control(requested_arn)
-                .map(|control| control.arn.clone()),
+                .map(|control| control.arn.clone())
+                .or_else(|| match ControlArnRef::parse(requested_arn)? {
+                    ControlArnRef::Catalog(identifier) => {
+                        let arn = catalog_arn("control", identifier);
+                        catalog_published_control_arns().contains(&arn).then_some(arn)
+                    }
+                    ControlArnRef::ControlTower(_) => None,
+                }),
         )
     }
 }
@@ -1220,10 +1285,19 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     //    control satisfies the same objective in every framework that states it, so
     //    one or two entries per control is not the catalog's shape.
     //
-    // RELATED_CONTROL rows come from the pair the relation holds between
-    // (`published_controls::RELATED_CONTROLS`) for every control alike, because a
-    // relation is a fact about two controls rather than about one: each row is recorded
-    // in both directions, so each side reports it when it is the one queried.
+    // A mapping set is published per control ARN rather than per control RECORD, so that
+    // table also records sets for controls this crate holds no record of, each named by
+    // the identifier the catalog publishes that control's ARN under
+    // (`published_control_mappings::mapping_only_sets`). Those rows are seeded exactly as
+    // the rows of a set recorded by slug are: `ListControlMappings` reports what the
+    // catalog publishes for the ARN the caller filtered on, and how far this emulator's
+    // control table reaches is no part of that.
+    //
+    // RELATED_CONTROL rows come both from the place a published set gives them and from
+    // the pair the relation holds between (`published_controls::RELATED_CONTROLS`), which
+    // records a relation between two controls this crate holds the record of in BOTH
+    // directions: a query filters on one control at a time, so each side has to report the
+    // relation when it is the one queried.
     debug_assert!(
         published_control_mappings::every_recorded_set_names_a_published_control(),
         "a recorded published mapping set must name a published control"
@@ -1236,29 +1310,52 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         "a recorded COMMON_CONTROL mapping row must name a common control the catalog \
          publishes its own identifier for"
     );
+    // `ControlRelationType` is a modeled enum, so a recorded relation is one of its values.
+    debug_assert!(
+        published_control_mappings::every_recorded_relation_is_modeled(),
+        "a recorded RELATED_CONTROL mapping row must carry a modeled ControlRelationType"
+    );
+    // A set recorded under the catalog's own identifier is one for a control this crate
+    // holds no record of: once such a control's record IS recorded, its set belongs with
+    // that row, so that the control is not seeded with two sets.
+    debug_assert!(
+        published_control_mappings::mapping_only_sets()
+            .all(|(identifier, _)| !controls.contains_key(&catalog_arn("control", identifier))),
+        "a mapping set recorded under a published identifier must name a control the \
+         catalog's control table does not publish"
+    );
+    let mapping_details = |mapping: &published_control_mappings::PublishedMapping| match mapping {
+        published_control_mappings::PublishedMapping::Framework((name, item)) => {
+            MappingDetails::Framework {
+                name: (*name).to_string(),
+                item: (*item).to_string(),
+            }
+        }
+        published_control_mappings::PublishedMapping::CommonControl(slug) => {
+            MappingDetails::CommonControl {
+                common_control_arn: common_control_arn(slug),
+            }
+        }
+        published_control_mappings::PublishedMapping::RelatedControl {
+            control,
+            relation_type,
+        } => MappingDetails::RelatedControl {
+            control_arn: Some(match control {
+                published_control_mappings::PublishedControlRef::Slug(slug) => control_arn(slug),
+                published_control_mappings::PublishedControlRef::Identifier(identifier) => {
+                    catalog_arn("control", identifier)
+                }
+            }),
+            relation_type: (*relation_type).to_string(),
+        },
+    };
     let mut mapping_seed: Vec<(String, MappingDetails)> = Vec::new();
     for seed in published_controls::published_controls() {
         let arn = control_arn(seed.slug);
         match published_control_mappings::published_mappings(seed.slug) {
             Some(published) => {
                 for mapping in published {
-                    mapping_seed.push((
-                        arn.clone(),
-                        match mapping {
-                            published_control_mappings::PublishedMapping::Framework((
-                                name,
-                                item,
-                            )) => MappingDetails::Framework {
-                                name: (*name).to_string(),
-                                item: (*item).to_string(),
-                            },
-                            published_control_mappings::PublishedMapping::CommonControl(slug) => {
-                                MappingDetails::CommonControl {
-                                    common_control_arn: common_control_arn(slug),
-                                }
-                            }
-                        },
-                    ));
+                    mapping_seed.push((arn.clone(), mapping_details(mapping)));
                 }
             }
             None => {
@@ -1291,6 +1388,38 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
             ));
         }
     }
+    // The sets the catalog publishes for controls this crate holds no record of, under the
+    // identifier the catalog publishes each control's ARN under.
+    for (identifier, published) in published_control_mappings::mapping_only_sets() {
+        let arn = catalog_arn("control", identifier);
+        for mapping in published {
+            mapping_seed.push((arn.clone(), mapping_details(mapping)));
+        }
+    }
+    // A relation is a fact about TWO controls and the catalog publishes it from both sides,
+    // so a RELATED_CONTROL row a published set carries is recorded in the other direction
+    // as well — exactly as `RELATED_CONTROLS` above records the pairs between two controls
+    // this crate holds the record of. A query filters on one control at a time, so the
+    // control on the other side has to report the relation when it is the one queried.
+    let reverse: Vec<(String, MappingDetails)> = mapping_seed
+        .iter()
+        .filter_map(|(control_arn, mapping)| match mapping {
+            MappingDetails::RelatedControl {
+                control_arn: Some(related_arn),
+                relation_type,
+            } => Some((
+                related_arn.clone(),
+                MappingDetails::RelatedControl {
+                    control_arn: Some(control_arn.clone()),
+                    relation_type: relation_type.clone(),
+                },
+            )),
+            MappingDetails::RelatedControl { .. }
+            | MappingDetails::Framework { .. }
+            | MappingDetails::CommonControl { .. } => None,
+        })
+        .collect();
+    mapping_seed.extend(reverse);
     // One record per control, kind of mapping and target — the kind read off the
     // mapping's own details, so a record cannot be stored under a type its details do not
     // match — keyed so that a control's records sort in the order the catalog publishes
@@ -1363,10 +1492,15 @@ mod tests {
                 common_control.domain_arn
             );
         }
+        let published_control_arns = catalog_published_control_arns();
         for (key, mapping) in &state.control_mappings {
+            // A mapping names its control by an ARN the CATALOG publishes: the ARN of a
+            // control this catalog serves a record for, or one recorded in the published
+            // mapping table because the catalog publishes the set without this crate
+            // holding the control's record (see `published_control_mappings`).
             assert!(
-                state.controls.contains_key(&mapping.control_arn),
-                "mapping {key}: control {} is not in the catalog",
+                published_control_arns.contains(&mapping.control_arn),
+                "mapping {key}: control {} is named by no identifier the catalog publishes",
                 mapping.control_arn
             );
             match &mapping.mapping {
@@ -1377,8 +1511,9 @@ mod tests {
                 MappingDetails::RelatedControl { control_arn, .. } => {
                     let related = control_arn.as_deref().unwrap_or_default();
                     assert!(
-                        state.controls.contains_key(related),
-                        "mapping {key}: related control {related} is not in the catalog"
+                        published_control_arns.contains(related),
+                        "mapping {key}: related control {related} is named by no identifier \
+                         the catalog publishes"
                     );
                 }
                 MappingDetails::Framework { .. } => {}

@@ -47,19 +47,20 @@
 /// request that resolves a modelled operation is served through it.
 pub mod management_events;
 
-/// This front door's PAGE-SIZE leg, in `service/page_size_order.rs`: the findings
-/// listing reads the page size it was asked for itself, stating the interval its own
-/// member declares and serving the one value outside it that names no page at all —
-/// neither of which the modelled walk's range check can answer. It is wired in where
-/// the entry is built below.
+/// This front door's PAGE-SIZE leg, in `service/page_size_order.rs`: every listing of
+/// this service reads the page size it was asked for itself, naming the page-size
+/// member in the refusal of a value it will not serve and serving the values the
+/// service bounds rather than refuses — neither of which the modelled walk's range
+/// check and deserializer can answer. It is wired in where the entry is built below.
 pub mod page_size_order;
 
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Operation, Refusal, Refused, Service,
     Violation,
 };
-use std::marker::PhantomData;
 use std::sync::Arc;
+
+use crate::state::PageSizeAdmission;
 
 /// The error code this service answers an input-constraint violation with.
 ///
@@ -187,17 +188,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// endpoint's enum gate reads the CALLING identity, which is resolved from the
     /// engine's own IAM and STS stores.
     body_member_endpoints: Vec<BodyMemberEndpoint<Eng>>,
-    /// The findings listing, served so that the page size it was asked for is read
-    /// by the operation itself ([`page_size_order`]) rather than range-checked by the
-    /// modelled walk in this service's generic wording.
-    page_size_order: page_size_order::PageSizeOrder<FindingsListing<Eng>>,
+    /// Every LISTING of this service, served so that the page size it was asked for
+    /// is read by this service ([`page_size_order`]) rather than range-checked by the
+    /// modelled walk, which names no member and cannot serve a page size the service
+    /// itself does not bound. Keyed by the operation's own modelled name, which is
+    /// the key the protocol resolves for a request addressed to it.
+    page_size_orders: Vec<(&'static str, Box<dyn ErasedOperation>)>,
 }
 
-/// The operation served through [`page_size_order::PageSizeOrder`], named once so
-/// the field above and the dispatch below cannot name two different operations.
-type FindingsListing<Eng> = crate::ops::list_assessment_findings::ListAssessmentFindings<Eng>;
-
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -209,7 +208,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// interfaces this service created for them, are this service's records, so whatever
     /// RESOLVES a query asked inside such a VPC reads them out of that register rather than
     /// holding a copy of them.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::vpc_broker_names::register_as_the_vpc_broker_names(&*engine);
         Self {
             body_member_endpoints: BODY_MEMBER_ENDPOINTS
@@ -219,7 +218,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     engine: Arc::clone(&engine),
                 })
                 .collect(),
-            page_size_order: page_size_order::PageSizeOrder(PhantomData),
+            page_size_orders: page_size_orders::<::engine::InMemoryEngine>(),
             // Every modelled operation is served through this service's own
             // management-event recorder (see [`management_events`]), so each call it
             // serves is recorded in the account's event history.
@@ -256,8 +255,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The operations carrying a value the modelled request walk would report as
         // an unreadable body — a cluster's network type, a topic's counts — are
         // served through the endpoint that reads that member first
-        // ([`BodyMemberEndpoint`]), and the findings listing through the seam that
-        // lets it read its own page size ([`page_size_order`]); every other
+        // ([`BodyMemberEndpoint`]), and every LISTING through the seam that lets this
+        // service read its own page size ([`page_size_order`]); every other
         // operation, and everything else about those, resolves through the generated
         // routing table exactly as before. A request is matched by the routing key
         // the protocol resolves for it, so the claim comes from the model's own HTTP
@@ -268,8 +267,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .protocol()
             .routing_key(req)
             .ok()?;
-        if key == <FindingsListing<Eng> as Operation>::NAME {
-            return Some(&self.page_size_order as &dyn ErasedOperation);
+        if let Some((_, listing)) = self
+            .page_size_orders
+            .iter()
+            .find(|(served, _)| *served == key)
+        {
+            return Some(listing.as_ref());
         }
         self.body_member_endpoints
             .iter()
@@ -403,6 +406,54 @@ struct EnumMemberRule {
     /// types (`crate::ops::types`), so a value set this gate judges by can never
     /// drift from the model.
     values: &'static [&'static str],
+}
+
+/// Every LISTING of this service, served so that it reads the page size it was asked
+/// for ([`page_size_order`]), each with the admission that listing reads one by.
+///
+/// EVERY operation that binds `MaxResults` to the `maxResults` query parameter is
+/// here — the paginated readers `smithy_query(query="operation",operation="<op>")`
+/// reports a `MaxResults` member for — because naming the member at fault is what
+/// Amazon MSK answers such a value with on all of them, and a listing missing from
+/// this table would answer the framework's own wording instead.
+///
+/// The admission per row is the service's own behaviour, which the model does not
+/// state: the two CLUSTER listings apply no interval at all, so a page size outside
+/// the modelled `@range` is served rather than refused, and the findings listing
+/// states the interval its member declares. Every other listing refuses a value
+/// outside that interval in the service's generic parameter sentence.
+fn page_size_orders<Eng: Send + Sync + 'static>() -> Vec<(&'static str, Box<dyn ErasedOperation>)> {
+    /// One row: the listing, and the admission it reads a page size by.
+    macro_rules! listings {
+        ( $( $module:ident :: $operation:ident => $admission:ident ),* $(,)? ) => {
+            vec![$((
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                Box::new(page_size_order::PageSizeOrder::<
+                    crate::ops::$module::$operation<Eng>,
+                >::new(PageSizeAdmission::$admission)) as Box<dyn ErasedOperation>,
+            )),*]
+        };
+    }
+    listings!(
+        describe_topic_partitions::DescribeTopicPartitions => TheGenericSentence,
+        list_assessment_findings::ListAssessmentFindings => TheStatedInterval,
+        list_assessments::ListAssessments => TheGenericSentence,
+        list_channels::ListChannels => TheGenericSentence,
+        list_client_vpc_connections::ListClientVpcConnections => TheGenericSentence,
+        list_cluster_operations::ListClusterOperations => TheGenericSentence,
+        list_cluster_operations_v2::ListClusterOperationsV2 => TheGenericSentence,
+        list_clusters::ListClusters => BoundedIntoTheInterval,
+        list_clusters_v2::ListClustersV2 => BoundedIntoTheInterval,
+        list_configuration_revisions::ListConfigurationRevisions => TheGenericSentence,
+        list_configurations::ListConfigurations => TheGenericSentence,
+        list_kafka_versions::ListKafkaVersions => TheGenericSentence,
+        list_nodes::ListNodes => TheGenericSentence,
+        list_replicators::ListReplicators => TheGenericSentence,
+        list_scram_secrets::ListScramSecrets => TheGenericSentence,
+        list_topic_reassignments::ListTopicReassignments => TheGenericSentence,
+        list_topics::ListTopics => TheGenericSentence,
+        list_vpc_connections::ListVpcConnections => TheGenericSentence,
+    )
 }
 
 /// Every operation served this way, as the one place that says which they are and

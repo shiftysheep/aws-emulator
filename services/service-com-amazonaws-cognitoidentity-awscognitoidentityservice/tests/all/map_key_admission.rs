@@ -23,9 +23,9 @@
 //! The key shapes, from the model
 //! (`smithy_query(query="shape",shape="TagKeysType,PrincipalTagID,IdentityProviderName,RoleType")`):
 //! each declares `length 1..128`, and `RoleType` alone also declares
-//! `@pattern ^(un)?authenticated$`. `LoginsMap`'s VALUE shape `IdentityProviderToken` is
-//! `@sensitive`, so the map a clause quotes states the withholding marker in place of each
-//! token rather than the caller's bearer credential.
+//! `@pattern ^(un)?authenticated$`. A map keyed by `IdentityProviderName` is held to the wider
+//! length this endpoint enforces on a provider NAME, which `provider_name_key_length` covers;
+//! the members below are the ones held to their key shape's own.
 //!
 //! The harness is `identity_pool_flow`'s: one shared engine behind the same
 //! `MultiServiceRouter` the production router builds.
@@ -33,6 +33,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::identity_pool_flow::{error_code, Emulator};
+use crate::provider_name_key_length::PROVIDER_NAME_KEY_MAX;
 
 /// The error code the constraint layer ahead of every handler refuses with — the protocol's
 /// own, which no operation of this service declares.
@@ -41,10 +42,6 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// The modelled bounds every key shape of this model declares, `length 1..128`.
 const KEY_MIN: usize = 1;
 const KEY_MAX: usize = 128;
-
-/// The marker a clause states in place of a value the model marks `@sensitive`
-/// (`service_common::validation::WITHHELD_VALUE`), which is what a `Logins` entry's token is.
-const WITHHELD: &str = "*** REDACTED ***";
 
 /// The per-member constraint list a key of `length 1..128` has to satisfy, as the framework
 /// words each requirement: the maximum first, then the minimum, then the expression where the
@@ -80,6 +77,18 @@ fn map_key_clause(member: &str, entries: &[(String, String)], pattern: Option<&s
          constraint: {}",
         quoted_map(entries),
         key_requirements(pattern)
+    )
+}
+
+/// The clause a refusal states at `member` for a key outside the length a PROVIDER NAME is
+/// admitted by — the bounds such a key was really held to, which is the wider maximum this
+/// endpoint enforces on a provider name (`provider_name_key_length`).
+fn provider_key_clause(member: &str, entries: &[(String, String)]) -> String {
+    format!(
+        "Value '{}' at '{member}' failed to satisfy constraint: Map keys must satisfy \
+         constraint: [Member must have length less than or equal to {PROVIDER_NAME_KEY_MAX}, \
+         Member must have length greater than or equal to {KEY_MIN}]",
+        quoted_map(entries),
     )
 }
 
@@ -174,22 +183,22 @@ async fn a_map_key_outside_its_shape_is_refused_at_the_map_member() {
             }),
         ),
         (
-            "a provider name far past the maximum, on the create of a pool",
+            "a tag key far past the maximum, on the create of a pool",
             "CreateIdentityPool",
-            "supportedLoginProviders",
-            vec![entry(&far_over_bound, "app-id")],
+            "identityPoolTags",
+            vec![entry(&far_over_bound, "over")],
             json!({
-                "IdentityPoolName": "map-key-admission-providers",
+                "IdentityPoolName": "map-key-admission-far-over",
                 "AllowUnauthenticatedIdentities": true,
             }),
         ),
         (
-            "an empty provider name, under the minimum, beside a good one",
+            "an empty tag key, under the minimum, beside a good one",
             "CreateIdentityPool",
-            "supportedLoginProviders",
-            vec![entry("", "app-id"), entry("graph.facebook.com", "other-id")],
+            "identityPoolTags",
+            vec![entry("", "under"), entry("Owner", "platform")],
             json!({
-                "IdentityPoolName": "map-key-admission-empty-provider",
+                "IdentityPoolName": "map-key-admission-empty-tag",
                 "AllowUnauthenticatedIdentities": true,
             }),
         ),
@@ -369,14 +378,18 @@ async fn every_constraint_one_member_breaks_is_counted_in_one_envelope() {
 
 /// RULE: the constraint layer runs AHEAD of the operation, so a map-key violation is answered
 /// as the validation failure it is even on a call the operation would otherwise refuse for
-/// the login it presented — and the token such an entry carries is never quoted back, the
-/// model marking `IdentityProviderToken` `@sensitive`.
+/// the login it presented — and the clause reports the offending entry back, the key beside
+/// the value the request sent it under, as a clause stated at the same member by the walk
+/// itself does.
+///
+/// The key here is past the length a PROVIDER NAME is admitted by
+/// (`provider_name_key_length`), which is what a `Logins` key is held to.
 #[tokio::test]
 async fn a_login_key_outside_its_shape_is_a_validation_failure_not_an_authorization_one() {
     let emulator = Emulator::new();
     let pool_id = emulator.pool("map-key-login-admission", true).await;
     let identity_id = emulator.identity(&pool_id, None).await;
-    let over_bound = format!("provider.{}", "k".repeat(KEY_MAX));
+    let over_bound = format!("provider.{}", "k".repeat(PROVIDER_NAME_KEY_MAX));
     let token = "an-opaque-provider-credential";
 
     // (case, operation, the rest of the request beside its `Logins`)
@@ -412,17 +425,11 @@ async fn a_login_key_outside_its_shape_is_a_validation_failure_not_an_authorizat
             rest.as_object().expect("the row's request is an object").clone();
         request.insert("Logins".to_string(), map_member(&entries));
         let (status, body) = emulator.call(operation, &Value::Object(request)).await;
-        // The clause quotes the map with the marker in place of the token.
-        let withheld = vec![entry(&over_bound, WITHHELD)];
         assert_refused(
             case,
             status,
             &body,
-            &[map_key_clause("logins", &withheld, None)],
-        );
-        assert!(
-            !message(&body, case).contains(token),
-            "case {case:?}: the token a Logins entry carries is never quoted back, got {body}"
+            &[provider_key_clause("logins", &entries)],
         );
     }
 

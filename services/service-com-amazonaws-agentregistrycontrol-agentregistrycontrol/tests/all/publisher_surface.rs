@@ -1648,24 +1648,34 @@ async fn verification_restarts_only_for_a_publisher_whose_verification_settled()
 
     // "The request fails with ConflictException when the publisher is ACTIVE, verification is
     // already in progress (ACTION_REQUIRED), or the publisher is being deleted"; an ARN that
-    // names no publisher of this account is a field whose value resolves to nothing, which
-    // this operation models no not-found error for.
-    let rows: Vec<(&str, String, u16, &str)> = vec![
+    // names no publisher of this account is DENIED instead, opaquely, because this operation
+    // models no not-found error at all and a not-found answer would disclose what the denial
+    // withholds.
+    let rows: Vec<(&str, String, u16, &str, Option<&str>)> = vec![
         (
             "a publisher whose domain is verified",
             publisher.clone(),
             409,
             "ConflictException",
+            None,
         ),
         (
             "an ARN that names no publisher",
             unknown_publisher_arn("nowhere.example"),
-            400,
-            "ValidationException",
+            403,
+            "AccessDeniedException",
+            Some(ACCESS_DENIED),
+        ),
+        (
+            "the publisher's own ARN in another account",
+            in_another_account(&publisher),
+            403,
+            "AccessDeniedException",
+            Some(ACCESS_DENIED),
         ),
     ];
 
-    for (row, arn, status, code) in rows {
+    for (row, arn, status, code, message) in rows {
         let refused = call(
             &router,
             "POST",
@@ -1681,6 +1691,14 @@ async fn verification_restarts_only_for_a_publisher_whose_verification_settled()
             refused.code,
             refused.body
         );
+        if let Some(message) = message {
+            assert_eq!(
+                refused.str_field("message"),
+                message,
+                "case {row:?}: expected the opaque denial, got {:?}",
+                refused.body
+            );
+        }
     }
 
     let after = call(
@@ -1704,6 +1722,89 @@ async fn verification_restarts_only_for_a_publisher_whose_verification_settled()
         "case {case:?}: a refused restart writes nothing, got {:?}",
         after.body
     );
+}
+
+/// How this service refuses a restart of verification for a publisher whose verification is
+/// still in flight — "the request fails with ConflictException when ... verification is already
+/// in progress (ACTION_REQUIRED)". Fixed text naming the condition and nothing of the
+/// publisher, as every other refusal of this surface is.
+const VERIFICATION_IN_PROGRESS: &str = "Verification already in progress.";
+
+#[tokio::test]
+async fn a_restart_while_verification_is_in_flight_is_refused_as_already_in_progress() {
+    // The rows differ along the domain the publisher was created for, so the refusal follows
+    // from the verification being in flight rather than from one publisher.
+    for (row, domain) in [
+        ("an apex domain", "pending.example"),
+        ("a subdomain", "tools.pending.example"),
+    ] {
+        let router = router();
+        let created = call(
+            &router,
+            "POST",
+            "/publishers",
+            Some(json!({ "value": { "domain": domain } })),
+        )
+        .await;
+        assert_eq!(
+            (created.status, created.str_field("status")),
+            (201, "ACTION_REQUIRED"),
+            "case {row:?}: a created publisher waits for its domain to verify, got {} {:?} with \
+             {:?}",
+            created.status,
+            created.code,
+            created.body
+        );
+        let arn = created.str_field("publisherArn").to_string();
+        let refused = call(
+            &router,
+            "POST",
+            &format!("/publishers/{}/verification", encode_label(&arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (refused.status, refused.code.as_str()),
+            (409, "ConflictException"),
+            "case {row:?}: a restart while verification is in flight is refused, got {} {:?} with \
+             {:?}",
+            refused.status,
+            refused.code,
+            refused.body
+        );
+        // A publisher's verification settles once, forwards: a read that still reports
+        // `ACTION_REQUIRED` proves the restart above was refused in that status, so the
+        // refusal is the one the in-flight condition states. (A read that reports a settled
+        // verification leaves which of the two conditions the restart met undecided, so that
+        // run asserts only that the refusal is one of the two this service states.)
+        let read = call(
+            &router,
+            "GET",
+            &format!("/publishers/{}", encode_label(&arn)),
+            None,
+        )
+        .await;
+        let message = refused.str_field("message");
+        if read.str_field("status") == "ACTION_REQUIRED" {
+            assert_eq!(
+                message, VERIFICATION_IN_PROGRESS,
+                "case {row:?}: expected the fixed in-flight refusal, got {:?}",
+                refused.body
+            );
+        } else {
+            assert!(
+                message == VERIFICATION_IN_PROGRESS || message.contains(&arn),
+                "case {row:?}: expected a refusal this service states for a restart, got {:?}",
+                refused.body
+            );
+        }
+        assert!(
+            !message.contains("ACTION_REQUIRED"),
+            "case {row:?}: the in-flight refusal names the condition and no status of its own, \
+             got {:?}",
+            refused.body
+        );
+    }
 }
 
 /// How this service denies a caller a read it is not entitled to make. Fixed text with no
@@ -1900,4 +2001,118 @@ async fn a_publisher_association_listing_is_authorized_against_the_publisher_it_
              {listed:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_decision_on_an_association_this_account_does_not_hold_is_denied_opaquely() {
+    // "If the caller has no publisher association for the registry record, the request fails
+    // with AccessDeniedException." The refusal is this service's one authorization sentence:
+    // fixed text that names neither the record it was asked about nor whether an association
+    // for it exists, so the 403 is no oracle for which records are associated.
+    let case = "a decision with no association";
+    let router = router();
+    let registry_id = ready_registry(&router, case, "decision-entitlement").await;
+    let publisher = active_publisher(&router, case, "curator.example").await;
+
+    // A record this account approved and never associated.
+    let never = approved_record(&router, case, &registry_id, "never-associated", "MCP").await;
+    // One it associated and then disassociated, so the association is gone rather than absent
+    // from the start.
+    let released = approved_record(&router, case, &registry_id, "released", "MCP").await;
+    let associated = call(
+        &router,
+        "POST",
+        "/associations",
+        Some(json!({ "recordArn": released, "publisherArn": publisher })),
+    )
+    .await;
+    assert_eq!(
+        associated.status, 201,
+        "case {case:?}: AssociatePublisher answers 201, got {} {:?} with {:?}",
+        associated.status, associated.code, associated.body
+    );
+    let disassociated = call(&router, "DELETE", &format!("/associations/{released}"), None).await;
+    assert_eq!(
+        disassociated.status, 204,
+        "case {case:?}: DisassociatePublisher answers 204, got {} {:?} with {:?}",
+        disassociated.status, disassociated.code, disassociated.body
+    );
+
+    // The rows differ along WHY the caller holds no association for the record the decision
+    // names — never associated, associated and released, no such record at all — and along the
+    // decision the request carries, because the entitlement is decided before the decision is.
+    let denied: Vec<(&str, String, Value)> = vec![
+        (
+            "a record this account never associated",
+            never.clone(),
+            json!({ "approvalStatus": "APPROVED", "approvalStatusReason": "meets the bar" }),
+        ),
+        (
+            "a record whose association was released",
+            released.clone(),
+            json!({ "approvalStatus": "APPROVED", "approvalStatusReason": "" }),
+        ),
+        (
+            "a record ARN naming no record at all",
+            unknown_record_arn(),
+            json!({ "approvalStatus": "REJECTED", "approvalStatusReason": "fails the bar" }),
+        ),
+    ];
+    for (row, record_arn, decision) in denied {
+        let refused = call(
+            &router,
+            "PATCH",
+            &format!("/associations/{record_arn}"),
+            Some(decision),
+        )
+        .await;
+        assert_eq!(
+            (
+                refused.status,
+                refused.code.as_str(),
+                refused.str_field("message")
+            ),
+            (403, "AccessDeniedException", ACCESS_DENIED),
+            "case {row:?}: the decision is denied at 403 with the opaque refusal, got {} {:?} \
+             with {:?}",
+            refused.status,
+            refused.code,
+            refused.body
+        );
+        assert!(
+            !refused.str_field("message").contains(&record_arn),
+            "case {row:?}: the refusal discloses nothing of the record it was asked about, got \
+             {:?}",
+            refused.body
+        );
+    }
+
+    // And the decision the account IS entitled to make is still made: the denials refused a
+    // request rather than the operation.
+    let held = approved_record(&router, case, &registry_id, "held", "MCP").await;
+    let associated = call(
+        &router,
+        "POST",
+        "/associations",
+        Some(json!({ "recordArn": held, "publisherArn": publisher })),
+    )
+    .await;
+    assert_eq!(
+        associated.status, 201,
+        "case {case:?}: the record this account holds is associated, got {} {:?} with {:?}",
+        associated.status, associated.code, associated.body
+    );
+    let decided = call(
+        &router,
+        "PATCH",
+        &format!("/associations/{held}"),
+        Some(json!({ "approvalStatus": "APPROVED", "approvalStatusReason": "meets the bar" })),
+    )
+    .await;
+    assert_eq!(
+        decided.status, 200,
+        "case {case:?}: a decision on the association this account holds answers 200, got {} {:?} \
+         with {:?}",
+        decided.status, decided.code, decided.body
+    );
 }

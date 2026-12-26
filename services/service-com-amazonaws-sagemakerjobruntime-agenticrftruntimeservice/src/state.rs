@@ -17,11 +17,13 @@
 //!   reward-received status".
 //!
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
-//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused with one
-//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]) — a SEAL
-//! whichever identifier it carries, while a reward submission repeating the very call
-//! that took its transition is re-answered rather than refused
-//! ([`Trajectory::is_reward_retry`]). A
+//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a CONFLICT
+//! with the trajectory's current state when it is not ([`admit_lifecycle_transition`],
+//! worded by [`seal_refusal_message`] and [`transition_message`]) — but a call
+//! repeating the very call that took the transition is re-answered rather than refused by
+//! it, for BOTH of them, each under the identifier it binds
+//! ([`Trajectory::is_seal_retry`], [`Trajectory::is_reward_retry`], over [`is_retry_of`]).
+//! A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
 //! establishes the trajectory and its terminal status, under the same lock that applies
@@ -160,14 +162,15 @@ impl TrajectoryStatus {
     /// nothing else is a transition at all — a status that is already terminal
     /// cannot be re-entered, re-sealed or moved on, including by a call asking for
     /// the status it already holds. Every rollout-lifecycle call of this service is
-    /// admitted by this one predicate ([`transition_message`] words the refusal), so
+    /// admitted by this one predicate ([`admit_lifecycle_transition`] classes the refusal
+    /// and [`transition_message`] words it), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
     ///
-    /// A repeated reward submission asks for no further transition at all, so it is
-    /// answered before this predicate is reached rather than refused by it
-    /// ([`Trajectory::is_reward_retry`]). A repeated SEAL is not: the seal of a
-    /// trajectory already in a terminal status is refused by this predicate whichever
-    /// identifier the call carries.
+    /// A repeated call that asks for no further transition at all — the same call arriving
+    /// again under the identifier its operation binds — is answered before this predicate
+    /// is reached rather than refused by it ([`Trajectory::is_seal_retry`],
+    /// [`Trajectory::is_reward_retry`]); every OTHER later call is a new one and is refused
+    /// here.
     #[must_use]
     pub const fn admits(self, target: Self) -> bool {
         matches!(
@@ -230,6 +233,54 @@ pub fn seal_refusal_message(
         platform_termination_message(trajectory_id)
     } else {
         transition_message(trajectory_id, target, current)
+    }
+}
+
+/// Why a rollout-lifecycle call was refused by the trajectory's own status: the sentence,
+/// in the class such a refusal belongs to.
+///
+/// Nothing the REQUEST carries is wrong when a call is refused this way — its syntax and
+/// its parameters are the ones the model admits, and the same call would have been served
+/// a moment earlier — what it disagrees with is the current state of the trajectory it
+/// names. That is the class the model declares for exactly the two operations that
+/// transition a trajectory, and for nothing else: `ConflictException`, 409, "The request
+/// conflicts with the current state of the resource"
+/// (`smithy_query(query="shape",shape="ConflictException")`), where the 400 is documented
+/// as "The request is not valid. Check the request syntax and parameters". So every
+/// refusal this type carries is reported through the 409, which leaves the 400 to requests
+/// whose own values this service will not accept, and leaves a caller able to tell the two
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LifecycleConflict {
+    message: String,
+}
+
+impl LifecycleConflict {
+    /// The sentence this conflict is reported with, consuming it.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+/// Admit one rollout-lifecycle transition from `current` to `target`, or answer the
+/// conflict the call asking for it is refused with.
+///
+/// WHETHER the lifecycle admits the transition ([`TrajectoryStatus::admits`]) and WHICH
+/// class refuses it ([`LifecycleConflict`]) are decided here for both rollout-lifecycle
+/// operations, so neither can come to report a state conflict as something else. What is
+/// left to each of them is the one thing they genuinely differ on: `word` states the
+/// sentence the refusal carries, a seal having a second wording for the rollout the
+/// platform failed ([`seal_refusal_message`]).
+pub fn admit_lifecycle_transition(
+    current: TrajectoryStatus,
+    target: TrajectoryStatus,
+    word: impl FnOnce() -> String,
+) -> Result<(), LifecycleConflict> {
+    if current.admits(target) {
+        Ok(())
+    } else {
+        Err(LifecycleConflict { message: word() })
     }
 }
 
@@ -379,6 +430,24 @@ impl Trajectory {
                 .as_deref()
                 .is_some_and(|recorded| same_rewards(recorded, rewards))
             && is_retry_of(self.update_reward_token.as_deref(), client_token)
+    }
+
+    /// Whether a `CompleteRollout` sealing this trajectory with `status` under
+    /// `client_token` is a RETRY of the seal this trajectory already carries, rather than a
+    /// new one.
+    ///
+    /// The same comparison the reward submission makes ([`Self::is_reward_retry`]), over
+    /// what the seal wrote: the trajectory still holds the terminal status that seal
+    /// established, the completion status it was sealed with, and the identifier it was
+    /// made under ([`is_retry_of`]) — so answering it again leaves the trajectory sealed
+    /// exactly as that call sealed it. A call asking for the other terminal status, or
+    /// made against a trajectory that has moved on from the seal, asks for a transition of
+    /// its own and is not this seal arriving again.
+    #[must_use]
+    pub fn is_seal_retry(&self, status: CompletionStatus, client_token: Option<&str>) -> bool {
+        self.status == status.lifecycle_status()
+            && self.completion_status == Some(status)
+            && is_retry_of(self.complete_rollout_token.as_deref(), client_token)
     }
 
     /// A fresh, empty, in-progress trajectory for `job_arn` / `trajectory_id`.
@@ -2222,7 +2291,9 @@ mod tests {
     /// RULE: a lifecycle call is the RETRY of the one that took a transition when it
     /// repeats that call's `ClientToken` exactly — the identifier is "unique,
     /// case-sensitive" — and asks for what the trajectory already holds; anything else is
-    /// a new call.
+    /// a new call. Both `@idempotent` operations of this lifecycle are recognised that
+    /// way, each under the identifier it binds ([`super::Trajectory::is_seal_retry`],
+    /// [`super::Trajectory::is_reward_retry`]).
     ///
     /// Rows span what the rule generalises over: whether each side carries an identifier
     /// at all, how the two identifiers differ (equal, case, prefix, surrounding space,
@@ -2291,9 +2362,10 @@ mod tests {
         trajectory.status = TrajectoryStatus::Ready;
         trajectory.completion_status = Some(CompletionStatus::Ready);
         trajectory.complete_rollout_token = Some("tok-1".to_string());
-        // A SEAL the trajectory already carries is no transition the lifecycle admits,
-        // whichever identifier a later one repeats: the identifier is recorded with the
-        // seal and reads nothing back out of this predicate.
+        // A SEAL the trajectory already carries admits no further TRANSITION, whichever
+        // identifier a later one repeats — the lifecycle runs forwards once — so a repeat
+        // of it is recognised by the identifier it was made under instead, which is what
+        // keeps the answer the recorded call got the answer its retry gets.
         for (case, target) in [
             ("the status it already holds", TrajectoryStatus::Ready),
             ("the other terminal status", TrajectoryStatus::Failed),
@@ -2301,6 +2373,24 @@ mod tests {
             assert!(
                 !trajectory.status.admits(target),
                 "case {case:?}: expected a sealed trajectory to admit no further seal, got \
+                 {trajectory:?}"
+            );
+        }
+        for (case, status, token, retry) in [
+            ("the recorded seal", CompletionStatus::Ready, Some("tok-1"), true),
+            (
+                "the other terminal status",
+                CompletionStatus::Failed,
+                Some("tok-1"),
+                false,
+            ),
+            ("another identifier", CompletionStatus::Ready, Some("tok-2"), false),
+            ("no identifier", CompletionStatus::Ready, None, false),
+        ] {
+            assert_eq!(
+                trajectory.is_seal_retry(status, token),
+                retry,
+                "case {case:?}: expected is_seal_retry({status:?}, {token:?}) to be {retry}, got \
                  {trajectory:?}"
             );
         }
@@ -2313,6 +2403,13 @@ mod tests {
         trajectory.status = TrajectoryStatus::RewardReceived;
         trajectory.rewards = Some(vec![0.5]);
         trajectory.update_reward_token = Some("tok-r".to_string());
+        // The trajectory has moved ON from the seal, so the call that took it is no longer
+        // the call a repeat of it would be arriving again.
+        assert!(
+            !trajectory.is_seal_retry(CompletionStatus::Ready, Some("tok-1")),
+            "case \"a trajectory that moved on from the seal\": expected no seal to be a retry, \
+             got {trajectory:?}"
+        );
         for (case, rewards, token, retry) in [
             ("the recorded submission", vec![0.5], Some("tok-r"), true),
             ("other scores", vec![0.75], Some("tok-r"), false),

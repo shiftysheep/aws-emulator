@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ExecuteSql
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ExecuteSql`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//!
+//! Runs the caller's statement over the AWS Glue tables it names and answers with what the
+//! in-process SQL engine computed: the relations are the Data Catalog tables of the
+//! connection's catalog, their rows are the objects the object store holds at each table's
+//! location, and the columns and values reported are the engine's own answer
+//! (`crate::state::sql_query_answer`).
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`ExecuteSql::handle`] with real behaviour and
@@ -95,11 +98,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `ExecuteSqlError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#ExecuteSql")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#ExecuteSql",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ExecuteSqlErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -153,18 +160,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ExecuteSql` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ExecuteSqlErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ExecuteSql"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let SqlDataQuery::Sql(query) = &input.query;
+
+        // The RESOLUTION, under this service's guard: which connection the query runs
+        // against, and that the agent context addressed really maps it. The guard is
+        // released before any catalog or object data is read, so no caller's SQL runs
+        // while this store is held.
+        {
+            let mut store = state.lock();
+            // A connection whose cleanup the clock has already finished is gone: this
+            // materialises the removal the store was already owed, never a change this
+            // call caused.
+            store.purge_deleted_connections(now);
+
+            // The query runs over "the tables of a connection in an agent context", so a
+            // reference this account does not hold is the modelled 404.
+            let Some(agent_context) = store.settled_agent_context(&input.agent_context_id, now)
+            else {
+                return Err(ExecuteSqlErrorModeled::ResourceNotFoundException(
+                    crate::state::agent_context_not_found(&region, &input.agent_context_id),
+                )
+                .into());
+            };
+            // A mapping addresses its connection "by its ID … or its full ARN", and so
+            // does `connectionId`, so both are compared by the id they name.
+            let wanted = crate::state::connection_id_of(&input.connection_id).to_string();
+            let mapped = agent_context
+                .connection_mappings
+                .iter()
+                .any(|mapping| crate::state::connection_id_of(&mapping.connection_id) == wanted);
+            let agent_context_id = agent_context.id.clone();
+
+            let Some(connection) = store.connection(&input.connection_id) else {
+                return Err(ExecuteSqlErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(
+                        crate::state::RESOURCE_TYPE_CONNECTION,
+                        &input.connection_id,
+                    ),
+                )
+                .into());
+            };
+            // `connectionId`'s doc: "Must be a GLUE_DATA_CATALOG connection linked to the
+            // agent context" — the tables a statement reads are that catalog's, so a
+            // connection to any other kind of data source cannot serve one.
+            if connection.data_source.r#type != crate::state::CONNECTION_TYPE_GLUE_DATA_CATALOG {
+                return Err(ExecuteSqlErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "connectionId",
+                        format!(
+                            "The connection {} is a {} connection. ExecuteSql runs only over a \
+                             {} connection.",
+                            connection.id,
+                            connection.data_source.r#type,
+                            crate::state::CONNECTION_TYPE_GLUE_DATA_CATALOG,
+                        ),
+                    ),
+                )
+                .into());
+            }
+            // The other half of that sentence: the connection has to be linked to the
+            // agent context the request addressed, which is what its `connectionMappings`
+            // record.
+            if !mapped {
+                return Err(ExecuteSqlErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "connectionId",
+                        format!(
+                            "The connection {} is not mapped to the agent context {}.",
+                            connection.id, agent_context_id,
+                        ),
+                    ),
+                )
+                .into());
+            }
+            // A connection that has not reached ACTIVE is not yet reading its data
+            // source, which is a conflict with the resource's current state.
+            if connection.status != crate::state::STATUS_ACTIVE {
+                return Err(ExecuteSqlErrorModeled::ConflictException(crate::state::conflict(
+                    crate::state::RESOURCE_TYPE_CONNECTION,
+                    &connection.id,
+                    format!(
+                        "The connection {} is {}. ExecuteSql runs only over an {} connection.",
+                        connection.id,
+                        connection.status,
+                        crate::state::STATUS_ACTIVE,
+                    ),
+                ))
+                .into());
+            }
+        }
+
+        // Everything below holds NO guard of this service, and runs on the BLOCKING pool
+        // rather than on the async worker serving this request: reading a table's objects
+        // and running a statement on the engine are synchronous, CPU-bound work whose size
+        // the caller chooses, and `spawn_blocking(..).await` is a real await point, so a
+        // health check, a timeout and a shutdown signal still land while a query runs. Each
+        // phase carries its own bound (`crate::state::MAX_QUERY_BYTES`,
+        // `MAX_TABLE_ROWS`, `MAX_ANSWER_ROWS`, `MAX_ANSWER_BYTES`, and the engine's own
+        // per-statement deadline).
+        let engine = ::std::sync::Arc::clone(&self.engine);
+        let statement = query.statement.clone();
+        let tables = query.tables.clone();
+        let queried_region = region.clone();
+        let answered = ::tokio::task::spawn_blocking(move || {
+            crate::state::sql_query_answer(&*engine, &queried_region, &statement, &tables)
+        })
+        .await;
+        match answered {
+            Ok(Ok((column_metadata, rows))) => Ok(ExecuteSqlOutput {
+                column_metadata,
+                rows,
+            }),
+            Ok(Err(crate::state::SqlRefusal::NotFound(refusal))) => {
+                Err(ExecuteSqlErrorModeled::ResourceNotFoundException(refusal).into())
+            }
+            Ok(Err(crate::state::SqlRefusal::Invalid(refusal))) => {
+                Err(ExecuteSqlErrorModeled::ValidationException(refusal).into())
+            }
+            // The blocking work did not finish at all. The operation models no server
+            // fault of its own, so the refusal is the wrapper's `ValidationException`
+            // rather than a 501, which would claim the operation is unwritten.
+            Err(_joined) => Err(crate::scaffolded::Scaffolded::validation(QUERY_UNFINISHED)),
+        }
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds no
+/// store for it. The operation models no server fault of its own, so the refusal is the
+/// wrapper's `ValidationException` rather than a 501, which would claim the operation is
+/// unwritten.
+const STORE_UNAVAILABLE: &str = "The connection store is unavailable.";
+
+/// What it answers when the work that reads the tables and runs the statement did not
+/// finish.
+const QUERY_UNFINISHED: &str = "The query did not finish.";

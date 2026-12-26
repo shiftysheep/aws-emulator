@@ -27,6 +27,23 @@ impl ShellSession {
         self.write_stream(redirections.out.clone(), text)
     }
 
+    /// [`Self::write_stdout`] for a write of BYTES: what a program whose output is the payload it
+    /// computed wrote ([`ProgramByteStreams`]) rather than lines of text.
+    ///
+    /// A standard stream carries BYTES, so a payload written to one lands as the bytes the program
+    /// wrote wherever that stream holds bytes: a file of the tree this session works over, and the
+    /// capture a pipeline's stage or a redirected command writes into ([`Capture::held`]) — which
+    /// is what makes `program > FILE` leave exactly those bytes on the machine and `program |
+    /// digest` digest exactly them. What the SESSION keeps for its caller is lines of text, so
+    /// what is kept of such a payload is the text those bytes spell.
+    pub(super) fn write_stdout_bytes(&mut self, bytes: &[u8], redirections: &Redirections) -> bool {
+        if redirections.out_to_error {
+            // `1>&2`: this command's output goes where its diagnostics go, which carry text.
+            return self.write_stderr(&String::from_utf8_lossy(bytes), redirections);
+        }
+        self.write_stream_bytes(redirections.out.clone(), bytes)
+    }
+
     /// Write `text` to the program's standard ERROR, which is where a command reports what
     /// it could not do.
     ///
@@ -96,17 +113,30 @@ impl ShellSession {
 
     /// [`Self::write_stdout`]'s and [`Self::write_stderr`]'s one write.
     pub(super) fn write_stream(&mut self, target: Option<(String, bool)>, text: &str) -> bool {
+        self.write_stream_bytes(target, text.as_bytes())
+    }
+
+    /// [`Self::write_stream`] of the BYTES a stream carries: text is written as the bytes it
+    /// spells, and a payload a program computed as the bytes it wrote.
+    pub(super) fn write_stream_bytes(
+        &mut self,
+        target: Option<(String, bool)>,
+        bytes: &[u8],
+    ) -> bool {
         if let Some((path, append)) = target {
-            if !self.write_path(&path, text, append) {
+            if !self.write_path_bytes(&path, bytes, append) {
                 self.redirect_failed = true;
                 return false;
             }
             return true;
         }
         match self.captures.len().checked_sub(1) {
-            Some(innermost) => self.write_capture(innermost, text),
+            Some(innermost) => self.write_capture_bytes(innermost, bytes),
             None => {
-                self.keep_output(text);
+                // What the SESSION keeps for its caller is read as lines of text — a console,
+                // a log, the stream an API reports as a member of its own — so what is kept of
+                // a payload is the text those bytes spell.
+                self.keep_output(&String::from_utf8_lossy(bytes));
                 true
             }
         }
@@ -115,15 +145,20 @@ impl ShellSession {
     /// [`Self::write_stream`]'s write into the capture `index` names, which is a write past
     /// that capture's bound when it does not fit in it.
     pub(super) fn write_capture(&mut self, index: usize, text: &str) -> bool {
+        self.write_capture_bytes(index, text.as_bytes())
+    }
+
+    /// [`Self::write_capture`] of the BYTES the capture holds ([`Capture::held`]).
+    pub(super) fn write_capture_bytes(&mut self, index: usize, bytes: &[u8]) -> bool {
         let Some(capture) = self.captures.get_mut(index) else {
-            self.keep_output(text);
+            self.keep_output(&String::from_utf8_lossy(bytes));
             return true;
         };
-        if capture.text.len().saturating_add(text.len()) > capture.limit {
+        if capture.held.len().saturating_add(bytes.len()) > capture.limit {
             capture.overflowed = true;
             return false;
         }
-        capture.text.push_str(text);
+        capture.held.extend_from_slice(bytes);
         true
     }
 

@@ -8,7 +8,9 @@
 //! trusted token issuer signed presented as a JWT-bearer `assertion` — and mints and
 //! persists the token it returns. The JWT-bearer grant is the one that authenticates a
 //! USER, so the token it mints is bound to the Identity Store identity the assertion's
-//! claims resolve to (`crate::state::resolve_jwt_bearer_assertion`).
+//! claims resolve to (`crate::state::resolve_jwt_bearer_assertion`). A grant that spends a
+//! token of a sign-in session already on record authenticates nobody, so the token IT mints
+//! is bound to the identity the token being spent already carries.
 //!
 //! ## Shape of an operation
 //!
@@ -219,10 +221,11 @@ fn state_unavailable() -> CreateTokenWithIAMError {
     .into()
 }
 
-/// `InvalidRequestException` (400): a member this grant needs is missing, or
-/// carries a value the grant does not define. The text is the FIXED one of the
-/// class, so the parameter is a `&'static str`: a refusal cannot be handed prose
-/// formatted out of the request.
+/// `InvalidRequestException` (400): a member this grant needs is missing, carries
+/// a value the grant does not define, or the `grantType` names no grant flow this
+/// operation has at all. The text is the FIXED one of the class, so the parameter
+/// is a `&'static str`: a refusal cannot be handed prose formatted out of the
+/// request.
 fn invalid_request(description: &'static str) -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidRequestException(InvalidRequestException {
         error: Some("invalid_request".to_string()),
@@ -244,12 +247,9 @@ fn invalid_grant(description: &'static str) -> CreateTokenWithIAMError {
 }
 
 /// `InvalidClientException` (401): the request names no client this operation can
-/// issue a token to. `clientId` "is an application ARN that has OAuth grants
-/// configured", so the grants an application is configured for are part of what
-/// identifies it as a client of this endpoint: a `grantType` outside the ones this
-/// operation serves ([`st::IAM_SUPPORTED_GRANT_TYPES`]) can be configured on no
-/// application at all, so such a request authenticates no client and never reaches
-/// a grant flow. The text is the FIXED one of the class.
+/// issue a token to — the credential-level refusal of this API, about the
+/// `clientId` the request presents and nothing else. The text is the FIXED one of
+/// the class.
 fn invalid_client() -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidClientException(InvalidClientException {
         error: Some("invalid_client".to_string()),
@@ -374,7 +374,7 @@ enum StoredGrant {
 /// request names — so a grant this service never issued is refused as the
 /// invalid grant it is, naming the member that carried it, whatever client
 /// presented it. A `grantType` outside the ones this operation serves is settled
-/// here too, as the client failure it is: nothing further is read for a request
+/// here too, as the malformed request it is: nothing further is read for a request
 /// naming a grant flow this endpoint does not have at all.
 fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
@@ -438,10 +438,17 @@ fn presented_grant(
         // Any other value names a grant flow this operation does not serve: the
         // device-code grant, which is `CreateToken`'s and whose `deviceCode` this
         // request shape does not even model, as much as a grant name no OAuth
-        // profile of this service defines. No application ARN can have such a
-        // grant configured, so the request authenticates no client of this
-        // endpoint and is refused as that, before any record is read.
-        _ => Err(invalid_client()),
+        // profile of this service defines. `grantType` is "one of the following
+        // values, depending on the grant type that you want" — the four grants
+        // above and no other
+        // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenWithIAMRequest",member="grantType")`),
+        // so any other value makes the REQUEST malformed: it is settled on the
+        // request alone, before any record is read, and says nothing about the
+        // `clientId` beside it — this request shape models no client credential at
+        // all. The service's own answer to this class is the fixed text of the
+        // malformed-request class, the one the sibling token operation gives for
+        // the identical mistake.
+        _ => Err(invalid_request(st::DESCRIPTION_INVALID_REQUEST)),
     }
 }
 
@@ -497,6 +504,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no client credential of its own. The region the request is addressed to
         // is what binds the tokens it issues and the tokens it accepts.
         let region = st::request_region(ctx.parts());
+        // What the application a registration was entitled by restricts it to, read before
+        // this store is locked, for the same reason and with the same reading as
+        // `CreateToken`: the application is IAM Identity Center's own record, and a
+        // registration no application entitled is restricted by none.
+        let entitled_scopes =
+            st::registration_entitled_scopes(&*self.engine, &state, &input.client_id, &region, now);
         let mut store = state.lock();
 
         // The grant the request is built on is settled first, against this
@@ -541,6 +554,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already carry, and a request naming none keeps that grant's own scopes.
         let requested_scopes = input.scope.clone().unwrap_or_default();
         if !client.allows_scopes(&requested_scopes) {
+            return Err(invalid_scope());
+        }
+        // "At authorization, the scopes ... available to this client will be restricted by
+        // this application resource" (`RegisterClientRequest$entitledApplicationArn`): a
+        // scope the entitled application is not configured with is outside what this client
+        // may be granted, whatever its registration or the grant it spends named.
+        if !st::scopes_within_grant(&entitled_scopes, &requested_scopes) {
             return Err(invalid_scope());
         }
 
@@ -650,15 +670,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // requester asked to receive one ("Refresh Token -
                 // urn:ietf:params:oauth:token-type:refresh_token").
                 let with_refresh_token = requested_token_type == st::TOKEN_TYPE_URI_REFRESH_TOKEN;
-                let token = store.issue_token(
+                let token = store.issue_token_bound_to(
                     &input.client_id,
                     &region,
                     scopes,
                     with_refresh_token,
-                    // An exchange is built on an access token of a sign-in
-                    // session already on record and authenticates no user of its
-                    // own, so what it issues is another token of that session.
-                    st::SignInSession::Continued(&subject.sign_in_session),
+                    st::SpentGrant {
+                        // An exchange is built on an access token of a sign-in
+                        // session already on record and authenticates no user of
+                        // its own, so what it issues is another token of that
+                        // session…
+                        sign_in: st::SignInSession::Continued(&subject.sign_in_session),
+                        // …and of whoever that session is a session OF: the exchange
+                        // asserts nothing about the subject beyond what the subject
+                        // token already carries, so a token exchanged from an
+                        // identity-bound one is bound to the same identity, and one
+                        // exchanged from a token bound to none binds none.
+                        identity: subject.identity.clone(),
+                    },
                     now,
                 );
                 Issued {
@@ -675,18 +704,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             refresh_token: issued.token.refresh_token,
             // `idToken` "identifies the user associated with the issued access
             // token", and `awsAdditionalDetails.identityContext` is a context
-            // assertion about that same user. The two grants resolved here are
-            // issued to clients and neither authenticates an Identity Center user —
-            // the JWT-bearer grant is the one that does, and it answers from
-            // `exchange_assertion` below — so there is no identity to describe:
-            // both are left absent rather than filled with a value nothing
-            // computed.
+            // assertion about that same user — so both are stated exactly for a
+            // token bound to an identity. Neither grant resolved here
+            // authenticates a user of its own, but a token exchange carries over
+            // the identity its subject token is bound to, so what the minted
+            // record states is what is answered here.
             id_token: issued.token.id_token,
             issued_token_type: Some(issued.issued_token_type),
             // "The list of scopes for which authorization is granted" — absent
             // when the grant carried none.
             scope: (!issued.token.scopes.is_empty()).then_some(issued.token.scopes),
-            aws_additional_details: None,
+            // "The trusted context assertion ... provides access to
+            // `sts:identity_context` claim in the `idToken` without JWT parsing": the
+            // same value the identity token carries, so a caller reads it from either.
+            aws_additional_details: issued.token.identity_context.map(|identity_context| {
+                AwsAdditionalDetails {
+                    identity_context: Some(identity_context),
+                }
+            }),
         })
     }
 }

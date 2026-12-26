@@ -83,9 +83,8 @@ impl PageTokenEnvelope {
         identity: &[&str],
         key_is_modelled: impl FnOnce(&str) -> bool,
     ) -> Option<String> {
-        self.resume_boundary(token, identity, |key| {
-            key_is_modelled(key).then(|| key.to_string())
-        })
+        let key = self.boundary_field(token, identity)?;
+        key_is_modelled(&key).then_some(key)
     }
 
     /// The boundary `token` names for the query `identity` names, read from the payload's last
@@ -96,6 +95,11 @@ impl PageTokenEnvelope {
     ///
     /// [`Self::resume_key`] is this with the boundary spelled as the key itself; a listing
     /// whose boundary is a POSITION reads it as the number it is.
+    ///
+    /// The reading itself — the decoding, the stamp check, the identity comparison and the
+    /// field count — is [`Self::boundary_field`], which is not generic, so the whole envelope
+    /// is ONE compiled copy however many listings and boundary types read a token through it;
+    /// what is instantiated per boundary type is only the call to `boundary_of`.
     #[must_use]
     pub fn resume_boundary<Boundary>(
         &self,
@@ -103,6 +107,13 @@ impl PageTokenEnvelope {
         identity: &[&str],
         boundary_of: impl FnOnce(&str) -> Option<Boundary>,
     ) -> Option<Boundary> {
+        boundary_of(&self.boundary_field(token, identity)?)
+    }
+
+    /// The payload's last field of `token` for the query `identity` names, or `None` when
+    /// `token` is not one this listing issued for that query. The whole envelope reading, in
+    /// one copy: see [`Self::resume_boundary`].
+    fn boundary_field(&self, token: &str, identity: &[&str]) -> Option<String> {
         let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
         let mut fields = decoded.strip_prefix(self.stamp)?.split(FIELD_SEPARATOR);
         for expected in identity {
@@ -114,6 +125,6 @@ impl PageTokenEnvelope {
         if fields.next().is_some() {
             return None;
         }
-        boundary_of(boundary)
+        Some(boundary.to_string())
     }
 }

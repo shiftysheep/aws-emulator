@@ -63,6 +63,12 @@ fn required(fields: &str) -> String {
     format!("These fields are required: [{fields}]")
 }
 
+/// The sentence a schema diagnostic states the member a state's own schema is SELECTED
+/// by (`Type`) with: that one member, named on its own.
+fn required_member(field: &str) -> String {
+    format!("The field '{field}' is required")
+}
+
 /// The sentence a schema diagnostic states the requirement `field` belongs to with,
 /// read off the one table the service holds a state to its type's fields with
 /// (`state_required_fields`): a requirement the language declares as ONE field is
@@ -454,9 +460,10 @@ async fn an_update_refused_for_a_missing_field_stores_nothing() {
     }
 }
 
-/// `Type` is the field EVERY state owes, reported like every other field an object
-/// owes — and a `Type` whose value is not one of the types the language defines is
-/// reported at the member, naming the values it admits.
+/// `Type` is the field EVERY state owes, and the member the rest of a state's schema
+/// is SELECTED by, so it is the one required member the service names on its own —
+/// and a `Type` whose value is not one of the types the language defines is reported
+/// at the member, naming the values it admits.
 ///
 /// The rows differ along whether `Type` is absent, is a string outside the catalog
 /// (a name the language has no state for, the wrong case, a defined name with
@@ -473,7 +480,7 @@ async fn a_state_owes_a_type_the_language_defines() {
             "a state with no Type at all",
             json!({ "End": true }),
             format!("/States/{STATE}"),
-            required("Type"),
+            required_member("Type"),
         ),
         (
             "a Type the language has no state for",
@@ -505,7 +512,7 @@ async fn a_state_owes_a_type_the_language_defines() {
             "a state with no Type inside a Map state's ItemProcessor",
             json!({ "End": true }),
             format!("/States/M/ItemProcessor/States/{STATE}"),
-            required("Type"),
+            required_member("Type"),
         ),
     ];
 

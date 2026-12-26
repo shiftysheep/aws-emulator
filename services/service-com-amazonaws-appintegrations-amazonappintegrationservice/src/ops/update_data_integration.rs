@@ -162,16 +162,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A name names at most one DataIntegration in this account — the invariant
         // `CreateDataIntegration` keeps with its `DuplicateResourceException` — so a
         // rename onto a name another resource holds is refused rather than breaking it.
-        // The sentence is the create's, the one this service answers that breach with
+        // Which names collide is decided by the ONE predicate this service keeps for that
+        // invariant ([`crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState::data_integration_name_taken`]),
+        // asked here to exclude the integration being renamed, which already holds its own
+        // name. The sentence is the create's, the one this service answers that breach with
         // ([`crate::state::data_integration_name_already_exists`]); this operation models
         // no duplicate error, so it is reported as the `InvalidRequestException` ("the
         // request is not valid") it does model.
         if let Some(name) = input.name.as_deref() {
-            if state
-                .data_integrations
-                .values()
-                .any(|record| record.name == name && record.id != id)
-            {
+            if state.data_integration_name_taken(name, Some(id.as_str())) {
                 return Err(UpdateDataIntegrationErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: Some(crate::state::data_integration_name_already_exists(name)),

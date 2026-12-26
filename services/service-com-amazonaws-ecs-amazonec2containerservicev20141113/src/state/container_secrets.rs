@@ -94,6 +94,11 @@ use ::service_com_amazonaws_secretsmanager_secretsmanager::state::secret_retriev
 
 use super::*;
 
+/// The other values a container definition has the agent fetch before it starts: the variables
+/// the Amazon S3 objects its `environmentFiles` names state.
+mod environment_files;
+pub use environment_files::*;
+
 /// One value a container definition has the agent fetch for it.
 #[derive(Debug, Clone)]
 pub struct ContainerSecret {
@@ -882,6 +887,153 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: the selectors a `valueFrom` writes after a secret's own ARN —
+    /// `<secret-arn>:<json-key>:<version-stage>:<version-id>` — are POSITIONAL, so a position
+    /// left EMPTY selects that position's default, whatever is written in the positions beside
+    /// it: the whole value for the key position ("you can also specify a specific JSON key
+    /// within the secret"), and the version a read naming none is served for the two version
+    /// positions. A reference whose key position names a key therefore selects exactly that
+    /// key's value however many of the positions after it are written out empty, and one whose
+    /// key position is itself empty exposes the whole value however many are.
+    #[test]
+    fn an_empty_selector_position_selects_that_positions_default() {
+        let document =
+            ::serde_json::json!({ "USERNAME": "admin", "PASSWORD": "s3cret" }).to_string();
+        let rows = &[
+            SelectorRow {
+                case: "the json key alone, with no position written after it",
+                written: ":PASSWORD",
+                json_key: Some("PASSWORD"),
+                version_stage: None,
+                version_id: None,
+                exposed: Some("s3cret"),
+            },
+            SelectorRow {
+                case: "the json key with both version positions written out empty",
+                written: ":PASSWORD::",
+                json_key: Some("PASSWORD"),
+                version_stage: None,
+                version_id: None,
+                exposed: Some("s3cret"),
+            },
+            SelectorRow {
+                case: "another key of the same document, written with that same form",
+                written: ":USERNAME::",
+                json_key: Some("USERNAME"),
+                version_stage: None,
+                version_id: None,
+                exposed: Some("admin"),
+            },
+            SelectorRow {
+                case: "the json key with one empty position after it",
+                written: ":PASSWORD:",
+                json_key: Some("PASSWORD"),
+                version_stage: None,
+                version_id: None,
+                exposed: Some("s3cret"),
+            },
+            SelectorRow {
+                case: "the json key beside a staging label, the version id left empty",
+                written: ":PASSWORD:AWSCURRENT:",
+                json_key: Some("PASSWORD"),
+                version_stage: Some("AWSCURRENT"),
+                version_id: None,
+                exposed: Some("s3cret"),
+            },
+            SelectorRow {
+                case: "the json key beside a version id, the staging label left empty",
+                written: ":PASSWORD::0a1b2c3d",
+                json_key: Some("PASSWORD"),
+                version_stage: None,
+                version_id: Some("0a1b2c3d"),
+                exposed: Some("s3cret"),
+            },
+            SelectorRow {
+                case: "a version id alone, the key and the staging label left empty",
+                written: ":::0a1b2c3d",
+                json_key: None,
+                version_stage: None,
+                version_id: Some("0a1b2c3d"),
+                exposed: None,
+            },
+            SelectorRow {
+                case: "a staging label alone, the key and the version id left empty",
+                written: "::AWSPREVIOUS:",
+                json_key: None,
+                version_stage: Some("AWSPREVIOUS"),
+                version_id: None,
+                exposed: None,
+            },
+            SelectorRow {
+                case: "every position left empty",
+                written: ":::",
+                json_key: None,
+                version_stage: None,
+                version_id: None,
+                exposed: None,
+            },
+            SelectorRow {
+                case: "one empty position after the ARN",
+                written: ":",
+                json_key: None,
+                version_stage: None,
+                version_id: None,
+                exposed: None,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let value_from = format!("{SECRET}{}", row.written);
+            let Some(reference) = SecretsManagerReference::parse(&value_from) else {
+                panic!("case {case:?}: expected {value_from:?} to name a secret, it named none");
+            };
+            assert_eq!(
+                reference.secret_arn, SECRET,
+                "case {case:?}: expected the secret {SECRET:?}, got {:?}",
+                reference.secret_arn
+            );
+            let selectors = (
+                reference.json_key.as_deref(),
+                reference.version_stage.as_deref(),
+                reference.version_id.as_deref(),
+            );
+            let expected = (row.json_key, row.version_stage, row.version_id);
+            assert_eq!(
+                selectors, expected,
+                "case {case:?}: expected {expected:?}, got {selectors:?}"
+            );
+            // A key position left empty exposes the whole document the secret holds, which is
+            // what the bare reference beside such a selector gives its own variable.
+            let expected_value = row.exposed.unwrap_or(document.as_str());
+            let selected = exposed_value(&document, reference.json_key.as_deref(), SECRET);
+            let actual: Result<&str, &str> = selected.as_deref().map_err(String::as_str);
+            assert_eq!(
+                actual,
+                Ok(expected_value),
+                "case {case:?}: expected {expected_value:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// One row of [`an_empty_selector_position_selects_that_positions_default`]: what a
+    /// `valueFrom` writes after the secret's own ARN, the three selectors that names, and the
+    /// value such a reference exposes out of that test's document.
+    struct SelectorRow {
+        /// What the row is, named by every assertion it makes.
+        case: &'static str,
+        /// The selector text written after the ARN, leading separator and all.
+        written: &'static str,
+        /// The key position it names, and `None` where that position is empty.
+        json_key: Option<&'static str>,
+        /// The staging-label position it names, and `None` where that position is empty.
+        version_stage: Option<&'static str>,
+        /// The version-id position it names, and `None` where that position is empty.
+        version_id: Option<&'static str>,
+        /// The value the reference exposes, and `None` for the whole document — what a
+        /// reference whose key position is empty exposes, whatever it writes after it.
+        exposed: Option<&'static str>,
     }
 
     /// RULE: the principal a retrieval is made by is an assumed-role session of the

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAIWorkloadConfigs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAIWorkloadConfigs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAIWorkloadConfigs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the AI workload configurations `CreateAIWorkloadConfig` stored, filtered by
+//! name substring and creation-time window, ordered by the requested sort key and
+//! direction, and cut into one page with a `NextToken` whenever a further page exists.
+//! A pure READ: a workload configuration carries no status the clock moves, so this
+//! listing writes nothing. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -148,20 +145,128 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAIWorkloadConfigs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAIWorkloadConfigsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAIWorkloadConfigs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` and `SortOrder` are modelled enums, so the boundary constraint walk has
+        // ALREADY refused a value outside either value set before this handler runs. The
+        // two checks below are belt-and-braces for a model that stops declaring the enum:
+        // the default each falls back to must never be read as a sort the code cannot
+        // perform, which is why neither silently falls through to the default branch.
+        // `SortBy`'s documented default is `CreationTime` and `SortOrder`'s is
+        // `Descending` — the service-wide defaults named once in `crate::state`.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !LIST_A_I_WORKLOAD_CONFIGS_SORT_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                LIST_A_I_WORKLOAD_CONFIGS_SORT_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        let after = input.creation_time_after.map(crate::state::timestamp_key);
+        let before = input.creation_time_before.map(crate::state::timestamp_key);
+
+        // A pure READ: a workload configuration is inert data and carries no status the
+        // clock moves, so this listing reports exactly what `CreateAIWorkloadConfig` stored
+        // and what `DescribeAIWorkloadConfig` replays, and writes nothing.
+        let store = state.lock();
+        let mut matching: Vec<&crate::state::AIWorkloadConfig> = store
+            .ai_workload_configs
+            .values()
+            .filter(|config| {
+                // `NameContains` selects on a SUBSTRING of the name ("returns only
+                // configurations whose name contains the specified string"), so a needle
+                // equal to a whole name selects that one configuration alone.
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| config.name.contains(needle))
+            })
+            .filter(|config| {
+                // Both bounds are inclusive, so an instant copied straight out of a prior
+                // response's `CreationTime` still selects the configuration carrying it.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(config.creation_time));
+                after.is_none_or(|bound| created >= bound)
+                    && before.is_none_or(|bound| created <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays
+        // `AIWorkloadConfigName` ascending in both directions, so two configurations
+        // created in the same instant keep one order whichever way the page is sorted —
+        // and a `NextToken` resolved against a freshly computed result set lands on the
+        // same boundary.
+        matching.sort_by(|left, right| {
+            let by_key = if sort_by == "Name" {
+                left.name.cmp(&right.name)
+            } else {
+                crate::state::timestamp_key(crate::state::timestamp(left.creation_time)).cmp(
+                    &crate::state::timestamp_key(crate::state::timestamp(right.creation_time)),
+                )
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|config| config.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // This operation documents no `MaxResults` default, so an absent one takes the
+        // service's own ceiling and an explicit one is capped by it: no single call can
+        // serialise the whole store. The token below is emitted whenever anything is left,
+        // so a paginating client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < matching.len() => Some(crate::state::encode_page_token(&last.name)),
+            _ => None,
+        };
+
+        Ok(ListAIWorkloadConfigsOutput {
+            ai_workload_configs: page
+                .iter()
+                .map(|config| AIWorkloadConfigSummary {
+                    ai_workload_config_name: config.name.clone(),
+                    ai_workload_config_arn: config.arn.clone(),
+                    creation_time: crate::state::timestamp(config.creation_time),
+                })
+                .collect(),
+            next_token,
+        })
     }
 }
+

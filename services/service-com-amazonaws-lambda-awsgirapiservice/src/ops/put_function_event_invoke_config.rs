@@ -234,6 +234,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ResolveFailure::NotFound(message) => not_found(message),
         })?;
 
+        // A DURABLE function takes no asynchronous-invocation destination: what its work came
+        // to is reported through the execution the invocation started rather than through an
+        // invocation record, so there is no record for a destination to be given and the
+        // request is refused before anything is persisted, in AWS's own sentence for that
+        // refusal (see [`crate::state::durable_destination_refusal`]). The configuration read
+        // is the one the request ADDRESSED, because the destination would govern the
+        // asynchronous invocations of that qualifier.
+        if let Some(message) = crate::state::durable_destination_refusal(
+            record
+                .config_of(&qualifier)
+                .and_then(|config| config.durable_config.as_ref()),
+            input.destination_config.as_ref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         // An asynchronous-invocation destination is a resource of one of the kinds the member
         // enumerates, in the slot that kind is documented for: a configuration naming a
         // resource of any other service, a FIFO queue or FIFO topic in either slot, or an

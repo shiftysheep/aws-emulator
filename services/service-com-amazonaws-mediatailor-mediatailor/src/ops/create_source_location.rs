@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSourceLocation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSourceLocation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSourceLocation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: creates the source location named by `SourceLocationName` in
+//! [`crate::state`] and answers with the PERSISTED record — the members the request
+//! carried, plus the ARN and the two instants this service derives when it mints the
+//! source location. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -91,6 +86,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{
+    request_region, stored_source_location_violation, tag_set_violation, SourceLocationRecord,
+    SourceLocationView,
+};
+use std::collections::{BTreeMap, HashMap};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -98,14 +98,20 @@ use super::types::*;
 // `CreateSourceLocationError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `CreateSourceLocationError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mediatailor#CreateSourceLocation")]
+/// This operation's modelled failures.
+///
+/// The model lists no error on `CreateSourceLocation` itself, so
+/// `BadRequestException` — the one client error this SERVICE declares ("A request
+/// contains unexpected data", HTTP 400) — is widened in with `extra_errors` to
+/// refuse a request that names a source location the account already has, or
+/// values the stored source location cannot be built from.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mediatailor#CreateSourceLocation",
+    extra_errors = ["BadRequestException"]
+)]
 #[derive(Debug)]
 pub enum CreateSourceLocationErrorModeled {
+    BadRequestException(BadRequestException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -122,6 +128,22 @@ impl From<CreateSourceLocationErrorModeled> for CreateSourceLocationError {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
 }
+
+/// How this service states that the requested source location name is already
+/// in use.
+///
+/// The service words a create refused for a name the account already holds as
+/// one fixed sentence: it reports the class of the mistake (the name is taken)
+/// and what to do about it (pick another one), and it carries no value from the
+/// request or from the stored resource — the same sentence `CreateChannel`
+/// answers its own collision with (`CHANNEL_ALREADY_EXISTS_MESSAGE` in
+/// `create_channel.rs`), stated for the resource this operation mints. Because
+/// the model declares a single client error for this service, the sentence is
+/// the only thing that tells a caller a name collision apart from any other
+/// refused create, so it is held fixed here rather than built per request.
+const SOURCE_LOCATION_ALREADY_EXISTS_MESSAGE: &str =
+    "This source location already exists. Create a unique source location and resubmit your \
+     request.";
 
 /// The `CreateSourceLocation` operation.
 ///
@@ -159,18 +181,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSourceLocation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSourceLocationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSourceLocation"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one
+            // `InMemoryEngine` and hands it to every operation. Without the
+            // store there is no source location to persist or report, so answer
+            // the scaffold's 501 rather than a response nothing backs.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateSourceLocation",
+            ));
+        };
+
+        // `SourceLocationName` is this source location's identifier: it keys the
+        // store, it is the last segment of the ARN, and it is the `@httpLabel`
+        // of every other source-location route. A value that is empty, or that
+        // carries the URI path separator, can therefore address no source
+        // location.
+        if input.source_location_name.is_empty() || input.source_location_name.contains('/') {
+            return Err(CreateSourceLocationErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(format!(
+                        "SourceLocationName must be a non-empty identifier that contains no '/': {}",
+                        input.source_location_name
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // Everything this source location would store is bounded, and the values
+        // the stored record is built from are checked, before any of it is
+        // stored.
+        if let Some(violation) = stored_source_location_violation(
+            &input.http_configuration,
+            input.default_segment_delivery_configuration.as_ref(),
+            input.segment_delivery_configurations.as_ref(),
+        ) {
+            return Err(CreateSourceLocationErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(violation),
+                },
+            )
+            .into());
+        }
+
+        // The tag set this source location would be created with: `Tags` is the
+        // set the new resource carries, and a request that omits the member
+        // creates it with none.
+        let requested_tags: Option<BTreeMap<String, String>> = input
+            .tags
+            .as_ref()
+            .map(|tags| tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        if let Some(violation) = requested_tags.as_ref().and_then(tag_set_violation) {
+            return Err(CreateSourceLocationErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(violation),
+                },
+            )
+            .into());
+        }
+
+        let region = request_region(ctx);
+        let arn = ::engine::emulator_arn(
+            "mediatailor",
+            &region,
+            &format!("sourceLocation/{}", input.source_location_name),
+        );
+        // A source location is created at one instant, and nothing has modified
+        // it since, so both of its timestamps are that instant.
+        let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
+
+        let mut store = state.lock();
+
+        // A source location name identifies one source location in the account,
+        // so a request naming one the account already holds is unexpected data:
+        // it is refused with the service's own sentence for the collision, and
+        // the source location that is already stored is left exactly as it was —
+        // this returns before anything is written.
+        if store
+            .source_locations
+            .contains_key(&input.source_location_name)
+        {
+            return Err(CreateSourceLocationErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(SOURCE_LOCATION_ALREADY_EXISTS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The store holds a bounded number of source locations, so a caller
+        // cannot grow it without end on request-chosen names;
+        // `DeleteSourceLocation` releases capacity.
+        if !store.can_hold_source_location() {
+            return Err(CreateSourceLocationErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(format!(
+                        "this emulator holds at most {} source locations; delete one before \
+                         creating {}",
+                        crate::state::MAX_SOURCE_LOCATIONS,
+                        input.source_location_name
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let record = SourceLocationRecord {
+            name: input.source_location_name.clone(),
+            arn: arn.clone(),
+            creation_time: now,
+            last_modified_time: now,
+            http_configuration: input.http_configuration.clone(),
+            access_configuration: input.access_configuration.clone(),
+            default_segment_delivery_configuration: input
+                .default_segment_delivery_configuration
+                .clone(),
+            segment_delivery_configurations: input.segment_delivery_configurations.clone(),
+        };
+
+        // Tags are stored once, under the resource's ARN, so `TagResource` and
+        // the source-location reads see one tag set. An empty `Tags` map is a tag
+        // set with nothing in it, so it leaves the source location untagged.
+        if let Some(tags) = requested_tags.filter(|tags| !tags.is_empty()) {
+            store.tags_by_arn.insert(arn.clone(), tags);
+        }
+
+        store
+            .source_locations
+            .insert(input.source_location_name.clone(), record.clone());
+        let tags: HashMap<String, String> = store.tags_of(&arn);
+
+        Ok(CreateSourceLocationOutput::from_record(&record, tags))
     }
 }

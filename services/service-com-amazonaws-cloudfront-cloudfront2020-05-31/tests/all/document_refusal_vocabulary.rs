@@ -234,14 +234,14 @@ async fn a_constraint_on_a_document_member_is_refused_as_malformed_xml() {
         },
         // The control: a request with a body to give that carried NONE has no payload at all,
         // so the member that is really absent is the payload itself rather than a member
-        // nested inside it.
+        // nested inside it — and the value that member was given IS the null document.
         Row {
             case: "a create carrying no document at all",
             method: "POST",
             uri: distributions.clone(),
             body: String::new(),
-            message: "1 validation error detected: Value at 'distributionConfig' failed to \
-                      satisfy constraint: Member must not be null"
+            message: "1 validation error detected: Value null at 'distributionConfig' failed \
+                      to satisfy constraint: Member must not be null"
                 .to_string(),
         },
     ];

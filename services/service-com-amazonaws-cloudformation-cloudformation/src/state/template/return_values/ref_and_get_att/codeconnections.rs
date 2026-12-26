@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `Ref` returns for an AWS CodeConnections CONNECTION or HOST and what `Fn::GetAtt` reads
-//! off either — one concern of [`super`], carried here so that family's rows live together and
-//! that file stays inside the line bound this project holds a file to.
+//! What `Ref` returns for a connection or a HOST of the AWS connections API — at either of the
+//! two endpoints that API publishes — and what `Fn::GetAtt` reads off one: one concern of
+//! [`super`], carried here so that family's rows live together and that file stays inside the line
+//! bound this project holds a file to.
 //!
 //! Each resource's identity is the ARN AWS CodeConnections MINTS: `CreateConnection` takes the
 //! connection's `ConnectionName` and `CreateHost` the host's `Name`, neither taking an
@@ -23,6 +24,7 @@
 use super::*;
 
 use crate::state::provisioner::codeconnections_resources as codeconnections;
+use crate::state::provisioner::codestarconnections_resources as codestarconnections;
 
 /// The resource path each type's ARN carries before the id that service minted.
 const CONNECTION_PATH: &str = "connection";
@@ -41,8 +43,17 @@ pub(super) fn codeconnections_return_values(
 ) -> (String, BTreeMap<String, String>) {
     let id = generated_uuid(resource_type, name);
     match resource_type {
-        codeconnections::CODECONNECTIONS_CONNECTION => {
-            let arn = codeconnections_arn(region, CONNECTION_PATH, &id);
+        codeconnections::CODECONNECTIONS_CONNECTION
+        | codestarconnections::CODESTARCONNECTIONS_CONNECTION => {
+            // Each endpoint of this API mints its ARNs under its OWN namespace, so the stand-in
+            // carries the namespace of the endpoint the declared type names.
+            let namespace = match resource_type {
+                codestarconnections::CODESTARCONNECTIONS_CONNECTION => {
+                    codestarconnections::CODESTARCONNECTIONS_SIGNING_NAME
+                }
+                _ => codeconnections::CODECONNECTIONS_SIGNING_NAME,
+            };
+            let arn = connections_arn(namespace, region, CONNECTION_PATH, &id);
             attributes.insert(
                 codeconnections::CONNECTION_ARN_ATTRIBUTE.to_string(),
                 arn.clone(),
@@ -61,7 +72,12 @@ pub(super) fn codeconnections_return_values(
             (arn, attributes)
         }
         codeconnections::CODECONNECTIONS_HOST => {
-            let arn = codeconnections_arn(region, HOST_PATH, &id);
+            let arn = connections_arn(
+                codeconnections::CODECONNECTIONS_SIGNING_NAME,
+                region,
+                HOST_PATH,
+                &id,
+            );
             attributes.insert(codeconnections::HOST_ARN_ATTRIBUTE.to_string(), arn.clone());
             // The `HostId` is the id the ARN above carries, which is the one place either value
             // comes from.
@@ -79,12 +95,9 @@ pub(super) fn codeconnections_return_values(
     }
 }
 
-/// One ARN of that service: its own namespace (that model's `awsService.arnNamespace`, which is
-/// also its `sigv4Name`), the resource path the type's ARNs carry and the identity under it.
-fn codeconnections_arn(region: &str, path: &str, resource: &str) -> String {
-    ::emulator_server::emulator_arn(
-        codeconnections::CODECONNECTIONS_SIGNING_NAME,
-        region,
-        &format!("{path}/{resource}"),
-    )
+/// One ARN of this API family: the `namespace` the answering endpoint mints its ARNs under (that
+/// model's `awsService.arnNamespace`, which is also its `sigv4Name`), the resource path the type's
+/// ARNs carry and the identity under it.
+fn connections_arn(namespace: &str, region: &str, path: &str, resource: &str) -> String {
+    ::emulator_server::emulator_arn(namespace, region, &format!("{path}/{resource}"))
 }

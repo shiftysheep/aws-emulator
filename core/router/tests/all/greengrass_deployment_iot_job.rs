@@ -35,6 +35,12 @@
 //! whose targets have all finished is reported finished exactly when the model says it
 //! is finished by them.
 //!
+//! The job's CONFIGURATION joins the two services the same way: `iotJobConfiguration`
+//! "specifies the rollout, timeout, and stop configurations", and those configure the job,
+//! so what a deployment sends is what `iot:DescribeJob` reports — including the one member
+//! of it the service checks rather than keeps, the in-progress timeout the jobs plane
+//! refuses outside its documented interval.
+//!
 //! Only this configuration — Greengrass V2, the IoT control plane, the IoT Jobs data
 //! plane and the IoT data plane mounted on ONE engine, which is what `core/router` ships —
 //! makes the join observable at all.
@@ -59,8 +65,8 @@ const IOT_DATA: &str = "iotdata";
 
 /// Modelled `JobStatus` values (`IN_PROGRESS`, `CANCELED`, `COMPLETED`,
 /// `DELETION_IN_PROGRESS`, `SCHEDULED`).
-const JOB_IN_PROGRESS: &str = "IN_PROGRESS";
-const JOB_CANCELED: &str = "CANCELED";
+pub(crate) const JOB_IN_PROGRESS: &str = "IN_PROGRESS";
+pub(crate) const JOB_CANCELED: &str = "CANCELED";
 const JOB_COMPLETED: &str = "COMPLETED";
 
 /// The `JobExecutionStatus` values these rows name
@@ -248,7 +254,11 @@ impl Emulator {
         .await
     }
 
-    async fn describe_job(&self, job_id: &str) -> Answer {
+    /// `iot:DescribeJob` — the job one of the two planes MINTED, read in the plane that owns
+    /// jobs. Shared with the sibling suite
+    /// `all/greengrass_deployment_supersede_status.rs`, whose rows read the job of a
+    /// revision a later one replaced.
+    pub(crate) async fn describe_job(&self, job_id: &str) -> Answer {
         self.call(IOT, "GET", &format!("/jobs/{job_id}"), None).await
     }
 
@@ -383,13 +393,40 @@ pub(crate) fn thing_arn(name: &str) -> String {
     format!("arn:aws:iot:{REGION}:{ACCOUNT}:thing/{name}")
 }
 
-/// One row: a deployment to create, and the in-progress timeout its IoT job
-/// configuration carries (`None` for a request that sends no configuration at all).
+/// One row: a deployment to create, the whole `iotJobConfiguration` its create sends, and the
+/// three configuration structures its IoT job then reports.
+///
+/// `iotJobConfiguration` "specifies the rollout, timeout, and stop configurations for the
+/// deployment configuration", and those configure the JOB that applies the deployment — so
+/// each structure a deployment sends is the job's, member for member, as `iot:DescribeJob`
+/// reports it. That is the other half of the join these rows drive, so it is a column of this
+/// table rather than a test of its own: every router suite links into ONE test binary, and a
+/// second `Emulator` walk over the same front door is paid for in that binary's size.
 struct DeploymentCase {
     case: &'static str,
     target_arn: String,
     deployment_name: &'static str,
-    in_progress_timeout_minutes: Option<i64>,
+    /// The `iotJobConfiguration` member of the create, or `None` for a create that sends
+    /// none.
+    configuration: Option<Value>,
+    /// `job.jobExecutionsRolloutConfig`, which every job reports — the empty structure for a
+    /// job whose creator configured no rollout.
+    rollout: Value,
+    /// `job.abortConfig`, or `None` for a job that carries no abort criteria: that member has
+    /// no empty form.
+    abort: Option<Value>,
+    /// `job.timeoutConfig`, reported for every job in the same way.
+    timeout: Value,
+}
+
+/// One `abortConfig` criterion, as a create sends one and a job reports it back.
+fn abort_criterion(failure_type: &str, threshold: Value, minimum: i64) -> Value {
+    json!({
+        "failureType": failure_type,
+        "action": "CANCEL",
+        "thresholdPercentage": threshold,
+        "minNumberOfExecutedThings": minimum,
+    })
 }
 
 /// RULE: the `iotJobId` / `iotJobArn` a deployment reports address a job that EXISTS in
@@ -404,19 +441,118 @@ async fn a_deployments_iot_job_is_resolvable_in_the_iot_jobs_plane() {
             case: "a thing-group target, no job configuration",
             target_arn: thing_group_arn("MyGreengrassCoreGroup"),
             deployment_name: "group-deployment",
-            in_progress_timeout_minutes: None,
+            configuration: None,
+            rollout: json!({}),
+            abort: None,
+            timeout: json!({}),
         },
         DeploymentCase {
             case: "a thing-group target with an in-progress timeout",
             target_arn: thing_group_arn("TimedGreengrassCoreGroup"),
             deployment_name: "timed-group-deployment",
-            in_progress_timeout_minutes: Some(10),
+            configuration: Some(json!({
+                "timeoutConfig": { "inProgressTimeoutInMinutes": 10 },
+            })),
+            rollout: json!({}),
+            abort: None,
+            timeout: json!({ "inProgressTimeoutInMinutes": 10 }),
         },
         DeploymentCase {
             case: "a second revision for one target",
             target_arn: thing_group_arn("MyGreengrassCoreGroup"),
             deployment_name: "group-deployment-revised",
-            in_progress_timeout_minutes: Some(1),
+            configuration: Some(json!({
+                "timeoutConfig": { "inProgressTimeoutInMinutes": 1 },
+            })),
+            rollout: json!({}),
+            abort: None,
+            timeout: json!({ "inProgressTimeoutInMinutes": 1 }),
+        },
+        DeploymentCase {
+            case: "a rollout ceiling alone",
+            target_arn: thing_group_arn("CappedFleet"),
+            deployment_name: "capped-rollout",
+            configuration: Some(json!({
+                "jobExecutionsRolloutConfig": { "maximumPerMinute": 35 },
+            })),
+            rollout: json!({ "maximumPerMinute": 35 }),
+            abort: None,
+            timeout: json!({}),
+        },
+        DeploymentCase {
+            case: "a growing rollout rate, grown on notified things, and a ceiling",
+            target_arn: thing_group_arn("GrowingFleet"),
+            deployment_name: "growing-rollout",
+            configuration: Some(json!({
+                "jobExecutionsRolloutConfig": {
+                    "exponentialRate": {
+                        "baseRatePerMinute": 6,
+                        "incrementFactor": 1.7,
+                        "rateIncreaseCriteria": { "numberOfNotifiedThings": 4 },
+                    },
+                    "maximumPerMinute": 35,
+                },
+            })),
+            rollout: json!({
+                "exponentialRate": {
+                    "baseRatePerMinute": 6,
+                    "incrementFactor": 1.7,
+                    "rateIncreaseCriteria": { "numberOfNotifiedThings": 4 },
+                },
+                "maximumPerMinute": 35,
+            }),
+            abort: None,
+            timeout: json!({}),
+        },
+        DeploymentCase {
+            case: "a growing rate grown on succeeded things, at the range's bounds",
+            target_arn: thing_group_arn("SucceededFleet"),
+            deployment_name: "bounded-rollout",
+            configuration: Some(json!({
+                "jobExecutionsRolloutConfig": {
+                    "exponentialRate": {
+                        "baseRatePerMinute": 1000,
+                        "incrementFactor": 5.0,
+                        "rateIncreaseCriteria": { "numberOfSucceededThings": 1 },
+                    },
+                    "maximumPerMinute": 1000,
+                },
+            })),
+            rollout: json!({
+                "exponentialRate": {
+                    "baseRatePerMinute": 1000,
+                    "incrementFactor": 5.0,
+                    "rateIncreaseCriteria": { "numberOfSucceededThings": 1 },
+                },
+                "maximumPerMinute": 1000,
+            }),
+            abort: None,
+            timeout: json!({}),
+        },
+        DeploymentCase {
+            case: "every structure at once, with several abort criteria",
+            target_arn: thing_group_arn("FullyConfiguredFleet"),
+            deployment_name: "fully-configured",
+            configuration: Some(json!({
+                "jobExecutionsRolloutConfig": { "maximumPerMinute": 1 },
+                "abortConfig": {
+                    "criteriaList": [
+                        abort_criterion("REJECTED", json!(0.5), 2),
+                        abort_criterion("TIMED_OUT", json!(99.99), 7),
+                        abort_criterion("ALL", json!(100.0), 1),
+                    ],
+                },
+                "timeoutConfig": { "inProgressTimeoutInMinutes": 45 },
+            })),
+            rollout: json!({ "maximumPerMinute": 1 }),
+            abort: Some(json!({
+                "criteriaList": [
+                    abort_criterion("REJECTED", json!(0.5), 2),
+                    abort_criterion("TIMED_OUT", json!(99.99), 7),
+                    abort_criterion("ALL", json!(100.0), 1),
+                ],
+            })),
+            timeout: json!({ "inProgressTimeoutInMinutes": 45 }),
         },
     ];
 
@@ -429,9 +565,8 @@ async fn a_deployments_iot_job_is_resolvable_in_the_iot_jobs_plane() {
             "deploymentName": case.deployment_name,
             "components": { "com.example.App": { "componentVersion": "1.0.0" } },
         });
-        if let Some(minutes) = case.in_progress_timeout_minutes {
-            request["iotJobConfiguration"] =
-                json!({ "timeoutConfig": { "inProgressTimeoutInMinutes": minutes } });
+        if let Some(configuration) = case.configuration.clone() {
+            request["iotJobConfiguration"] = configuration;
         }
 
         let created = emulator.create_deployment(request).await;
@@ -511,10 +646,19 @@ async fn a_deployments_iot_job_is_resolvable_in_the_iot_jobs_plane() {
             case.case,
             job.body
         );
+        // The job configuration the deployment sent IS the job's, structure for structure.
         assert_eq!(
-            job.number("/job/timeoutConfig/inProgressTimeoutInMinutes"),
-            case.in_progress_timeout_minutes,
-            "case {:?}: expected the configured in-progress timeout, got {:?}",
+            (
+                job.body.pointer("/job/jobExecutionsRolloutConfig"),
+                job.body.pointer("/job/abortConfig"),
+                job.body.pointer("/job/timeoutConfig"),
+            ),
+            (
+                Some(&case.rollout),
+                case.abort.as_ref(),
+                Some(&case.timeout),
+            ),
+            "case {:?}: expected the job configuration the deployment sent, got {:?}",
             case.case,
             job.body
         );
@@ -1008,3 +1152,6 @@ async fn a_deployment_is_recorded_only_for_a_target_iot_holds() {
         refused_again.body
     );
 }
+
+
+

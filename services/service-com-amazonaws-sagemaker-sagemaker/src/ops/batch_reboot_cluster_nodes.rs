@@ -269,13 +269,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // The cluster is this call's subject, so a name or ARN this account holds no
-        // cluster for is the modelled `ResourceNotFound` and no node is rebooted — the
+        // This call's subject is the cluster's NODES, and the identifier is resolved only to
+        // reach them, so a name or ARN this account holds no cluster for is the modelled
+        // `ResourceNotFound` carrying the condition alone for the ARN form
+        // (`store.node_scoped_cluster_not_found`) and no node is rebooted — the
         // top-level refusal, above the per-node failure lists, which report only about
         // nodes of a cluster that exists.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&cluster_name) else {
             return Err(BatchRebootClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.cluster_not_found(&cluster_name)),
+                message: Some(store.node_scoped_cluster_not_found(&cluster_name)),
             })
             .into());
         };

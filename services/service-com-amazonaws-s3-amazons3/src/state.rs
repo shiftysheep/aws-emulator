@@ -1307,9 +1307,10 @@ pub fn canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
 /// * `bucket-owner-read` — "Object owner gets FULL_CONTROL. Bucket owner gets READ";
 /// * `bucket-owner-full-control` — "Both the object owner and the bucket owner get
 ///   FULL_CONTROL";
-/// * `aws-exec-read` — "Owner gets FULL_CONTROL", the one grant of that row this emulator
-///   can state: the READ it also gives goes to an Amazon EC2 grantee whose canonical user
-///   id AWS publishes nowhere, and an id is not invented for it.
+/// * `aws-exec-read` — "Owner gets FULL_CONTROL. Amazon EC2 gets READ access to GET an
+///   Amazon Machine Image (AMI) bundle from Amazon S3" (the same table's row), so the ACL
+///   stands for two grants: the owner's, and a `READ` to the EC2 service's own canonical
+///   user ([`ec2_canonical_user_id`] is the grantee this emulator names it by).
 ///
 /// This emulator serves ONE account ([`canonical_user_id`]), so an object's owner and its
 /// bucket's owner are the same grantee: `bucket-owner-full-control` names that one
@@ -1322,7 +1323,11 @@ pub fn object_canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
             owner,
             AclGrant::to_canonical_user(canonical_user_id(), PERMISSION_READ),
         ],
-        "bucket-owner-full-control" | "aws-exec-read" => vec![owner],
+        "bucket-owner-full-control" => vec![owner],
+        "aws-exec-read" => vec![
+            owner,
+            AclGrant::to_canonical_user(ec2_canonical_user_id(), PERMISSION_READ),
+        ],
         shared if OBJECT_CANNED_A_C_L_VALUES.contains(&shared) => canned_acl_grants(shared)?,
         _ => return None,
     };
@@ -3086,6 +3091,30 @@ pub fn is_kms_key_arn(value: &str) -> bool {
 /// (`arn:aws:kms:<region>:<account-id>:key/<key-id>`).
 const KMS_KEY_RESOURCE_PREFIX: &str = "key/";
 
+/// Whether `value` is the ARN of an IAM ROLE:
+/// `arn:<partition>:iam::<account-id>:role/<role-name>`.
+///
+/// IAM is a GLOBAL service, so the Region field of one of its ARNs is empty, the account field
+/// carries the account that owns the role, and the resource part names the kind before the
+/// role's own path and name. Read through [`is_arn_of`], the crate's one ARN grammar, so every
+/// member that takes the ARN of a role — the role a replication configuration assumes, and the
+/// role a metadata configuration's annotation table is managed through — is judged by one
+/// reading of that form rather than by a rule of its own.
+pub fn is_iam_role_arn(value: &str) -> bool {
+    is_arn_of(
+        value,
+        "iam",
+        ArnField::Empty,
+        ArnField::Present,
+        IAM_ROLE_RESOURCE_PREFIX,
+    )
+}
+
+/// What an IAM role ARN's resource part begins with, before the role's own path and name: the
+/// resource kind, as AWS spells it in the ARN of a role
+/// (`arn:aws:iam::<account-id>:role/<role-name>`).
+const IAM_ROLE_RESOURCE_PREFIX: &str = "role/";
+
 /// Whether `configuration` is one S3 applies to a bucket, and what is wrong with it when
 /// it is not.
 ///
@@ -3847,6 +3876,18 @@ pub const METADATA_CONFIGURATION_STATE_DISABLED: &str = "DISABLED";
 /// (`smithy_query(query="shape",shape="TableSseAlgorithm")`).
 pub const METADATA_TABLE_SSE_KMS_ALGORITHM: &str = "aws:kms";
 
+/// The other `TableSseAlgorithm` value: S3 managed encryption, which uses a key S3 owns and
+/// so takes NO key ARN beside it — the member the two values of that enum differ by
+/// ([`metadata_table_encryption_argument_refusal`] judges the pair).
+pub const METADATA_TABLE_S3_MANAGED_ALGORITHM: &str = "AES256";
+
+// The pair above is the whole of what that enum publishes, so a value that is not the KMS one
+// is the S3-managed one.
+const _: () = assert!(
+    crate::ops::types::TABLE_SSE_ALGORITHM_VALUES.len() == 2,
+    "the encryption rules below are stated over the published pair of table algorithms"
+);
+
 /// The fewest days journal table records may be retained for: "Journal table records must
 /// be retained for a minimum of 7 days. To set this value, specify any whole number from
 /// `7` to `2147483647`" (`smithy_query(query="doc",shape="RecordExpiration",
@@ -3906,38 +3947,76 @@ pub const MAX_METADATA_TABLE_ROLE_CHARS: usize = 2048;
 /// nothing recorded.
 pub const MAX_METADATA_NAMESPACE_TABLES: usize = 3 * MAX_BUCKETS_PER_ACCOUNT;
 
-/// The [`INVALID_REQUEST_CODE`] message an encryption configuration a metadata table write
-/// carries earns, or `None` when there is nothing wrong with it.
+/// The [`INVALID_REQUEST_CODE`] message the VALUES an encryption configuration carries earn,
+/// or `None` when there is nothing wrong with them in themselves.
+///
+/// The two questions a container is judged by are asked at different points of a request, so
+/// they are two functions. This one asks what is wrong with the values THEMSELVES, which needs
+/// nothing but the request, and asks it in the order S3 answers them in:
+///
+/// * a container has to state an algorithm the published set admits — the member is required and
+///   targets a closed enum, so a container stating none describes no encryption at all and earns
+///   the refusal a value outside that set earns;
+/// * the two members have to agree: `AES256` is S3 managed encryption and uses a key S3 owns
+///   ([`METADATA_TABLE_S3_MANAGED_ALGORITHM`]), so a key stated beside it is a value the other
+///   member rules out — the pair can never be served, whatever that key is and whatever state
+///   the configuration it arrived on is in, so this is answered first and S3 states the
+///   combination and both ways out of it
+///   ([`METADATA_TABLE_ENCRYPTION_KEY_FORBIDDEN_MESSAGE`]);
+/// * and a key the algorithm DOES take has to be a KMS key — the member carries "the KMS key
+///   Amazon Resource Name (ARN)" of "a customer-managed KMS key"
+///   (`MetadataTableEncryptionConfiguration$KmsKeyArn`), so a value that is not one
+///   ([`is_kms_key_arn`], the crate's one reading of a key ARN — a bare key id, an alias and an
+///   ARN of another resource are each outside it) names no key a table could be encrypted with,
+///   which S3 answers by asking for the FORMAT to be checked
+///   ([`METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE`]).
+///
+/// ONE rule for every table that carries that container, so the create that names all three
+/// tables and each update that names one cannot drift apart on it. What is wrong with a value
+/// in itself is answered AHEAD of the configuration the call addresses, where
+/// [`metadata_table_encryption_requirement_refusal`] — the member one state of the other
+/// requires — is answered against the configuration the call acts on.
+pub fn metadata_table_encryption_argument_refusal(
+    encryption: Option<&crate::ops::types::MetadataTableEncryptionConfiguration>,
+) -> Option<&'static str> {
+    let encryption = encryption?;
+    // The algorithm is what the container is ABOUT ("the encryption type specified for a metadata
+    // table", `MetadataTableEncryptionConfiguration$SseAlgorithm`, required and targeting
+    // `TableSseAlgorithm`), so a container stating no value that enum publishes — none at all, or
+    // one written empty — describes no encryption at all: refused the way a value OUTSIDE that
+    // set is refused, under this family's terse sentence
+    // ([`METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE`]).
+    if !crate::ops::types::TABLE_SSE_ALGORITHM_VALUES.contains(&encryption.sse_algorithm.as_str()) {
+        return Some(METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE);
+    }
+    let key = encryption.kms_key_arn.as_deref()?;
+    if encryption.sse_algorithm == METADATA_TABLE_S3_MANAGED_ALGORITHM {
+        return Some(METADATA_TABLE_ENCRYPTION_KEY_FORBIDDEN_MESSAGE);
+    }
+    (!is_kms_key_arn(key)).then_some(METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE)
+}
+
+/// The [`INVALID_REQUEST_CODE`] message an encryption configuration earns for leaving out the
+/// member the algorithm it names REQUIRES, or `None` when it states one.
 ///
 /// "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is specified,
 /// you must also specify the KMS key Amazon Resource Name (ARN)"
 /// (`MetadataTableEncryptionConfiguration$KmsKeyArn`): ONE rule for every table that carries
 /// that container, so the create that names all three tables and each update that names one
-/// cannot drift apart on it. The other algorithm `TableSseAlgorithm` publishes, `AES256`, is
-/// S3 managed encryption and takes no key.
-///
-/// And the key it names has to be a KMS key: the member carries "the KMS key Amazon Resource
-/// Name (ARN)" of "a customer-managed KMS key" (the same documentation), so a value that is not
-/// one ([`is_kms_key_arn`], the crate's one reading of a key ARN — a bare key id, an alias and
-/// an ARN of another resource are each outside it) names no key a table could be encrypted
-/// with, which S3 answers by asking for the FORMAT to be checked
-/// ([`METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE`]). Judged for a key stated beside EITHER
-/// algorithm, since the value is wrong however the container asked for it to be used.
+/// cannot drift apart on it. The other algorithm `TableSseAlgorithm` publishes,
+/// [`METADATA_TABLE_S3_MANAGED_ALGORITHM`], is S3 managed encryption and takes no key.
 ///
 /// The document validates as a document and the algorithm is one the enum publishes, so what
 /// is refused is the REQUEST — the configuration asks for a state S3 cannot create it in —
 /// which this family answers with [`INVALID_REQUEST_CODE`] under that refusal's own fixed
 /// sentence ([`METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE`]), naming the member to set
-/// rather than the table the container arrived on.
-pub fn metadata_table_encryption_refusal(
+/// rather than the table the container arrived on. This is a rule about the STATE the request
+/// asks for, so it is judged against the configuration the call acts on — after the values
+/// themselves ([`metadata_table_encryption_argument_refusal`]).
+pub fn metadata_table_encryption_requirement_refusal(
     encryption: Option<&crate::ops::types::MetadataTableEncryptionConfiguration>,
 ) -> Option<&'static str> {
     let encryption = encryption?;
-    if let Some(key) = encryption.kms_key_arn.as_deref() {
-        if !is_kms_key_arn(key) {
-            return Some(METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE);
-        }
-    }
     (encryption.sse_algorithm == METADATA_TABLE_SSE_KMS_ALGORITHM
         && encryption.kms_key_arn.is_none())
     .then_some(METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE)
@@ -3961,6 +4040,9 @@ pub fn metadata_table_encryption_refusal(
 /// lives), with the `table` the update was about as its only variable part — this condition has
 /// a published sentence of its own, so it is not answered with the TERSE sentence
 /// ([`TERSE_INVALID_REQUEST_MESSAGE`]) a payload value outside its own enum earns.
+///
+/// An ENABLE carrying one is served: the container states the encryption the table it provisions
+/// is written with, which is recorded behaviour on both updates.
 ///
 /// ONE place for the rule, so the two updates that carry the pair — the annotation table's and
 /// the inventory table's, the only `*TableConfigurationUpdates` shapes with both members
@@ -4835,3 +4917,11 @@ pub use completed_upload_document::*;
 /// The schemas the remaining write documents of this service are judged against.
 mod write_document_schemas;
 pub use write_document_schemas::*;
+
+/// The schema a re-encryption's `ObjectEncryption` payload is judged against.
+mod object_encryption_document;
+pub use object_encryption_document::*;
+
+/// The schemas the four documents of the S3 Metadata configuration family are judged against.
+mod metadata_configuration_document;
+pub use metadata_configuration_document::*;

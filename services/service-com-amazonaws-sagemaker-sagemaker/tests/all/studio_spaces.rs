@@ -116,7 +116,6 @@ fn seed_deleting_space(
             space_settings: None,
             ownership_settings: None,
             space_sharing_settings: None,
-            url: state::studio_space_url(&domain_url(domain_id), space_name),
             tags: Vec::new(),
             status: SPACE_STATUS_DELETING.to_string(),
             creation_time: when,

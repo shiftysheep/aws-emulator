@@ -104,18 +104,60 @@ pub fn package_version_from_arn(arn: &str) -> Option<(&str, &str)> {
 /// modelled limit error rather than stored in part.
 pub const MAX_ABORT_CRITERIA: usize = 10;
 
+/// How fast a job's executions are handed to its targets, as the create that
+/// configured it supplied it.
+///
+/// It is the job's own CONFIGURATION rather than a projection of its progress: nothing
+/// here stages a rollout, so the values are not acted on — but a creator supplied them
+/// and every reader of the job reports them back, so the record keeps them exactly as
+/// they were given.
+#[derive(Debug, Clone, Default)]
+pub struct JobRolloutRate {
+    /// The largest number of executions the job starts per minute, when one was stated.
+    pub maximum_per_minute: Option<i32>,
+    /// The rate that grows as the rollout proceeds, when one was stated.
+    pub exponential: Option<ExponentialJobRolloutRate>,
+}
+
+/// A rollout rate that GROWS as the rollout proceeds: the rate it starts at, the factor
+/// it grows by, and how much progress raises it.
+#[derive(Debug, Clone, Default)]
+pub struct ExponentialJobRolloutRate {
+    /// The number of executions the job starts per minute before the rate grows at all.
+    pub base_rate_per_minute: i32,
+    /// The factor the rate is multiplied by each time it grows.
+    pub increment_factor: f64,
+    /// How many targets must have been notified before the rate grows, when stated.
+    pub number_of_notified_things: Option<i32>,
+    /// How many targets must have succeeded before the rate grows, when stated.
+    pub number_of_succeeded_things: Option<i32>,
+}
+
+/// How a job's download URLs are issued to the devices it reaches, as the create that
+/// configured it supplied it.
+///
+/// Kept for the same reason as [`JobRolloutRate`]: a creator stated it and every reader
+/// of the job reports it back.
+#[derive(Debug, Clone, Default)]
+pub struct JobPresignedUrlSettings {
+    /// The role the service signs the job's download URLs under, when one was stated.
+    pub role_arn: Option<String>,
+    /// How long one of those URLs stays valid, in seconds, when a span was stated.
+    pub expires_in_sec: Option<i64>,
+}
+
 /// One IoT job, as the services that mint and report one persist it.
 ///
 /// It holds what a job NEEDS to be reconstructed by a reader and to create its
-/// executions. The members that shape the RATE of a rollout
-/// (`jobExecutionsRolloutConfig`, `presignedUrlConfig`, `tags`, …) are NOT kept:
-/// nothing stages a rollout here, so storing them would promise a later reader data
-/// this record does not carry. `targets` IS kept verbatim, so a reader still reports
-/// what the job was pointed at, and so are the criteria that decide what becomes of the
-/// job and of its executions when one of them FAILS ([`Self::abort_criteria`],
+/// executions. `targets` IS kept verbatim, so a reader still reports what the job was
+/// pointed at, and so are the criteria that decide what becomes of the job and of its
+/// executions when one of them FAILS ([`Self::abort_criteria`],
 /// [`Self::retry_criteria`]): those two are acted on
 /// ([`crate::iot_job_rollout::settle_failed_execution`]), so they have to outlive the
-/// create that named them.
+/// create that named them. The CONFIGURATION a job is deployed under
+/// ([`Self::rollout_rate`], [`Self::presigned_url`]) is kept as supplied as well: a
+/// creator states it and every reader of the job reports it back, so the record carries
+/// it whether or not anything here acts on it.
 #[derive(Debug, Clone)]
 pub struct IotJob {
     /// The id the job was created under; also its key in the store.
@@ -198,6 +240,20 @@ pub struct IotJob {
     /// execution for another attempt until the criterion's `numberOfRetries` is spent.
     /// Empty for a job that names none, which is a job whose failures are never retried.
     pub retry_criteria: Vec<crate::iot_job_rollout::RetryCriterion>,
+    /// How fast the job's executions are handed to its targets, as the create or update
+    /// that configured it supplied it ([`JobRolloutRate`]); `None` for a job whose
+    /// creator configured no rate.
+    pub rollout_rate: Option<JobRolloutRate>,
+    /// How the job's download URLs are issued ([`JobPresignedUrlSettings`]); `None` for a
+    /// job whose creator configured none.
+    pub presigned_url: Option<JobPresignedUrlSettings>,
+    /// "Metadata which can be used to manage the job" (`CreateJob$tags`), as the keyed set
+    /// every tag plane reads and writes: the key, and the value a writer may have left out.
+    ///
+    /// The create that named them persists them, and the tagging operations of the service
+    /// that reports the job read and write this very set, so the tags a job was created with
+    /// are the tags a later read of them reports. Empty for a job created with none.
+    pub tags: BTreeMap<String, Option<String>>,
     /// The id of the IoT Greengrass deployment whose rollout this job IS, for a job a
     /// Greengrass deployment minted; `None` for a job created directly through the IoT
     /// jobs plane.
@@ -235,6 +291,9 @@ impl IotJob {
             destination_package_versions: Vec::new(),
             abort_criteria: Vec::new(),
             retry_criteria: Vec::new(),
+            rollout_rate: None,
+            presigned_url: None,
+            tags: BTreeMap::new(),
             greengrass_deployment_id: None,
         }
     }

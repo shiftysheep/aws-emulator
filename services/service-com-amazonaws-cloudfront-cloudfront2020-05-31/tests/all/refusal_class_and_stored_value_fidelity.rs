@@ -23,13 +23,13 @@
 //! * `PublicKeyConfig$EncodedKey` is PEM-enveloped key material, whose bytes are the value: a
 //!   key reads back byte for byte as it was uploaded, the line terminator the PEM document ends
 //!   with included;
-//! * a conditional mutation RESOLVES the resource its path addresses before it weighs the
-//!   version its `If-Match` states, because a precondition can only be checked against a
-//!   version the store holds: publishing a connection function that was DELETED reports the
-//!   function that is gone (`EntityNotFound`, 404) rather than a version that is stale;
+//! * a conditional mutation of a connection function weighs the version its `If-Match` states
+//!   against the version THAT resource stands at: publishing one that was DELETED stands at no
+//!   version at all, so the refusal is about the version that is not valid for the resource
+//!   (`InvalidIfMatchVersion`, 400) rather than a precondition it could compare;
 //! * the request-validation sentence states a value only where one was supplied: a member that
-//!   is ABSENT is reported as `Value at '<member>' failed to satisfy constraint: Member must
-//!   not be null`, with no token between `Value` and `at`.
+//!   is ABSENT from a document the request DID carry is reported as `Value at '<member>' failed
+//!   to satisfy constraint: Member must not be null`, with no token between `Value` and `at`.
 //!
 //! The rows of each table differ along what its rule generalises over: the FORM of the value a
 //! reference member carries and which behaviour of the configuration carries it; which of the
@@ -62,7 +62,6 @@ use crate::response_headers_policy_lifecycle::escape;
 /// a reworded or reclassified refusal fails these rows.
 const INVALID_ARGUMENT: &str = "InvalidArgument";
 const NO_SUCH_REALTIME_LOG_CONFIG: &str = "NoSuchRealtimeLogConfig";
-const ENTITY_NOT_FOUND: &str = "EntityNotFound";
 const MALFORMED_XML: &str = "MalformedXML";
 
 /// The sentence a parameter this API can neither read nor resolve is refused with, for the
@@ -74,9 +73,6 @@ const INVALID_REFERENCE_SENTENCE: &str =
 /// request, so it names no identifier.
 const NO_SUCH_CONFIGURATION_SENTENCE: &str =
     "The specified real-time log configuration does not exist.";
-
-/// The sentence a connection function this account does not hold is reported absent with.
-const CONNECTION_FUNCTION_GONE_SENTENCE: &str = "The specified connection function does not exist.";
 
 /// The `Message` an answer carries.
 fn message(answer: &Answer) -> String {
@@ -634,13 +630,12 @@ async fn a_public_key_reads_back_its_material_byte_for_byte() {
 // A conditional mutation resolves its resource first
 // ---------------------------------------------------------------------------
 
-/// RULE: a conditional mutation resolves the resource its path addresses before it weighs the
-/// version its `If-Match` states — a precondition can only be checked against a version the
-/// store holds — so publishing a connection function that was DELETED reports the function
-/// that is gone rather than a version that is stale, in both stages and at the version the
-/// caller really read.
+/// RULE: a conditional mutation of a connection function weighs the version its `If-Match`
+/// states against the version THAT function stands at — so publishing one that was DELETED
+/// reports the version that is not valid for the resource rather than a precondition it could
+/// compare, at the version the caller really read as much as at one no function ever stood at.
 #[tokio::test]
-async fn publishing_a_deleted_connection_function_reports_the_function_that_is_gone() {
+async fn publishing_a_deleted_connection_function_reports_no_valid_version() {
     let router = emulator();
     let kvs_arn = key_value_store_arn(&router, "refusal_class_store").await;
     let table = connection_function_table(&kvs_arn);
@@ -670,28 +665,29 @@ async fn publishing_a_deleted_connection_function_reports_the_function_that_is_g
     );
 
     // The version the caller really read, and one that is well formed and was never this
-    // function's: the function is gone either way, which is what the refusal has to say.
+    // function's: the function stands at no version either way, which is what the refusal has
+    // to say.
     for (case, if_match) in [
         ("the version the create handed back", etag.as_str()),
         ("a version token no function ever stood at", "E1ABCDEFGHIJKL"),
     ] {
         let republish = publish_connection_function(&router, &id, if_match).await;
         assert_eq!(
-            republish.status, 404,
-            "case {case}: expected HTTP 404 publishing the deleted function, got {} with {}",
+            republish.status, 400,
+            "case {case}: expected HTTP 400 publishing the deleted function, got {} with {}",
             republish.status, republish.raw
         );
         assert_eq!(
             republish.error_code(),
-            ENTITY_NOT_FOUND,
-            "case {case}: expected {ENTITY_NOT_FOUND}, got {:?} in {}",
+            "InvalidIfMatchVersion",
+            "case {case}: expected InvalidIfMatchVersion, got {:?} in {}",
             republish.error_code(),
             republish.raw
         );
         assert_eq!(
             message(&republish),
-            CONNECTION_FUNCTION_GONE_SENTENCE,
-            "case {case}: expected the sentence a gone connection function carries, got {}",
+            "The If-Match version is missing or not valid for the resource.",
+            "case {case}: expected the sentence this refusal carries, got {}",
             republish.raw
         );
     }

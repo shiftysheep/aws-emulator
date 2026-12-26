@@ -491,15 +491,17 @@ async fn deployment() -> Deployment {
     ] {
         active(&router, case, arn).await;
     }
-    // Every registration the rows read is healthy before a request is sent, which is the
-    // signal a client waits for.
-    for (case, arn) in [
-        ("by instance id", &by_instance_tg),
-        ("by address", &by_address_tg),
-        ("no server", &no_server_tg),
-        ("unserved port", &unserved_tg),
+    // Every registration the rows read has reached the verdict its own checks make before a
+    // request is sent, which is the signal a client waits for: `healthy` for the two the
+    // instance's own server answers for, and the `unhealthy` a check of a port nothing listens
+    // on reaches for the two nothing stands behind.
+    for (case, arn, verdict) in [
+        ("by instance id", &by_instance_tg, "healthy"),
+        ("by address", &by_address_tg, "healthy"),
+        ("no server", &no_server_tg, "unhealthy"),
+        ("unserved port", &unserved_tg, "unhealthy"),
     ] {
-        health_reaching(&router, case, arn, "healthy").await;
+        health_reaching(&router, case, arn, verdict).await;
     }
     Deployment {
         router,
@@ -564,7 +566,7 @@ async fn a_forward_to_an_instance_target_is_answered_by_the_server_that_instance
             content_type: Some("text/html"),
         },
         Asked {
-            case: "a healthy instance target running no server",
+            case: "an instance target running no server",
             dns_name: deployed.no_server.as_str(),
             path: "/",
             status: 502,

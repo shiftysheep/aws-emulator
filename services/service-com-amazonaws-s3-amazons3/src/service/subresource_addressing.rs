@@ -13,12 +13,15 @@
 //! * a METHOD the selected sub-resource serves no operation on is refused
 //!   `MethodNotAllowed` (405) with the fixed sentence that code publishes
 //!   ([`crate::state::METHOD_NOT_ALLOWED_MESSAGE`]) and the `<Method>` / `<ResourceType>` pair
-//!   naming the method used and the kind of resource it was used against — the sentence names
-//!   neither, so the pair is the whole of what tells a client which of the two to change;
-//! * a `versionId` stated against a sub-resource that NO operation of this model addresses by
-//!   a version is refused `InvalidArgument` (400) with the sentence that fault publishes
+//!   naming the method used and the resource it was used against — the sentence names neither,
+//!   so the pair is the whole of what tells a client which of the two to change, and the
+//!   resource is named by S3's own token for it ([`resource_type`]);
+//! * a `versionId` stated against an address NO operation of this model reads one at is refused
+//!   `InvalidArgument` (400) with the sentence that fault publishes
 //!   ([`VERSION_ID_NOT_ACCEPTED_MESSAGE`]), naming the `versionId` parameter and echoing the
-//!   token the request stated.
+//!   token the request stated. The parameter is judged FIRST: it is read by the operation the
+//!   request addresses, and a method binding no operation on the sub-resource reads nothing at
+//!   all.
 //!
 //! Both are read off the two catalogs below, which are derived from this model's own route
 //! templates ([`SUBRESOURCE_METHODS`] and [`VERSION_ADDRESSED_SUBRESOURCES`]), so the answer is
@@ -117,7 +120,9 @@ pub const SUBRESOURCE_METHODS: &[(&str, &[&str])] = &[
 /// Derived from the model beside [`SUBRESOURCE_METHODS`], and read as the SELECTOR: `?tagging`
 /// is addressed by a version on an object and not on a bucket, and the one name covers both, so
 /// the selector is version-addressed when any operation it selects is. That is the narrow way
-/// round — it refuses only a selector NO call of which reads a version id.
+/// round — it refuses only a selector NO call of which reads a version id. It is read together
+/// with that table: a row here says a version id reaches an operation of this selector, and the
+/// methods row says whether the request's method addresses one at all.
 pub const VERSION_ADDRESSED_SUBRESOURCES: &[&str] = &[
     "acl",
     "annotation",
@@ -139,27 +144,86 @@ pub enum AddressingFault {
         /// The kind of resource it was used against ([`resource_type`]).
         resource_type: String,
     },
-    /// The request stated a `versionId` against a sub-resource no operation of this model
-    /// addresses by a version.
+    /// The request stated a `versionId` at an address no operation of this model reads one at:
+    /// a sub-resource none of whose calls is addressed by a version, or one whose calls are but
+    /// under methods other than this request's.
     VersionIdNotAccepted {
         /// The token the request stated, which travels in the `<ArgumentValue>`.
         version_id: String,
     },
 }
 
+/// The character S3's `MethodNotAllowed` document separates the WORDS of a resource type with.
+const RESOURCE_TYPE_WORD_SEPARATOR: char = '_';
+
+/// The sub-resources S3 names a resource by a name the SELECTOR does not state in full, with
+/// the token the `<ResourceType>` spells that resource out as.
+///
+/// Recorded behaviour, read off the refusals this corpus holds: `?logging` addresses the
+/// bucket's LOGGING STATUS (the document the model carries on it is `BucketLoggingStatus`) and
+/// is named `LOGGING_STATUS`; `?object-lock` addresses the bucket's OBJECT LOCK CONFIGURATION
+/// (`ObjectLockConfiguration`) and is named for that whole document; and `?retention` and
+/// `?legal-hold` address an object's Object Lock retention and its Object Lock legal hold
+/// (`ObjectLockRetention` and `ObjectLockLegalHold`,
+/// `smithy_query(query="operation",operation="GetObjectRetention,GetObjectLegalHold")`), which
+/// the tokens name in full — the legal hold's as one word, the way the recording spells it.
+/// Every other selector of this model names its own resource, whose words [`resource_type`]
+/// spells out; a name that selects no resource of the address reaches neither.
+pub const SUBRESOURCE_RESOURCE_TYPES: &[(&str, &str)] = &[
+    ("legal-hold", "OBJECT_LOCK_LEGALHOLD"),
+    ("logging", "LOGGING_STATUS"),
+    ("object-lock", "OBJECT_LOCK_CONFIGURATION"),
+    ("retention", "OBJECT_LOCK_RETENTION"),
+];
+
 /// How S3's `MethodNotAllowed` document names the kind of resource a sub-resource selector
-/// addresses: the selector itself, in UPPER CASE.
+/// addresses: S3's own token for that RESOURCE — its name in upper case, with its words
+/// separated by [`RESOURCE_TYPE_WORD_SEPARATOR`] rather than run together.
 ///
 /// Recorded behaviour, in every refusal of this class this corpus holds: `ACL` for `?acl`,
-/// `VERSIONING` for `?versioning`, `ENCRYPTION` for `?encryption` and
-/// [`crate::state::TORRENT_RESOURCE_TYPE`] for `?torrent`.
+/// `VERSIONING` for `?versioning`, `ENCRYPTION` for `?encryption`, `LOCATION` for `?location`,
+/// `ACCELERATE` for `?accelerate`, [`crate::state::TORRENT_RESOURCE_TYPE`] for `?torrent`,
+/// `REQUEST_PAYMENT` for `?requestPayment` and `POLICY_STATUS` for `?policyStatus` — a resource
+/// of one word is that word, and a resource of several carries the separator between them
+/// however the SELECTOR spells the boundary (a hump, a hyphen). A selector S3 names its
+/// resource otherwise carries S3's token for it ([`SUBRESOURCE_RESOURCE_TYPES`]), so the member
+/// names the resource rather than transforming the query key.
 #[must_use]
 pub fn resource_type(subresource: &str) -> String {
-    subresource.to_ascii_uppercase()
+    if let Some((_, named)) = SUBRESOURCE_RESOURCE_TYPES
+        .iter()
+        .find(|(selector, _)| *selector == subresource)
+    {
+        return (*named).to_string();
+    }
+    let mut token = String::with_capacity(subresource.len() + 2);
+    for (index, character) in subresource.char_indices() {
+        match character {
+            '-' | '.' | '_' => token.push(RESOURCE_TYPE_WORD_SEPARATOR),
+            _ => {
+                if index > 0
+                    && character.is_ascii_uppercase()
+                    && !token.ends_with(RESOURCE_TYPE_WORD_SEPARATOR)
+                {
+                    token.push(RESOURCE_TYPE_WORD_SEPARATOR);
+                }
+                token.push(character.to_ascii_uppercase());
+            }
+        }
+    }
+    token
 }
 
 /// What a request of `method` whose raw query string is `query` (without its `?`) is refused
 /// for, or `None` for one whose address says nothing against it.
+///
+/// The PARAMETER is judged before the METHOD: a `versionId` is read by the operation the
+/// request addresses, so a method that binds no operation on the selected sub-resource reads no
+/// version id either, and a request stating one against it has named a parameter no operation
+/// of that address takes (recorded behaviour: a `DELETE` of an object sub-resource stating a
+/// `versionId` is refused `InvalidArgument` for the parameter rather than for the method). A
+/// request stating no version id, or one the addressed operation does read, is then judged on
+/// the method alone.
 ///
 /// `OPTIONS` is judged by none of it: a preflight asks what the resource ALLOWS rather than
 /// acting on it, and what S3 answers one is read off the addressed bucket's own cors
@@ -176,19 +240,20 @@ pub fn addressing_fault(method: &str, query: &str) -> Option<AddressingFault> {
         .iter()
         .find(|(selector, _)| *selector == subresource)
         .map(|(_, methods)| *methods)?;
-    if !serves(methods, method) {
-        return Some(AddressingFault::MethodNotAllowed {
-            method: method.to_string(),
-            resource_type: resource_type(subresource),
-        });
+    let served = serves(methods, method);
+    if let Some(stated) = stated_version_id(query) {
+        let addressed_by_a_version =
+            served && VERSION_ADDRESSED_SUBRESOURCES.contains(&subresource);
+        if !addressed_by_a_version {
+            return Some(AddressingFault::VersionIdNotAccepted {
+                version_id: stated,
+            });
+        }
     }
-    let stated = stated_version_id(query)?;
-    match VERSION_ADDRESSED_SUBRESOURCES.contains(&subresource) {
-        true => None,
-        false => Some(AddressingFault::VersionIdNotAccepted {
-            version_id: stated,
-        }),
-    }
+    (!served).then(|| AddressingFault::MethodNotAllowed {
+        method: method.to_string(),
+        resource_type: resource_type(subresource),
+    })
 }
 
 /// Whether a sub-resource whose row binds `methods` serves a request of `method`.
@@ -325,9 +390,9 @@ impl ErasedOperation for RefuseSubresourceAddressing {
 mod tests {
     use super::*;
 
-    /// RULE: a method a sub-resource serves no operation on is refused for the method, and a
-    /// `versionId` stated against a sub-resource no operation addresses by a version is refused
-    /// for the argument.
+    /// RULE: a method a sub-resource serves no operation on is refused for the method, naming
+    /// S3's token for the resource it was used against, and a `versionId` stated at an address
+    /// no operation of this model reads one at is refused for the argument first.
     #[test]
     fn an_address_is_refused_for_the_method_it_used_and_the_version_it_named() {
         // The rows differ along what the rule generalises over: which sub-resource is selected
@@ -335,7 +400,7 @@ mod tests {
         // method it is used with (each of the five this model binds, and `HEAD` standing in for
         // `GET`), whether the query states a version id, where in the query it sits, and how it
         // is spelled (a value, an empty value, a bare name, a percent-encoded one).
-        let rows: [(&str, &str, &str, Option<AddressingFault>); 19] = [
+        let rows: [(&str, &str, &str, Option<AddressingFault>); 24] = [
             ("a bucket's versioning read", "GET", "versioning", None),
             ("a bucket's versioning write", "PUT", "versioning", None),
             (
@@ -371,7 +436,7 @@ mod tests {
                 "policyStatus",
                 Some(AddressingFault::MethodNotAllowed {
                     method: "PUT".to_string(),
-                    resource_type: "POLICYSTATUS".to_string(),
+                    resource_type: "POLICY_STATUS".to_string(),
                 }),
             ),
             (
@@ -380,7 +445,34 @@ mod tests {
                 "object-lock",
                 Some(AddressingFault::MethodNotAllowed {
                     method: "DELETE".to_string(),
-                    resource_type: "OBJECT-LOCK".to_string(),
+                    resource_type: "OBJECT_LOCK_CONFIGURATION".to_string(),
+                }),
+            ),
+            (
+                "a DELETE of a bucket's request payment configuration",
+                "DELETE",
+                "requestPayment",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "REQUEST_PAYMENT".to_string(),
+                }),
+            ),
+            (
+                "a DELETE of an object's Object Lock retention",
+                "DELETE",
+                "retention",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "OBJECT_LOCK_RETENTION".to_string(),
+                }),
+            ),
+            (
+                "a DELETE of an object's Object Lock legal hold",
+                "DELETE",
+                "legal-hold",
+                Some(AddressingFault::MethodNotAllowed {
+                    method: "DELETE".to_string(),
+                    resource_type: "OBJECT_LOCK_LEGALHOLD".to_string(),
                 }),
             ),
             (
@@ -404,6 +496,20 @@ mod tests {
                 }),
             ),
             ("a preflight of any sub-resource", "OPTIONS", "acl", None),
+            (
+                "a version id on a method the sub-resource serves no call under",
+                "DELETE",
+                "legal-hold&versionId=3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY",
+                Some(AddressingFault::VersionIdNotAccepted {
+                    version_id: "3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY".to_string(),
+                }),
+            ),
+            (
+                "a version id on a method a version-addressed sub-resource does serve",
+                "GET",
+                "legal-hold&versionId=3HL4kqtJlcpXroDTDmJrmSpXd3dIbrHY",
+                None,
+            ),
             (
                 "a version id on a sub-resource no call addresses by one",
                 "GET",
@@ -493,6 +599,80 @@ mod tests {
                     .any(|(selector, _)| selector == subresource),
                 "case {subresource:?}: a version-addressed sub-resource must be one of this \
                  model's own"
+            );
+        }
+    }
+
+    /// RULE: the `<ResourceType>` of a `MethodNotAllowed` refusal is S3's own token for the
+    /// addressed resource — its name in upper case, its words separated rather than run
+    /// together.
+    #[test]
+    fn a_resource_type_names_the_resource_word_by_word() {
+        // The rows differ along what the rule generalises over: how the SELECTOR spells the
+        // boundary between the resource's words (one word, a hump, one hyphen, two hyphens,
+        // several humps) and whether S3 names the resource by the selector's own name at all.
+        let rows: [(&str, &str); 12] = [
+            ("acl", "ACL"),
+            ("torrent", "TORRENT"),
+            ("location", "LOCATION"),
+            ("accelerate", "ACCELERATE"),
+            ("requestPayment", "REQUEST_PAYMENT"),
+            ("policyStatus", "POLICY_STATUS"),
+            ("ownershipControls", "OWNERSHIP_CONTROLS"),
+            ("metadataAnnotationTable", "METADATA_ANNOTATION_TABLE"),
+            ("default-storage-class", "DEFAULT_STORAGE_CLASS"),
+            ("logging", "LOGGING_STATUS"),
+            ("object-lock", "OBJECT_LOCK_CONFIGURATION"),
+            ("retention", "OBJECT_LOCK_RETENTION"),
+        ];
+        for (subresource, expected) in rows {
+            let actual = resource_type(subresource);
+            assert_eq!(
+                actual, expected,
+                "case {subresource:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // And the token the `?torrent` refusal of this crate's own handler names is the one this
+        // mapping resolves, so one sub-resource is not named two ways.
+        let torrent = resource_type("torrent");
+        assert_eq!(
+            torrent,
+            crate::state::TORRENT_RESOURCE_TYPE,
+            "case \"torrent\": expected {:?}, got {torrent:?}",
+            crate::state::TORRENT_RESOURCE_TYPE
+        );
+    }
+
+    /// RULE: every sub-resource of this model resolves to a token spelled the way S3 spells a
+    /// resource type — upper case, words separated by `_` — and the table of resources named
+    /// otherwise names only sub-resources this model binds.
+    #[test]
+    fn every_subresource_resolves_to_a_resource_type_token() {
+        for (selector, _) in SUBRESOURCE_METHODS {
+            let token = resource_type(selector);
+            assert!(
+                !token.is_empty()
+                    && token.chars().all(|character| {
+                        character.is_ascii_uppercase()
+                            || character.is_ascii_digit()
+                            || character == RESOURCE_TYPE_WORD_SEPARATOR
+                    }),
+                "case {selector:?}: expected an upper-case, {RESOURCE_TYPE_WORD_SEPARATOR:?}-\
+                 separated token, got {token:?}"
+            );
+        }
+        for (selector, named) in SUBRESOURCE_RESOURCE_TYPES {
+            assert!(
+                SUBRESOURCE_METHODS
+                    .iter()
+                    .any(|(bound, _)| bound == selector),
+                "case {selector:?}: a named resource must be one this model binds"
+            );
+            assert_ne!(
+                *named,
+                selector.to_ascii_uppercase(),
+                "case {selector:?}: a row is for a resource the selector does not name, got \
+                 {named:?}"
             );
         }
     }

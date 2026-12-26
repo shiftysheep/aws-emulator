@@ -8,6 +8,8 @@
 //! not-found envelope, and a label outside the pattern never reaches the store at all — and
 //! for the input it
 //! does hold it starts a deletion that is neither instantaneous nor a soft delete: the
+//! request is ACKNOWLEDGED with 202 Accepted (see `tests/all/accepted_teardown_status.rs`
+//! for that rule on its own) and the
 //! response reports that input's own ARN and name with state `DELETING` ("the current
 //! state of the deleted router input, indicating where it is in the deletion process",
 //! `smithy_query(query="doc",shape="DeleteRouterInputResponse",member="State")`), the
@@ -28,7 +30,7 @@
 //! deserialization, constraint validation, handler, serialization) through the harness
 //! [`crate::flow_lifecycle::Emulator`].
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::Value;
 
@@ -40,9 +42,6 @@ use service_com_amazonaws_mediaconnect_mediaconnect::ops::types::{
 use service_com_amazonaws_mediaconnect_mediaconnect::state as mc;
 
 use crate::flow_lifecycle::{Emulator, REGION};
-
-/// Longer than [`mc::TRANSITION_SPAN`], so a removal the clock owes is certainly due.
-const PAST_THE_TRANSITION: Duration = Duration::from_millis(900);
 
 /// Every value of the modelled `RouterInputState` enum
 /// (`smithy_query(query="shape",shape="RouterInputState")`): CREATING | STANDBY | STARTING
@@ -230,7 +229,7 @@ async fn a_delete_reports_the_addressed_input_in_deleting() {
         let (status, code, body) = delete_router_input(&emulator, &arn).await;
         assert_eq!(
             (status, code.as_deref()),
-            (200, None),
+            (202, None),
             "case {case:?}: deleting a stored router input is served, got {status} {code:?}: \
              {body}"
         );
@@ -272,7 +271,7 @@ async fn a_repeated_delete_answers_the_same_response_while_the_input_is_deleting
         let (status, code, first) = delete_router_input(&emulator, &arn).await;
         assert_eq!(
             (status, code.as_deref()),
-            (200, None),
+            (202, None),
             "case {case:?}: the first delete is served, got {status} {code:?}: {first}"
         );
 
@@ -280,7 +279,7 @@ async fn a_repeated_delete_answers_the_same_response_while_the_input_is_deleting
             let (status, code, again) = delete_router_input(&emulator, &arn).await;
             assert_eq!(
                 (status, code.as_deref()),
-                (200, None),
+                (202, None),
                 "case {case:?}: repeat {repeat} is served, got {status} {code:?}: {again}"
             );
             assert_eq!(
@@ -309,7 +308,7 @@ async fn a_deleted_input_stops_existing_once_its_removal_comes_due() {
     let (status, code, body) = delete_router_input(&emulator, &deleted).await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
+        (202, None),
         "the delete is served, got {status} {code:?}: {body}"
     );
     // The span is non-zero, so a caller acting straight after the delete still observes the
@@ -320,14 +319,17 @@ async fn a_deleted_input_stops_existing_once_its_removal_comes_due() {
         "straight after the delete the input is still stored, in DELETING"
     );
 
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // The removal the delete owes is made due by rewriting the instant it falls due at, not by
+    // waiting it out, so the outcome is decided by the store rather than by how fast the host
+    // runs (see `crate::router_input_restart::make_owed_transitions_due`).
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     // A call addressing the SIBLING is what materialises the removal the clock already
     // owed: no delete of the removed input was needed to make it disappear.
     let (status, code, sibling_body) = delete_router_input(&emulator, &sibling).await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
+        (202, None),
         "the sibling's delete is served, got {status} {code:?}: {sibling_body}"
     );
     assert_eq!(
@@ -406,7 +408,7 @@ async fn a_delete_of_an_arn_the_store_holds_nothing_for_is_not_found() {
     let (status, code, body) = delete_router_input(&emulator, &live).await;
     assert_eq!(
         (status, code.as_deref(), body["state"].as_str()),
-        (200, None, Some("DELETING")),
+        (202, None, Some("DELETING")),
         "the one stored input is still served, got {status} {code:?}: {body}"
     );
 }
@@ -475,7 +477,7 @@ async fn a_delete_whose_label_breaks_the_modelled_pattern_is_refused_as_a_bad_re
     let (status, code, body) = delete_router_input(&emulator, &live).await;
     assert_eq!(
         (status, code.as_deref(), body["state"].as_str()),
-        (200, None, Some("DELETING")),
+        (202, None, Some("DELETING")),
         "a label inside the modelled pattern that the store holds is served, got {status} \
          {code:?}: {body}"
     );
@@ -512,7 +514,7 @@ async fn a_delete_touches_only_the_addressed_input() {
     let (status, code, body) = delete_router_input(&emulator, addressed).await;
     assert_eq!(
         (status, code.as_deref()),
-        (200, None),
+        (202, None),
         "the delete is served, got {status} {code:?}: {body}"
     );
 

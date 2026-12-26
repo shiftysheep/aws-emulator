@@ -173,6 +173,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A repository's metadata is CodeCommit's own record of that repository, kept
+        // under the KMS key the repository records, so reporting it is opening that
+        // record: the authorities in force over the key — the key's own policy, the
+        // caller's identity-based policies and the grants on the key — decide this read
+        // too, asked under the repository's id as the encryption context, exactly as the
+        // reads of the repository's contents ask it
+        // (`crate::state::encryption_key_read_denied`). The same question is asked by the
+        // batch form of this read, which reports it per entry.
+        if let Some(denied) =
+            crate::state::encryption_key_read_denied(&*self.engine, ctx, repository)
+        {
+            return Err(
+                GetRepositoryErrorModeled::EncryptionKeyAccessDeniedException(denied).into(),
+            );
+        }
+
         let endpoint = crate::state::clone_urls::ServingEndpoint::from_request(ctx)
             .serving_git_at(crate::state::git_endpoint::served_origin(&store).as_deref());
         Ok(GetRepositoryOutput {

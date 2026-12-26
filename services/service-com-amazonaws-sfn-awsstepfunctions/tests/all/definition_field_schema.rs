@@ -228,7 +228,13 @@ async fn a_field_the_state_type_does_not_declare_is_reported_at_the_state() {
                 &format!("/States/{STATE}"),
                 &format!("Field '{field}' is not supported"),
             );
-            if declared.contains(field) {
+            // The per-type set is the UNION of what the two query languages give the
+            // type, and this machine declares no `QueryLanguage`, so its states are
+            // written in the one the language defaults to: a member JSONata reads its
+            // data through (`Arguments`, `Output`) is a field the schema does not declare
+            // on such a state, and is reported exactly as a field of no type is.
+            let of_the_other_language = ["Arguments", "Output"].contains(field);
+            if declared.contains(field) && !of_the_other_language {
                 assert!(
                     !reported.contains(&expected),
                     "case {case:?}: a field the type declares is not reported as \

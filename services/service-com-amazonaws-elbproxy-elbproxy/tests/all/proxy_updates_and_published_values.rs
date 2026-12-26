@@ -10,9 +10,12 @@
 //!
 //! The rules under test, each over a SET of inputs rather than one request:
 //!
-//! * a proxy's published `dnsName` carries the internal scheme's `internal-` label exactly
-//!   when no address family of its IP addressing is internet-facing and at least one is
-//!   internal;
+//! * a proxy's published `dnsName` names the proxy in its first label — its name, the id its
+//!   ARN carries, and the internal scheme's `internal-` prefix exactly when no address family
+//!   of its IP addressing is internet-facing and at least one is internal — and carries the
+//!   Region as one of its labels;
+//! * a create whose IP addressing turns every address family off is refused and creates
+//!   nothing;
 //! * every timestamp this service reports is the whole epoch second its instant falls in -
 //!   `createdAt` and both of `configurationMetadata`'s instants, on every operation that
 //!   reports them;
@@ -372,40 +375,61 @@ fn metadata_instants(metadata: &Option<ConfigurationMetadata>) -> Vec<(&'static 
     ]
 }
 
-/// RULE: a proxy's `dnsName` carries a host THIS emulator answers on, the address of the
-/// request being served, whatever addressability the proxy was created with, and every read
-/// publishes that same host. A per-proxy name under a zone AWS serves would send a client out
-/// of the emulated environment, and one minted under the loopback zone resolves nowhere,
-/// because a resolver answers the single label that zone reserves and not labels prepended to
-/// it.
+/// The id of the proxy `arn` names: the part of `proxy/<name>:<id>` after the name, which is
+/// the id a published DNS name states.
+fn id_of(arn: &str) -> String {
+    arn.rsplit(':').next().unwrap_or_default().to_string()
+}
+
+/// RULE: a proxy's `dnsName` is a dotted name whose FIRST label names the proxy — its own
+/// `name`, the id its ARN carries, and the internal scheme's prefix ahead of them exactly when
+/// no address family is internet-facing and at least one is internal — which carries the
+/// request's Region as one of its labels and sits in no zone AWS publishes its own endpoints
+/// in; every read of one proxy publishes that same name.
 ///
 /// The rows span the pairings of `ProxyIpv4Addressability` and `ProxyIpv6Addressability`
 /// (`off`, `internet-facing`, `internal`, from
-/// `smithy_query(query="shape",shape="ProxyIpv4Addressability")`), because AWS encodes the
-/// scheme in the first label of the name it mints while this emulator publishes an address:
-/// the addressability a proxy was created with is reported by
+/// `smithy_query(query="shape",shape="ProxyIpv4Addressability")`) that leave a proxy
+/// addressable at all — the pairing that leaves none is refused, which
+/// [`a_proxy_addressable_on_no_family_is_refused`] covers — because the scheme the name states
+/// is read off that pairing. The addressability a proxy was created with is reported by
 /// `networkConfiguration.ipConfiguration`, which each row asserts too.
 #[tokio::test]
-async fn every_proxy_publishes_a_host_this_emulator_answers_on() {
+async fn every_proxy_publishes_a_name_that_identifies_it() {
     let emulator = Emulator::new();
     let subnets = emulator.account_subnets();
     let placed: Vec<String> = subnets.iter().take(1).cloned().collect();
 
-    let rows: &[(&str, &str, &str, &str)] = &[
-        ("ipv4-internal", "internal", "off", "px-a"),
-        ("ipv6-internal", "off", "internal", "px-b"),
-        ("both-internal", "internal", "internal", "px-c"),
-        ("ipv4-internet-facing", "internet-facing", "off", "px-d"),
+    // case, ipv4Addressability, ipv6Addressability, name, whether the name states the
+    // internal scheme.
+    let rows: &[(&str, &str, &str, &str, bool)] = &[
+        ("ipv4-internal", "internal", "off", "px-a", true),
+        ("ipv6-internal", "off", "internal", "px-b", true),
+        ("both-internal", "internal", "internal", "px-c", true),
+        (
+            "ipv4-internet-facing",
+            "internet-facing",
+            "off",
+            "px-d",
+            false,
+        ),
         (
             "internal-ipv4-beside-an-internet-facing-ipv6",
             "internal",
             "internet-facing",
             "px-e",
+            false,
         ),
-        ("neither-addressable", "off", "off", "px-f"),
+        (
+            "both-internet-facing",
+            "internet-facing",
+            "internet-facing",
+            "px-f",
+            false,
+        ),
     ];
 
-    for (case, ipv4, ipv6, name) in rows {
+    for (case, ipv4, ipv6, name, internal) in rows {
         let created = emulator
             .create(&create_input(
                 name,
@@ -420,24 +444,34 @@ async fn every_proxy_publishes_a_host_this_emulator_answers_on() {
         let arn = created.arn.clone().unwrap_or_default();
         let published = created.dns_name.clone().unwrap_or_default();
 
-        assert!(
-            ::service_common::data_plane_addressing::is_announceable_host(&published)
-                && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&published),
-            "case {case:?}: expected a host this emulator answers on, got {published:?}"
+        // The first label names THIS proxy: the scheme's prefix where the scheme is
+        // internal, the proxy's own name, and the id its ARN carries.
+        let labels: Vec<&str> = published.split('.').collect();
+        let prefix = match internal {
+            true => state::INTERNAL_SCHEME_PREFIX,
+            false => "",
+        };
+        let expected_label = format!("{prefix}{name}-{}", id_of(&arn));
+        assert_eq!(
+            labels.first().copied().unwrap_or_default(),
+            expected_label,
+            "case {case:?}: expected the first label {expected_label:?}, got {published:?}"
         );
-        // Not a name of this emulator's own invention under the zone it answers in: a
-        // resolver answers that zone's own single label and nothing prepended to it.
+        // The Region the proxy was created in, and the label that names this service, are
+        // labels of the name, so a client can read the regional endpoint off it.
         assert!(
-            !published.ends_with(&format!(
-                ".{}",
-                ::service_common::data_plane_addressing::LOOPBACK_ZONE
-            )),
-            "case {case:?}: expected the host itself rather than a label under the zone this \
-             emulator announces in, got {published:?}"
+            labels.contains(&REGION) && labels.contains(&state::PROXY_DNS_LABEL),
+            "case {case:?}: expected {REGION:?} and {:?} among the labels, got {published:?}",
+            state::PROXY_DNS_LABEL
+        );
+        // No name of AWS's own: a client handed one would leave the emulated environment.
+        assert!(
+            !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&published),
+            "case {case:?}: expected a name outside the zones AWS serves, got {published:?}"
         );
 
         // The addressability the proxy was created with is reported where the model carries
-        // it, whatever the published host is.
+        // it, beside the scheme the published name states.
         let addressing = created
             .network_configuration
             .clone()
@@ -454,7 +488,7 @@ async fn every_proxy_publishes_a_host_this_emulator_answers_on() {
              {addressing:?}"
         );
 
-        // Every read publishes the same host.
+        // Every read publishes the same name.
         let read = emulator.get(&arn).await.output::<GetProxyOutput>(case);
         assert_eq!(
             read.dns_name.clone().unwrap_or_default(),
@@ -474,6 +508,67 @@ async fn every_proxy_publishes_a_host_this_emulator_answers_on() {
             "case {case:?}: ListProxies must publish the name the create published, got {:?}",
             summary.dns_name
         );
+    }
+}
+
+/// RULE: a create whose IP addressing configuration turns EVERY address family off asks for a
+/// proxy no client could reach, so it is refused with `ValidationException` and nothing is
+/// created; a create that leaves at least one family on is served.
+///
+/// The rows span the pairings of `ProxyIpv4Addressability`/`ProxyIpv6Addressability`
+/// (`off`, `internet-facing`, `internal`, from
+/// `smithy_query(query="shape",shape="ProxyIpv4Addressability")`): only the pairing that names
+/// no family at all is refused, and the refusal reports the two values the request wrote.
+#[tokio::test]
+async fn a_proxy_addressable_on_no_family_is_refused() {
+    let emulator = Emulator::new();
+    let subnets = emulator.account_subnets();
+    let placed: Vec<String> = subnets.iter().take(1).cloned().collect();
+    let families = ["off", "internet-facing", "internal"];
+
+    for (index, ipv4) in families.iter().enumerate() {
+        for (offset, ipv6) in families.iter().enumerate() {
+            let case = format!("ipv4 {ipv4} beside ipv6 {ipv6}");
+            let name = format!("addr-{index}{offset}");
+            let answer = emulator
+                .create(&create_input(
+                    &name,
+                    &placed,
+                    &["sg-0123456789abcdef0"],
+                    (ipv4, ipv6),
+                    Some(b"listeners: []"),
+                    None,
+                ))
+                .await;
+            if *ipv4 != "off" || *ipv6 != "off" {
+                let created = answer.output::<CreateProxyOutput>(&case);
+                assert!(
+                    created.arn.is_some(),
+                    "case {case:?}: an addressable proxy is created, got {created:?}"
+                );
+                continue;
+            }
+            assert_refusal(
+                &case,
+                &answer,
+                400,
+                "ValidationException",
+                &format!(
+                    "IP addressing configuration is invalid. IPv4 Addressability: {ipv4}, \
+                     IPv6 Addressability: {ipv6}"
+                ),
+            );
+            // Nothing was created, so the name is listed nowhere afterwards.
+            let listed = emulator.list().await.output::<ListProxiesOutput>(&case);
+            assert!(
+                !listed
+                    .items
+                    .iter()
+                    .any(|summary| summary.name.as_deref() == Some(name.as_str())),
+                "case {case:?}: a refused create must list no proxy, got {:?}",
+                listed.items
+            );
+        }
     }
 }
 

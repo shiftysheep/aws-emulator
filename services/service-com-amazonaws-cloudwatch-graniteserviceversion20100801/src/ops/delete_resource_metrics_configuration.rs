@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteResourceMetricsConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteResourceMetricsConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteResourceMetricsConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops holding the resource metrics configuration of one resource.
+//! Implemented here, and the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -66,9 +59,27 @@
 //!   Resource Name (ARN) of the Amazon Web Services resource to delete the resource metrics
 //!   configuration for.
 //!
+//! ## Output
+//!
+//! The output shape carries no members: a removal reports only that it happened.
+//!
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — The named resource does not exist.
+//! * `InternalServiceFault` (HTTP 500) — widened in through `extra_errors` (see below): the
+//!   shared store being unreachable is a server failure, and this operation's own error list
+//!   declares no shape for one.
+//!
+//! A request whose ARN this service can serve no configuration about is refused with the
+//! request-validation class in this service's own wording (HTTP 400 `ValidationError`), which the
+//! model declares no shape for: the SHARED judgement every resource metrics configuration
+//! operation makes ([`crate::state::resource_arn_fault`]) — a resource part stating no resource
+//! type is answered about the type it is missing, and only one that does state a type is judged
+//! on whether this service collects that kind's detailed metrics. A request naming a resource of
+//! a kind it DOES collect them for, that nothing is held for, is the modelled
+//! `ResourceNotFoundException` naming the ARN it was made with
+//! ([`crate::state::resource_not_found_message`]) — which is also what a SECOND removal of one
+//! configuration answers, since the first one left nothing behind.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -84,9 +95,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatch-graniteservi
 // here — hence the `DeleteResourceMetricsConfigurationError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudwatch#DeleteResourceMetricsConfiguration")]
+// `InternalServiceFault` is widened in through `extra_errors`: this SERVICE models the shape —
+// every metric operation declares it — and this operation does not list it, so widening it in
+// is what gives an unreachable shared store a modelled server failure to answer with, instead
+// of a refusal that would read as a fault of the request. The same widening the reader of this
+// store carries.
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudwatch#DeleteResourceMetricsConfiguration",
+    extra_errors = ["InternalServiceFault"]
+)]
 #[derive(Debug)]
 pub enum DeleteResourceMetricsConfigurationErrorModeled {
+    InternalServiceFault(InternalServiceFault),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 
@@ -141,18 +161,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteResourceMetricsConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteResourceMetricsConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteResourceMetricsConfiguration"))
+        // "Deletes the resource metrics configuration for an Amazon Web Services resource. After
+        // you delete the configuration, Amazon CloudWatch stops collecting detailed metrics for
+        // the resource." A configuration is held under the ARN of the resource it applies to, and
+        // that ARN carries the partition, Region and account that resource lives in — so the
+        // Region the request was signed for neither selects nor scopes what this call removes.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteResourceMetricsConfigurationErrorModeled::InternalServiceFault(
+                InternalServiceFault {
+                    message: Some(
+                        "the CloudWatch resource metrics configuration store is unavailable"
+                            .into(),
+                    ),
+                },
+            )
+        })?;
+
+        // The ARN is judged as a VALUE before anything is read or removed: a resource part that
+        // states no resource type says nothing about what kind of resource is meant, and a
+        // resource whose detailed metrics this service collects none of can hold no configuration
+        // at all — so naming either is a fault of the request rather than a configuration that
+        // happens to be missing. The judgement is the SHARED one
+        // ([`crate::state::resource_arn_fault`]), so a removal cannot diagnose the same ARN
+        // differently from the read and the write of the same configuration.
+        if let Some(fault) = crate::state::resource_arn_fault(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(fault));
+        }
+
+        // "This operation returns a ResourceNotFoundException if no resource metrics
+        // configuration exists for the specified resource ARN." — so the removal is what resolves
+        // the ARN, and a resource that holds nothing is reported under the modelled fault naming
+        // the ARN the request was made with, in the ONE sentence every operation of this store
+        // states an ARN that resolved to nothing in. Only the configuration goes: "Metric data
+        // that Amazon CloudWatch already collected for the resource is not deleted."
+        let mut store = state.lock();
+        if store
+            .remove_resource_metrics_configuration(&input.resource_arn)
+            .is_none()
+        {
+            return Err(
+                DeleteResourceMetricsConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The ARN is what names the resource, so the shape's `ResourceType` and
+                        // `ResourceId` members state nothing beside it and are absent.
+                        resource_type: None,
+                        resource_id: None,
+                        message: Some(crate::state::resource_not_found_message(
+                            &input.resource_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        drop(store);
+
+        // The output shape carries no members: what the call did is visible in the store, where
+        // the reader of this configuration now reports the resource as holding none and a create
+        // for it is no longer a conflict.
+        Ok(DeleteResourceMetricsConfigurationOutput {})
     }
 }

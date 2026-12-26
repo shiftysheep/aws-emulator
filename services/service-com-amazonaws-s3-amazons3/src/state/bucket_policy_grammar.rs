@@ -43,6 +43,10 @@
 //!   the element ([`STATEMENT_MISSING_ELEMENT_MESSAGE`]) — and locates that statement in the
 //!   `<Detail>` of the same document ([`BucketPolicyDefect::detail`]), because the sentence
 //!   names nothing of the document itself;
+//! * no statement names BOTH spellings of one of those pairs — the element and the complement
+//!   the language defines beside it ([`COMPLEMENTED_STATEMENT_ELEMENTS`]): the one names what
+//!   the statement is about and the other everything it is not, so a statement carrying both
+//!   states two scopes at once and makes a grant no decision could read;
 //! * and a `Condition` a statement holds its grant under is keyed by comparisons the language
 //!   defines ([`::service_common::iam_policy::names_condition_operator`]): a clause keyed by
 //!   anything else states a comparison nothing can perform.
@@ -93,6 +97,14 @@ pub enum BucketPolicyDefect {
     /// A statement holds its grant under a clause keyed by no condition operator the language
     /// defines, carrying that key as the document spelled it.
     UndefinedConditionType(String),
+    /// A statement names BOTH an element and the complement spelling the policy language
+    /// admits beside it — the pair as the language names them.
+    ConflictingElements {
+        /// The element, spelled as the policy language names it.
+        element: &'static str,
+        /// Its complement, spelled as the policy language names it.
+        complement: &'static str,
+    },
     /// A statement names no resources for its actions to apply to — S3's own clause, which it
     /// states in a sentence about the STATEMENT rather than about the element, and which
     /// therefore locates the statement it is about in the `<Detail>` of the same document
@@ -109,6 +121,10 @@ impl BucketPolicyDefect {
     /// STATED, which quote that value back: the effect the statement decided by and the key
     /// its condition clause compares under, each as the document spelled it, because those are
     /// what the caller has to change.
+    ///
+    /// The conflicting-pair clause names the two elements the same way the missing-element one
+    /// names the element it owes: their spellings in the policy language, nothing of the
+    /// document.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
@@ -132,6 +148,9 @@ impl BucketPolicyDefect {
             }
             Self::EmptyStatement => EMPTY_STATEMENT_MESSAGE.to_string(),
             Self::UnknownElement(name) => format!("Unknown field {name}"),
+            Self::ConflictingElements { element, .. } => {
+                format!("{POLICY_ELEMENT_ALREADY_STATED_PREFIX}{element}")
+            }
             Self::UndefinedEffect(stated) => format!("Invalid effect: {stated}"),
             Self::UndefinedConditionType(clause) => {
                 format!("Invalid Condition type : {clause}")
@@ -275,6 +294,22 @@ fn statement_defect(statement: &::serde_json::Value) -> Option<BucketPolicyDefec
             super::PolicyStatementLocation::of(statement),
         ));
     }
+    // Each of those pairs is a CHOICE: the policy language defines a complement spelling beside
+    // the element and a statement states one of the two, never both — the element names what the
+    // statement is about and the complement names everything it is not, so a statement carrying
+    // both states two scopes at once and the grant it makes is unreadable. S3 refuses such a
+    // document rather than reading one of the two spellings and ignoring the other.
+    if let Some((element, complement)) = COMPLEMENTED_STATEMENT_ELEMENTS
+        .into_iter()
+        .find(|(element, complement)| {
+            statement.contains_key(*element) && statement.contains_key(*complement)
+        })
+    {
+        return Some(BucketPolicyDefect::ConflictingElements {
+            element,
+            complement,
+        });
+    }
     // A statement may hold its grant under a `Condition`, and a clause of that block is keyed
     // by the COMPARISON it performs — one of the operators the policy language defines
     // (`::service_common::iam_policy::names_condition_operator`, the tree's one reading of
@@ -340,6 +375,19 @@ const REQUIRED_LANGUAGE_ELEMENTS: [(&str, &str); 2] =
 /// after the language's own elements because it is the later clause.
 const RESOURCE_ELEMENTS: (&str, &str) = ("Resource", "NotResource");
 
+/// Every element of a statement the policy language admits a COMPLEMENT spelling of, each
+/// beside that complement: the ones above, which is every pair the language defines.
+///
+/// What it is for: a statement states ONE spelling of each pair. The elements themselves are
+/// read for whether the statement names a value under either spelling, which is a different
+/// question — a statement naming neither owes the element, and one naming both states two
+/// scopes at once.
+const COMPLEMENTED_STATEMENT_ELEMENTS: [(&str, &str); 3] = [
+    REQUIRED_LANGUAGE_ELEMENTS[0],
+    REQUIRED_LANGUAGE_ELEMENTS[1],
+    RESOURCE_ELEMENTS,
+];
+
 /// The top-level element that states the policy language's version, as the language spells it.
 const VERSION_ELEMENT: &str = "Version";
 
@@ -357,6 +405,15 @@ const CONDITION_ELEMENT: &str = "Condition";
 /// rule): the two conditions are told apart, so a caller whose document IS an object is not
 /// told to check its first byte.
 pub const UNREADABLE_JSON_MESSAGE: &str = "This policy contains invalid Json";
+
+/// The `<Message>` S3 refuses a statement naming BOTH spellings of one of the pairs the policy
+/// language defines a complement for with, up to the element it names.
+///
+/// FIXED text followed by the ELEMENT of the pair, as the policy language spells it: the parser
+/// holds the elements a statement states, and reports the one it ALREADY holds when the other
+/// spelling of that pair arrives — so what the sentence carries is that element's own name in the
+/// language and nothing the caller wrote.
+const POLICY_ELEMENT_ALREADY_STATED_PREFIX: &str = "Statement/policy already has instance of ";
 
 /// What S3 adds to the missing-element sentence for an element the statement CARRIED and named
 /// nothing under: the clause that says the element is there and empty.

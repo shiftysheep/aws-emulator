@@ -17,8 +17,14 @@
 //! call that asked for the change answers with the work in progress, whatever the
 //! change is — bringing a cluster up, rebooting it, or applying a role set to one
 //! that is already running — and so does the read a client takes straight
-//! afterwards, so the asynchronous call is never indistinguishable from one that
-//! changed nothing.
+//! afterwards for an IN-PLACE change, so the asynchronous call is never
+//! indistinguishable from one that changed nothing. The one exception is the read
+//! a client waits a BRING-UP out on: a cluster still being brought up for the
+//! first time is reported from the state it comes up in, because that reader waits
+//! the remainder of the bring-up span out itself
+//! (`state::await_provisioned`) rather than leaving a client to spend
+//! wall-clock time it may not have — which is the row marked
+//! [`TransitionCase`]'s bring-up flag below.
 //!
 //! The table spans the mutating calls that start such a transition — the create,
 //! an association, an association of an ARN naming a role that does not exist, a
@@ -98,13 +104,17 @@ async fn poll_until(
         .await
 }
 
-/// One row: the case name, the action, the parameters it carries and the
-/// association set the cluster must hold once the row has settled.
+/// One row: the case name, the action, the parameters it carries, the
+/// association set the cluster must hold once the row has settled, and whether
+/// the row BRINGS THE CLUSTER UP (as against changing one that already runs),
+/// which is what decides whether the read taken straight after it is answered
+/// from inside the window or past it.
 type TransitionCase = (
     &'static str,
     &'static str,
     Vec<(String, String)>,
     &'static [&'static str],
+    bool,
 );
 
 /// `AddIamRoles` / `RemoveIamRoles` as the awsQuery form carries them: the list
@@ -166,18 +176,21 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 ("AutomatedSnapshotRetentionPeriod".to_string(), "1".to_string()),
             ],
             &[],
+            true,
         ),
         (
             "one role associated",
             "ModifyClusterIamRoles",
             role_params(cluster, &[ROLE_COPY_UNLOAD], &[]),
             &[ROLE_COPY_UNLOAD],
+            false,
         ),
         (
             "an ARN naming a role that does not exist associated",
             "ModifyClusterIamRoles",
             role_params(cluster, &[ROLE_NONEXISTENT], &[]),
             &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT],
+            false,
         ),
         (
             "a third role associated and a default named in one call",
@@ -188,22 +201,25 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 params
             },
             &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT, ROLE_SPECTRUM],
+            false,
         ),
         (
             "several roles disassociated at once",
             "ModifyClusterIamRoles",
             role_params(cluster, &[], &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT, ROLE_SPECTRUM]),
             &[],
+            false,
         ),
         (
             "a reboot",
             "RebootCluster",
             vec![("ClusterIdentifier".to_string(), cluster.to_string())],
             &[],
+            false,
         ),
     ];
 
-    for (case, action, params, settled) in rows {
+    for (case, action, params, settled, bring_up) in rows {
         let answered = emulator.call(action, &borrowed(&params)).await;
         assert_eq!(
             answered.status, 200,
@@ -223,22 +239,38 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
         );
 
         // … and the work is STILL in flight for the read a client takes straight
-        // afterwards, so the asynchronous change is distinguishable from one that
-        // was over before the caller could look. This is the dual of the
-        // convergence below: a window the next request out-waits is the same thing
-        // as no window at all.
+        // afterwards when the change is an IN-PLACE one, so the asynchronous
+        // change is distinguishable from one that was over before the caller
+        // could look. This is the dual of the convergence below: a window the
+        // next request out-waits is the same thing as no window at all. The read
+        // that waits a BRING-UP out is the exception this rule names (see this
+        // module's documentation): it reports the state the cluster comes up in,
+        // which is what lets a client's wait-then-use sequence converge on the
+        // reads it takes.
         let straight_after = emulator
             .call("DescribeClusters", &[("ClusterIdentifier", cluster)])
             .await;
-        assert_ne!(
-            all_text(&straight_after.body, "ClusterStatus")
-                .first()
-                .map(String::as_str),
-            Some(state::STATUS_AVAILABLE),
-            "case {case:?}: expected the read after {action} to still report the work in \
-             flight, got body {}",
-            straight_after.body
-        );
+        let reported = all_text(&straight_after.body, "ClusterStatus")
+            .first()
+            .map(String::as_str)
+            .map(ToOwned::to_owned);
+        if bring_up {
+            assert_eq!(
+                reported.as_deref(),
+                Some(state::STATUS_AVAILABLE),
+                "case {case:?}: expected the read that waits the bring-up out to report the \
+                 settled status, got body {}",
+                straight_after.body
+            );
+        } else {
+            assert_ne!(
+                reported.as_deref(),
+                Some(state::STATUS_AVAILABLE),
+                "case {case:?}: expected the read after {action} to still report the work in \
+                 flight, got body {}",
+                straight_after.body
+            );
+        }
 
         let expected = settled_set(settled);
         let (read, polls) = poll_until(&emulator, case, cluster, |body| {

@@ -63,7 +63,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: string_of_length(DISPLAY_NAME_MIN),
             description: String::new(),
             status: ACTIVE,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "the longest displayName the bound admits",
@@ -71,7 +71,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: longest_name.clone(),
             description: String::new(),
             status: ACTIVE,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "an ordinary product with a description",
@@ -82,7 +82,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: "Payments API".to_string(),
             description: "public payments product".to_string(),
             status: ACTIVE,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "the longest description the bound admits",
@@ -93,7 +93,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: "Longest copy".to_string(),
             description: longest_description.clone(),
             status: ACTIVE,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "the shortest description the bound admits, the empty string",
@@ -101,7 +101,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: "Empty copy".to_string(),
             description: String::new(),
             status: ACTIVE,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "a product carrying several tags",
@@ -123,7 +123,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: "Hand picked".to_string(),
             description: String::new(),
             status: ACTIVE,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "a RULE_BASED product with one ruleFilter",
@@ -137,7 +137,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: "Rule based".to_string(),
             description: String::new(),
             status: IN_PROGRESS,
-            tags: Value::Null,
+            tags: json!({}),
         },
         CreateCase {
             case: "a RULE_BASED product with the most ruleFilters the bound admits",
@@ -161,7 +161,7 @@ fn create_cases() -> Vec<CreateCase> {
             display_name: "Every key filtered".to_string(),
             description: String::new(),
             status: IN_PROGRESS,
-            tags: Value::Null,
+            tags: json!({}),
         },
     ]
 }

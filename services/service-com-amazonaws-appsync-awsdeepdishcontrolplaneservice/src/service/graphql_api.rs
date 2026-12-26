@@ -81,6 +81,7 @@ pub mod role_session;
 pub mod subscription_filters;
 pub mod subscriptions;
 pub mod user_pool;
+pub mod xray_tracing;
 
 /// Everything one of these sockets needs to answer from: the service's own store, the API
 /// the socket belongs to (the socket itself says which, so no host has to name it), where

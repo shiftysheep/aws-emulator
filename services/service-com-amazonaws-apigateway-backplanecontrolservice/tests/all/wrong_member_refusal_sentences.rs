@@ -284,7 +284,12 @@ async fn a_mapping_expression_this_service_cannot_read_is_stated_as_a_validation
         .call(
             "PUT",
             &format!("/restapis/{api}/resources/{resource}/methods/GET/responses/200"),
-            Some(json!({})),
+            // The method response DECLARES the header the accepted integration-response row
+            // below maps onto: a `responseParameters` key names a header of the method
+            // response it maps to.
+            Some(json!({
+                "responseParameters": { "method.response.header.Allow": true },
+            })),
         )
         .await;
     assert_eq!(

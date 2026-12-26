@@ -489,6 +489,19 @@ pub fn required_fields_message(fields: &[&str]) -> String {
     format!("These fields are required: [{}]", fields.join(", "))
 }
 
+/// What a schema diagnostic says about ONE required field an object does not carry: the
+/// field, quoted, and that it is owed.
+///
+/// RECORDED text. It is told from [`required_fields_message`], which lists an object's
+/// owed fields TOGETHER: this sentence is the one the service states for the member a
+/// state's own schema is SELECTED by (`Type`), which is asked for before any of the
+/// fields that member decides, and it names that one member. It is told as well from the
+/// sentence a member of a REQUEST the definition builds is reported with
+/// ([`missing_parameter_message`]), which is about a field of another service's API.
+pub fn required_field_message(field: &str) -> String {
+    format!("The field '{}' is required", echoed(field))
+}
+
 /// What a schema diagnostic says about a field the language does not declare: the
 /// field, quoted, and that it is not supported.
 ///
@@ -645,6 +658,77 @@ const CHOICE_RULE_FIELDS: &[&str] = &[
 /// The members of a `Choice` rule that carry RULES of their own, and so are walked as
 /// rules rather than read as a comparator's operand.
 const NESTED_RULE_MEMBERS: &[&str] = &["And", "Not", "Or"];
+
+/// The fields a rule at one LEVEL of a `Choice` state's decision may carry: `transition`
+/// says whether a rule at that level is one of the state's own `Choices`, which says where
+/// the execution goes when it holds.
+///
+/// A rule NESTED under `And`, `Or` or `Not` is a CONDITION of the rule that holds it:
+/// "Each Choice Rule [of the state's `Choices`] MUST have a 'Next' field", and the rules
+/// one of them nests decide nothing of their own, so the member that names a transition is
+/// no field of a nested rule — it is reported as the unsupported field it is, exactly as a
+/// name outside the set altogether is ([`unsupported_field_message`]). The set a nested
+/// rule is judged against is otherwise the same, so every other rule of the language holds
+/// at every level.
+fn choice_rule_fields(transition: bool) -> &'static [&'static str] {
+    match transition {
+        true => CHOICE_RULE_FIELDS,
+        false => NESTED_CHOICE_RULE_FIELDS,
+    }
+}
+
+/// [`CHOICE_RULE_FIELDS`] without the member a nested rule cannot carry, in the same
+/// order: a rule nested under a boolean combinator names no transition
+/// ([`choice_rule_fields`]).
+const NESTED_CHOICE_RULE_FIELDS: &[&str] = &[
+    "And",
+    "Assign",
+    "BooleanEquals",
+    "BooleanEqualsPath",
+    "Comment",
+    "Condition",
+    "IsBoolean",
+    "IsNull",
+    "IsNumeric",
+    "IsPresent",
+    "IsString",
+    "IsTimestamp",
+    "Not",
+    "NumericEquals",
+    "NumericEqualsPath",
+    "NumericGreaterThan",
+    "NumericGreaterThanEquals",
+    "NumericGreaterThanEqualsPath",
+    "NumericGreaterThanPath",
+    "NumericLessThan",
+    "NumericLessThanEquals",
+    "NumericLessThanEqualsPath",
+    "NumericLessThanPath",
+    "Or",
+    "Output",
+    "StringEquals",
+    "StringEqualsPath",
+    "StringGreaterThan",
+    "StringGreaterThanEquals",
+    "StringGreaterThanEqualsPath",
+    "StringGreaterThanPath",
+    "StringLessThan",
+    "StringLessThanEquals",
+    "StringLessThanEqualsPath",
+    "StringLessThanPath",
+    "StringMatches",
+    "TimestampEquals",
+    "TimestampEqualsPath",
+    "TimestampGreaterThan",
+    "TimestampGreaterThanEquals",
+    "TimestampGreaterThanEqualsPath",
+    "TimestampGreaterThanPath",
+    "TimestampLessThan",
+    "TimestampLessThanEquals",
+    "TimestampLessThanEqualsPath",
+    "TimestampLessThanPath",
+    "Variable",
+];
 
 /// The COMPARISON OPERATORS of [`CHOICE_RULE_FIELDS`]: the fields of a `Choice` rule
 /// that TEST the value the rule names, as against the ones that nest rules, name the
@@ -1663,6 +1747,35 @@ const DECLARED_OBJECT_FIELDS: &[(&str, &[&str])] = &[
         &["Arguments", "Parameters", "Resource", "WriterConfig"],
     ),
     ("WriterConfig", &["OutputType", "Transformation"]),
+];
+
+/// The groups of fields the Amazon States Language declares as ALTERNATIVES inside one of
+/// the objects a state carries ([`DECLARED_OBJECT_FIELDS`] declares those objects), paired
+/// with the member that carries the object, in the order the diagnostic about each group
+/// lists them.
+///
+/// One rule, the same one a STATE's own alternatives are
+/// ([`EXCLUSIVE_FIELD_GROUPS`]): a figure the object states and the `*Path` that READS
+/// that figure from the state's input declare the same thing, so an object carrying both
+/// has declared it twice and the language says which of the two it meant in neither. The
+/// source is the language's own schema for the object — an `ItemBatcher` bounds a batch
+/// by its item count and by its size, each stated as the figure or read as a path, and a
+/// `ReaderConfig` bounds how many items the dataset delivers the same two ways.
+///
+/// The ORDER inside a group is part of the sentence ([`one_of_fields_message`]) and is the
+/// service's own for that group: RECORDED, an `ItemBatcher`'s pair is stated PATH-first.
+/// None of these groups is required — the language bounds neither a batch nor a read by
+/// default — so an object carrying none of a group's fields owes nothing.
+const EXCLUSIVE_OBJECT_FIELD_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "ItemBatcher",
+        &["MaxItemsPerBatchPath", "MaxItemsPerBatch"],
+    ),
+    (
+        "ItemBatcher",
+        &["MaxInputBytesPerBatchPath", "MaxInputBytesPerBatch"],
+    ),
+    ("ReaderConfig", &["MaxItemsPath", "MaxItems"]),
 ];
 
 /// What a schema diagnostic says about a field whose value the language restricts to a
@@ -2908,14 +3021,15 @@ fn diagnose_state<'a>(
         ));
         return;
     };
-    // `Type` is the field EVERY state owes, whatever work it does, so a state that
-    // does not carry it is reported the way every object's missing fields are: the
-    // field it owes, located at the state ([`required_fields_message`]).
+    // `Type` is the field EVERY state owes, whatever work it does, and it is the field
+    // the rest of a state's schema is SELECTED by: nothing about the state can be judged
+    // until it says what it does. So it is the one required member the service names on
+    // its own ([`required_field_message`]), located at the state that owes it.
     let Some(declared_type) = state.get("Type") else {
         into.push(error(
             SCHEMA_VALIDATION_FAILED,
             at(&here, ""),
-            required_fields_message(&[STATE_TYPE_MEMBER]),
+            required_field_message(STATE_TYPE_MEMBER),
         ));
         return;
     };
@@ -3294,6 +3408,12 @@ fn diagnose_choice_rules(
     let Some(rules) = rules else {
         return;
     };
+    // WHICH fields a rule at this level may carry: a rule of the state's own `Choices`
+    // array says where the execution goes, and a rule NESTED under `And`, `Or` or `Not`
+    // is a condition of the rule that holds it — it decides no transition of its own, so
+    // the member that names one is no field of it and is reported as the unsupported
+    // field it is ([`choice_rule_fields`]).
+    let declared = choice_rule_fields(transition);
     // A member holding a LIST of rules that is not one, and the one member that holds a
     // single rule (`Not`), are read as what they are: `Choices` being an array at all is
     // the state's own schema rule, reported where that array is read.
@@ -3374,11 +3494,11 @@ fn diagnose_choice_rules(
             into.push(error(SCHEMA_VALIDATION_FAILED, at(&at_entry, ""), broken));
         }
         for (field, value) in into.order().members(&at_entry, entry) {
-            if !CHOICE_RULE_FIELDS.contains(&field.as_str()) {
+            if !declared.contains(&field.as_str()) {
                 into.push(error(
                     SCHEMA_VALIDATION_FAILED,
                     at(&at_entry, ""),
-                    unsupported_field_message(field, CHOICE_RULE_FIELDS),
+                    unsupported_field_message(field, declared),
                 ));
                 continue;
             }
@@ -3390,13 +3510,13 @@ fn diagnose_choice_rules(
         // `Variable` a JSONPath rule names the value it tests with, and the `*Path` form
         // of each comparator, which READS its operand from the state's input — judged by
         // the one checker every path a definition writes is read by.
-        diagnose_reference_paths(entry, CHOICE_RULE_FIELDS, &at_entry, into);
+        diagnose_reference_paths(entry, declared, &at_entry, into);
         // And the operands the language declares as LITERAL instants, which is the other
         // half of the same reading: a comparator naming no path writes the instant out.
         diagnose_literal_timestamps(
             entry,
             LITERAL_TIMESTAMP_COMPARATORS,
-            CHOICE_RULE_FIELDS,
+            declared,
             false,
             &at_entry,
             into,
@@ -3527,6 +3647,43 @@ fn diagnose_declared_objects(
         diagnose_named_values(members, fields, &at_object, into);
         diagnose_figures(members, object_figures(member), fields, &at_object, into);
         diagnose_reference_paths(members, fields, &at_object, into);
+        // And the fields of this object the language declares as ALTERNATIVES, of which
+        // it may carry one ([`EXCLUSIVE_OBJECT_FIELD_GROUPS`]) — the rule a STATE's own
+        // alternatives are held to, read off the object that carries them.
+        diagnose_exclusive_object_fields(members, member, &at_object, into);
+    }
+}
+
+/// The ALTERNATIVE-field rule of one object a state carries: of a group the language
+/// declares as alternatives inside an object of this kind
+/// ([`EXCLUSIVE_OBJECT_FIELD_GROUPS`]), the object carries at most one field.
+///
+/// The diagnostic is located at the OBJECT rather than at any one field, and names the
+/// whole group, for the reason a state's own is ([`diagnose_exclusive_fields`], which
+/// states the same sentence): the object is what carries one field too many, and no single
+/// field of the group is the one to remove.
+fn diagnose_exclusive_object_fields(
+    object: &Map<String, Value>,
+    member: &'static str,
+    at_object: &str,
+    into: &mut Diagnosis,
+) {
+    for (carried_in, group) in EXCLUSIVE_OBJECT_FIELD_GROUPS {
+        if *carried_in != member {
+            continue;
+        }
+        if group
+            .iter()
+            .filter(|field| object.contains_key(**field))
+            .count()
+            > 1
+        {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(at_object, ""),
+                one_of_fields_message(group),
+            ));
+        }
     }
 }
 
@@ -3616,6 +3773,20 @@ fn diagnose_task_resource(
     if !into.express() {
         return;
     }
+    // An ACTIVITY is work a worker polls for and answers, which outlives the call that
+    // scheduled it: the task waits for that answer, and only the STANDARD workflow type
+    // waits — so a `Resource` naming an activity describes work an EXPRESS state machine
+    // could never perform, whatever its executions are handed. It is refused where the
+    // document is submitted, under the code every defect of the language's SCHEMA is
+    // reported under, and located at the member that named the work.
+    if crate::state::names_an_activity(resource) {
+        into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(here, &format!("/{RESOURCE_MEMBER}")),
+            EXPRESS_ACTIVITY_UNSUPPORTED.to_string(),
+        ));
+        return;
+    }
     let unsupported = match crate::state::integration::named_pattern(resource) {
         Some(crate::state::integration::CALLBACK_PATTERN) => super::EXPRESS_CALLBACK_UNSUPPORTED,
         Some(
@@ -3635,6 +3806,18 @@ fn diagnose_task_resource(
         super::express_pattern_diagnostic(unsupported),
     ));
 }
+
+/// What a diagnostic says about an EXPRESS definition whose `Task` state names an
+/// activity: that this workflow type does not perform that work.
+///
+/// RECORDED text, and the WHOLE sentence: the service states the work it does not perform
+/// and nothing about the ARN it was handed, so WHICH state named it is what the
+/// diagnostic's own location says and no text of the submitted document reaches a caller
+/// through this refusal. It is the counterpart of the two sentences an unsupported
+/// integration PATTERN is stated with ([`super::EXPRESS_CALLBACK_UNSUPPORTED`],
+/// [`super::EXPRESS_RUN_A_JOB_UNSUPPORTED`]): all three are work that waits for an answer
+/// from outside the execution.
+pub const EXPRESS_ACTIVITY_UNSUPPORTED: &str = "Express state machine does not support Activity ARN";
 
 /// What a diagnostic says about a `Resource` naming work in none of the forms the
 /// language defines.
@@ -4207,8 +4390,9 @@ fn reference_field_message(field: &str) -> String {
 /// an invocation of an intrinsic function a definition may carry.
 ///
 /// The two forms the language spells an evaluated value in: a path starts at the
-/// state's data or at the context object ([`looks_like_a_path`]), and every intrinsic
-/// the language defines is named `States.<Name>`. An invocation is judged by the rules
+/// state's data, at a variable or at the context object and is written in segments the
+/// service follows ([`super::parses_as_a_path`]), and every intrinsic the language
+/// defines is named `States.<Name>`. An invocation is judged by the rules
 /// of its own grammar that hold whatever the state's data turns out to be — that the
 /// text reads as a CALL at all (a named function, an argument list that opens and
 /// closes, quoting that terminates), how many functions it nests, and the forms its
@@ -4220,7 +4404,12 @@ fn reference_field_message(field: &str) -> String {
 /// carrying such an invocation is created and fails at the state that evaluates it.
 fn reads_as_an_expression(text: &str) -> bool {
     if looks_like_a_path(text) {
-        return true;
+        // A path is READ rather than recognized by its first mark: the language's own
+        // reading of one ([`super::parses_as_a_path`]) is what decides, so text that
+        // merely opens with the mark and names no node of any document is reported where
+        // it is submitted, exactly as text that opens with an intrinsic's prefix and
+        // reads as no call is.
+        return super::parses_as_a_path(text);
     }
     text.starts_with(INTRINSIC_PREFIX) && super::intrinsics::admissible_intrinsic_call(text)
 }

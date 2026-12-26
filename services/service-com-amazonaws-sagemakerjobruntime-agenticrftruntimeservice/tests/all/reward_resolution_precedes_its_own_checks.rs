@@ -322,8 +322,8 @@ fn rows() -> Vec<Row> {
             prior_rewards: Some(vec![1.0, 1.0]),
             rewards: vec![1.0, 2.0],
             answer: Expect::refused(
-                400,
-                "ValidationException",
+                409,
+                "ConflictException",
                 transition_sentence("traj-replace", "reward_received"),
             ),
         },
@@ -338,8 +338,8 @@ fn rows() -> Vec<Row> {
             prior_rewards: None,
             rewards: vec![1.0, 2.0],
             answer: Expect::refused(
-                400,
-                "ValidationException",
+                409,
+                "ConflictException",
                 transition_sentence("traj-open", "in_progress"),
             ),
         },
@@ -360,8 +360,8 @@ fn rows() -> Vec<Row> {
             prior_rewards: None,
             rewards: vec![3.25],
             answer: Expect::refused(
-                400,
-                "ValidationException",
+                409,
+                "ConflictException",
                 transition_sentence("traj-failed", "failed"),
             ),
         },

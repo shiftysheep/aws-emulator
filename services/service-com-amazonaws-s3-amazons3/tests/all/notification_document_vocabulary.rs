@@ -777,3 +777,135 @@ async fn an_assigned_configuration_id_is_the_base64_of_a_uuid() {
         again.elements("Id")
     );
 }
+
+/// RULE: a value a notification configuration states is judged against the published vocabulary
+/// exactly as the DOCUMENT spells it — the schema this API publishes declares these elements
+/// strings, whose whitespace is preserved rather than collapsed — so text that surrounds a
+/// published value with whitespace states none of it, and S3 refuses the configuration instead of
+/// storing one that would match nothing.
+///
+/// The rows differ along what the rule generalises over: WHICH value carries the padding (an
+/// `Events` entry and a key-name filter rule's `Name`), WHERE the whitespace sits (leading,
+/// trailing, both sides) and WHICH whitespace it is (a space, a tab, a newline) — with the
+/// unpadded value of each as the control that is accepted.
+#[tokio::test]
+async fn a_value_padded_with_whitespace_states_no_published_value() {
+    let router = router();
+
+    // (case, the event sent, the filter rule name sent, the refusal it earns as (message,
+    // argument, value) — `None` for a row that is stored).
+    let padded_event = |spelling: &str| (spelling.to_string(), "prefix".to_string());
+    let padded_rule = |spelling: &str| ("s3:ObjectCreated:Put".to_string(), spelling.to_string());
+    let rows: Vec<(&str, (String, String))> = vec![
+        ("the event as the enum spells it", padded_event("s3:ObjectCreated:Put")),
+        ("an event with a leading space", padded_event(" s3:ObjectCreated:Put")),
+        ("an event with a trailing space", padded_event("s3:ObjectCreated:Put ")),
+        ("an event padded on both sides", padded_event(" s3:ObjectCreated:Put ")),
+        ("an event padded with a tab", padded_event("\ts3:ObjectCreated:Put")),
+        ("an event wrapped over lines", padded_event("\ns3:ObjectCreated:Put\n")),
+        ("the wildcard of a type, padded", padded_event(" s3:ObjectRemoved:* ")),
+        ("the filter rule name as published", padded_rule("prefix")),
+        ("a filter rule name with a leading space", padded_rule(" prefix")),
+        ("a filter rule name with a trailing space", padded_rule("suffix ")),
+        ("a filter rule name padded with a newline", padded_rule("\nPrefix\n")),
+    ];
+
+    for (index, (case, (event, rule))) in rows.into_iter().enumerate() {
+        let bucket = format!("padded-vocabulary-{index}");
+        bucket_on(&router, &bucket).await;
+        let answer = put(
+            &router,
+            &bucket,
+            &payload(Destination::Queue, QUEUE_ARN, &[&event], &[(&rule, "logs/")]),
+        )
+        .await;
+
+        // The unpadded rows are the controls: the same document with no whitespace around its
+        // values is accepted, so what the padded rows are refused for is the padding alone.
+        let event_padded = event.trim() != event;
+        let rule_padded = rule.trim() != rule;
+        if !event_padded && !rule_padded {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: the published value must be accepted, got {} with body {:?}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            continue;
+        }
+        let (message, argument, value) = match event_padded {
+            true => (UNSUPPORTED_EVENT, EVENT_ARGUMENT, event.as_str()),
+            false => (
+                INVALID_FILTER_RULE_NAME,
+                FILTER_RULE_NAME_ARGUMENT,
+                rule.as_str(),
+            ),
+        };
+        assert_refused(case, &answer, message, argument, value);
+
+        // Nothing was stored: the bucket carries no configuration a later read could report.
+        let reported = read(&router, &bucket).await;
+        assert!(
+            reported.elements("Event").is_empty() && reported.elements("Name").is_empty(),
+            "case {case:?}: a refused put stores nothing, got body {:?}",
+            String::from_utf8_lossy(&reported.body)
+        );
+    }
+}
+
+/// RULE: a container the published schema requires a child of and the document states none of
+/// does not validate — a key filter states which keys a configuration is notified about, and it
+/// states that with at least one rule, so a filter naming an empty rule list states nothing.
+#[tokio::test]
+async fn a_key_filter_naming_no_rule_does_not_validate() {
+    let router = router();
+
+    // The two ways a document states an empty rule list: the container spelled out around
+    // nothing, and the self-closing form of it. Beside them, the same filter naming one rule,
+    // which is the control.
+    let rows: [(&str, &str, u16); 3] = [
+        (
+            "a key filter stating no rule",
+            "<Filter><S3Key></S3Key></Filter>",
+            400,
+        ),
+        (
+            "a self-closing key filter",
+            "<Filter><S3Key/></Filter>",
+            400,
+        ),
+        (
+            "a key filter stating one rule",
+            "<Filter><S3Key><FilterRule><Name>prefix</Name><Value>logs/</Value></FilterRule>\
+             </S3Key></Filter>",
+            200,
+        ),
+    ];
+
+    for (index, (case, filter, expected)) in rows.into_iter().enumerate() {
+        let bucket = format!("empty-key-filter-{index}");
+        bucket_on(&router, &bucket).await;
+        let body = format!(
+            "<NotificationConfiguration xmlns=\"{XMLNS}\"><QueueConfiguration>\
+             <Queue>{QUEUE_ARN}</Queue><Event>s3:ObjectCreated:Put</Event>{filter}\
+             </QueueConfiguration></NotificationConfiguration>"
+        );
+        let answer = put(&router, &bucket, &body).await;
+        assert_eq!(
+            answer.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} with body {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        if expected == 200 {
+            continue;
+        }
+        assert_eq!(
+            answer.error_code(),
+            "MalformedXML",
+            "case {case:?}: a document that does not validate against the published schema is \
+             refused MalformedXML, got {:?}",
+            answer.error_code()
+        );
+    }
+}

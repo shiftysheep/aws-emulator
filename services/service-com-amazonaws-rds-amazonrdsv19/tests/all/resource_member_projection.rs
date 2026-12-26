@@ -782,7 +782,8 @@ async fn a_parameter_group_reports_its_familys_catalog_with_its_metadata() {
             .await,
         );
         // A group nobody has modified still reports its family's whole parameter list, each
-        // parameter at the engine's own default.
+        // parameter at the value its family publishes, under the source that value comes from
+        // (`crate::static_catalog_member_presence::cluster_source`, which owns that answer).
         let reported = expect_ok(
             case,
             call(
@@ -804,7 +805,10 @@ async fn a_parameter_group_reports_its_familys_catalog_with_its_metadata() {
             ("DataType", *data_type),
             ("AllowedValues", *allowed_values),
             ("IsModifiable", "true"),
-            ("Source", "engine-default"),
+            (
+                "Source",
+                crate::static_catalog_member_presence::cluster_source(family, name),
+            ),
         ] {
             let value = optional_text(found, member);
             assert_eq!(

@@ -295,6 +295,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nor any synchronization configuration until
             // `PutSynchronizationConfiguration` creates one.
             synchronization: None,
+            // The endpoints a client mounts it at are provisioned with the move to
+            // `available`, which is the transition the clock owes this record
+            // (`crate::state::ComAmazonawsS3filesS3filesState::settle`).
+            mount_endpoints: Vec::new(),
             sequence,
         };
         store.file_systems.insert(file_system_id.clone(), record);

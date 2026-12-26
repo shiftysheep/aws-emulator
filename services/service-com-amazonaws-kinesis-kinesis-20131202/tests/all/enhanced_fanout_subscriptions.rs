@@ -907,9 +907,12 @@ async fn a_starting_position_its_own_type_does_not_admit_is_refused() {
             combination_refusal("AFTER_SEQUENCE_NUMBER", false),
         ),
         (
+            // The sentence names no member of either reader's input: it is the contract for the
+            // error class, so both readers of a shard state it identically.
             "AT_TIMESTAMP without the instant it reads",
             json!({ "Type": "AT_TIMESTAMP" }),
-            "StartingPosition.Timestamp is required with the AT_TIMESTAMP shard iterator type"
+            "Must specify timestampInMillis parameter for iterator of type AT_TIMESTAMP. Current \
+             request has no timestamp parameter."
                 .to_string(),
         ),
         (

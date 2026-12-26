@@ -168,6 +168,9 @@ pub mod data_types;
 /// stores for a value wider than it.
 pub mod character_width;
 
+/// How two CHARACTER values compare: their trailing blanks are insignificant.
+pub mod character_comparison;
+
 /// The database user a submission authenticating with Secrets Manager runs as.
 pub mod secret_user;
 
@@ -3810,11 +3813,11 @@ pub struct ComAmazonawsRedshiftdataRedshiftdataState {
     /// creates ([`data_shares`]), and it is named by the producer NAMESPACE and
     /// its own name — so, like the warehouse's database users, it is held for
     /// the warehouse and outlives the engines in [`Self::databases`]. An entry
-    /// is kept once a datasharing statement has run on the warehouse, even when
-    /// it holds no share any more: it is the difference between a warehouse
-    /// this service can answer for and one it knows nothing about, which is
-    /// what the control plane reading these reads. Bounded by
-    /// [`data_shares::MAX_WAREHOUSE_DATA_SHARES`] per warehouse.
+    /// is kept once a datashare has been CREATED on the warehouse, even when it
+    /// holds no share any more: it is the difference between a warehouse this
+    /// service can answer for and one it knows nothing about. Bounded twice:
+    /// [`data_shares::MAX_WAREHOUSE_DATA_SHARES`] shares per warehouse, and
+    /// [`data_shares::MAX_SHARING_WAREHOUSES`] warehouses tracked at all.
     data_shares: HashMap<String, Vec<data_shares::ProducerDataShare>>,
     /// The databases each warehouse NO LONGER holds because a statement dropped
     /// them, by the same key and likewise in name order.

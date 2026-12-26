@@ -19,6 +19,14 @@ pub(crate) const REGION: &str = "us-west-2";
 /// The canonical emulator account id (`engine::EMULATOR_ACCOUNT_ID`).
 pub(crate) const ACCOUNT: &str = "000000000000";
 
+/// The locator this service's wire qualifies every error shape with in `x-amzn-errortype`:
+/// the separator, the service stack's locator root, and the namespace that declares this
+/// service's shapes. Written out once for the whole target, beside the wire harness that
+/// reads the header ([`call_for_error_type`]), so every suite asserting a refusal's error
+/// type asserts the one recorded wire value rather than its own copy of it.
+pub(crate) const ERROR_TYPE_LOCATOR: &str =
+    ":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/";
+
 /// Comfortably longer than every clock-owed span in `crate::state` (each is 500 ms), so
 /// by the time this has passed the transition is due even on a loaded machine. The
 /// margin is deliberately several times the span: these suites assert that a transition

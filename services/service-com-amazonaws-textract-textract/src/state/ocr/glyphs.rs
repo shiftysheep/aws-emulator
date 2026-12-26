@@ -892,8 +892,16 @@ impl Profile {
     /// stands clear of both ends — the stem of a `t` or an `f` rises above it and runs on below
     /// it — and that is the stroke this measure is about.
     fn inner_spur_bands(&self) -> u16 {
+        // What a row has to stand clear of HERE is another letterform and not the page's own
+        // rendering: the rows a rendering flares are the rows at either END of the ink, and this
+        // measure leaves those out. So the bar is the narrower of the fixed share of a capital
+        // height ([`SPUR`]) and the share of the ink's OWN UPRIGHT a stroke of a face reaches
+        // past the stem it crosses ([`SPUR_PAST_UPRIGHT`]) — which is what a crossbar reaches at
+        // the raster a page's own text is set at, where a stem is three pixels across and a
+        // tenth of a capital height is three pixels too.
+        let past = SPUR.min(SPUR_PAST_UPRIGHT * self.upright);
         (0..PROFILE)
-            .filter(|band| self.spur(&self.inner, *band) > SPUR)
+            .filter(|band| self.spur(&self.inner, *band) > past)
             .fold(0u16, |held, band| held | 1 << band)
     }
 
@@ -3502,6 +3510,27 @@ const PROFILE: usize = 16;
 /// upright is that upright as the page drew it. Past that the ink is wider than any rendering of
 /// a stem leaves it, and what stands there is a stroke of the letterform.
 const SPUR: f32 = 0.12;
+
+/// How much wider than a mark's own UPRIGHT one row of its ink must stand, as a share of that
+/// UPRIGHT'S OWN WIDTH, to carry a stroke beside it CLEAR OF EITHER END of it
+/// ([`Profile::inner_spur_bands`]).
+///
+/// A stroke beside a stem and the stem itself are two strokes of ONE face at one size, so what a
+/// crossbar reaches past the stem it crosses is a share of that stem's own width — which is what
+/// it stays whatever capital height the page was drawn at. A bar fixed against the CAPITAL HEIGHT
+/// alone ([`SPUR`]) therefore asks a face's own crossbar to reach further past its stem the
+/// heavier the face cut that stem, and at the raster a page's own text is set at it asks for more
+/// than a crossbar reaches at all: a face sets the crossbar of its `t` about half a stem either
+/// side of it, so a stem three pixels across carries a crossbar that reaches three pixels past
+/// it, which at a capital height of two dozen pixels is a tenth of a capital and no more. The
+/// narrower of the two bars is therefore what a row has to clear, and the ENDS of the ink — the
+/// rows a rendering flares a terminal over — are left out of this measure to begin with, which is
+/// what the fixed bar was standing in for there.
+///
+/// Half the upright, because that is the least a stroke of a face reaches past the stem it
+/// crosses, while the ramp a resampling spreads either side of a stroke is a pixel of the page —
+/// a quarter of a stem the page drew three pixels across, and less of a heavier one.
+const SPUR_PAST_UPRIGHT: f32 = 0.5;
 
 /// What share of a mark's own rows must be the UPRIGHT itself for its ink to be one upright
 /// stroke ([`Mark::is_upright_stroke`]): the greater part of them.

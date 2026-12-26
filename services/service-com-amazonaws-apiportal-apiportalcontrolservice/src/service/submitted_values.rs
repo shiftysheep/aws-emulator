@@ -73,10 +73,16 @@ use ::service_common::validation_message::{
     element_set_requirement, quoting_an_empty_submitted_collection,
     quoting_the_submitted_collection, requirement,
 };
+use ::service_common::validation::rendered_map;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
+
+/// The member a tagging write carries the tags it is to write under, as the model names it
+/// (`TagResource.tags`, `smithy_query(query="operation", operation="TagResource")`) — the path
+/// the validating walk reports a violation of that map at.
+const TAGS_MEMBER: &str = "tags";
 
 /// The `@length` maximum of the largest collection this model declares
 /// (`ProductApiPageArnList`, `@length 0..1000`, the API pages one navigation section lists).
@@ -215,6 +221,9 @@ fn worded(
     collections: &HashMap<String, String>,
     input_schema: Option<&'static Schema>,
 ) -> Option<String> {
+    if let Some(sentence) = empty_tags_map_of_a_tagging_write(stated, input_schema) {
+        return Some(sentence.to_string());
+    }
     let shapes = collection_shapes(input_schema);
     aws_validation_refusal_over_elements_stating(
         &Refusal::Invalid(stated.to_vec()),
@@ -225,14 +234,52 @@ fn worded(
     .map(|refused| refused.message)
 }
 
+/// The sentence the TAGGING WRITE states for a `tags` map that holds nothing, or `None` for
+/// every other refusal of this service.
+///
+/// `TagResource.tags` is `@required` and `Tags` is `@length(min: 1)`, so a map holding nothing
+/// asks that surface to write no tag at all, and the surface refuses it with its own fixed
+/// sentence ([`crate::state::EMPTY_TAGS_MAP_MESSAGE`]) rather than with the constraint envelope
+/// a value outside a bound earns. Stated HERE, in the one wording body, so the sentence cannot
+/// differ between the layer that has the request and the seam that has only the violations.
+///
+/// Claimed only for the refusal that IS that one broken requirement, on the input the model
+/// declares it on: a request that also breaks a requirement of another member is refused over the
+/// envelope naming each of them, and the optional `tags` of a create — a member of this service's
+/// own shapes rather than of the tagging surface — keeps that envelope too.
+fn empty_tags_map_of_a_tagging_write(
+    stated: &[Violation],
+    input_schema: Option<&'static Schema>,
+) -> Option<&'static str> {
+    let tagging_write = crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA
+        .shape_id()
+        .shape_name();
+    if input_schema?.shape_id().shape_name() != tagging_write {
+        return None;
+    }
+    let [violation] = stated else {
+        return None;
+    };
+    let empty = rendered_map(&[]);
+    (violation.path == TAGS_MEMBER
+        && matches!(violation.kind, ViolationKind::MinLength(_))
+        && violation.value.as_deref() == Some(empty.as_str()))
+    .then_some(crate::state::EMPTY_TAGS_MAP_MESSAGE)
+}
+
 /// How this service states a refusal: the violations as a clause states them, and the
-/// message over them — or `None` when the request breaks nothing.
+/// message over them — or `None` when the request breaks nothing this service APPLIES.
 ///
 /// A clause about a COLLECTION member states the collection the request carried, which the
 /// walk hands over keyed by the member path it reports that collection at (`collections`);
 /// the walk's own stored value there is a count of what it held, and nothing else about any
 /// clause changes. A collection the walk could not render past the ceilings above keeps that
 /// count, which the framework's own wording then states with no value at all.
+///
+/// A requirement this service does not apply on the wire is left out before anything is worded
+/// ([`super::unapplied_query_collection_bounds`]), so a refusal never states a bound this
+/// endpoint would have served — and a request whose every violation is such a bound earns no
+/// refusal here at all.
 ///
 /// NOT generic over the operation: everything about it is in the input schema and the
 /// already-collected violations, so this body is compiled once for the whole service rather
@@ -249,6 +296,9 @@ fn stated_refusal(
     let stated: Vec<Violation> = violations
         .into_iter()
         .enumerate()
+        .filter(|(_at, violation)| {
+            super::unapplied_query_collection_bounds::is_applied(input_schema, violation)
+        })
         .map(|(at, violation)| {
             // The collection the walk rendered at this violation's own member path, where it
             // has one: that is the value a clause about a collection quotes. Everything else
@@ -266,6 +316,12 @@ fn stated_refusal(
             quoting_an_empty_submitted_collection(stated)
         })
         .collect();
+    // Every requirement the walk found is one this service does not apply
+    // ([`super::unapplied_query_collection_bounds`]), so there is no refusal to word: the
+    // request is the layer behind this one's to serve past that walk.
+    if stated.is_empty() {
+        return None;
+    }
     let message = worded(&stated, collections, Some(input_schema))?;
     Some((stated, message))
 }
@@ -277,7 +333,10 @@ fn stated_refusal(
 /// The same wording body, asked what that seam can still answer: the one collection a clause
 /// can state from the walk's own summary alone is the EMPTY one (`0 items` is `[]`,
 /// `0 entries` is `{}`), since no request is in hand to read the elements of any other back
-/// from.
+/// from. Which requirements this service APPLIES is not among them either: that is a property of
+/// the operation's own input schema ([`super::unapplied_query_collection_bounds`]), which this
+/// seam is not handed — so a refusal of a modelled operation is worded by the layer below, which
+/// is.
 pub(super) fn stated(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -287,6 +346,9 @@ pub(super) fn stated(refusal: &Refusal) -> Option<Refused> {
         .cloned()
         .map(quoting_an_empty_submitted_collection)
         .collect();
+    if stated.is_empty() {
+        return None;
+    }
     Some(Refused {
         code: super::BAD_REQUEST_EXCEPTION.to_string(),
         message: worded(&stated, &HashMap::new(), None)?,
@@ -343,6 +405,11 @@ type Refuse = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>,
 pub struct StatedRefusal {
     operation: Box<dyn ErasedOperation>,
     refuse: Refuse,
+    /// Whether this operation's input binds the RESOURCE-OWNER SCOPE to the query string
+    /// ([`super::resource_owner_scope`]), read off that operation's own schema when it was
+    /// wired. A request of such an operation naming a scope its caller is not entitled to is
+    /// refused by the door in front of this service, ahead of every member-level requirement.
+    scopes_resource_owner: bool,
 }
 
 impl StatedRefusal {
@@ -376,6 +443,18 @@ impl ErasedOperation for StatedRefusal {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
+        // The stage AHEAD of what the call says: the door resolves the resource-owner scope a
+        // read is addressed at before anything behind it reads the call, and a scope this
+        // caller is not entitled to leaves it nothing to act for, so it is refused there
+        // ([`super::resource_owner_scope`]) rather than answered about the member's own form
+        // or about the resource it named.
+        if self.scopes_resource_owner
+            && super::resource_owner_scope::names_another_accounts_scope(req.uri())
+        {
+            return ::service_common::served_future::answered(
+                ::service_common::front_door::unauthorized_response(),
+            );
+        }
         match self.refusal(svc, req) {
             Some(refused) => ::service_common::served_future::answered(refused),
             None => self.operation.run(svc, req, ctx),
@@ -389,6 +468,37 @@ impl ErasedOperation for StatedRefusal {
     }
 }
 
+/// `served` — one modelled operation, or a front standing in front of one — behind this
+/// service's own wording layer, with everything per-operation read off `Op` itself: the walk
+/// that reads its input, and whether its input binds the resource-owner scope.
+///
+/// No more of this is generic than the two facts it reads off `Op`: the wrapper itself is built
+/// by [`stating`], one compiled body for the whole service rather than one per operation.
+fn stating_refusals<Op, Served>(served: Served) -> Box<dyn ErasedOperation>
+where
+    Op: Operation,
+    Served: ErasedOperation + 'static,
+{
+    stating(
+        Box::new(served),
+        refusal_of::<Op>,
+        super::resource_owner_scope::binds_the_scope(Op::INPUT_SCHEMA),
+    )
+}
+
+/// The wrapper itself, over an operation already erased and the two facts read off its type.
+fn stating(
+    operation: Box<dyn ErasedOperation>,
+    refuse: Refuse,
+    scopes_resource_owner: bool,
+) -> Box<dyn ErasedOperation> {
+    Box::new(StatedRefusal {
+        operation,
+        refuse,
+        scopes_resource_owner,
+    })
+}
+
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind
 /// [`StatedRefusal`] and keyed by its operation shape name — the routing key
 /// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
@@ -397,12 +507,9 @@ macro_rules! wrap_operations {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new(StatedRefusal {
-                    operation: ::std::boxed::Box::new(
-                        crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                    ),
-                    refuse: refusal_of::<crate::ops::$module::$operation<Eng>>,
-                }) as ::std::boxed::Box<dyn ErasedOperation>,
+                stating_refusals::<crate::ops::$module::$operation<Eng>, _>(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                ),
             );
         )+
     };
@@ -457,12 +564,24 @@ pub fn operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRou
         start_discovery::StartDiscovery,
         stop_discovery::StopDiscovery,
         tag_resource::TagResource,
-        untag_resource::UntagResource,
         update_portal::UpdatePortal,
         update_portal_publish_status::UpdatePortalPublishStatus,
         update_product::UpdateProduct,
         update_product_api_page::UpdateProductApiPage,
         update_product_page::UpdateProductPage,
+    );
+    // The one operation of this model that binds a COLLECTION to the query string, served
+    // behind the front that admits a collection past the `@length` this endpoint does not apply
+    // to such a member ([`super::unapplied_query_collection_bounds`]) — inside the same wording
+    // layer as every other operation, so a requirement this service DOES apply is still refused
+    // and still worded the one way.
+    table.add_operation(
+        <crate::ops::untag_resource::UntagResource<Eng> as Operation>::NAME,
+        stating_refusals::<crate::ops::untag_resource::UntagResource<Eng>, _>(
+            super::unapplied_query_collection_bounds::WhateverTheQueryCollectionsLength::new(
+                crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)),
+            ),
+        ),
     );
     table
 }

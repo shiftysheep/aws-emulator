@@ -253,7 +253,11 @@ impl ClusterRecord {
     /// Whether `instance` fills the PRIMARY role of this cluster: its collection is the one
     /// whose role is `MASTER`, in whichever of the two vocabularies the cluster states its
     /// capacity in (`InstanceGroupConfig$InstanceRole`, `InstanceFleetType`).
-    fn fills_master_role(&self, instance: &ClusterInstanceRecord) -> bool {
+    ///
+    /// `pub(crate)` because the cluster's own projection asks the same question: the name a
+    /// cluster reports for its master node is the name of the node that fills that role
+    /// ([`ClusterRecord::master_public_dns_name`]).
+    pub(crate) fn fills_master_role(&self, instance: &ClusterInstanceRecord) -> bool {
         let group = instance.instance_group_id.as_deref().is_some_and(|id| {
             self.groups.iter().any(|group| {
                 group.id == id && group.config.instance_role == instance_group_type::MASTER

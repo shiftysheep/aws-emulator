@@ -95,6 +95,10 @@
 use std::time::Duration;
 
 use ::serde_json::{Map, Value};
+// The shared application of a stored JSON Schema to a caller-supplied document: what the
+// evaluation may resolve, the SHAPE the bounds below are taken over, and the wording of the
+// violation report a refusal carries.
+use ::service_common::json_schema_check::{evaluate, measured, SchemaVerdict};
 
 use crate::ops::types::Validator;
 
@@ -505,8 +509,12 @@ async fn json_schema_rejection(
     };
     let instance_nodes = measured(&instance).nodes;
     // A reference lets one subschema be reached by several paths, so the schema's node count
-    // enters the step bound multiplied by the paths its references can unfold into.
-    let unfolded = shape.nodes.saturating_mul(1 << shape.refs);
+    // enters the step bound multiplied by the paths its references can unfold into. The shift
+    // is clamped where it is taken as well as dominated by the refusal above, so no count read
+    // off a stored schema can reach the width of the shift.
+    let unfolded = shape
+        .nodes
+        .saturating_mul(1 << shape.refs.min(MAX_SCHEMA_REFS));
     if unfolded.saturating_mul(instance_nodes) > MAX_EVALUATION_PAIRS {
         tracing::warn!(
             schema_nodes = shape.nodes,
@@ -523,7 +531,9 @@ async fn json_schema_rejection(
     // worker that serves it is never occupied by them.
     let evaluated = ::tokio::time::timeout(
         SCHEMA_CHECK_BUDGET,
-        ::tokio::task::spawn_blocking(move || evaluate(schema, instance, url)),
+        ::tokio::task::spawn_blocking(move || {
+            evaluate(schema, instance, url, VALIDATOR_SCHEMA_DRAFT)
+        }),
     )
     .await;
     match evaluated {
@@ -552,97 +562,6 @@ async fn json_schema_rejection(
     }
 }
 
-/// What applying one schema to one document reported.
-#[derive(Debug)]
-enum SchemaVerdict {
-    /// The document satisfies the schema.
-    Compliant,
-    /// It does not: the finding about the violating node, and the node.
-    Violation { finding: String, node: String },
-    /// The `Content` is no JSON Schema this evaluator can build a schema from, so the
-    /// candidate was never checked against anything. Carries the evaluator's own account of
-    /// why, which the refusal relays.
-    Unbuildable { original: String },
-}
-
-/// Compile `schema` and apply it to `instance`. Synchronous and owned: the caller runs this
-/// on a blocking thread under a wall-clock budget, so it borrows nothing from the request.
-fn evaluate(schema: Value, instance: Value, url: String) -> SchemaVerdict {
-    let mut compiler = ::boon::Compiler::new();
-    // The only schema resource is the validator's own document; see [`NoSchemaResources`].
-    compiler.use_loader(Box::new(NoSchemaResources));
-    compiler.set_default_draft(VALIDATOR_SCHEMA_DRAFT);
-    if let Err(unbuildable) = compiler.add_resource(&url, schema) {
-        return SchemaVerdict::Unbuildable {
-            original: unbuildable.to_string(),
-        };
-    }
-    let mut schemas = ::boon::Schemas::new();
-    let compiled = match compiler.compile(&url, &mut schemas) {
-        Ok(compiled) => compiled,
-        Err(unbuildable) => {
-            return SchemaVerdict::Unbuildable {
-                original: unbuildable.to_string(),
-            }
-        }
-    };
-    match schemas.validate(&instance, compiled) {
-        Ok(()) => SchemaVerdict::Compliant,
-        Err(failed) => {
-            let (finding, node) = violation(&failed, &instance);
-            SchemaVerdict::Violation { finding, node }
-        }
-    }
-}
-
-/// How deep `document` nests, how many JSON nodes it holds and how many `$ref` keywords it
-/// carries — what the bounds on one check are decided from.
-///
-/// Iterative, and bounded by the document itself: every node is visited once, and the
-/// document is one a `Create`/`Update` call had to store before this runs.
-fn measured(document: &Value) -> DocumentShape {
-    let mut pending: Vec<(&Value, usize)> = vec![(document, 1)];
-    let mut shape = DocumentShape::default();
-    while let Some((value, level)) = pending.pop() {
-        shape.nodes += 1;
-        shape.depth = shape.depth.max(level);
-        match value {
-            Value::Object(members) => {
-                shape.refs += members
-                    .keys()
-                    .filter(|key| REFERENCE_KEYWORDS.contains(&key.as_str()))
-                    .count();
-                pending.extend(members.values().map(|member| (member, level + 1)));
-            }
-            Value::Array(items) => {
-                pending.extend(items.iter().map(|item| (item, level + 1)));
-            }
-            _ => {}
-        }
-    }
-    shape
-}
-
-/// What [`measured`] reports about one document.
-#[derive(Debug, Default)]
-struct DocumentShape {
-    /// The deepest nesting level in it, the root counting as one.
-    depth: usize,
-    /// How many JSON nodes it holds.
-    nodes: usize,
-    /// How many reference keywords it carries — the ones that make a schema a graph.
-    refs: usize,
-}
-
-/// Every keyword a schema names another subschema with, counted by [`measured`] because
-/// each of them is what can make the evaluation walk one subschema more than once.
-///
-/// All of the forms, not just `$ref`: a schema that DECLARES a dialect is read under that
-/// dialect, and `$dynamicRef` (2020-12) and `$recursiveRef` (2019-09) re-apply a subschema
-/// to the same instance node exactly as `$ref` does — so a bound that counted only `$ref`
-/// would be escaped by a schema that declares a newer dialect.
-const REFERENCE_KEYWORDS: [&str; 3] = ["$ref", "$dynamicRef", "$recursiveRef"];
-
 /// The detail a refusal carries when the validator's schema is outside the shape this
 /// emulator evaluates. It describes the CONDITION only: the schema itself is a sensitive
 /// member, and it is not reflected into this refusal or into the log.
@@ -662,33 +581,12 @@ const BEYOND_TIME_BUDGET: &str = "the schema could not be applied to this config
                                   configuration was not shown valid";
 
 /// The schema resources a compiled schema resolves a `$ref` against: NOTHING but the
-/// document the compilation was handed.
+/// document the compilation was handed
+/// ([`service_common::json_schema_check::NoSchemaResources`]).
 ///
-/// A validator's `Content` is a document any caller stores and `$ref` is a dynamic
-/// resolution mechanism, so a schema could name a resource by any URL — including a `file:`
-/// one. Registering this as the compiler's loader REPLACES the one it comes with, so a
-/// reference the compiled document does not satisfy resolves to an error instead of
-/// reaching the host's filesystem or network. `pub(crate)` because the feature-flags
-/// attribute-constraint check compiles a schema through the same evaluator and resolves
-/// just as little ([`super::feature_flags`]).
-#[derive(Debug)]
-pub(crate) struct NoSchemaResources;
-
-impl ::boon::UrlLoader for NoSchemaResources {
-    fn load(&self, _url: &str) -> Result<Value, Box<dyn ::std::error::Error>> {
-        // The reference itself is part of the validator's `Content`, which the model marks
-        // sensitive, so it is not written to the log: that a reference was not resolved is
-        // what a developer needs here, and the document that carried it travels only in the
-        // refusal the gated call answers with.
-        tracing::warn!(
-            "a configuration profile's JSON_SCHEMA validator references a schema resource \
-             outside its own document, which this emulator resolves nothing for"
-        );
-        Err("this emulator resolves no schema resource outside the validator's own \
-             document"
-            .into())
-    }
-}
+/// Re-exported here because the feature-flags attribute-constraint check compiles a schema
+/// through the same evaluator and resolves just as little ([`super::feature_flags`]).
+pub(crate) use ::service_common::json_schema_check::NoSchemaResources;
 
 /// The dialect a validator's schema that declares no `$schema` of its own is read under:
 /// AppConfig's configuration-validator documentation names JSON Schema version 4.x as what
@@ -698,7 +596,7 @@ const VALIDATOR_SCHEMA_DRAFT: ::boon::Draft = ::boon::Draft::V4;
 
 /// The node a violation of the candidate document as a WHOLE is reported at, written as the
 /// root JSON pointer.
-const ROOT_NODE: &str = "/";
+use ::service_common::json_schema_check::ROOT_NODE;
 
 /// The finding a candidate that is no TEXT at all earns: there is no schema keyword to
 /// report, because the bytes the schema would be applied to are not a JSON document and not
@@ -715,106 +613,6 @@ fn validator_schema_url(candidate: &Candidate<'_>) -> String {
     )
 }
 
-/// The one violation a refusal reports: the finding about the node, and the node itself.
-///
-/// A schema applied to a document can fail in several places at once and the refusal
-/// carries one text, so the report is of the DEEPEST first finding — the keyword that was
-/// applied to the most specific node — which is the one that names the member a caller has
-/// to change. `instance` is the document the schema was applied to, which is where the
-/// VALUE a finding reports comes from: the evaluator reports where it failed, and the
-/// report names what was there.
-fn violation(failed: &::boon::ValidationError, instance: &Value) -> (String, String) {
-    let leaf = deepest(failed);
-    let node = leaf.instance_location.to_string();
-    let offending = instance_value(instance, &leaf.instance_location);
-    let node = if node.is_empty() {
-        ROOT_NODE.to_string()
-    } else {
-        node
-    };
-    (finding(&leaf.kind, offending), node)
-}
-
-/// The value `location` names in `document`, which is the instance value a finding about
-/// that node reports; `None` when the location names nothing in it.
-///
-/// Walked over the location's own tokens rather than over its rendering, so a member whose
-/// name carries a JSON-pointer metacharacter resolves to the member it names.
-fn instance_value<'v>(
-    document: &'v Value,
-    location: &::boon::InstanceLocation<'_>,
-) -> Option<&'v Value> {
-    let mut value = document;
-    for token in &location.tokens {
-        value = match token {
-            ::boon::InstanceToken::Prop(name) => value.get(name.as_ref())?,
-            ::boon::InstanceToken::Item(index) => value.get(*index)?,
-        };
-    }
-    Some(value)
-}
-
-/// The deepest cause of `failed`: a schema that fails through a reference or a subschema
-/// reports the keyword that actually failed under the keyword that led to it.
-///
-/// Iterative rather than recursive: the depth of the report follows the nesting of the
-/// stored schema, so walking it must not grow the stack with it.
-fn deepest<'a>(failed: &'a ::boon::ValidationError) -> &'a ::boon::ValidationError<'a, 'a> {
-    let mut leaf = failed;
-    while let Some(cause) = leaf.causes.first() {
-        leaf = cause;
-    }
-    leaf
-}
-
-/// The finding about the violating node, as the json-schema validator AppConfig embeds
-/// reports it: the fixed text of the keyword that failed, then the instance value that
-/// failed it and what the keyword required, each rendered as the JSON value it is
-/// ([`reported_value`]).
-///
-/// Two keyword classes have recorded wording — a type mismatch, which names the instance's
-/// own primitive type beside the ones the schema allows, and an `enum` violation, which
-/// names the instance value that was rejected beside the possibilities the schema lists.
-/// Every other keyword is reported with the evaluator's own finding, which names the
-/// keyword that failed and what it wanted — a template invented per keyword here would be
-/// wording no validator produced.
-fn finding(kind: &::boon::ErrorKind, offending: Option<&Value>) -> String {
-    match (kind, offending) {
-        (::boon::ErrorKind::Type { got, want }, _) => format!(
-            "instance type ({got}) does not match any allowed primitive type (allowed: [{}])",
-            want.iter()
-                .map(|allowed| reported_value(&Value::String(allowed.to_string())))
-                .collect::<Vec<String>>()
-                .join(",")
-        ),
-        // The value the schema's `enum` did not admit, then that `enum`'s own entries: both
-        // come from the documents the evaluation ran over, the first from the candidate
-        // configuration and the second from the validator's schema.
-        (::boon::ErrorKind::Enum { want }, Some(got)) => format!(
-            "instance value ({}) not found in enum (possible values: [{}])",
-            reported_value(got),
-            want.iter()
-                .map(reported_value)
-                .collect::<Vec<String>>()
-                .join(",")
-        ),
-        (other, _) => other.to_string(),
-    }
-}
-
-/// One JSON value as the embedded validator's report carries it: the value's own JSON text,
-/// with its quotes and backslashes ESCAPED, because the report is a document that was quoted
-/// once already by the time it reaches the `Message`.
-///
-/// So a string value appears in quotes and a number, array or object as the JSON it is —
-/// what the report names is the value, not a sentence about it.
-fn reported_value(value: &Value) -> String {
-    value
-        .to_string()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-}
-
 /// How AppConfig refuses a call whose candidate configuration a `JSON_SCHEMA` validator
 /// reported non-compliant.
 ///
@@ -825,10 +623,7 @@ fn reported_value(value: &Value) -> String {
 fn schema_violation_message(schema_document: &str, finding: &str, node: &str) -> String {
     unbuildable_schema_message(
         schema_document,
-        &format!(
-            "[message: \"{}\" - parent node: {node}]",
-            summarised(finding)
-        ),
+        &::service_common::json_schema_check::violation_report(&summarised(finding), node),
     )
 }
 
@@ -1107,7 +902,7 @@ mod tests {
         ];
 
         for (case, schema, instance, expected_node, expected_finding) in rows {
-            match evaluate(schema, instance, A_VALIDATOR_URL.to_string()) {
+            match evaluate(schema, instance, A_VALIDATOR_URL.to_string(), VALIDATOR_SCHEMA_DRAFT) {
                 SchemaVerdict::Violation { finding, node } => {
                     assert_eq!(
                         finding, expected_finding,
@@ -1145,7 +940,7 @@ mod tests {
             ),
         ];
         for (case, schema, instance) in rows {
-            match evaluate(schema, instance, A_VALIDATOR_URL.to_string()) {
+            match evaluate(schema, instance, A_VALIDATOR_URL.to_string(), VALIDATOR_SCHEMA_DRAFT) {
                 SchemaVerdict::Compliant => {}
                 other => panic!("case {case:?}: expected the value to be admitted, got {other:?}"),
             }

@@ -12,6 +12,12 @@
 //! `CustomRequestHandling` inserted, and a counted rule's labels are visible to the
 //! rules that run after it.
 //!
+//! Beside it, this suite pins what the stage's own FRONT END states about a request before
+//! that web ACL inspects it: the address it accepted the connection from, appended to the
+//! request's `X-Forwarded-For` (created where the viewer sent none), which is therefore part
+//! of the chain a forwarded-IP statement reads and part of the header set
+//! `GetSampledRequests` reports.
+//!
 //! Each test asserts that rule over a TABLE rather than one recorded request: the rows
 //! differ along what the rule generalises over — which statement decides, which
 //! component it inspects, how large the inspected component is, where in a forwarded
@@ -1236,6 +1242,12 @@ async fn body_inspection_stops_at_the_limit_in_force_and_the_stage_answers_eithe
 /// judged is the one at the configured POSITION of the named header, and the
 /// `FallbackBehavior` decides a request that carries no address there.
 ///
+/// The header the position indexes is the one the web ACL INSPECTS: the chain the viewer
+/// wrote with the address the stage's front end took the request from appended to it
+/// ([`a_sample_reports_the_forwarded_chain_the_stage_stated_before_inspection`]), so the
+/// entries a viewer wrote keep their places from the front of the chain and the last entry
+/// is the stage's own statement.
+///
 /// One row per position (`FIRST`, `LAST`, `ANY`) crossed with where in the header the
 /// listed address sits, plus a request carrying no such header at all.
 #[tokio::test]
@@ -1313,10 +1325,11 @@ async fn an_ip_set_reference_judges_the_address_at_the_configured_header_positio
             status: 200,
         },
         Case {
-            case: "LAST: the listed address is last in the header",
+            case: "LAST: the address the stage STATES ends the chain, so the position holds \
+                   that address rather than the listed one the viewer wrote last",
             stage: "last",
             forwarded: Some(format!("{OTHER}, {LISTED}")),
-            status: 403,
+            status: 200,
         },
         Case {
             case: "LAST: the listed address is first in the header",
@@ -1337,7 +1350,8 @@ async fn an_ip_set_reference_judges_the_address_at_the_configured_header_positio
             status: 200,
         },
         Case {
-            case: "NO_MATCH fallback: the request carries no forwarded-for header",
+            case: "the request carries no forwarded-for header of its own, so the chain \
+                   holds the address the stage states, which is no address of the set",
             stage: "last",
             forwarded: None,
             status: 200,
@@ -3056,4 +3070,356 @@ async fn a_scope_down_statement_decides_which_requests_the_managed_group_evaluat
         ],
     )
     .await;
+}
+
+/// The address the stage's front end accepted every request of this suite the connection
+/// from, and so the one it states at the end of the forwarded chain: WAFv2's own reading of
+/// where a request this emulator served came from.
+const CONNECTION_SOURCE: &str =
+    service_com_amazonaws_wafv2_awswaf_20190729::service::edge::IN_PROCESS_CLIENT_IP;
+
+/// The header a case marks its own request with, so the sample of THAT request is the one
+/// read back: two rows may be decided by the same dimension, so the dimension alone names no
+/// one request's sample.
+const MARKER_HEADER: &str = "x-sample-tag";
+
+/// The forwarded-for header, as `IPSetForwardedIPConfig$HeaderName` names it.
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+
+/// The samples WAF holds for the `metric` dimension of `web_acl_arn`.
+async fn samples_for_dimension(edge: &Edge, web_acl_arn: &str, metric: &str) -> Vec<Value> {
+    let answered = edge
+        .waf_ok(
+            "GetSampledRequests",
+            json!({
+                "WebAclArn": web_acl_arn,
+                "RuleMetricName": metric,
+                "Scope": SCOPE,
+                "MaxItems": 100,
+                "TimeWindow": sampling_window(),
+            }),
+        )
+        .await;
+    answered["SampledRequests"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The sample of the request `marker` marked, out of the samples the `metric` dimension
+/// holds.
+async fn marked_sample(
+    edge: &Edge,
+    web_acl_arn: &str,
+    metric: &str,
+    case: &str,
+    marker: &str,
+) -> Value {
+    let drawn = samples_for_dimension(edge, web_acl_arn, metric).await;
+    drawn
+        .iter()
+        .find(|sample| sampled_header(sample, MARKER_HEADER) == vec![marker.to_string()])
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the dimension {metric:?} must hold the sample of the request \
+                 marked {marker:?}, got {drawn:?}"
+            )
+        })
+}
+
+/// Every value the sampled request's `Request.Headers` carries under `name`, in the order
+/// the sample lists them.
+fn sampled_header(sample: &Value, name: &str) -> Vec<String> {
+    sample["Request"]["Headers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|header| {
+            header["Name"]
+                .as_str()
+                .is_some_and(|sampled| sampled.eq_ignore_ascii_case(name))
+        })
+        .filter_map(|header| header["Value"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// One row of the sampling table: the forwarded-for fields the viewer sends, and the chain
+/// the sample of that request must report.
+struct Forwarded {
+    case: &'static str,
+    /// One entry per `X-Forwarded-For` field the viewer writes, in the order it writes them.
+    sent: &'static [&'static str],
+    /// What the sample's `Request.Headers` must carry under that name, field by field, with
+    /// `{source}` standing for the address the front end took the request from.
+    inspected: &'static [&'static str],
+}
+
+/// The rows span what the rule generalises over: whether the viewer wrote the header at
+/// all, how many addresses it claimed in it, how many fields it wrote it in, and the case it
+/// spelled the name in. The recorded case — a viewer that wrote none — is the first row.
+const FORWARDED: &[Forwarded] = &[
+    Forwarded {
+        case: "a viewer that sent no forwarded-for header at all",
+        sent: &[],
+        inspected: &["{source}"],
+    },
+    Forwarded {
+        case: "a viewer that claimed one address of its own",
+        sent: &["203.0.113.9"],
+        inspected: &["203.0.113.9, {source}"],
+    },
+    Forwarded {
+        case: "a viewer that claimed a chain of several addresses",
+        sent: &["203.0.113.9, 198.51.100.7"],
+        inspected: &["203.0.113.9, 198.51.100.7, {source}"],
+    },
+    Forwarded {
+        case: "a viewer that wrote the header in two fields of its own",
+        sent: &["203.0.113.9", "198.51.100.7"],
+        inspected: &["203.0.113.9", "198.51.100.7, {source}"],
+    },
+];
+
+/// RULE: a stage is reached through a front end that carries the request onward, and such a
+/// hop states the address it accepted the connection from at the END of the request's
+/// `X-Forwarded-For` — creating the header for a viewer that sent none — BEFORE the web ACL
+/// in front of the stage inspects the request. `GetSampledRequests` reports the request as
+/// WAF inspected it, so every sample carries that chain beside the headers the viewer sent,
+/// and the address the front end stated is the sample's own `ClientIP`.
+#[tokio::test]
+async fn a_sample_reports_the_forwarded_chain_the_stage_stated_before_inspection() {
+    let edge = Edge::new();
+    let api = Api::build(&edge, "edge-forwarded-sample").await;
+    let stage = "sampled";
+    api.deploy(&edge, stage).await;
+    // No rule at all: every request is allowed by the `DefaultAction` and sampled under the
+    // web ACL's own dimension, so what each row varies is the request and nothing else.
+    let (_, arn, _) = create_web_acl(
+        &edge,
+        "forwarded-sample",
+        json!({ "Allow": {} }),
+        json!([]),
+        json!({}),
+    )
+    .await;
+    associate(&edge, &arn, &api.id, stage).await;
+
+    for (index, row) in FORWARDED.iter().enumerate() {
+        let case = row.case;
+        let marker = format!("sample-{index}");
+        let mut headers: Vec<(&str, &str)> = vec![(MARKER_HEADER, marker.as_str())];
+        for claimed in row.sent {
+            headers.push((FORWARDED_FOR_HEADER, claimed));
+        }
+        let answered = edge
+            .invoke(&api.id, "GET", &format!("/{stage}/orders"), &headers, &[])
+            .await;
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: expected the stage to serve the request, got {} with {:?}",
+            answered.status, answered.body
+        );
+
+        let sample = marked_sample(&edge, &arn, "forwarded-sample", case, &marker).await;
+        let expected: Vec<String> = row
+            .inspected
+            .iter()
+            .map(|chain| chain.replace("{source}", CONNECTION_SOURCE))
+            .collect();
+        let actual = sampled_header(&sample, FORWARDED_FOR_HEADER);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the sampled request to carry {FORWARDED_FOR_HEADER} \
+             {expected:?}, got {actual:?} in {sample}"
+        );
+        assert_eq!(
+            sample["Request"]["ClientIP"].as_str(),
+            Some(CONNECTION_SOURCE),
+            "case {case:?}: expected the sampled request's ClientIP {CONNECTION_SOURCE:?}, \
+             got {sample}"
+        );
+        // The headers the viewer sent travel on beside it: the chain is stated, not
+        // substituted.
+        let marked = sampled_header(&sample, MARKER_HEADER);
+        assert_eq!(
+            marked,
+            vec![marker.clone()],
+            "case {case:?}: expected the sampled request to carry the viewer's own \
+             {MARKER_HEADER} {marker:?}, got {marked:?} in {sample}"
+        );
+    }
+}
+
+/// One row of the forwarded-IP table: the position the rule in front of the row's stage
+/// reads, what the viewer claims ahead of the stated address, the status the rule earns it,
+/// and the chain its sample must report.
+struct Judged {
+    case: &'static str,
+    /// The `IPSetForwardedIPConfig$Position` the stage's rule names, which is the stage the
+    /// row addresses.
+    position: &'static str,
+    claimed: Option<&'static str>,
+    status: u16,
+    /// Whether the rule DECIDED this request: the sample of a request it blocked is held
+    /// under the rule's own dimension, and of one the `DefaultAction` let through under the
+    /// web ACL's.
+    inspected: &'static str,
+}
+
+/// RULE: because the front end's statement is part of the request WAF inspects, a
+/// forwarded-IP statement over the default header reads it — a viewer that sent no header is
+/// judged on the address the stage took its request from (and NOT on the
+/// `FallbackBehavior`), the statement ends the chain so a `LAST` position reads it whatever
+/// the viewer claimed, and a `FIRST` position reads the viewer's own claim where it made one
+/// — and the sample of each request reports the chain that decided it.
+#[tokio::test]
+async fn a_forwarded_ip_statement_reads_the_chain_the_stage_stated() {
+    let edge = Edge::new();
+    let api = Api::build(&edge, "edge-forwarded-judged").await;
+
+    // The set holds the address the front end states, and NOTHING the viewer can claim.
+    let ip_set = edge
+        .waf_ok(
+            "CreateIPSet",
+            json!({
+                "Name": "the-stated-address",
+                "Scope": SCOPE,
+                "IPAddressVersion": "IPV4",
+                "Addresses": [format!("{CONNECTION_SOURCE}/32")],
+            }),
+        )
+        .await;
+    let ip_set_arn = ip_set["Summary"]["ARN"]
+        .as_str()
+        .expect("Summary.ARN")
+        .to_string();
+
+    // One stage per position, each with the same rule over that position in front of it.
+    let mut protected: Vec<(&str, String)> = Vec::new();
+    for position in ["FIRST", "LAST"] {
+        let stage = stage_of(position);
+        api.deploy(&edge, &stage).await;
+        let (_, arn, _) = create_web_acl(
+            &edge,
+            &stage,
+            json!({ "Allow": {} }),
+            json!([rule(
+                &rule_metric(position),
+                0,
+                json!({
+                    "IPSetReferenceStatement": {
+                        "ARN": ip_set_arn,
+                        "IPSetForwardedIPConfig": {
+                            "HeaderName": "X-Forwarded-For",
+                            // NO_MATCH, so a request this rule blocks is one whose entry at
+                            // the position is an address of the set: for a header-less
+                            // viewer only the chain the stage states can put one there.
+                            "FallbackBehavior": "NO_MATCH",
+                            "Position": position,
+                        }
+                    }
+                }),
+                json!({ "Block": {} }),
+            )]),
+            json!({}),
+        )
+        .await;
+        associate(&edge, &arn, &api.id, &stage).await;
+        protected.push((position, arn));
+    }
+
+    let rows = [
+        Judged {
+            case: "FIRST: a viewer that sent no forwarded-for header is judged on the \
+                   address the stage states, which heads the chain it created",
+            position: "FIRST",
+            claimed: None,
+            status: 403,
+            inspected: "{source}",
+        },
+        Judged {
+            case: "FIRST: a viewer that claimed another address is judged on that claim, \
+                   which heads the chain",
+            position: "FIRST",
+            claimed: Some("203.0.113.9"),
+            status: 200,
+            inspected: "203.0.113.9, {source}",
+        },
+        Judged {
+            case: "FIRST: a viewer that claimed the stated address itself, ahead of the \
+                   statement",
+            position: "FIRST",
+            claimed: Some(CONNECTION_SOURCE),
+            status: 403,
+            inspected: "{source}, {source}",
+        },
+        Judged {
+            case: "LAST: a viewer that sent no forwarded-for header is judged on the \
+                   statement, the only entry of the chain",
+            position: "LAST",
+            claimed: None,
+            status: 403,
+            inspected: "{source}",
+        },
+        Judged {
+            case: "LAST: the statement ENDS the chain, so a viewer claiming another address \
+                   is judged on the statement all the same",
+            position: "LAST",
+            claimed: Some("203.0.113.9"),
+            status: 403,
+            inspected: "203.0.113.9, {source}",
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let marker = format!("judged-{index}");
+        let mut headers: Vec<(&str, &str)> = vec![(MARKER_HEADER, marker.as_str())];
+        if let Some(claimed) = row.claimed {
+            headers.push((FORWARDED_FOR_HEADER, claimed));
+        }
+        let stage = stage_of(row.position);
+        let arn = protected
+            .iter()
+            .find(|(position, _)| *position == row.position)
+            .map(|(_, arn)| arn.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: the stage of {}", row.position));
+        let answered = edge
+            .invoke(&api.id, "GET", &format!("/{stage}/orders"), &headers, &[])
+            .await;
+        assert_eq!(
+            answered.status, row.status,
+            "case {case:?}: expected status {}, got {} with {:?}",
+            row.status, answered.status, answered.body
+        );
+
+        // A blocked request is sampled under the rule's own dimension, one the default
+        // action let through under the web ACL's.
+        let dimension = if row.status == 200 {
+            stage.clone()
+        } else {
+            rule_metric(row.position)
+        };
+        let sample = marked_sample(&edge, &arn, &dimension, case, &marker).await;
+        let expected = vec![row.inspected.replace("{source}", CONNECTION_SOURCE)];
+        let actual = sampled_header(&sample, FORWARDED_FOR_HEADER);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the sampled request to carry {FORWARDED_FOR_HEADER} \
+             {expected:?}, got {actual:?} in {sample}"
+        );
+    }
+}
+
+/// The stage, and the web ACL in front of it, whose rule reads `position`.
+fn stage_of(position: &str) -> String {
+    position.to_ascii_lowercase()
+}
+
+/// The `MetricName` of the rule reading `position`, which is the dimension a request that
+/// rule blocked is sampled under.
+fn rule_metric(position: &str) -> String {
+    format!("stated-{}", position.to_ascii_lowercase())
 }

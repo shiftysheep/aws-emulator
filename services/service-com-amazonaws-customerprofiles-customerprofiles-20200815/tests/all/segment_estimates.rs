@@ -538,10 +538,19 @@ async fn criteria_the_service_cannot_read_report_a_failed_query() {
 /// A create states exactly one segment query: a request carrying neither kind of criteria, and
 /// one carrying both, are refused with the modelled `BadRequestException` (400) and nothing is
 /// stored for them.
+///
+/// RULE under test: the refusal of a create that states NO segment query is the service's own
+/// FIXED sentence for a missing query — the same text whatever domain the request addressed,
+/// because the message interpolates no value of the request or of the store. Driven over
+/// domains whose names differ in length and in the characters the `{DomainName}` label
+/// admits, asserting both that the sentence is that one text and that no request value leaks
+/// into it.
 #[tokio::test]
 async fn a_create_states_exactly_one_segment_query() {
+    /// The service's own sentence for a create that states no segment query.
+    const MISSING_QUERY: &str = "Segment query is null";
+
     let emulator = Emulator::new();
-    emulator.create_domain("baddom", 90).await;
 
     let criteria = one_group(
         "ALL",
@@ -550,37 +559,64 @@ async fn a_create_states_exactly_one_segment_query() {
             json!({ "FirstName": condition("INCLUSIVE", &["Ada"]) }),
         )],
     );
-    let cases: Vec<(&str, Value, &str)> = vec![
-        (
-            "no criteria at all",
-            json!({}),
-            "Must specify either SegmentSqlQuery or SegmentQuery. Domain: baddom",
-        ),
-        (
-            "both kinds of criteria",
+
+    for domain in ["baddom", "E", "Estimate_domain-0123456789"] {
+        emulator.create_domain(domain, 90).await;
+
+        for (case, body) in [("no criteria at all", json!({}))] {
+            let (status, refused) = create_estimate(&emulator, domain, body).await;
+            assert_eq!(
+                status, 400,
+                "case {domain:?}/{case:?}: expected HTTP 400, got {status} {refused:?}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "BadRequestException",
+                "case {domain:?}/{case:?}: expected the modelled bad-request shape, got \
+                 {refused:?}"
+            );
+            assert_eq!(
+                error_message(&refused),
+                MISSING_QUERY,
+                "case {domain:?}/{case:?}: expected the service's fixed sentence for a missing \
+                 query, got {refused:?}"
+            );
+            assert!(
+                !error_message(&refused).contains(domain),
+                "case {domain:?}/{case:?}: the refusal interpolates no value of the request, \
+                 got {refused:?}"
+            );
+        }
+
+        // Two queries in one request state no single segment to count: a refusal of its own
+        // class, with the sentence this surface words that one with.
+        let (status, refused) = create_estimate(
+            &emulator,
+            domain,
             json!({
-                "SegmentQuery": criteria,
+                "SegmentQuery": criteria.clone(),
                 "SegmentSqlQuery": "select count(*) from profile",
             }),
-            "Must specify only one of SegmentSqlQuery or SegmentQuery. Domain: baddom",
-        ),
-    ];
-
-    for (case, body, expected) in &cases {
-        let (status, refused) = create_estimate(&emulator, "baddom", body.clone()).await;
+        )
+        .await;
+        let both = format!(
+            "Must specify only one of SegmentSqlQuery or SegmentQuery. Domain: {domain}"
+        );
         assert_eq!(
             status, 400,
-            "case {case:?}: expected HTTP 400, got {status} {refused:?}"
+            "case {domain:?}/\"both kinds of criteria\": expected HTTP 400, got {status} \
+             {refused:?}"
         );
         assert_eq!(
             error_code(&refused),
             "BadRequestException",
-            "case {case:?}: expected the modelled bad-request shape, got {refused:?}"
+            "case {domain:?}/\"both kinds of criteria\": expected the modelled bad-request \
+             shape, got {refused:?}"
         );
         assert_eq!(
             error_message(&refused),
-            *expected,
-            "case {case:?}: expected {expected:?}, got {refused:?}"
+            both,
+            "case {domain:?}/\"both kinds of criteria\": expected {both:?}, got {refused:?}"
         );
     }
 }

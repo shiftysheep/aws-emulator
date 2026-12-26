@@ -59,7 +59,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
 };
 
 use crate::api_lifecycle::{
-    names_an_endpoint_host, publishes_an_endpoint_address, served_domain_name_authority,
+    publishes_an_endpoint_address, served_domain_name_authority,
 };
 use crate::custom_domain_certificate_presentation::{
     at_or_above_the_floor, authority, client_config, mint, Minted,
@@ -206,18 +206,17 @@ async fn created_domain(
         "case {case:?}: CreateDomainName must answer 201, got {status} {created}"
     );
     let published = member(&created, "apiGatewayDomainName");
-    assert!(
-        names_an_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own DNS name as the published value, got \
-         {published:?}"
-    );
-    // What a client handed that name reaches is the socket this emulator serves the record
-    // at, which is what every case below dials — so the name stands for that address.
+    // What a client handed that value reaches is the socket this emulator serves the record
+    // at, which is what every case below dials — so the member carries that address.
     let served_at = served_domain_name_authority(engine, DOMAIN);
     assert!(
-        publishes_an_endpoint_address(&served_at),
-        "case {case:?}: expected the published name to stand for a dialable address, got \
-         {served_at:?}"
+        publishes_an_endpoint_address(&published),
+        "case {case:?}: expected a dialable address as the published value, got {published:?}"
+    );
+    assert_eq!(
+        published, served_at,
+        "case {case:?}: expected the record to publish the address it is served at \
+         ({served_at:?}), got {published:?}"
     );
     (published, served_at)
 }

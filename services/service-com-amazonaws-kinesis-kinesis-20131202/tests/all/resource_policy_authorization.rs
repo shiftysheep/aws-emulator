@@ -92,6 +92,19 @@ fn refusal(principal: &str, operation: &str, resource: &str, expect: Expect) -> 
     )
 }
 
+/// Every action the calls below make, named one by one: a resource policy of this service may
+/// not name a wildcard action at all
+/// ([`crate::resource_policy_statement_validation`] walks that rule), so a statement that is to
+/// cover every call names each of their actions.
+fn every_called_action() -> Value {
+    json!([
+        "kinesis:PutRecord",
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "kinesis:DescribeStreamSummary",
+    ])
+}
+
 /// A resource-based policy document: one statement with `effect` on `actions`, naming
 /// `principal`, scoped to `arn` — the shape this member documents ("It must include the
 /// identity of the principal and the actions allowed on this resource",
@@ -267,22 +280,27 @@ async fn which_document_denied_the_call_is_what_the_refusal_names() {
             Some("GetRecords"),
         ),
         (
-            "the resource policy denies the whole namespace to this caller",
-            Some(statement("Deny", role.clone(), json!("kinesis:*"), &arn)),
+            "the resource policy denies every action these calls make to this caller",
+            Some(statement("Deny", role.clone(), every_called_action(), &arn)),
             Some(everything.clone()),
             Expect::ResourceDeny,
             None,
         ),
         (
-            "the resource policy denies the whole namespace to ANOTHER account's principal",
-            Some(statement("Deny", elsewhere.clone(), json!("kinesis:*"), &arn)),
+            "the resource policy denies them to ANOTHER account's principal",
+            Some(statement(
+                "Deny",
+                elsewhere.clone(),
+                every_called_action(),
+                &arn,
+            )),
             Some(everything.clone()),
             Expect::Served,
             None,
         ),
         (
-            "the resource policy allows the whole namespace, the role carries no document",
-            Some(statement("Allow", role.clone(), json!("kinesis:*"), &arn)),
+            "the resource policy allows them all, the role carries no document",
+            Some(statement("Allow", role.clone(), every_called_action(), &arn)),
             None,
             Expect::Served,
             None,

@@ -613,10 +613,11 @@ pub struct IssuedCertificate {
     pub signing_algorithm: String,
     /// The `TemplateArn` the request named, when it named one.
     pub template_arn: Option<String>,
-    /// The Amazon Web Services service that asked the CA for this certificate, when another
-    /// service asked for it on a client's behalf
-    /// ([`issue_through_certificate_authority`]) rather than a client asking this service's
-    /// own API for it. It is what an audit-report row's `requestedByServicePrincipal` states.
+    /// The Amazon Web Services service that asked the CA for this certificate, when a
+    /// service asked for it ON ITS OWN ACCOUNT
+    /// ([`issue_through_certificate_authority`]) rather than the ACCOUNT asking for it —
+    /// through this service's own API, or through a request another service passed along for
+    /// it. It is what an audit-report row's `requestedByServicePrincipal` states.
     pub requested_by_service_principal: Option<String>,
     /// Start of the certificate's validity window (`ValidityNotBefore`, else issuance).
     pub not_before: SystemTime,

@@ -34,8 +34,9 @@
 //! [`CALCULATION_COMPLETION`] — so every read derives the state from the stored instants
 //! rather than a reader having to move the record on. EVERY calculation reaches a terminal
 //! state: RUNNING is a state the model documents the calculation as running in, so one whose
-//! run never reported what it came to is FAILED once nothing can still report for it
-//! ([`CALCULATION_RUN_REPORT_CEILING`]), carrying the reason that change was made for
+//! run answered that nothing is known about what its code block came to is FAILED from that
+//! instant, and one nothing answered for at all from the instant nothing could still answer
+//! ([`CALCULATION_RUN_REPORT_CEILING`]), each carrying the reason that change was made for
 //! ([`CALCULATION_RUN_NOT_REPORTED`]).
 //!
 //! A request to cancel moves it instead: "Requests the cancellation of a calculation"
@@ -177,6 +178,15 @@ pub struct CalculationRecord {
     /// reported nothing — which keeps it running until nothing can still report for it
     /// ([`CALCULATION_RUN_REPORT_CEILING`]).
     pub outcome: Option<CalculationOutcome>,
+    /// When a run of this calculation answered that NOTHING is known about what its code block
+    /// came to — a run a bound of this emulator cut short, or one no interpreter performed
+    /// ([`CalculationRecord::run_reported_nothing`]).
+    ///
+    /// From that instant nothing is running the code block any more, so the calculation is no
+    /// longer running and rests in the terminal state of one with no outcome of its own
+    /// ([`Self::state_at`]). `None` while no run of it has answered at all, which is the case
+    /// the ceiling above answers.
+    pub run_unreported_at: Option<SystemTime>,
     /// When the calculation was asked to stop, if it was, from which the
     /// [`CALCULATION_CANCELLATION`] span runs.
     pub stop_requested_at: Option<SystemTime>,
@@ -241,6 +251,7 @@ impl CalculationRecord {
             submitted_at: now,
             completion_due_at: due_at(now, CALCULATION_COMPLETION),
             outcome: None,
+            run_unreported_at: None,
             stop_requested_at: None,
             state_change_reason: None,
         }
@@ -253,15 +264,23 @@ impl CalculationRecord {
             .unwrap_or(self.completion_due_at)
     }
 
-    /// When a run of this calculation can no longer report what it came to, which is the
-    /// instant a calculation whose run reported NOTHING stops running
-    /// ([`CALCULATION_RUN_REPORT_CEILING`]).
+    /// When a calculation whose run reported NOTHING stops running.
+    ///
+    /// A run that ANSWERED that nothing is known about what the code block came to
+    /// ([`Self::run_reported_nothing`]) settles the calculation at that instant, never before
+    /// the completion its submission already owed: nothing is running the code block from
+    /// there, and a caller reading straight after the submission must still find the
+    /// calculation in flight. A calculation no run of it has answered for at all is running
+    /// only for as long as a run of it still could ([`CALCULATION_RUN_REPORT_CEILING`]).
     fn unreported_due_at(&self) -> SystemTime {
-        due_at(self.submitted_at, CALCULATION_RUN_REPORT_CEILING)
+        match self.run_unreported_at {
+            Some(answered) => answered.max(self.completion_due_at),
+            None => due_at(self.submitted_at, CALCULATION_RUN_REPORT_CEILING),
+        }
     }
 
-    /// Whether this calculation is one whose run never reported what it came to AND whose run
-    /// can no longer report at all at `now`.
+    /// Whether this calculation is one whose run produced NO outcome AND that nothing is
+    /// running any more at `now`.
     ///
     /// Such a calculation is no longer running, so it reports the terminal state of a
     /// calculation with no outcome of its own — FAILED, with the reason the change was made
@@ -283,11 +302,12 @@ impl CalculationRecord {
     /// EVERY calculation reaches a terminal state: "RUNNING - The calculation is running" is
     /// what the model documents, beside three states it documents as the calculation being "no
     /// longer running", so a calculation nothing is running for any more does not rest there.
-    /// A run can report what it came to only for as long as this emulator holds it
-    /// ([`CALCULATION_RUN_REPORT_CEILING`]); past that nothing is running the code block and
-    /// nothing can still say what it came to, so a calculation whose run reported nothing is
-    /// FAILED from then on — the terminal state of one with no outcome of its own, carrying the
-    /// reason that change was made for ([`Self::to_status`]).
+    /// A run that answered that nothing is known about what the code block came to says that
+    /// nothing is running it from that instant ([`Self::run_reported_nothing`]), and a run that
+    /// answered nothing at all could only have answered for as long as this emulator holds one
+    /// ([`CALCULATION_RUN_REPORT_CEILING`]); from the earlier of those the calculation is
+    /// FAILED — the terminal state of one with no outcome of its own, carrying the reason that
+    /// change was made for ([`Self::to_status`]).
     pub fn state_at(&self, now: SystemTime) -> &'static str {
         if let Some(requested) = self.stop_requested_at {
             return if now < due_at(requested, CALCULATION_CANCELLATION) {
@@ -440,16 +460,31 @@ impl CalculationRecord {
 
     /// Report what RUNNING this calculation produced, as of `now`.
     ///
-    /// The one place a run's outcome is written. The completion is pushed out to
-    /// [`CALCULATION_COMPLETION`] after the instant the run REPORTED where that is later than
-    /// the instant it was already owed at: the engine runs the code block before the
-    /// submission is answered, so a run that took longer than the span the submission owed
-    /// would otherwise land a calculation in a terminal state before its caller had the id —
-    /// and a caller acting straight after the submission must still find the calculation in
-    /// flight, whatever the code block it carried made the host spend.
+    /// The one place a run's outcome is written. The completion falls due at the instant the
+    /// submission already owed it at, or at the instant the run REPORTED where that is later:
+    /// the span a calculation's completion is owed after runs from the SUBMISSION that started
+    /// it, so a calculation whose code block was quick is over as soon as that span has passed
+    /// rather than a second span after the run — and one whose code block took longer is over
+    /// when the run itself ended, because a calculation is not finished while the work it
+    /// submitted is still going. Either way a caller acting straight after the submission still
+    /// finds the calculation in flight, which is what the owed span is for.
     pub fn report(&mut self, outcome: CalculationOutcome, now: SystemTime) {
-        self.completion_due_at = due_at(now, CALCULATION_COMPLETION).max(self.completion_due_at);
+        self.completion_due_at = now.max(self.completion_due_at);
         self.outcome = Some(outcome);
+    }
+
+    /// Record that a run of this calculation answered at `now` that NOTHING is known about what
+    /// its code block came to, and so that nothing is running it any more.
+    ///
+    /// The counterpart of [`Self::report`] for a run this emulator cut short or that no
+    /// interpreter performed: no outcome is stored, because none was produced, and the
+    /// calculation stops running from that instant rather than waiting out the span a run of it
+    /// could still have answered inside ([`CALCULATION_RUN_REPORT_CEILING`]) — RUNNING is a
+    /// state the model documents the calculation as running in, and nothing is. The FIRST such
+    /// answer stands, so a second one neither moves the instant it stopped processing nor
+    /// restarts it.
+    pub fn run_reported_nothing(&mut self, now: SystemTime) {
+        self.run_unreported_at.get_or_insert(now);
     }
 
     /// Ask this calculation to stop at `now`, which is what `StopCalculationExecution`

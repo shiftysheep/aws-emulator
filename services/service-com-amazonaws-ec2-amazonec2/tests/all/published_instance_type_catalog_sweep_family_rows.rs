@@ -256,7 +256,7 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
             instance_type: "r9gd.metal-48xl",
             baseline: (720_000, 288_000),
             maximum: (720_000, 288_000),
-            ebs_attachments: (79, "shared"),
+            ebs_attachments: (79, "dedicated"),
             instance_store: Some((3, 3_800)),
             network_performance: "100 Gigabit",
             sustained_ghz: 3.3,

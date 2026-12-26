@@ -9,16 +9,16 @@
 //! key it names takes the request's value, and a key it gives an empty value is removed —
 //! while the attribute read REPORTS the set that contact holds; both address a contact of
 //! an instance whichever start recorded it, both refuse an identifier that names no such
-//! contact with the modelled `ResourceNotFoundException` (HTTP 404) in the one sentence
-//! this service states for a resource inside an instance, and an update whose attributes
-//! break the key or the per-contact size rule is the bad parameter it is (HTTP 400) and
-//! leaves the contact exactly as it was. Never a 501, which is not a response AWS emits for
-//! a published operation.
+//! contact with the modelled `ResourceNotFoundException` (HTTP 404), and an update whose
+//! attributes break the key or the per-contact size rule is the bad parameter it is (HTTP 400)
+//! and leaves the contact exactly as it was. Never a 501, which is not a response AWS emits for
+//! a published operation. WHICH document a refusal carries is the serving plane's and lives in
+//! `contact_attribute_refusals.rs` beside the refusals themselves.
 //!
 //! The tables span what the rule generalises over: which kind of start recorded the contact
 //! (a chat and a task), how one update relates to the set already stored (adding, changing,
-//! removing, several at once, naming a key the contact never held, and carrying nothing at
-//! all), how updates compose over several calls, both sides of the documented size bound
+//! removing, several at once, and naming a key the contact never held), how updates compose
+//! over several calls, both sides of the documented size bound
 //! including the merged set two separate updates leave behind, and the reasons a request
 //! resolves no contact (an absent instance, an absent contact and another instance's
 //! contact).
@@ -240,8 +240,10 @@ type SizeRow = (
 /// The rows differ in how the update relates to the stored set — which is what the merge
 /// generalises over: a key the contact does not hold, a key it does, both at once, a key
 /// given an empty value (which the model documents as the way to take an attribute off a
-/// contact), an empty value for a key the contact never held, and an update carrying no
-/// entry at all. Every row runs for both kinds of start.
+/// contact), and an empty value for a key the contact never held. (An update carrying no entry
+/// at all is no update: it supplies none of the parameter the operation cannot act without, and
+/// `contact_attribute_refusals.rs` is where that refusal is pinned.) Every row runs for both
+/// kinds of start.
 #[tokio::test]
 async fn an_update_writes_over_the_attributes_the_contact_already_holds() {
     let rows: Vec<MergeRow> = vec![
@@ -273,11 +275,6 @@ async fn an_update_writes_over_the_attributes_the_contact_already_holds() {
         (
             "an update that empties a key the contact never held",
             json!({ "note": "" }),
-            vec![("order", "A-1"), ("tier", "gold")],
-        ),
-        (
-            "an update carrying no entry at all",
-            json!({}),
             vec![("order", "A-1"), ("tier", "gold")],
         ),
     ];
@@ -423,8 +420,11 @@ async fn reading_the_attributes_changes_nothing_a_later_caller_sees() {
 
 /// RULE (the resolution half): an update and a read both address a contact of an instance,
 /// so a request that resolves no such contact is the modelled `ResourceNotFoundException`
-/// (HTTP 404) in this service's one sentence for a resource inside an instance — and the
-/// update writes nothing.
+/// (HTTP 404) — and the update writes nothing. Which DOCUMENT that refusal carries follows the
+/// plane the operation is served through: the read states this service's one sentence for a
+/// resource inside an instance, while the update's plane names the class in `x-amzn-errortype`
+/// alone and answers no document at all (`src/service/wire.rs`'s
+/// `SHAPE_IN_THE_HEADER_ALONE_OPERATIONS`).
 ///
 /// The rows span the reasons nothing resolves: an instance this account does not hold, a
 /// contact no start recorded, and a contact of ANOTHER instance.
@@ -469,9 +469,10 @@ async fn a_request_naming_no_contact_of_the_instance_is_refused() {
     ];
 
     for (case, addressed_instance, addressed_contact) in rows {
-        for (operation, answer) in [
+        for (operation, states_the_sentence, answer) in [
             (
                 "UpdateContactAttributes",
+                false,
                 connect
                     .update_contact_attributes(
                         &addressed_instance,
@@ -482,6 +483,7 @@ async fn a_request_naming_no_contact_of_the_instance_is_refused() {
             ),
             (
                 "GetContactAttributes",
+                true,
                 connect
                     .get_contact_attributes(&addressed_instance, &addressed_contact)
                     .await,
@@ -496,11 +498,20 @@ async fn a_request_naming_no_contact_of_the_instance_is_refused() {
                 answer.error_code,
                 answer.body
             );
-            let message = answer.body["Message"].as_str().unwrap_or_default();
-            assert_eq!(
-                message, RESOURCE_NOT_FOUND,
-                "case {case:?}: expected the message {RESOURCE_NOT_FOUND:?}, got {message:?}"
-            );
+            if states_the_sentence {
+                let message = answer.body["Message"].as_str().unwrap_or_default();
+                assert_eq!(
+                    message, RESOURCE_NOT_FOUND,
+                    "case {case:?}: expected the message {RESOURCE_NOT_FOUND:?}, got {message:?}"
+                );
+            } else {
+                assert_eq!(
+                    answer.body,
+                    json!({}),
+                    "case {case:?}: expected an empty document, got {}",
+                    answer.body
+                );
+            }
         }
     }
 

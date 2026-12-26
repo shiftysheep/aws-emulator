@@ -10,7 +10,10 @@
 //!
 //! * the SERIES IDENTITY (`EventSource`, `EventName`, `InsightType`, plus `ErrorCode`
 //!   for the error-rate type, which is keyed by the error it counts) is the one the
-//!   request names; the model declares all four on the response as well. `ErrorCode`
+//!   request names; the model declares all four on the response as well. `EventSource`
+//!   and `EventName` name ONE series together, so the service holds the value they
+//!   derive — the two joined by `_` — to its own maximum and refuses an over-long one in
+//!   the constraint-violation envelope, whichever half is the long one. `ErrorCode`
 //!   and `InsightType` are COUPLED in both directions: the error-rate type needs the
 //!   error naming the series, and every other type names no error at all, so either
 //!   half of the mis-pairing is refused with `InvalidParameterException` before any
@@ -232,6 +235,46 @@ const SECONDS_PER_DAY: i64 = 86_400;
 /// (`super::types::INSIGHTS_METRIC_DATA_TYPE_VALUES`): report every period in the
 /// window, including the ones that measured nothing.
 const DATA_TYPE_FILL_WITH_ZEROS: &str = "FillWithZeros";
+
+/// The member the service validates the series identity under: `EventSource` and
+/// `EventName` name ONE series together, so the service holds the value they derive — not
+/// either half on its own — to a maximum, and its constraint refusal names that derived
+/// member rather than a member of the input.
+const IDENTIFIER_MEMBER: &str = "identifier";
+
+/// What joins the two halves of the series identity into the single value that maximum is
+/// applied to. The join is a DERIVATION and not an encoding — nothing ever reads the two
+/// halves back out of it, which is why a separator both members' patterns admit is no
+/// ambiguity.
+const IDENTIFIER_SEPARATOR: char = '_';
+
+/// The longest series identity this operation reports on, in characters: the maximum the
+/// service states for the derived member, which is the same bound `EventSource` publishes
+/// (`@length` 0..256, `smithy_query(query="operation",
+/// operation="ListInsightsMetricData")`) — a source at its own maximum paired with any
+/// event name at all names an identity past it.
+const MAX_IDENTIFIER_LENGTH: usize = 256;
+
+/// The series identity as the service validates it: the event source and the event name
+/// joined by [`IDENTIFIER_SEPARATOR`], each echoed exactly as the request wrote it.
+fn series_identifier(event_source: &str, event_name: &str) -> String {
+    format!("{event_source}{IDENTIFIER_SEPARATOR}{event_name}")
+}
+
+/// How a value past a member's published maximum is worded in the AWS constraint-violation
+/// envelope: how many errors were detected, the value quoted back, the member it was given
+/// for and the bound it passed.
+///
+/// The variable parts are the identity the request derives — quoted exactly as it was sent,
+/// so a caller can see which pair it was — and the maximum the service enforces for that
+/// member; everything else is this class's fixed text.
+fn identifier_too_long_message(identifier: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{identifier}' at '{IDENTIFIER_MEMBER}' failed to \
+         satisfy constraint: Member must have length less than or equal to \
+         {MAX_IDENTIFIER_LENGTH}"
+    )
+}
 
 /// `InsightType` as the model enumerates it (`super::types::INSIGHT_TYPE_VALUES`):
 /// the type whose series is keyed by an error code as well.
@@ -503,6 +546,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let now = request_time();
+
+        // The series identity is held to a maximum as ONE derived value: `EventSource` and
+        // `EventName` name a single series together, so the service measures the value they
+        // derive — the source, the separator, the name — against the maximum it publishes
+        // for that member, and refuses an over-long one in the constraint-violation envelope
+        // before it reads anything else. It runs first, as every constraint on an input
+        // does: nothing about the window, the granularity or the trail decides whether the
+        // identity names a series the service could report on at all.
+        let identifier = series_identifier(&input.event_source, &input.event_name);
+        if identifier.chars().count() > MAX_IDENTIFIER_LENGTH {
+            return Err(invalid_parameter(identifier_too_long_message(&identifier)));
+        }
 
         // "Granularity of data to retrieve, in seconds": the grid the data points
         // sit on, and — through its retention cutoff — how far back they reach.

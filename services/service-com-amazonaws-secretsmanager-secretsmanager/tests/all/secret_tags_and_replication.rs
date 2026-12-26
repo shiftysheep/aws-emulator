@@ -1038,7 +1038,10 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
         "case \"after the refusals\": a refused request must change nothing, got {described}"
     );
 
-    // A secret scheduled for deletion is not in a state these operations accept.
+    // A secret scheduled for deletion is not in a state the operations that write
+    // its content accept; the ones that only say which Regions hold a copy of it
+    // are served, because the secret still exists until its recovery window
+    // elapses.
     ok(
         &router,
         "DeleteSecret",
@@ -1057,6 +1060,15 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
             "UntagResource",
             json!({"SecretId": "refusals", "TagKeys": ["k"]}),
         ),
+    ];
+    for (case, operation, body) in rows {
+        let code = err(&router, operation, body.clone(), case).await;
+        assert_eq!(
+            code, "InvalidRequestException",
+            "case {case:?}: expected InvalidRequestException from {operation}, got {code}"
+        );
+    }
+    let served: &[(&str, &str, Value)] = &[
         (
             "replicating a secret marked for deletion",
             "ReplicateSecretToRegions",
@@ -1068,11 +1080,11 @@ async fn a_bad_tag_or_replication_request_is_refused_with_the_modelled_error() {
             json!({"SecretId": "refusals", "RemoveReplicaRegions": ["us-east-1"]}),
         ),
     ];
-    for (case, operation, body) in rows {
-        let code = err(&router, operation, body.clone(), case).await;
-        assert_eq!(
-            code, "InvalidRequestException",
-            "case {case:?}: expected InvalidRequestException from {operation}, got {code}"
+    for (case, operation, body) in served {
+        let answer = ok(&router, operation, body.clone(), case).await;
+        assert!(
+            answer.get("ARN").and_then(Value::as_str).is_some(),
+            "case {case:?}: expected {operation} to answer the secret's ARN, got {answer}"
         );
     }
 }

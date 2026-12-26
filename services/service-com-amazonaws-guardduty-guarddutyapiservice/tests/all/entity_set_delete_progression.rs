@@ -37,9 +37,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, ENTITY_SET_DELETION_STATUSES};
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -313,14 +313,14 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
                 status, 200,
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
-            // Rule 1: the very next read already reports the deletion, whatever status
+            // Rule 1: the very next read is already the absence, whatever status
             // the delete arrived at.
-            let straight_after = family.read(&router, &detector_id, &set_id, case).await;
-            let reported = straight_after["status"].as_str().unwrap_or_default();
-            assert!(
-                ENTITY_SET_DELETION_STATUSES.contains(&reported),
-                "case {case:?}: the read straight after the delete must report one of \
-                 {ENTITY_SET_DELETION_STATUSES:?}, got {reported:?} {straight_after:?}"
+            let (status, body) = family.get(&router, &detector_id, &set_id).await;
+            assert_entity_set_absent(
+                &format!("{case}: the read straight after the delete"),
+                status,
+                &body,
+                &set_id,
             );
             // Rule 2: the set stops being one the detector holds at once.
             let listing = family.listed(&router, &detector_id, case).await;
@@ -331,8 +331,7 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
 
             // Rule 2: a WRITE no longer resolves it either: an update and a repeated
             // delete are the same absence refusal from the instant the delete is
-            // served, so nothing walks the set back into use — while the read, asserted
-            // below, goes on reporting the deletion.
+            // served, so nothing walks the set back into use.
             let (status, body) = family.update_raw(&router, &detector_id, &set_id).await;
             assert_entity_set_absent(
                 &format!("{case}: update after the delete"),
@@ -348,25 +347,15 @@ async fn a_delete_is_accepted_and_the_deletion_is_reported_when_it_is_served() {
                 &set_id,
             );
 
-            // Rule 1: the deletion is REPORTED on the id it named — the read keeps
-            // answering 200 with a status the enum carries for a deletion, settles on
-            // the terminal one and stays there. A handful of further reads agree, so
-            // what they report is the state the store is in and not one answer.
-            family
-                .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_DELETED, case)
-                .await;
+            // Rule 1: a handful of further reads agree, so what they report is the
+            // state the store is in and not one answer.
             for attempt in 1..=REPEATED_READS {
-                let body = family.read(&router, &detector_id, &set_id, case).await;
-                assert_eq!(
-                    body["status"].as_str().unwrap_or_default(),
-                    ENTITY_SET_DELETED,
-                    "case {case:?}: read {attempt} must agree on the terminal status, got \
-                     {body:?}"
-                );
-                assert_eq!(
-                    body["name"], row.create["name"],
-                    "case {case:?}: read {attempt} must still report the stored name, got \
-                     {body:?}"
+                let (status, body) = family.get(&router, &detector_id, &set_id).await;
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
                 );
             }
         }

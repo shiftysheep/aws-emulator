@@ -98,6 +98,21 @@ fn conforming_password(length: usize) -> String {
     password
 }
 
+/// The character every length row's probe password is a run of.
+///
+/// Outside the hexadecimal alphabet deliberately: each row asserts that the refusal does not
+/// echo the password ANYWHERE in the envelope, and that envelope also carries a per-response
+/// `RequestId` of hexadecimal digits — so a probe made of `a`..`f` could collide with a run
+/// inside an id this emulator minted and fail a run of the suite for a reason that is not the
+/// rule under test. Which character the run is made of decides nothing about the length rule.
+const LENGTH_PROBE_CHARACTER: char = 'z';
+
+/// A run of `length` [`LENGTH_PROBE_CHARACTER`]s: a password whose only property is how long
+/// it is.
+fn length_probe(length: usize) -> String {
+    LENGTH_PROBE_CHARACTER.to_string().repeat(length)
+}
+
 /// The rows: one per content rule the policy can state, plus the two published bounds of
 /// the minimum length and a policy stating every rule at once.
 fn rules() -> Vec<Rule> {
@@ -107,21 +122,21 @@ fn rules() -> Vec<Rule> {
         Rule {
             case: "the minimum length at the floor of the published range",
             policy: vec![("MinimumPasswordLength", shortest.to_string())],
-            refused: "a".repeat(shortest - 1),
+            refused: length_probe(shortest - 1),
             message: format!("Password should have a minimum length of {shortest}"),
             admitted: "a".repeat(shortest),
         },
         Rule {
             case: "a minimum length inside the published range",
             policy: vec![("MinimumPasswordLength", "24".to_string())],
-            refused: "a".repeat(23),
+            refused: length_probe(23),
             message: "Password should have a minimum length of 24".to_string(),
             admitted: "a".repeat(24),
         },
         Rule {
             case: "the minimum length at the ceiling of the published range",
             policy: vec![("MinimumPasswordLength", longest.to_string())],
-            refused: "a".repeat(longest - 1),
+            refused: length_probe(longest - 1),
             message: format!("Password should have a minimum length of {longest}"),
             // `passwordType` is modelled len 1..128, so the ceiling of the minimum is the
             // only length that both satisfies this policy and is a legal password.

@@ -206,18 +206,19 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // The complements of the three elements above, in a `Deny` — the effect a
-            // `NotPrincipal` is written under. The statement also states an `Action`
-            // because that is the action element this emulator's grammar requires of every
-            // statement (`state::is_valid_policy_document`).
+            // `NotPrincipal` is written under. Each pair is a CHOICE, so the statement states
+            // the complement of each and never both spellings of one
+            // (`super::bucket_policy_statement_element_refusal` pins the refusal of a statement
+            // that states both).
             case: "a Deny whose NotPrincipal, NotAction and NotResource each hold one value",
             submitted: format!(
                 "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Deny\",\
-                 \"NotPrincipal\":{{\"AWS\":[\"{account}\"]}},\"Action\":\"s3:*\",\
+                 \"NotPrincipal\":{{\"AWS\":[\"{account}\"]}},\
                  \"NotAction\":[\"s3:ListBucket\"],\"NotResource\":[\"{RESOURCE}\"]}}]}}"
             ),
             reported: format!(
                 "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Deny\",\
-                 \"NotPrincipal\":{{\"AWS\":\"{root}\"}},\"Action\":\"s3:*\",\
+                 \"NotPrincipal\":{{\"AWS\":\"{root}\"}},\
                  \"NotAction\":\"s3:ListBucket\",\"NotResource\":\"{RESOURCE}\"}}]}}"
             ),
         },

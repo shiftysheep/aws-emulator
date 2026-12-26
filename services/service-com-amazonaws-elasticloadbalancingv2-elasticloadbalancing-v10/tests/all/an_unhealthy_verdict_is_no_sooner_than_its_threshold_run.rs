@@ -293,19 +293,21 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
 
         // The schedule the group stored, read before anything is waited for: the checks come at
         // the cadence this row asked for, and the first of them is owed one such spacing into the
-        // checking rather than at the instant it began.
+        // checking rather than at the instant it began (`state::health_check_interval` states what
+        // a group that asked for no cadence at all is checked at).
         let (began, first_due, spacing) = scheduled(&engine, row.case, &group);
+        let expected = row.spacing;
         assert_eq!(
-            spacing, row.spacing,
-            "case {:?}: expected the checks {:?} apart, got {spacing:?}",
-            row.case, row.spacing
+            spacing, expected,
+            "case {:?}: expected the checks {expected:?} apart, got {spacing:?}",
+            row.case
         );
         let into = first_due.duration_since(began).unwrap_or_default();
         assert_eq!(
-            into, row.spacing,
-            "case {:?}: expected the first check one spacing of {:?} into the checking, got it \
-             {into:?} in",
-            row.case, row.spacing
+            into, expected,
+            "case {:?}: expected the first check one spacing of {expected:?} into the checking, \
+             got it {into:?} in",
+            row.case
         );
         groups.push((row, group));
     }

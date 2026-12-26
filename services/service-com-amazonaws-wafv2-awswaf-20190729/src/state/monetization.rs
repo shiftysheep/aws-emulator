@@ -69,6 +69,38 @@ pub fn invalid_filter_value_reason(name: &str, value: &str, allowed: &[&str]) ->
     )
 }
 
+/// How a refusal of a filter that takes exactly ONE value words its message: the filter
+/// the request gave several values to, and the values it gave, as the recorded WAF
+/// responses word it.
+///
+/// Both variable parts come from the call — the filter's name and its values exactly as
+/// the request wrote them, rendered as a bracketed, comma-space separated list, which is
+/// how WAF quotes a value list — and the text around them is fixed. Unlike
+/// [`invalid_filter_value_reason`], this is the WHOLE message rather than a `Reason`
+/// inside the three-member frame: what is wrong is the CARDINALITY of the list rather
+/// than any one value in it, so there is no value to report in `Parameter` and no
+/// settings to name in `Field` ([`single_value_filter_exception`]).
+pub fn single_value_filter_message(name: &str, values: &[String]) -> String {
+    format!(
+        "{name} filter allows only one value, got: [{}]",
+        values.join(", ")
+    )
+}
+
+/// `WAFInvalidParameterException` as WAF returns it for such a filter: nothing but
+/// [`single_value_filter_message`].
+pub fn single_value_filter_exception(
+    name: &str,
+    values: &[String],
+) -> WAFInvalidParameterException {
+    WAFInvalidParameterException {
+        message: Some(single_value_filter_message(name, values)),
+        field: None,
+        parameter: None,
+        reason: None,
+    }
+}
+
 /// `WAFInvalidParameterException` as WAF returns it when the document being saved uses
 /// the `Monetize` action and carries no `MonetizationConfig`: the sentence naming the
 /// kind of resource the setting belongs on, and what to put in it.

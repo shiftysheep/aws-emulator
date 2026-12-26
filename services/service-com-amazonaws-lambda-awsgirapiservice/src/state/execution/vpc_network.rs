@@ -41,9 +41,10 @@
 //! this tree holds (`service_common::public_dns_standard`), a name a public hosted zone of THIS
 //! ACCOUNT is delegated is answered out of that zone's own name server, which the recursion
 //! reaches in this very process (`service_common::authoritative_dns`), a name of one of this
-//! emulator's own SERVICE ENDPOINTS is answered with the address that endpoint is served at
-//! ([`super::guest_service_endpoint`], so an SDK that asks this resolver for an endpoint host
-//! reaches the same address its language's own name calls resolve), a name the public
+//! emulator's own SERVICE ENDPOINTS is answered with the address that endpoint is reached at from
+//! INSIDE THE VPC ([`VpcAttachment::served_endpoint`], a globally routable address and never one
+//! of the loopback interface, which from any VPC is the querying client's own machine), a name
+//! the public
 //! namespace fixes as
 //! absent (`::service_common::vpc_private_dns::established_not_to_exist`) does not exist, so it
 //! is `NXDOMAIN`, and every other such name is one nothing here can answer, so it is `SERVFAIL`.
@@ -777,23 +778,29 @@ impl VpcAttachment {
     }
 
     /// The answer for a question about a host this emulator SERVES one of its own endpoints at:
-    /// the address that endpoint is really served at, which is this machine's own
-    /// ([`super::guest_service_endpoint`], the one reading of which hosts those are — shared with
-    /// the name service of the environment, so a client that resolves an endpoint through its
-    /// language's own calls and one that asks the VPC's resolver for it cannot disagree).
+    /// the address that host is reached at FROM INSIDE THIS VPC.
     ///
     /// Two namings, because this emulator publishes an endpoint under either: a host of AWS's own
-    /// endpoint naming ([`super::guest_service_endpoint::names_a_service_endpoint`]), answered
-    /// with the address this emulator serves its endpoints at; and the loopback interface this
-    /// process serves every plane it opens on written as a host itself, which is the authority a
-    /// control plane publishes for a resource of its own when the core reports one, answered
-    /// through the tree's one reading of that interface
-    /// (`service_common::data_plane_addressing::loopback_address_of`). A client handed such an
-    /// endpoint resolves its host, so a resolver of this emulator that answered nothing for it
+    /// endpoint naming ([`super::guest_service_endpoint::names_a_service_endpoint`]); and the
+    /// loopback interface this process serves every plane it opens on written as a host itself,
+    /// which is the authority a control plane publishes for a resource of its own when the core
+    /// reports one, read through the tree's one reading of that interface. A client handed such
+    /// an endpoint resolves its host, so a resolver of this emulator that answered nothing for it
     /// would leave an address this process really answers at unreachable by name.
     ///
+    /// What such a host stands for HERE is the in-VPC half of that reading
+    /// (`service_common::data_plane_addressing::in_vpc_served_address_of`): the globally routable
+    /// address this emulator's own interface is reached at from inside a VPC. An address of the
+    /// LOOPBACK interface is, from any VPC, the querying client's own machine and reaches nothing
+    /// of this emulator, so it is never what a client of a VPC is answered — which is also the
+    /// class such a client reads off a name AWS serves publicly. The address answered is read
+    /// back as this emulator's own by the register of its planes
+    /// (`service_common::dialable_data_planes::DialablePlanes::dialable`) and by the seam that
+    /// answers a connection to its API ([`super::guest_service_endpoint::addresses_the_api`]), so
+    /// a client that dials what it resolved reaches the very plane it was answered for.
+    ///
     /// `None` for every other host, and for a question about a type such a host carries no record
-    /// of — an endpoint of this emulator stands at an IPv4 address and nothing else, so a question
+    /// of — an endpoint of this emulator stands at one address and nothing else, so a question
     /// about another type is answered with no record rather than as a name that is not there.
     ///
     /// Not authoritative: this resolver holds no zone of AWS's own endpoint names, and what it
@@ -801,25 +808,15 @@ impl VpcAttachment {
     fn served_endpoint(&self, question: &Question<'_>) -> Option<Answered> {
         let name = normalized_name(&question.qname.to_string());
         let address = if super::guest_service_endpoint::names_a_service_endpoint(&name) {
-            super::guest_service_endpoint::ENDPOINT_ADDRESS
+            IpAddr::V4(::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS)
         } else {
-            ::service_common::data_plane_addressing::loopback_address_of(&name)?
+            ::service_common::data_plane_addressing::in_vpc_served_address_of(&name)?
         };
-        if question.qtype != QTYPE::TYPE(TYPE::A) {
-            return Some(Answered::of(Vec::new(), RESPONSE_NO_ERROR, false));
-        }
-        Some(Answered::of(
-            vec![ResourceRecord::new(
-                question.qname.clone().into_owned(),
-                CLASS::IN,
-                ANSWER_TTL_SECONDS,
-                RData::A(A {
-                    address: u32::from(address),
-                }),
-            )],
-            RESPONSE_NO_ERROR,
-            false,
-        ))
+        let records: Vec<ResourceRecord<'static>> =
+            address_record(&question.qname, question.qtype, address)
+                .into_iter()
+                .collect();
+        Some(Answered::of(records, RESPONSE_NO_ERROR, false))
     }
 
     /// What a RECURSION for one question comes to: the reply a name server of the public hosted

@@ -174,8 +174,9 @@ const AUDIT_REPORT_COLUMNS: &[&str] = &[
 ];
 
 /// The column naming the Amazon Web Services service that asked the CA for the certificate,
-/// which a row states ONLY for a certificate another service requested through the CA
-/// ([`issue_through_certificate_authority`]). A certificate a client asked for itself was
+/// which a row states ONLY for a certificate a service asked the CA for ON ITS OWN ACCOUNT
+/// ([`issue_through_certificate_authority`]). A certificate the ACCOUNT asked for — through
+/// this service's own API, or through a request another service passed along for it — was
 /// requested by no service principal, so its row carries no such value.
 const REQUESTED_BY_SERVICE_PRINCIPAL_COLUMN: &str = "requestedByServicePrincipal";
 
@@ -245,9 +246,9 @@ fn audited_certificate(
             ]
         })
         .unwrap_or_default();
-    // The service that asked the CA for the certificate, stated only for a certificate
-    // another service asked for: a client that asked this service's own API for one was not
-    // acting for any service principal, so its row states none.
+    // The service that asked the CA for the certificate, stated only for a certificate a
+    // service asked for on its own account: a certificate the account itself asked for was
+    // not asked for by any service principal, so its row states none.
     let requested_by: Vec<(&'static str, String)> = certificate
         .requested_by_service_principal
         .iter()
@@ -404,6 +405,10 @@ pub struct AuditReportDeposit {
 /// Deposit an audit report in object storage, through the same in-process S3 client the CRL
 /// bucket is resolved with ([`super::publish_crl`] writes a CRL the same way).
 ///
+/// The write carries the canned ACL this service's deposits are made with
+/// ([`REPORT_OBJECT_CANNED_ACL`]), which is the ACL the destination's own policy admits the
+/// write under ([`super::bucket_permissions`] decides that write by the same value).
+///
 /// Answers whether the object was stored: a report the bucket would not take is one the CA
 /// cannot report an `S3Key` for, so the call that asked for it is refused rather than
 /// answering with a key nothing is at.
@@ -417,6 +422,9 @@ pub async fn deposit_audit_report(
         .bucket(&deposit.bucket)
         .key(&deposit.key)
         .content_type(deposit.content_type)
+        .acl(::aws_sdk_s3::types::ObjectCannedAcl::from(
+            REPORT_OBJECT_CANNED_ACL,
+        ))
         .body(::aws_sdk_s3::primitives::ByteStream::from(
             deposit.body.clone(),
         ))

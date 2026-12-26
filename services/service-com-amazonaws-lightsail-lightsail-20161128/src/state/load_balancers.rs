@@ -464,8 +464,9 @@ pub struct StoredLoadBalancerCertificate {
     /// The ARN this certificate was minted with, from its own id — see
     /// [`load_balancer_tls_certificate_arn`].
     pub arn: String,
-    /// The support code built from that same id, so support can look the
-    /// certificate up from the value alone ([`support_code`]).
+    /// The support code naming the certificate as the service that issues it
+    /// addresses it — by the name this record carries — so support can look it up
+    /// from the value alone ([`support_code`]).
     pub support_code: String,
     /// The instant the request that asked for this certificate was served.
     pub created_at_ms: i64,

@@ -32,7 +32,11 @@ pub struct UpdateThreatInput {
     pub recommendation: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#UpdateThreatOutput")]
+/// `UpdateThreatOutput`, with its schema and serializer written out instead of derived:
+/// `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive would
+/// render as epoch numbers (`smithy_query(query="operation",operation="UpdateThreat",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+/// The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateThreatOutput {
     pub threat_id: String,
@@ -57,4 +61,36 @@ pub struct UpdateThreatOutput {
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+sa_schema_and_codec!(
+    UpdateThreatOutput,
+    UPDATE_THREAT_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#UpdateThreatOutput",
+    "com.amazonaws.securityagent",
+    "UpdateThreatOutput",
+    modelled: [
+        (M_THREAT_ID, threat_id, "threatId", 0, req, string),
+        (M_THREAT_JOB_ID, threat_job_id, "threatJobId", 1, req, string),
+        (M_TITLE, title, "title", 2, opt, string),
+        (M_STATEMENT, statement, "statement", 3, opt, string),
+        (M_SEVERITY, severity, "severity", 4, opt, string),
+        (M_STATUS, status, "status", 5, opt, string),
+        (M_COMMENTS, comments, "comments", 6, opt, string),
+        (M_STRIDE, stride, "stride", 7, opt, list_of_string),
+        (M_THREAT_SOURCE, threat_source, "threatSource", 8, opt, string),
+        (M_PREREQUISITES, prerequisites, "prerequisites", 9, opt, string),
+        (M_THREAT_ACTION, threat_action, "threatAction", 10, opt, string),
+        (M_THREAT_IMPACT, threat_impact, "threatImpact", 11, opt, string),
+        (M_IMPACTED_GOAL, impacted_goal, "impactedGoal", 12, opt, list_of_string),
+        (M_IMPACTED_ASSETS, impacted_assets, "impactedAssets", 13, opt, list_of_string),
+        (M_ANCHOR, anchor, "anchor", 14, opt, struct_of(ThreatAnchorShape)),
+        (M_EVIDENCE, evidence, "evidence", 15, opt, list_of_struct(ThreatEvidenceShape)),
+        (M_RECOMMENDATION, recommendation, "recommendation", 16, opt, string),
+        (M_CREATED_BY, created_by, "createdBy", 17, opt, string),
+        (M_UPDATED_BY, updated_by, "updatedBy", 18, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 19, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 20, opt, date_time),
+    ],
+    recorded: [],
+);
 

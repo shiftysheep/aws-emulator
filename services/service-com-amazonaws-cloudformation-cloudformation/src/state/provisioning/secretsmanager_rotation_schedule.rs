@@ -67,6 +67,12 @@ const INVALID_REQUEST: &str = "InvalidRequest";
 /// resource's identity is.
 const INTERNAL_FAILURE: &str = "InternalFailure";
 
+/// The code CloudFormation's own resource handlers answer for a create whose identifier is
+/// already in use (`AlreadyExists`), which is what a secret that already carries a rotation
+/// schedule meets ([`refuse_a_second_schedule`]): the type's identity IS the secret, so a
+/// second schedule on one secret asks for a resource that is already there.
+const ALREADY_EXISTS: &str = "AlreadyExists";
+
 /// The property naming the secret whose rotation this resource configures, which is
 /// `RotateSecret`'s own `SecretId` member and the resource's identity.
 const SECRET_ID: &str = "SecretId";
@@ -127,24 +133,31 @@ const AWSCURRENT: &str = "AWSCURRENT";
 /// configured on — the same value `Ref` returns for the resource.
 const ID_ATTRIBUTE: &str = "Id";
 
+/// The member every answer of the owning service reports a secret's own ARN in, which for a
+/// resource of this type is its identity.
+const ARN: &str = "ARN";
+
 /// Configure the rotation an `AWS::SecretsManager::RotationSchedule` declares, in AWS Secrets
 /// Manager itself — so the secret the stack published really rotates through the function the
 /// stack deployed.
 ///
 /// `Err` is that service's own refusal of the call: a secret it does not hold, a schedule
 /// that cannot hold together, a rotation function whose own policy does not let Secrets
-/// Manager invoke it.
+/// Manager invoke it — or this provider's own refusal of a SECOND schedule on a secret that
+/// already carries one ([`refuse_a_second_schedule`]).
 pub(super) async fn create(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
 ) -> Result<Created, Refusal> {
+    refuse_unapplied_properties(&resource.properties, &resource.resource_type)?;
+    refuse_a_second_schedule(ctx, region, &resource.properties).await?;
     let answered = rotate(ctx, region, &resource.properties, resource).await?;
     // The ARN that service answered is the resource's identity: "Ref returns the ARN of the
     // secret", which is also the one attribute the type publishes and the handle every later
     // call on the rotation takes.
     let arn = answered
-        .get("ARN")
+        .get(ARN)
         .and_then(Value::as_str)
         .filter(|arn| !arn.is_empty())
         .ok_or_else(|| Refusal {
@@ -265,6 +278,58 @@ pub(super) async fn actual_configuration(
         }
     }
     Ok(Some(Value::Object(configuration)))
+}
+
+/// Refuse the create of a rotation schedule for a secret that ALREADY has one.
+///
+/// A secret carries ONE rotation configuration: the type is no entity of Secrets Manager's own
+/// but the rotation OF the secret it names (see this module's header), so the resource's
+/// identity is that secret's ARN and two declarations naming one secret describe one resource.
+/// The second create is therefore asking for a resource that is already there, which is
+/// refused rather than served by overwriting the rotation the first one put in force — a
+/// stack that reported both created would report two rotation configurations on a secret that
+/// holds one.
+///
+/// The question is the owning service's own record of the secret: `DescribeSecret$RotationEnabled`
+/// — "specifies whether automatic rotation is turned on for this secret" — so what decides it is
+/// the rotation in force rather than anything this crate inferred from the template. A secret
+/// that service does not hold has no rotation either, and the call this provider makes next is
+/// what answers for it; nothing is refused on an absent record.
+///
+/// The refusal is CloudFormation's own sentence for a resource that cannot be created because
+/// it exists ([`crate::state::early_validation::already_exists`], the one wording of it this
+/// crate has), naming this type and the secret the schedule was asked for, under the
+/// `AlreadyExists` class that sentence belongs to.
+///
+/// The UPDATE of a schedule does not ask this: that resource IS the secret's rotation, so the
+/// rotation in force on it is its own and the update writes it again through the same call
+/// ([`update`]).
+async fn refuse_a_second_schedule(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    properties: &Value,
+) -> Result<(), Refusal> {
+    let stated = secret_of(properties)?;
+    let Some(described) = describe(ctx, region, &stated).await? else {
+        return Ok(());
+    };
+    if described.get(ROTATION_ENABLED).and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    // The identifier a resource of this type is known by is the ARN the owning service answers
+    // for the secret, whichever form the declaration named it in.
+    let identifier = described
+        .get(ARN)
+        .and_then(Value::as_str)
+        .filter(|arn| !arn.is_empty())
+        .map_or(stated, ToString::to_string);
+    Err(Refusal {
+        code: ALREADY_EXISTS.to_string(),
+        message: crate::state::early_validation::already_exists(
+            SECRETSMANAGER_ROTATION_SCHEDULE,
+            &identifier,
+        ),
+    })
 }
 
 /// Write `properties` as the secret's rotation configuration, through `RotateSecret`.

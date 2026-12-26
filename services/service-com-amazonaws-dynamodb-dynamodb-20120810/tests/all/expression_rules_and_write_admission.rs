@@ -1172,12 +1172,12 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     );
 
     // The single-item write path answers the same table-level throttle, with the same
-    // reason, for the same table — the batch above lent the table a whole window's worth
-    // ahead of its own refill, so even a draw larger than one second of the rate is refused
-    // now (`tests/all/spent_credit_is_not_a_debt.rs` and
+    // reason, for the same table — the batched write above was charged the units it consumed
+    // into a deficit deeper than this draw's own cost, so even a draw larger than one second of
+    // the rate is refused now (`tests/all/spent_credit_is_not_a_debt.rs` and
     // `tests/all/large_write_on_a_table_seconds_old.rs` hold that rule, and the batched write
     // above is answered by its own: a residue it hands back is another attempt).
-    let coverable = "x".repeat(200 * 1024);
+    let coverable = "x".repeat(32 * 1024);
     let (status, single) = call(
         &router,
         "PutItem",

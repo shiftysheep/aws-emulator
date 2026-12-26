@@ -15,10 +15,10 @@
 //!    status the service accepted it in — and `GetMetadataGenerationRun` reports that same
 //!    stored run, with one `typeStats` entry per type.
 //! 2. The prerequisites the model states are refused with the operation's own modelled
-//!    errors: an asset the domain does not hold or a project it does not hold with
-//!    `ResourceNotFoundException`, and an asset of a type DataZone does not generate
-//!    metadata for, one owned by another project, a pinned revision the asset has no
-//!    record of, or a request that names no usable type with `ValidationException`.
+//!    errors: an asset the domain does not hold, a project it does not hold or a pinned
+//!    target revision the asset has no record of with `ResourceNotFoundException`, and an
+//!    asset of a type DataZone does not generate metadata for, one owned by another project,
+//!    or a request that names no usable type with `ValidationException`.
 //! 3. The statuses after the first are owed to the CLOCK: a run moves on from accepted to
 //!    generating to succeeded, in that order, without anybody asking it to.
 //! 4. A cancel stops a run that is still going — repeating it changes nothing — and a run
@@ -659,8 +659,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
                     "types": ["BUSINESS_NAMES"],
                 })
             },
-            expect_status: 400,
-            expect_code: "ValidationException",
+            expect_status: 404,
+            expect_code: "ResourceNotFoundException",
         },
         RefusalCase {
             label: "a target revision that is not the canonical decimal of a stored one",
@@ -675,8 +675,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
                     "types": ["BUSINESS_NAMES"],
                 })
             },
-            expect_status: 400,
-            expect_code: "ValidationException",
+            expect_status: 404,
+            expect_code: "ResourceNotFoundException",
         },
         RefusalCase {
             label: "a target of a type nothing in this service is",
